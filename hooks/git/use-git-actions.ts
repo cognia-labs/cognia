@@ -79,28 +79,37 @@ export interface UseGitActionsResult {
   init: () => Promise<GitActionResult>
   stage: (paths: string[], hunkPatch?: string) => Promise<GitActionResult>
   unstage: (paths: string[], hunkPatch?: string) => Promise<GitActionResult>
-  discard: (paths: string[], hunkPatch?: string) => Promise<GitActionResult>
-  discardAll: (includeUntracked: boolean) => Promise<GitActionResult>
+  discard: (
+    paths: string[],
+    hunkPatch?: string,
+    expectedRootDir?: string
+  ) => Promise<GitActionResult>
+  discardAll: (includeUntracked: boolean, expectedRootDir?: string) => Promise<GitActionResult>
   commit: (
     message: string,
     options?: { amend?: boolean; signoff?: boolean }
   ) => Promise<GitActionResult>
-  checkout: (name: string) => Promise<GitActionResult>
+  checkout: (name: string, expectedRootDir?: string) => Promise<GitActionResult>
   createBranch: (name: string, checkout: boolean, from?: string) => Promise<GitActionResult>
-  deleteBranch: (name: string, force: boolean) => Promise<GitActionResult>
+  deleteBranch: (name: string, force: boolean, expectedRootDir?: string) => Promise<GitActionResult>
   renameBranch: (newName: string, old?: string) => Promise<GitActionResult>
   fetch: (options?: { prune?: boolean }) => Promise<GitActionResult>
   pull: (options?: { rebase?: boolean }) => Promise<GitActionResult>
-  push: (options?: { setUpstream?: boolean; forceWithLease?: boolean }) => Promise<GitActionResult>
+  push: (options?: {
+    setUpstream?: boolean
+    forceWithLease?: boolean
+    expectedRemoteOid?: string
+    expectedRootDir?: string
+  }) => Promise<GitActionResult>
   sync: () => Promise<GitActionResult>
   stashPush: (options?: {
     message?: string
     includeUntracked?: boolean
     keepIndex?: boolean
   }) => Promise<GitActionResult>
-  stashPop: (index: number) => Promise<GitActionResult>
-  stashApply: (index: number) => Promise<GitActionResult>
-  stashDrop: (index: number) => Promise<GitActionResult>
+  stashPop: (index: number, expectedOid?: string) => Promise<GitActionResult>
+  stashApply: (index: number, expectedOid?: string) => Promise<GitActionResult>
+  stashDrop: (index: number, expectedOid?: string) => Promise<GitActionResult>
   resolveConflict: (
     path: string,
     resolution: { mergedContent?: string; side?: ConflictSide }
@@ -115,14 +124,23 @@ export interface UseGitActionsResult {
   createTag: (name: string, message?: string, target?: string) => Promise<GitActionResult>
   deleteTag: (name: string) => Promise<GitActionResult>
   pushTag: (name: string, remote?: string) => Promise<GitActionResult>
-  reset: (mode: GitResetMode, target: string) => Promise<GitActionResult>
-  restore: (paths: string[], staged?: boolean, source?: string) => Promise<GitActionResult>
+  reset: (mode: GitResetMode, target: string, expectedRootDir?: string) => Promise<GitActionResult>
+  restore: (
+    paths: string[],
+    staged?: boolean,
+    source?: string,
+    expectedRootDir?: string
+  ) => Promise<GitActionResult>
   rebase: (onto: string) => Promise<GitActionResult>
   cherryPick: (sha: string) => Promise<GitActionResult>
   revert: (sha: string) => Promise<GitActionResult>
   sequencerContinue: () => Promise<GitActionResult>
   sequencerAbort: () => Promise<GitActionResult>
-  interactiveRebase: (base: string, entries: RebaseTodoEntry[]) => Promise<GitActionResult>
+  interactiveRebase: (
+    base: string,
+    entries: RebaseTodoEntry[],
+    options?: { expectedHead?: string; expectedBase?: string; expectedRootDir?: string }
+  ) => Promise<GitActionResult>
 }
 
 /**
@@ -130,15 +148,14 @@ export interface UseGitActionsResult {
  * them. A toast beside an open dialog says the same thing twice and reads as
  * two separate failures.
  *
- *  - `identityRequired` opens the identity dialog (`commit-box`).
+ *  - `identityRequired` opens the identity dialog (`commit-box` / workbench).
  *  - `branchCheckedOutElsewhere` becomes "open that worktree": the branch is
  *    fine, it just lives elsewhere.
  *  - `branchNotFullyMerged` becomes the force-delete confirmation.
  *
- * NOTE: `kind` survives only on the desktop. `cognia-companion-rpc/src/rpc/source_control`
- * flattens every git failure with `RpcError::internal(e.to_string())`, so
- * `asGitError` answers null over a paired transport and these paths fall back
- * to the toast. Tracked separately from this hook.
+ * Companion RPC preserves `kind` over both HTTP (`details.gitError` +
+ * `git:<kind>`) and WebRTC (`code: "git:<kind>"`), so `asGitError` restores
+ * these typed branches identically on desktop and paired clients.
  */
 const CALLER_HANDLED_ERRORS: ReadonlySet<GitErrorKind> = new Set<GitErrorKind>([
   "identityRequired",
@@ -162,22 +179,31 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
     [runtimeSnapshot]
   )
 
-  const run = useCallback(
-    async (
+  const runWithValue = useCallback(
+    async <T>(
       op: GitOp,
       command: string,
-      fn: (rp: string) => Promise<unknown>
-    ): Promise<GitActionResult> => {
-      if (!rootDir) {
+      fn: (rp: string) => Promise<T>,
+      options?: { expectedRootDir?: string; refreshOnConflict?: boolean }
+    ): Promise<{ value?: T; error: GitActionResult }> => {
+      const liveRoot = useGitStore.getState().rootDir ?? rootDir
+      if (!liveRoot) {
         // A click must never be silent: surface why nothing will happen.
         toast.error(t("errors.noRepo"))
-        return { kind: "notARepo", detail: t("errors.noRepo") }
+        return { error: { kind: "notARepo", detail: t("errors.noRepo") } }
+      }
+      if (options?.expectedRootDir && liveRoot !== options.expectedRootDir) {
+        const message = t("errors.repoChanged")
+        setError(op, message)
+        toast.error(message)
+        return { error: { kind: "commandFailed", detail: message } }
       }
       setOp(op, true)
       clearError()
       try {
+        let value: T
         try {
-          await runGitUserAction(command, () => fn(rootDir))
+          value = await runGitUserAction(command, () => fn(liveRoot))
         } catch (err) {
           const payload = asGitError(err) ?? {
             kind: "commandFailed" as const,
@@ -189,7 +215,14 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
             const key = OP_ERROR_KEY[op] ?? "generic"
             toast.error(t(`errors.${key}`, { message }))
           }
-          return payload
+          if (options?.refreshOnConflict && payload.kind === "mergeConflict") {
+            try {
+              await refresh()
+            } catch {
+              // Keep the primary conflict error visible.
+            }
+          }
+          return { error: payload }
         }
 
         try {
@@ -200,13 +233,27 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
           // duplicate commit). The loader owns the inline retry state.
           toast.error(t("errors.refreshFailed"))
         }
-        return null
+        return { value, error: null }
       } finally {
         setOp(op, false)
       }
     },
     [rootDir, refresh, setOp, setError, clearError, t]
   )
+
+  const run = useCallback(
+    async (
+      op: GitOp,
+      command: string,
+      fn: (rp: string) => Promise<unknown>,
+      options?: { expectedRootDir?: string; refreshOnConflict?: boolean }
+    ): Promise<GitActionResult> => {
+      const { error } = await runWithValue(op, command, fn, options)
+      return error
+    },
+    [runWithValue]
+  )
+
   return useMemo<UseGitActionsResult>(
     () => ({
       can,
@@ -215,44 +262,89 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
         run("stage", "git_stage", (rp) => gitStage(rp, paths, hunkPatch)),
       unstage: (paths, hunkPatch) =>
         run("unstage", "git_unstage", (rp) => gitUnstage(rp, paths, hunkPatch)),
-      discard: (paths, hunkPatch) =>
-        run("discard", "git_discard", (rp) => gitDiscard(rp, paths, hunkPatch)),
-      discardAll: (includeUntracked) =>
-        run("discard", "git_discard_all", (rp) => gitDiscardAll(rp, includeUntracked)),
+      discard: (paths, hunkPatch, expectedRootDir) =>
+        run("discard", "git_discard", (rp) => gitDiscard(rp, paths, hunkPatch), {
+          expectedRootDir,
+        }),
+      discardAll: (includeUntracked, expectedRootDir) =>
+        run("discard", "git_discard_all", (rp) => gitDiscardAll(rp, includeUntracked), {
+          expectedRootDir,
+        }),
       commit: (message, options) =>
         run("commit", "git_commit", (rp) =>
           gitCommit(rp, message, options?.amend ?? false, options?.signoff ?? false)
         ),
-      checkout: (name) =>
-        run("checkout", "git_checkout_branch", (rp) => gitCheckoutBranch(rp, name)),
+      checkout: (name, expectedRootDir) =>
+        run("checkout", "git_checkout_branch", (rp) => gitCheckoutBranch(rp, name), {
+          expectedRootDir,
+        }),
       createBranch: (name, checkout, from) =>
         run("branch", "git_create_branch", (rp) => gitCreateBranch(rp, name, checkout, from)),
-      deleteBranch: (name, force) =>
-        run("branch", "git_delete_branch", (rp) => gitDeleteBranch(rp, name, force)),
+      deleteBranch: (name, force, expectedRootDir) =>
+        run("branch", "git_delete_branch", (rp) => gitDeleteBranch(rp, name, force), {
+          expectedRootDir,
+        }),
       renameBranch: (newName, old) =>
         run("branch", "git_rename_branch", (rp) => gitRenameBranch(rp, newName, old)),
       fetch: (options) =>
         run("fetch", "git_fetch", (rp) => gitFetch(rp, undefined, options?.prune ?? false)),
       pull: (options) =>
-        run("pull", "git_pull", (rp) => gitPull(rp, { rebase: options?.rebase ?? false })),
+        run("pull", "git_pull", (rp) => gitPull(rp, { rebase: options?.rebase ?? false }), {
+          refreshOnConflict: true,
+        }),
       push: (options) =>
-        run("push", "git_push", (rp) =>
-          gitPush(rp, {
-            setUpstream: options?.setUpstream,
-            forceWithLease: options?.forceWithLease,
-            branch: options?.setUpstream ? (currentBranch ?? undefined) : undefined,
-            // No remote: the backend resolves the publish target from the
-            // repo's configured remotes instead of assuming "origin".
-          })
+        run(
+          "push",
+          "git_push",
+          (rp) =>
+            gitPush(rp, {
+              setUpstream: options?.setUpstream,
+              forceWithLease: options?.forceWithLease,
+              branch: options?.setUpstream ? (currentBranch ?? undefined) : undefined,
+              ...(options?.expectedRemoteOid !== undefined
+                ? { expectedRemoteOid: options.expectedRemoteOid }
+                : {}),
+              // No remote: the backend resolves the publish target from the
+              // repo's configured remotes instead of assuming "origin".
+            }),
+          { expectedRootDir: options?.expectedRootDir }
         ),
-      sync: () => run("sync", "git_sync", (rp) => gitSync(rp)),
+      sync: async () => {
+        const { value, error } = await runWithValue("sync", "git_sync", (rp) => gitSync(rp), {
+          refreshOnConflict: true,
+        })
+        if (error) return error
+        if (value && value.pushed === false) {
+          const detail = value.pushError?.trim() || t("errors.syncPushFailedFallback")
+          setError("sync", detail)
+          toast.error(t("errors.syncPushFailed", { message: detail }))
+          return { kind: "commandFailed", detail }
+        }
+        return null
+      },
       stashPush: (options) => run("stash", "git_stash_push", (rp) => gitStashPush(rp, options)),
-      stashPop: (index) => run("stash", "git_stash_pop", (rp) => gitStashPop(rp, index)),
-      stashApply: (index) => run("stash", "git_stash_apply", (rp) => gitStashApply(rp, index)),
-      stashDrop: (index) => run("stash", "git_stash_drop", (rp) => gitStashDrop(rp, index)),
+      stashPop: (index, expectedOid) =>
+        run(
+          "stash",
+          "git_stash_pop",
+          (rp) => (expectedOid ? gitStashPop(rp, index, expectedOid) : gitStashPop(rp, index)),
+          { refreshOnConflict: true }
+        ),
+      stashApply: (index, expectedOid) =>
+        run(
+          "stash",
+          "git_stash_apply",
+          (rp) => (expectedOid ? gitStashApply(rp, index, expectedOid) : gitStashApply(rp, index)),
+          { refreshOnConflict: true }
+        ),
+      stashDrop: (index, expectedOid) =>
+        run("stash", "git_stash_drop", (rp) =>
+          expectedOid ? gitStashDrop(rp, index, expectedOid) : gitStashDrop(rp, index)
+        ),
       resolveConflict: (path, resolution) =>
         run("resolve", "git_resolve_conflict", (rp) => gitResolveConflict(rp, path, resolution)),
-      merge: (branch) => run("sequence", "git_merge", (rp) => gitMerge(rp, branch)),
+      merge: (branch) =>
+        run("sequence", "git_merge", (rp) => gitMerge(rp, branch), { refreshOnConflict: true }),
       ignoreAdd: (pattern) => run("ignore", "git_ignore_add", (rp) => gitIgnoreAdd(rp, pattern)),
       mergeAbort: () => run("resolve", "git_merge_abort", (rp) => gitMergeAbort(rp)),
       remoteAdd: (name, url) =>
@@ -262,18 +354,39 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
         run("tag", "git_create_tag", (rp) => gitCreateTag(rp, name, message, target)),
       deleteTag: (name) => run("tag", "git_delete_tag", (rp) => gitDeleteTag(rp, name)),
       pushTag: (name, remote) => run("tag", "git_push_tag", (rp) => gitPushTag(rp, name, remote)),
-      reset: (mode, target) => run("reset", "git_reset", (rp) => gitReset(rp, mode, target)),
-      restore: (paths, staged, source) =>
-        run("restore", "git_restore", (rp) => gitRestore(rp, paths, staged, source)),
-      rebase: (onto) => run("sequence", "git_rebase", (rp) => gitRebase(rp, onto)),
-      cherryPick: (sha) => run("sequence", "git_cherry_pick", (rp) => gitCherryPick(rp, sha)),
-      revert: (sha) => run("sequence", "git_revert", (rp) => gitRevert(rp, sha)),
+      reset: (mode, target, expectedRootDir) =>
+        run("reset", "git_reset", (rp) => gitReset(rp, mode, target), { expectedRootDir }),
+      restore: (paths, staged, source, expectedRootDir) =>
+        run("restore", "git_restore", (rp) => gitRestore(rp, paths, staged, source), {
+          expectedRootDir,
+        }),
+      rebase: (onto) =>
+        run("sequence", "git_rebase", (rp) => gitRebase(rp, onto), { refreshOnConflict: true }),
+      cherryPick: (sha) =>
+        run("sequence", "git_cherry_pick", (rp) => gitCherryPick(rp, sha), {
+          refreshOnConflict: true,
+        }),
+      revert: (sha) =>
+        run("sequence", "git_revert", (rp) => gitRevert(rp, sha), { refreshOnConflict: true }),
       sequencerContinue: () =>
-        run("sequence", "git_sequencer_continue", (rp) => gitSequencerContinue(rp)),
+        run("sequence", "git_sequencer_continue", (rp) => gitSequencerContinue(rp), {
+          refreshOnConflict: true,
+        }),
       sequencerAbort: () => run("sequence", "git_sequencer_abort", (rp) => gitSequencerAbort(rp)),
-      interactiveRebase: (base, entries) =>
-        run("sequence", "git_interactive_rebase", (rp) => gitInteractiveRebase(rp, base, entries)),
+      interactiveRebase: (base, entries, options) =>
+        run(
+          "sequence",
+          "git_interactive_rebase",
+          (rp) =>
+            options?.expectedHead || options?.expectedBase
+              ? gitInteractiveRebase(rp, base, entries, {
+                  expectedHead: options.expectedHead,
+                  expectedBase: options.expectedBase,
+                })
+              : gitInteractiveRebase(rp, base, entries),
+          { expectedRootDir: options?.expectedRootDir, refreshOnConflict: true }
+        ),
     }),
-    [run, currentBranch, can]
+    [run, runWithValue, currentBranch, can, setError, t]
   )
 }

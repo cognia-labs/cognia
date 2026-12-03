@@ -16,13 +16,19 @@
  * are stamped `revoked` by that action, not by anything here.
  */
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { listWebSessions, pruneExpiredWebSessions } from "@/lib/db/lark-entry"
+import { listWebSessions, pruneExpiredWebSessions, revokeWebSession } from "@/lib/db/lark-entry"
+import { connectorCommandsNeedTransport } from "@/lib/connectors/tauri/commands"
+import {
+  listHostLarkWebSessions,
+  pruneHostLarkWebSessions,
+  revokeHostLarkWebSession,
+} from "@/lib/connectors/host-instance-writer"
 import type { LarkWebSessionRow } from "@/lib/db/connector-types"
 
 /** Live / expired / revoked, decided against a caller-supplied clock. */
@@ -55,11 +61,44 @@ export function LarkWebSessions({ adapterId }: LarkWebSessionsProps) {
     return () => window.clearInterval(timer)
   }, [])
 
-  const sessions =
+  const isRemoteHost = connectorCommandsNeedTransport()
+  const [remoteSessions, setRemoteSessions] = useState<LarkWebSessionRow[]>([])
+
+  const localSessions =
     useLiveQuery<LarkWebSessionRow[]>(
-      () => (typeof window === "undefined" ? Promise.resolve([]) : listWebSessions(adapterId)),
-      [adapterId]
+      () =>
+        typeof window === "undefined" || isRemoteHost
+          ? Promise.resolve([])
+          : listWebSessions(adapterId),
+      [adapterId, isRemoteHost]
     ) ?? []
+
+  const refreshRemoteSessions = useCallback(async () => {
+    if (!isRemoteHost) return
+    setError(null)
+    try {
+      setRemoteSessions(await listHostLarkWebSessions(adapterId))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }, [adapterId, isRemoteHost])
+
+  useEffect(() => {
+    if (!isRemoteHost) return
+    let cancelled = false
+    void listHostLarkWebSessions(adapterId)
+      .then((rows) => {
+        if (!cancelled) setRemoteSessions(rows)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [adapterId, isRemoteHost])
+
+  const sessions = isRemoteHost ? remoteSessions : localSessions
 
   const live = sessions.filter((row) => larkSessionState(row, now) === "live").length
 
@@ -67,7 +106,30 @@ export function LarkWebSessions({ adapterId }: LarkWebSessionsProps) {
     setBusy(true)
     setError(null)
     try {
-      setPruned(await pruneExpiredWebSessions())
+      if (isRemoteHost) {
+        const res = await pruneHostLarkWebSessions(adapterId)
+        setRemoteSessions(res.sessions)
+        setPruned(res.pruned)
+      } else {
+        setPruned(await pruneExpiredWebSessions())
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revoke = async (sessionId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      if (isRemoteHost) {
+        const res = await revokeHostLarkWebSession(adapterId, sessionId)
+        setRemoteSessions(res.sessions)
+      } else {
+        await revokeWebSession(sessionId)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -107,9 +169,23 @@ export function LarkWebSessions({ adapterId }: LarkWebSessionsProps) {
                         {t("seenAt", { at: new Date(row.lastSeenAt).toLocaleString() })}
                       </span>
                     </span>
-                    <Badge variant={STATE_BADGE_VARIANT[state]} aria-label={t("stateAria")}>
-                      {t(`state.${state}`)}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={STATE_BADGE_VARIANT[state]} aria-label={t("stateAria")}>
+                        {t(`state.${state}`)}
+                      </Badge>
+                      {state === "live" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void revoke(row.id)}
+                          data-testid={`lark-web-session-revoke-${row.id}`}
+                        >
+                          {t("revoke")}
+                        </Button>
+                      )}
+                    </div>
                   </li>
                 )
               })}
@@ -118,6 +194,18 @@ export function LarkWebSessions({ adapterId }: LarkWebSessionsProps) {
         )}
 
         <div className="flex items-center gap-2">
+          {isRemoteHost && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void refreshRemoteSessions()}
+              data-testid="lark-web-sessions-refresh"
+            >
+              {t("refresh")}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"

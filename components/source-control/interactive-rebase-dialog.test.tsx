@@ -71,10 +71,35 @@ describe("InteractiveRebaseDialog", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("irebase-apply"))
     })
-    expect(actions.interactiveRebase).toHaveBeenCalledWith("HEAD~2", [
-      { sha: "aaaaaaa1", action: "pick", message: undefined },
-      { sha: "bbbbbbb2", action: "pick", message: undefined },
+    expect(actions.interactiveRebase).toHaveBeenCalledWith(
+      "HEAD~2",
+      [
+        { sha: "aaaaaaa1", action: "pick", message: undefined },
+        { sha: "bbbbbbb2", action: "pick", message: undefined },
+      ],
+      {
+        expectedHead: "bbbbbbb2",
+        expectedBase: "HEAD~2",
+        expectedRootDir: "/r",
+      }
+    )
+  })
+
+  it("warns and disables apply when the range contains a merge commit", async () => {
+    gitRebaseCommits.mockResolvedValueOnce([
+      c("aaaaaaa1", "first"),
+      { ...c("mmmmmmm2", "Merge branch 'feat'"), parents: ["aaaaaaa1", "ccccccc3"] },
     ])
+    render(
+      <InteractiveRebaseDialog
+        rootDir="/r"
+        base="HEAD~2"
+        onOpenChange={() => {}}
+        actions={makeActions()}
+      />
+    )
+    expect(await screen.findByTestId("irebase-merge-warning")).toBeInTheDocument()
+    expect(screen.getByTestId("irebase-apply")).toBeDisabled()
   })
 
   it("stays open when starting the rebase fails", async () => {

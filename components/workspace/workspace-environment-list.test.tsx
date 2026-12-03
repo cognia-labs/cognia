@@ -281,11 +281,50 @@ it("supports force removal with branch deletion and the canonical source root", 
   await user.click(screen.getByRole("button", { name: "confirmRemove" }))
 
   await waitFor(() =>
-    expect(removeMock).toHaveBeenCalledWith("/repo", "/work/feature-a", true, "feature/a", {
-      source: "worktree-panel",
-      ownerType: "user",
-      reason: "user",
-    })
+    expect(removeMock).toHaveBeenCalledWith(
+      "/repo",
+      "/work/feature-a",
+      true,
+      "feature/a",
+      {
+        source: "worktree-panel",
+        ownerType: "user",
+        reason: "user",
+      },
+      manual.head
+    )
+  )
+})
+
+it("aborts worktree removal if the checked-out branch changed before confirmation", async () => {
+  listMock
+    .mockResolvedValueOnce([manual])
+    .mockResolvedValueOnce([{ ...manual, branch: "feature/other" }])
+  const user = userEvent.setup()
+  render(<WorkspaceEnvironmentList rootDir="/repo" />)
+
+  await user.click(await screen.findByRole("button", { name: "remove" }))
+  expect(screen.getByTestId("remove-worktree-branch-name")).toHaveTextContent("feature/a")
+  const options = screen.getAllByRole("checkbox")
+  await user.click(options[1])
+  await user.click(screen.getByRole("button", { name: "confirmRemove" }))
+
+  await waitFor(() => expect(removeMock).not.toHaveBeenCalled())
+  expect(await screen.findByRole("alert")).toHaveTextContent("loadError:branchChanged")
+})
+
+it("reloads the worktree list even when branch deletion fails after worktree removal", async () => {
+  listMock.mockResolvedValueOnce([manual]).mockResolvedValueOnce([manual]).mockResolvedValueOnce([])
+  removeMock.mockRejectedValueOnce(new Error("worktree removed, branch delete failed"))
+  const user = userEvent.setup()
+  render(<WorkspaceEnvironmentList rootDir="/repo" />)
+
+  await user.click(await screen.findByRole("button", { name: "remove" }))
+  await user.click(screen.getByRole("button", { name: "confirmRemove" }))
+
+  await waitFor(() => expect(listMock).toHaveBeenCalledTimes(3))
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "worktree removed, branch delete failed"
   )
 })
 

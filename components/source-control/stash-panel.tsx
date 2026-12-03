@@ -94,7 +94,7 @@ export function StashPanel({ open, onOpenChange, stashes, actions }: StashPanelP
           <ul className="flex flex-col p-2">
             {stashes.map((s) => (
               <li
-                key={s.index}
+                key={s.oid ?? s.index}
                 className="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent"
                 data-testid={`stash-entry-${s.index}`}
               >
@@ -105,7 +105,9 @@ export function StashPanel({ open, onOpenChange, stashes, actions }: StashPanelP
                   size="sm"
                   variant="ghost"
                   className="h-6 text-xs"
-                  onClick={() => void actions.stashPop(s.index)}
+                  onClick={() =>
+                    void (s.oid ? actions.stashPop(s.index, s.oid) : actions.stashPop(s.index))
+                  }
                   data-testid={`stash-pop-${s.index}`}
                   disabled={!can("git_stash_pop")}
                 >
@@ -115,7 +117,9 @@ export function StashPanel({ open, onOpenChange, stashes, actions }: StashPanelP
                   size="sm"
                   variant="ghost"
                   className="h-6 text-xs"
-                  onClick={() => void actions.stashApply(s.index)}
+                  onClick={() =>
+                    void (s.oid ? actions.stashApply(s.index, s.oid) : actions.stashApply(s.index))
+                  }
                   data-testid={`stash-apply-${s.index}`}
                   disabled={!can("git_stash_apply")}
                 >
@@ -126,7 +130,9 @@ export function StashPanel({ open, onOpenChange, stashes, actions }: StashPanelP
                   variant="ghost"
                   className="size-6 text-destructive"
                   aria-label={t("stash.drop")}
-                  onClick={() => void actions.stashDrop(s.index)}
+                  onClick={() =>
+                    void (s.oid ? actions.stashDrop(s.index, s.oid) : actions.stashDrop(s.index))
+                  }
                   data-testid={`stash-drop-${s.index}`}
                   disabled={!can("git_stash_drop")}
                 >

@@ -119,6 +119,7 @@ function clearRepoLists(): void {
 
 /** Load repo state + status (+ branches/stashes/conflicts) into the store. */
 export async function loadGitRepo(rootDir: string | null): Promise<void> {
+  if (rootDir && !isCurrentRoot(rootDir)) return
   const requestId = ++loadRequestId
   const store = useGitStore.getState()
   if (!rootDir) {
@@ -128,7 +129,6 @@ export async function loadGitRepo(rootDir: string | null): Promise<void> {
     store.setLoadingStatus(false)
     return
   }
-  if (!isCurrentRoot(rootDir)) return
   store.setLoadingStatus(true)
   store.setLoadError(null)
   try {
@@ -165,9 +165,8 @@ export async function loadGitRepo(rootDir: string | null): Promise<void> {
 
 /** Refresh all mutable repository lists after a debounced watcher event. */
 export async function refreshGitStatus(rootDir: string | null): Promise<void> {
-  if (!rootDir) return
+  if (!rootDir || !isCurrentRoot(rootDir)) return
   const requestId = ++loadRequestId
-  if (!isCurrentRoot(rootDir)) return
   const store = useGitStore.getState()
   store.setLoadError(null)
   try {

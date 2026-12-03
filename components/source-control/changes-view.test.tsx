@@ -291,7 +291,7 @@ describe("ChangesView", () => {
     // Dialog intercepts — nothing discarded yet.
     expect(actions.discard).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByTestId("discard-confirm-action"))
-    expect(actions.discard).toHaveBeenCalledWith(["work.ts"])
+    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], undefined, "/r")
   })
 
   it("confirms before discarding all changes", async () => {
@@ -301,7 +301,7 @@ describe("ChangesView", () => {
     fireEvent.click(screen.getByTestId("group-action-changes-discard-all"))
     expect(actions.discardAll).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByTestId("discard-confirm-action"))
-    expect(actions.discardAll).toHaveBeenCalledWith(true)
+    expect(actions.discardAll).toHaveBeenCalledWith(true, "/r")
   })
 
   it("discards immediately when the confirm pref is off", () => {
@@ -309,8 +309,65 @@ describe("ChangesView", () => {
     const actions = makeActions()
     renderView(actions)
     fireEvent.click(screen.getByTestId("discard-work.ts"))
-    expect(actions.discard).toHaveBeenCalledWith(["work.ts"])
+    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], undefined, "/r")
     expect(screen.queryByTestId("discard-confirm")).not.toBeInTheDocument()
+  })
+
+  it("sends both old and new paths when unstaging a renamed file", () => {
+    const actions = makeActions()
+    const renamedStatus = {
+      ...status,
+      staged: [
+        {
+          path: "after.ts",
+          origPath: "before.ts",
+          status: "renamed" as const,
+          staged: true,
+          group: "staged" as const,
+        },
+      ],
+    }
+    render(
+      <ChangesView
+        rootDir="/r"
+        status={renamedStatus}
+        actions={actions}
+        committing={false}
+        selectedPath={null}
+        onSelectFile={() => {}}
+      />
+    )
+    fireEvent.click(screen.getByTestId("unstage-after.ts"))
+    expect(actions.unstage).toHaveBeenCalledWith(["before.ts", "after.ts"])
+  })
+
+  it("closes a pending discard dialog if rootDir changes", async () => {
+    setConfirmDiscard(true)
+    const actions = makeActions()
+    const { rerender } = render(
+      <ChangesView
+        rootDir="/repo-a"
+        status={status}
+        actions={actions}
+        committing={false}
+        selectedPath={null}
+        onSelectFile={() => {}}
+      />
+    )
+    fireEvent.click(screen.getByTestId("discard-work.ts"))
+    expect(await screen.findByTestId("discard-confirm")).toBeInTheDocument()
+    rerender(
+      <ChangesView
+        rootDir="/repo-b"
+        status={status}
+        actions={actions}
+        committing={false}
+        selectedPath={null}
+        onSelectFile={() => {}}
+      />
+    )
+    expect(screen.queryByTestId("discard-confirm")).not.toBeInTheDocument()
+    expect(actions.discard).not.toHaveBeenCalled()
   })
 
   it("wires every group and file action", async () => {

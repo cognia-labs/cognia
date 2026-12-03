@@ -82,6 +82,7 @@
     "prunable": "可清理",
     "prune": "清理失效工作树",
     "refresh": "刷新环境",
+    "branchChanged": "确认前该工作树检出的分支已变化，已取消移除。",
     "registryProtected": "Registry 所有权已变化，已阻止移除。",
     "remove": "移除工作树",
     "removeDescription": "移除位于 {path} 的关联工作树？",

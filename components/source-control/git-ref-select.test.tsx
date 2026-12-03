@@ -44,4 +44,28 @@ describe("GitRefSelect", () => {
 
     expect(onValueChange).toHaveBeenCalledWith("origin/main")
   })
+
+  it("disambiguates same-name branches and tags using full ref names", () => {
+    const onValueChange = jest.fn()
+    const ambiguous: GitRef[] = [
+      { name: "release", fullName: "refs/heads/release", kind: "branch", targetHash: "111" },
+      { name: "release", fullName: "refs/tags/release", kind: "tag", targetHash: "222" },
+    ]
+    render(
+      <GitRefSelect
+        refs={ambiguous}
+        value={null}
+        onValueChange={onValueChange}
+        placeholder="Pick a ref"
+        ariaLabel="Repository ref"
+        testId="repository-ref"
+      />
+    )
+
+    fireEvent.click(screen.getByTestId("repository-ref"))
+    expect(screen.getByTestId("repository-ref-refs/heads/release")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("repository-ref-refs/tags/release"))
+
+    expect(onValueChange).toHaveBeenCalledWith("refs/tags/release")
+  })
 })

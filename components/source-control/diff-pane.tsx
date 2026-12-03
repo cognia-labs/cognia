@@ -28,15 +28,13 @@ import { motion } from "motion/react"
 import { MessageSquarePlusIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
-import { gitDiffFile, gitReadBlobAtRef } from "@/lib/git/commands"
+import { gitDiffFile } from "@/lib/git/commands"
 import { hunkStats } from "@/lib/git/diff-presentation"
-import { loadFullGitDiff } from "@/lib/git/full-diff"
 import { notifyProjectFileSaved } from "@/lib/files/project-editor-bridge"
 import { joinProjectPath } from "@/hooks/codeserver/use-code-server-project-opener"
 import { hasWorkspaceFsBackend } from "@/lib/files/workspace-backend"
 import {
   isWorkspaceFileConflict,
-  readWorkspaceFile,
   readWorkspaceFileVersioned,
   writeWorkspaceFile,
   writeWorkspaceFileChecked,
@@ -169,8 +167,13 @@ export function DiffPane({
   const fade = useReducedMotionTransition(mobileTransition("fast"))
   const can = actions.can ?? (() => true)
 
-  // The working-tree change row backs the rename-aware review key. Fall back to
-  // a plain modified change when the status row isn't found (e.g. mid-refresh).
+  // The active change row backs rename-aware diff reads and review keys. Fall back
+  // to a plain modified change when the status row isn't found (e.g. mid-refresh).
+  const activeChange = staged
+    ? statusStamp?.staged.find((c) => c.path === path)
+    : (statusStamp?.changes.find((c) => c.path === path) ??
+      statusStamp?.merge.find((c) => c.path === path))
+  const origPath = activeChange?.origPath ?? null
   const change: GitFileChange =
     statusStamp?.changes.find((c) => c.path === path) ??
     statusStamp?.merge.find((c) => c.path === path) ??
@@ -180,19 +183,26 @@ export function DiffPane({
   // re-render the pane so the read below re-enables.
   const key = fileDiffKey(path, staged)
   const cachedDiff = useGitStore((s) => s.diffCache[key])
-  const readKey = `${rootDir}\u0000${key}`
-  const read = useGitRead(readKey, () => gitDiffFile(rootDir, path, staged), {
-    enabled: !cachedDiff,
-    // A status write while this read is out means the file may have moved
-    // again since the read started; restart it so the older answer is never
-    // the one cached.
-    revision: statusStamp,
-    onData: (fresh) => {
-      // Only into the repository it was read from: a read that lands after a
-      // repo switch must not seed the next repository's cache.
-      if (useGitStore.getState().rootDir === rootDir) cacheDiff(key, fresh)
-    },
-  })
+  const readKey = origPath ? `${rootDir}\u0000${key}\u0000${origPath}` : `${rootDir}\u0000${key}`
+  const read = useGitRead(
+    readKey,
+    () =>
+      origPath
+        ? gitDiffFile(rootDir, path, staged, { origPath })
+        : gitDiffFile(rootDir, path, staged),
+    {
+      enabled: !cachedDiff,
+      // A status write while this read is out means the file may have moved
+      // again since the read started; restart it so the older answer is never
+      // the one cached.
+      revision: statusStamp,
+      onData: (fresh) => {
+        // Only into the repository it was read from: a read that lands after a
+        // repo switch must not seed the next repository's cache.
+        if (useGitStore.getState().rootDir === rootDir) cacheDiff(key, fresh)
+      },
+    }
+  )
   const loadingVisible = useDeferredLoading(read.loading, { key: readKey })
 
   const runHunk = useCallback(
@@ -258,12 +268,12 @@ export function DiffPane({
   const loadOmitted = useCallback(async () => {
     const source = loadedDiff
     if (!source?.contentOmitted) return
-    const full = await loadFullGitDiff(source, staged, {
-      readWorkingFile: () => readWorkspaceFile(rootDir, path),
-      readHeadBlob: () => gitReadBlobAtRef(rootDir, "HEAD", path),
+    const full = await gitDiffFile(rootDir, path, staged, {
+      ...(origPath ? { origPath } : {}),
+      includeFullContent: true,
     })
     setFullDiff({ from: source, full })
-  }, [loadedDiff, staged, rootDir, path])
+  }, [loadedDiff, staged, rootDir, path, origPath])
 
   // Editing writes the working tree, so only the working-tree side, and only
   // where a filesystem backend can take the write.
@@ -351,57 +361,74 @@ export function DiffPane({
       </>
     ) : null
 
+  // If a refresh failed while a stale diff is still on screen, surface the
+  // error explicitly and disable patch mutations so stale hunks cannot be applied.
+  const staleError = Boolean(diff && read.error)
+  const activeHunkActions: HunkAction[] = staleError ? [] : hunkActions
+
   const viewer = (
-    <div className="relative h-full min-h-0">
-      {viewerDiff && (
-        <motion.div
-          className="h-full"
-          initial={false}
-          animate={{ opacity: diff ? 1 : 0 }}
-          transition={fade}
-          aria-hidden={diff ? undefined : true}
-          inert={!diff}
-          data-testid="diff-pane-viewer"
-        >
-          <DiffViewer
-            ref={viewerRef}
-            diff={viewerDiff}
-            staged={staged}
-            hunkActions={hunkActions}
-            density={density}
-            toolbarStart={toolbarStart}
-            toolbarEnd={toolbarEnd}
-            onOpenLine={onOpenInEditor ? (line) => onOpenInEditor(path, line) : undefined}
-            edit={edit}
-            onLoadOmitted={loadedDiff?.contentOmitted ? loadOmitted : undefined}
-            onCurrentChange={setCurrentHunk}
+    <div className="relative flex h-full min-h-0 flex-col">
+      {staleError && read.error ? (
+        <div className="shrink-0 border-b bg-destructive/5">
+          <ReadError
+            message={read.error}
+            onRetry={read.retry}
+            className="px-3 py-1.5"
+            testId="diff-stale-error"
           />
-        </motion.div>
-      )}
-      {!diff && (
-        <div
-          className="absolute inset-0 flex flex-col bg-background"
-          data-testid="diff-pane-pending"
-        >
-          {/* The held viewer underneath is faded out and inert, and on the
-              first load there is none, so the pending layer carries its own
-              toolbar: the host's controls (Back, previous / next file) and
-              the new file's name stay put while it loads. */}
-          <DiffToolbar touch={touch} start={toolbarStart} />
-          <div className="relative min-h-0 flex-1">
-            {read.error ? (
-              <ReadError
-                variant="block"
-                message={read.error}
-                onRetry={read.retry}
-                testId="diff-load-error"
-              />
-            ) : loadingVisible ? (
-              <DiffLoading />
-            ) : null}
-          </div>
         </div>
-      )}
+      ) : null}
+      <div className="relative min-h-0 flex-1">
+        {viewerDiff && (
+          <motion.div
+            className="h-full"
+            initial={false}
+            animate={{ opacity: diff ? 1 : 0 }}
+            transition={fade}
+            aria-hidden={diff ? undefined : true}
+            inert={!diff}
+            data-testid="diff-pane-viewer"
+          >
+            <DiffViewer
+              ref={viewerRef}
+              diff={viewerDiff}
+              staged={staged}
+              hunkActions={activeHunkActions}
+              density={density}
+              toolbarStart={toolbarStart}
+              toolbarEnd={toolbarEnd}
+              onOpenLine={onOpenInEditor ? (line) => onOpenInEditor(path, line) : undefined}
+              edit={staleError ? undefined : edit}
+              onLoadOmitted={loadedDiff?.contentOmitted ? loadOmitted : undefined}
+              onCurrentChange={setCurrentHunk}
+            />
+          </motion.div>
+        )}
+        {!diff && (
+          <div
+            className="absolute inset-0 flex flex-col bg-background"
+            data-testid="diff-pane-pending"
+          >
+            {/* The held viewer underneath is faded out and inert, and on the
+                first load there is none, so the pending layer carries its own
+                toolbar: the host's controls (Back, previous / next file) and
+                the new file's name stay put while it loads. */}
+            <DiffToolbar touch={touch} start={toolbarStart} />
+            <div className="relative min-h-0 flex-1">
+              {read.error ? (
+                <ReadError
+                  variant="block"
+                  message={read.error}
+                  onRetry={read.retry}
+                  testId="diff-load-error"
+                />
+              ) : loadingVisible ? (
+                <DiffLoading />
+              ) : null}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   )
 
@@ -422,12 +449,12 @@ export function DiffPane({
       change={change}
       diff={diff}
       onStagePatch={(patch) => actions.stage([], patch)}
-      canStage={can("git_stage")}
+      canStage={!staleError && can("git_stage")}
       onInvalidate={() => invalidateDiff(fileDiffKey(path, staged))}
       collapsed={reviewCollapsed}
       onToggleCollapse={() => setReviewCollapsed((c) => !c)}
       density={density}
-      hunkActions={hunkActions}
+      hunkActions={activeHunkActions}
       currentIndex={currentHunk}
       onReveal={revealHunk}
     />

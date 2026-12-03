@@ -276,12 +276,19 @@ export async function gitStatus(repoPath: string): Promise<GitStatus> {
 export async function gitDiffFile(
   repoPath: string,
   path: string,
-  staged: boolean
+  staged: boolean,
+  options?: { origPath?: string | null; includeFullContent?: boolean }
 ): Promise<GitDiff> {
   if (!hasGitBridge()) {
     return { path, oldContent: "", newContent: "", hunks: [], isBinary: false, language: null }
   }
-  const diff = await transport.call<GitDiff>("git_diff_file", { repoPath, path, staged })
+  const diff = await transport.call<GitDiff>("git_diff_file", {
+    repoPath,
+    path,
+    staged,
+    ...(options?.origPath ? { origPath: options.origPath } : {}),
+    ...(options?.includeFullContent ? { includeFullContent: true } : {}),
+  })
   return { ...diff, language: languageFromPath(diff.path) }
 }
 
@@ -314,7 +321,8 @@ export async function gitDiffRefsFile(
   base: string,
   target: string,
   path: string,
-  via?: GitCallTarget
+  via?: GitCallTarget,
+  origPath?: string | null
 ): Promise<GitDiff> {
   if (!hasGitBridge()) {
     return { path, oldContent: "", newContent: "", hunks: [], isBinary: false, language: null }
@@ -326,6 +334,7 @@ export async function gitDiffRefsFile(
       base,
       target,
       path,
+      ...(origPath ? { origPath } : {}),
     },
     via
   )
@@ -341,10 +350,16 @@ export async function gitDiffStagedAll(repoPath: string): Promise<string> {
 export async function gitLog(
   repoPath: string,
   maxCount: number,
-  skip: number
+  skip: number,
+  startRef?: string
 ): Promise<GitCommit[]> {
   if (!hasGitBridge()) return []
-  return transport.call<GitCommit[]>("git_log", { repoPath, maxCount, skip })
+  return transport.call<GitCommit[]>("git_log", {
+    repoPath,
+    maxCount,
+    skip,
+    ...(startRef ? { startRef } : {}),
+  })
 }
 
 export async function gitFileHistory(
@@ -524,7 +539,8 @@ export async function gitWorktreeRemove(
   path: string,
   force: boolean,
   deleteBranch?: string,
-  hookContext?: WorktreeHookContext
+  hookContext?: WorktreeHookContext,
+  expectedBranchOid?: string
 ): Promise<void> {
   if (!hasGitBridge()) return
   await transport.call("git_worktree_remove", {
@@ -533,6 +549,7 @@ export async function gitWorktreeRemove(
     force,
     deleteBranch: deleteBranch ?? null,
     ...(hookContext ? { hookContext } : {}),
+    ...(expectedBranchOid ? { expectedBranchOid } : {}),
   })
 }
 
@@ -628,6 +645,7 @@ export async function gitPush(
     branch?: string
     setUpstream?: boolean
     forceWithLease?: boolean
+    expectedRemoteOid?: string
   } = {}
 ): Promise<void> {
   if (!hasGitBridge()) return
@@ -637,6 +655,9 @@ export async function gitPush(
     branch: options.branch ?? null,
     setUpstream: options.setUpstream ?? false,
     forceWithLease: options.forceWithLease ?? false,
+    ...(options.expectedRemoteOid !== undefined
+      ? { expectedRemoteOid: options.expectedRemoteOid }
+      : {}),
   })
 }
 
@@ -713,19 +734,43 @@ export async function gitStashPush(
   })
 }
 
-export async function gitStashPop(repoPath: string, index: number): Promise<void> {
+export async function gitStashPop(
+  repoPath: string,
+  index: number,
+  expectedOid?: string
+): Promise<void> {
   if (!hasGitBridge()) return
-  await transport.call("git_stash_pop", { repoPath, index })
+  await transport.call("git_stash_pop", {
+    repoPath,
+    index,
+    ...(expectedOid ? { expectedOid } : {}),
+  })
 }
 
-export async function gitStashApply(repoPath: string, index: number): Promise<void> {
+export async function gitStashApply(
+  repoPath: string,
+  index: number,
+  expectedOid?: string
+): Promise<void> {
   if (!hasGitBridge()) return
-  await transport.call("git_stash_apply", { repoPath, index })
+  await transport.call("git_stash_apply", {
+    repoPath,
+    index,
+    ...(expectedOid ? { expectedOid } : {}),
+  })
 }
 
-export async function gitStashDrop(repoPath: string, index: number): Promise<void> {
+export async function gitStashDrop(
+  repoPath: string,
+  index: number,
+  expectedOid?: string
+): Promise<void> {
   if (!hasGitBridge()) return
-  await transport.call("git_stash_drop", { repoPath, index })
+  await transport.call("git_stash_drop", {
+    repoPath,
+    index,
+    ...(expectedOid ? { expectedOid } : {}),
+  })
 }
 
 export async function gitResolveConflict(
@@ -930,10 +975,17 @@ export async function gitRebaseCommits(repoPath: string, base: string): Promise<
 export async function gitInteractiveRebase(
   repoPath: string,
   base: string,
-  entries: RebaseTodoEntry[]
+  entries: RebaseTodoEntry[],
+  options?: { expectedHead?: string; expectedBase?: string }
 ): Promise<void> {
   if (!hasGitBridge()) return
-  await transport.call("git_interactive_rebase", { repoPath, base, entries })
+  await transport.call("git_interactive_rebase", {
+    repoPath,
+    base,
+    entries,
+    ...(options?.expectedHead ? { expectedHead: options.expectedHead } : {}),
+    ...(options?.expectedBase ? { expectedBase: options.expectedBase } : {}),
+  })
 }
 
 // ── Stacked branches ───────────────────────────────────────────────────────

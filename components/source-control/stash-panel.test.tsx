@@ -56,6 +56,20 @@ describe("StashPanel", () => {
     expect(actions.stashDrop).toHaveBeenCalledWith(0)
   })
 
+  it("forwards immutable stash OIDs when available", () => {
+    const actions = makeActions()
+    const withOids: GitStashEntry[] = [
+      { index: 0, oid: "1111aaaa", message: "WIP on main", branch: "main" },
+    ]
+    render(<StashPanel open onOpenChange={() => {}} stashes={withOids} actions={actions} />)
+    fireEvent.click(screen.getByTestId("stash-pop-0"))
+    expect(actions.stashPop).toHaveBeenCalledWith(0, "1111aaaa")
+    fireEvent.click(screen.getByTestId("stash-apply-0"))
+    expect(actions.stashApply).toHaveBeenCalledWith(0, "1111aaaa")
+    fireEvent.click(screen.getByTestId("stash-drop-0"))
+    expect(actions.stashDrop).toHaveBeenCalledWith(0, "1111aaaa")
+  })
+
   it("shows empty state with no stashes", () => {
     render(<StashPanel open onOpenChange={() => {}} stashes={[]} actions={makeActions()} />)
     expect(screen.getByTestId("stash-panel")).toBeInTheDocument()

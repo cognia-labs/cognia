@@ -83,10 +83,18 @@ export function CommitDetail({
   onInteractiveRebase,
 }: CommitDetailProps) {
   const t = useTranslations("sourceControl")
-  const [confirmHardReset, setConfirmHardReset] = useState(false)
+  const [confirmHardReset, setConfirmHardReset] = useState<{
+    rootDir: string
+    hash: string
+    shortHash: string
+  } | null>(null)
   const [branchDialogOpen, setBranchDialogOpen] = useState(false)
   const [branchName, setBranchName] = useState("")
-  const [confirmCheckout, setConfirmCheckout] = useState(false)
+  const [confirmCheckout, setConfirmCheckout] = useState<{
+    rootDir: string
+    hash: string
+    shortHash: string
+  } | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const cacheDiff = useGitStore((s) => s.cacheDiff)
   const explainEnabled = useSettingsStore(
@@ -94,13 +102,15 @@ export function CommitDetail({
   )
   const can = actions?.can ?? (() => true)
 
-  // Reset the selection when the displayed commit changes — done in render via
-  // a previous-value guard rather than an effect (react-hooks/set-state-in-effect).
+  // Reset the selection and pending confirmations when the displayed commit or repo changes —
+  // done in render via a previous-value guard rather than an effect (react-hooks/set-state-in-effect).
   const commitKey = `${rootDir}\n${commit.hash}`
   const [prevCommitKey, setPrevCommitKey] = useState(commitKey)
   if (prevCommitKey !== commitKey) {
     setPrevCommitKey(commitKey)
     setSelected(null)
+    if (confirmCheckout !== null) setConfirmCheckout(null)
+    if (confirmHardReset !== null) setConfirmHardReset(null)
   }
 
   // The commit's files, keyed by repository + sha, so a newly picked commit
@@ -209,7 +219,11 @@ export function CommitDetail({
                   <DropdownMenuItem
                     onSelect={(e) => {
                       e.preventDefault()
-                      setConfirmCheckout(true)
+                      setConfirmCheckout({
+                        rootDir,
+                        hash: commit.hash,
+                        shortHash: commit.shortHash,
+                      })
                     }}
                     disabled={!can("git_checkout_branch")}
                     data-testid="commit-checkout"
@@ -240,7 +254,11 @@ export function CommitDetail({
                   className="text-destructive"
                   onSelect={(e) => {
                     e.preventDefault()
-                    setConfirmHardReset(true)
+                    setConfirmHardReset({
+                      rootDir,
+                      hash: commit.hash,
+                      shortHash: commit.shortHash,
+                    })
                   }}
                   disabled={!can("git_reset")}
                   data-testid="reset-hard"
@@ -299,13 +317,21 @@ export function CommitDetail({
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={confirmCheckout} onOpenChange={setConfirmCheckout}>
+      <AlertDialog
+        open={confirmCheckout !== null}
+        onOpenChange={(open) => !open && setConfirmCheckout(null)}
+      >
         <AlertDialogContent data-testid="checkout-commit-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("commitDetail.checkoutCommitTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("commitDetail.checkoutCommitDescription")}
             </AlertDialogDescription>
+            {confirmCheckout ? (
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {confirmCheckout.shortHash}
+              </p>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("reset.cancel")}</AlertDialogCancel>
@@ -313,9 +339,10 @@ export function CommitDetail({
               onClick={(event) => {
                 event.preventDefault()
                 const checkout = actions?.checkout
-                if (!checkout) return
-                void checkout(commit.hash).then((failure) => {
-                  if (!failure) setConfirmCheckout(false)
+                const target = confirmCheckout
+                if (!checkout || !target) return
+                void checkout(target.hash, target.rootDir).then((failure) => {
+                  if (!failure) setConfirmCheckout(null)
                 })
               }}
               disabled={!can("git_checkout_branch")}
@@ -327,21 +354,32 @@ export function CommitDetail({
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={confirmHardReset} onOpenChange={setConfirmHardReset}>
+      <AlertDialog
+        open={confirmHardReset !== null}
+        onOpenChange={(open) => !open && setConfirmHardReset(null)}
+      >
         <AlertDialogContent data-testid="reset-hard-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("reset.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("reset.confirmDescription")}</AlertDialogDescription>
+            {confirmHardReset ? (
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {confirmHardReset.shortHash}
+              </p>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("reset.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={(event) => {
                 event.preventDefault()
-                if (!actions) return
-                void actions.reset("hard" as GitResetMode, commit.hash).then((failure) => {
-                  if (!failure) setConfirmHardReset(false)
-                })
+                const target = confirmHardReset
+                if (!actions || !target) return
+                void actions
+                  .reset("hard" as GitResetMode, target.hash, target.rootDir)
+                  .then((failure) => {
+                    if (!failure) setConfirmHardReset(null)
+                  })
               }}
               disabled={!can("git_reset")}
               data-testid="reset-hard-confirm-action"

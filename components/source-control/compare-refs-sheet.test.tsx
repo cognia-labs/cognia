@@ -61,24 +61,51 @@ describe("CompareRefsSheet", () => {
     expect(refsMock).not.toHaveBeenCalled()
   })
 
-  it("lists changed files once both refs are picked", async () => {
+  it("lists changed files once both refs are picked using their pinned SHAs", async () => {
     render(<CompareRefsSheet open onOpenChange={() => {}} rootDir="/r" />)
     await waitFor(() => expect(refsMock).toHaveBeenCalled())
     await pickBoth()
-    await waitFor(() => expect(filesMock).toHaveBeenCalledWith("/r", "main", "feature"))
+    await waitFor(() => expect(filesMock).toHaveBeenCalledWith("/r", "aaa", "bbb"))
     expect(await screen.findByTestId("compare-file-src/a.ts")).toBeInTheDocument()
   })
 
-  it("renders the diff for a selected file", async () => {
+  it("renders the diff for a selected file against the same pinned SHAs", async () => {
     render(<CompareRefsSheet open onOpenChange={() => {}} rootDir="/r" />)
     await waitFor(() => expect(refsMock).toHaveBeenCalled())
     await pickBoth()
     fireEvent.click(await screen.findByTestId("compare-file-src/a.ts"))
-    await waitFor(() =>
-      expect(fileDiffMock).toHaveBeenCalledWith("/r", "main", "feature", "src/a.ts")
-    )
+    await waitFor(() => expect(fileDiffMock).toHaveBeenCalledWith("/r", "aaa", "bbb", "src/a.ts"))
     await waitFor(() =>
       expect(screen.getByTestId("diff-viewer-stub")).toHaveAttribute("data-has-diff", "yes")
+    )
+  })
+
+  it("forwards origPath for renamed files in the compare diff", async () => {
+    filesMock.mockResolvedValue([
+      {
+        path: "src/new.ts",
+        origPath: "src/old.ts",
+        status: "renamed",
+        staged: false,
+        group: "changes",
+      },
+    ])
+    render(<CompareRefsSheet open onOpenChange={() => {}} rootDir="/r" />)
+    await waitFor(() => expect(refsMock).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId("compare-base"))
+    fireEvent.click(await screen.findByTestId("compare-base-main"))
+    fireEvent.click(screen.getByTestId("compare-target"))
+    fireEvent.click(await screen.findByTestId("compare-target-feature"))
+    fireEvent.click(await screen.findByTestId("compare-file-src/new.ts"))
+    await waitFor(() =>
+      expect(fileDiffMock).toHaveBeenCalledWith(
+        "/r",
+        "aaa",
+        "bbb",
+        "src/new.ts",
+        undefined,
+        "src/old.ts"
+      )
     )
   })
 

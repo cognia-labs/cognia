@@ -102,7 +102,12 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
   const [name, setName] = useState("")
   // A `branch -d` that git refused as unmerged. Escalating to `-D` is a
   // different, destructive decision, so it is asked rather than retried.
-  const [forceDelete, setForceDelete] = useState<string | null>(null)
+  const [forceDelete, setForceDelete] = useState<{ branch: string; rootDir: string } | null>(null)
+  const [prevPickerRoot, setPrevPickerRoot] = useState(rootDir)
+  if (prevPickerRoot !== rootDir) {
+    setPrevPickerRoot(rootDir)
+    if (forceDelete !== null) setForceDelete(null)
+  }
   // Memoised, not inline: `primaryDisabled` closes over it, and a fresh
   // fallback identity every render would rebuild that callback each time.
   const can = useMemo(() => actions.can ?? (() => true), [actions])
@@ -186,9 +191,12 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
   }
 
   const requestDelete = (branchName: string) => {
+    const targetRoot = rootDir
     void actions.deleteBranch(branchName, false).then((failure) => {
       // Git refuses an unmerged branch. That is a question, not a dead end.
-      if (failure?.kind === "branchNotFullyMerged") setForceDelete(branchName)
+      if (failure?.kind === "branchNotFullyMerged") {
+        setForceDelete({ branch: branchName, rootDir: targetRoot ?? "" })
+      }
     })
   }
 
@@ -284,7 +292,7 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
           <AlertDialogHeader>
             <AlertDialogTitle>{t("branches.forceDeleteTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("branches.forceDeleteDescription", { name: forceDelete ?? "" })}
+              {t("branches.forceDeleteDescription", { name: forceDelete?.branch ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -294,7 +302,11 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
               onClick={() => {
                 const target = forceDelete
                 setForceDelete(null)
-                if (target) void actions.deleteBranch(target, true)
+                if (target) {
+                  void (target.rootDir
+                    ? actions.deleteBranch(target.branch, true, target.rootDir)
+                    : actions.deleteBranch(target.branch, true))
+                }
               }}
               data-testid="branch-force-delete-action"
             >

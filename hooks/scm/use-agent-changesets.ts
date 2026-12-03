@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { normalizeFsPath } from "@/lib/files/permissions"
+import { isRemoteGitTarget } from "@/lib/git/target"
 import { createScmHost, scmErrorCode, type ScmHost } from "@/lib/scm/host"
 import type { IntegrateChangesetsInput } from "@/lib/scm/integration/orchestrator"
 import { approveChangeset, requestChangesetChanges } from "@/lib/scm/review/review-changeset"
@@ -53,24 +54,39 @@ export function useAgentChangesets({
         : { scope, changesets: [], integrations: [], loading: true }
     )
     try {
+      const remoteTarget = isRemoteGitTarget(rootDir)
       const [allChangesets, allIntegrations] = await Promise.all([
-        host.listChangesets(),
-        host.listIntegrations(),
+        remoteTarget ? host.listChangesets({ repoCommonDir: rootDir }) : host.listChangesets(),
+        remoteTarget ? host.listIntegrations({ repoCommonDir: rootDir }) : host.listIntegrations(),
       ])
       if (!session.active || request !== session.request) return
-      const root = normalizeFsPath(rootDir)
-      const changesets = allChangesets.filter(
-        (item) => root && normalizeFsPath(item.sourceRoot) === root
-      )
-      const repos = new Set(changesets.map((item) => normalizeFsPath(item.repoCommonDir)))
-      setSnapshot({
-        scope,
-        changesets,
-        integrations: allIntegrations.filter((run) =>
-          repos.has(normalizeFsPath(run.repoCommonDir))
-        ),
-        loading: false,
-      })
+      if (remoteTarget) {
+        const changesets = allChangesets.filter(
+          (item) => item.sourceRoot === rootDir || item.repoCommonDir === rootDir
+        )
+        const repos = new Set(changesets.map((item) => item.repoCommonDir))
+        repos.add(rootDir)
+        setSnapshot({
+          scope,
+          changesets,
+          integrations: allIntegrations.filter((run) => repos.has(run.repoCommonDir)),
+          loading: false,
+        })
+      } else {
+        const root = normalizeFsPath(rootDir)
+        const changesets = allChangesets.filter(
+          (item) => root && normalizeFsPath(item.sourceRoot) === root
+        )
+        const repos = new Set(changesets.map((item) => normalizeFsPath(item.repoCommonDir)))
+        setSnapshot({
+          scope,
+          changesets,
+          integrations: allIntegrations.filter((run) =>
+            repos.has(normalizeFsPath(run.repoCommonDir))
+          ),
+          loading: false,
+        })
+      }
       setFailure((previous) =>
         previous?.scope === scope && previous.kind === "action" ? previous : null
       )

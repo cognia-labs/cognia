@@ -26,6 +26,8 @@ interface DiscardConfirmDialogProps {
   onConfirm: () => void
   /** File name when discarding a single file; null/undefined for discard-all. */
   fileName?: string | null
+  /** Bound repository/branch summary shown in the confirmation prompt. */
+  targetSummary?: string | null
 }
 
 export function DiscardConfirmDialog({
@@ -33,6 +35,7 @@ export function DiscardConfirmDialog({
   onOpenChange,
   onConfirm,
   fileName,
+  targetSummary,
 }: DiscardConfirmDialogProps) {
   const t = useTranslations("sourceControl")
   return (
@@ -43,6 +46,14 @@ export function DiscardConfirmDialog({
           <AlertDialogDescription>
             {fileName ? t("discard.confirmFile", { file: fileName }) : t("discard.confirmAll")}
           </AlertDialogDescription>
+          {targetSummary ? (
+            <p
+              className="truncate font-mono text-xs text-muted-foreground"
+              data-testid="discard-confirm-target"
+            >
+              {targetSummary}
+            </p>
+          ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>

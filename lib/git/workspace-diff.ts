@@ -23,7 +23,12 @@ import type { GitDiff, GitStatus } from "@/types/git"
 export interface WorkspaceDiffReaderDeps {
   isRepo: (repoPath: string) => Promise<boolean>
   status: (repoPath: string) => Promise<GitStatus>
-  diffFile: (repoPath: string, path: string, staged: boolean) => Promise<GitDiff>
+  diffFile: (
+    repoPath: string,
+    path: string,
+    staged: boolean,
+    options?: { origPath?: string | null; includeFullContent?: boolean }
+  ) => Promise<GitDiff>
 }
 
 export interface WorkspaceDiffSnapshot {
@@ -83,15 +88,21 @@ export async function readWorkspaceDiff(
   const sections: string[] = []
   let fileCount = 0
   for (const file of files) {
-    const staged = file.changes.some((change) => change.staged)
-    const unstaged = file.changes.some((change) => !change.staged)
+    const stagedChange = file.changes.find((change) => change.staged)
+    const unstagedChange = file.changes.find((change) => !change.staged)
     const fileSections: string[] = []
-    if (staged) {
-      const patch = patchOf(await deps.diffFile(root, file.path, true))
+    if (stagedChange) {
+      const stagedDiff = stagedChange.origPath
+        ? await deps.diffFile(root, file.path, true, { origPath: stagedChange.origPath })
+        : await deps.diffFile(root, file.path, true)
+      const patch = patchOf(stagedDiff)
       if (patch) fileSections.push(`# ${file.path} (staged)\n${patch}`)
     }
-    if (unstaged) {
-      const patch = patchOf(await deps.diffFile(root, file.path, false))
+    if (unstagedChange) {
+      const unstagedDiff = unstagedChange.origPath
+        ? await deps.diffFile(root, file.path, false, { origPath: unstagedChange.origPath })
+        : await deps.diffFile(root, file.path, false)
+      const patch = patchOf(unstagedDiff)
       if (patch) fileSections.push(`# ${file.path}\n${patch}`)
     }
     if (fileSections.length > 0) {

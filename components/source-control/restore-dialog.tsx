@@ -38,36 +38,48 @@ export function RestoreDialog({ rootDir, path, onOpenChange, actions }: RestoreD
   const [source, setSource] = useState("HEAD")
   const can = actions.can ?? (() => true)
 
-  // Reset the source to HEAD when a new file opens — done in render via a
-  // previous-value guard (not an effect) to avoid set-state-in-effect.
+  // Reset the source to HEAD when a new file opens, and capture the repo root
+  // this confirmation belongs to so switching repos closes/blocks the dialog.
   const [prevPath, setPrevPath] = useState(path)
+  const [boundRootDir, setBoundRootDir] = useState(rootDir)
   if (prevPath !== path) {
     setPrevPath(path)
+    setBoundRootDir(rootDir)
     setSource("HEAD")
   }
+  const rootChanged = path !== null && boundRootDir !== rootDir
 
   // Suggestions for the source field. The field takes any commit-ish, so a
   // failed read costs the suggestions, not the restore, and says so.
   const refsRead = useGitRead(`${rootDir}\u0000refs`, () => gitRefs(rootDir), {
-    enabled: path !== null,
+    enabled: path !== null && !rootChanged,
   })
   const refs = refsRead.data ?? []
 
   const doRestore = useCallback(async () => {
-    if (!path) return
-    const failure = await actions.restore([path], false, source.trim() || "HEAD")
+    if (!path || rootChanged) {
+      onOpenChange(false)
+      return
+    }
+    const failure = await actions.restore([path], false, source.trim() || "HEAD", boundRootDir)
     if (failure) return
     onOpenChange(false)
-  }, [path, source, actions, onOpenChange])
+  }, [path, rootChanged, source, actions, boundRootDir, onOpenChange])
 
   return (
-    <Dialog open={path !== null} onOpenChange={onOpenChange}>
+    <Dialog open={path !== null && !rootChanged} onOpenChange={onOpenChange}>
       <DialogContent data-testid="restore-dialog">
         <DialogHeader>
           <DialogTitle>{t("restore.title")}</DialogTitle>
           <DialogDescription className="truncate">
             {t("restore.description", { path: path ?? "" })}
           </DialogDescription>
+          <p
+            className="truncate font-mono text-xs text-muted-foreground"
+            data-testid="restore-target-root"
+          >
+            {boundRootDir}
+          </p>
         </DialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor="restore-source">{t("restore.source")}</Label>
@@ -82,7 +94,7 @@ export function RestoreDialog({ rootDir, path, onOpenChange, actions }: RestoreD
           <datalist id="restore-source-refs">
             <option value="HEAD" />
             {refs.map((r) => (
-              <option key={`${r.kind}:${r.name}`} value={r.name} />
+              <option key={r.fullName ?? `${r.kind}:${r.name}`} value={r.name} />
             ))}
           </datalist>
           {refsRead.error ? (

@@ -243,20 +243,41 @@ describe("SyncToolbar", () => {
       expect(actions.fetch).toHaveBeenCalledWith({ prune: true })
     })
 
-    it("force pushes behind a confirm dialog (with lease)", async () => {
-      setStatus({}) // has an upstream → force push is enabled
+    it("force pushes behind a confirm dialog bound to the captured upstream OID and repo", async () => {
+      act(() => useGitStore.setState({ rootDir: "/r" }))
+      setStatus({ upstreamOid: "deadbeef1234567890" }) // has an upstream → force push is enabled
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
       await openSyncMenu(user)
       await user.click(await screen.findByTestId("more-force-push"))
-      // Guarded — nothing pushed until confirmed.
+      // Guarded — nothing pushed until confirmed, and target summary is visible.
       expect(actions.push).not.toHaveBeenCalled()
+      expect(screen.getByTestId("force-push-confirm-target")).toHaveTextContent("deadbee")
       await user.click(await screen.findByTestId("force-push-confirm-action"))
-      expect(actions.push).toHaveBeenCalledWith({ forceWithLease: true })
+      expect(actions.push).toHaveBeenCalledWith({
+        forceWithLease: true,
+        expectedRemoteOid: "deadbeef1234567890",
+        expectedRootDir: "/r",
+      })
+    })
+
+    it("closes the force-push confirmation when the repository switches underneath it", async () => {
+      act(() => useGitStore.setState({ rootDir: "/r1" }))
+      setStatus({ upstreamOid: "deadbeef1234567890" })
+      const user = userEvent.setup()
+      const actions = makeActions()
+      renderToolbar(actions)
+      await openSyncMenu(user)
+      await user.click(await screen.findByTestId("more-force-push"))
+      expect(screen.getByTestId("force-push-confirm")).toBeInTheDocument()
+      act(() => useGitStore.setState({ rootDir: "/r2" }))
+      expect(screen.queryByTestId("force-push-confirm")).not.toBeInTheDocument()
+      expect(actions.push).not.toHaveBeenCalled()
     })
 
     it("force pushes immediately when its confirm pref is off", async () => {
+      act(() => useGitStore.setState({ rootDir: "/r" }))
       setStatus({})
       setPanelPrefs({ confirmForcePush: false })
       const user = userEvent.setup()
@@ -264,7 +285,10 @@ describe("SyncToolbar", () => {
       renderToolbar(actions)
       await openSyncMenu(user)
       await user.click(await screen.findByTestId("more-force-push"))
-      expect(actions.push).toHaveBeenCalledWith({ forceWithLease: true })
+      expect(actions.push).toHaveBeenCalledWith({
+        forceWithLease: true,
+        expectedRootDir: "/r",
+      })
     })
 
     it("disables force push when the branch has no upstream", async () => {
@@ -376,6 +400,7 @@ describe("SyncToolbar", () => {
     })
 
     it("confirms before discarding all", async () => {
+      act(() => useGitStore.setState({ rootDir: "/r" }))
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
@@ -386,7 +411,7 @@ describe("SyncToolbar", () => {
       expect(screen.getByTestId("discard-confirm")).toHaveTextContent(/untracked files/i)
       await user.click(await screen.findByTestId("discard-confirm-action"))
       // Same meaning as the Changes group's "Discard All": untracked included.
-      expect(actions.discardAll).toHaveBeenCalledWith(true)
+      expect(actions.discardAll).toHaveBeenCalledWith(true, "/r")
     })
   })
 

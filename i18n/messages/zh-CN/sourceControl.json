@@ -125,7 +125,14 @@
   "conflicts": {
     "acceptBoth": "保留双方更改",
     "acceptOurs": "采用当前更改",
-    "acceptTheirs": "采用传入更改"
+    "acceptOursDelete": "采用当前更改（删除）",
+    "acceptTheirs": "采用传入更改",
+    "acceptTheirsDelete": "采用传入更改（删除）",
+    "binaryNotice": "二进制文件冲突——请选择当前或传入版本，不支持文本合并。",
+    "editMerged": "编辑合并结果",
+    "oursDeletedNotice": "当前分支删除了此文件，而传入分支修改了它。",
+    "saveMerged": "保存合并结果",
+    "theirsDeletedNotice": "传入分支删除了此文件，而当前分支修改了它。"
   },
   "desktopOnly": {
     "description": "源代码管理需要访问本地文件系统，仅在桌面应用中可用。",
@@ -190,7 +197,10 @@
     "noRepo": "未绑定仓库——请先打开一个文件夹",
     "pullFailed": "拉取失败：{message}",
     "pushFailed": "推送失败：{message}",
-    "refreshFailed": "仓库操作已完成，但状态刷新失败"
+    "refreshFailed": "仓库操作已完成，但状态刷新失败",
+    "repoChanged": "确认前仓库已切换，已取消操作",
+    "syncPushFailed": "已拉取最新更改，但推送失败：{message}",
+    "syncPushFailedFallback": "远端拒绝了推送"
   },
   "explain": {
     "button": "解释",
@@ -242,6 +252,7 @@
     "description": "重排、改写、压缩或丢弃提交，然后应用。",
     "empty": "没有可变基的提交",
     "fromHere": "从此处交互式变基…",
+    "mergeUnsupported": "此范围包含合并提交，交互式变基仅支持线性历史。",
     "moveDown": "下移",
     "moveUp": "上移",
     "rewordPlaceholder": "新的提交信息",

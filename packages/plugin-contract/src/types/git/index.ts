@@ -21,6 +21,10 @@ export interface GitFileChange {
 export interface GitStatus {
   branch: string | null
   upstream: string | null
+  /** Commit OID of the upstream tracking ref when status was read. */
+  upstreamOid?: string | null
+  /** Default remote that publishing the current branch will target. */
+  publishRemote?: string | null
   ahead: number
   behind: number
   staged: GitFileChange[]
@@ -96,6 +100,8 @@ export interface GitBranch {
 
 export interface GitStashEntry {
   index: number
+  /** Immutable stash commit OID so pop/apply/drop never target a shifted slot. */
+  oid?: string
   message: string
   branch: string | null
 }
@@ -116,11 +122,17 @@ export interface GitWorktree {
   isMain: boolean
 }
 
+export type ConflictSideState = "text" | "binary" | "absent"
+
 export interface GitConflict {
   path: string
   ours: string
   theirs: string
   base: string | null
+  oursState?: ConflictSideState
+  theirsState?: ConflictSideState
+  baseState?: ConflictSideState
+  isBinary?: boolean
 }
 
 export interface GitCommit {
@@ -159,6 +171,8 @@ export type GitRefKind = "branch" | "remoteBranch" | "tag" | "head"
 
 export interface GitRef {
   name: string
+  /** Full unambiguous ref name (`refs/heads/...`, `refs/tags/...`, `refs/remotes/...`, or `HEAD`). */
+  fullName?: string
   kind: GitRefKind
   /** Commit the ref points at (annotated tags / symbolic refs peeled). */
   targetHash: string
@@ -229,6 +243,9 @@ export interface GitRepoState {
 export interface AheadBehind {
   ahead: number
   behind: number
+  pulled?: boolean
+  pushed?: boolean
+  pushError?: string | null
 }
 
 export type ConflictSide = "ours" | "theirs"
@@ -484,13 +501,35 @@ export function isWorkingDiffKey(key: string): boolean {
 
 /** Narrow an unknown thrown value to a structured `GitErrorPayload` when possible. */
 export function asGitError(err: unknown): GitErrorPayload | null {
-  if (
-    typeof err === "object" &&
-    err !== null &&
-    "kind" in err &&
-    typeof (err as { kind: unknown }).kind === "string"
-  ) {
+  if (typeof err !== "object" || err === null) return null
+  if ("kind" in err && typeof (err as { kind: unknown }).kind === "string") {
     return err as GitErrorPayload
+  }
+  // Companion HTTP/WebRTC transports carry typed Git errors in `details.gitError`
+  // and/or `code = "git:<kind>"` so paired clients share desktop recovery flows.
+  const record = err as {
+    code?: unknown
+    message?: unknown
+    details?: { gitError?: unknown } | null
+  }
+  if (
+    record.details &&
+    typeof record.details === "object" &&
+    record.details.gitError &&
+    typeof record.details.gitError === "object" &&
+    "kind" in record.details.gitError &&
+    typeof (record.details.gitError as { kind: unknown }).kind === "string"
+  ) {
+    return record.details.gitError as GitErrorPayload
+  }
+  if (typeof record.code === "string" && record.code.startsWith("git:")) {
+    const kind = record.code.slice("git:".length) as GitErrorKind
+    if (kind.length > 0) {
+      return {
+        kind,
+        ...(typeof record.message === "string" ? { detail: record.message } : {}),
+      }
+    }
   }
   return null
 }

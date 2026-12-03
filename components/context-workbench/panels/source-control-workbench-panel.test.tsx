@@ -108,6 +108,22 @@ jest.mock("@/components/source-control/status-decoration", () => ({
   }),
 }))
 
+// Mock GitIdentityDialog
+jest.mock("@/components/source-control/git-identity-dialog", () => ({
+  GitIdentityDialog: ({
+    open,
+    onSaved,
+  }: {
+    open: boolean
+    onSaved?: () => Promise<void> | void
+  }) =>
+    open ? (
+      <div data-testid="git-identity-dialog-mock">
+        <button data-testid="identity-save-retry" onClick={() => void onSaved?.()} />
+      </div>
+    ) : null,
+}))
+
 // Mock ScrollArea
 jest.mock("@/components/ui/scroll-area", () => ({
   ScrollArea: ({ children, className }: { children: React.ReactNode; className?: string }) => (
@@ -280,5 +296,66 @@ describe("SourceControlWorkbenchPanel", () => {
     expect(screen.getByText("Open full source control")).toBeInTheDocument()
     const link = screen.getByText("Open full source control").closest("a")
     expect(link).toHaveAttribute("href", "/source-control")
+  })
+
+  it("keeps the commit draft when commit fails and opens GitIdentityDialog on identityRequired", async () => {
+    mockGitState.status = {
+      branch: "main",
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      staged: [
+        { path: "src/app.ts", origPath: null, status: "modified", staged: true, group: "staged" },
+      ],
+      changes: [],
+      merge: [],
+      isRebasing: false,
+      isMerging: false,
+    }
+    mockGitState.commitDraft = { "/project": "fix: preserve draft" }
+    mockActions.commit.mockResolvedValueOnce({ kind: "commandFailed", detail: "hook failed" })
+
+    render(<SourceControlWorkbenchPanel />)
+    fireEvent.click(screen.getByText("Commit"))
+    await Promise.resolve()
+    expect(mockGitState.setCommitDraft).not.toHaveBeenCalled()
+
+    mockActions.commit
+      .mockResolvedValueOnce({ kind: "identityRequired", detail: "Author identity unknown" })
+      .mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByText("Commit"))
+    expect(await screen.findByTestId("git-identity-dialog-mock")).toBeInTheDocument()
+    expect(mockGitState.setCommitDraft).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("identity-save-retry"))
+    await Promise.resolve()
+    expect(mockActions.commit).toHaveBeenLastCalledWith("fix: preserve draft")
+    expect(mockGitState.setCommitDraft).toHaveBeenCalledWith("/project", "")
+  })
+
+  it("passes both old and new paths when unstaging a renamed file", () => {
+    mockGitState.status = {
+      branch: "main",
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      staged: [
+        {
+          path: "src/new.ts",
+          origPath: "src/old.ts" as unknown as null,
+          status: "renamed",
+          staged: true,
+          group: "staged",
+        },
+      ],
+      changes: [],
+      merge: [],
+      isRebasing: false,
+      isMerging: false,
+    }
+    render(<SourceControlWorkbenchPanel />)
+    const row = screen.getByTestId("change-row-src/new.ts")
+    fireEvent.click(row.querySelector("button")!)
+    expect(mockActions.unstage).toHaveBeenCalledWith(["src/old.ts", "src/new.ts"])
   })
 })

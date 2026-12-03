@@ -482,6 +482,8 @@ export function WorkspaceEnvironmentList({
   const confirmRemove = async () => {
     if (!removeTarget) return
     const target = removeTarget
+    const confirmedBranch = deleteBranch ? target.branch : null
+    const confirmedHead = deleteBranch ? target.head : null
     await run(target.environmentId, async () => {
       const currentRows = await listWorkspaceEnvironments(rootDir)
       setRows(currentRows)
@@ -492,17 +494,33 @@ export function WorkspaceEnvironmentList({
         setRemoveTarget(null)
         throw new Error(t("registryProtected"))
       }
-      await runGitUserAction("git_worktree_remove", () =>
-        gitWorktreeRemove(
-          rootDir ?? current.sourceRoot,
-          current.path,
-          forceRemove,
-          deleteBranch ? (current.branch ?? undefined) : undefined,
-          { source: "worktree-panel", ownerType: "user", reason: "user" }
+      if (confirmedBranch && current.branch !== confirmedBranch) {
+        setRemoveTarget(null)
+        throw new Error(t("branchChanged"))
+      }
+      try {
+        await runGitUserAction("git_worktree_remove", () =>
+          confirmedHead
+            ? gitWorktreeRemove(
+                rootDir ?? current.sourceRoot,
+                current.path,
+                forceRemove,
+                confirmedBranch ?? undefined,
+                { source: "worktree-panel", ownerType: "user", reason: "user" },
+                confirmedHead
+              )
+            : gitWorktreeRemove(
+                rootDir ?? current.sourceRoot,
+                current.path,
+                forceRemove,
+                confirmedBranch ?? undefined,
+                { source: "worktree-panel", ownerType: "user", reason: "user" }
+              )
         )
-      )
-      setRemoveTarget(null)
-      await load()
+      } finally {
+        setRemoveTarget(null)
+        await load()
+      }
     })
   }
 
@@ -1424,7 +1442,17 @@ export function WorkspaceEnvironmentList({
                 disabled={!removeTarget?.branch}
                 onCheckedChange={(checked) => setDeleteBranch(Boolean(checked))}
               />
-              <span>{t("deleteBranch")}</span>
+              <span className="flex flex-col">
+                <span>{t("deleteBranch")}</span>
+                {removeTarget?.branch ? (
+                  <span
+                    className="font-mono text-xs text-muted-foreground"
+                    data-testid="remove-worktree-branch-name"
+                  >
+                    {removeTarget.branch}
+                  </span>
+                ) : null}
+              </span>
             </label>
           </div>
           <AlertDialogFooter>

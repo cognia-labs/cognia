@@ -1278,10 +1278,12 @@
     "verificationTokenRequired": "Verification Token is required.",
     "webSessions": {
       "actionFailed": "Action failed: {reason}",
-      "description": "Feishu web sessions the companion has forwarded an entry intent for. The companion keeps sessions stateless, so this ledger is the only record of who holds one. Read-only — disable the principal above to cut someone off.",
+      "description": "Feishu web sessions the Host has recorded for entry intents. Revoking a session blocks further H5 intents for that token; disabling the principal above cuts off every session for that person.",
       "empty": "No web session has been seen yet.",
       "prune": "Prune old rows",
       "pruned": "Removed {count} expired row(s).",
+      "refresh": "Refresh",
+      "revoke": "Revoke",
       "seenAt": "Last seen {at}",
       "state": {
         "expired": "Expired",

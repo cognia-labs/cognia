@@ -254,7 +254,7 @@ describe("CommitDetail", () => {
     // Not reset yet — confirmation dialog is shown.
     expect(reset).not.toHaveBeenCalled()
     await user.click(await screen.findByTestId("reset-hard-confirm-action"))
-    expect(reset).toHaveBeenCalledWith("hard", commit.hash)
+    expect(reset).toHaveBeenCalledWith("hard", commit.hash, "/r")
   })
 
   it("creates a branch from the commit via the dialog", async () => {
@@ -299,7 +299,7 @@ describe("CommitDetail", () => {
     // Not checked out yet — confirmation dialog is shown.
     expect(checkout).not.toHaveBeenCalled()
     await user.click(await screen.findByTestId("checkout-commit-confirm-action"))
-    expect(checkout).toHaveBeenCalledWith(commit.hash)
+    expect(checkout).toHaveBeenCalledWith(commit.hash, "/r")
   })
 
   it("keeps the checkout confirmation open after a failed checkout", async () => {

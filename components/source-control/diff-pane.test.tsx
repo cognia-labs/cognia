@@ -660,29 +660,50 @@ describe("DiffPane editing and whole-file loading", () => {
     expect(writeWorkspaceFile).toHaveBeenCalledWith("/r", "a.ts", "mine\n")
   })
 
-  it("rebuilds an omitted diff's texts from the working file and its hunks", async () => {
-    gitDiffFileMock.mockResolvedValue({
-      path: "a.ts",
-      oldContent: "",
-      newContent: "",
-      contentOmitted: true,
-      isBinary: false,
-      hunks: [
-        {
-          header: "@@ -1 +1 @@",
-          oldStart: 1,
-          oldLines: 1,
-          newStart: 1,
-          newLines: 1,
-          patch: "P",
-          lines: [
-            { kind: "del", content: "old\n" },
-            { kind: "add", content: "new\n" },
-          ],
-        },
-      ],
-    })
-    readWorkspaceFile.mockResolvedValue("new\n")
+  it("loads an omitted diff's full texts atomically via gitDiffFile", async () => {
+    gitDiffFileMock
+      .mockResolvedValueOnce({
+        path: "a.ts",
+        oldContent: "",
+        newContent: "",
+        contentOmitted: true,
+        isBinary: false,
+        hunks: [
+          {
+            header: "@@ -1 +1 @@",
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            patch: "P",
+            lines: [
+              { kind: "del", content: "old\n" },
+              { kind: "add", content: "new\n" },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        path: "a.ts",
+        oldContent: "old\n",
+        newContent: "new\n",
+        contentOmitted: false,
+        isBinary: false,
+        hunks: [
+          {
+            header: "@@ -1 +1 @@",
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            patch: "P",
+            lines: [
+              { kind: "del", content: "old\n" },
+              { kind: "add", content: "new\n" },
+            ],
+          },
+        ],
+      })
     render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={makeActions()} />)
     await act(async () => {
       fireEvent.click(await screen.findByTestId("stub-load-omitted"))
@@ -690,10 +711,69 @@ describe("DiffPane editing and whole-file loading", () => {
     await waitFor(() =>
       expect(screen.getByTestId("diff-viewer-stub")).toHaveAttribute("data-omitted", "false")
     )
-    expect(readWorkspaceFile).toHaveBeenCalledWith("/r", "a.ts")
+    expect(gitDiffFileMock).toHaveBeenLastCalledWith("/r", "a.ts", false, {
+      includeFullContent: true,
+    })
+    expect(readWorkspaceFile).not.toHaveBeenCalled()
     expect(gitReadBlobAtRef).not.toHaveBeenCalled()
     expect(screen.getByTestId("diff-viewer-stub")).toHaveAttribute("data-old", "old\n")
     expect(screen.getByTestId("diff-viewer-stub")).toHaveAttribute("data-new", "new\n")
+  })
+
+  it("shows an inline stale-diff error banner and disables hunk actions when refresh fails", async () => {
+    useGitStore.setState({
+      rootDir: "/r",
+      status: {
+        branch: "main",
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        changes: [],
+        merge: [],
+        isRebasing: false,
+        isMerging: false,
+      },
+    })
+    gitDiffFileMock
+      .mockResolvedValueOnce({
+        path: "a.ts",
+        oldContent: "a\n",
+        newContent: "b\n",
+        isBinary: false,
+        language: "typescript",
+        hunks: [
+          {
+            header: "@@ -1 +1 @@",
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            patch: "P",
+            lines: [],
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error("refresh timed out"))
+
+    render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={makeActions()} />)
+    await screen.findByTestId("diff-viewer-stub")
+
+    // Trigger a status refresh that invalidates the cached diff and re-runs the read.
+    act(() => {
+      useGitStore.getState().setStatus({
+        branch: "main",
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        changes: [],
+        merge: [],
+        isRebasing: false,
+        isMerging: false,
+      })
+    })
+    expect(await screen.findByTestId("diff-stale-error")).toHaveTextContent("refresh timed out")
   })
 
   it("offers whole-file loading only for an omitted diff", async () => {

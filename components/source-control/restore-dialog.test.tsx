@@ -42,7 +42,7 @@ describe("RestoreDialog", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD")
+    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD", "/r")
   })
 
   it("restores from a chosen source ref", async () => {
@@ -53,7 +53,18 @@ describe("RestoreDialog", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "v1")
+    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "v1", "/r")
+  })
+
+  it("closes if the active repository changes while the restore dialog is open", async () => {
+    const actions = makeActions()
+    const { rerender } = render(
+      <RestoreDialog rootDir="/r1" path="a.ts" onOpenChange={() => {}} actions={actions} />
+    )
+    expect(await screen.findByTestId("restore-dialog")).toBeInTheDocument()
+    rerender(<RestoreDialog rootDir="/r2" path="a.ts" onOpenChange={() => {}} actions={actions} />)
+    expect(screen.queryByTestId("restore-dialog")).not.toBeInTheDocument()
+    expect(actions.restore).not.toHaveBeenCalled()
   })
 
   it("closes after a successful restore", async () => {
@@ -103,6 +114,6 @@ describe("RestoreDialog", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD")
+    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD", "/r")
   })
 })

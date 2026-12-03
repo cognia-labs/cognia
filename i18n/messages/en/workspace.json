@@ -82,6 +82,7 @@
     "prunable": "Prunable",
     "prune": "Prune stale worktrees",
     "refresh": "Refresh environments",
+    "branchChanged": "The worktree's checked-out branch changed before confirmation; removal was cancelled.",
     "registryProtected": "Registry ownership changed; removal was blocked.",
     "remove": "Remove worktree",
     "removeDescription": "Remove the linked worktree at {path}?",

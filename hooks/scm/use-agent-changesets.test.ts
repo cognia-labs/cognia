@@ -37,6 +37,31 @@ it("normalizes roots and filters integrations by the matching changesets' common
   expect(result.current.integrations).toEqual([run])
 })
 
+it("matches opaque git-workspace targets without host-path normalization", async () => {
+  const remoteRoot = "git-workspace:ws-1:repo"
+  const matching = makeChangeset({
+    changesetId: "cs-remote",
+    sourceRoot: remoteRoot,
+    repoCommonDir: remoteRoot,
+  })
+  const other = makeChangeset({
+    changesetId: "cs-other",
+    sourceRoot: "git-workspace:ws-2:repo",
+    repoCommonDir: "git-workspace:ws-2:repo",
+  })
+  const run = makeIntegration({ integrationId: "run-remote", repoCommonDir: remoteRoot })
+  const host = makeHost(
+    [matching, other],
+    [run, makeIntegration({ repoCommonDir: "git-workspace:ws-2:repo" })]
+  )
+  const { result } = setup(host, remoteRoot)
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  expect(host.listChangesets).toHaveBeenCalledWith({ repoCommonDir: remoteRoot })
+  expect(host.listIntegrations).toHaveBeenCalledWith({ repoCommonDir: remoteRoot })
+  expect(result.current.changesets).toEqual([matching])
+  expect(result.current.integrations).toEqual([run])
+})
+
 it("refreshes explicitly and on window focus", async () => {
   const { result, host } = setup()
   await waitFor(() => expect(result.current.loading).toBe(false))

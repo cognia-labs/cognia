@@ -106,8 +106,27 @@ function ChangeRows({
   )
 }
 
+/** Both sides of a rename must travel together to stage/unstage/discard cleanly. */
+function changePaths(change: GitFileChange): string[] {
+  return change.origPath && change.origPath !== change.path
+    ? [change.origPath, change.path]
+    : [change.path]
+}
+
+function collectPaths(changes: GitFileChange[]): string[] {
+  return Array.from(new Set(changes.flatMap(changePaths)))
+}
+
+function repoLabel(rootDir: string, branch: string | null): string {
+  const normalized = rootDir.replace(/[/\\]+$/, "")
+  const name = normalized.split(/[/\\]/).pop() || rootDir
+  return branch ? `${name} (${branch})` : name
+}
+
 /** A discard the user requested that may be behind a confirmation. */
-type PendingDiscard = { kind: "file"; path: string } | { kind: "all"; includeUntracked: boolean }
+type PendingDiscard =
+  | { kind: "file"; path: string; paths: string[]; rootDir: string; branch: string | null }
+  | { kind: "all"; includeUntracked: boolean; rootDir: string; branch: string | null }
 
 interface ChangesViewProps {
   variant?: "panel" | "review"
@@ -144,11 +163,16 @@ export function ChangesView({
   const toggleGroup = useGitStore((s) => s.toggleGroup)
   const { prefs } = useSourceControlPrefs()
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null)
+  const [prevRootDir, setPrevRootDir] = useState(rootDir)
+  if (prevRootDir !== rootDir) {
+    setPrevRootDir(rootDir)
+    if (pendingDiscard !== null) setPendingDiscard(null)
+  }
   const can = actions.can ?? (() => true)
 
   const runDiscard = (d: PendingDiscard) => {
-    if (d.kind === "file") void actions.discard([d.path])
-    else void actions.discardAll(d.includeUntracked)
+    if (d.kind === "file") void actions.discard(d.paths, undefined, d.rootDir)
+    else void actions.discardAll(d.includeUntracked, d.rootDir)
   }
 
   // Confirm first when the pref is on; otherwise discard immediately.
@@ -174,7 +198,7 @@ export function ChangesView({
           key: "unstage-all",
           label: t("actions.unstageAll"),
           icon: <MinusIcon className="size-3" />,
-          onClick: () => void actions.unstage(status.staged.map((c) => c.path)),
+          onClick: () => void actions.unstage(collectPaths(status.staged)),
           disabled: !can("git_unstage"),
         },
       ]
@@ -185,7 +209,7 @@ export function ChangesView({
           key: "stage-all",
           label: t("actions.stageAll"),
           icon: <CheckIcon className="size-3" />,
-          onClick: () => void actions.stage(status.changes.map((c) => c.path)),
+          onClick: () => void actions.stage(collectPaths(status.changes)),
           disabled: !can("git_stage"),
         },
         {
@@ -193,7 +217,13 @@ export function ChangesView({
           label: t("actions.discardAll"),
           icon: <Trash2Icon className="size-3" />,
           destructive: true,
-          onClick: () => requestDiscard({ kind: "all", includeUntracked: true }),
+          onClick: () =>
+            requestDiscard({
+              kind: "all",
+              includeUntracked: true,
+              rootDir,
+              branch: status.branch,
+            }),
           disabled: !can("git_discard_all"),
         },
       ]
@@ -216,7 +246,7 @@ export function ChangesView({
       return (
         <ChangeItem
           {...shared}
-          onUnstage={can("git_unstage") ? () => void actions.unstage([c.path]) : undefined}
+          onUnstage={can("git_unstage") ? () => void actions.unstage(changePaths(c)) : undefined}
           onRestore={onRestore ? () => onRestore(c.path) : undefined}
         />
       )
@@ -224,9 +254,18 @@ export function ChangesView({
     return (
       <ChangeItem
         {...shared}
-        onStage={can("git_stage") ? () => void actions.stage([c.path]) : undefined}
+        onStage={can("git_stage") ? () => void actions.stage(changePaths(c)) : undefined}
         onDiscard={
-          can("git_discard") ? () => requestDiscard({ kind: "file", path: c.path }) : undefined
+          can("git_discard")
+            ? () =>
+                requestDiscard({
+                  kind: "file",
+                  path: c.path,
+                  paths: changePaths(c),
+                  rootDir,
+                  branch: status.branch,
+                })
+            : undefined
         }
         onRestore={onRestore ? () => onRestore(c.path) : undefined}
         onAddToGitignore={can("git_ignore_add") ? () => void actions.ignoreAdd(c.path) : undefined}
@@ -332,6 +371,9 @@ export function ChangesView({
           if (!open) setPendingDiscard(null)
         }}
         fileName={pendingDiscard?.kind === "file" ? pendingDiscard.path : null}
+        targetSummary={
+          pendingDiscard ? repoLabel(pendingDiscard.rootDir, pendingDiscard.branch) : null
+        }
         onConfirm={() => {
           if (pendingDiscard) runDiscard(pendingDiscard)
           setPendingDiscard(null)

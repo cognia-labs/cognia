@@ -315,6 +315,28 @@ describe("refreshGitStatus", () => {
     await refreshGitStatus(null)
     expect(gitRepoStateMock).not.toHaveBeenCalled()
   })
+
+  it("does not let a stale-repo refresh cancel an in-flight load for the newly selected repo", async () => {
+    let resolveNewState!: (value: typeof repoState) => void
+    useGitStore.setState({ rootDir: "/new" })
+    gitRepoStateMock.mockImplementationOnce(
+      () => new Promise<typeof repoState>((resolve) => (resolveNewState = resolve))
+    )
+    gitStatusMock.mockResolvedValue(status("new-branch"))
+
+    const newLoad = loadGitRepo("/new")
+    expect(useGitStore.getState().loadingStatus).toBe(true)
+
+    // A debounced watcher refresh for the previous repository arrives mid-load.
+    await refreshGitStatus("/old")
+    await loadGitRepo("/old")
+
+    resolveNewState({ ...repoState, rootDir: "/new" })
+    await newLoad
+
+    expect(useGitStore.getState().loadingStatus).toBe(false)
+    expect(useGitStore.getState().status?.branch).toBe("new-branch")
+  })
 })
 
 describe("gitErrorDetail", () => {

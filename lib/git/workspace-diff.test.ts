@@ -101,6 +101,23 @@ describe("readWorkspaceDiff", () => {
     })
   })
 
+  it("forwards origPath when reading staged rename diffs", async () => {
+    const renamed: GitFileChange = {
+      path: "after.ts",
+      origPath: "before.ts",
+      status: "renamed",
+      staged: true,
+      group: "staged",
+    }
+    const d = deps({
+      status: jest.fn(async () => status({ staged: [renamed] })),
+      diffFile: jest.fn(async (_repo, path) => diff(path, ["--- before.ts\n+++ after.ts"])),
+    })
+    const snapshot = await readWorkspaceDiff("/repo", { deps: d })
+    expect(snapshot.fileCount).toBe(1)
+    expect(d.diffFile).toHaveBeenCalledWith("/repo", "after.ts", true, { origPath: "before.ts" })
+  })
+
   it("clamps to the budget and says so", async () => {
     const d = deps({
       status: jest.fn(async () => status({ changes: [change("big.ts", false)] })),

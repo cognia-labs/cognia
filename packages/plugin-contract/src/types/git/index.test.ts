@@ -32,6 +32,37 @@ describe("asGitError", () => {
     })
   })
 
+  it("decodes Companion HTTP and WebRTC git:<kind> errors", () => {
+    expect(
+      asGitError({
+        code: "git:identityRequired",
+        message: "Author identity unknown",
+      })
+    ).toEqual({
+      kind: "identityRequired",
+      detail: "Author identity unknown",
+    })
+
+    const rtcErr = Object.assign(new Error("branch checked out elsewhere"), {
+      code: "git:branchCheckedOutElsewhere",
+    })
+    expect(asGitError(rtcErr)).toEqual({
+      kind: "branchCheckedOutElsewhere",
+      detail: "branch checked out elsewhere",
+    })
+
+    expect(
+      asGitError({
+        code: "internal",
+        message: "fallback",
+        details: { gitError: { kind: "branchNotFullyMerged", detail: "unmerged commits" } },
+      })
+    ).toEqual({
+      kind: "branchNotFullyMerged",
+      detail: "unmerged commits",
+    })
+  })
+
   it("returns null for non-git errors", () => {
     expect(asGitError(new Error("boom"))).toBeNull()
     expect(asGitError("string")).toBeNull()

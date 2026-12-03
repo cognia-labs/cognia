@@ -334,4 +334,72 @@ describe("useGitActions", () => {
     expect(commands.gitSequencerAbort).toHaveBeenCalledWith("/repo")
     expect(commands.gitInteractiveRebase).toHaveBeenCalledWith("/repo", "base", [])
   })
+
+  it("refreshes and surfaces staged error when sync pulls but fails to push", async () => {
+    commands.gitSync.mockResolvedValue({
+      ahead: 1,
+      behind: 0,
+      pulled: true,
+      pushed: false,
+      pushError: "remote rejected",
+    })
+    const { result } = renderHook(() => useGitActions(refresh))
+    let failure: Awaited<ReturnType<typeof result.current.sync>> | undefined
+    await act(async () => {
+      failure = await result.current.sync()
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(failure).toEqual({ kind: "commandFailed", detail: "remote rejected" })
+    expect(useGitStore.getState().lastError).toEqual({ op: "sync", message: "remote rejected" })
+    expect(toastErrorMock).toHaveBeenCalled()
+  })
+
+  it("refuses a confirmed mutation when the active repository changed", async () => {
+    const { result } = renderHook(() => useGitActions(refresh))
+    let failure: Awaited<ReturnType<typeof result.current.discardAll>> | undefined
+    await act(async () => {
+      useGitStore.setState({ rootDir: "/other-repo" })
+      failure = await result.current.discardAll(true, "/repo")
+    })
+    expect(commands.gitDiscardAll).not.toHaveBeenCalled()
+    expect(failure?.kind).toBe("commandFailed")
+    expect(toastErrorMock).toHaveBeenCalled()
+  })
+
+  it("forwards expectedRemoteOid, stash expectedOid, and interactiveRebase expectedHead", async () => {
+    const { result } = renderHook(() => useGitActions(refresh))
+    await act(async () => {
+      await result.current.push({ forceWithLease: true, expectedRemoteOid: "abc123" })
+      await result.current.stashPop(0, "stash-oid-1")
+      await result.current.interactiveRebase("base", [], {
+        expectedHead: "head-oid",
+        expectedBase: "base-oid",
+      })
+    })
+    expect(commands.gitPush).toHaveBeenCalledWith("/repo", {
+      setUpstream: undefined,
+      forceWithLease: true,
+      branch: undefined,
+      expectedRemoteOid: "abc123",
+    })
+    expect(commands.gitStashPop).toHaveBeenCalledWith("/repo", 0, "stash-oid-1")
+    expect(commands.gitInteractiveRebase).toHaveBeenCalledWith("/repo", "base", [], {
+      expectedHead: "head-oid",
+      expectedBase: "base-oid",
+    })
+  })
+
+  it("refreshes status when a sequencer operation fails with mergeConflict", async () => {
+    commands.gitInteractiveRebase.mockRejectedValueOnce({
+      kind: "mergeConflict",
+      detail: "conflict in a.ts",
+    })
+    const { result } = renderHook(() => useGitActions(refresh))
+    let failure: Awaited<ReturnType<typeof result.current.interactiveRebase>> | undefined
+    await act(async () => {
+      failure = await result.current.interactiveRebase("base", [])
+    })
+    expect(failure).toEqual({ kind: "mergeConflict", detail: "conflict in a.ts" })
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
 })

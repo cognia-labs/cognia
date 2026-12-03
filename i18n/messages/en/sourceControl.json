@@ -125,7 +125,14 @@
   "conflicts": {
     "acceptBoth": "Accept Both",
     "acceptOurs": "Accept Current",
-    "acceptTheirs": "Accept Incoming"
+    "acceptOursDelete": "Accept Current (Delete)",
+    "acceptTheirs": "Accept Incoming",
+    "acceptTheirsDelete": "Accept Incoming (Delete)",
+    "binaryNotice": "Binary conflict — choose Current or Incoming. Text merge is unavailable.",
+    "editMerged": "Edit Merged",
+    "oursDeletedNotice": "Current branch deleted this file while incoming modified it.",
+    "saveMerged": "Save Merged",
+    "theirsDeletedNotice": "Incoming branch deleted this file while current modified it."
   },
   "desktopOnly": {
     "description": "Source control runs against the local filesystem and is available only in the desktop app.",
@@ -190,7 +197,10 @@
     "noRepo": "No repository is bound — open a folder first",
     "pullFailed": "Pull failed: {message}",
     "pushFailed": "Push failed: {message}",
-    "refreshFailed": "Repository changed, but its status could not refresh"
+    "refreshFailed": "Repository changed, but its status could not refresh",
+    "repoChanged": "Repository changed before confirmation — action cancelled",
+    "syncPushFailed": "Pulled latest changes, but push failed: {message}",
+    "syncPushFailedFallback": "push rejected by remote"
   },
   "explain": {
     "button": "Explain",
@@ -242,6 +252,7 @@
     "description": "Reorder, reword, squash, or drop commits, then apply.",
     "empty": "No commits to rebase",
     "fromHere": "Interactive rebase from here…",
+    "mergeUnsupported": "This range contains a merge commit. Interactive rebase only supports linear history.",
     "moveDown": "Move down",
     "moveUp": "Move up",
     "rewordPlaceholder": "New commit message",

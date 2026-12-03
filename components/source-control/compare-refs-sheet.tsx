@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import { DiffLoading, DiffViewer } from "./diff-viewer"
 import { ReadError } from "./read-error"
-import { GitRefSelect } from "./git-ref-select"
+import { GitRefSelect, gitRefItemValue } from "./git-ref-select"
 import { splitPath, statusDecoration } from "./status-decoration"
 
 interface CompareRefsSheetProps {
@@ -25,32 +25,72 @@ interface CompareRefsSheetProps {
   rootDir: string
 }
 
+interface PinnedRefSelection {
+  value: string
+  sha: string
+}
+
 export function CompareRefsSheet({ open, onOpenChange, rootDir }: CompareRefsSheetProps) {
   const t = useTranslations("sourceControl")
-  const [base, setBase] = useState<string | null>(null)
-  const [target, setTarget] = useState<string | null>(null)
+  const [base, setBase] = useState<PinnedRefSelection | null>(null)
+  const [target, setTarget] = useState<PinnedRefSelection | null>(null)
+  const [prevRootDir, setPrevRootDir] = useState(rootDir)
+  if (prevRootDir !== rootDir) {
+    setPrevRootDir(rootDir)
+    setBase(null)
+    setTarget(null)
+  }
 
   const refsRead = useGitRead(`${rootDir}\u0000refs`, () => gitRefs(rootDir), { enabled: open })
   const refs = refsRead.data ?? []
 
-  // The pair being compared keys both reads below, so picking a new base or
+  const duplicateNames = new Set<string>()
+  {
+    const counts = new Map<string, number>()
+    for (const ref of refs) counts.set(ref.name, (counts.get(ref.name) ?? 0) + 1)
+    for (const [name, count] of counts) {
+      if (count > 1) duplicateNames.add(name)
+    }
+  }
+
+  const pinRef = (selectedValue: string): PinnedRefSelection => {
+    const matched = refs.find((r) => gitRefItemValue(r, duplicateNames) === selectedValue)
+    return {
+      value: selectedValue,
+      // Pin to the commit OID captured when selected so the file list and every
+      // file diff read the exact same snapshot even if refs advance mid-review.
+      sha: matched?.targetHash || selectedValue,
+    }
+  }
+
+  // The pinned commit-SHA pair keys both reads below, so picking a new base or
   // target can never show the previous pair's files or diff.
-  const pairKey = base && target ? `${rootDir}\u0000${base}\u0000${target}` : null
+  const baseSha = base?.sha ?? null
+  const targetSha = target?.sha ?? null
+  const pairKey = baseSha && targetSha ? `${rootDir}\u0000${baseSha}\u0000${targetSha}` : null
   const filesRead = useGitRead(
     pairKey,
-    () => (base && target ? gitDiffRefsFiles(rootDir, base, target) : Promise.resolve([])),
+    () =>
+      baseSha && targetSha ? gitDiffRefsFiles(rootDir, baseSha, targetSha) : Promise.resolve([]),
     { enabled: open }
   )
   const files = filesRead.data ?? []
 
   // A selection belongs to the pair it was made in; a new pair starts clear.
-  const [selection, setSelection] = useState<{ pair: string; path: string } | null>(null)
+  const [selection, setSelection] = useState<{
+    pair: string
+    path: string
+    origPath?: string | null
+  } | null>(null)
   const selected = pairKey && selection?.pair === pairKey ? selection.path : null
+  const selectedOrigPath = pairKey && selection?.pair === pairKey ? selection.origPath : null
   const diffRead = useGitRead(
     pairKey && selected ? `${pairKey}\u0000${selected}` : null,
     () =>
-      base && target && selected
-        ? gitDiffRefsFile(rootDir, base, target, selected)
+      baseSha && targetSha && selected
+        ? selectedOrigPath
+          ? gitDiffRefsFile(rootDir, baseSha, targetSha, selected, undefined, selectedOrigPath)
+          : gitDiffRefsFile(rootDir, baseSha, targetSha, selected)
         : Promise.resolve(null),
     { enabled: open }
   )
@@ -70,8 +110,8 @@ export function CompareRefsSheet({ open, onOpenChange, rootDir }: CompareRefsShe
         <div className="flex items-center gap-2 px-4">
           <GitRefSelect
             refs={refs}
-            value={base}
-            onValueChange={setBase}
+            value={base?.value ?? null}
+            onValueChange={(value) => setBase(pinRef(value))}
             placeholder={t("compare.selectBase")}
             ariaLabel={t("compare.selectBase")}
             testId="compare-base"
@@ -80,8 +120,8 @@ export function CompareRefsSheet({ open, onOpenChange, rootDir }: CompareRefsShe
           <span className="shrink-0 text-xs text-muted-foreground">…</span>
           <GitRefSelect
             refs={refs}
-            value={target}
-            onValueChange={setTarget}
+            value={target?.value ?? null}
+            onValueChange={(value) => setTarget(pinRef(value))}
             placeholder={t("compare.selectTarget")}
             ariaLabel={t("compare.selectTarget")}
             testId="compare-target"
@@ -111,7 +151,10 @@ export function CompareRefsSheet({ open, onOpenChange, rootDir }: CompareRefsShe
                     <Button
                       type="button"
                       variant="ghost"
-                      onClick={() => pairKey && setSelection({ pair: pairKey, path: f.path })}
+                      onClick={() =>
+                        pairKey &&
+                        setSelection({ pair: pairKey, path: f.path, origPath: f.origPath })
+                      }
                       className={cn(
                         "h-auto w-full min-w-0 justify-start gap-1.5 rounded px-2 py-1 text-left text-xs font-normal",
                         selected === f.path && "bg-accent"

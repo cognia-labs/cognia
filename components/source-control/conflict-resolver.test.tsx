@@ -93,12 +93,82 @@ describe("ConflictResolver", () => {
     expect(screen.getByTestId("accept-theirs")).toBeDisabled()
     expect(screen.getByTestId("accept-both")).toBeDisabled()
   })
+
+  it("blocks text merge for binary conflicts and shows a binary notice", () => {
+    const onResolve = jest.fn()
+    const bin: GitConflict = {
+      path: "logo.png",
+      ours: "",
+      theirs: "",
+      base: null,
+      oursState: "binary",
+      theirsState: "binary",
+      isBinary: true,
+    }
+    render(<ConflictResolver conflict={bin} onResolve={onResolve} />)
+    expect(screen.getByTestId("conflict-binary-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("accept-both")).toBeDisabled()
+    expect(screen.queryByTestId("edit-merged")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("accept-theirs"))
+    expect(onResolve).toHaveBeenCalledWith({ side: "theirs" })
+  })
+
+  it("labels the deleted side and disables Accept Both for modify/delete conflicts", () => {
+    const onResolve = jest.fn()
+    const modDel: GitConflict = {
+      path: "removed.ts",
+      ours: "updated\n",
+      theirs: "",
+      base: "orig\n",
+      oursState: "text",
+      theirsState: "absent",
+      isBinary: false,
+    }
+    render(<ConflictResolver conflict={modDel} onResolve={onResolve} />)
+    expect(screen.getByTestId("conflict-modify-delete-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("accept-theirs")).toHaveTextContent(/Delete/i)
+    expect(screen.getByTestId("accept-both")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("accept-theirs"))
+    expect(onResolve).toHaveBeenCalledWith({ side: "theirs" })
+  })
+
+  it("lets the user edit the merged buffer before saving", () => {
+    const onResolve = jest.fn()
+    render(<ConflictResolver conflict={conflict} onResolve={onResolve} />)
+    fireEvent.click(screen.getByTestId("edit-merged"))
+    const editor = screen.getByTestId("merged-content-editor")
+    fireEvent.change(editor, { target: { value: "custom resolution\n" } })
+    fireEvent.click(screen.getByTestId("save-merged"))
+    expect(onResolve).toHaveBeenCalledWith({ mergedContent: "custom resolution\n" })
+  })
 })
 
 describe("mergeBoth", () => {
   it("joins ours then theirs, ensuring a separating newline", () => {
     expect(mergeBoth({ path: "x", ours: "a", theirs: "b", base: null })).toBe("a\nb")
     expect(mergeBoth({ path: "x", ours: "a\n", theirs: "b", base: null })).toBe("a\nb")
+  })
+
+  it("deduplicates shared unchanged lines in three-way merges instead of concatenating whole files", () => {
+    const merged = mergeBoth({
+      path: "shared.ts",
+      base: "header\nmiddle\nfooter\n",
+      ours: "header\nours-mid\nfooter\n",
+      theirs: "header\ntheirs-mid\nfooter\n",
+    })
+    expect(merged).toBe("header\nours-mid\ntheirs-mid\nfooter\n")
+  })
+
+  it("refuses to text-merge binary conflicts", () => {
+    expect(() =>
+      mergeBoth({
+        path: "bin.dat",
+        ours: "",
+        theirs: "",
+        base: null,
+        isBinary: true,
+      })
+    ).toThrow(/Binary conflicts/)
   })
 
   it("grows its accept buttons to touch size and renders inline on a phone", () => {

@@ -163,6 +163,12 @@ export function SourceControlPanel() {
   const [blameTarget, setBlameTarget] = useState<{ path: string; rev?: string } | null>(null)
   const [restorePath, setRestorePath] = useState<string | null>(null)
   const [rebaseBase, setRebaseBase] = useState<string | null>(null)
+  const [prevPanelRoot, setPrevPanelRoot] = useState(rootDir)
+  if (prevPanelRoot !== rootDir) {
+    setPrevPanelRoot(rootDir)
+    if (restorePath !== null) setRestorePath(null)
+    if (rebaseBase !== null) setRebaseBase(null)
+  }
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [timelineFile, setTimelineFile] = useState<string | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -635,6 +641,7 @@ export function SourceControlPanel() {
         branches={branches}
       />
       <RestoreDialog
+        key={`${rootDir}\u0000${restorePath ?? "none"}`}
         rootDir={rootDir}
         path={restorePath}
         onOpenChange={(open) => !open && setRestorePath(null)}

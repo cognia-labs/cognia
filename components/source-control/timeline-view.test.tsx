@@ -153,6 +153,31 @@ describe("TimelineView", () => {
     fireEvent.click(screen.getByTestId("timeline-more-error-retry"))
     expect(await screen.findByText("older")).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByTestId("timeline-more-error")).not.toBeInTheDocument())
+    // Paginated loads pin to the first page's HEAD commit so new commits don't shift offsets.
+    expect(gitLogMock).toHaveBeenCalledWith("/r", 50, 50, page[0].hash)
+  })
+
+  it("ignores a late first-page response after rootDir switches without polluting the store", async () => {
+    let resolveOld!: (value: GitCommit[]) => void
+    useGitStore.setState({ rootDir: "/repo-a" })
+    gitLogMock
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<GitCommit[]>((resolve) => (resolveOld = resolve)))
+      .mockResolvedValueOnce([commit("bbbbbbb2", "repo-b-commit")])
+
+    const { rerender } = render(
+      <TimelineView open onOpenChange={() => {}} rootDir="/repo-a" filePath={null} />
+    )
+    useGitStore.setState({ rootDir: "/repo-b" })
+    rerender(<TimelineView open onOpenChange={() => {}} rootDir="/repo-b" filePath={null} />)
+    expect(await screen.findByText("repo-b-commit")).toBeInTheDocument()
+
+    await act(async () => {
+      resolveOld([commit("aaaaaaa1", "stale-repo-a-commit")])
+      await Promise.resolve()
+    })
+    expect(screen.queryByText("stale-repo-a-commit")).not.toBeInTheDocument()
+    expect(useGitStore.getState().timelineRepo.map((c) => c.hash)).toEqual(["bbbbbbb2"])
   })
 
   describe("graph view", () => {

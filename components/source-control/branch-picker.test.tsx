@@ -272,7 +272,7 @@ describe("BranchPicker", () => {
     expect(confirm).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("branch-force-delete-action"))
-    await waitFor(() => expect(actions.deleteBranch).toHaveBeenCalledWith("feature", true))
+    await waitFor(() => expect(actions.deleteBranch).toHaveBeenCalledWith("feature", true, "/repo"))
   })
 
   it("does not ask to force-delete when git refused for another reason", async () => {

@@ -119,7 +119,9 @@ export function SyncToolbar({
 }: SyncToolbarProps) {
   const t = useTranslations("sourceControl")
   const ops = useGitStore((s) => s.ops)
+  const rootDir = useGitStore((s) => s.rootDir)
   const isMerging = useGitStore((s) => s.status?.isMerging ?? false)
+  const upstreamOid = useGitStore((s) => s.status?.upstreamOid ?? null)
   const { branch, upstream, ahead, behind } = useGitBranchInfo()
   const { prefs } = useSourceControlPrefs()
   // A checked-out branch with no upstream pushes nowhere — offer publish instead.
@@ -130,8 +132,25 @@ export function SyncToolbar({
   const sequencerBusy = useGitStore((s) => s.repoState?.operationInProgress != null)
   const can = actions.can ?? (() => true)
 
-  const [confirmForcePush, setConfirmForcePush] = useState(false)
-  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false)
+  type ForcePushTarget = {
+    rootDir: string
+    branch: string
+    upstream: string
+    expectedRemoteOid: string | null
+  }
+  type DiscardAllTarget = {
+    rootDir: string
+    branch: string | null
+  }
+  const [forcePushTarget, setForcePushTarget] = useState<ForcePushTarget | null>(null)
+  const [discardAllTarget, setDiscardAllTarget] = useState<DiscardAllTarget | null>(null)
+  const [prevScopeKey, setPrevScopeKey] = useState(`${rootDir ?? ""}\u0000${branch ?? ""}`)
+  const scopeKey = `${rootDir ?? ""}\u0000${branch ?? ""}`
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey)
+    if (forcePushTarget !== null) setForcePushTarget(null)
+    if (discardAllTarget !== null) setDiscardAllTarget(null)
+  }
 
   const intent = resolveSyncIntent({ branch, upstream, ahead, behind })
   const networkBusy = ops.fetch || ops.pull || ops.push || ops.sync
@@ -168,18 +187,35 @@ export function SyncToolbar({
               : t("sync.describe.fetch")
   const IntentIcon = INTENT_ICON[intent]
 
-  const runForcePush = () => void actions.push({ forceWithLease: true })
+  const executeForcePush = (target: { rootDir?: string; expectedRemoteOid?: string | null }) => {
+    void actions.push({
+      forceWithLease: true,
+      ...(target.expectedRemoteOid ? { expectedRemoteOid: target.expectedRemoteOid } : {}),
+      ...(target.rootDir ? { expectedRootDir: target.rootDir } : {}),
+    })
+  }
   const requestForcePush = () => {
-    if (prefs.confirmForcePush) setConfirmForcePush(true)
-    else runForcePush()
+    const snapshot =
+      rootDir && branch && upstream
+        ? { rootDir, branch, upstream, expectedRemoteOid: upstreamOid }
+        : {
+            rootDir: rootDir ?? "",
+            branch: branch ?? "",
+            upstream: upstream ?? "",
+            expectedRemoteOid: upstreamOid,
+          }
+    if (prefs.confirmForcePush) setForcePushTarget(snapshot)
+    else executeForcePush(snapshot)
   }
   // Untracked files included, the same as the Changes group's "Discard All".
   // One label with two meanings is how a user who reached for one of them got
   // the other; the confirmation says untracked files go too.
-  const runDiscardAll = () => void actions.discardAll(true)
+  const executeDiscardAll = (targetRootDir?: string) =>
+    void (targetRootDir ? actions.discardAll(true, targetRootDir) : actions.discardAll(true))
   const requestDiscardAll = () => {
-    if (prefs.confirmDiscard) setConfirmDiscardAll(true)
-    else runDiscardAll()
+    const snapshot = { rootDir: rootDir ?? "", branch }
+    if (prefs.confirmDiscard) setDiscardAllTarget(snapshot)
+    else executeDiscardAll(snapshot.rootDir || undefined)
   }
 
   return (
@@ -467,17 +503,38 @@ export function SyncToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <AlertDialog open={confirmForcePush} onOpenChange={setConfirmForcePush}>
+      <AlertDialog
+        open={forcePushTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setForcePushTarget(null)
+        }}
+      >
         <AlertDialogContent data-testid="force-push-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("forcePush.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("forcePush.confirmDescription")}</AlertDialogDescription>
+            {forcePushTarget ? (
+              <p
+                className="truncate font-mono text-xs text-muted-foreground"
+                data-testid="force-push-confirm-target"
+              >
+                {`${forcePushTarget.branch} → ${forcePushTarget.upstream}${
+                  forcePushTarget.expectedRemoteOid
+                    ? ` @ ${forcePushTarget.expectedRemoteOid.slice(0, 7)}`
+                    : ""
+                }`}
+              </p>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={runForcePush}
+              onClick={() => {
+                const target = forcePushTarget
+                setForcePushTarget(null)
+                if (target) executeForcePush(target)
+              }}
               data-testid="force-push-confirm-action"
             >
               {t("forcePush.confirmAction")}
@@ -487,11 +544,24 @@ export function SyncToolbar({
       </AlertDialog>
 
       <DiscardConfirmDialog
-        open={confirmDiscardAll}
-        onOpenChange={setConfirmDiscardAll}
+        open={discardAllTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiscardAllTarget(null)
+        }}
+        targetSummary={
+          discardAllTarget
+            ? `${
+                discardAllTarget.rootDir
+                  .replace(/[/\\]+$/, "")
+                  .split(/[/\\]/)
+                  .pop() || discardAllTarget.rootDir
+              }${discardAllTarget.branch ? ` (${discardAllTarget.branch})` : ""}`
+            : null
+        }
         onConfirm={() => {
-          runDiscardAll()
-          setConfirmDiscardAll(false)
+          const target = discardAllTarget
+          setDiscardAllTarget(null)
+          if (target) executeDiscardAll(target.rootDir || undefined)
         }}
       />
     </div>

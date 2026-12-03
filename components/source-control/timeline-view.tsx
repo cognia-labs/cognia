@@ -10,7 +10,7 @@
  * the detail it opened is dimmed, inert, and gone again on close.
  */
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ListIcon, NetworkIcon } from "lucide-react"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { gitFileHistory, gitLog, gitRefs } from "@/lib/git/commands"
+import type { GitCommit } from "@/types/git"
 import { useGitStore, type TimelineScope } from "@/stores/git/git-store"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { gitErrorDetail } from "@/lib/git/load"
@@ -61,8 +62,6 @@ export function TimelineView({
   const t = useTranslations("sourceControl")
   const scope = useGitStore((s) => s.timelineScope)
   const setScope = useGitStore((s) => s.setTimelineScope)
-  const repoCommits = useGitStore((s) => s.timelineRepo)
-  const fileCommits = useGitStore((s) => s.timelineFile)
   const setTimeline = useGitStore((s) => s.setTimeline)
   const selectCommit = useGitStore((s) => s.selectCommit)
   const selectedCommit = useGitStore((s) => s.selectedCommit)
@@ -72,6 +71,11 @@ export function TimelineView({
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
+  const [paged, setPaged] = useState<{
+    key: string
+    extra: GitCommit[]
+    exhausted: boolean
+  } | null>(null)
 
   // Reset to the preferred view each time the Sheet opens (render-phase guard,
   // not a set-state effect) so it always honors the configured default.
@@ -86,21 +90,38 @@ export function TimelineView({
   // history is degenerate as a graph, so force the list there.
   const showGraph = allowGraph && viewMode === "graph" && effectiveScope === "repo"
 
-  // First page of the history in scope. Written through to the store, which
-  // the panel reads to give `CommitDetail` a header before its own read lands.
+  const historyKey = `${rootDir}\u0000${effectiveScope}\u0000${effectiveScope === "file" ? filePath : ""}`
+  const activeKeyRef = useRef(historyKey)
+  const loadMoreEpochRef = useRef(0)
+  const [prevHistoryKey, setPrevHistoryKey] = useState(historyKey)
+  if (prevHistoryKey !== historyKey) {
+    setPrevHistoryKey(historyKey)
+    setLoadingMore(false)
+    setMoreError(null)
+    setPaged(null)
+  }
+  useEffect(() => {
+    activeKeyRef.current = historyKey
+  }, [historyKey])
+
+  // First page of the history in scope. Written through to the store ONLY in
+  // `onData`, which `useGitRead` skips for superseded/unmounted reads.
   const history = useGitRead(
-    `${rootDir}\u0000${effectiveScope}\u0000${effectiveScope === "file" ? filePath : ""}`,
+    historyKey,
     async () => {
       if (effectiveScope === "file" && filePath) {
-        const commits = await gitFileHistory(rootDir, filePath, PAGE)
-        setTimeline("file", commits)
-        return commits.length
+        return gitFileHistory(rootDir, filePath, PAGE)
       }
-      const commits = await gitLog(rootDir, PAGE, 0)
-      setTimeline("repo", commits)
-      return commits.length
+      return gitLog(rootDir, PAGE, 0)
     },
-    { enabled: open }
+    {
+      enabled: open,
+      onData: (firstPage) => {
+        if (useGitStore.getState().rootDir === rootDir) {
+          setTimeline(effectiveScope, firstPage)
+        }
+      },
+    }
   )
 
   // Ref decorations for the graph (branch/tag/HEAD badges) — only when shown.
@@ -109,12 +130,17 @@ export function TimelineView({
   })
   const refs = refsRead.data ?? []
 
-  // The store keeps whichever history was read last, which may belong to
-  // another file. Until this scope's read has answered, show nothing from it:
-  // a pending read says "loading", not someone else's commits.
-  const ready = history.data !== undefined
-  const storeCommits = effectiveScope === "file" ? fileCommits : repoCommits
-  const commits = ready ? storeCommits : []
+  // Combine the current scope's first page with any pinned extra pages loaded
+  // for THIS exact scope key — never mixing another repo or file's store array.
+  const firstPage = history.data
+  const ready = firstPage !== undefined
+  const activePaged = paged?.key === historyKey ? paged : null
+  const commits: GitCommit[] =
+    firstPage !== undefined
+      ? activePaged && activePaged.extra.length > 0
+        ? [...firstPage, ...activePaged.extra]
+        : firstPage
+      : []
 
   // Client-side filter over the loaded pages: summary/body, author, or hash
   // prefix, case-insensitive. Load-more keeps fetching unfiltered pages.
@@ -131,18 +157,42 @@ export function TimelineView({
     : commits
 
   // Repo history paginates on demand. A full page back implies more may exist.
-  const canLoadMore = effectiveScope === "repo" && commits.length > 0 && commits.length % PAGE === 0
+  const canLoadMore =
+    effectiveScope === "repo" &&
+    commits.length > 0 &&
+    !activePaged?.exhausted &&
+    commits.length % PAGE === 0
 
   const loadMore = async () => {
+    const requestKey = historyKey
+    const pinnedHead = commits[0]?.hash
+    const currentCount = commits.length
+    const epoch = ++loadMoreEpochRef.current
     setLoadingMore(true)
     setMoreError(null)
     try {
-      const more = await gitLog(rootDir, PAGE, commits.length)
-      if (more.length > 0) setTimeline("repo", [...commits, ...more])
+      const more = pinnedHead
+        ? await gitLog(rootDir, PAGE, currentCount, pinnedHead)
+        : await gitLog(rootDir, PAGE, currentCount)
+      if (loadMoreEpochRef.current !== epoch || activeKeyRef.current !== requestKey) return
+      const existingHashes = new Set(commits.map((c) => c.hash))
+      const fresh = more.filter((c) => !existingHashes.has(c.hash))
+      const nextExtra = [...(activePaged?.extra ?? []), ...fresh]
+      setPaged({
+        key: requestKey,
+        extra: nextExtra,
+        exhausted: more.length < PAGE || fresh.length === 0,
+      })
+      if (fresh.length > 0 && useGitStore.getState().rootDir === rootDir) {
+        setTimeline("repo", [...(history.data ?? []), ...nextExtra])
+      }
     } catch (error) {
+      if (loadMoreEpochRef.current !== epoch || activeKeyRef.current !== requestKey) return
       setMoreError(gitErrorDetail(error))
     } finally {
-      setLoadingMore(false)
+      if (loadMoreEpochRef.current === epoch && activeKeyRef.current === requestKey) {
+        setLoadingMore(false)
+      }
     }
   }
 

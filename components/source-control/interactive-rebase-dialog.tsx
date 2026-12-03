@@ -46,6 +46,7 @@ interface Row {
   summary: string
   action: RebaseAction
   message: string
+  isMerge: boolean
 }
 
 const ACTIONS: RebaseAction[] = ["pick", "reword", "squash", "fixup", "drop"]
@@ -67,6 +68,7 @@ function toRows(commits: GitCommit[]): Row[] {
     summary: c.summary,
     action: "pick" as RebaseAction,
     message: c.summary,
+    isMerge: c.parents.length > 1,
   }))
 }
 
@@ -100,17 +102,25 @@ export function InteractiveRebaseDialog({
   }
 
   const apply = async () => {
-    if (!rows || base === null) return
+    if (!rows || base === null || hasMergeCommits) return
     const entries: RebaseTodoEntry[] = rows.map((r) => ({
       sha: r.sha,
       action: r.action,
       message: r.action === "reword" ? r.message : undefined,
     }))
-    const failure = await actions.interactiveRebase(base, entries)
+    const commits = todo.data ?? []
+    const expectedHead = commits.length > 0 ? commits[commits.length - 1].hash : undefined
+    const expectedBase = commits[0]?.parents?.[0] ?? base
+    const failure = await actions.interactiveRebase(base, entries, {
+      expectedHead,
+      expectedBase,
+      expectedRootDir: rootDir,
+    })
     if (failure) return
     onOpenChange(false)
   }
 
+  const hasMergeCommits = rows?.some((r) => r.isMerge) ?? false
   const allDropped = rows?.every((r) => r.action === "drop") ?? false
 
   return (
@@ -120,6 +130,16 @@ export function InteractiveRebaseDialog({
           <DialogTitle>{t("irebase.title")}</DialogTitle>
           <DialogDescription>{t("irebase.description")}</DialogDescription>
         </DialogHeader>
+
+        {hasMergeCommits ? (
+          <div
+            role="alert"
+            className="rounded border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+            data-testid="irebase-merge-warning"
+          >
+            {t("irebase.mergeUnsupported")}
+          </div>
+        ) : null}
 
         <ScrollArea className="max-h-96">
           <ul className="flex flex-col gap-1 pr-2">
@@ -213,7 +233,13 @@ export function InteractiveRebaseDialog({
           </Button>
           <Button
             onClick={() => void apply()}
-            disabled={!rows || rows.length === 0 || allDropped || !can("git_interactive_rebase")}
+            disabled={
+              !rows ||
+              rows.length === 0 ||
+              allDropped ||
+              hasMergeCommits ||
+              !can("git_interactive_rebase")
+            }
             data-testid="irebase-apply"
           >
             {t("irebase.apply")}

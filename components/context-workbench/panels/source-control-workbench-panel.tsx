@@ -10,7 +10,7 @@
  * Desktop-only: the panel requires the Tauri git backend.
  */
 
-import { useCallback } from "react"
+import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { GitBranchIcon, ExternalLinkIcon, CheckIcon, MinusIcon, Undo2Icon } from "lucide-react"
 import Link from "next/link"
@@ -23,7 +23,14 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Empty, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
+import { GitIdentityDialog } from "@/components/source-control/git-identity-dialog"
 import { splitPath, statusDecoration } from "@/components/source-control/status-decoration"
+
+function changePaths(change: GitFileChange): string[] {
+  return change.origPath && change.origPath !== change.path
+    ? [change.origPath, change.path]
+    : [change.path]
+}
 
 export interface SourceControlWorkbenchPanelProps {
   /** Refresh callback from the host (calls the backend to re-fetch status). */
@@ -43,14 +50,21 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
   }, [onRefresh])
 
   const actions = useGitActions(refresh)
+  const [identityOpen, setIdentityOpen] = useState(false)
 
   const stagedCount = status?.staged.length ?? 0
   const changedCount = status?.changes.length ?? 0
   const totalCount = stagedCount + changedCount
 
   const handleCommit = useCallback(async () => {
-    if (!commitDraft.trim() || stagedCount === 0) return
-    await actions.commit(commitDraft.trim())
+    const message = commitDraft.trim()
+    if (!message || stagedCount === 0) return
+    const failure = await actions.commit(message)
+    if (failure?.kind === "identityRequired") {
+      setIdentityOpen(true)
+      return
+    }
+    if (failure) return
     if (rootDir) setCommitDraft(rootDir, "")
   }, [actions, commitDraft, rootDir, setCommitDraft, stagedCount])
 
@@ -129,7 +143,7 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
                   <CompactChangeRow
                     key={`staged:${change.path}`}
                     change={change}
-                    onUnstage={() => void actions.unstage([change.path])}
+                    onUnstage={() => void actions.unstage(changePaths(change))}
                   />
                 ))}
               </div>
@@ -143,8 +157,8 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
                   <CompactChangeRow
                     key={`unstaged:${change.path}`}
                     change={change}
-                    onStage={() => void actions.stage([change.path])}
-                    onDiscard={() => void actions.discard([change.path])}
+                    onStage={() => void actions.stage(changePaths(change))}
+                    onDiscard={() => void actions.discard(changePaths(change))}
                   />
                 ))}
               </div>
@@ -162,6 +176,15 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
           </Link>
         </Button>
       </div>
+
+      {rootDir ? (
+        <GitIdentityDialog
+          open={identityOpen}
+          repoPath={rootDir}
+          onOpenChange={setIdentityOpen}
+          onSaved={() => handleCommit()}
+        />
+      ) : null}
     </div>
   )
 }

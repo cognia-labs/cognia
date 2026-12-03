@@ -1278,10 +1278,12 @@
     "verificationTokenRequired": "Verification Token 不能为空。",
     "webSessions": {
       "actionFailed": "操作失败：{reason}",
-      "description": "伴生服务已为其转发过入口意图的飞书网页会话。伴生服务不保存会话状态，因此这份台账是谁持有会话的唯一记录。只读——要切断某人的访问，请在上方停用其身份主体。",
+      "description": "宿主已为入口意图记录的飞书网页会话。撤销单条会话会拦截该令牌的后续 H5 意图；如需切断某人的全部访问，请在上方停用其身份主体。",
       "empty": "尚未观察到网页会话。",
       "prune": "清理过期记录",
       "pruned": "已删除 {count} 条过期记录。",
+      "refresh": "刷新",
+      "revoke": "撤销",
       "seenAt": "最近出现于 {at}",
       "state": {
         "expired": "已过期",
