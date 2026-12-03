@@ -13,6 +13,7 @@ import Script from "next/script"
 import { getLocale } from "next-intl/server"
 import { BOOT_SCRIPT } from "@/lib/appearance/boot-script"
 import { createStartupRecoveryScript } from "@/lib/boot/startup-recovery"
+import { BUILD_IDENTITY, BUILD_IDENTITY_META } from "@/lib/app-version"
 import enLoading from "@/i18n/messages/en/loading.json"
 import zhLoading from "@/i18n/messages/zh-CN/loading.json"
 import { AppRuntime } from "@/components/runtime/app-runtime"
@@ -31,6 +32,11 @@ export const metadata: Metadata = {
     capable: true,
     title: "Cognia",
     statusBarStyle: "black-translucent",
+  },
+  // Which build this export is (lib/app-version.ts). Read back from the HTML
+  // by scripts/build/assert-tauri-frontend.mjs and scripts/ci/report/bundle.mjs.
+  other: {
+    [BUILD_IDENTITY_META]: JSON.stringify(BUILD_IDENTITY),
   },
 }
 

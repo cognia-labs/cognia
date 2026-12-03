@@ -103,6 +103,14 @@ describe("RootLayout", () => {
     expect(markup).not.toContain("<main>content</main>")
   })
 
+  it("writes the build identity into every exported page", () => {
+    const other = (metadata as { other?: Record<string, string> }).other
+    expect(JSON.parse(other?.["cognia-build"] ?? "null")).toMatchObject({
+      variant: "web",
+      e2e: false,
+    })
+  })
+
   it("exports metadata used by Next.js", () => {
     expect(metadata).toMatchObject({
       title: "Cognia",

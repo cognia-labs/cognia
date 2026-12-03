@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 import type { ObservabilityEventScope, ObservabilityRuntime } from "@cognia/logging"
 import { hasNoLeakingPii } from "@cognia/redact"
 
@@ -98,7 +99,7 @@ export function createObservabilityRuntimeScope(
   options: CreateObservabilityRuntimeScopeOptions
 ): ObservabilityEventScope {
   const environment = options.environment ?? {}
-  const appVersion = environment.appVersion || process.env.NEXT_PUBLIC_APP_VERSION || "0.1.0"
+  const appVersion = environment.appVersion || APP_VERSION
   return {
     tenantId:
       environment.tenantId || process.env.NEXT_PUBLIC_DIAGNOSTIC_TENANT_ID || "cognia-community",

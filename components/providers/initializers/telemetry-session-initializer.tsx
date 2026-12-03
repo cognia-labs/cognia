@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_VERSION } from "@/lib/app-version"
 import { useEffect, useRef } from "react"
 import { useLocale } from "next-intl"
 import { usePathname } from "next/navigation"
@@ -38,7 +39,7 @@ export function TelemetrySessionInitializer() {
         platformHint: process.env.NEXT_PUBLIC_PLATFORM,
         userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
       }),
-      appVersion: process.env.NEXT_PUBLIC_APP_VERSION || "0.1.0",
+      appVersion: APP_VERSION,
       locale,
       storage: typeof localStorage === "undefined" ? undefined : localStorage,
     })

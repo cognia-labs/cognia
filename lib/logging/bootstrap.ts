@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 import { installPersonalLogEgressPolicy } from "@/lib/execution/personal-egress"
 import {
   addTransport,
@@ -923,7 +924,7 @@ function applyTransportSettings(
       publicKey: transports.langfuseConfig.publicKey,
       secretKeyConfigured: transports.langfuseConfig.secretKeyConfigured,
       environment: transports.langfuseConfig.environment,
-      release: process.env.NEXT_PUBLIC_APP_VERSION,
+      release: APP_VERSION,
       captureModelContent: transports.langfuseConfig.captureModelContent,
       captureToolContent: transports.langfuseConfig.captureToolContent,
       maxPreviewBytes: transports.agentTraceConfig.maxPreviewBytes,
@@ -1065,7 +1066,7 @@ function applyTransportSettings(
       destinationFingerprint: genericOtlpFingerprint,
       resource: {
         serviceName: transports.agentTraceOtlpConfig.serviceName || "cognia-renderer",
-        serviceVersion: process.env.NEXT_PUBLIC_APP_VERSION,
+        serviceVersion: APP_VERSION,
         environment: transports.agentTraceOtlpConfig.environment || undefined,
       },
       fetchImpl: genericOtlpFetch,
@@ -1179,7 +1180,7 @@ function applyTransportSettings(
   behaviorExporters.push(
     ...buildPostHogProductExporters({
       installationId: postHogProductDistinctId,
-      appVersion: process.env.NEXT_PUBLIC_APP_VERSION || "0.1.0",
+      appVersion: APP_VERSION,
       runtime,
       // The desktop CSP (`connect-src` in tauri.conf.json) does not allow the
       // renderer to reach PostHog directly, so the capture batch goes out over

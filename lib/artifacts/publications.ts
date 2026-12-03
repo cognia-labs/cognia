@@ -15,6 +15,7 @@
  * operation and would let the transaction commit early); the transaction then
  * re-checks that the source still holds exactly the hashed content.
  */
+import { APP_VERSION } from "@/lib/app-version"
 import type { Table } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { flushPendingAccountWrites } from "@/lib/accounts/pending-write-flush"
@@ -89,7 +90,7 @@ export async function verifyPublication(publication: ArtifactPublication): Promi
 
 /** The build that publishes, recorded for diagnostics only. */
 export function currentHostBuild(): string {
-  return process.env.NEXT_PUBLIC_APP_VERSION || "dev"
+  return APP_VERSION
 }
 
 export interface PublishArtifactInput {

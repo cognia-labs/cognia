@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 import {
   PERF_WIRE_VERSION,
   type PerfFrame,
@@ -274,7 +275,7 @@ export class RendererPerformanceCollector {
       hostInstanceId: documentId,
       runtimeKind: rendererRuntimeKind((dependencies.platform ?? detectPlatform)()),
       build: {
-        version: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown",
+        version: APP_VERSION,
         commit: process.env.NEXT_PUBLIC_GIT_COMMIT || null,
         profile:
           process.env.NEXT_PUBLIC_COGNIA_PROFILE_BUILD === "1"

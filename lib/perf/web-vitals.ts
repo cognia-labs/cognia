@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 import { nanoid } from "nanoid"
 import { detectPlatform } from "@/lib/platform/detect"
 import { toReportableRoute } from "@/lib/telemetry/reportable-route"
@@ -167,7 +168,7 @@ function documentContext(): Pick<WebVitalRecord, "route" | "runtime" | "appVersi
         : platform === "web"
           ? "browser"
           : platform,
-    appVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown",
+    appVersion: APP_VERSION,
   }
 }
 

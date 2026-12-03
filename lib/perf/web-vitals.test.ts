@@ -7,6 +7,7 @@ import {
   WEB_VITALS_STORAGE_KEY,
   type WebVitalRecord,
 } from "./web-vitals"
+import { APP_VERSION } from "@/lib/app-version"
 import {
   DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
   saveBehaviorTelemetrySettings,
@@ -66,6 +67,26 @@ function setup(saved?: string, extra: Parameters<typeof createWebVitalsStore>[0]
   cleanups.push(store.connect())
   return { store, storage, report }
 }
+
+describe("Web Vitals attribution", () => {
+  it("files a measurement under this build's version and the route, whatever its spelling", () => {
+    // Nothing sets NEXT_PUBLIC_APP_VERSION, so every record read "unknown";
+    // and `/status.html` was reported apart from `/status`.
+    window.history.replaceState(null, "", "/status.html")
+    try {
+      const { store } = setup(undefined, { context: undefined })
+      store.updateSettings({ enabled: true })
+      store.ingest(metric)
+      expect(store.getSnapshot().metrics.LCP).toMatchObject({
+        appVersion: APP_VERSION,
+        route: "/status",
+      })
+      expect(APP_VERSION).not.toBe("unknown")
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+})
 
 describe("Web Vitals collection controls", () => {
   it("starts disabled, does not retain or report callbacks, and persists explicit opt-in", () => {

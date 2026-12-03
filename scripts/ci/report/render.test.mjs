@@ -135,6 +135,64 @@ test("renderBundle renders byte deltas with percentages", () => {
   assert.match(md, /\| cssBytes \| 0 B \| 50 B \| 50 B \|/)
 })
 
+test("renderBundle shows each changed route's first load, the build and the precache", () => {
+  const md = renderBundle({
+    hasBase: true,
+    current: {
+      build: { variant: "web", e2e: false, commit: "abc1234" },
+      precache: { present: true, entries: 4, totalBytes: 40_960, missing: 0 },
+    },
+    base: { precache: { present: true, entries: 5941, totalBytes: 222_782_884, missing: 1707 } },
+    metrics: [],
+    routes: [
+      {
+        route: "/",
+        status: "changed",
+        jsGzipBytes: { from: 9_000, to: 900_000, delta: 891_000 },
+        cssGzipBytes: { from: 100, to: 100, delta: 0 },
+      },
+      {
+        route: "/status",
+        status: "added",
+        jsGzipBytes: { from: 0, to: 2048, delta: 2048 },
+        cssGzipBytes: { from: 0, to: 0, delta: 0 },
+      },
+    ],
+  }).join("\n")
+  assert.match(md, /#### First load per route/)
+  assert.match(md, /\| \/ \| 878\.9 KB \| \+870\.1 KB \| 100 B \| 0 B \|/)
+  assert.match(md, /\| \/status \(added\) \| 2\.0 KB \| \+2\.0 KB \|/)
+  assert.match(md, /Build: web · abc1234/)
+  assert.match(md, /PWA precache: 4 entries, 40\.0 KB \(-212\.4 MB\)/)
+})
+
+test("renderBundle says no route changed when none did, and flags a broken precache", () => {
+  const md = renderBundle({
+    hasBase: true,
+    current: { precache: { present: true, entries: 3, totalBytes: 10, missing: 2 } },
+    metrics: [],
+    routes: [],
+  }).join("\n")
+  assert.match(md, /No route's first load changed/)
+  assert.match(md, /\*\*2 missing from the export\*\*/)
+})
+
+test("renderBundle explains a baseline from a different build instead of diffing it", () => {
+  const md = renderBundle({
+    hasBase: false,
+    reason: "build-mismatch",
+    current: {
+      totalBytes: 10,
+      jsBytes: 5,
+      fileCount: 2,
+      build: { variant: "web", e2e: false, commit: null },
+    },
+  }).join("\n")
+  assert.match(md, /different build/)
+  assert.doesNotMatch(md, /\| Metric \|/)
+  assert.match(md, /Build: web · unknown commit/)
+})
+
 test("renderBundle says so when the build produced nothing", () => {
   assert.match(renderBundle(null).join("\n"), /produced no measurement/)
 })

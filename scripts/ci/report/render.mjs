@@ -180,21 +180,73 @@ export function renderCoverage(diff) {
   ]
 }
 
+/** Route rows shown in the report; the JSON artifact keeps all of them. */
+export const BUNDLE_ROUTE_ROWS = 15
+
+function signedBytes(bytes) {
+  return `${bytes > 0 ? "+" : ""}${formatBytes(bytes)}`
+}
+
+function buildLine(measurement) {
+  const build = measurement?.build
+  if (!build) return null
+  return `Build: ${build.variant}${build.e2e ? " (E2E)" : ""} · ${build.commit ?? "unknown commit"}`
+}
+
+function precacheLine(current, base) {
+  const precache = current?.precache
+  if (!precache?.present) return null
+  const delta =
+    base?.precache?.present === true
+      ? ` (${signedBytes(precache.totalBytes - base.precache.totalBytes)})`
+      : ""
+  const missing = precache.missing ? ` · **${precache.missing} missing from the export**` : ""
+  return `PWA precache: ${precache.entries} entries, ${formatBytes(precache.totalBytes)}${delta}${missing}`
+}
+
+function renderRoutes(rows) {
+  if (!rows?.length) return ["_No route's first load changed._", ""]
+  const shown = rows.slice(0, BUNDLE_ROUTE_ROWS)
+  return [
+    "| Route | First-load JS (gzip) | Δ | CSS (gzip) | Δ |",
+    "| --- | --: | --: | --: | --: |",
+    ...shown.map((row) => {
+      const label = row.status === "changed" ? row.route : `${row.route} (${row.status})`
+      return (
+        `| ${label} | ${formatBytes(row.jsGzipBytes.to)} | ${signedBytes(row.jsGzipBytes.delta)} | ` +
+        `${formatBytes(row.cssGzipBytes.to)} | ${signedBytes(row.cssGzipBytes.delta)} |`
+      )
+    }),
+    ...(rows.length > shown.length
+      ? [`_${rows.length - shown.length} more in bundle-size.json._`]
+      : []),
+    "",
+  ]
+}
+
 /** @param {object} diff from bundle.diffBundle */
 export function renderBundle(diff) {
   if (!diff) return ["### Bundle size", "", "_The build job produced no measurement._", ""]
 
   const show = (key, value) => (key === "fileCount" ? String(value) : formatBytes(value))
+  const identity = buildLine(diff.current)
+  const precache = precacheLine(diff.current, diff.hasBase ? diff.base : null)
+  const footer = [identity, precache].filter(Boolean).flatMap((line) => [line, ""])
 
   if (!diff.hasBase) {
+    const why =
+      diff.reason === "build-mismatch"
+        ? "_The trunk baseline is a different build (another variant, an E2E export, or one that names no build), so it is not compared._"
+        : "_No baseline run on the trunk branch to compare against._"
     return [
       "### Bundle size",
       "",
-      "_No baseline run on the trunk branch to compare against._",
+      why,
       "",
       `Total ${formatBytes(diff.current.totalBytes)} · JS ${formatBytes(diff.current.jsBytes)} · ` +
         `${diff.current.fileCount} files`,
       "",
+      ...footer,
     ]
   }
 
@@ -209,6 +261,10 @@ export function renderBundle(diff) {
         `${show(m.key, m.delta)}${m.percent === null ? "" : ` (${m.percent >= 0 ? "+" : ""}${m.percent.toFixed(1)}%)`} |`
     ),
     "",
+    "#### First load per route",
+    "",
+    ...renderRoutes(diff.routes),
+    ...footer,
   ]
 }
 

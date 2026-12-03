@@ -15,7 +15,17 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { diffBundle, formatBytes, measureBundle, summarizeFiles, walk } from "./bundle.mjs"
+import {
+  diffBundle,
+  diffRoutes,
+  formatBytes,
+  initialAssets,
+  measureBundle,
+  routeOf,
+  sameBuildKind,
+  summarizeFiles,
+  walk,
+} from "./bundle.mjs"
 
 /** Build injectable I/O from a `{ "a/b.js": 10 }` map. */
 function fakeIo(tree) {
@@ -139,5 +149,155 @@ test("measureBundle reads a real directory the same way as the injected walk", (
   assert.deepEqual(
     summary.largestChunks.map((c) => c.path),
     ["static/app.js"]
+  )
+})
+
+/** An exported page that declares its build and loads the given assets. */
+function exportedPage({ scripts = [], styles = [], identity = WEB_BUILD } = {}) {
+  const meta = identity
+    ? `<meta name="cognia-build" content="${JSON.stringify(identity).replace(/"/g, "&quot;")}"/>`
+    : ""
+  return (
+    `<!DOCTYPE html><html><head>${meta}` +
+    styles
+      .map((href) => `<link rel="stylesheet" href="${href}" data-precedence="next"/>`)
+      .join("") +
+    `<script src="/_next/static/chunks/polyfills-1.js" noModule=""></script>` +
+    scripts.map((src) => `<script src="${src}" async=""></script>`).join("") +
+    `</head><body></body></html>`
+  )
+}
+
+const WEB_BUILD = { version: "0.1.0", commit: "abc1234", builtAt: null, variant: "web", e2e: false }
+
+/** Write a synthetic export; `files` maps paths to contents. */
+function writeExport(files) {
+  const root = mkdtempSync(join(tmpdir(), "bundle-export-"))
+  for (const [path, contents] of Object.entries(files)) {
+    mkdirSync(join(root, path, ".."), { recursive: true })
+    writeFileSync(join(root, path), contents)
+  }
+  return root
+}
+
+test("routeOf maps exported HTML to the route it serves", () => {
+  assert.equal(routeOf("index.html"), "/")
+  assert.equal(routeOf("settings.html"), "/settings")
+  assert.equal(routeOf("share/view.html"), "/share/view")
+  assert.equal(routeOf("docs/index.html"), "/docs")
+  assert.equal(routeOf("404.html"), "/404")
+})
+
+test("initialAssets lists the build output a modern browser loads first", () => {
+  const html = exportedPage({
+    scripts: [
+      "/_next/static/chunks/a.js",
+      "/_next/static/chunks/b.js",
+      "/_next/static/chunks/a.js",
+    ],
+    styles: ["/_next/static/css/app.css"],
+  })
+  assert.deepEqual(initialAssets(html + '<script src="https://cdn.example/x.js"></script>'), {
+    scripts: ["/_next/static/chunks/a.js", "/_next/static/chunks/b.js"],
+    styles: ["/_next/static/css/app.css"],
+  })
+})
+
+test("a real export reports each route's first load, the shared part, the precache and the build", () => {
+  const root = writeExport({
+    "index.html": exportedPage({
+      scripts: ["/_next/static/chunks/shared.js", "/_next/static/chunks/home.js"],
+      styles: ["/_next/static/css/app.css"],
+    }),
+    "status.html": exportedPage({ scripts: ["/_next/static/chunks/shared.js"] }),
+    "_next/static/chunks/shared.js": "s".repeat(4000),
+    "_next/static/chunks/home.js": "h".repeat(1000),
+    "_next/static/css/app.css": "c".repeat(300),
+    "offline.html": "offline",
+    "sw.js":
+      "precacheEntries:[{'revision':'a','url':'/offline.html'},{'revision':null,'url':'/gone.js'}]",
+  })
+  const measurement = measureBundle(root)
+  assert.deepEqual(measurement.build, WEB_BUILD)
+  assert.equal(measurement.routes["/"].scripts, 2)
+  assert.equal(measurement.routes["/"].jsBytes, 5000)
+  assert.equal(measurement.routes["/"].cssBytes, 300)
+  assert.ok(measurement.routes["/"].jsGzipBytes > 0)
+  assert.ok(measurement.routes["/"].jsGzipBytes < 5000)
+  assert.deepEqual(measurement.routes["/"].missing, [])
+  assert.equal(measurement.routes["/status"].jsBytes, 4000)
+  assert.equal(measurement.shared.scripts, 1)
+  assert.equal(measurement.shared.jsBytes, 4000)
+  assert.deepEqual(measurement.precache, { present: true, entries: 2, totalBytes: 7, missing: 1 })
+})
+
+test("a one-route regression shows even when every total is unchanged", () => {
+  // The audit's counterexample: the home page's direct JS grows from 9 KB to
+  // 900 KB while file count, sizes and the largest chunks stay identical,
+  // because the bytes only moved from a lazy chunk into the entry list.
+  const files = {
+    "_next/static/chunks/entry.js": "e".repeat(9_000),
+    "_next/static/chunks/lazy.js": "l".repeat(891_000),
+  }
+  const before = measureBundle(
+    writeExport({
+      ...files,
+      "index.html": exportedPage({ scripts: ["/_next/static/chunks/entry.js"] }),
+    })
+  )
+  const after = measureBundle(
+    writeExport({
+      ...files,
+      "index.html": exportedPage({
+        scripts: ["/_next/static/chunks/entry.js", "/_next/static/chunks/lazy.js"],
+      }),
+    })
+  )
+  const diff = diffBundle(after, before)
+  assert.equal(diff.hasBase, true)
+  assert.ok(
+    diff.metrics
+      .filter((m) => m.key !== "htmlBytes" && m.key !== "totalBytes")
+      .every((m) => m.delta === 0)
+  )
+  const home = diff.routes.find((row) => row.route === "/")
+  assert.equal(home.status, "changed")
+  assert.ok(home.jsGzipBytes.delta > 0)
+  assert.equal(after.routes["/"].jsBytes - before.routes["/"].jsBytes, 891_000)
+})
+
+test("never diffs two different builds", () => {
+  const web = { totalBytes: 1, build: WEB_BUILD, routes: {} }
+  const mobile = { totalBytes: 1, build: { ...WEB_BUILD, variant: "mobile" }, routes: {} }
+  const e2e = { totalBytes: 1, build: { ...WEB_BUILD, e2e: true }, routes: {} }
+  const unnamed = { totalBytes: 1, build: null, routes: {} }
+  assert.equal(sameBuildKind(web, { ...web, build: { ...WEB_BUILD, commit: "def5678" } }), true)
+  for (const base of [mobile, e2e, unnamed, { totalBytes: 1 }]) {
+    const diff = diffBundle(web, base)
+    assert.equal(diff.hasBase, false)
+    assert.equal(diff.reason, "build-mismatch")
+    assert.deepEqual(diff.metrics, [])
+  }
+})
+
+test("diffRoutes reports added and removed routes and skips unchanged ones", () => {
+  const route = (js) => ({ jsGzipBytes: js, cssGzipBytes: 10 })
+  const rows = diffRoutes(
+    {
+      routes: { "/": route(100), "/new": route(50), "/same": route(5) },
+      shared: { jsGzipBytes: 80 },
+    },
+    {
+      routes: { "/": route(90), "/gone": route(40), "/same": route(5) },
+      shared: { jsGzipBytes: 80 },
+    }
+  )
+  assert.deepEqual(
+    rows.map((row) => [row.route, row.status]),
+    [
+      ["/new", "added"],
+      ["/gone", "removed"],
+      ["/", "changed"],
+    ]
   )
 })
