@@ -526,7 +526,7 @@ mod tests {
     fn host_scope_flags_parse_without_changing_no_subcommand_startup() {
         use clap::Parser;
         let hashes = format!("{},{}", "ab".repeat(32), "cd".repeat(32));
-        let scopes = serde_json::json!({"ab".repeat(32): ["org_alpha"]}).to_string();
+        let scopes = serde_json::json!({"ab".repeat(32): ["org_alpha"], "cd".repeat(32): ["*"]}).to_string();
         let args = super::Args::try_parse_from([
             "cognia-collab-server", "--internal-service-credential-sha256", &hashes,
             "--internal-service-credential-scopes", &scopes,

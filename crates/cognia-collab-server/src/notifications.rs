@@ -70,6 +70,10 @@ pub enum NotificationKind {
     ChatApprovalRequested,
     #[serde(rename = "chat.invited")]
     ChatInvited,
+    /// A conversation the recipient is in was read under an emergency
+    /// (break-glass) grant. One per grant, on its first raw read (A09).
+    #[serde(rename = "chat.break_glass_read")]
+    ChatBreakGlassRead,
 }
 
 impl NotificationKind {
@@ -79,6 +83,7 @@ impl NotificationKind {
             Self::IssueMentioned => "issue.mentioned",
             Self::ChatApprovalRequested => "chat.approval_requested",
             Self::ChatInvited => "chat.invited",
+            Self::ChatBreakGlassRead => "chat.break_glass_read",
         }
     }
 
@@ -88,6 +93,7 @@ impl NotificationKind {
             "issue.mentioned" => Some(Self::IssueMentioned),
             "chat.approval_requested" => Some(Self::ChatApprovalRequested),
             "chat.invited" => Some(Self::ChatInvited),
+            "chat.break_glass_read" => Some(Self::ChatBreakGlassRead),
             _ => None,
         }
     }

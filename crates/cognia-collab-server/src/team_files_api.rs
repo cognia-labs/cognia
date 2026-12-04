@@ -586,6 +586,9 @@ async fn resolve_actor(
     let claims = verify_grant(&state.signer, header, org_id)
         .await
         .map_err(|_| TeamFailure::Unauthorized)?;
+    if !crate::auth::grant_covers(&claims, Some(workspace_id)) {
+        return Err(TeamFailure::Hidden);
+    }
     let standing = state
         .store
         .membership(org_id, claims.user_id.as_str(), Some(workspace_id))
@@ -619,6 +622,11 @@ async fn require_org_person(
     let claims = verify_grant(&state.signer, header, org_id)
         .await
         .map_err(|_| TeamFailure::Unauthorized)?;
+    // Org-wide routes search across workspaces; a workspace-scoped grant
+    // reaches one workspace and so none of them.
+    if !crate::auth::grant_covers(&claims, None) {
+        return Err(TeamFailure::Forbidden(Some("org_grant_required")));
+    }
     let standing = state
         .store
         .membership(org_id, claims.user_id.as_str(), None)

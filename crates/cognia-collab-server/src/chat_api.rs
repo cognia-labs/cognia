@@ -309,11 +309,15 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/orgs/{org_id}/chat-sessions/{session_id}/break-glass",
-            post(create_break_glass),
+            post(create_break_glass).get(list_break_glass),
         )
         .route(
             "/v1/orgs/{org_id}/chat-sessions/{session_id}/break-glass/{grant_id}/events",
             get(list_break_glass_events),
+        )
+        .route(
+            "/v1/orgs/{org_id}/chat-sessions/{session_id}/break-glass/{grant_id}/revoke",
+            post(revoke_break_glass),
         )
         .route(
             "/v1/orgs/{org_id}/ownerless-chat-sessions",
@@ -566,7 +570,10 @@ pub(crate) async fn visible(
         .chat_store
         .visible_session(org_id, session_id, claims.user_id.as_str())
         .await
-        .map_err(ChatFailure::Store)?;
+        .map_err(ChatFailure::Store)?
+        // A workspace-scoped grant does not reach a session in another
+        // workspace: hidden, exactly as if the caller were no member of it.
+        .filter(|(session, _)| crate::auth::grant_covers(&claims, Some(&session.workspace_id)));
     let decision = authorize_session_action(
         pair.as_ref().map(|(_, membership)| membership),
         action,
@@ -1573,8 +1580,12 @@ fn project_redacted_event(mut event: SessionEvent, redacted: &HashSet<String>) -
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionAuditQuery {
     limit: Option<usize>,
+    /// Keyset cursor: the last event of the previous page.
+    before_created_at: Option<i64>,
+    before_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1614,14 +1625,30 @@ async fn list_session_audit(
         SessionAction::AuditMetadata,
     )
     .await?;
+    let before = match (query.before_created_at, query.before_id) {
+        (Some(at), Some(id)) => Some((at, id)),
+        (None, None) => None,
+        _ => return Err(ChatFailure::BadRequest("beforeCreatedAt and beforeId go together".into())),
+    };
+    // A14: the session is a filter of the read, not of its result. Cutting
+    // the org's newest events first let every other conversation's traffic
+    // push this one's history out of the page.
     let events = state
         .store
-        .list_authorization_audit(&org_id, query.limit.unwrap_or(200).clamp(1, 500))
+        .query_authorization_audit(
+            &org_id,
+            &crate::store::AuditQuery {
+                resource_id: Some(session_id.clone()),
+                before,
+                limit: query.limit.unwrap_or(200).clamp(1, crate::store::AuditQuery::MAX_LIMIT),
+                ..crate::store::AuditQuery::default()
+            },
+        )
         .await
         .map_err(ChatFailure::Store)?
         .into_iter()
         .filter_map(|event| {
-            let resource_id = event.source.get("resourceId")?.as_str()?.to_owned();
+            let resource_id = crate::store::audit_resource_id(&event);
             if resource_id != session_id {
                 return None;
             }
@@ -1696,11 +1723,9 @@ async fn require_break_glass_admin(
         .admin_session(org_id, session_id)
         .await
         .map_err(|_| ChatFailure::Hidden)?;
-    let membership = state
-        .store
-        .membership(org_id, grant.user_id.as_str(), Some(&session.workspace_id))
+    let membership = crate::auth::caller_membership(state.store.as_ref(), &grant, Some(&session.workspace_id))
         .await
-        .map_err(ChatFailure::Store)?;
+        .map_err(|_| ChatFailure::Hidden)?;
     if !matches!(membership.org_role, Some(OrgRole::Owner | OrgRole::Admin)) {
         return Err(ChatFailure::Hidden);
     }
@@ -1713,6 +1738,14 @@ async fn require_break_glass_admin(
     .await
     .map_err(|_| ChatFailure::Hidden)?;
     Ok((session, grant))
+}
+
+fn break_glass_request_id(headers: &HeaderMap, fallback: &str) -> String {
+    headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or(fallback)
+        .to_owned()
 }
 
 async fn create_break_glass(
@@ -1729,52 +1762,162 @@ async fn create_break_glass(
             "break-glass requires a reason and a duration from one minute to one hour".into(),
         ));
     }
+    if body.operation_id.trim().is_empty() {
+        return Err(ChatFailure::BadRequest("operationId must not be blank".into()));
+    }
     let now = (state.now)();
+    let grant_id = format!("bg_{}", Uuid::new_v4().simple());
+    // A09: the grant and the record of it commit together. A grant whose
+    // audit could not be written never exists, so a failed request leaves
+    // nothing behind and its retry (same operation id) starts clean.
+    let audit = AuthorizationAuditEvent {
+        id: format!("aud_{}", Uuid::new_v4().simple()),
+        org_id: org_id.clone(),
+        workspace_id: Some(session.workspace_id.clone()),
+        actor_user_id: actor.user_id.to_string(),
+        target_user_id: None,
+        invitation_id: None,
+        action: SessionAction::BreakGlassRead.as_str().to_owned(),
+        old_role: None,
+        new_role: None,
+        reason: reason.to_owned(),
+        request_id: break_glass_request_id(&headers, "break-glass"),
+        grant_id: Some(actor.grant_id.to_string()),
+        source: serde_json::json!({
+            "resourceType":"chat_session",
+            "resourceId":session_id,
+            "breakGlassGrantId":grant_id,
+            "operationId":body.operation_id,
+            "phase":"granted",
+            "expiresAt":now + body.duration_ms,
+            "allowed":true,
+        }),
+        created_at: now,
+    };
     let grant = state
         .chat_store
-        .create_break_glass_grant(NewBreakGlassGrant {
-            id: format!("bg_{}", Uuid::new_v4().simple()),
-            org_id: org_id.clone(),
-            workspace_id: session.workspace_id.clone(),
-            session_id: session_id.clone(),
-            granted_to_user_id: actor.user_id.to_string(),
-            reason: reason.to_owned(),
-            expires_at: now + body.duration_ms,
-            created_at: now,
-            operation_id: body.operation_id,
-        })
-        .await
-        .map_err(ChatFailure::Store)?;
-    state
-        .store
-        .append_authorization_audit(AuthorizationAuditEvent {
-            id: format!("aud_{}", Uuid::new_v4().simple()),
-            org_id,
-            workspace_id: Some(session.workspace_id),
-            actor_user_id: actor.user_id.to_string(),
-            target_user_id: None,
-            invitation_id: None,
-            action: SessionAction::BreakGlassRead.as_str().to_owned(),
-            old_role: None,
-            new_role: None,
-            reason: reason.to_owned(),
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("break-glass")
-                .to_owned(),
-            grant_id: Some(actor.grant_id.to_string()),
-            source: serde_json::json!({
-                "resourceType":"chat_session",
-                "resourceId":session_id,
-                "breakGlassGrantId":grant.id,
-                "allowed":true,
-            }),
-            created_at: now,
-        })
+        .create_break_glass_grant(
+            NewBreakGlassGrant {
+                id: grant_id,
+                org_id: org_id.clone(),
+                workspace_id: session.workspace_id.clone(),
+                session_id: session_id.clone(),
+                granted_to_user_id: actor.user_id.to_string(),
+                reason: reason.to_owned(),
+                expires_at: now + body.duration_ms,
+                created_at: now,
+                operation_id: body.operation_id,
+            },
+            audit,
+        )
         .await
         .map_err(ChatFailure::Store)?;
     Ok((StatusCode::CREATED, Json(grant)))
+}
+
+/// The session's emergency grants, newest first, so an admin who reopens the
+/// panel can still see an open one and end it (A09).
+async fn list_break_glass(
+    State(state): State<AppState>,
+    Path((org_id, session_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<crate::chat_store::BreakGlassGrant>>, ChatFailure> {
+    require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
+    Ok(Json(
+        state
+            .chat_store
+            .list_break_glass_grants(&org_id, &session_id)
+            .await
+            .map_err(ChatFailure::Store)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeBreakGlassBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// End an emergency read before it expires (A09). Any org owner or admin who
+/// may open break-glass on the session may close it, the holder included;
+/// the next raw read is refused at once. Idempotent and audited once.
+async fn revoke_break_glass(
+    State(state): State<AppState>,
+    Path((org_id, session_id, grant_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Option<Json<RevokeBreakGlassBody>>,
+) -> Result<Json<crate::chat_store::BreakGlassGrant>, ChatFailure> {
+    let (session, actor) =
+        require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
+    let now = (state.now)();
+    let reason = body
+        .and_then(|Json(body)| body.reason)
+        .map(|reason| reason.trim().to_owned())
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or_else(|| "break-glass revoked".to_owned());
+    let audit = AuthorizationAuditEvent {
+        id: format!("aud_{}", Uuid::new_v4().simple()),
+        org_id: org_id.clone(),
+        workspace_id: Some(session.workspace_id.clone()),
+        actor_user_id: actor.user_id.to_string(),
+        target_user_id: None,
+        invitation_id: None,
+        action: "session.breakGlassRevoked".to_owned(),
+        old_role: None,
+        new_role: None,
+        reason,
+        request_id: break_glass_request_id(&headers, "break-glass-revoke"),
+        grant_id: Some(actor.grant_id.to_string()),
+        source: serde_json::json!({
+            "resourceType":"chat_session",
+            "resourceId":session_id,
+            "breakGlassGrantId":grant_id,
+            "phase":"revoked",
+            "allowed":true,
+        }),
+        created_at: now,
+    };
+    Ok(Json(
+        state
+            .chat_store
+            .revoke_break_glass_grant(&org_id, &session_id, &grant_id, now, audit)
+            .await
+            .map_err(|error| match error {
+                StoreError::NotFound => ChatFailure::Hidden,
+                other => ChatFailure::Store(other),
+            })?,
+    ))
+}
+
+/// Tell the conversation's members that its content was read under an
+/// emergency grant: once per grant, on its first raw read (A09). The read is
+/// audited before content leaves; this is the person-facing half.
+async fn deliver_break_glass_read(
+    state: &AppState,
+    session: &crate::chat::SharedSession,
+    reader_user_id: &str,
+    grant_id: &str,
+) {
+    let members = match state.chat_store.list_members(&session.org_id, &session.id).await {
+        Ok(members) => members,
+        Err(error) => {
+            tracing::warn!(%error, "break-glass notification: members unavailable");
+            return;
+        }
+    };
+    let drafts = members
+        .iter()
+        .map(|member| {
+            crate::notifications::Draft::chat_session(
+                &member.user_id,
+                crate::notifications::NotificationKind::ChatBreakGlassRead,
+                &session.id,
+                format!("chat.break_glass_read:{grant_id}"),
+            )
+        })
+        .collect();
+    crate::notifications::deliver(state, &session.org_id, &session.workspace_id, reader_user_id, drafts).await;
 }
 
 async fn list_break_glass_events(
@@ -1783,7 +1926,7 @@ async fn list_break_glass_events(
     Query(query): Query<EventQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<SessionEvent>>, ChatFailure> {
-    let (_, actor) = require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
+    let (session, actor) = require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
     let grant = state
         .chat_store
         .valid_break_glass_grant(
@@ -1812,16 +1955,13 @@ async fn list_break_glass_events(
             old_role: None,
             new_role: None,
             reason: grant.reason.clone(),
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("break-glass-read")
-                .to_owned(),
+            request_id: break_glass_request_id(&headers, "break-glass-read"),
             grant_id: Some(actor.grant_id.to_string()),
             source: serde_json::json!({
                 "resourceType":"chat_session",
                 "resourceId":session_id,
                 "breakGlassGrantId":grant.id,
+                "phase":"read",
                 "allowed":true,
                 "rawContentAccessed":true,
             }),
@@ -1829,6 +1969,7 @@ async fn list_break_glass_events(
         })
         .await
         .map_err(ChatFailure::Store)?;
+    deliver_break_glass_read(&state, &session, actor.user_id.as_str(), &grant.id).await;
     Ok(Json(
         state
             .chat_store
@@ -1851,11 +1992,12 @@ async fn list_ownerless_sessions(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat_store::OwnerlessSession>>, ChatFailure> {
     let grant = claims(&state, &headers, &org_id).await?;
-    let membership = state
-        .store
-        .membership(&org_id, grant.user_id.as_str(), None)
+    let membership = crate::auth::caller_membership(state.store.as_ref(), &grant, None)
         .await
-        .map_err(ChatFailure::Store)?;
+        .map_err(|error| match error {
+            crate::auth::AuthError::Store(error) => ChatFailure::Store(error),
+            _ => ChatFailure::Hidden,
+        })?;
     if !matches!(membership.org_role, Some(OrgRole::Owner | OrgRole::Admin)) {
         return Err(ChatFailure::Hidden);
     }
@@ -4763,6 +4905,78 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = app.oneshot(send("GET", list, CY, serde_json::Value::Null)).await.unwrap();
         assert_eq!(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().as_ref(), b"[]");
+    }
+
+    #[tokio::test]
+    async fn a09_break_glass_is_audited_with_its_grant_ends_early_and_tells_the_members_once() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let (state, grant) = notification_fixture().await;
+        state.chat_store.put_member(NOTICE_ORG, "session", "workspace", BOB, SessionRole::Member, false, false, ADA, 2).await.unwrap();
+        state.store.set_org_member(NOTICE_ORG, CY, OrgRole::Admin, revocation_context()).await.unwrap();
+        let app = routes().with_state(state.clone());
+        let send = |method: &str, path: String, user: &str, body: serde_json::Value| {
+            Request::builder().method(method).uri(path).header("authorization", grant(user))
+                .header("content-type", "application/json")
+                .header("x-cognia-collab-protocol", SHARED_CHAT_PROTOCOL_VERSION.to_string())
+                .body(Body::from(body.to_string())).unwrap()
+        };
+        let json = |response: axum::response::Response| async move {
+            serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+        };
+        let base = format!("/v1/orgs/{NOTICE_ORG}/chat-sessions/session/break-glass");
+        let open = serde_json::json!({"reason":"incident 42 investigation","durationMs":900_000,"operationId":"bg-op-1"});
+        let grants_audited = |state: &AppState| {
+            let state = state.clone();
+            async move {
+                state.store.list_authorization_audit(NOTICE_ORG, 200).await.unwrap()
+                    .into_iter().filter(|event| event.source["phase"] == "granted").count()
+            }
+        };
+
+        let response = app.clone().oneshot(send("POST", base.clone(), CY, open.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let first = json(response).await;
+        // The retry of the same request returns the same grant and audits nothing more.
+        let response = app.clone().oneshot(send("POST", base.clone(), CY, open.clone())).await.unwrap();
+        assert_eq!(json(response).await["id"], first["id"]);
+        assert_eq!(grants_audited(&state).await, 1);
+        let grant_id = first["id"].as_str().unwrap().to_owned();
+
+        // First raw read notifies the members (not the reader), once per grant.
+        let events = format!("{base}/{grant_id}/events");
+        for _ in 0..2 {
+            let response = app.clone().oneshot(send("GET", events.clone(), CY, serde_json::Value::Null)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        for member in [ADA, BOB] {
+            let rows = state.notification_store.list(NOTICE_ORG, member, 0, 50).await.unwrap();
+            let reads: Vec<_> = rows.iter().filter(|row| row.kind == crate::notifications::NotificationKind::ChatBreakGlassRead).collect();
+            assert_eq!(reads.len(), 1, "{member}");
+            assert_eq!(reads[0].subject.id, "session");
+            assert_eq!(reads[0].actor_user_id.as_deref(), Some(CY));
+        }
+        assert!(state.notification_store.list(NOTICE_ORG, CY, 0, 50).await.unwrap().is_empty());
+
+        // Listed for the admin; a plain member may neither list nor end it.
+        let response = app.clone().oneshot(send("GET", base.clone(), CY, serde_json::Value::Null)).await.unwrap();
+        assert_eq!(json(response).await[0]["id"], grant_id.as_str());
+        let revoke = format!("{base}/{grant_id}/revoke");
+        let response = app.clone().oneshot(send("POST", revoke.clone(), BOB, serde_json::json!({}))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Ended early: the next read is refused at once, and the end is audited once.
+        let response = app.clone().oneshot(send("POST", revoke.clone(), CY, serde_json::json!({"reason":"done"}))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json(response).await["revokedAt"], 10);
+        let response = app.clone().oneshot(send("POST", revoke, CY, serde_json::json!({}))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app.oneshot(send("GET", events, CY, serde_json::Value::Null)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GONE);
+        let revoked = state.store.list_authorization_audit(NOTICE_ORG, 200).await.unwrap()
+            .into_iter().filter(|event| event.action == "session.breakGlassRevoked").collect::<Vec<_>>();
+        assert_eq!(revoked.len(), 1);
+        assert_eq!(revoked[0].reason, "done");
     }
 
     #[tokio::test]

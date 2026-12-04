@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::auth::{authorize_org_role_mutation, authorize_workspace_role_mutation, authorize_workspace, readable_scope, verify_grant, AuthError, WorkspaceScope};
+use crate::auth::{authorize_org_role_mutation, authorize_workspace_role_mutation, authorize_workspace, caller_membership, readable_scope, verify_grant, AuthError, WorkspaceScope};
 use crate::canvas_api::CanvasHub;
 use crate::canvas_store::{CanvasStore, InMemoryCanvasStore};
 use crate::chat_api::ChatHub;
@@ -331,6 +331,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_workspace_member),
         )
         .route("/v1/orgs/{org_id}/audit-events", get(list_audit_events))
+        .route("/v1/orgs/{org_id}/audit-events/export", get(export_audit_events))
         .route("/v1/orgs/{org_id}/workspaces", get(list_workspaces))
         .route(
             "/v1/orgs/{org_id}/workspaces/{workspace_id}/members",
@@ -1137,6 +1138,32 @@ pub struct AuditEventsParams {
     /// Optional action prefix filter (e.g. `team_files.`).
     #[serde(default)]
     pub action_prefix: Option<String>,
+    /// Comma-separated exact actions, any of.
+    #[serde(default)]
+    pub actions: Option<String>,
+    #[serde(default)]
+    pub actor_user_id: Option<String>,
+    #[serde(default)]
+    pub target_user_id: Option<String>,
+    /// Actor or target.
+    #[serde(default)]
+    pub person_user_id: Option<String>,
+    #[serde(default)]
+    pub resource_id: Option<String>,
+    /// Epoch ms, inclusive.
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// Epoch ms, exclusive.
+    #[serde(default)]
+    pub until: Option<i64>,
+    /// Keyset cursor: the last event of the previous page.
+    #[serde(default)]
+    pub before_created_at: Option<i64>,
+    #[serde(default)]
+    pub before_id: Option<String>,
+    /// `json` (default) or `csv`, for the export route.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 fn default_audit_limit() -> usize {
@@ -1288,16 +1315,25 @@ async fn my_memberships(
     // No `authorize_workspace` here on purpose: asking what you hold is not
     // scoped to one workspace, and requiring a workspace role to find out
     // which workspaces you have would be circular.
-    let membership = state.store.membership(&org_id, &user_id, None).await?;
-    let workspaces = state
+    // A workspace-scoped grant answers for its workspace only: no org role,
+    // and no other workspace's existence.
+    let scoped = claims.workspace_id.as_deref();
+    let org_role = match scoped {
+        None => state.store.membership(&org_id, &user_id, None).await?.org_role,
+        Some(_) => None,
+    };
+    let mut workspaces = state
         .store
         .list_workspace_memberships(&org_id, &user_id)
         .await?;
+    if let Some(scoped) = scoped {
+        workspaces.retain(|entry| entry.workspace_id == scoped);
+    }
 
     Ok(Json(MyMemberships {
         user_id,
         org_id,
-        org_role: membership.org_role,
+        org_role,
         workspaces,
     }))
 }
@@ -1352,11 +1388,13 @@ async fn create_invitation(
         revoked_at: None,
         created_at: now,
     };
+    let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
     let invitation = state
         .store
         .create_invitation(NewInvitation {
             invitation,
             token_hash: invitation_token_hash(&token),
+            context,
         })
         .await?;
     Ok((
@@ -1365,28 +1403,58 @@ async fn create_invitation(
     ))
 }
 
-/// The org's invitations, newest first.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListInvitationsParams {
+    workspace_id: Option<String>,
+    state: Option<crate::store::InvitationState>,
+    created_by: Option<String>,
+    /// Keyset cursor: the last row of the previous page.
+    before_created_at: Option<i64>,
+    before_id: Option<String>,
+    limit: Option<usize>,
+}
+
+/// The org's invitations, newest first, one page.
 ///
 /// An owner or admin sees every one. Anybody else with a grant sees the ones
 /// they minted themselves: a maintainer who handed out a workspace token
-/// must be able to find it again and pull it back, and nothing else.
+/// must be able to find it again and pull it back, and nothing else. The
+/// narrowing and the filters run in the query, before the page is cut, so an
+/// older outstanding invitation is still found (F37). A workspace-scoped
+/// grant sees its own workspace's.
 async fn list_invitations(
     State(state): State<AppState>,
     Path(org_id): Path<String>,
+    Query(params): Query<ListInvitationsParams>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Invitation>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
-    let manages_org = state
-        .store
-        .membership(&org_id, claims.user_id.as_str(), None)
-        .await?
-        .org_role
-        .is_some_and(|role| matches!(role, OrgRole::Owner | OrgRole::Admin));
-    let mut invitations = state.store.list_invitations(&org_id).await?;
-    if !manages_org {
-        invitations.retain(|invitation| invitation.created_by == claims.user_id.as_str());
+    let scoped = claims.workspace_id.clone();
+    let manages_org = scoped.is_none()
+        && state
+            .store
+            .membership(&org_id, claims.user_id.as_str(), None)
+            .await?
+            .org_role
+            .is_some_and(|role| matches!(role, OrgRole::Owner | OrgRole::Admin));
+    let before = match (params.before_created_at, params.before_id) {
+        (Some(at), Some(id)) => Some((at, id)),
+        (None, None) => None,
+        _ => return Err(Failure::BadRequest("beforeCreatedAt and beforeId go together".into())),
+    };
+    if scoped.is_some() && params.workspace_id.is_some() && params.workspace_id != scoped {
+        return Err(Failure::Auth(AuthError::Forbidden));
     }
-    Ok(Json(invitations))
+    let query = crate::store::InvitationQuery {
+        created_by: if manages_org { params.created_by } else { Some(claims.user_id.to_string()) },
+        workspace_id: scoped.or(params.workspace_id),
+        state: params.state,
+        now: (state.now)(),
+        before,
+        limit: params.limit.unwrap_or(crate::store::INVITATION_LIST_CAP),
+    };
+    Ok(Json(state.store.list_invitations(&org_id, &query).await?))
 }
 
 async fn get_invitation(
@@ -1481,11 +1549,11 @@ async fn accept_invitation(
             source: request_source(&headers),
         })
         .await?;
-    crate::feed::publish(
-        &state,
-        &org_id,
-        crate::feed::FeedFrame::membership(&accepted.user_id, None),
-    );
+    let seats = match &accepted.invitation.workspace_id {
+        Some(workspace_id) => vec![workspace_id.clone()],
+        None => seats_of(&state, &org_id, &accepted.user_id).await,
+    };
+    publish_standing_change(&state, &org_id, &accepted.user_id, &seats);
     Ok(Json(accepted))
 }
 
@@ -1871,10 +1939,34 @@ fn payload_string(payload: &serde_json::Value, key: &str) -> Result<String, Fail
     })
 }
 
-/// Redeem an invitation with a plain token: find which org minted it, put the
-/// person into that org at Logto, then create the local identity and
-/// membership. The org-scoped `…/invitations/accept` stays for callers that
-/// already hold an organization token.
+/// The Logto organization role that mirrors a local org standing. Owners hold
+/// the owner role; admins, members and guests (a workspace seat, no org role)
+/// hold the member role, which is what lets them mint org tokens at all.
+fn logto_role_name(state: &AppState, org_role: Option<OrgRole>) -> &str {
+    match org_role {
+        Some(OrgRole::Owner) => state.account_control.owner_role_name.as_str(),
+        _ => state.account_control.member_role_name.as_str(),
+    }
+}
+
+/// Redeem an invitation with a plain token: find which org minted it, give
+/// the person their seat, then put them into that org at Logto. The
+/// org-scoped `…/invitations/accept` stays for callers that already hold an
+/// organization token.
+///
+/// # Seat first, identity provider second (F20)
+///
+/// The seat is decided in the store's own transaction, where a concurrent
+/// revocation, a suspension, an expiry or a second redemption is settled by
+/// one lock. Only a redemption that won there touches Logto, with calls that
+/// are idempotent on Logto's side, so a failure leaves a state a retry with
+/// the same `operationId` finishes (`local_applied`) and never an identity
+/// provider membership for an invitation the store refused. The identity
+/// provider step reads the person's standing as it is *then*: someone
+/// offboarded between the two steps is not put back into the Logto org, and
+/// the role written there is the one they hold, not the one the invitation
+/// once offered. A redeemed invitation is only ever finished by the operation
+/// that redeemed it (the client keeps that id, F19).
 async fn accept_invitation_by_token(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1911,31 +2003,17 @@ async fn accept_invitation_by_token(
         .find_invitation_by_token_hash(&token_hash)
         .await?
         .ok_or(Failure::Store(StoreError::InvitationUnavailable))?;
-    if invitation.revoked_at.is_some() || invitation.expires_at < now {
-        return Err(Failure::Store(StoreError::InvitationUnavailable));
-    }
-    // A resumed operation is bound to the invitation that opened it.
-    //
-    // Without this the operation id and the token decide different things: the
-    // id decides whether the redeemed check below runs, and the token decides
-    // which organization the identity-provider legs write to. A caller could
-    // leave one of its own operations pending (the retry the `Idp` failure
-    // explicitly invites), then replay it carrying somebody else's token, and
-    // be added to that organization at the identity provider with that
-    // invitation's role before the local `accept_invitation` refused. Checking
-    // the binding also means the payload recorded when the operation opened is
-    // what a retry is measured against, which is what its doc comment claims.
+    // A resumed operation is bound to the invitation that opened it, so the
+    // operation id and the token can never name two different invitations.
     if let Some(operation) = &existing {
         if operation.payload["invitationId"].as_str() != Some(invitation.id.as_str()) {
             return Err(Failure::Store(StoreError::InvitationUnavailable));
         }
     }
-    // A redeemed invitation is only acceptable as a resume of the operation
-    // that redeemed it: the committed short-circuit above handles the settled
-    // case, and the binding check above proves any surviving `existing` is the
-    // same invitation's own operation.
-    if invitation.redeemed_at.is_some() && existing.is_none() {
-        return Err(Failure::Store(StoreError::InvitationUnavailable));
+    // F21: the org is known only now, after the suspension middleware ran on
+    // a path that names none. Refuse before anything is written anywhere.
+    if state.store.org_suspended(&invitation.org_id).await? {
+        return Err(Failure::Store(StoreError::OrgSuspended));
     }
     let logto_organization_id = state
         .store
@@ -1946,6 +2024,33 @@ async fn accept_invitation_by_token(
                 "the inviting organization is not linked to the identity provider".into(),
             ))
         })?;
+    // Who this subject already is in that org, if anyone: the redeemer an
+    // already-redeemed invitation is checked against.
+    let linked_user = state
+        .store
+        .user_for_external_identity(
+            &invitation.org_id,
+            &subject.provider,
+            Some(&logto_organization_id),
+            &subject.subject,
+        )
+        .await?;
+    // A redeemed invitation is only acceptable as a resume of the operation
+    // that redeemed it (bound above), by the person it admitted: a seat given
+    // on an attempt that died before recording it is that person's, found
+    // through their identity link. A fresh operation on a spent token is gone.
+    let redeemed_by_this_person = invitation.redeemed_at.is_some()
+        && existing.is_some()
+        && linked_user.is_some()
+        && invitation.redeemed_by == linked_user;
+    if invitation.redeemed_at.is_some() && !redeemed_by_this_person {
+        return Err(Failure::Store(StoreError::InvitationUnavailable));
+    }
+    // Revocation and expiry close an unredeemed invitation. One already
+    // redeemed by this operation is finished whatever the clock says now.
+    if invitation.redeemed_at.is_none() && (invitation.revoked_at.is_some() || invitation.expires_at < now) {
+        return Err(Failure::Store(StoreError::InvitationUnavailable));
+    }
 
     let mut operation = match existing {
         Some(operation) => operation,
@@ -1973,88 +2078,99 @@ async fn accept_invitation_by_token(
         }
     };
 
-    if operation.state == ProvisioningState::Pending {
+    // Step one: the seat. `idp_applied` is an operation an earlier server
+    // version left with Logto done and the seat not yet given.
+    if matches!(operation.state, ProvisioningState::Pending | ProvisioningState::IdpApplied) {
+        let user_id = if redeemed_by_this_person {
+            linked_user.clone().expect("checked above")
+        } else {
+            let display_name = operation.payload["displayName"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| subject.subject.clone());
+            state
+                .store
+                .accept_invitation(AcceptInvitation {
+                    org_id: invitation.org_id.clone(),
+                    token_hash: token_hash.clone(),
+                    identity_provider: subject.provider.clone(),
+                    identity_tenant: logto_organization_id.clone(),
+                    identity_subject: subject.subject.clone(),
+                    display_name,
+                    now,
+                    request_id: request_id(&headers),
+                    source: request_source(&headers),
+                })
+                .await?
+                .user_id
+        };
+        operation.result = Some(serde_json::json!({ "userId": user_id }));
+        if operation.state == ProvisioningState::Pending {
+            operation.state = ProvisioningState::LocalApplied;
+            operation.updated_at = now;
+            state
+                .store
+                .put_provisioning_operation(operation.clone())
+                .await?;
+        }
+    }
+    let user_id = operation
+        .result
+        .as_ref()
+        .and_then(|result| result["userId"].as_str())
+        .map(str::to_owned)
+        .or_else(|| linked_user.clone())
+        .ok_or_else(|| {
+            Failure::Store(StoreError::Corrupt(
+                "an applied invitation operation names no user".into(),
+            ))
+        })?;
+
+    // Step two: the identity provider, only for a seat the store granted and
+    // the person still holds. Standing is read now, not taken from the
+    // invitation: between the steps the person may have been offboarded (then
+    // Logto is left alone) or had their role changed (then Logto gets that).
+    if operation.state == ProvisioningState::LocalApplied {
+        let standing = state.store.membership(&invitation.org_id, &user_id, None).await?;
+        let seated = standing.org_role.is_some()
+            || !state
+                .store
+                .list_workspace_memberships(&invitation.org_id, &user_id)
+                .await?
+                .is_empty();
+        if !seated {
+            return Err(Failure::Store(StoreError::InvitationUnavailable));
+        }
         state
             .logto
             .add_organization_user(&logto_organization_id, &subject.subject)
             .await
             .map_err(Failure::Idp)?;
-        let role_name = match invitation.org_role {
-            Some(OrgRole::Owner) => state.account_control.owner_role_name.as_str(),
-            _ => state.account_control.member_role_name.as_str(),
-        };
+        let role_name = logto_role_name(&state, standing.org_role);
         state
             .logto
             .assign_organization_role(&logto_organization_id, &subject.subject, role_name)
             .await
             .map_err(Failure::Idp)?;
-        operation.state = ProvisioningState::IdpApplied;
-        operation.updated_at = now;
-        state
-            .store
-            .put_provisioning_operation(operation.clone())
-            .await?;
     }
-
-    let display_name = operation.payload["displayName"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| subject.subject.clone());
-    let accepted = match state
-        .store
-        .accept_invitation(AcceptInvitation {
-            org_id: invitation.org_id.clone(),
-            token_hash,
-            identity_provider: subject.provider.clone(),
-            identity_tenant: logto_organization_id.clone(),
-            identity_subject: subject.subject.clone(),
-            display_name,
-            now,
-            request_id: request_id(&headers),
-            source: request_source(&headers),
-        })
-        .await
-    {
-        Ok(accepted) => accepted,
-        // The local rows landed on an earlier attempt that died before it
-        // could record the result. The person is already linked, so the
-        // answer is whoever that link names.
-        Err(StoreError::InvitationUnavailable) if invitation.redeemed_at.is_some() => {
-            let user_id = state
-                .store
-                .user_for_external_identity(
-                    &invitation.org_id,
-                    &subject.provider,
-                    Some(&logto_organization_id),
-                    &subject.subject,
-                )
-                .await?
-                .ok_or(Failure::Store(StoreError::InvitationUnavailable))?;
-            crate::store::AcceptedInvitation {
-                invitation: invitation.clone(),
-                user_id,
-            }
-        }
-        Err(error) => return Err(error.into()),
-    };
 
     let response = AcceptedInvitationResponse {
         operation_id: operation.id.clone(),
         org_id: invitation.org_id.clone(),
-        user_id: accepted.user_id,
+        user_id,
         logto_organization_id,
-        invitation_id: accepted.invitation.id,
+        invitation_id: invitation.id.clone(),
     };
     operation.state = ProvisioningState::Committed;
     operation.result = Some(serde_json::to_value(&response).unwrap_or_default());
     operation.updated_at = now;
     state.store.put_provisioning_operation(operation).await?;
-    crate::feed::publish(
-        &state,
-        &response.org_id,
-        crate::feed::FeedFrame::membership(&response.user_id, None),
-    );
+    let seats = match &invitation.workspace_id {
+        Some(workspace_id) => vec![workspace_id.clone()],
+        None => seats_of(&state, &response.org_id, &response.user_id).await,
+    };
+    publish_standing_change(&state, &response.org_id, &response.user_id, &seats);
     Ok((StatusCode::CREATED, Json(response)))
 }
 
@@ -2095,9 +2211,37 @@ async fn transfer_org_ownership(
         revoke_org_standing_tickets(&state, &org_id, &actor, affected);
     }
     for user in [&actor, &body.to_user_id] {
-        crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(user, None));
+        let seats = seats_of(&state, &org_id, user).await;
+        publish_standing_change(&state, &org_id, user, &seats);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The workspaces `user_id` holds a seat in, for fanning out a standing change.
+/// Read after the write committed, so a lookup failure must not turn a done
+/// write into an error: it degrades to the org-level frame alone.
+async fn seats_of(state: &AppState, org_id: &str, user_id: &str) -> Vec<String> {
+    match state.store.list_workspace_memberships(org_id, user_id).await {
+        Ok(rows) => rows.into_iter().map(|row| row.workspace_id).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "seat lookup for a standing change failed; announcing it org-wide only");
+            Vec::new()
+        }
+    }
+}
+
+/// A change to someone's org standing (joined, role, offboarded, ownership)
+/// is also a change to every roster they sit on: a guest who joins the org
+/// stops being a guest there, an offboarded member's seats are gone. The
+/// org-level frame reaches the subject and the org's managers; one frame per
+/// seat reaches that workspace's other readers, who would otherwise wait for
+/// a poll the live feed has switched off (F16).
+fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats: &[String]) {
+    crate::feed::publish(state, org_id, crate::feed::FeedFrame::membership(user_id, None));
+    let seats: std::collections::BTreeSet<&str> = seats.iter().map(String::as_str).collect();
+    for workspace_id in seats {
+        crate::feed::publish(state, org_id, crate::feed::FeedFrame::membership(user_id, Some(workspace_id)));
+    }
 }
 
 fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: Vec<String>) {
@@ -2125,11 +2269,8 @@ async fn patch_org_member(
     if body.role == OrgRole::Member {
         revoke_org_standing_tickets(&state, &org_id, &user_id, affected);
     }
-    crate::feed::publish(
-        &state,
-        &org_id,
-        crate::feed::FeedFrame::membership(&user_id, None),
-    );
+    let seats = seats_of(&state, &org_id, &user_id).await;
+    publish_standing_change(&state, &org_id, &user_id, &seats);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2150,16 +2291,14 @@ async fn delete_org_member(
     // Compare the target role observed during authorization under the same
     // lock as offboarding. A concurrent transfer must invalidate this request.
     context.source["expectedTargetOrgRole"] = serde_json::json!(target.org_role);
+    // Offboarding removes the seats, so they are read before it.
+    let seats = seats_of(&state, &org_id, &user_id).await;
     let affected = state
         .store
         .offboard_org_member(&org_id, &user_id, context)
         .await?;
     revoke_org_standing_tickets(&state, &org_id, &user_id, affected);
-    crate::feed::publish(
-        &state,
-        &org_id,
-        crate::feed::FeedFrame::membership(&user_id, None),
-    );
+    publish_standing_change(&state, &org_id, &user_id, &seats);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2221,56 +2360,218 @@ async fn delete_workspace_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
+}
+
+/// Who may read which audit, and the read their filters describe (F05).
+///
+/// Org owners and admins read the whole org's audit with every filter.
+/// A workspace maintainer who is not one reads that workspace's Team Files
+/// activity only, whatever prefix they ask for (F11a).
+async fn audit_read(
+    state: &AppState,
+    org_id: &str,
+    params: &AuditEventsParams,
+    headers: &HeaderMap,
+) -> Result<(GrantClaims, crate::store::AuditQuery), Failure> {
+    let workspace_id = trimmed(&params.workspace_id);
+    let mut action_prefix = trimmed(&params.action_prefix);
+    let before = match (params.before_created_at, trimmed(&params.before_id)) {
+        (Some(at), Some(id)) => Some((at, id)),
+        (None, None) => None,
+        _ => return Err(Failure::BadRequest("beforeCreatedAt and beforeId go together".into())),
+    };
+    if let (Some(since), Some(until)) = (params.since, params.until) {
+        if since >= until {
+            return Err(Failure::BadRequest("since must be before until".into()));
+        }
+    }
+    let claims = match (&workspace_id, authorize_org_management(state, org_id, headers).await) {
+        (_, Ok((claims, _))) => claims,
+        (Some(ws), Err(_)) => {
+            let claims = verify_grant(&state.signer, authorization(headers), org_id).await?;
+            authorize_workspace(state.store.as_ref(), &claims, ws, WorkspaceCapability::Manage).await?;
+            if !action_prefix.as_deref().is_some_and(|prefix| prefix.starts_with("workspace.teamFiles.")) {
+                action_prefix = Some("workspace.teamFiles.".to_owned());
+            }
+            claims
+        }
+        (None, Err(failure)) => return Err(failure),
+    };
+    let actions = params
+        .actions
+        .as_deref()
+        .map(|raw| raw.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default();
+    Ok((
+        claims,
+        crate::store::AuditQuery {
+            workspace_id,
+            action_prefix,
+            actions,
+            actor_user_id: trimmed(&params.actor_user_id),
+            target_user_id: trimmed(&params.target_user_id),
+            person_user_id: trimmed(&params.person_user_id),
+            resource_id: trimmed(&params.resource_id),
+            since: params.since,
+            until: params.until,
+            before,
+            limit: params.limit.clamp(1, crate::store::AuditQuery::MAX_LIMIT),
+        },
+    ))
+}
+
 async fn list_audit_events(
     State(state): State<AppState>,
     Path(org_id): Path<String>,
     Query(params): Query<AuditEventsParams>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuthorizationAuditEvent>>, Failure> {
-    let workspace_id = params
-        .workspace_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mut action_prefix = params
-        .action_prefix
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(ws) = workspace_id {
-        if authorize_org_management(&state, &org_id, &headers)
-            .await
-            .is_err()
-        {
-            let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
-            authorize_workspace(
-                state.store.as_ref(),
-                &claims,
-                ws,
-                WorkspaceCapability::Manage,
-            )
-            .await?;
-            // Workspace Maintainers (non-org-admins) are scoped to workspace.teamFiles.* activity.
-            let allowed_prefix = match action_prefix {
-                Some(p) if p.starts_with("workspace.teamFiles.") => p,
-                _ => "workspace.teamFiles.",
-            };
-            action_prefix = Some(allowed_prefix);
+    let (_, query) = audit_read(&state, &org_id, &params, &headers).await?;
+    Ok(Json(state.store.query_authorization_audit(&org_id, &query).await?))
+}
+
+/// The most rows one export carries. A larger result is narrowed by filter.
+const AUDIT_EXPORT_MAX_ROWS: usize = 20_000;
+
+/// Download the events a filter selects, as JSON or CSV (F05).
+///
+/// The export is itself audited (`audit.exported`, with its filters and row
+/// count), and the record is written before any row leaves: an export the
+/// audit cannot record does not happen.
+async fn export_audit_events(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    Query(params): Query<AuditEventsParams>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let csv = match params.format.as_deref().unwrap_or("json") {
+        "json" => false,
+        "csv" => true,
+        _ => return Err(Failure::BadRequest("format must be json or csv".into())),
+    };
+    let (claims, mut query) = audit_read(&state, &org_id, &params, &headers).await?;
+    query.limit = crate::store::AuditQuery::MAX_LIMIT;
+    let mut rows: Vec<AuthorizationAuditEvent> = Vec::new();
+    let mut truncated = false;
+    loop {
+        let page = state.store.query_authorization_audit(&org_id, &query).await?;
+        let full = page.len() == query.limit;
+        if let Some(last) = page.last() {
+            query.before = Some((last.created_at, last.id.clone()));
         }
-    } else {
-        authorize_org_management(&state, &org_id, &headers).await?;
+        rows.extend(page);
+        if rows.len() >= AUDIT_EXPORT_MAX_ROWS {
+            truncated = full || rows.len() > AUDIT_EXPORT_MAX_ROWS;
+            rows.truncate(AUDIT_EXPORT_MAX_ROWS);
+            break;
+        }
+        if !full {
+            break;
+        }
     }
-    Ok(Json(
-        state
-            .store
-            .list_authorization_audit_filtered(
-                &org_id,
-                workspace_id,
-                action_prefix,
-                params.limit.clamp(1, 500),
-            )
-            .await?,
-    ))
+    let now = (state.now)();
+    state
+        .store
+        .append_authorization_audit(AuthorizationAuditEvent {
+            id: format!("aud_{}", Uuid::new_v4().simple()),
+            org_id: org_id.clone(),
+            workspace_id: query.workspace_id.clone(),
+            actor_user_id: claims.user_id.to_string(),
+            target_user_id: None,
+            invitation_id: None,
+            action: "audit.exported".into(),
+            old_role: None,
+            new_role: None,
+            reason: header_reason(&headers, "audit exported"),
+            request_id: request_id(&headers),
+            grant_id: Some(claims.grant_id.to_string()),
+            source: serde_json::json!({
+                "resourceType": "audit",
+                "resourceId": org_id,
+                "format": if csv { "csv" } else { "json" },
+                "rows": rows.len(),
+                "truncated": truncated,
+                "filters": {
+                    "workspaceId": query.workspace_id,
+                    "actionPrefix": query.action_prefix,
+                    "actions": query.actions,
+                    "actorUserId": query.actor_user_id,
+                    "targetUserId": query.target_user_id,
+                    "personUserId": query.person_user_id,
+                    "resourceId": query.resource_id,
+                    "since": query.since,
+                    "until": query.until,
+                },
+            }),
+            created_at: now,
+        })
+        .await?;
+    let (body, content_type, extension) = if csv {
+        (audit_csv(&rows), "text/csv; charset=utf-8", "csv")
+    } else {
+        (
+            serde_json::to_string(&rows).map_err(|error| Failure::Store(StoreError::Corrupt(error.to_string())))?,
+            "application/json",
+            "json",
+        )
+    };
+    let mut response = crate::capabilities_api::no_store(body);
+    let headers_out = response.headers_mut();
+    headers_out.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static(content_type));
+    if let Ok(value) = axum::http::HeaderValue::from_str(&format!(
+        "attachment; filename=\"cognia-audit-{org_id}-{now}.{extension}\""
+    )) {
+        headers_out.insert(axum::http::header::CONTENT_DISPOSITION, value);
+    }
+    headers_out.insert(
+        "x-cognia-audit-truncated",
+        axum::http::HeaderValue::from_static(if truncated { "true" } else { "false" }),
+    );
+    Ok(response)
+}
+
+/// RFC 4180 CSV. A cell a spreadsheet would read as a formula (a typed
+/// reason starting `=`, `+`, `-`, `@`) is prefixed with `'` so opening the
+/// export cannot run it.
+fn audit_csv(rows: &[AuthorizationAuditEvent]) -> String {
+    fn cell(value: &str) -> String {
+        let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            format!("'{value}")
+        } else {
+            value.to_owned()
+        };
+        if guarded.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", guarded.replace('"', "\"\""))
+        } else {
+            guarded
+        }
+    }
+    let mut out = String::from(
+        "createdAt,id,action,actorUserId,targetUserId,workspaceId,invitationId,resourceId,oldRole,newRole,reason,requestId,grantId\r\n",
+    );
+    for event in rows {
+        let resource_id = crate::store::audit_resource_id(event);
+        let fields = [
+            event.created_at.to_string(),
+            event.id.clone(),
+            event.action.clone(),
+            event.actor_user_id.clone(),
+            event.target_user_id.clone().unwrap_or_default(),
+            event.workspace_id.clone().unwrap_or_default(),
+            event.invitation_id.clone().unwrap_or_default(),
+            resource_id,
+            event.old_role.clone().unwrap_or_default(),
+            event.new_role.clone().unwrap_or_default(),
+            event.reason.clone(),
+            event.request_id.clone(),
+            event.grant_id.clone().unwrap_or_default(),
+        ];
+        out.push_str(&fields.iter().map(|value| cell(value)).collect::<Vec<_>>().join(","));
+        out.push_str("\r\n");
+    }
+    out
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -3087,9 +3388,9 @@ pub(crate) async fn authorize_org_management(
     headers: &HeaderMap,
 ) -> Result<(GrantClaims, OrgRole), Failure> {
     let claims = verify_grant(&state.signer, authorization(headers), org_id).await?;
-    let role = state
-        .store
-        .membership(org_id, claims.user_id.as_str(), None)
+    // Org administration is an org-level question: a workspace-scoped grant
+    // never answers it (`caller_membership` refuses), however senior its holder.
+    let role = caller_membership(state.store.as_ref(), &claims, None)
         .await?
         .org_role
         .filter(|role| matches!(role, OrgRole::Owner | OrgRole::Admin))
@@ -3105,9 +3406,7 @@ async fn authorize_invitation_target(
     workspace_role: Option<WorkspaceRole>,
 ) -> Result<(), Failure> {
     if let Some(role) = org_role {
-        let actor = state
-            .store
-            .membership(claims.org_id.as_str(), claims.user_id.as_str(), None)
+        let actor = caller_membership(state.store.as_ref(), claims, None)
             .await?
             .org_role
             .ok_or(Failure::Auth(AuthError::Forbidden))?;
@@ -3117,25 +3416,12 @@ async fn authorize_invitation_target(
         .ok_or_else(|| Failure::BadRequest("workspace invitation needs workspaceId".into()))?;
     let requested = workspace_role
         .ok_or_else(|| Failure::BadRequest("workspace invitation needs workspaceRole".into()))?;
-    authorize_workspace(
-        state.store.as_ref(),
-        claims,
-        workspace_id,
-        WorkspaceCapability::Manage,
-    )
-    .await?;
-    let actor_org_role = state
-        .store
-        .membership(claims.org_id.as_str(), claims.user_id.as_str(), None)
-        .await?
-        .org_role;
-    if matches!(actor_org_role, Some(OrgRole::Owner | OrgRole::Admin))
-        || requested != WorkspaceRole::Maintainer
-    {
-        Ok(())
-    } else {
-        Err(Failure::Auth(AuthError::Forbidden))
-    }
+    // Issuing a seat is a membership change, judged by the same rule as
+    // changing one: `workspace.members.manage`, and only org managers hand
+    // out the maintainer seat. The store re-checks it under its locks.
+    let actor = caller_membership(state.store.as_ref(), claims, Some(workspace_id)).await?;
+    authorize_workspace_role_mutation(actor.org_role, actor.workspace_role, None, Some(requested))
+        .map_err(Failure::from)
 }
 
 async fn authorize_workspace_member_mutation(
@@ -3145,7 +3431,7 @@ async fn authorize_workspace_member_mutation(
     target_user_id: &str,
     requested: Option<WorkspaceRole>,
 ) -> Result<(), Failure> {
-    let actor = state.store.membership(claims.org_id.as_str(), claims.user_id.as_str(), Some(workspace_id)).await?;
+    let actor = caller_membership(state.store.as_ref(), claims, Some(workspace_id)).await?;
     let target = state.store.membership(claims.org_id.as_str(), target_user_id, Some(workspace_id)).await?;
     authorize_workspace_role_mutation(actor.org_role, actor.workspace_role, target.workspace_role, requested)?;
     Ok(())
@@ -3930,6 +4216,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_org_standing_change_also_reaches_every_roster_the_person_sits_on() {
+        // F16: Bob holds seats in two workspaces. Offboarding him changes both
+        // rosters, so each workspace's readers get a frame, not only admins.
+        let store = seeded();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace(ORG, "proj-2", "Venus");
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Member);
+        store.add_workspace_member(ORG, "proj-2", bob().as_str(), WorkspaceRole::Viewer);
+        let mut state = AppState::new(
+            Arc::new(store),
+            signer(),
+            Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
+        );
+        state.now = Arc::new(|| 1_000);
+        let mut feed = state.feed_hub.subscribe_for_test(ORG);
+        let request = Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/orgs/{ORG}/members/{}", bob().as_str()))
+            .header("authorization", token_for(&ada()))
+            .header("x-cognia-reason", "left the company")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(router(state), request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let frames: Vec<_> = std::iter::from_fn(|| feed.try_recv().ok()).collect();
+        assert_eq!(frames, vec![
+            crate::feed::FeedFrame::membership(bob().as_str(), None),
+            crate::feed::FeedFrame::membership(bob().as_str(), Some("proj-1")),
+            crate::feed::FeedFrame::membership(bob().as_str(), Some("proj-2")),
+        ]);
+        // A reader of proj-2 only sees the proj-2 frame and none about the org.
+        let reader = crate::auth::WorkspaceScope::Only(vec!["proj-2".into()]);
+        let seen: Vec<_> = frames.iter().filter(|frame| crate::feed::frame_visible(frame, ada().as_str(), &reader)).collect();
+        assert_eq!(seen, vec![&crate::feed::FeedFrame::membership(bob().as_str(), Some("proj-2"))]);
+    }
+
+    #[tokio::test]
     async fn assignments_and_mentions_reach_the_addressee_and_nobody_else() {
         let store = seeded();
         store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Member);
@@ -4626,6 +4950,21 @@ mod tests {
             "/v1/orgs/{ORG}/workspaces/proj-1/members/{}",
             bob().as_str()
         );
+        // F23: a guest holding the maintainer seat manages nobody, matching
+        // `workspace.members.manage`'s `guestAllowed: false`.
+        let (status, _) = call(
+            app(store.clone()),
+            request_with_body(
+                "POST",
+                &path,
+                &token_for(&ada()),
+                serde_json::json!({ "role": "viewer", "reason": "review access" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Member);
+
         let (status, _) = call(
             app(store.clone()),
             request_with_body(
@@ -5073,6 +5412,7 @@ mod tests {
     async fn an_org_manager_lists_every_invitation_and_a_maintainer_only_their_own() {
         let store = seeded();
         store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_workspace(ORG, "proj-1", "Mercury");
         store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Maintainer);
 
         let (status, _) = call(
@@ -5697,6 +6037,250 @@ mod tests {
         assert!(logto.calls().is_empty());
     }
 
+    async fn mint_member_invitation(store: &InMemoryStore, logto: &Arc<FakeLogtoManagement>) -> String {
+        let (status, created) = call(
+            account_app(store.clone(), logto.clone()),
+            post(
+                &format!("/v1/orgs/{ORG}/invitations"),
+                &token_for(&ada()),
+                serde_json::json!({ "orgRole": "member", "reason": "onboarding" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        created["token"].as_str().unwrap().to_owned()
+    }
+
+    fn redeem(token: &str, op: &str) -> Request<Body> {
+        json_post(
+            "/v1/invitations/accept",
+            &subject_token("logto-newbie"),
+            serde_json::json!({ "operationId": op, "token": token, "displayName": "Newbie" }),
+        )
+    }
+
+    async fn newbie(store: &InMemoryStore) -> String {
+        store
+            .user_for_external_identity(ORG, LOGTO_PROVIDER, Some(LOGTO_ORG), "logto-newbie")
+            .await
+            .unwrap()
+            .expect("the seat landed")
+    }
+
+    #[tokio::test]
+    async fn redemption_gives_the_seat_first_and_a_retry_finishes_the_identity_provider() {
+        let store = seeded_for_exchange();
+        store.add_org(ORG, "Acme");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let logto = FakeLogtoManagement::new();
+        let token = mint_member_invitation(&store, &logto).await;
+
+        // F20: Logto fails after the store decided. The seat is there, the
+        // operation records it, and Logto has nothing yet.
+        logto.fail_next_add_user();
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let user = newbie(&store).await;
+        assert_eq!(store.membership(ORG, &user, None).await.unwrap().org_role, Some(OrgRole::Member));
+        let operation = store
+            .get_provisioning_operation("inv-1", &subject_ref("logto-newbie"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(operation.state, ProvisioningState::LocalApplied);
+        assert!(logto.calls().is_empty());
+
+        // The retry with the same operation only does the identity provider.
+        let (status, done) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::CREATED, "{done}");
+        assert_eq!(done["userId"], user.as_str());
+        assert_eq!(logto.calls(), vec![
+            LogtoCall::AddUser { organization_id: LOGTO_ORG.into(), user_id: "logto-newbie".into() },
+            LogtoCall::AssignRole { organization_id: LOGTO_ORG.into(), user_id: "logto-newbie".into(), role_name: "member".into() },
+        ]);
+        // A fresh operation on the spent token is still gone.
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-2")).await;
+        assert_eq!(status, StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn the_identity_provider_step_follows_the_standing_the_person_holds_then() {
+        // Offboarded between the steps: Logto is never touched.
+        let store = seeded_for_exchange();
+        store.add_org(ORG, "Acme");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let logto = FakeLogtoManagement::new();
+        let token = mint_member_invitation(&store, &logto).await;
+        logto.fail_next_add_user();
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let user = newbie(&store).await;
+        let request = Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/orgs/{ORG}/members/{user}"))
+            .header("authorization", token_for(&ada()))
+            .header("x-cognia-reason", "wrong person")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(account_app(store.clone(), logto.clone()), request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert!(logto.calls().is_empty(), "an offboarded person is not put back into the Logto org");
+
+        // Promoted between the steps: Logto gets the role held now.
+        let store = seeded_for_exchange();
+        store.add_org(ORG, "Acme");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let logto = FakeLogtoManagement::new();
+        let token = mint_member_invitation(&store, &logto).await;
+        logto.fail_next_add_user();
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        store.add_org_member(ORG, &newbie(&store).await, OrgRole::Owner);
+        let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(logto.calls().contains(&LogtoCall::AssignRole {
+            organization_id: LOGTO_ORG.into(),
+            user_id: "logto-newbie".into(),
+            role_name: "owner".into(),
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_generic_redemption_into_a_suspended_org_is_refused_before_anything_is_written() {
+        let store = seeded_for_exchange();
+        store.add_org(ORG, "Acme");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let logto = FakeLogtoManagement::new();
+        let token = mint_member_invitation(&store, &logto).await;
+        suspend(&store, true, "op-suspend");
+        // F21: the path names no org, so only the resolved invitation does.
+        let (status, body) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "org_suspended");
+        assert!(logto.calls().is_empty());
+        assert!(store
+            .user_for_external_identity(ORG, LOGTO_PROVIDER, Some(LOGTO_ORG), "logto-newbie")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .get_provisioning_operation("inv-1", &subject_ref("logto-newbie"))
+            .await
+            .unwrap()
+            .is_none(), "no operation opened either");
+    }
+
+    #[tokio::test]
+    async fn invitation_list_filters_run_before_the_page_and_a_non_manager_sees_only_their_own() {
+        let store = seeded();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Maintainer);
+        let mint = |token: String, body: serde_json::Value| post(&format!("/v1/orgs/{ORG}/invitations"), &token, body);
+        let (status, bobs) = call(
+            app(store.clone()),
+            mint(token_for(&bob()), serde_json::json!({ "workspaceId": "proj-1", "workspaceRole": "viewer", "reason": "review" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{bobs}");
+        for _ in 0..3 {
+            let (status, _) = call(app(store.clone()), mint(token_for(&ada()), serde_json::json!({ "orgRole": "member", "reason": "hire" }))).await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        // Bob asks for everyone's: he still gets his own only.
+        let (status, mine) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations?createdBy={}", ada().as_str()), &token_for(&bob())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mine.as_array().unwrap().len(), 1);
+        assert_eq!(mine[0]["id"], bobs["id"]);
+        // The owner narrows by workspace and state, and pages.
+        let (_, by_ws) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/invitations?workspaceId=proj-1&state=pending"), &token_for(&ada()))).await;
+        assert_eq!(by_ws.as_array().unwrap().len(), 1);
+        let (_, first) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/invitations?limit=2"), &token_for(&ada()))).await;
+        assert_eq!(first.as_array().unwrap().len(), 2);
+        let last = &first[1];
+        let (_, rest) = call(
+            app(store.clone()),
+            get(
+                &format!("/v1/orgs/{ORG}/invitations?limit=10&beforeCreatedAt={}&beforeId={}", last["createdAt"], last["id"].as_str().unwrap()),
+                &token_for(&ada()),
+            ),
+        )
+        .await;
+        assert_eq!(rest.as_array().unwrap().len(), 2);
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/invitations?beforeId=x"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a half cursor is refused");
+    }
+
+    #[tokio::test]
+    async fn an_audit_export_is_recorded_before_it_is_returned_and_guards_spreadsheet_formulas() {
+        let store = seeded();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        // A reason typed to look like a formula, and one with a comma.
+        let (status, _) = call(
+            app(store.clone()),
+            post(&format!("/v1/orgs/{ORG}/invitations"), &token_for(&ada()), serde_json::json!({ "orgRole": "member", "reason": "=HYPERLINK(\"x\")" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let response = app(store.clone())
+            .oneshot(get(&format!("/v1/orgs/{ORG}/audit-events/export?format=csv&actions=invitation.created"), &token_for(&ada())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers()["content-type"].to_str().unwrap().starts_with("text/csv"));
+        assert!(response.headers()["content-disposition"].to_str().unwrap().starts_with("attachment;"));
+        assert_eq!(response.headers()["x-cognia-audit-truncated"], "false");
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        let lines: Vec<&str> = body.split("\r\n").filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 2, "{body}");
+        assert!(lines[1].contains("\"'=HYPERLINK(\"\"x\"\")\""), "formula is neutralised and quoted: {}", lines[1]);
+
+        // The export itself is in the audit, with its filters and row count.
+        let exported = store
+            .query_authorization_audit(ORG, &crate::store::AuditQuery { actions: vec!["audit.exported".into()], limit: 5, ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].source["rows"], 1);
+        assert_eq!(exported[0].source["format"], "csv");
+        assert_eq!(exported[0].source["filters"]["actions"], serde_json::json!(["invitation.created"]));
+        assert_eq!(exported[0].actor_user_id, ada().as_str());
+
+        // A plain member may not export, and an unknown format is refused.
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/audit-events/export"), &token_for(&bob()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/audit-events/export?format=xlsx"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // The list route takes the same filters.
+        let (status, listed) = call(app(store), get(&format!("/v1/orgs/{ORG}/audit-events?actorUserId={}&actions=invitation.created", ada().as_str()), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn audit_csv_quotes_and_neutralises_every_formula_lead() {
+        let event = |reason: &str| crate::store::AuthorizationAuditEvent {
+            id: "aud_1".into(), org_id: ORG.into(), workspace_id: None, actor_user_id: "usr_a".into(),
+            target_user_id: None, invitation_id: None, action: "org.member.updated".into(), old_role: None,
+            new_role: None, reason: reason.into(), request_id: "req".into(), grant_id: None,
+            source: serde_json::json!({}), created_at: 7,
+        };
+        for (reason, cell) in [
+            ("+1", "'+1"), ("-1", "'-1"), ("@SUM(A1)", "'@SUM(A1)"), ("a,b", "\"a,b\""),
+            ("say \"hi\"", "\"say \"\"hi\"\"\""), ("line\nbreak", "\"line\nbreak\""), ("plain", "plain"),
+        ] {
+            let csv = audit_csv(&[event(reason)]);
+            assert!(csv.contains(&format!(",{cell},req,")), "{reason:?} -> {csv:?}");
+        }
+    }
+
     #[test]
     fn the_credential_comparison_is_by_value_and_by_length() {
         assert!(constant_time_eq("abc", "abc"));
@@ -5765,10 +6349,16 @@ mod tests {
             let (status, body) = call(app(store), get(&format!("/v1/orgs/{ORG}/capabilities"), &token_for(&ada()))).await;
             assert_eq!(status, StatusCode::OK);
             assert!(body["workspaceId"].is_null());
-            let access = resolve_workspace_access(org_role, None);
-            assert_eq!(body["standing"]["workspaceRole"], serde_json::json!(access.map(|a| a.role)));
-            assert_eq!(body["standing"]["via"], serde_json::json!(access.map(|a| a.via)));
-            assert_eq!(body["actions"], serde_json::json!(cognia_tenant_auth::actions::actions_for(org_role, None)));
+            // F24: an org-scoped answer names org actions only. Traversal is
+            // a workspace fact, reported when a workspace is asked about.
+            assert!(body["standing"]["workspaceRole"].is_null());
+            assert!(body["standing"]["via"].is_null());
+            assert_eq!(body["standing"]["orgRole"], serde_json::json!(org_role));
+            assert_eq!(body["actions"], serde_json::json!(cognia_tenant_auth::actions::org_actions_for(org_role)));
+            if org_role == Some(OrgRole::Admin) {
+                assert!(!body["actions"].as_array().unwrap().contains(&serde_json::json!("workspace.members.manage")));
+                assert!(body["actions"].as_array().unwrap().contains(&serde_json::json!("org.members.manage")));
+            }
         }
     }
 
@@ -5813,13 +6403,17 @@ mod tests {
             .with_internal_service_credential(Some(format!("{},{}", sha256_hex(SERVICE_CREDENTIAL), sha256_hex("second"))))
             .with_internal_service_credential_scopes(scopes));
         let org_path = format!("/internal/v1/orgs/{ORG}/access/{}", ada());
-        let (_, org_body) = call(make_app(None), get(&org_path, &service_credential())).await;
+        let everywhere = || Some(std::collections::HashMap::from([
+            (sha256_hex(SERVICE_CREDENTIAL), vec!["*".to_owned()]),
+            (sha256_hex("second"), vec!["*".to_owned()]),
+        ]));
+        let (_, org_body) = call(make_app(everywhere()), get(&org_path, &service_credential())).await;
         assert_eq!(org_body["orgId"], ORG);
         assert_eq!(org_body["userId"], ada().as_str());
         assert_eq!(org_body["orgRole"], "owner");
         assert_eq!(org_body["actions"], serde_json::json!(cognia_tenant_auth::actions::org_actions_for(Some(OrgRole::Owner))));
         assert_eq!(org_body["features"].as_array().unwrap().len(), crate::rollout::FeatureKey::ALL.len());
-        let (_, workspace_body) = call(make_app(None), get(&access_path(&ada()), &service_credential())).await;
+        let (_, workspace_body) = call(make_app(everywhere()), get(&access_path(&ada()), &service_credential())).await;
         assert_eq!(workspace_body["orgRole"], "owner");
         assert_eq!(workspace_body["features"], org_body["features"]);
         assert_eq!(workspace_body["actions"], serde_json::json!(cognia_tenant_auth::actions::actions_for(Some(OrgRole::Owner), Some(WorkspaceRole::Member))));
@@ -5836,8 +6430,12 @@ mod tests {
                 assert_eq!(body["error"], "credential_scope");
             }
         }
-        let (status, _) = call(make_app(None), get(&org_path, "Bearer second")).await;
+        let (status, _) = call(make_app(everywhere()), get(&org_path, "Bearer second")).await;
         assert_eq!(status, StatusCode::OK);
+        // A13: a credential with no stated scope reaches nothing, not everything.
+        let (status, body) = call(make_app(None), get(&org_path, "Bearer second")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "credential_scope");
         let guest = InMemoryStore::new();
         guest.add_workspace_member(ORG, "proj-1", ada().as_str(), WorkspaceRole::Member);
         let (status, _) = call(host_app(guest), get(&org_path, &service_credential())).await;
@@ -5905,7 +6503,16 @@ mod tests {
             Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
         );
         state.now = Arc::new(|| 1_000);
-        router(state.with_internal_service_credential(Some(sha256_hex(SERVICE_CREDENTIAL))))
+        // A13: a configured credential always carries its scope; this one is
+        // the explicit deployment-wide grant.
+        router(
+            state
+                .with_internal_service_credential(Some(sha256_hex(SERVICE_CREDENTIAL)))
+                .with_internal_service_credential_scopes(Some(std::collections::HashMap::from([(
+                    sha256_hex(SERVICE_CREDENTIAL),
+                    vec!["*".to_owned()],
+                )]))),
+        )
     }
 
     fn access_path(user: &UserId) -> String {

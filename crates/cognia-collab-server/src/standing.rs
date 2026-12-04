@@ -729,7 +729,14 @@ mod tests {
     }
 
     fn all_orgs() -> StreamScope {
-        StreamScope::new("h".into(), None)
+        StreamScope::new("h".into(), Some([("h".to_owned(), vec!["*".to_owned()])].into_iter().collect()))
+    }
+
+    #[test]
+    fn a_stream_without_a_stated_scope_sees_no_org() {
+        // A13: no implicit deployment-wide reach.
+        assert!(!StreamScope::new("h".into(), None).allows("org_a"));
+        assert!(all_orgs().allows("org_a"));
     }
 
     #[test]

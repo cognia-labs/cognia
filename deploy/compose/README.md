@@ -951,7 +951,14 @@ change, a workspace removal or demotion, suspension, resumption) is written to
 `standing_changes` in the same transaction. Hosts follow them on
 `GET /internal/v1/standing-changes?after=<seq>` with their service credential,
 which sees only the organizations its `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES`
-entry names. Rows are kept for seven days; a Host offline for longer receives a
+entry names. That entry is mandatory: once
+`COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256` lists a credential, collab-server
+refuses to start unless `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` gives that
+hash a non-empty list of org ids, or `["*"]` for deployment-wide authority. The
+startup error names the first eight characters of the hash that lacks one. A
+deployment that used to leave the scopes blank (every credential deployment-wide)
+must now write `{"<hash>":["*"]}` for each such credential, or better, its
+organizations. Rows are kept for seven days; a Host offline for longer receives a
 `resync` and re-checks every person it serves.
 
 A multi-tenant Host with `COGNIA_COLLAB_URL` and
@@ -992,9 +999,9 @@ Caddy strips `/collab`, so inside the Compose network the path is
 `http://collab-server:8080/internal/shared-chat-metrics`. A request without a
 credential, or with one whose SHA-256 is not in
 `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256`, gets `401`. The counters cover the
-whole deployment. So when `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` is set,
-only a credential scoped to `"*"` may read them; a credential scoped to named
-organizations gets `403 credential_scope`. Give a Host an organization-scoped
+whole deployment, so only a credential scoped to `["*"]` in
+`COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` may read them; a credential scoped
+to named organizations gets `403 credential_scope`. Give a Host an organization-scoped
 credential and keep a separate `"*"` credential for monitoring.
 
 ## Multi-tenant Host

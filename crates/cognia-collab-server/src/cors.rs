@@ -119,6 +119,10 @@ pub fn cors_layer(origins: &[HeaderValue]) -> Option<CorsLayer> {
                 header::HeaderName::from_static("x-cognia-sha256"),
                 header::HeaderName::from_static("x-cognia-byte-length"),
                 header::HeaderName::from_static("x-cognia-version-id"),
+                // An audit export (F05): its file name, and whether the
+                // filter selected more rows than one export carries.
+                header::CONTENT_DISPOSITION,
+                header::HeaderName::from_static("x-cognia-audit-truncated"),
             ])
             .max_age(Duration::from_secs(600)),
     )
@@ -239,6 +243,8 @@ mod tests {
             "x-cognia-sha256",
             "x-cognia-byte-length",
             "x-cognia-version-id",
+            "content-disposition",
+            "x-cognia-audit-truncated",
         ] {
             assert!(exposed.contains(name), "{name} is not exposed: {exposed}");
         }

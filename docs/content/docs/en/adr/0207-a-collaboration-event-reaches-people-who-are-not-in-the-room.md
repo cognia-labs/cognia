@@ -50,7 +50,7 @@ Migration `0013_notifications.sql` adds `collab_notifications`:
 | `id` | `ntf_…` |
 | `org_id`, `recipient_user_id` | RLS on `app.tenant_id`; a reader sees only rows addressed to them |
 | `workspace_id` | nullable; used for the access check on read |
-| `kind` | `issue.assigned`, `issue.mentioned`, `chat.approval_requested`, `chat.invited` |
+| `kind` | `issue.assigned`, `issue.mentioned`, `chat.approval_requested`, `chat.invited`, `chat.break_glass_read` |
 | `subject` | `{entity, id}` of the thing to open: an `issue`, a `chat_session`, or a `chat_invite` |
 | `actor_user_id` | who caused it |
 | `dedupe_key` | unique per `(recipient, dedupe_key)`, e.g. `issue.assigned:iss_…:rev7` |
@@ -63,7 +63,8 @@ the write, not part of it. The assignment remains valid if notifying the assigne
 fails. The failure is logged without returning a
 500 for the successful write. The dedupe key is derived from the write
 (`issue.assigned:<id>:rev<n>`, `issue.mentioned:<event id>`,
-`chat.approval_requested:<approval id>`, `chat.invited:<invite id>`). A retried
+`chat.approval_requested:<approval id>`, `chat.invited:<invite id>`,
+`chat.break_glass_read:<grant id>`). A retried
 write that replays the same revision or event therefore records nothing twice.
 
 `seq` comes from a per-recipient cursor row (`collab_notification_cursors`),
@@ -110,6 +111,13 @@ Only a high-risk approval request notifies anyone. An ordinary request can be
 resolved only by its own requester (`resolve_approval`), so nobody else is
 asked. A high-risk request reaches every session member whom
 `authorize_session_action` lets approve high risk, except the requester.
+
+A `chat.break_glass_read` row tells every member of a shared conversation
+that an org owner or admin read its content under an emergency (break-glass)
+grant. It is sent once per grant, on the grant's first raw read, which is
+audited before any content leaves. The holder, or any other owner or admin who
+may open break-glass there, can end a grant early with
+`POST …/break-glass/{grant_id}/revoke`; the next read is refused.
 
 A `chat.invited` row is only sent for an invite that names its target. Such an
 invite can now be accepted by its target with

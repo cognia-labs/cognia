@@ -68,6 +68,27 @@ pub fn org_actions_for(org_role: Option<OrgRole>) -> Vec<Action> {
     )).collect()
 }
 
+/// Whether this standing may manage a workspace's members: the matrix's
+/// `workspace.members.manage`, so the governance routes, the invitation
+/// issuer and the published capability list answer from one rule. A guest
+/// holding a maintainer seat may not (the contract's `guestAllowed: false`).
+pub fn may_manage_workspace_members(org_role: Option<OrgRole>, workspace_role: Option<WorkspaceRole>) -> bool {
+    actions_for(org_role, workspace_role).contains(&Action::WorkspaceMembersManage)
+}
+
+/// Whether `actor` may move someone from `current` to `requested` in the org
+/// (`None` = not an org member). Owners decide anything; an admin holds
+/// `org.members.manage` but not `org.admins.manage`, so it may only add,
+/// change or remove plain members. Last-owner protection is the store's.
+pub fn may_change_org_role(actor: Option<OrgRole>, current: Option<OrgRole>, requested: Option<OrgRole>) -> bool {
+    let member_level = |role: Option<OrgRole>| matches!(role, None | Some(OrgRole::Member));
+    match actor {
+        Some(OrgRole::Owner) => true,
+        Some(OrgRole::Admin) => member_level(current) && member_level(requested),
+        _ => false,
+    }
+}
+
 /// Contract order, with traversal resolved before capability and guest checks.
 pub fn actions_for(org_role: Option<OrgRole>, workspace_role: Option<WorkspaceRole>) -> Vec<Action> {
     let access = resolve_workspace_access(org_role, workspace_role);

@@ -36,7 +36,7 @@ ADR-0149 当初有意推迟了这件事：通知只留在本地，协同通知�
 | `id` | `ntf_…` |
 | `org_id`、`recipient_user_id` | 在 `app.tenant_id` 上做 RLS；读者只能看到发给自己的行 |
 | `workspace_id` | 可空；读取时用于权限检查 |
-| `kind` | `issue.assigned`、`issue.mentioned`、`chat.approval_requested`、`chat.invited` |
+| `kind` | `issue.assigned`、`issue.mentioned`、`chat.approval_requested`、`chat.invited`、`chat.break_glass_read` |
 | `subject` | 要打开的对象，形如 `{entity, id}`：`issue`、`chat_session` 或 `chat_invite` |
 | `actor_user_id` | 由谁引起 |
 | `dedupe_key` | 按 `(recipient, dedupe_key)` 唯一，例如 `issue.assigned:iss_…:rev7` |
@@ -45,7 +45,7 @@ ADR-0149 当初有意推迟了这件事：通知只留在本地，协同通知�
 
 完成写入的处理器在存储提交之后记录这些行，与 ADR-0206 推送流的规则相同。通知是写入的结果，而不是写入的一部分：通知被指派者失败了，指派依然成立。这种失败会记录日志，不会把一次已成功的写入变成 500。
 
-去重键由这次写入派生：`issue.assigned:<id>:rev<n>`、`issue.mentioned:<事件 id>`、`chat.approval_requested:<审批 id>`、`chat.invited:<邀请 id>`。重试的写入会重放同一修订或同一事件，因此不会重复记录。
+去重键由这次写入派生：`issue.assigned:<id>:rev<n>`、`issue.mentioned:<事件 id>`、`chat.approval_requested:<审批 id>`、`chat.invited:<邀请 id>`、`chat.break_glass_read:<授权 id>`。重试的写入会重放同一修订或同一事件，因此不会重复记录。
 
 `seq` 取自按接收者的游标行（`collab_notification_cursors`），插入期间锁住该行。所以同一接收者的通知按 `seq` 顺序提交，按 `afterSeq` 翻页的客户端不会漏掉晚提交的行。
 
@@ -69,6 +69,8 @@ ADR-0149 当初有意推迟了这件事：通知只留在本地，协同通知�
 - ADR-0206 推送流的按用户帧 `{kind: "notification", seq}` 只发往该用户自己的连接：写入新行时发送，该用户标记已读时也发送。帧里不带内容，客户端据此拉取。
 
 只有高风险的审批请求才会通知别人。普通请求只能由发起者本人处理（`resolve_approval`），没有其他人需要被询问。高风险请求会发给会话中所有 `authorize_session_action` 允许审批高风险的成员，发起者除外。
+
+`chat.break_glass_read` 告诉共享对话的每位成员：组织 owner 或 admin 以紧急访问（break-glass）授权读取了对话内容。每个授权只在第一次读取原文时发送一次，而这次读取在任何内容返回之前已写入审计。授权持有人，或其他可以在该对话开启紧急访问的 owner、admin，可以通过 `POST …/break-glass/{grant_id}/revoke` 提前结束授权，之后的读取立即被拒绝。
 
 `chat.invited` 只为指名了对象的邀请发送。现在，被指名的人可以通过 `POST /v1/orgs/{org_id}/chat-invites/{invite_id}/accept` 直接接受邀请，无需令牌：邀请本身已写明谁可以加入，而已登录的调用者证明了自己是谁。其他人得到的答复与邀请已被使用时相同。没有这条路由，通知指向的就是接收者无法处理的东西。
 

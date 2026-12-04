@@ -58,13 +58,17 @@ async fn public_capabilities(
             return Err(StoreError::NotFound.into());
         }
     }
-    let membership = state.store.membership(&org_id, claims.user_id.as_str(), query.workspace_id.as_deref()).await?;
-    let access = resolve_workspace_access(membership.org_role, membership.workspace_role);
+    let workspace = query.workspace_id.as_deref();
+    let membership = crate::auth::caller_membership(state.store.as_ref(), &claims, workspace).await?;
+    // An org-scoped question has no workspace target, so admin traversal
+    // grants no workspace action and no workspace standing here: those are
+    // answered per workspace (F24). Same projection the Host route uses.
+    let access = workspace.and_then(|_| resolve_workspace_access(membership.org_role, membership.workspace_role));
     let client_contract = headers.get("x-cognia-collab-protocol").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
     Ok(Json(CapabilitiesResponse {
         schema_version: 1,
-        features: feature_decisions(state, &org_id, query.workspace_id.as_deref(), client_contract).await,
-        actions: actions_for(membership.org_role, membership.workspace_role),
+        features: feature_decisions(state, &org_id, workspace, client_contract).await,
+        actions: scoped_actions(&membership, workspace.is_some()),
         standing: Standing {
             org_role: membership.org_role,
             workspace_role: access.map(|a| a.role),

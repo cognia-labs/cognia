@@ -43,20 +43,23 @@ pub enum AuthError {
 }
 
 /// The same rule is checked on HTTP snapshots and again on locked standing.
-/// Neither a removed actor nor an ordinary member may manage org membership.
+/// Neither a removed actor nor an ordinary member may manage org membership,
+/// and an admin manages plain members only: `org.admins.manage` is the
+/// owner's (`cognia_tenant_auth::actions::may_change_org_role`).
 pub(crate) fn authorize_org_role_mutation(
     actor: Option<cognia_tenant_auth::OrgRole>, current: Option<cognia_tenant_auth::OrgRole>,
     requested: Option<cognia_tenant_auth::OrgRole>,
 ) -> Result<(), StoreError> {
-    use cognia_tenant_auth::OrgRole;
-    if actor == Some(OrgRole::Owner)
-        || (actor == Some(OrgRole::Admin) && current != Some(OrgRole::Owner) && requested != Some(OrgRole::Owner)) {
+    if cognia_tenant_auth::actions::may_change_org_role(actor, current, requested) {
         Ok(())
     } else { Err(StoreError::Forbidden) }
 }
 
-/// Workspace maintainers may manage lower workspace roles; org managers may
-/// also change maintainers. Resolve current standing before applying that rule.
+/// Whoever holds `workspace.members.manage` may manage lower workspace roles;
+/// org managers may also change maintainers. The predicate is the published
+/// action matrix's, so a guest holding a maintainer seat (whom the matrix
+/// denies member management) is refused here too. Resolve current standing
+/// before applying it.
 pub(crate) fn authorize_workspace_role_mutation(
     actor_org: Option<cognia_tenant_auth::OrgRole>,
     actor_workspace: Option<cognia_tenant_auth::WorkspaceRole>,
@@ -64,14 +67,43 @@ pub(crate) fn authorize_workspace_role_mutation(
     requested: Option<cognia_tenant_auth::WorkspaceRole>,
 ) -> Result<(), StoreError> {
     use cognia_tenant_auth::{OrgRole, WorkspaceRole};
-    let access = resolve_workspace_access(actor_org, actor_workspace);
-    if !access.is_some_and(|access| access.allows(WorkspaceCapability::Manage)) {
+    if !cognia_tenant_auth::actions::may_manage_workspace_members(actor_org, actor_workspace) {
         return Err(StoreError::Forbidden);
     }
     if actor_org.is_some_and(OrgRole::can_traverse_workspaces)
         || (current != Some(WorkspaceRole::Maintainer) && requested != Some(WorkspaceRole::Maintainer)) {
         Ok(())
     } else { Err(StoreError::Forbidden) }
+}
+
+/// ADR-0149 §7: a grant names the workspace it was minted for, and that name
+/// is a ceiling, not a hint. The stored membership still decides what the
+/// bearer may do; the grant decides where. An org-scoped grant (no workspace)
+/// reaches every target the membership does, a workspace-scoped one reaches
+/// that workspace and nothing org-wide: no other workspace, no listing beyond
+/// it, no org administration.
+pub fn grant_covers(claims: &GrantClaims, workspace_id: Option<&str>) -> bool {
+    match (claims.workspace_id.as_deref(), workspace_id) {
+        (None, _) => true,
+        (Some(scoped), Some(target)) => scoped == target,
+        (Some(_), None) => false,
+    }
+}
+
+/// The caller's stored standing, read only where their grant reaches.
+/// Every route that resolves the *caller's* membership itself, rather than
+/// through [`authorize_workspace`] or [`readable_scope`], reads it here.
+pub async fn caller_membership(
+    store: &dyn Store,
+    claims: &GrantClaims,
+    workspace_id: Option<&str>,
+) -> Result<crate::store::Membership, AuthError> {
+    if !grant_covers(claims, workspace_id) {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(store
+        .membership(claims.org_id.as_str(), claims.user_id.as_str(), workspace_id)
+        .await?)
 }
 
 /// Who is making this request, and what they may do on its target.
@@ -126,13 +158,7 @@ pub async fn authorize_workspace(
     workspace_id: &str,
     required: WorkspaceCapability,
 ) -> Result<Caller, AuthError> {
-    let membership = store
-        .membership(
-            claims.org_id.as_str(),
-            claims.user_id.as_str(),
-            Some(workspace_id),
-        )
-        .await?;
+    let membership = caller_membership(store, claims, Some(workspace_id)).await?;
     let access = resolve_workspace_access(membership.org_role, membership.workspace_role)
         .ok_or(AuthError::Forbidden)?;
     if !access.allows(required) {
@@ -154,6 +180,11 @@ pub async fn readable_scope(
     store: &dyn Store,
     claims: &GrantClaims,
 ) -> Result<WorkspaceScope, AuthError> {
+    if let Some(scoped) = claims.workspace_id.as_deref() {
+        // A workspace-scoped grant reads that workspace or nothing.
+        authorize_workspace(store, claims, scoped, WorkspaceCapability::Read).await?;
+        return Ok(WorkspaceScope::Only(vec![scoped.to_owned()]));
+    }
     let org_id = claims.org_id.as_str();
     let user_id = claims.user_id.as_str();
     let membership = store.membership(org_id, user_id, None).await?;
@@ -220,13 +251,29 @@ mod tests {
         }
         assert!(authorize_org_role_mutation(Some(OrgRole::Owner), Some(OrgRole::Owner), None).is_ok());
         assert!(authorize_org_role_mutation(Some(OrgRole::Admin), Some(OrgRole::Member), None).is_ok());
-        for (target, requested) in [(Some(OrgRole::Owner), None), (Some(OrgRole::Member), Some(OrgRole::Owner))] {
-            assert!(matches!(authorize_org_role_mutation(Some(OrgRole::Admin), target, requested), Err(StoreError::Forbidden)));
+        assert!(authorize_org_role_mutation(Some(OrgRole::Admin), None, Some(OrgRole::Member)).is_ok());
+        // `org.admins.manage` is the owner's: an admin neither makes nor
+        // unmakes admins, and never touches an owner.
+        for (target, requested) in [
+            (Some(OrgRole::Owner), None),
+            (Some(OrgRole::Member), Some(OrgRole::Owner)),
+            (Some(OrgRole::Member), Some(OrgRole::Admin)),
+            (None, Some(OrgRole::Admin)),
+            (Some(OrgRole::Admin), Some(OrgRole::Member)),
+            (Some(OrgRole::Admin), None),
+        ] {
+            assert!(matches!(authorize_org_role_mutation(Some(OrgRole::Admin), target, requested), Err(StoreError::Forbidden)), "{target:?} -> {requested:?}");
         }
+        assert!(authorize_org_role_mutation(Some(OrgRole::Owner), Some(OrgRole::Member), Some(OrgRole::Admin)).is_ok());
         for role in [None, Some(WorkspaceRole::Member), Some(WorkspaceRole::Viewer)] {
             assert!(matches!(authorize_workspace_role_mutation(Some(OrgRole::Member), role, Some(WorkspaceRole::Member), None), Err(StoreError::Forbidden)));
         }
-        assert!(authorize_workspace_role_mutation(None, Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Viewer), Some(WorkspaceRole::Member)).is_ok());
+        // A maintainer who is an org member manages lower seats; a guest
+        // holding the same seat does not (`workspace.members.manage` has
+        // `guestAllowed: false` in the published matrix).
+        assert!(authorize_workspace_role_mutation(Some(OrgRole::Member), Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Viewer), Some(WorkspaceRole::Member)).is_ok());
+        assert!(matches!(authorize_workspace_role_mutation(None, Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Viewer), Some(WorkspaceRole::Member)), Err(StoreError::Forbidden)));
+        assert!(matches!(authorize_workspace_role_mutation(None, Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Viewer), None), Err(StoreError::Forbidden)));
         assert!(matches!(authorize_workspace_role_mutation(Some(OrgRole::Member), Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Maintainer), None), Err(StoreError::Forbidden)));
         assert!(matches!(authorize_workspace_role_mutation(Some(OrgRole::Member), Some(WorkspaceRole::Maintainer), Some(WorkspaceRole::Viewer), Some(WorkspaceRole::Maintainer)), Err(StoreError::Forbidden)));
         assert!(authorize_workspace_role_mutation(Some(OrgRole::Admin), None, Some(WorkspaceRole::Maintainer), None).is_ok());
@@ -466,6 +513,44 @@ mod tests {
         .await
         .unwrap();
         assert!(caller.access.guest);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_scoped_grant_is_a_ceiling_on_targets_listings_and_org_questions() {
+        // Member of two workspaces; the grant names one. The other is out of
+        // reach even though the stored membership would allow it.
+        let store = InMemoryStore::new();
+        store.add_org_member(org().as_str(), ada().as_str(), OrgRole::Admin);
+        store.add_workspace_member(org().as_str(), "proj-1", ada().as_str(), WorkspaceRole::Member);
+        store.add_workspace_member(org().as_str(), "proj-2", ada().as_str(), WorkspaceRole::Member);
+        let scoped = header(&grant_for(Some("proj-1")));
+        assert!(authorize(&signer(), &store, Some(&scoped), org().as_str(), "proj-1", WorkspaceCapability::Manage).await.is_ok(),
+            "an org admin's grant for proj-1 still traverses proj-1");
+        assert!(matches!(
+            authorize(&signer(), &store, Some(&scoped), org().as_str(), "proj-2", WorkspaceCapability::Read).await.unwrap_err(),
+            AuthError::Forbidden
+        ));
+        let claims = verify_grant(&signer(), Some(&scoped), org().as_str()).await.unwrap();
+        assert_eq!(readable_scope(&store, &claims).await.unwrap(), WorkspaceScope::Only(vec!["proj-1".into()]),
+            "an admin's traversal is narrowed to the grant's workspace");
+        assert!(matches!(caller_membership(&store, &claims, None).await.unwrap_err(), AuthError::Forbidden),
+            "no org-level question with a workspace grant");
+
+        // The org-scoped grant keeps its contract: traversal, every workspace.
+        let unscoped = header(&grant_for(None));
+        let claims = verify_grant(&signer(), Some(&unscoped), org().as_str()).await.unwrap();
+        assert_eq!(readable_scope(&store, &claims).await.unwrap(), WorkspaceScope::All);
+        assert!(authorize(&signer(), &store, Some(&unscoped), org().as_str(), "proj-2", WorkspaceCapability::Read).await.is_ok());
+        assert_eq!(caller_membership(&store, &claims, None).await.unwrap().org_role, Some(OrgRole::Admin));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_scoped_grant_for_an_unreadable_workspace_reads_nothing() {
+        let store = InMemoryStore::new();
+        store.add_org_member(org().as_str(), ada().as_str(), OrgRole::Member);
+        store.add_workspace_member(org().as_str(), "proj-2", ada().as_str(), WorkspaceRole::Member);
+        let claims = verify_grant(&signer(), Some(&header(&grant_for(Some("proj-1")))), org().as_str()).await.unwrap();
+        assert!(matches!(readable_scope(&store, &claims).await.unwrap_err(), AuthError::Forbidden));
     }
 
     #[tokio::test]

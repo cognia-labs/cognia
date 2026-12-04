@@ -330,6 +330,30 @@ enum Delivery {
     Skip,
     /// The reader lost access to the org; end the stream.
     Close,
+    /// The reader's scope is due for a re-read that could not be done. Every
+    /// frame past this point depends on a scope nobody can vouch for, so the
+    /// stream tells the client to refresh (each refresh leg authorizes on its
+    /// own) and ends; the client reconnects through a ticket, which re-checks.
+    Resync,
+}
+
+/// What a due scope re-read means for the stream. Storage trouble does not
+/// keep the last scope: past its TTL that scope is a guess, and guessing on
+/// the permissive side is how a revoked reader keeps learning ids (A08).
+fn settle_scope_read(
+    cached: &mut ReaderScope,
+    now: i64,
+    read: Result<WorkspaceScope, AuthError>,
+) -> Option<Delivery> {
+    match read {
+        Ok(scope) => {
+            cached.scope = scope;
+            cached.read_at = now;
+            None
+        }
+        Err(AuthError::Forbidden | AuthError::Store(crate::store::StoreError::OrgSuspended)) => Some(Delivery::Close),
+        Err(_) => Some(Delivery::Resync),
+    }
 }
 
 async fn decide(
@@ -341,15 +365,9 @@ async fn decide(
     let reader = claims.user_id.as_str();
     let now = (state.now)();
     if frame.concerns_membership_of(reader) || now - cached.read_at >= SCOPE_TTL_MS {
-        match readable_scope(state.store.as_ref(), claims).await {
-            Ok(scope) => {
-                cached.scope = scope;
-                cached.read_at = now;
-            }
-            Err(AuthError::Forbidden | AuthError::Store(crate::store::StoreError::OrgSuspended)) => return Delivery::Close,
-            // Storage trouble: keep the last known scope rather than widen it
-            // or drop the reader; the next frame tries again.
-            Err(_) => {}
+        let read = readable_scope(state.store.as_ref(), claims).await;
+        if let Some(stop) = settle_scope_read(cached, now, read) {
+            return stop;
         }
     }
     if frame_visible(frame, reader, &cached.scope) {
@@ -399,6 +417,10 @@ async fn feed_loop(
                     }
                     Delivery::Skip => {}
                     Delivery::Close => break,
+                    Delivery::Resync => {
+                        send_frame(&mut sink, &FeedFrame::Resync).await;
+                        break;
+                    }
                 }
             }
         }
@@ -529,6 +551,24 @@ mod tests {
         assert!(
             !FeedFrame::invalidate(FeedEntity::Issue, "i", "w", 1).concerns_membership_of("usr_1")
         );
+    }
+
+    #[test]
+    fn a_due_scope_read_that_fails_stops_scoped_delivery_instead_of_reusing_the_old_scope() {
+        let mut cached = ReaderScope { scope: only(&["ws_a"]), read_at: 0 };
+        // Storage down at the moment the scope is due: resync and end, never
+        // keep sending ws_a frames on a scope that may have been revoked.
+        let stop = settle_scope_read(&mut cached, 9_000, Err(AuthError::Store(crate::store::StoreError::Database("down".into()))));
+        assert!(matches!(stop, Some(Delivery::Resync)));
+        assert_eq!(cached.read_at, 0, "a failed read never refreshes the timestamp");
+        assert!(matches!(settle_scope_read(&mut cached, 9_000, Err(AuthError::Forbidden)), Some(Delivery::Close)));
+        assert!(matches!(
+            settle_scope_read(&mut cached, 9_000, Err(AuthError::Store(crate::store::StoreError::OrgSuspended))),
+            Some(Delivery::Close)
+        ));
+        assert!(settle_scope_read(&mut cached, 9_000, Ok(only(&["ws_b"]))).is_none());
+        assert_eq!(cached.scope, only(&["ws_b"]));
+        assert_eq!(cached.read_at, 9_000);
     }
 
     #[tokio::test]

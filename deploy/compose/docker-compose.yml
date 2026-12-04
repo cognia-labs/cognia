@@ -121,9 +121,9 @@ services:
       # no Host has that authority, and those routes answer 401.
       COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256: ${COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256:-}
       # Which organizations each of those credentials may query: a JSON object
-      # mapping each hash to org ids, or "*" for every organization and the
-      # deployment-wide shared-chat metrics. Blank leaves every credential
-      # deployment-wide.
+      # mapping each hash to org ids, or ["*"] for every organization and the
+      # deployment-wide shared-chat metrics. Required once any credential is
+      # set above; a credential without an entry stops collab-server at boot.
       COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES: ${COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES:-}
       COLLAB_LOGTO_ENDPOINT: ${COLLAB_LOGTO_ENDPOINT:-${LOGTO_ENDPOINT:-}}
       COLLAB_LOGTO_M2M_CLIENT_ID: ${COLLAB_LOGTO_M2M_CLIENT_ID:-}

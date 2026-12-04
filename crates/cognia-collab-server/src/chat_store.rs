@@ -122,6 +122,9 @@ pub struct BreakGlassGrant {
     pub created_at: i64,
 }
 
+/// The most emergency grants one session listing returns.
+pub const BREAK_GLASS_LIST_CAP: usize = 50;
+
 #[derive(Debug, Clone)]
 pub struct NewBreakGlassGrant {
     pub id: String,
@@ -600,10 +603,30 @@ pub trait ChatStore: Send + Sync {
         actor_user_id: &str,
         elevated: bool,
     ) -> Result<ChatRunQueueItem, StoreError>;
+    /// Open an emergency read and record it in the authorization audit in
+    /// the same commit (A09): a grant whose audit row failed never exists. A
+    /// replay of the same `operation_id` returns the stored grant and writes
+    /// nothing.
     async fn create_break_glass_grant(
         &self,
         input: NewBreakGlassGrant,
+        audit: crate::store::AuthorizationAuditEvent,
     ) -> Result<BreakGlassGrant, StoreError>;
+    /// End an emergency read before it expires, audited in the same commit.
+    /// Idempotent: a grant already revoked or expired is returned as it is
+    /// and nothing is written. `NotFound` when the grant is not this
+    /// session's.
+    async fn revoke_break_glass_grant(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        grant_id: &str,
+        now: i64,
+        audit: crate::store::AuthorizationAuditEvent,
+    ) -> Result<BreakGlassGrant, StoreError>;
+    /// The session's emergency grants, newest first, at most
+    /// [`BREAK_GLASS_LIST_CAP`].
+    async fn list_break_glass_grants(&self, org_id: &str, session_id: &str) -> Result<Vec<BreakGlassGrant>, StoreError>;
     /// Sessions in the org that no member currently owns; deleting ones are
     /// skipped.
     async fn list_ownerless_sessions(&self, org_id: &str) -> Result<Vec<OwnerlessSession>, StoreError>;
@@ -2626,6 +2649,7 @@ impl ChatStore for InMemoryChatStore {
     async fn create_break_glass_grant(
         &self,
         input: NewBreakGlassGrant,
+        audit: crate::store::AuthorizationAuditEvent,
     ) -> Result<BreakGlassGrant, StoreError> {
         let mut tables = self.tables.write();
         admission::memory_chat(&tables, &input.org_id, &input.session_id, FeatureKey::SharedChat, Requirement::ContractOnly)?;
@@ -2658,7 +2682,44 @@ impl ChatStore for InMemoryChatStore {
         tables
             .chat.break_glass
             .insert(input.id, (grant.clone(), input.org_id, input.operation_id));
+        tables.authorization_audit.push(audit);
         Ok(grant)
+    }
+
+    async fn revoke_break_glass_grant(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        grant_id: &str,
+        now: i64,
+        audit: crate::store::AuthorizationAuditEvent,
+    ) -> Result<BreakGlassGrant, StoreError> {
+        let mut tables = self.tables.write();
+        let (grant, _, _) = tables
+            .chat.break_glass
+            .get_mut(grant_id)
+            .filter(|(grant, stored_org, _)| stored_org == org_id && grant.session_id == session_id)
+            .ok_or(StoreError::NotFound)?;
+        if grant.revoked_at.is_some() || grant.expires_at <= now {
+            return Ok(grant.clone());
+        }
+        grant.revoked_at = Some(now);
+        let revoked = grant.clone();
+        tables.authorization_audit.push(audit);
+        Ok(revoked)
+    }
+
+    async fn list_break_glass_grants(&self, org_id: &str, session_id: &str) -> Result<Vec<BreakGlassGrant>, StoreError> {
+        let tables = self.tables.read();
+        let mut grants: Vec<_> = tables
+            .chat.break_glass
+            .values()
+            .filter(|(grant, stored_org, _)| stored_org == org_id && grant.session_id == session_id)
+            .map(|(grant, _, _)| grant.clone())
+            .collect();
+        grants.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+        grants.truncate(BREAK_GLASS_LIST_CAP);
+        Ok(grants)
     }
 
     async fn list_ownerless_sessions(&self, org_id: &str) -> Result<Vec<OwnerlessSession>, StoreError> {
@@ -4383,6 +4444,7 @@ impl ChatStore for PgStore {
     async fn create_break_glass_grant(
         &self,
         input: NewBreakGlassGrant,
+        audit: crate::store::AuthorizationAuditEvent,
     ) -> Result<BreakGlassGrant, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, &input.org_id).await?;
@@ -4404,10 +4466,63 @@ impl ChatStore for PgStore {
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
+        crate::store::insert_authorization_audit(&tx, &audit).await?;
         tx.commit()
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         Ok(break_glass_from_row(&row))
+    }
+
+    async fn revoke_break_glass_grant(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        grant_id: &str,
+        now: i64,
+        audit: crate::store::AuthorizationAuditEvent,
+    ) -> Result<BreakGlassGrant, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!("SELECT {BREAK_GLASS_COLUMNS} FROM break_glass_grants WHERE org_id=$1 AND session_id=$2 AND id=$3 FOR UPDATE"),
+                &[&org_id, &session_id, &grant_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .ok_or(StoreError::NotFound)?;
+        let grant = break_glass_from_row(&row);
+        if grant.revoked_at.is_some() || grant.expires_at <= now {
+            return Ok(grant);
+        }
+        let row = tx
+            .query_one(
+                &format!("UPDATE break_glass_grants SET revoked_at=$4 WHERE org_id=$1 AND session_id=$2 AND id=$3 RETURNING {BREAK_GLASS_COLUMNS}"),
+                &[&org_id, &session_id, &grant_id, &now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        crate::store::insert_authorization_audit(&tx, &audit).await?;
+        tx.commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(break_glass_from_row(&row))
+    }
+
+    async fn list_break_glass_grants(&self, org_id: &str, session_id: &str) -> Result<Vec<BreakGlassGrant>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let cap = i64::try_from(BREAK_GLASS_LIST_CAP).unwrap_or(i64::MAX);
+        Ok(tx
+            .query(
+                &format!("SELECT {BREAK_GLASS_COLUMNS} FROM break_glass_grants WHERE org_id=$1 AND session_id=$2 ORDER BY created_at DESC, id DESC LIMIT $3"),
+                &[&org_id, &session_id, &cap],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .iter()
+            .map(break_glass_from_row)
+            .collect())
     }
 
     async fn list_ownerless_sessions(&self, org_id: &str) -> Result<Vec<OwnerlessSession>, StoreError> {
@@ -6728,7 +6843,7 @@ mod tests {
     async fn break_glass_is_user_bound_expiring_and_idempotent() {
         let store = fixture_store();
         store.create_session(session("op_1")).await.unwrap();
-        let input = NewBreakGlassGrant {
+        let first_input = || NewBreakGlassGrant {
             id: "grant_1".into(),
             org_id: "org_1".into(),
             workspace_id: "ws_1".into(),
@@ -6739,9 +6854,31 @@ mod tests {
             created_at: 2,
             operation_id: "grant-op".into(),
         };
-        let first = store.create_break_glass_grant(input.clone()).await.unwrap();
-        let retry = store.create_break_glass_grant(input).await.unwrap();
+        let input = first_input();
+        let audit = |id: &str, action: &str| crate::store::AuthorizationAuditEvent {
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: Some("ws_1".into()),
+            actor_user_id: "admin".into(),
+            target_user_id: None,
+            invitation_id: None,
+            action: action.into(),
+            old_role: None,
+            new_role: None,
+            reason: "incident response".into(),
+            request_id: format!("req-{id}"),
+            grant_id: None,
+            source: serde_json::json!({ "resourceType": "chat_session", "resourceId": "ses_1" }),
+            created_at: 2,
+        };
+        let audit_rows = |store: &InMemoryChatStore| {
+            store.tables.read().authorization_audit.iter().filter(|event| event.action.starts_with("session.breakGlass")).count()
+        };
+        let first = store.create_break_glass_grant(input.clone(), audit("aud_1", "session.breakGlassRead")).await.unwrap();
+        let retry = store.create_break_glass_grant(input, audit("aud_2", "session.breakGlassRead")).await.unwrap();
         assert_eq!(first, retry);
+        // A09: the grant and its audit row land together; a replay adds neither.
+        assert_eq!(audit_rows(&store), 1);
         assert!(store
             .valid_break_glass_grant("org_1", "ses_1", "grant_1", "admin", 99)
             .await
@@ -6754,5 +6891,25 @@ mod tests {
             .valid_break_glass_grant("org_1", "ses_1", "grant_1", "admin", 100)
             .await
             .is_err());
+
+        // Revoked early: the read stops at once, the revocation is audited
+        // once, and repeating it changes nothing.
+        let mut second = NewBreakGlassGrant { id: "grant_2".into(), operation_id: "grant-op-2".into(), created_at: 3, ..first_input() };
+        second.expires_at = 1_000;
+        store.create_break_glass_grant(second, audit("aud_3", "session.breakGlassRead")).await.unwrap();
+        assert_eq!(store.list_break_glass_grants("org_1", "ses_1").await.unwrap().iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), vec!["grant_2", "grant_1"]);
+        let revoked = store.revoke_break_glass_grant("org_1", "ses_1", "grant_2", 50, audit("aud_4", "session.breakGlassRevoked")).await.unwrap();
+        assert_eq!(revoked.revoked_at, Some(50));
+        assert!(store.valid_break_glass_grant("org_1", "ses_1", "grant_2", "admin", 51).await.is_err());
+        let again = store.revoke_break_glass_grant("org_1", "ses_1", "grant_2", 60, audit("aud_5", "session.breakGlassRevoked")).await.unwrap();
+        assert_eq!(again.revoked_at, Some(50));
+        // An expired grant is not revoked after the fact.
+        let expired = store.revoke_break_glass_grant("org_1", "ses_1", "grant_1", 500, audit("aud_6", "session.breakGlassRevoked")).await.unwrap();
+        assert_eq!(expired.revoked_at, None);
+        assert_eq!(audit_rows(&store), 3);
+        assert!(matches!(
+            store.revoke_break_glass_grant("org_1", "ses_other", "grant_2", 60, audit("aud_7", "x")).await,
+            Err(StoreError::NotFound)
+        ));
     }
 }

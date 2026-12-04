@@ -112,6 +112,9 @@ jobs:
       # SHA-256 on collab-server). Throwaway, like the keys above.
       COGNIA_CLOUD_COLLAB_SERVICE_CREDENTIAL: "web-headless-e2e-host-service-credential"
       COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256: "43981c35c34c974ad5b16db1004eb204b9a8b649049f95b6bb40ae0cda1e9b68"
+      # A configured credential must state its reach (A13); this throwaway
+      # Host serves whatever org the test creates, so it is deployment-wide.
+      COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES: '{"43981c35c34c974ad5b16db1004eb204b9a8b649049f95b6bb40ae0cda1e9b68":["*"]}'
       # Built from this checkout below: the published image only moves on
       # release tags, and the persons tier needs this tree's collab endpoints.
       COLLAB_IMAGE: "cognia-collab:ci"

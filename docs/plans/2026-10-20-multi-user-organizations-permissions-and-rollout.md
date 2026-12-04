@@ -185,7 +185,7 @@ To keep recovery reachable (A05), the master switch keeps its meaning: off means
 
 The internal Host endpoint `GET /internal/v1/orgs/{org}/workspaces/{ws}/access/{user}` gains additive fields: `orgRole`, `actions`, `features`. A new `GET /internal/v1/orgs/{org}/access/{user}` returns org standing, org actions and features without a workspace.
 
-The internal credential may be **scoped**: `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` holds a JSON map from credential SHA-256 to allowed org ids. When it is set, a credential querying another org gets `403`. When unset, the single-credential behavior is unchanged. `/internal/shared-chat-metrics` requires the service credential (A14).
+The internal credential is **scoped**: `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` holds a JSON map from credential SHA-256 to allowed org ids, and a credential querying another org gets `403`. Since 2026-12-05 (permission audit A13) the map is required whenever a credential is configured: every configured hash needs a non-empty entry, `["*"]` being the explicit deployment-wide grant, or collab-server refuses to start and names the hash. The old reading of an unset map (every credential deployment-wide) is gone. `/internal/shared-chat-metrics` requires a `["*"]` credential (A14).
 
 | Status    | Meaning in this contract                                                                                                                         |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |

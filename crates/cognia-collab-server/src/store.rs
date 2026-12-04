@@ -183,6 +183,76 @@ pub struct Invitation {
 pub struct NewInvitation {
     pub invitation: Invitation,
     pub token_hash: String,
+    /// Who issues it and why. The store re-checks the issuer's standing under
+    /// its locks (F39) and records this reason, request and grant (F36).
+    pub context: AuthorizationContext,
+}
+
+/// Where an invitation stands. Expiry is a clock, so it is decided against
+/// the query's `now`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InvitationState {
+    Pending,
+    Redeemed,
+    Revoked,
+    Expired,
+}
+
+/// One page of an org's invitations, filtered before it is cut (F37).
+#[derive(Debug, Clone)]
+pub struct InvitationQuery {
+    /// Only the ones this person issued (always set for a non-manager).
+    pub created_by: Option<String>,
+    pub workspace_id: Option<String>,
+    pub state: Option<InvitationState>,
+    pub now: i64,
+    /// Keyset cursor: rows strictly older than this `(created_at, id)`.
+    pub before: Option<(i64, String)>,
+    pub limit: usize,
+}
+
+impl InvitationQuery {
+    fn matches(&self, invitation: &Invitation) -> bool {
+        self.created_by.as_deref().is_none_or(|who| invitation.created_by == who)
+            && self.workspace_id.as_deref().is_none_or(|ws| invitation.workspace_id.as_deref() == Some(ws))
+            && self.state.is_none_or(|state| invitation_state(invitation, self.now) == state)
+            && self.before.as_ref().is_none_or(|(at, id)| {
+                invitation.created_at < *at || (invitation.created_at == *at && invitation.id.as_str() < id.as_str())
+            })
+    }
+}
+
+pub fn invitation_state(invitation: &Invitation, now: i64) -> InvitationState {
+    if invitation.redeemed_at.is_some() {
+        InvitationState::Redeemed
+    } else if invitation.revoked_at.is_some() {
+        InvitationState::Revoked
+    } else if invitation.expires_at <= now {
+        InvitationState::Expired
+    } else {
+        InvitationState::Pending
+    }
+}
+
+/// Whether `actor` (holding `actor_org` in the org and `actor_workspace` in the
+/// invitation's workspace) may issue or withdraw `invitation`: the same rules
+/// as changing the seat it hands out (F39, F23).
+pub(crate) fn authorize_invitation_issue(
+    invitation: &Invitation,
+    actor_org: Option<OrgRole>,
+    actor_workspace: Option<WorkspaceRole>,
+) -> Result<(), StoreError> {
+    match invitation.org_role {
+        Some(role) => {
+            // Only someone with org standing hands out org seats.
+            if actor_org.is_none() {
+                return Err(StoreError::Forbidden);
+            }
+            authorize_org_role_mutation(actor_org, None, Some(role))
+        }
+        None => authorize_workspace_role_mutation(actor_org, actor_workspace, None, invitation.workspace_role),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -263,10 +333,16 @@ impl ProvisioningKind {
     }
 }
 
-/// `pending` → `idp_applied` → `committed`. Never backwards.
+/// Never backwards. A bootstrap goes `pending` → `idp_applied` →
+/// `committed`. An invitation goes `pending` → `local_applied` → `committed`:
+/// the seat is decided first, in the store's own transaction, where a
+/// revocation, suspension or second redemption is settled by one lock, and
+/// only then is the identity provider changed, by idempotent calls a retry
+/// can repeat (F20).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProvisioningState {
     Pending,
+    LocalApplied,
     IdpApplied,
     Committed,
 }
@@ -275,6 +351,7 @@ impl ProvisioningState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::LocalApplied => "local_applied",
             Self::IdpApplied => "idp_applied",
             Self::Committed => "committed",
         }
@@ -283,6 +360,7 @@ impl ProvisioningState {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
+            "local_applied" => Some(Self::LocalApplied),
             "idp_applied" => Some(Self::IdpApplied),
             "committed" => Some(Self::Committed),
             _ => None,
@@ -340,6 +418,73 @@ pub struct AuthorizationContext {
     pub grant_id: Option<String>,
     pub source: serde_json::Value,
     pub now: i64,
+}
+
+/// What an audit read narrows to. Every filter is applied before the page is
+/// cut, so a busy org's other events never push the rows asked for out of
+/// the page (A14), and an operator can find one person's, one object's or
+/// one period's events however old (F05).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditQuery {
+    pub workspace_id: Option<String>,
+    pub action_prefix: Option<String>,
+    /// Any of these exact actions; empty means every action.
+    pub actions: Vec<String>,
+    pub actor_user_id: Option<String>,
+    pub target_user_id: Option<String>,
+    /// The person as actor or as target.
+    pub person_user_id: Option<String>,
+    /// The object the event names (`resource_id`: a session, an invitation,
+    /// a member, the org).
+    pub resource_id: Option<String>,
+    /// `created_at >= since`.
+    pub since: Option<i64>,
+    /// `created_at < until`.
+    pub until: Option<i64>,
+    /// Keyset cursor: events strictly older than this `(created_at, id)`.
+    pub before: Option<(i64, String)>,
+    pub limit: usize,
+}
+
+impl AuditQuery {
+    /// The largest page any audit read returns.
+    pub const MAX_LIMIT: usize = 500;
+
+    fn matches(&self, event: &AuthorizationAuditEvent) -> bool {
+        self.workspace_id.as_deref().is_none_or(|ws| event.workspace_id.as_deref() == Some(ws))
+            && self.action_prefix.as_deref().is_none_or(|prefix| event.action.starts_with(prefix))
+            && (self.actions.is_empty() || self.actions.iter().any(|action| action == &event.action))
+            && self.actor_user_id.as_deref().is_none_or(|who| event.actor_user_id == who)
+            && self.target_user_id.as_deref().is_none_or(|who| event.target_user_id.as_deref() == Some(who))
+            && self.person_user_id.as_deref().is_none_or(|who| {
+                event.actor_user_id == who || event.target_user_id.as_deref() == Some(who)
+            })
+            && self.resource_id.as_deref().is_none_or(|id| audit_resource_id(event) == id)
+            && self.since.is_none_or(|since| event.created_at >= since)
+            && self.until.is_none_or(|until| event.created_at < until)
+            && self.before.as_ref().is_none_or(|(at, id)| {
+                event.created_at < *at || (event.created_at == *at && event.id.as_str() < id.as_str())
+            })
+    }
+}
+
+/// The object an audit event names, derived the one way both stores store
+/// it: what the writer declared in `source.resourceId`, else the invitation,
+/// else the member, else the org.
+pub(crate) fn audit_resource_id(event: &AuthorizationAuditEvent) -> String {
+    event
+        .source
+        .get("resourceId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            event
+                .invitation_id
+                .as_ref()
+                .or(event.target_user_id.as_ref())
+                .unwrap_or(&event.org_id)
+                .clone()
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -883,10 +1028,11 @@ pub trait Store: Send + Sync {
         invitation_id: &str,
     ) -> Result<Option<Invitation>, StoreError>;
 
-    /// Every invitation the org has minted, newest first, capped. Redeemed
-    /// and revoked ones included: the list is the org's record, and the
-    /// caller decides what "outstanding" means for its surface.
-    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>, StoreError>;
+    /// The org's invitations matching `query`, newest first, one page. The
+    /// filter runs before the page is cut, so an older outstanding
+    /// invitation is never pushed out by newer ones the caller cannot see
+    /// (F37).
+    async fn list_invitations(&self, org_id: &str, query: &InvitationQuery) -> Result<Vec<Invitation>, StoreError>;
 
     async fn revoke_invitation(
         &self,
@@ -1017,12 +1163,12 @@ pub trait Store: Send + Sync {
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError>;
 
-    async fn list_authorization_audit_filtered(
+    /// One page of the org's audit matching every filter in `query`, newest
+    /// first. Filters run before the page is cut (A14, F05).
+    async fn query_authorization_audit(
         &self,
         org_id: &str,
-        workspace_id: Option<&str>,
-        action_prefix: Option<&str>,
-        limit: usize,
+        query: &AuditQuery,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError>;
 
     async fn list_issues(&self, org_id: &str, query: IssueQuery) -> Result<Vec<Issue>, StoreError>;
@@ -1388,6 +1534,75 @@ fn invitation_audit_event(
     }
 }
 
+/// The redemption's request metadata plus whether the person already held
+/// the seat, in which case the audit's roles are the kept ones (F40).
+fn redemption_source(mut source: serde_json::Value, seat_existed: bool) -> serde_json::Value {
+    if let Some(object) = source.as_object_mut() {
+        object.insert("seatExisted".into(), serde_json::json!(seat_existed));
+        source
+    } else {
+        serde_json::json!({ "seatExisted": seat_existed })
+    }
+}
+
+fn memory_authorize_invitation(tables: &Tables, invitation: &Invitation, actor: &str) -> Result<(), StoreError> {
+    let actor_org = tables.org_memberships.get(&(invitation.org_id.clone(), actor.to_owned())).copied();
+    let actor_workspace = match &invitation.workspace_id {
+        Some(workspace_id) => {
+            if !tables.workspaces.contains_key(&(invitation.org_id.clone(), workspace_id.clone())) {
+                return Err(StoreError::NotFound);
+            }
+            tables
+                .workspace_memberships
+                .get(&(invitation.org_id.clone(), workspace_id.clone(), actor.to_owned()))
+                .copied()
+        }
+        None => None,
+    };
+    authorize_invitation_issue(invitation, actor_org, actor_workspace)
+}
+
+/// Lock the issuer's standing in the order every membership mutation uses
+/// (barrier, org rows, workspace row) and judge the invitation against it.
+async fn pg_authorize_invitation(
+    transaction: &tokio_postgres::Transaction<'_>,
+    invitation: &Invitation,
+    actor: &str,
+) -> Result<(), StoreError> {
+    let org_rows = pg_lock_org_memberships(transaction, &invitation.org_id, &[actor]).await?;
+    let actor_org = locked_org_role(&org_rows, actor)?;
+    let actor_workspace = match &invitation.workspace_id {
+        Some(workspace_id) => {
+            let exists = transaction
+                .query_opt(
+                    "SELECT 1 FROM workspaces WHERE org_id = $1 AND id = $2 FOR SHARE",
+                    &[&invitation.org_id, workspace_id],
+                )
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?
+                .is_some();
+            if !exists {
+                return Err(StoreError::NotFound);
+            }
+            transaction
+                .query_opt(
+                    "SELECT role FROM workspace_memberships \
+                     WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE",
+                    &[&invitation.org_id, workspace_id, &actor],
+                )
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?
+                .map(|row| {
+                    WorkspaceRole::parse(&row.get::<_, String>("role"))
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    authorize_invitation_issue(invitation, actor_org, actor_workspace)
+}
+
 fn membership_audit_event(
     org_id: &str,
     workspace_id: Option<String>,
@@ -1639,22 +1854,24 @@ impl Store for InMemoryStore {
             })));
         }
         let invitation = input.invitation;
+        memory_authorize_invitation(&tables, &invitation, &input.context.actor_user_id)?;
         tables.invitations.insert(
             invitation.id.clone(),
             (input.token_hash, invitation.clone()),
         );
+        let context = input.context;
         tables.authorization_audit.push(invitation_audit_event(
             &invitation,
             "invitation.created",
-            invitation.created_by.clone(),
+            context.actor_user_id,
             None,
             None,
             invitation_role(&invitation),
-            "invitation created".into(),
-            format!("invite:{}", invitation.id),
-            None,
-            serde_json::json!({}),
-            invitation.created_at,
+            context.reason,
+            context.request_id,
+            context.grant_id,
+            context.source,
+            context.now,
         ));
         Ok(invitation)
     }
@@ -1674,23 +1891,23 @@ impl Store for InMemoryStore {
             .cloned())
     }
 
-    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>, StoreError> {
+    async fn list_invitations(&self, org_id: &str, query: &InvitationQuery) -> Result<Vec<Invitation>, StoreError> {
         let mut rows: Vec<Invitation> = self
             .tables
             .read()
             .invitations
             .values()
             .map(|(_, invitation)| invitation)
-            .filter(|invitation| invitation.org_id == org_id)
+            .filter(|invitation| invitation.org_id == org_id && query.matches(invitation))
             .cloned()
             .collect();
         rows.sort_by(|left, right| {
             right
                 .created_at
                 .cmp(&left.created_at)
-                .then_with(|| left.id.cmp(&right.id))
+                .then_with(|| right.id.cmp(&left.id))
         });
-        rows.truncate(INVITATION_LIST_CAP);
+        rows.truncate(query.limit.clamp(1, INVITATION_LIST_CAP));
         Ok(rows)
     }
 
@@ -1701,12 +1918,20 @@ impl Store for InMemoryStore {
         context: AuthorizationContext,
     ) -> Result<Invitation, StoreError> {
         let mut tables = self.tables.write();
+        let current = tables
+            .invitations
+            .get(invitation_id)
+            .map(|(_, invitation)| invitation)
+            .filter(|invitation| invitation.org_id == org_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        // F39: the withdrawer's standing is judged under the write's lock.
+        memory_authorize_invitation(&tables, &current, &context.actor_user_id)?;
         let invitation = tables
             .invitations
             .get_mut(invitation_id)
             .map(|(_, invitation)| invitation)
-            .filter(|invitation| invitation.org_id == org_id)
-            .ok_or(StoreError::NotFound)?;
+            .expect("resolved above under the same lock");
         if invitation.redeemed_at.is_some() || invitation.revoked_at.is_some() {
             return Err(StoreError::InvitationUnavailable);
         }
@@ -1733,6 +1958,11 @@ impl Store for InMemoryStore {
         input: AcceptInvitation,
     ) -> Result<AcceptedInvitation, StoreError> {
         let mut tables = self.tables.write();
+        // F21: a suspended organization admits nobody, whichever door the
+        // redemption came through.
+        if tables.standing.suspended(&input.org_id) {
+            return Err(StoreError::OrgSuspended);
+        }
         let invitation_id = tables
             .invitations
             .iter()
@@ -1771,10 +2001,15 @@ impl Store for InMemoryStore {
         tables
             .external_identities
             .insert(identity_key, user_id.clone());
-        if let Some(role) = invitation.org_role {
-            tables
-                .org_memberships
-                .insert((input.org_id.clone(), user_id.clone()), role);
+        // F40: an invitation admits; it never changes a seat already held.
+        // Raising or lowering one is a role change with its own rules and
+        // audit, so a re-invited member keeps the role they have, as the
+        // Postgres store does (`ON CONFLICT DO NOTHING`).
+        let (previous_role, seat_role) = if let Some(role) = invitation.org_role {
+            let key = (input.org_id.clone(), user_id.clone());
+            let previous = tables.org_memberships.get(&key).copied();
+            let held = *tables.org_memberships.entry(key).or_insert(role);
+            (previous.map(|role| role.as_str().to_owned()), Some(held.as_str().to_owned()))
         } else if let (Some(workspace_id), Some(role)) =
             (&invitation.workspace_id, invitation.workspace_role)
         {
@@ -1784,11 +2019,13 @@ impl Store for InMemoryStore {
             {
                 return Err(StoreError::NotFound);
             }
-            tables.workspace_memberships.insert(
-                (input.org_id.clone(), workspace_id.clone(), user_id.clone()),
-                role,
-            );
-        }
+            let key = (input.org_id.clone(), workspace_id.clone(), user_id.clone());
+            let previous = tables.workspace_memberships.get(&key).copied();
+            let held = *tables.workspace_memberships.entry(key).or_insert(role);
+            (previous.map(|role| role.as_str().to_owned()), Some(held.as_str().to_owned()))
+        } else {
+            (None, None)
+        };
 
         let redeemed = tables
             .invitations
@@ -1803,12 +2040,12 @@ impl Store for InMemoryStore {
             "invitation.redeemed",
             user_id.clone(),
             Some(user_id.clone()),
-            None,
-            invitation_role(&redeemed),
+            previous_role.clone(),
+            seat_role,
             "invitation redeemed".into(),
             input.request_id,
             None,
-            input.source,
+            redemption_source(input.source, previous_role.is_some()),
             input.now,
         ));
         Ok(AcceptedInvitation {
@@ -2221,27 +2458,21 @@ impl Store for InMemoryStore {
         org_id: &str,
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
-        self.list_authorization_audit_filtered(org_id, None, None, limit)
+        self.query_authorization_audit(org_id, &AuditQuery { limit, ..AuditQuery::default() })
             .await
     }
 
-    async fn list_authorization_audit_filtered(
+    async fn query_authorization_audit(
         &self,
         org_id: &str,
-        workspace_id: Option<&str>,
-        action_prefix: Option<&str>,
-        limit: usize,
+        query: &AuditQuery,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
         let mut rows: Vec<_> = self
             .tables
             .read()
             .authorization_audit
             .iter()
-            .filter(|event| {
-                event.org_id == org_id
-                    && workspace_id.map_or(true, |ws| event.workspace_id.as_deref() == Some(ws))
-                    && action_prefix.map_or(true, |prefix| event.action.starts_with(prefix))
-            })
+            .filter(|event| event.org_id == org_id && query.matches(event))
             .cloned()
             .collect();
         rows.sort_by(|left, right| {
@@ -2250,7 +2481,7 @@ impl Store for InMemoryStore {
                 .cmp(&left.created_at)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        rows.truncate(limit);
+        rows.truncate(query.limit.clamp(1, AuditQuery::MAX_LIMIT));
         Ok(rows)
     }
 
@@ -3023,6 +3254,11 @@ impl PgStore {
                 "../migrations/0025_team_file_folders_and_grants.sql"
             ))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0026_permission_audit_fixes.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -3632,19 +3868,7 @@ pub(crate) async fn insert_authorization_audit(
     } else {
         "grant"
     });
-    let resource_id = event
-        .source
-        .get("resourceId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            event
-                .invitation_id
-                .as_ref()
-                .or(event.target_user_id.as_ref())
-                .unwrap_or(&event.org_id)
-                .clone()
-        });
+    let resource_id = audit_resource_id(event);
     let session_id = (declared_type == Some("chat_session")).then(|| resource_id.clone());
     let policy_revision = event
         .source
@@ -4105,6 +4329,11 @@ impl Store for PgStore {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.invitation.org_id).await?;
         let invitation = input.invitation;
+        let context = input.context;
+        // F39: the issuer's standing, judged under the locks a role change
+        // takes, so a concurrent demotion either lands first and refuses this
+        // or lands after it and sees the invitation it may then revoke.
+        pg_authorize_invitation(&transaction, &invitation, &context.actor_user_id).await?;
         transaction
             .execute(
                 "INSERT INTO organization_invitations \
@@ -4128,15 +4357,15 @@ impl Store for PgStore {
         let event = invitation_audit_event(
             &invitation,
             "invitation.created",
-            invitation.created_by.clone(),
+            context.actor_user_id,
             None,
             None,
             invitation_role(&invitation),
-            "invitation created".into(),
-            format!("invite:{}", invitation.id),
-            None,
-            serde_json::json!({}),
-            invitation.created_at,
+            context.reason,
+            context.request_id,
+            context.grant_id,
+            context.source,
+            context.now,
         );
         insert_authorization_audit(&transaction, &event).await?;
         transaction
@@ -4168,17 +4397,36 @@ impl Store for PgStore {
             .transpose()
     }
 
-    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>, StoreError> {
+    async fn list_invitations(&self, org_id: &str, query: &InvitationQuery) -> Result<Vec<Invitation>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
-        let cap = i64::try_from(INVITATION_LIST_CAP).unwrap_or(i64::MAX);
+        let limit = i64::try_from(query.limit.clamp(1, INVITATION_LIST_CAP)).unwrap_or(1);
+        let state = query.state.map(|state| match state {
+            InvitationState::Pending => "pending",
+            InvitationState::Redeemed => "redeemed",
+            InvitationState::Revoked => "revoked",
+            InvitationState::Expired => "expired",
+        });
+        let (before_at, before_id) = match &query.before {
+            Some((at, id)) => (Some(*at), Some(id.as_str())),
+            None => (None, None),
+        };
         transaction
             .query(
                 &format!(
                     "SELECT {INVITATION_COLUMNS} FROM organization_invitations \
-                     WHERE org_id = $1 ORDER BY created_at DESC, id ASC LIMIT $2"
+                     WHERE org_id = $1 \
+                       AND ($2::text IS NULL OR created_by = $2) \
+                       AND ($3::text IS NULL OR workspace_id = $3) \
+                       AND ($4::text IS NULL \
+                            OR ($4 = 'redeemed' AND redeemed_at IS NOT NULL) \
+                            OR ($4 = 'revoked' AND redeemed_at IS NULL AND revoked_at IS NOT NULL) \
+                            OR ($4 = 'expired' AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at <= $5) \
+                            OR ($4 = 'pending' AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > $5)) \
+                       AND ($6::bigint IS NULL OR (created_at, id) < ($6, $7::text)) \
+                     ORDER BY created_at DESC, id DESC LIMIT $8"
                 ),
-                &[&org_id, &cap],
+                &[&org_id, &query.created_by, &query.workspace_id, &state, &query.now, &before_at, &before_id, &limit],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?
@@ -4195,6 +4443,19 @@ impl Store for PgStore {
     ) -> Result<Invitation, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
+        let current = transaction
+            .query_opt(
+                &format!(
+                    "SELECT {INVITATION_COLUMNS} FROM organization_invitations \
+                     WHERE org_id = $1 AND id = $2"
+                ),
+                &[&org_id, &invitation_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .ok_or(StoreError::NotFound)?;
+        // F39: judged under the same locks as issuing it.
+        pg_authorize_invitation(&transaction, &invitation_from_row(&current)?, &context.actor_user_id).await?;
         let row = transaction
             .query_opt(
                 &format!(
@@ -4242,6 +4503,15 @@ impl Store for PgStore {
     ) -> Result<AcceptedInvitation, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
+        // F21: the final word on suspension is in the redeeming transaction.
+        let suspended: bool = transaction
+            .query_one("SELECT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id = $1)", &[&input.org_id])
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .get(0);
+        if suspended {
+            return Err(StoreError::OrgSuspended);
+        }
         let row = transaction
             .query_opt(
                 &format!(
@@ -4281,7 +4551,18 @@ impl Store for PgStore {
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        if let Some(role) = invitation.org_role {
+        // F40: an existing seat is kept. The prior role is read first so the
+        // audit says what the person held before and after, not what the
+        // invitation offered.
+        let (previous_role, seat_role): (Option<String>, Option<String>) = if let Some(role) = invitation.org_role {
+            let previous: Option<String> = transaction
+                .query_opt(
+                    "SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2 FOR UPDATE",
+                    &[&input.org_id, &user_id],
+                )
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?
+                .map(|row| row.get("role"));
             transaction
                 .execute(
                     "INSERT INTO org_memberships (org_id, user_id, role, created_at, updated_at) \
@@ -4290,9 +4571,20 @@ impl Store for PgStore {
                 )
                 .await
                 .map_err(|error| StoreError::Database(error.to_string()))?;
+            let held = previous.clone().unwrap_or_else(|| role.as_str().to_owned());
+            (previous, Some(held))
         } else if let (Some(workspace_id), Some(role)) =
             (&invitation.workspace_id, invitation.workspace_role)
         {
+            let previous: Option<String> = transaction
+                .query_opt(
+                    "SELECT role FROM workspace_memberships \
+                     WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE",
+                    &[&input.org_id, workspace_id, &user_id],
+                )
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?
+                .map(|row| row.get("role"));
             transaction
                 .execute(
                     "INSERT INTO workspace_memberships \
@@ -4309,7 +4601,11 @@ impl Store for PgStore {
                 )
                 .await
                 .map_err(|error| StoreError::Database(error.to_string()))?;
-        }
+            let held = previous.clone().unwrap_or_else(|| role.as_str().to_owned());
+            (previous, Some(held))
+        } else {
+            (None, None)
+        };
         transaction
             .execute(
                 "INSERT INTO external_identities \
@@ -4341,17 +4637,18 @@ impl Store for PgStore {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         let redeemed = invitation_from_row(&row)?;
+        let seat_existed = previous_role.is_some();
         let event = invitation_audit_event(
             &redeemed,
             "invitation.redeemed",
             user_id.clone(),
             Some(user_id.clone()),
-            None,
-            invitation_role(&redeemed),
+            previous_role,
+            seat_role,
             "invitation redeemed".into(),
             input.request_id,
             None,
-            input.source,
+            redemption_source(input.source, seat_existed),
             input.now,
         );
         insert_authorization_audit(&transaction, &event).await?;
@@ -4935,27 +5232,30 @@ impl Store for PgStore {
         org_id: &str,
         limit: usize,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
-        self.list_authorization_audit_filtered(org_id, None, None, limit)
+        self.query_authorization_audit(org_id, &AuditQuery { limit, ..AuditQuery::default() })
             .await
     }
 
-    async fn list_authorization_audit_filtered(
+    async fn query_authorization_audit(
         &self,
         org_id: &str,
-        workspace_id: Option<&str>,
-        action_prefix: Option<&str>,
-        limit: usize,
+        query: &AuditQuery,
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
-        let limit = i64::try_from(limit.min(500)).unwrap_or(500);
-        let prefix_like = action_prefix.map(|prefix| {
+        let limit = i64::try_from(query.limit.clamp(1, AuditQuery::MAX_LIMIT)).unwrap_or(1);
+        let prefix_like = query.action_prefix.as_deref().map(|prefix| {
             let escaped = prefix
                 .replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_");
             format!("{escaped}%")
         });
+        let actions: Option<Vec<String>> = (!query.actions.is_empty()).then(|| query.actions.clone());
+        let (before_at, before_id) = match &query.before {
+            Some((at, id)) => (Some(*at), Some(id.as_str())),
+            None => (None, None),
+        };
         let rows = transaction
             .query(
                 "SELECT id, org_id, workspace_id, actor_user_id, target_user_id, invitation_id, \
@@ -4964,8 +5264,30 @@ impl Store for PgStore {
                  WHERE org_id = $1 \
                    AND ($2::text IS NULL OR workspace_id = $2) \
                    AND ($3::text IS NULL OR action LIKE $3 ESCAPE '\\') \
-                 ORDER BY created_at DESC, id DESC LIMIT $4",
-                &[&org_id, &workspace_id, &prefix_like, &limit],
+                   AND ($4::text[] IS NULL OR action = ANY($4)) \
+                   AND ($5::text IS NULL OR actor_user_id = $5) \
+                   AND ($6::text IS NULL OR target_user_id = $6) \
+                   AND ($7::text IS NULL OR actor_user_id = $7 OR target_user_id = $7) \
+                   AND ($8::text IS NULL OR resource_id = $8) \
+                   AND ($9::bigint IS NULL OR created_at >= $9) \
+                   AND ($10::bigint IS NULL OR created_at < $10) \
+                   AND ($11::bigint IS NULL OR (created_at, id) < ($11, $12::text)) \
+                 ORDER BY created_at DESC, id DESC LIMIT $13",
+                &[
+                    &org_id,
+                    &query.workspace_id,
+                    &prefix_like,
+                    &actions,
+                    &query.actor_user_id,
+                    &query.target_user_id,
+                    &query.person_user_id,
+                    &query.resource_id,
+                    &query.since,
+                    &query.until,
+                    &before_at,
+                    &before_id,
+                    &limit,
+                ],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -6784,5 +7106,312 @@ mod tests {
                 .await,
             Err(StoreError::Conflict(_))
         ));
+    }
+
+    // ── Permission audit fixes (F21, F37, F39, F40, A14, F05) ───────────
+
+    fn invite_context(actor: &str, reason: &str) -> AuthorizationContext {
+        AuthorizationContext {
+            actor_user_id: actor.into(),
+            reason: reason.into(),
+            request_id: format!("req-{reason}"),
+            grant_id: Some(format!("grant-{actor}")),
+            source: serde_json::json!({ "requestId": format!("req-{reason}") }),
+            now: 10,
+        }
+    }
+
+    fn invitation(id: &str, created_by: &str, org_role: Option<OrgRole>, workspace: Option<(&str, WorkspaceRole)>, created_at: i64) -> Invitation {
+        Invitation {
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: workspace.map(|(ws, _)| ws.to_owned()),
+            org_role,
+            workspace_role: workspace.map(|(_, role)| role),
+            created_by: created_by.into(),
+            expires_at: 1_000,
+            redeemed_at: None,
+            redeemed_by: None,
+            revoked_at: None,
+            created_at,
+        }
+    }
+
+    fn governance_store() -> InMemoryStore {
+        let store = InMemoryStore::new();
+        store.add_org("org_1", "Acme");
+        for (user, role) in [("alice", OrgRole::Owner), ("dave", OrgRole::Admin), ("bob", OrgRole::Member)] {
+            store.add_user(user, user);
+            store.add_org_member("org_1", user, role);
+        }
+        store.add_user("guest", "guest");
+        store.add_workspace("org_1", "ws_1", "Mercury");
+        store.add_workspace_member("org_1", "ws_1", "bob", WorkspaceRole::Maintainer);
+        store.add_workspace_member("org_1", "ws_1", "guest", WorkspaceRole::Maintainer);
+        store
+    }
+
+    async fn create(store: &InMemoryStore, invitation: Invitation, actor: &str, reason: &str) -> Result<Invitation, StoreError> {
+        let token_hash = format!("hash-{}", invitation.id);
+        store
+            .create_invitation(NewInvitation { invitation, token_hash, context: invite_context(actor, reason) })
+            .await
+    }
+
+    #[tokio::test]
+    async fn issuing_and_withdrawing_an_invitation_is_judged_on_the_issuers_standing_at_write_time() {
+        let store = governance_store();
+        // F39/F23: the store applies the governance rule itself, so a request
+        // authorized a moment ago by a since-demoted issuer cannot land.
+        assert!(create(&store, invitation("inv_a", "bob", None, Some(("ws_1", WorkspaceRole::Viewer)), 1), "bob", "review").await.is_ok());
+        assert!(matches!(
+            create(&store, invitation("inv_b", "bob", None, Some(("ws_1", WorkspaceRole::Maintainer)), 2), "bob", "promote").await,
+            Err(StoreError::Forbidden)
+        ), "only org managers hand out the maintainer seat");
+        assert!(matches!(
+            create(&store, invitation("inv_c", "guest", None, Some(("ws_1", WorkspaceRole::Viewer)), 3), "guest", "review").await,
+            Err(StoreError::Forbidden)
+        ), "a guest maintainer manages nobody");
+        assert!(matches!(
+            create(&store, invitation("inv_d", "dave", Some(OrgRole::Admin), None, 4), "dave", "hire").await,
+            Err(StoreError::Forbidden)
+        ), "an admin does not mint admins");
+        assert!(matches!(
+            create(&store, invitation("inv_e", "bob", None, Some(("ws_gone", WorkspaceRole::Viewer)), 5), "bob", "review").await,
+            Err(StoreError::NotFound)
+        ));
+        assert!(create(&store, invitation("inv_f", "alice", Some(OrgRole::Admin), None, 6), "alice", "hire").await.is_ok());
+
+        // Bob loses the maintainer seat; his outstanding invitation is no
+        // longer his to withdraw, and he can issue no new one.
+        store.add_workspace_member("org_1", "ws_1", "bob", WorkspaceRole::Member);
+        assert!(matches!(
+            store.revoke_invitation("org_1", "inv_a", invite_context("bob", "withdraw")).await,
+            Err(StoreError::Forbidden)
+        ));
+        assert!(matches!(
+            create(&store, invitation("inv_g", "bob", None, Some(("ws_1", WorkspaceRole::Viewer)), 7), "bob", "review").await,
+            Err(StoreError::Forbidden)
+        ));
+        assert!(store.revoke_invitation("org_1", "inv_a", invite_context("alice", "withdraw")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_creation_audit_keeps_the_typed_reason_request_and_grant() {
+        let store = governance_store();
+        create(&store, invitation("inv_a", "alice", Some(OrgRole::Member), None, 1), "alice", "new hire for platform").await.unwrap();
+        let events = store
+            .query_authorization_audit("org_1", &AuditQuery { actions: vec!["invitation.created".into()], limit: 10, ..AuditQuery::default() })
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        // F36: what the issuer wrote, not a fixed placeholder.
+        assert_eq!(event.reason, "new hire for platform");
+        assert_eq!(event.request_id, "req-new hire for platform");
+        assert_eq!(event.grant_id.as_deref(), Some("grant-alice"));
+        assert_eq!(event.actor_user_id, "alice");
+        assert_eq!(event.invitation_id.as_deref(), Some("inv_a"));
+    }
+
+    fn accept(token_hash: &str, subject: &str) -> AcceptInvitation {
+        AcceptInvitation {
+            org_id: "org_1".into(),
+            token_hash: token_hash.into(),
+            identity_provider: "logto".into(),
+            identity_tenant: "lorg".into(),
+            identity_subject: subject.into(),
+            display_name: subject.into(),
+            now: 20,
+            request_id: "req-accept".into(),
+            source: serde_json::json!({ "ip": "127.0.0.1" }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_suspended_org_admits_nobody_through_an_invitation() {
+        // Suspension validates a real org id, so this test has its own org.
+        let store = InMemoryStore::new();
+        store.add_org("org_acme", "Acme");
+        store.add_user("alice", "alice");
+        store.add_org_member("org_acme", "alice", OrgRole::Owner);
+        let mut offered = invitation("inv_a", "alice", Some(OrgRole::Member), None, 1);
+        offered.org_id = "org_acme".into();
+        create(&store, offered, "alice", "hire").await.unwrap();
+        let identities = store.tables.read().external_identities.len();
+        store.tables.write().standing.set_suspension(&crate::standing::OrgSuspensionChange {
+            org_id: "org_acme".into(), suspend: true, reason: "billing".into(), operation_id: "op-s".into(),
+            principal: "operator".into(), now: 15,
+        }, true).unwrap();
+        // F21: the redeeming transaction has the final word.
+        let input = AcceptInvitation { org_id: "org_acme".into(), ..accept("hash-inv_a", "newbie") };
+        assert!(matches!(store.accept_invitation(input).await, Err(StoreError::OrgSuspended)));
+        let tables = store.tables.read();
+        assert!(tables.invitations["inv_a"].1.redeemed_at.is_none(), "nothing was redeemed");
+        assert_eq!(tables.external_identities.len(), identities, "no identity was linked");
+    }
+
+    #[tokio::test]
+    async fn redeeming_an_invitation_keeps_a_seat_already_held_and_audits_what_was_kept() {
+        let store = governance_store();
+        // Bob already maintains ws_1; a viewer invitation must not demote him.
+        create(&store, invitation("inv_ws", "alice", None, Some(("ws_1", WorkspaceRole::Viewer)), 1), "alice", "access").await.unwrap();
+        store.link_external_identity("org_1", "logto", Some("lorg"), "logto-bob", "bob");
+        let accepted = store.accept_invitation(accept("hash-inv_ws", "logto-bob")).await.unwrap();
+        assert_eq!(accepted.user_id, "bob");
+        // F40: the in-memory store now keeps the seat, as Postgres does.
+        assert_eq!(
+            store.membership("org_1", "bob", Some("ws_1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Maintainer)
+        );
+        // An org invitation for an admin keeps the admin role too.
+        create(&store, invitation("inv_org", "alice", Some(OrgRole::Member), None, 2), "alice", "rejoin").await.unwrap();
+        store.link_external_identity("org_1", "logto", Some("lorg"), "logto-dave", "dave");
+        store.accept_invitation(accept("hash-inv_org", "logto-dave")).await.unwrap();
+        assert_eq!(store.membership("org_1", "dave", None).await.unwrap().org_role, Some(OrgRole::Admin));
+
+        let events = store
+            .query_authorization_audit("org_1", &AuditQuery { actions: vec!["invitation.redeemed".into()], limit: 10, ..AuditQuery::default() })
+            .await
+            .unwrap();
+        let by_target = |who: &str| events.iter().find(|event| event.target_user_id.as_deref() == Some(who)).unwrap().clone();
+        let bob = by_target("bob");
+        assert_eq!((bob.old_role.as_deref(), bob.new_role.as_deref()), (Some("maintainer"), Some("maintainer")));
+        assert_eq!(bob.source["seatExisted"], true);
+        assert_eq!(bob.source["ip"], "127.0.0.1", "request metadata is kept beside it");
+        let dave = by_target("dave");
+        assert_eq!((dave.old_role.as_deref(), dave.new_role.as_deref()), (Some("admin"), Some("admin")));
+
+        // A newcomer gets the offered seat, and the audit says nothing was held.
+        create(&store, invitation("inv_new", "alice", None, Some(("ws_1", WorkspaceRole::Viewer)), 3), "alice", "access").await.unwrap();
+        let newbie = store.accept_invitation(accept("hash-inv_new", "logto-newbie")).await.unwrap().user_id;
+        assert_eq!(store.membership("org_1", &newbie, Some("ws_1")).await.unwrap().workspace_role, Some(WorkspaceRole::Viewer));
+        let events = store
+            .query_authorization_audit("org_1", &AuditQuery { target_user_id: Some(newbie.clone()), limit: 10, ..AuditQuery::default() })
+            .await
+            .unwrap();
+        assert_eq!((events[0].old_role.as_deref(), events[0].new_role.as_deref()), (None, Some("viewer")));
+        assert_eq!(events[0].source["seatExisted"], false);
+    }
+
+    #[tokio::test]
+    async fn invitation_pages_are_filtered_before_they_are_cut() {
+        let store = governance_store();
+        // One old outstanding invitation by bob, then many newer ones by alice.
+        create(&store, invitation("inv_old", "bob", None, Some(("ws_1", WorkspaceRole::Viewer)), 1), "bob", "old").await.unwrap();
+        for n in 0..(INVITATION_LIST_CAP + 5) {
+            create(&store, invitation(&format!("inv_{n:04}"), "alice", Some(OrgRole::Member), None, 100 + n as i64), "alice", "bulk").await.unwrap();
+        }
+        let query = |created_by: Option<&str>, state: Option<InvitationState>, before: Option<(i64, String)>, limit: usize| InvitationQuery {
+            created_by: created_by.map(str::to_owned),
+            workspace_id: None,
+            state,
+            now: 50,
+            before,
+            limit,
+        };
+        // F37: bob's old invitation is found, however many newer ones exist.
+        let mine = store.list_invitations("org_1", &query(Some("bob"), None, None, 50)).await.unwrap();
+        assert_eq!(mine.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["inv_old"]);
+        let by_workspace = store
+            .list_invitations("org_1", &InvitationQuery { workspace_id: Some("ws_1".into()), ..query(None, None, None, 50) })
+            .await
+            .unwrap();
+        assert_eq!(by_workspace.len(), 1);
+
+        // Keyset paging walks every row exactly once, newest first.
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let page = store.list_invitations("org_1", &query(None, None, before.clone(), 40)).await.unwrap();
+            if page.is_empty() { break; }
+            before = page.last().map(|last| (last.created_at, last.id.clone()));
+            seen.extend(page.into_iter().map(|i| i.id));
+        }
+        assert_eq!(seen.len(), INVITATION_LIST_CAP + 6);
+        assert_eq!(seen.last().map(String::as_str), Some("inv_old"));
+        let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), seen.len());
+
+        // State is decided against the query's clock.
+        store.revoke_invitation("org_1", "inv_0000", invite_context("alice", "withdraw")).await.unwrap();
+        let revoked = store.list_invitations("org_1", &query(None, Some(InvitationState::Revoked), None, 50)).await.unwrap();
+        assert_eq!(revoked.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["inv_0000"]);
+        let mut expired = Vec::new();
+        let mut before = None;
+        loop {
+            let page = store
+                .list_invitations("org_1", &InvitationQuery { now: 5_000, ..query(None, Some(InvitationState::Expired), before.clone(), 40) })
+                .await
+                .unwrap();
+            if page.is_empty() { break; }
+            before = page.last().map(|last| (last.created_at, last.id.clone()));
+            expired.extend(page.into_iter().map(|i| i.id));
+        }
+        assert_eq!(expired.len(), INVITATION_LIST_CAP + 5, "every unredeemed, unrevoked one is expired by then");
+        assert!(!expired.iter().any(|id| id == "inv_0000"), "a revoked invitation is revoked, not expired");
+        let pending = store.list_invitations("org_1", &query(Some("bob"), Some(InvitationState::Pending), None, 50)).await.unwrap();
+        assert_eq!(pending.len(), 1);
+    }
+
+    fn audit_event(id: &str, at: i64, action: &str, actor: &str, target: Option<&str>, resource: Option<&str>) -> AuthorizationAuditEvent {
+        AuthorizationAuditEvent {
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: Some("ws_1".into()),
+            actor_user_id: actor.into(),
+            target_user_id: target.map(str::to_owned),
+            invitation_id: None,
+            action: action.into(),
+            old_role: None,
+            new_role: None,
+            reason: "r".into(),
+            request_id: format!("req-{id}"),
+            grant_id: None,
+            source: match resource {
+                Some(resource) => serde_json::json!({ "resourceType": "chat_session", "resourceId": resource }),
+                None => serde_json::json!({}),
+            },
+            created_at: at,
+        }
+    }
+
+    #[tokio::test]
+    async fn audit_reads_filter_before_they_page() {
+        let store = governance_store();
+        // A14: the session's two events are old; a busy org buries them.
+        store.append_authorization_audit(audit_event("e_target_1", 1, "chat.session.read", "bob", None, Some("ses_target"))).await.unwrap();
+        store.append_authorization_audit(audit_event("e_target_2", 2, "chat.session.export", "alice", None, Some("ses_target"))).await.unwrap();
+        for n in 0..(AuditQuery::MAX_LIMIT + 10) {
+            store
+                .append_authorization_audit(audit_event(&format!("e_noise_{n:04}"), 100 + n as i64, "chat.session.read", "dave", Some("bob"), Some("ses_other")))
+                .await
+                .unwrap();
+        }
+        let page = store
+            .query_authorization_audit("org_1", &AuditQuery { resource_id: Some("ses_target".into()), limit: 200, ..AuditQuery::default() })
+            .await
+            .unwrap();
+        assert_eq!(page.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e_target_2", "e_target_1"]);
+
+        // F05: every filter narrows the read itself.
+        let by = |query: AuditQuery| {
+            let store = store.clone();
+            async move { store.query_authorization_audit("org_1", &query).await.unwrap() }
+        };
+        assert_eq!(by(AuditQuery { actor_user_id: Some("alice".into()), limit: 10, ..AuditQuery::default() }).await.len(), 1);
+        assert_eq!(by(AuditQuery { person_user_id: Some("bob".into()), limit: 500, ..AuditQuery::default() }).await.len(), 500,
+            "bob as actor or target: capped at the page size");
+        assert_eq!(by(AuditQuery { target_user_id: Some("bob".into()), since: Some(100), until: Some(110), limit: 500, ..AuditQuery::default() }).await.len(), 10);
+        assert_eq!(by(AuditQuery { actions: vec!["chat.session.export".into()], limit: 10, ..AuditQuery::default() }).await.len(), 1);
+        assert_eq!(by(AuditQuery { action_prefix: Some("chat.session.ex".into()), limit: 10, ..AuditQuery::default() }).await.len(), 1);
+        assert!(by(AuditQuery { workspace_id: Some("ws_other".into()), limit: 10, ..AuditQuery::default() }).await.is_empty());
+
+        // The cursor resumes strictly after the last row, with no repeats.
+        let first = by(AuditQuery { limit: 300, ..AuditQuery::default() }).await;
+        let last = first.last().unwrap();
+        let second = by(AuditQuery { before: Some((last.created_at, last.id.clone())), limit: 500, ..AuditQuery::default() }).await;
+        assert_eq!(first.len() + second.len(), AuditQuery::MAX_LIMIT + 12);
+        assert!(second.iter().all(|event| !first.iter().any(|seen| seen.id == event.id)));
     }
 }
