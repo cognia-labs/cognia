@@ -79,6 +79,7 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
 
 import {
   HostConfigsUnsupportedError,
+  HostSessionResetUpdateRequiredError,
   __setRemoteHostConfigDepsForTests,
 } from "./remote-host-configs"
 import { transport } from "@/lib/tauri"
@@ -105,6 +106,8 @@ import {
   startRemoteExternalTurn,
   subscribeRemoteExternalRun,
   whenRemoteRunChannelSubscribed,
+  REMOTE_RUN_GAP_GRACE_MS,
+  REMOTE_RUN_SILENCE_MS,
   type RemoteRunFrame,
 } from "./remote-run-client"
 
@@ -118,16 +121,40 @@ function frame(over: Partial<RemoteRunFrame> = {}): RemoteRunFrame {
   }
 }
 
-function watch() {
+function watch(options: { awaitsHeartbeat?: boolean } = {}) {
   const events: RemoteRunFrame[] = []
   const terminals: Array<[string, string | undefined]> = []
   const gaps: Array<[number, number]> = []
+  const lost: unknown[] = []
+  let reconnected = 0
   const stop = subscribeRemoteExternalRun("run-1", {
     onEvent: (_e, f) => events.push(f),
     onTerminal: (t, e) => terminals.push([t, e]),
     onGap: (expected, received) => gaps.push([expected, received]),
+    onControlLost: (error) => lost.push(error),
+    onReconnected: () => {
+      reconnected += 1
+    },
+    ...options,
   })
-  return { events, terminals, gaps, stop }
+  return {
+    events,
+    terminals,
+    gaps,
+    lost,
+    stop,
+    get reconnected() {
+      return reconnected
+    },
+  }
+}
+
+function heartbeat(seq: number): RemoteRunFrame {
+  return frame({
+    seq: 0,
+    heartbeat: { seq },
+    event: { type: "progress", timestamp: new Date(0), message: "", progress: 0 },
+  } as Partial<RemoteRunFrame>)
 }
 
 // Every run command rides the `external-agent.host-configs` handshake, so a
@@ -687,6 +714,9 @@ describe("retained run channels", () => {
       await jest.advanceTimersByTimeAsync(1_000)
       expect(reconnected).toHaveBeenCalledTimes(1)
       a.emit(frame({ seq: 3 }))
+      // Held for the frame before it; only the grace window declares it lost.
+      expect(gap).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_GAP_GRACE_MS)
       expect(gap).toHaveBeenCalledWith(2, 3)
       expect(events).toHaveBeenCalledTimes(2)
       stop()
@@ -850,13 +880,231 @@ describe("subscribing", () => {
     expect(w.events.map((f) => f.seq)).toEqual([1, 2])
   })
 
-  it("reports a gap instead of rendering a hole", () => {
+  it("reports a gap instead of rendering a hole", async () => {
+    jest.useFakeTimers()
+    try {
+      const w = watch()
+      subscriber?.(frame({ seq: 1 }))
+      subscriber?.(frame({ seq: 4 }))
+      // Not rendered ahead of the frames before it.
+      expect(w.gaps).toEqual([])
+      expect(w.events.map((f) => f.seq)).toEqual([1])
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_GAP_GRACE_MS)
+      expect(w.gaps).toEqual([[2, 4]])
+      // Still delivered — the frame is real, the client just knows what is missing.
+      expect(w.events.map((f) => f.seq)).toEqual([1, 4])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  // Audit F1: a replay landing behind newer frames used to be dropped as a
+  // replay, and the later terminal settled the turn as a clean success.
+  it("applies a late frame in order instead of dropping it", () => {
     const w = watch()
     subscriber?.(frame({ seq: 1 }))
-    subscriber?.(frame({ seq: 4 }))
-    expect(w.gaps).toEqual([[2, 4]])
-    // Still delivered — the frame is real, the client just knows it is late.
-    expect(w.events.map((f) => f.seq)).toEqual([1, 4])
+    subscriber?.(frame({ seq: 3 }))
+    subscriber?.(frame({ seq: 2 }))
+    subscriber?.(frame({ seq: 4, terminal: "completed" }))
+    expect(w.events.map((f) => f.seq)).toEqual([1, 2, 3, 4])
+    expect(w.gaps).toEqual([])
+    expect(w.terminals).toEqual([["completed", undefined]])
+  })
+
+  it("holds an early terminal until the frames before it arrive", () => {
+    const w = watch()
+    subscriber?.(frame({ seq: 1 }))
+    subscriber?.(frame({ seq: 3, terminal: "completed" }))
+    expect(w.terminals).toEqual([])
+    subscriber?.(frame({ seq: 2 }))
+    expect(w.events.map((f) => f.seq)).toEqual([1, 2, 3])
+    expect(w.terminals).toEqual([["completed", undefined]])
+  })
+
+  it("reports the hole before applying a terminal whose predecessors never come", async () => {
+    jest.useFakeTimers()
+    try {
+      const w = watch()
+      const order: string[] = []
+      subscriber?.(frame({ seq: 1 }))
+      subscriber?.(frame({ seq: 3, terminal: "completed" }))
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_GAP_GRACE_MS - 1)
+      expect(w.terminals).toEqual([])
+      await jest.advanceTimersByTimeAsync(1)
+      order.push(...w.gaps.map(() => "gap"), ...w.terminals.map(() => "terminal"))
+      expect(w.gaps).toEqual([[2, 3]])
+      expect(w.terminals).toEqual([["completed", undefined]])
+      expect(order).toEqual(["gap", "terminal"])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("learns of lost tail frames from a heartbeat and never renders the heartbeat", async () => {
+    jest.useFakeTimers()
+    try {
+      const w = watch()
+      subscriber?.(frame({ seq: 1 }))
+      subscriber?.(heartbeat(3))
+      expect(w.events.map((f) => f.seq)).toEqual([1])
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_GAP_GRACE_MS)
+      expect(w.gaps).toEqual([[2, 4]])
+      // The lost frames are not re-applied when a late copy turns up.
+      subscriber?.(frame({ seq: 2 }))
+      subscriber?.(frame({ seq: 4, terminal: "completed" }))
+      expect(w.events.map((f) => f.seq)).toEqual([1, 4])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("ignores a heartbeat that reports nothing new", async () => {
+    jest.useFakeTimers()
+    try {
+      const w = watch()
+      subscriber?.(frame({ seq: 1 }))
+      subscriber?.(heartbeat(1))
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_GAP_GRACE_MS * 2)
+      expect(w.gaps).toEqual([])
+      expect(w.events.map((f) => f.seq)).toEqual([1])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("takes a retransmitted terminal once", () => {
+    const w = watch()
+    subscriber?.(frame({ seq: 1 }))
+    subscriber?.(frame({ seq: 2, terminal: "completed" }))
+    subscriber?.(frame({ seq: 2, terminal: "completed" }))
+    expect(w.terminals).toEqual([["completed", undefined]])
+  })
+
+  describe("liveness on a Host that heartbeats", () => {
+    it("reports silence after the run proved alive as lost control, and its return", async () => {
+      jest.useFakeTimers()
+      try {
+        const w = watch({ awaitsHeartbeat: true })
+        subscriber?.(frame({ seq: 1 }))
+        await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS - 1)
+        expect(w.lost).toHaveLength(0)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(w.lost).toHaveLength(1)
+        subscriber?.(heartbeat(1))
+        expect(w.reconnected).toBe(1)
+        expect(w.terminals).toEqual([])
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("keeps a heartbeating run in control", async () => {
+      jest.useFakeTimers()
+      try {
+        const w = watch({ awaitsHeartbeat: true })
+        subscriber?.(frame({ seq: 1 }))
+        for (let i = 0; i < 6; i += 1) {
+          await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS / 3)
+          subscriber?.(heartbeat(1))
+        }
+        expect(w.lost).toEqual([])
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("does not watch silence for a session watch", async () => {
+      jest.useFakeTimers()
+      try {
+        const w = watch()
+        subscriber?.(frame({ seq: 1 }))
+        await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS * 3)
+        expect(w.lost).toEqual([])
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("does not watch silence on a Host that never heartbeats", async () => {
+      jest.useFakeTimers()
+      restoreDeps?.()
+      restoreDeps = __setRemoteHostConfigDepsForTests({
+        hasLocalAuthority: () => false,
+        isRemoteHostActive: () => true,
+        activeHostFeatureManifest: () => runManifest,
+      })
+      const a = runTransport()
+      jest.mocked(acquireManagementChannel).mockResolvedValue({
+        host: { featureManifest: runManifest },
+        transport: a.value,
+        release: jest.fn(),
+      } as never)
+      const lost = jest.fn()
+      const stop = subscribeRemoteExternalRun(
+        "run-1",
+        { onEvent: jest.fn(), onTerminal: jest.fn(), onControlLost: lost, awaitsHeartbeat: true },
+        { kind: "remote", hostId: "host-A" }
+      )
+      try {
+        await whenRemoteRunChannelSubscribed("run-1")
+        a.emit(frame({ seq: 1 }))
+        await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS * 3)
+        expect(lost).not.toHaveBeenCalled()
+      } finally {
+        stop()
+        jest.useRealTimers()
+      }
+    })
+
+    it("starts watching once the Host accepts the turn, even before any frame", async () => {
+      jest.useFakeTimers()
+      const heartbeatManifest = {
+        schemaVersion: 1,
+        features: {
+          "external-agent.host-configs": {
+            version: 1,
+            operations: [...Object.values(REMOTE_RUN_COMMANDS), "external_agent_run_heartbeat"],
+          },
+        },
+      } as unknown as HostFeatureManifest
+      restoreDeps?.()
+      restoreDeps = __setRemoteHostConfigDepsForTests({
+        hasLocalAuthority: () => false,
+        isRemoteHostActive: () => true,
+        activeHostFeatureManifest: () => heartbeatManifest,
+      })
+      const a = runTransport()
+      jest.mocked(acquireManagementChannel).mockResolvedValue({
+        host: { featureManifest: heartbeatManifest },
+        transport: a.value,
+        release: jest.fn(),
+      } as never)
+      const lost = jest.fn()
+      const origin = { kind: "remote", hostId: "host-A" } as const
+      const stop = subscribeRemoteExternalRun(
+        "run-1",
+        { onEvent: jest.fn(), onTerminal: jest.fn(), onControlLost: lost, awaitsHeartbeat: true },
+        origin
+      )
+      try {
+        await whenRemoteRunChannelSubscribed("run-1")
+        await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS * 2)
+        // Nothing was started yet: staging or approval can take as long as it takes.
+        expect(lost).not.toHaveBeenCalled()
+        await startRemoteExternalTurn({
+          runId: "run-1",
+          origin,
+          chatSessionId: "chat-1",
+          stamp: runStamp,
+          prompt: "hi",
+        })
+        await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS)
+        expect(lost).toHaveBeenCalledTimes(1)
+      } finally {
+        stop()
+        jest.useRealTimers()
+      }
+    })
   })
 
   it("does not report a gap on the first frame it sees", () => {
@@ -916,17 +1164,25 @@ describe("starting a turn", () => {
         }) as HostFeatureManifest,
     })
     reply = { started: true, runId: "run-1" }
-    await startRemoteExternalTurn({
+    const start = startRemoteExternalTurn({
       runId: "run-1",
       chatSessionId: "chat-1",
       stamp,
       prompt: "after clear",
       resetExternalSession: reset,
     })
+    // Audit F2: never sent without the reset to a Host that would resume the
+    // conversation's previous session by chat id.
+    if (!supported && reset) {
+      await expect(start).rejects.toBeInstanceOf(HostSessionResetUpdateRequiredError)
+      expect([...calls, ...localCalls]).toEqual([])
+      return
+    }
+    await expect(start).resolves.toEqual({ started: true, runId: "run-1", agentId: "" })
     const payload = [...calls, ...localCalls].find(
       (call) => call.command === REMOTE_RUN_COMMANDS.run
     )!.payload
-    if (supported && reset) expect(payload).toHaveProperty("resetExternalSession", true)
+    if (reset) expect(payload).toHaveProperty("resetExternalSession", true)
     else expect(payload).not.toHaveProperty("resetExternalSession")
   })
 

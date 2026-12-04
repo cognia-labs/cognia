@@ -5,6 +5,10 @@ import {
 } from "./turn-failure"
 import { LeaseConflictError } from "@/lib/execution/lease-conflict"
 import {
+  HostCogniaModelUpdateRequiredError,
+  HostSessionResetUpdateRequiredError,
+} from "./runtimes/remote/remote-host-configs"
+import {
   PiExtensionHandshakeError,
   PiProcessExitedError,
   PiResourceLimitError,
@@ -44,6 +48,18 @@ describe("classifyExternalTurnFailure", () => {
       cause: new LeaseConflictError("agent-process", "held"),
     })
     expect(classifyExternalTurnFailure(wrapped)).toBe("agentProcessBusy")
+  })
+
+  // Audit F2: the refusal a user sees on send says "update the Host" in their
+  // language, instead of the error's English sentence.
+  it("reads a paired Host too old for the turn as a Host update, never as a started turn", () => {
+    expect(classifyExternalTurnFailure(new HostSessionResetUpdateRequiredError())).toBe(
+      "hostUpdateRequired"
+    )
+    expect(classifyExternalTurnFailure(new HostCogniaModelUpdateRequiredError())).toBe(
+      "hostUpdateRequired"
+    )
+    expect(planHaltCauseForCode("hostUpdateRequired")).toBe("not_started")
   })
 
   it("defers to text classification for anything untyped", () => {

@@ -161,6 +161,14 @@
       "hint": "The agent for this session could not be started — open its settings to see why, or switch runtime.",
       "label": "Agent could not start"
     },
+    "externalReplyIncomplete": {
+      "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
+      "label": "Reply incomplete"
+    },
+    "hostUpdateRequired": {
+      "hint": "The paired Host is too old for this turn. Update the Host, then send it again.",
+      "label": "Host update required"
+    },
     "fallbackToBuiltin": {
       "hint": "The external agent couldn't take this turn, so it ran on the built-in agent instead.",
       "label": "Ran on the built-in agent"

@@ -295,20 +295,30 @@ export async function resolveExternalQuestion(
 }
 
 /**
- * Answer one external approval. Returns false when the id is unknown — the
- * caller then leaves the entry mounted rather than silently dropping it, so a
- * request that outlived its registry entry is visible instead of invisible.
+ * Answer one external approval. Returns false when the id is unknown here, or
+ * when `respond` reports that the runtime no longer held the request (a paired
+ * Host that already denied it on expiry, or whose run settled): the answer was
+ * not applied, so the caller records no decision and sends no follow-up. A
+ * `respond` that throws leaves the target in place for a retry.
  */
 export async function resolveExternalApproval(
   requestId: string,
   decision: ApprovalDecision,
-  respond: (agentId: string, sessionId: string, response: AcpPermissionResponse) => Promise<void>
+  respond: (
+    agentId: string,
+    sessionId: string,
+    response: AcpPermissionResponse
+  ) => Promise<boolean | void>
 ): Promise<boolean> {
   const target = targets.get(requestId)
   if (!target) return false
-  await respond(target.agentId, target.externalSessionId, toPermissionResponse(decision, target))
+  const applied = await respond(
+    target.agentId,
+    target.externalSessionId,
+    toPermissionResponse(decision, target)
+  )
   targets.delete(requestId)
-  return true
+  return applied !== false
 }
 
 /**
@@ -387,12 +397,17 @@ export async function resolveExternalElicitation(
  * Lifecycle cleanup stays best effort: the agent may already be gone. Explicit
  * user responses opt into strict delivery so the UI keeps the question and
  * answer available when transport fails.
+ *
+ * Resolves `false` when a paired Host no longer holds the question (it expired
+ * and was cancelled there, or the run settled): the answer was not applied and
+ * no retry can apply it, so the caller takes the question down instead of
+ * keeping a dialog that can only fail again.
  */
 export async function deliverExternalElicitation(
   entry: PendingExternalElicitation,
   response: AcpElicitationResponse,
   options: { strict?: boolean } = {}
-): Promise<void> {
+): Promise<boolean> {
   try {
     if (entry.remoteDecisionId) {
       const { resolveRemoteElicitation, remoteExternalDecisionOrigin } =
@@ -402,15 +417,18 @@ export async function deliverExternalElicitation(
         response,
         remoteExternalDecisionOrigin(entry.remoteDecisionId)
       )
-      if (options.strict && !outcome.resolved) {
+      if (outcome.resolved) return true
+      if (options.strict && outcome.reason === "wrong-device") {
         throw new Error(`External elicitation response was not accepted: ${outcome.reason}`)
       }
-      return
+      return false
     }
     const { getExternalAgentManager } = await import("../manager")
     await getExternalAgentManager().respondToElicitation(entry.agentId, response)
+    return true
   } catch (error) {
     if (options.strict) throw error
+    return false
   }
 }
 

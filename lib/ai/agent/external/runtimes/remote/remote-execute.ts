@@ -21,6 +21,7 @@
  *     text deltas are collected as they pass through.
  */
 
+import { createTurnUsageTracker } from "@cognia/agent-runtime-kit/base-adapter"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { assertExternalAgentContentSafety } from "../../policy/outbound-prompt-pii"
 import {
@@ -56,6 +57,7 @@ import {
 } from "./remote-run-service"
 import {
   HostCogniaModelUpdateRequiredError,
+  HostSessionResetUpdateRequiredError,
   hostSupportsAttachmentTurns,
   hostSupportsCogniaModelTurns,
   hostSupportsSessionResetTurns,
@@ -91,9 +93,14 @@ export interface RemoteExecuteOptions {
   chatSessionId: string
   /** Resume a session this chat already established on the host. */
   externalSessionId?: string
+  /**
+   * Run on a fresh agent session. Refused with
+   * {@link HostSessionResetUpdateRequiredError} on a Host that cannot start
+   * one, never sent without it.
+   */
   resetExternalSession?: boolean
   /** Admission acknowledged by the Host; a refusal never consumes a reset. */
-  onStarted?: (sessionReset: boolean) => void
+  onStarted?: () => void
   /** The model this conversation picked, replayed onto the host's session. */
   model?: string
   /** The composer's thinking level, in the app's vocabulary. */
@@ -135,7 +142,13 @@ export interface RemoteAttachmentsWithheld {
 
 export type RemoteExternalAgentResult = ExternalAgentResult & {
   runId: string
-  failureReason?: "control_lost" | "owner_aborted"
+  /**
+   * `incomplete`: the Host completed the turn, but frames of it never reached
+   * this client, so the reply shown is missing parts of what the agent did.
+   */
+  failureReason?: "control_lost" | "owner_aborted" | "incomplete"
+  /** Frames of the turn that never arrived, when any did not. */
+  missingFrames?: number
   /** The source Host's ledger identities. The client must bind their originating Host. */
   workspace?: RemoteRunWorkspace
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
@@ -320,6 +333,10 @@ export async function executeOnRemoteHostAgent(
     !!options.cogniaModel || !!options.externalSessionId?.startsWith(GATEWAY_SESSION_PREFIX)
   const hostTakesCogniaModel = hostSupportsCogniaModelTurns()
   if (needsCogniaTurns && !hostTakesCogniaModel) throw new HostCogniaModelUpdateRequiredError()
+  // An older Host resumes the conversation's latest session by chat id when
+  // no session is named, which is the context a reset exists to drop.
+  if (options.resetExternalSession === true && !hostSupportsSessionResetTurns())
+    throw new HostSessionResetUpdateRequiredError()
   if (options.mcpServers?.length)
     throw new Error(
       "Paired-host agents cannot attach this device's MCP servers; configure tools on the target host"
@@ -334,12 +351,16 @@ export async function executeOnRemoteHostAgent(
     throw new Error("Remote external agent input blocked by the outbound PII gate")
   const runId = options.newRunId?.() ?? `rer_${crypto.randomUUID()}`
   const hostTakesAttachments = hostSupportsAttachmentTurns()
-  const hostTakesSessionReset = hostSupportsSessionResetTurns()
   let attachments: RemoteRunAttachment[] = []
   let text = ""
   let externalSessionId = options.externalSessionId ?? ""
   let workspace: RemoteRunWorkspace | undefined
   let workspaceUnavailable: RemoteRunFrame["workspaceUnavailable"]
+  // The same reading of usage events the local manager settles a turn with;
+  // the Host's own settled figure on the terminal frame wins when present.
+  const usage = createTurnUsageTracker()
+  let settledUsage: RemoteRunFrame["tokenUsage"]
+  let missingFrames = 0
 
   const startedAt = Date.now()
   let settle: (value: RemoteExternalAgentResult | null) => void = () => {}
@@ -386,7 +407,9 @@ export async function executeOnRemoteHostAgent(
         if (frame?.terminal) {
           workspace = frame.workspace
           workspaceUnavailable = frame.workspaceUnavailable
+          settledUsage = frame.tokenUsage
         }
+        usage.observe(event)
         if (event.type === "session_start" && (event as { sessionId?: string }).sessionId) {
           externalSessionId = (event as { sessionId: string }).sessionId
         }
@@ -394,7 +417,12 @@ export async function executeOnRemoteHostAgent(
         recordHostModelReport(options, event, externalSessionId)
         options.onEvent?.(event)
       },
-      onGap: options.onGap,
+      onGap: (expected, received) => {
+        if (ended) return
+        missingFrames += received - expected
+        options.onGap?.(expected, received)
+      },
+      awaitsHeartbeat: true,
       onControlLost: controlLoss.onControlLost,
       onReconnected: controlLoss.onReconnected,
       onAttachmentsWithheld: (withheld) =>
@@ -406,10 +434,14 @@ export async function executeOnRemoteHostAgent(
         if (ended) return
         ended = true
         controlLoss.dispose()
+        // A completed turn with frames missing is not a success: the reply on
+        // screen is not the one the agent gave (audit F1).
+        const incomplete = terminal === "completed" && missingFrames > 0
+        const tokenUsage = settledUsage ?? usage.current()
         const finish = () =>
           settle({
             runId,
-            success: terminal === "completed",
+            success: terminal === "completed" && !incomplete,
             sessionId: externalSessionId,
             finalResponse: text,
             // Empty rather than reconstructed: the host already rendered the turn
@@ -420,9 +452,18 @@ export async function executeOnRemoteHostAgent(
             steps: [],
             toolCalls: [],
             duration: Date.now() - startedAt,
+            ...(tokenUsage ? { tokenUsage } : {}),
             ...(workspace ? { workspace } : {}),
             ...(workspaceUnavailable ? { workspaceUnavailable } : {}),
-            ...(terminal === "completed" ? {} : { error: error ?? terminal }),
+            ...(missingFrames > 0 ? { missingFrames } : {}),
+            ...(incomplete
+              ? {
+                  failureReason: "incomplete" as const,
+                  error: `incomplete: ${missingFrames} update(s) of this turn never arrived from the Host`,
+                }
+              : terminal === "completed"
+                ? {}
+                : { error: error ?? terminal }),
           })
         if (workspaceOrigin && databaseScope) {
           const record = async () => {
@@ -506,9 +547,7 @@ export async function executeOnRemoteHostAgent(
         systemPrompt: options.systemPrompt,
         allowedTools: options.allowedTools,
         externalSessionId: options.externalSessionId,
-        ...(options.resetExternalSession === true && hostTakesSessionReset
-          ? { resetExternalSession: true }
-          : {}),
+        ...(options.resetExternalSession === true ? { resetExternalSession: true } : {}),
         // An explicit `null` ("native") is only sent to a Host that knows the
         // field. An older Host never took a per-turn selection at all: its own
         // configuration decides, exactly as it did before this axis existed.
@@ -524,7 +563,7 @@ export async function executeOnRemoteHostAgent(
       stop()
       return null
     }
-    options.onStarted?.(started.resetExternalSession === true)
+    options.onStarted?.()
     return await finished
   } finally {
     ended = true

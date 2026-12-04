@@ -2140,6 +2140,9 @@ async function captureBoundHostExternalReply(
   const stop = subscribeRemoteExternalRun(runId, {
     onControlLost: controlLoss.onControlLost,
     onReconnected: controlLoss.onReconnected,
+    // A Host that heartbeats and then falls silent has lost this run's frames
+    // or its connection; either way the capture cannot wait forever.
+    awaitsHeartbeat: true,
     onGap: () => fail("External agent stream has missing events"),
     onEvent: (event) => {
       if (settled) return

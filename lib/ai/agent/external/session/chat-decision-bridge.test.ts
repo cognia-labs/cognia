@@ -297,6 +297,17 @@ describe("resolveExternalApproval", () => {
     expect(respond).not.toHaveBeenCalled()
   })
 
+  it("reports an answer the runtime no longer held as not applied, and forgets the entry", async () => {
+    const approval = registerExternalApproval({
+      agentId: "a",
+      chatSessionId: "chat-1",
+      event: event(),
+    })!
+    const respond = jest.fn(async () => false)
+    await expect(resolveExternalApproval(approval.requestId, "allow", respond)).resolves.toBe(false)
+    expect(getExternalApprovalTarget(approval.requestId)).toBeUndefined()
+  })
+
   // A failed dispatch must leave the entry registered so the operator can
   // retry; dropping it would strand the agent with a dialog the user already
   // dismissed.
@@ -529,14 +540,16 @@ describe("elicitation delivery failures", () => {
         { ...entry, ...(remote ? { remoteDecisionId: "decision" } : {}) },
         { requestId: "q", action: "cancel" }
       )
-    ).resolves.toBeUndefined()
+    ).resolves.toBe(false)
   })
   it.each([false, true])("delivers a strict response on remote=%s", async (remote) => {
-    await deliverExternalElicitation(
-      { ...entry, ...(remote ? { remoteDecisionId: "decision" } : {}) },
-      response,
-      { strict: true }
-    )
+    await expect(
+      deliverExternalElicitation(
+        { ...entry, ...(remote ? { remoteDecisionId: "decision" } : {}) },
+        response,
+        { strict: true }
+      )
+    ).resolves.toBe(true)
     if (remote)
       expect(mockRemoteElicitation).toHaveBeenCalledWith("decision", response, {
         kind: "remote",
@@ -603,25 +616,37 @@ it("uses tool parameters when raw input is absent and falls back to allow-always
   ).toBe("always")
 })
 
-it.each(["wrong-device", "unknown"])(
-  "treats a host refusal (%s) as failed explicit delivery",
-  async (reason) => {
-    const entry = {
-      chatSessionId: "chat",
-      agentId: "agent",
-      remoteDecisionId: "decision",
-      request: { id: "q", mode: "form" as const, message: "?", raw: {} },
-    }
-    mockRemoteElicitation.mockResolvedValueOnce({ resolved: false, reason })
+describe("a paired Host's refusal of an elicitation answer", () => {
+  const entry = {
+    chatSessionId: "chat",
+    agentId: "agent",
+    remoteDecisionId: "decision",
+    request: { id: "q", mode: "form" as const, message: "?", raw: {} },
+  }
+
+  it("fails explicit delivery from the wrong device, so the rightful one can still answer", async () => {
+    mockRemoteElicitation.mockResolvedValueOnce({ resolved: false, reason: "wrong-device" })
     await expect(
       deliverExternalElicitation(entry, { requestId: "q", action: "accept" }, { strict: true })
     ).rejects.toThrow("was not accepted")
+  })
+
+  // Audit F3: the Host already cancelled it on expiry (or the run settled). A
+  // retry can never apply, so the dialog must come down instead of failing again.
+  it("reports an expired question as not applied without throwing", async () => {
+    mockRemoteElicitation.mockResolvedValueOnce({ resolved: false, reason: "unknown" })
+    await expect(
+      deliverExternalElicitation(entry, { requestId: "q", action: "accept" }, { strict: true })
+    ).resolves.toBe(false)
+  })
+
+  it.each(["wrong-device", "unknown"])("keeps lifecycle cleanup quiet (%s)", async (reason) => {
     mockRemoteElicitation.mockResolvedValueOnce({ resolved: false, reason })
     await expect(
       deliverExternalElicitation(entry, { requestId: "q", action: "cancel" })
-    ).resolves.toBeUndefined()
-  }
-)
+    ).resolves.toBe(false)
+  })
+})
 
 describe("approvalInput", () => {
   type Request = Parameters<typeof approvalInput>[0]

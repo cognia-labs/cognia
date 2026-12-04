@@ -44,6 +44,14 @@ function candidates(error: unknown): unknown[] {
 export function classifyExternalTurnFailure(error: unknown): DiagnosticCode | null {
   for (const candidate of candidates(error)) {
     if (isLeaseConflictError(candidate)) return LEASE_CONFLICT_CODE[candidate.resource]
+    // The paired Host predates something this turn needs (a fresh session, a
+    // Cognia model): refused before anything was sent.
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      (candidate as { code?: unknown }).code === "host-update-required"
+    )
+      return "hostUpdateRequired"
     const reasonCode =
       candidate && typeof candidate === "object"
         ? (candidate as { reasonCode?: unknown }).reasonCode
@@ -108,6 +116,7 @@ const NOT_STARTED_CODES: ReadonlySet<DiagnosticCode> = new Set<DiagnosticCode>([
   "workspaceUnavailable",
   "externalAgentNotReady",
   "externalAgentNotSelected",
+  "hostUpdateRequired",
 ])
 
 /** The plan-step halt cause a failed turn's diagnostic code maps to. */

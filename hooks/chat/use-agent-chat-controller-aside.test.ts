@@ -243,84 +243,80 @@ it("sends the empty-parent snapshot after a clear even when the parent UI cache 
   }
 })
 
-it.each([true, false])(
-  "keeps the remote reset pending through refusal and consumes it only after supported acceptance (%s)",
-  async (supportsReset) => {
-    await fixture.restore()
-    const parentId = "remote-parent"
-    const asideId = "remote-aside"
-    await getDb().sessions.bulkPut([
-      { id: parentId, title: "Main", kind: "direct", createdAt: 1, updatedAt: 1 },
-      {
-        id: asideId,
-        title: "Aside",
-        kind: "resource-workbench",
-        visibility: "embedded",
-        surfaceBinding: { kind: "session", sessionId: parentId },
-        surfaceBindingKey: `session:${parentId}`,
-        asideWriteAccess: true,
-        externalAgentSession: { agentId: "cfg", sessionId: "old-native" },
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ])
-    mockHostRuntime = { kind: "host", configId: "cfg", revision: "rev", lifecycleGeneration: 1 }
-    useAgentRuntimeStore.setState({
-      runtimeRef: { kind: "builtin" },
-      sessionRuntimeRefs: { [parentId]: mockHostRuntime },
-      sessionExternalLinks: {},
-    })
-    useChatStore.getState().replaceSessionMessages(parentId, [])
-    useChatStore.getState().replaceSessionMessages(asideId, [])
-    useChatStore.getState().setActiveSession(asideId)
-    await clearMessages(parentId)
-    let attempt = 0
-    jest.mocked(executeOnRemoteHostAgent).mockImplementation(async (_prompt, options) => {
-      options.onEvent?.({ type: "session_start", sessionId: "fresh-native", timestamp: new Date() })
-      // The stream alone must not consume the marker, even before a refusal.
-      await Promise.resolve()
-      if (attempt < 2)
-        expect((await getDb().sessions.get(asideId))?.externalAgentSession).toBeUndefined()
-      if (attempt++ === 0) return null
-      options.onStarted?.(supportsReset && options.resetExternalSession === true)
-      return {
-        runId: "remote-run",
-        success: true,
-        sessionId: "fresh-native",
-        finalResponse: "Reply",
-        messages: [],
-        steps: [],
-        toolCalls: [],
-        duration: 1,
-      }
-    })
-    const { result, unmount } = renderHook(useAgentChat)
-    try {
-      await act(async () => {
-        await result.current.send("After clear")
-      })
-      expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(1)
-      expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[0][1].resetExternalSession).toBe(true)
+// A Host that cannot reset is refused inside `executeOnRemoteHostAgent`
+// (audit F2, remote-execute.test.ts); an accepted turn always ran fresh.
+it("keeps the remote reset pending through refusal and consumes it only after acceptance", async () => {
+  await fixture.restore()
+  const parentId = "remote-parent"
+  const asideId = "remote-aside"
+  await getDb().sessions.bulkPut([
+    { id: parentId, title: "Main", kind: "direct", createdAt: 1, updatedAt: 1 },
+    {
+      id: asideId,
+      title: "Aside",
+      kind: "resource-workbench",
+      visibility: "embedded",
+      surfaceBinding: { kind: "session", sessionId: parentId },
+      surfaceBindingKey: `session:${parentId}`,
+      asideWriteAccess: true,
+      externalAgentSession: { agentId: "cfg", sessionId: "old-native" },
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ])
+  mockHostRuntime = { kind: "host", configId: "cfg", revision: "rev", lifecycleGeneration: 1 }
+  useAgentRuntimeStore.setState({
+    runtimeRef: { kind: "builtin" },
+    sessionRuntimeRefs: { [parentId]: mockHostRuntime },
+    sessionExternalLinks: {},
+  })
+  useChatStore.getState().replaceSessionMessages(parentId, [])
+  useChatStore.getState().replaceSessionMessages(asideId, [])
+  useChatStore.getState().setActiveSession(asideId)
+  await clearMessages(parentId)
+  let attempt = 0
+  jest.mocked(executeOnRemoteHostAgent).mockImplementation(async (_prompt, options) => {
+    options.onEvent?.({ type: "session_start", sessionId: "fresh-native", timestamp: new Date() })
+    // The stream alone must not consume the marker, even before a refusal.
+    await Promise.resolve()
+    if (attempt < 2)
       expect((await getDb().sessions.get(asideId))?.externalAgentSession).toBeUndefined()
-      await act(async () => {
-        await result.current.send("Retry")
-      })
-      expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(2)
-      expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[1][1].resetExternalSession).toBe(true)
-      const retained = (await getDb().sessions.get(asideId))?.externalAgentSession
-      if (supportsReset) expect(retained?.sessionId).toBe("fresh-native")
-      else expect(retained).toBeUndefined()
-      if (supportsReset) {
-        await act(async () => {
-          await result.current.send("Continue fresh session")
-        })
-        expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(3)
-        expect(
-          jest.mocked(executeOnRemoteHostAgent).mock.calls[2][1].resetExternalSession
-        ).toBeUndefined()
-      }
-    } finally {
-      unmount()
+    if (attempt++ === 0) return null
+    options.onStarted?.()
+    return {
+      runId: "remote-run",
+      success: true,
+      sessionId: "fresh-native",
+      finalResponse: "Reply",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 1,
     }
+  })
+  const { result, unmount } = renderHook(useAgentChat)
+  try {
+    await act(async () => {
+      await result.current.send("After clear")
+    })
+    expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[0][1].resetExternalSession).toBe(true)
+    expect((await getDb().sessions.get(asideId))?.externalAgentSession).toBeUndefined()
+    await act(async () => {
+      await result.current.send("Retry")
+    })
+    expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[1][1].resetExternalSession).toBe(true)
+    const retained = (await getDb().sessions.get(asideId))?.externalAgentSession
+    expect(retained?.sessionId).toBe("fresh-native")
+    await act(async () => {
+      await result.current.send("Continue fresh session")
+    })
+    expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(3)
+    expect(
+      jest.mocked(executeOnRemoteHostAgent).mock.calls[2][1].resetExternalSession
+    ).toBeUndefined()
+  } finally {
+    unmount()
   }
-)
+})

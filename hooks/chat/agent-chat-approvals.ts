@@ -191,12 +191,14 @@ export async function respondToChatApproval(
                 await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
               const outcome = await resolveRemotePermission(remoteDecisionId, decision)
               // `wrong-device` cannot happen for the client that started
-              // the run, and `unknown` means the host already decided (the
-              // 120s auto-deny, or the run settled). Either way there is
-              // nothing left to wait for, so the card comes down.
+              // the run. `unknown` means the host already decided (the
+              // 120s auto-deny, or the run settled): the card comes down,
+              // but this answer was not applied, so it is neither recorded
+              // nor followed up (audit F3).
               if (!outcome.resolved && outcome.reason === "wrong-device") {
                 throw new Error("This device is not the one that was asked.")
               }
+              return outcome.resolved
             }
           : async (
               agentId: string,

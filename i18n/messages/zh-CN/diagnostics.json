@@ -161,6 +161,14 @@
       "hint": "本会话的智能体无法启动——打开它的设置查看原因，或切换运行时。",
       "label": "智能体无法启动"
     },
+    "externalReplyIncomplete": {
+      "hint": "智能体已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该会话查看。",
+      "label": "回复不完整"
+    },
+    "hostUpdateRequired": {
+      "hint": "配对的 Host 版本过旧，无法执行这一轮。请先更新 Host，再重新发送。",
+      "label": "需要更新 Host"
+    },
     "fallbackToBuiltin": {
       "hint": "外部智能体无法承接本回合，已改由内置智能体运行。",
       "label": "已由内置智能体运行"

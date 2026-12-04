@@ -12,6 +12,7 @@ let handlers:
       onTerminal: (t: string, e?: string) => void
       onGap?: (expected: number, received: number) => void
       onAttachmentsWithheld?: (withheld: { reason: string; count: number; model?: string }) => void
+      awaitsHeartbeat?: boolean
     }
   | undefined
 const stagedFor: Array<{ runId: string; count: number }> = []
@@ -34,10 +35,7 @@ jest.mock("./remote-run-client", () => ({
   },
   startRemoteExternalTurn: async (input: Record<string, unknown>) => {
     started.push(input)
-    return {
-      ...(startReply as object),
-      ...(input.resetExternalSession === true ? { resetExternalSession: true } : {}),
-    }
+    return startReply
   },
   cancelRemoteExternalTurn: async (runId: string) => {
     cancelled.push(runId)
@@ -91,8 +89,12 @@ jest.mock("./remote-host-configs", () => {
     readonly code = "host-update-required"
     readonly i18nKey = "externalAgent.cogniaModel.hostUpdateRequired"
   }
+  class HostSessionResetUpdateRequiredError extends Error {
+    readonly code = "host-update-required"
+  }
   return {
     HostCogniaModelUpdateRequiredError,
+    HostSessionResetUpdateRequiredError,
     hostSupportsCogniaModelTurns: () => hostTakesCogniaModel,
     hostSupportsAttachmentTurns: () => hostTakesImages,
     hostSupportsSessionResetTurns: () => hostTakesSessionReset,
@@ -211,27 +213,168 @@ beforeEach(() => {
   stageFails = false
 })
 
-it.each([true, false])(
-  "sends a requested reset only to a supporting Host (%s)",
-  async (supported) => {
-    hostTakesSessionReset = supported
-    const onStarted = jest.fn()
-    const run = executeOnRemoteHostAgent("after clear", {
+it("sends a requested reset to a supporting Host and acknowledges it on admission", async () => {
+  const onStarted = jest.fn()
+  const run = executeOnRemoteHostAgent("after clear", {
+    stamp: STAMP,
+    chatSessionId: "chat-1",
+    resetExternalSession: true,
+    onStarted,
+  })
+  expect(onStarted).not.toHaveBeenCalled()
+  await flushRunDispatch()
+  handlers?.onTerminal("completed")
+  await run
+  expect(started[0]).toHaveProperty("resetExternalSession", true)
+  expect(onStarted).toHaveBeenCalledTimes(1)
+})
+
+// Audit F2: an older Host resumes the conversation's latest session by chat id
+// when no session is named, so sending the turn without the reset would run it
+// on exactly the context the reset exists to drop.
+it("refuses a reset turn on a Host that cannot reset, before subscribing or sending", async () => {
+  hostTakesSessionReset = false
+  const onStarted = jest.fn()
+  await expect(
+    executeOnRemoteHostAgent("after clear", {
       stamp: STAMP,
       chatSessionId: "chat-1",
       resetExternalSession: true,
       onStarted,
     })
-    expect(onStarted).not.toHaveBeenCalled()
+  ).rejects.toMatchObject({ code: "host-update-required" })
+  expect(subscribedRunId).toBeUndefined()
+  expect(started).toEqual([])
+  expect(onStarted).not.toHaveBeenCalled()
+})
+
+it("runs an ordinary turn on a Host that cannot reset", async () => {
+  hostTakesSessionReset = false
+  const run = executeOnRemoteHostAgent("go on", { stamp: STAMP, chatSessionId: "chat-1" })
+  await flushRunDispatch()
+  handlers?.onTerminal("completed")
+  expect((await run)?.success).toBe(true)
+  expect(started[0]).not.toHaveProperty("resetExternalSession")
+})
+
+it("asks the subscription to watch the Host's heartbeat", async () => {
+  const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
+  await flushRunDispatch()
+  expect(handlers?.awaitsHeartbeat).toBe(true)
+  handlers?.onTerminal("completed")
+  await run
+})
+
+describe("usage (audit F9)", () => {
+  it("settles the turn with the usage its events reported", async () => {
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
+    await flushRunDispatch()
+    handlers?.onEvent(
+      evt({
+        type: "done",
+        success: true,
+        tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+      } as never),
+      { seq: 2 }
+    )
+    handlers?.onEvent(evt({ type: "session_end", reason: "completed" } as never), {
+      seq: 3,
+      terminal: "completed",
+    })
+    handlers?.onTerminal("completed")
+    expect((await run)?.tokenUsage).toEqual({ inputTokens: 7, outputTokens: 3, totalTokens: 10 })
+  })
+
+  it("keeps the context occupancy a usage_update carried", async () => {
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
+    await flushRunDispatch()
+    handlers?.onEvent(
+      evt({
+        type: "message_end",
+        tokenUsage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      } as never),
+      { seq: 1 }
+    )
+    handlers?.onEvent(
+      evt({
+        type: "usage_update",
+        used: 900,
+        size: 200_000,
+        usageScope: "session_context",
+      } as never),
+      { seq: 2 }
+    )
+    handlers?.onTerminal("completed")
+    expect((await run)?.tokenUsage).toMatchObject({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+      contextTokens: 900,
+      modelContextWindow: 200_000,
+    })
+  })
+
+  it("prefers the Host's settled figure on the terminal frame", async () => {
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
+    await flushRunDispatch()
+    handlers?.onEvent(
+      evt({
+        type: "message_end",
+        tokenUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      } as never),
+      { seq: 1 }
+    )
+    // The `done` frame was lost; the Host's own settlement still arrives.
+    handlers?.onEvent(evt({ type: "session_end", reason: "completed" } as never), {
+      seq: 3,
+      terminal: "completed",
+      tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+    })
+    handlers?.onTerminal("completed")
+    expect((await run)?.tokenUsage).toEqual({ inputTokens: 7, outputTokens: 3, totalTokens: 10 })
+  })
+
+  it("reports no usage for a turn whose agent reported none", async () => {
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
     await flushRunDispatch()
     handlers?.onTerminal("completed")
-    await run
-    if (supported) expect(started[0]).toHaveProperty("resetExternalSession", true)
-    else expect(started[0]).not.toHaveProperty("resetExternalSession")
-    expect(onStarted).toHaveBeenCalledTimes(1)
-    expect(onStarted).toHaveBeenCalledWith(supported)
-  }
-)
+    expect(await run).not.toHaveProperty("tokenUsage")
+  })
+})
+
+describe("missing frames (audit F1)", () => {
+  it("does not settle a completed turn with a hole as a success", async () => {
+    const onGap = jest.fn()
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1", onGap })
+    await flushRunDispatch()
+    handlers?.onEvent(evt({ type: "message_delta", delta: { text: "Hello" } } as never), {
+      seq: 1,
+    })
+    handlers?.onGap?.(2, 4)
+    handlers?.onEvent(evt({ type: "message_delta", delta: { text: " world" } } as never), {
+      seq: 4,
+    })
+    handlers?.onTerminal("completed")
+    const result = await run
+    expect(onGap).toHaveBeenCalledWith(2, 4)
+    expect(result).toMatchObject({
+      success: false,
+      failureReason: "incomplete",
+      missingFrames: 2,
+      finalResponse: "Hello world",
+      error: expect.stringContaining("incomplete"),
+    })
+  })
+
+  it("keeps the Host's own failure when a failed turn also had a hole", async () => {
+    const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1" })
+    await flushRunDispatch()
+    handlers?.onGap?.(1, 2)
+    handlers?.onTerminal("failed", "agent crashed")
+    expect(await run).toMatchObject({ success: false, error: "agent crashed", missingFrames: 1 })
+    expect(await run).not.toHaveProperty("failureReason")
+  })
+})
 
 it("does not acknowledge a reset when the Host refuses admission", async () => {
   startReply = { started: false, refusal: { kind: "stale" } }

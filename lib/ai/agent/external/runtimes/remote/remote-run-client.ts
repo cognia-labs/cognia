@@ -13,6 +13,13 @@
  * The per-run sequence can answer that, and it also makes a *gap* visible —
  * which matters, because silently rendering a turn with a hole in it looks
  * exactly like a turn that went quiet.
+ *
+ * Frames are applied strictly in `seq` order. One that arrives early (a replay
+ * after a reconnect can land behind newer frames) waits until the frames before
+ * it arrive; only when they have not come within
+ * {@link REMOTE_RUN_GAP_GRACE_MS} is the hole declared. Applying the later
+ * frame first and dropping the late one as a replay was how a turn rendered
+ * `1, 3, 4` and settled as a success (audit F1).
  */
 
 import { getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
@@ -54,7 +61,9 @@ import {
   HOST_CONFIG_CAPABILITIES,
   HostNativeSubagentUpdateRequiredError,
   HostConfigTargetError,
+  HostSessionResetUpdateRequiredError,
   hostConfigsAvailability,
+  hostSupportsRunHeartbeat,
   hostSupportsSessionResetTurns,
   callApprovedHostConfigCommand,
   callHostConfigCommand,
@@ -75,6 +84,10 @@ interface RunOriginPin {
   target: Promise<RunAuthority & HostConfigTarget>
   ready: Promise<void>
   sessionResetSupported: boolean
+  /** The Host heartbeats its runs (`external_agent_run_heartbeat`). */
+  heartbeatSupported: boolean
+  /** Told when the Host accepts the turn, which starts liveness checking. */
+  started: Set<() => void>
   stops: Set<() => void>
 }
 const runOrigins = new Map<string, RunOriginPin>()
@@ -91,6 +104,24 @@ export function remoteExternalDecisionOrigin(decisionId: string): TaskWorkspaceO
   if (!origin) throw new HostConfigTargetError("host-changed")
   return { ...origin }
 }
+
+/**
+ * How long frames that arrived early wait for the ones before them before the
+ * hole is declared. Covers a lane that is reconnecting and replays behind a
+ * lane that kept delivering; while the channel itself is down the wait does
+ * not run out.
+ */
+export const REMOTE_RUN_GAP_GRACE_MS = 10_000
+
+/**
+ * Silence after which a Host that heartbeats is treated as out of reach:
+ * three missed heartbeats. From there the usual control-loss deadline
+ * applies, and the turn ends as "control lost", never as a success.
+ */
+export const REMOTE_RUN_SILENCE_MS = 30_000
+
+/** Early frames held for one hole at most; past this the hole is declared at once. */
+const MAX_HELD_FRAMES = 512
 
 export function __resetRemoteRunOriginsForTests(): void {
   for (const pin of runOrigins.values()) for (const stop of pin.stops) stop()
@@ -114,7 +145,7 @@ export const REMOTE_RUN_COMMANDS = Object.freeze({
 } as const)
 
 export type RemoteTurnStart =
-  | { started: true; runId: string; agentId: string; resetExternalSession?: true }
+  | { started: true; runId: string; agentId: string }
   | { started: false; refusal: RunAdmissionRefusal }
 
 export interface RemoteRunSubscription {
@@ -125,7 +156,9 @@ export interface RemoteRunSubscription {
   /** Called once, with how the run ended. */
   onTerminal: (terminal: NonNullable<RemoteRunFrame["terminal"]>, error: string | undefined) => void
   /**
-   * A frame arrived out of order and the ones between were never seen.
+   * Frames `expected` up to (not including) `received` never arrived, within
+   * {@link REMOTE_RUN_GAP_GRACE_MS} of the Host showing they exist. Frames from
+   * `received` on are applied after this call.
    *
    * Reported rather than papered over: the client that owns the transcript is
    * the only thing that can decide whether to re-read or to mark the turn
@@ -133,6 +166,12 @@ export interface RemoteRunSubscription {
    * one option that is always wrong.
    */
   onGap?: (expected: number, received: number) => void
+  /**
+   * This subscription watches a turn the Host started (not a session watch),
+   * so on a Host that heartbeats, {@link REMOTE_RUN_SILENCE_MS} of silence
+   * after the turn was accepted is reported through `onControlLost`.
+   */
+  awaitsHeartbeat?: boolean
   /** Loss of control is not evidence that the remote process stopped. */
   onControlLost?: (error?: unknown) => void
   onReconnected?: () => void
@@ -191,23 +230,73 @@ export function subscribeRemoteExternalRun(
     ),
     ready: Promise.resolve(),
     sessionResetSupported: hostSupportsSessionResetTurns(),
+    heartbeatSupported: hostSupportsRunHeartbeat(),
+    started: new Set(),
   }
   pin.refs += 1
   runOrigins.set(runId, pin)
   let lastSeq = 0
   let settled = false
+  /** Frames that arrived ahead of `lastSeq + 1`, by seq. */
+  const held = new Map<number, RemoteRunFrame>()
+  /** The highest seq the Host has shown exists: a frame seen, or a heartbeat's mark. */
+  let highWater = 0
+  let gapTimer: ReturnType<typeof setTimeout> | undefined
 
   let stopped = false
-  const receive = (frame: RemoteRunFrame) => {
-    if (stopped) return
-    if (!frame || frame.runId !== runId) return
-    // A terminal frame is authoritative and singular. Anything after it is a
-    // replay of a run this client has already finished rendering.
-    if (settled) return
-    if (frame.seq <= lastSeq) return
-    if (frame.seq > lastSeq + 1) handlers.onGap?.(lastSeq + 1, frame.seq)
-    lastSeq = frame.seq
+  let channelLost = false
+  let silent = false
+  let reportedLost = false
+  /**
+   * Control is lost while the channel is down OR a heartbeating Host has gone
+   * silent; it is back only when neither holds. Reported on each edge.
+   */
+  const syncControl = (error?: unknown) => {
+    if (stopped || settled) return
+    const lost = channelLost || silent
+    if (lost && !reportedLost) {
+      reportedLost = true
+      handlers.onControlLost?.(error)
+    } else if (!lost && reportedLost) {
+      reportedLost = false
+      handlers.onReconnected?.()
+    }
+  }
+  const controlLost = (error?: unknown) => {
+    if (stopped || settled) return
+    channelLost = true
+    syncControl(error)
+  }
 
+  let silenceTimer: ReturnType<typeof setTimeout> | undefined
+  let liveness = false
+  const armSilence = () => {
+    if (!liveness || stopped || settled) return
+    if (silenceTimer) clearTimeout(silenceTimer)
+    silenceTimer = setTimeout(() => {
+      silenceTimer = undefined
+      if (stopped || settled) return
+      silent = true
+      syncControl(new HostConfigTargetError("host-unreachable", pin.origin))
+    }, REMOTE_RUN_SILENCE_MS)
+    ;(silenceTimer as { unref?: () => void }).unref?.()
+  }
+  /** Anything for this run proves the Host's publish path is alive. */
+  const heard = () => {
+    if (silent) {
+      silent = false
+      syncControl()
+    }
+    armSilence()
+  }
+  const startLiveness = () => {
+    if (liveness || !handlers.awaitsHeartbeat || !pin.heartbeatSupported) return
+    liveness = true
+    armSilence()
+  }
+  pin.started.add(startLiveness)
+
+  const apply = (frame: RemoteRunFrame) => {
     const event = frame.event
     const requestId =
       event.type === "permission_request"
@@ -225,19 +314,83 @@ export function subscribeRemoteExternalRun(
     else if (frame.attachmentsWithheld) handlers.onAttachmentsWithheld?.(frame.attachmentsWithheld)
     else handlers.onEvent(frame.event, frame)
     if (frame.terminal) {
+      // A terminal frame is authoritative and singular. Anything after it is
+      // a replay of a run this client has already finished rendering.
       settled = true
+      held.clear()
+      if (gapTimer) clearTimeout(gapTimer)
+      if (silenceTimer) clearTimeout(silenceTimer)
       handlers.onTerminal(frame.terminal, frame.error)
     }
   }
+  /** Apply every held frame that is now next in line. */
+  const drain = () => {
+    for (let next = held.get(lastSeq + 1); next && !settled; next = held.get(lastSeq + 1)) {
+      held.delete(next.seq)
+      lastSeq = next.seq
+      apply(next)
+    }
+  }
+  /** The frames before the earliest held one (or the heartbeat's mark) are lost. */
+  const declareGap = () => {
+    gapTimer = undefined
+    if (stopped || settled) return
+    // A replay can only arrive once the channel is back; never give up on it
+    // while it is down.
+    if (channelLost) {
+      armGap()
+      return
+    }
+    const received = held.size > 0 ? Math.min(...held.keys()) : highWater + 1
+    if (received <= lastSeq + 1) return
+    handlers.onGap?.(lastSeq + 1, received)
+    lastSeq = received - 1
+    drain()
+    armGap()
+  }
+  const armGap = () => {
+    if (stopped || settled) return
+    const missing = held.size > 0 || highWater > lastSeq
+    if (!missing) {
+      if (gapTimer) clearTimeout(gapTimer)
+      gapTimer = undefined
+      return
+    }
+    if (gapTimer) return
+    gapTimer = setTimeout(declareGap, REMOTE_RUN_GAP_GRACE_MS)
+    ;(gapTimer as { unref?: () => void }).unref?.()
+  }
+
+  const receive = (frame: RemoteRunFrame) => {
+    if (stopped) return
+    if (!frame || frame.runId !== runId) return
+    if (settled) return
+    heard()
+    startLiveness()
+    if (frame.heartbeat) {
+      highWater = Math.max(highWater, frame.heartbeat.seq)
+      armGap()
+      return
+    }
+    if (frame.seq <= lastSeq || held.has(frame.seq)) return
+    highWater = Math.max(highWater, frame.seq)
+    if (frame.seq === lastSeq + 1) {
+      lastSeq = frame.seq
+      apply(frame)
+      drain()
+    } else {
+      held.set(frame.seq, frame)
+      if (held.size > MAX_HELD_FRAMES) {
+        if (gapTimer) clearTimeout(gapTimer)
+        declareGap()
+        return
+      }
+    }
+    armGap()
+  }
   let unsubscribe: (() => void) | undefined
   let timer: ReturnType<typeof setInterval> | undefined
-  let lost = false
   let checking = false
-  const controlLost = (error?: unknown) => {
-    if (stopped || settled || lost) return
-    lost = true
-    handlers.onControlLost?.(error)
-  }
   const attach = (target: RunAuthority) => {
     if (stopped) return
     target.assertCurrent()
@@ -273,7 +426,7 @@ export function subscribeRemoteExternalRun(
       void (async () => {
         target.assertCurrent()
         if (!target.transport.hasSubscribedChannels!([EXTERNAL_RUN_EVENT_TOPIC])) {
-          const wasLost = lost
+          const wasLost = channelLost
           controlLost()
           // Companion already retries its lanes. Wake a fixed-config connection
           // once on loss; never acquire or follow a replacement active route.
@@ -287,9 +440,9 @@ export function subscribeRemoteExternalRun(
           }
           await accepted(target)
         }
-        if (lost && !stopped && !settled) {
-          lost = false
-          handlers.onReconnected?.()
+        if (channelLost && !stopped && !settled) {
+          channelLost = false
+          syncControl()
         }
       })()
         .catch(controlLost)
@@ -308,8 +461,12 @@ export function subscribeRemoteExternalRun(
     if (stopped) return
     stopped = true
     if (timer) clearInterval(timer)
+    if (gapTimer) clearTimeout(gapTimer)
+    if (silenceTimer) clearTimeout(silenceTimer)
+    held.clear()
     unsubscribe?.()
     pin.stops.delete(stop)
+    pin.started.delete(startLiveness)
     pin.refs -= 1
     if (pin.refs === 0 && runOrigins.get(runId) === pin) {
       runOrigins.delete(runId)
@@ -457,9 +614,12 @@ export async function startRemoteExternalTurn(input: {
   if (pin && !sameTaskWorkspaceOrigin(origin, pin.origin))
     throw new HostConfigTargetError("host-changed", origin)
   if (pin) await whenRemoteRunChannelSubscribed(input.runId)
-  const resetExternalSession =
-    input.resetExternalSession === true &&
-    (pin?.sessionResetSupported ?? hostSupportsSessionResetTurns())
+  // A turn that needs a fresh session is refused on a Host that cannot start
+  // one, never sent without the reset: that Host would resume the
+  // conversation's latest session by chat id (audit F2).
+  const resetExternalSession = input.resetExternalSession === true
+  if (resetExternalSession && !(pin?.sessionResetSupported ?? hostSupportsSessionResetTurns()))
+    throw new HostSessionResetUpdateRequiredError()
   // Starting a turn is an interactive approval, like the configuration writes
   // beside it. `callHostConfigCommand` checks the handshake but attaches no
   // lease, and the host refuses an interactive command that arrives without
@@ -503,12 +663,9 @@ export async function startRemoteExternalTurn(input: {
   )
 
   if (result.started && result.runId) {
-    return {
-      started: true,
-      runId: result.runId,
-      agentId: result.agentId ?? "",
-      ...(resetExternalSession ? { resetExternalSession: true } : {}),
-    }
+    // The Host is running it now, and a Host that heartbeats does so from here.
+    for (const notify of pin?.started ?? []) notify()
+    return { started: true, runId: result.runId, agentId: result.agentId ?? "" }
   }
   return {
     started: false,

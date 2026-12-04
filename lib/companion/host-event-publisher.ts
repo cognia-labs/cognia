@@ -50,23 +50,37 @@ export function getHostEventPublisher(): HostEventPublisher | null {
 }
 
 /**
- * Publish one host event. Resolution order: registered publisher (headless
- * brain) → Tauri `emit` (desktop webview) → no-op. Never throws — every
- * failure is swallowed because the callers are DB writers on the hot path
- * and must not fail a persisted mutation over a lost notification.
+ * Publish one host event and let the caller see a failure. Resolution order:
+ * registered publisher (headless brain) → Tauri `emit` (desktop webview) →
+ * no-op.
+ *
+ * For callers whose events ARE the data rather than a hint to re-sync: a
+ * paired client renders a Host-driven agent turn from its frames alone, so a
+ * frame the bus never received is a hole in the reply (or, for the last one,
+ * a turn that never ends) unless the publisher learns of the failure and
+ * retries it.
+ */
+export async function publishHostEventStrict(topic: string, payload: unknown): Promise<void> {
+  if (registeredPublisher) {
+    await registeredPublisher(topic, payload)
+    return
+  }
+  if (!isTauri()) return
+  const moduleId = "@tauri-apps/api/event"
+  const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
+    emit: (event: string, payload: unknown) => Promise<void>
+  }
+  await mod.emit(topic, payload)
+}
+
+/**
+ * Publish one host event, best-effort. Never throws — every failure is
+ * swallowed because the callers are DB writers on the hot path and must not
+ * fail a persisted mutation over a lost notification.
  */
 export async function publishHostEvent(topic: string, payload: unknown): Promise<void> {
   try {
-    if (registeredPublisher) {
-      await registeredPublisher(topic, payload)
-      return
-    }
-    if (!isTauri()) return
-    const moduleId = "@tauri-apps/api/event"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-      emit: (event: string, payload: unknown) => Promise<void>
-    }
-    await mod.emit(topic, payload)
+    await publishHostEventStrict(topic, payload)
   } catch {
     // Best-effort — see module doc.
   }

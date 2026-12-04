@@ -583,6 +583,23 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "retry" }, { kind: "open-settings", section: "external-bridge" }],
     icon: "plug",
   },
+  // The agent finished on the Host; only the copy here has holes. No retry:
+  // re-running would act a second time on the Host.
+  externalReplyIncomplete: {
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "dismiss" }],
+    icon: "plug",
+  },
+  // Refused before anything was sent. Nothing to retry until the Host updates.
+  hostUpdateRequired: {
+    severity: "error",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "dismiss" }],
+    icon: "plug",
+  },
 
   // ------------------------------------------------------- route boundaries
   chunkLoad: {

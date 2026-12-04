@@ -2,6 +2,7 @@ import {
   __resetHostEventPublisherForTests,
   getHostEventPublisher,
   publishHostEvent,
+  publishHostEventStrict,
   setHostEventPublisher,
 } from "./host-event-publisher"
 
@@ -56,6 +57,27 @@ describe("host-event-publisher", () => {
     isTauriMock.mockReturnValue(true)
     emitMock.mockRejectedValueOnce(new Error("no window"))
     await expect(publishHostEvent("sync://invalidate", {})).resolves.toBeUndefined()
+  })
+
+  it("reports publisher and Tauri emit failures on the strict path", async () => {
+    setHostEventPublisher(() => {
+      throw new Error("bridge down")
+    })
+    await expect(publishHostEventStrict("external-agent://session-event", {})).rejects.toThrow(
+      "bridge down"
+    )
+    setHostEventPublisher(null)
+    isTauriMock.mockReturnValue(true)
+    emitMock.mockRejectedValueOnce(new Error("no window"))
+    await expect(publishHostEventStrict("external-agent://session-event", {})).rejects.toThrow(
+      "no window"
+    )
+  })
+
+  it("resolves the strict path outside Tauri with no publisher (nothing to deliver to)", async () => {
+    await expect(publishHostEventStrict("external-agent://session-event", {})).resolves.toBe(
+      undefined
+    )
   })
 
   it("unregister only clears the slot when it still holds the same publisher", () => {

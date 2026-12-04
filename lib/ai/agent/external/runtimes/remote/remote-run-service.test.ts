@@ -5,6 +5,9 @@ import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-con
 import {
   executeRemoteSessionOperation,
   DECISION_TIMEOUT_MS,
+  FRAME_PUBLISH_RETRY_DELAYS_MS,
+  REMOTE_RUN_HEARTBEAT_MS,
+  TERMINAL_RETRANSMIT_DELAYS_MS,
   parseRemoteRunAttachments,
   remoteRunAttachmentScope,
   REMOTE_RUN_MAX_ATTACHMENTS,
@@ -151,6 +154,7 @@ function setup(
     },
     getManager: async () => manager,
     now: () => 1_700_000_000_000,
+    sleep: async () => undefined,
     placeRun: async () => ({}),
     openWorkspace: async () => null,
     prepareExecution: async () => ({ captureAvailable: true }),
@@ -915,6 +919,115 @@ describe("the run's images", () => {
   })
 })
 
+// Audit F1: the bus replays only what reached it. A frame the publish lost was
+// a hole in the reply, and a lost terminal frame a turn that never ended.
+describe("delivery", () => {
+  const start = () =>
+    startRemoteExternalRun({ runId: "run-1", chatSessionId: "chat-1", stamp: STAMP, prompt: "hi" })
+
+  function failingPublish(shouldFail: (frame: RemoteRunFrame, attempt: number) => boolean) {
+    const attempts = new Map<number, number>()
+    __setRemoteRunDepsForTests({
+      publish: async (topic, payload) => {
+        const frame = payload as RemoteRunFrame
+        const attempt = (attempts.get(frame.seq) ?? 0) + 1
+        attempts.set(frame.seq, attempt)
+        if (shouldFail(frame, attempt)) throw new Error("bridge down")
+        if (topic === EXTERNAL_RUN_EVENT_TOPIC) h.frames.push(frame)
+      },
+    })
+    return attempts
+  }
+
+  it("retries a frame whose publish failed and keeps later frames behind it", async () => {
+    const attempts = failingPublish((frame, attempt) => frame.seq === 1 && attempt <= 2)
+    await start()
+    h.emit(evt({ type: "message_delta" }))
+    h.emit(evt({ type: "message_delta" }))
+    await flush()
+    expect(attempts.get(1)).toBe(3)
+    expect(h.frames.map((f) => f.seq)).toEqual([1, 2])
+  })
+
+  it("gives a frame up after its retries and still delivers the terminal frame", async () => {
+    const attempts = failingPublish((frame) => frame.seq === 1)
+    await start()
+    h.emit(evt({ type: "message_delta" }))
+    h.finish()
+    await flush()
+    await flush()
+    expect(attempts.get(1)).toBe(FRAME_PUBLISH_RETRY_DELAYS_MS.length + 1)
+    expect(h.frames.map((f) => [f.seq, f.terminal])).toEqual([[2, "completed"]])
+    expect(h.released).toEqual(["run-1"])
+  })
+
+  it("publishes the terminal frame again after settling, with the same seq", async () => {
+    jest.useFakeTimers()
+    try {
+      await start()
+      h.emit(evt({ type: "message_delta" }))
+      h.finish()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(h.frames.filter((f) => f.terminal)).toHaveLength(1)
+      await jest.advanceTimersByTimeAsync(Math.max(...TERMINAL_RETRANSMIT_DELAYS_MS))
+      const terminals = h.frames.filter((f) => f.terminal)
+      expect(terminals).toHaveLength(1 + TERMINAL_RETRANSMIT_DELAYS_MS.length)
+      expect(new Set(terminals.map((f) => f.seq))).toEqual(new Set([2]))
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("recovers a terminal frame whose first publish failed through its retransmission", async () => {
+    jest.useFakeTimers()
+    try {
+      failingPublish((frame, attempt) => frame.terminal !== undefined && attempt <= 4)
+      await start()
+      h.finish()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(h.frames.filter((f) => f.terminal)).toHaveLength(0)
+      await jest.advanceTimersByTimeAsync(Math.min(...TERMINAL_RETRANSMIT_DELAYS_MS))
+      // The first copy is the one the client receives; the next is a replay it discards.
+      expect(h.frames.filter((f) => f.terminal)).toHaveLength(1)
+      expect(h.frames.find((f) => f.terminal)).toMatchObject({ seq: 1, terminal: "completed" })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("heartbeats an active run with frame seq 0 and how far its frames went, then stops", async () => {
+    jest.useFakeTimers()
+    try {
+      await start()
+      h.emit(evt({ type: "message_delta" }))
+      h.emit(evt({ type: "message_delta" }))
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_HEARTBEAT_MS)
+      const beats = h.frames.filter((f) => f.heartbeat)
+      expect(beats).toHaveLength(1)
+      // seq 0: every client, old or new, discards it as a replay of the turn.
+      expect(beats[0]).toMatchObject({ runId: "run-1", seq: 0, heartbeat: { seq: 2 } })
+      expect(beats[0].terminal).toBeUndefined()
+      h.finish()
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_HEARTBEAT_MS * 3)
+      expect(h.frames.filter((f) => f.heartbeat)).toHaveLength(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  // Audit F9: a client that lost the `done` frame still books what the turn cost.
+  it("carries the manager's settled usage on the terminal frame", async () => {
+    await start()
+    h.finish({ success: true, tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } })
+    await flush()
+    expect(h.frames.find((f) => f.terminal)).toMatchObject({
+      terminal: "completed",
+      tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+    })
+    expect(h.frames.filter((f) => !f.terminal && f.tokenUsage)).toEqual([])
+  })
+})
+
 describe("streaming", () => {
   beforeEach(async () => {
     await startRemoteExternalRun({
@@ -1290,6 +1403,49 @@ describe("decisions", () => {
     expect(h.manager.permissions).toHaveLength(1)
   })
 
+  // Audit F3: the question used to be forgotten before the hand-over, so a
+  // failed delivery left the agent waiting and every retry `unknown`.
+  it("keeps a question answerable when handing the answer to the agent fails", async () => {
+    await startWithDevice()
+    const deliver = h.manager.respondToPermission.bind(h.manager)
+    let failures = 1
+    h.manager.respondToPermission = async (...args) => {
+      if (failures-- > 0) throw new Error("adapter pipe closed")
+      return deliver(...args)
+    }
+    const id = remoteDecisionId("run-1", "req-1")
+    await expect(resolveRemoteDecision({ decisionId: id, decision: "allow" })).rejects.toThrow(
+      "adapter pipe closed"
+    )
+    await expect(resolveRemoteDecision({ decisionId: id, decision: "allow" })).resolves.toEqual({
+      resolved: true,
+    })
+    expect(h.manager.permissions).toHaveLength(1)
+    expect(h.manager.permissions[0].response).toMatchObject({ granted: true })
+  })
+
+  it("makes a second answer wait for the first, and refuses it once the first lands", async () => {
+    await startWithDevice()
+    const deliver = h.manager.respondToPermission.bind(h.manager)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    h.manager.respondToPermission = async (...args) => {
+      await gate
+      return deliver(...args)
+    }
+    const id = remoteDecisionId("run-1", "req-1")
+    const first = resolveRemoteDecision({ decisionId: id, decision: "allow" })
+    const second = resolveRemoteDecision({ decisionId: id, decision: "deny" })
+    await flush()
+    release()
+    await expect(first).resolves.toEqual({ resolved: true })
+    await expect(second).resolves.toEqual({ resolved: false, reason: "unknown" })
+    expect(h.manager.permissions).toHaveLength(1)
+    expect(h.manager.permissions[0].response).toMatchObject({ granted: true })
+  })
+
   it("refuses an unknown id", async () => {
     await expect(resolveRemoteDecision({ decisionId: "nope" })).resolves.toEqual({
       resolved: false,
@@ -1406,6 +1562,46 @@ describe("the decision timeout", () => {
     h.emit(evt({ type: "elicitation_request", sessionId: "a", request: { id: "el-1" } } as never))
     await jest.advanceTimersByTimeAsync(DECISION_TIMEOUT_MS + 1)
     expect(h.manager.elicitations[0].response).toMatchObject({ action: "cancel" })
+    jest.useRealTimers()
+  })
+
+  it("holds the expiry while an answer is in flight and applies it if that answer fails", async () => {
+    jest.useFakeTimers()
+    setup()
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    h.emit(
+      evt({
+        type: "permission_request",
+        sessionId: "a",
+        request: { requestId: "req-1", options: [{ optionId: "no", kind: "reject_once" }] },
+      } as never)
+    )
+    const deliver = h.manager.respondToPermission.bind(h.manager)
+    let fail!: (error: Error) => void
+    h.manager.respondToPermission = (...args) => {
+      h.manager.respondToPermission = deliver
+      return new Promise<void>((_resolve, reject) => {
+        fail = reject
+        void args
+      })
+    }
+    const answer = resolveRemoteDecision({
+      decisionId: remoteDecisionId("run-1", "req-1"),
+      decision: "allow",
+    })
+    void answer.catch(() => undefined)
+    await jest.advanceTimersByTimeAsync(DECISION_TIMEOUT_MS + 1)
+    // The user's allow is still in flight: no deny races it to the agent.
+    expect(h.manager.permissions).toEqual([])
+    fail(new Error("adapter pipe closed"))
+    await expect(answer).rejects.toThrow("adapter pipe closed")
+    expect(h.manager.permissions).toHaveLength(1)
+    expect(h.manager.permissions[0].response).toMatchObject({ granted: false, optionId: "no" })
     jest.useRealTimers()
   })
 

@@ -398,6 +398,13 @@ export type DiagnosticCode =
   | "externalAgentNotSelected"
   | "externalAgentNotReady"
   /**
+   * A paired Host completed the turn, but frames of it never reached this
+   * client. The reply that did arrive is kept; it is not the whole reply.
+   */
+  | "externalReplyIncomplete"
+  /** The paired Host predates something this turn needs; updating it is the fix. */
+  | "hostUpdateRequired"
+  /**
    * The turn was addressed with a leading `@codex` / `@claude` / `@<Squad
    * member>` (`lib/chat/turn-route/`) and that runtime cannot take it here: no
    * such agent is set up, it is blocked, or the member is gone. Refused before

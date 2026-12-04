@@ -1871,6 +1871,100 @@ describe("useAgentChat — actions", () => {
     expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
+  // Audit F1: frames of a turn the Host completed never arrived. The reply used
+  // to settle as a clean success; failing it instead would delete what did
+  // arrive and could re-issue the turn on a fallback after the agent acted.
+  it("keeps an incomplete paired reply, marks it failed, and never re-issues it", async () => {
+    useAgentRuntimeStore.setState({
+      runtimeRef: {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_1",
+        lifecycleGeneration: 2,
+        name: "Pi",
+      },
+    })
+    recordExternalAgentUsageMock.mockClear()
+    executeOnRemoteHostAgentMock.mockImplementationOnce(
+      async (_prompt: string, options: { onEvent?: (event: unknown) => void }) => {
+        options.onEvent?.({
+          type: "message_delta",
+          timestamp: new Date(0),
+          delta: { text: "Partial answer" },
+        })
+        return {
+          runId: "rer_gap",
+          success: false,
+          failureReason: "incomplete",
+          missingFrames: 2,
+          error: "incomplete: 2 update(s) of this turn never arrived from the Host",
+          sessionId: "",
+          finalResponse: "Partial answer",
+          messages: [],
+          steps: [],
+          toolCalls: [],
+          duration: 5,
+          tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+        }
+      }
+    )
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+
+    await act(async () => {
+      await result.current.send("host turn")
+    })
+
+    const assistant = chatState.sessions["sess-1"].messages.find(
+      (message: { role: string }) => message.role === "assistant"
+    ) as { parts: Array<{ type: string; text?: string }>; metadata?: { run?: unknown } }
+    // What arrived is kept (this file's projection renders a delta as "x").
+    expect(assistant.parts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "text", text: "x" })])
+    )
+    expect(assistant.metadata?.run).toMatchObject({ finishReason: "error_incomplete_stream" })
+    const codes = chatState.setSessionDiagnostic.mock.calls.map(
+      ([, diagnostic]: [string, { code?: string } | null]) => diagnostic?.code
+    )
+    expect(codes).toContain("externalReplyIncomplete")
+    // The Host spent it; the client books it.
+    expect(recordExternalAgentUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } })
+    )
+    expect(executeOnRemoteHostAgentMock).toHaveBeenCalledTimes(1)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  // Audit F2: refused before anything was sent, in the user's language.
+  it("explains a paired Host too old for the turn as a Host update", async () => {
+    useAgentRuntimeStore.setState({
+      runtimeRef: {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_1",
+        lifecycleGeneration: 2,
+        name: "Pi",
+      },
+    })
+    executeOnRemoteHostAgentMock.mockRejectedValueOnce(
+      Object.assign(new Error("Update the Host to start a fresh agent session for this turn."), {
+        code: "host-update-required",
+      })
+    )
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+
+    await act(async () => {
+      await result.current.send("host turn")
+    })
+
+    const codes = chatState.setSessionDiagnostic.mock.calls.map(
+      ([, diagnostic]: [string, { code?: string } | null]) => diagnostic?.code
+    )
+    expect(codes).toContain("hostUpdateRequired")
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
   // The paired-host executor takes the same single prompt string as the local
   // one (a phone driving its desktop's agent goes through here), so it gets the
   // question behind the attached file's text, not the file's text alone.

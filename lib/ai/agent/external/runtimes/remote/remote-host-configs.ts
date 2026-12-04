@@ -99,6 +99,8 @@ export const HOST_CONFIG_CAPABILITIES = Object.freeze({
   // chunked upload plane, resolved and judged against the Host's own agent.
   runTurnAttachments: "external_agent_run_turn_attachments",
   runTurnResetSession: "external_agent_run_turn_reset_session",
+  // An active run heartbeats on the run topic; its silence means lost control.
+  runHeartbeat: "external_agent_run_heartbeat",
 } as const)
 
 export type HostConfigCapability =
@@ -420,6 +422,25 @@ export class HostCogniaModelUpdateRequiredError extends HostConfigsUnsupportedEr
   }
 }
 
+/**
+ * The paired Host predates `resetExternalSession`, and this turn needs a fresh
+ * agent session: a branch, a regenerate, a visibility change, a cleared parent.
+ *
+ * An older Host picks the conversation's latest session by chat id whenever no
+ * session id is sent, so running the turn there would hand the agent the very
+ * context the reset exists to drop (after a visibility change, messages the
+ * user withheld from it). Refused before anything is sent (audit F2).
+ */
+export class HostSessionResetUpdateRequiredError extends HostConfigsUnsupportedError {
+  readonly code = "host-update-required" as const
+
+  constructor() {
+    super("unsupported", HOST_CONFIG_CAPABILITIES.runTurnResetSession)
+    this.name = "HostSessionResetUpdateRequiredError"
+    this.message = "Update the Host to start a fresh agent session for this turn."
+  }
+}
+
 /** The paired Host cannot persist per-slot model overrides yet. */
 export class HostModelRolesUpdateRequiredError extends HostConfigsUnsupportedError {
   readonly code = "host-update-required" as const
@@ -471,6 +492,15 @@ export function hostSupportsAttachmentTurns(): boolean {
 /** Older Hosts reject this optional field in their closed run-turn schema. */
 export function hostSupportsSessionResetTurns(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runTurnResetSession).ok
+}
+
+/**
+ * Does the active Host heartbeat its runs? Only then is a silent run proof of
+ * anything: an older Host says nothing between frames, however long the agent
+ * thinks.
+ */
+export function hostSupportsRunHeartbeat(): boolean {
+  return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runHeartbeat).ok
 }
 
 /**

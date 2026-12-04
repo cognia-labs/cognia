@@ -65,9 +65,19 @@ const loadPort = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
 jest.mock("@/lib/modules/ports", () => ({
   loadPort: (...args: unknown[]) => loadPort(...args),
 }))
-jest.mock("@/lib/ai/agent/external/session/chat-decision-bridge", () => ({
-  isExternalAgentApprovalRequestId: () => false,
+const resolveRemotePermission = jest.fn(
+  async (..._args: unknown[]): Promise<{ resolved: boolean; reason?: string }> => ({
+    resolved: true,
+  })
+)
+jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
+  resolveRemotePermission: (...args: unknown[]) => resolveRemotePermission(...args),
 }))
+
+import {
+  __resetExternalApprovalsForTests,
+  registerExternalApproval,
+} from "@/lib/ai/agent/external/session/chat-decision-bridge"
 
 function approval(requestId: string, extra: Partial<PendingApproval> = {}): PendingApproval {
   return {
@@ -101,6 +111,8 @@ function context(pendingApprovals: PendingApproval[] = []) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  __resetExternalApprovalsForTests()
+  resolveRemotePermission.mockResolvedValue({ resolved: true })
   loadPort.mockResolvedValue(null)
   authorizeSharedSessionApproval.mockImplementation(async (_approval, decision) => decision)
   resolveApproval.mockReturnValue(true)
@@ -163,6 +175,58 @@ it("denies a built-in skill consent in the renderer and sends the reason as a fo
 })
 
 describe("an answer that arrives after its ask is gone", () => {
+  function remoteAsk() {
+    return registerExternalApproval({
+      agentId: "codex",
+      chatSessionId: "chat",
+      remoteDecisionId: "rer_1:req-9",
+      event: { sessionId: "codex-sess", request: { id: "req-9" } } as never,
+    })!
+  }
+
+  it("records a paired Host's applied answer and follows a reasoned denial up", async () => {
+    const ask = remoteAsk()
+    const { ctx, clearApproval, send } = context()
+
+    await respondToChatApproval(ctx, ask, "deny", { message: "use the staging bucket" })
+
+    expect(resolveRemotePermission).toHaveBeenCalledWith("rer_1:req-9", "deny")
+    expect(recordChatToolApprovalDecision).toHaveBeenCalled()
+    expect(clearApproval).toHaveBeenCalledWith(ask.requestId, "chat")
+    expect(send).toHaveBeenCalledWith("use the staging bucket", undefined, { sessionId: "chat" })
+  })
+
+  // Audit F3: the Host had already denied on expiry; the user's late allow was
+  // recorded as if it had been applied, and a late reasoned deny sent a turn.
+  it("records nothing and sends nothing when the paired Host already decided", async () => {
+    resolveRemotePermission.mockResolvedValue({ resolved: false, reason: "unknown" })
+    const allowAsk = remoteAsk()
+    const { ctx, clearApproval, send } = context()
+
+    await respondToChatApproval(ctx, allowAsk, "allow")
+    const denyAsk = remoteAsk()
+    await respondToChatApproval(ctx, denyAsk, "deny", { message: "do it differently" })
+
+    expect(recordChatToolApprovalDecision).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(clearApproval).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the card for a retry when the paired Host could not be reached", async () => {
+    resolveRemotePermission.mockRejectedValueOnce(new Error("host-unreachable"))
+    const ask = remoteAsk()
+    const { ctx, clearApproval } = context()
+
+    await respondToChatApproval(ctx, ask, "allow")
+    expect(clearApproval).not.toHaveBeenCalled()
+    expect(recordChatToolApprovalDecision).not.toHaveBeenCalled()
+
+    await respondToChatApproval(ctx, ask, "allow")
+    expect(resolveRemotePermission).toHaveBeenCalledTimes(2)
+    expect(recordChatToolApprovalDecision).toHaveBeenCalledTimes(1)
+    expect(clearApproval).toHaveBeenCalledWith(ask.requestId, "chat")
+  })
+
   it("a late always-allow on a renderer ask grants nothing and only takes the card down", async () => {
     resolveApproval.mockReturnValue(false)
     const { ctx, clearApproval } = context()

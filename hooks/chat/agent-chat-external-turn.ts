@@ -743,8 +743,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     let externalSessionWriteError: unknown
     // Streams can arrive before the start RPC returns. Keep the reset
     // pending until the Host acknowledges admission, including on retry.
+    // A Host that cannot reset is refused before sending (audit F2), so an
+    // accepted turn always ran on the session it asked for.
     let remoteRunAccepted = !hostSelection
-    let remoteSessionResetAccepted = false
     let pendingRemoteSessionId: string | undefined
     const persistExternalSession = (nativeId?: string) => {
       if (externalFence?.shouldPersist?.() === false) return
@@ -752,9 +753,6 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         pendingRemoteSessionId = nativeId ?? pendingRemoteSessionId
         return
       }
-      // An older Host accepted the text turn but could not forget. Keep
-      // the one-shot reset pending so upgrading it still starts fresh.
-      if (hostSelection && resetExternalSession && !remoteSessionResetAccepted) return
       const rememberNativeSession = () => {
         if (!nativeId) return
         useAgentRuntimeStore.getState().setSessionExternalLink(sessionId, {
@@ -1433,9 +1431,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             },
             chatSessionId: sessionId,
             ...(resetExternalSession ? { resetExternalSession: true } : {}),
-            onStarted: (sessionReset: boolean) => {
+            onStarted: () => {
               remoteRunAccepted = true
-              remoteSessionResetAccepted = sessionReset
               persistExternalSession(pendingRemoteSessionId)
             },
             workspaceCapture: { runId: chatRunId, assistantMessageId: assistantId },
@@ -1529,7 +1526,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       return true
     }
 
-    if (!result.success) {
+    // The Host completed the turn but frames of it never reached this client
+    // (audit F1). What did arrive is kept and sealed like a reply, marked as an
+    // incomplete failure rather than a success, and never re-issued through a
+    // fallback: the agent has already acted on the Host.
+    const incompleteReply = "failureReason" in result && result.failureReason === "incomplete"
+    if (!result.success && !incompleteReply) {
       await handleExternalFailure(result.error ?? "External agent execution failed")
       return true
     }
@@ -1544,7 +1546,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // fallback below, which would otherwise paint an empty string over
     // the reason. Guarded on there being no text so a turn that
     // recovered and answered is still a success.
-    if (!hasVisibleText && externalErrorDetail) {
+    if (!hasVisibleText && externalErrorDetail && !incompleteReply) {
       await handleExternalFailure(externalErrorDetail)
       return true
     }
@@ -1586,6 +1588,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         startedAt: externalStartedAt,
         completedAt,
         reportedDurationMs: result.duration,
+        ...(incompleteReply ? { finishReason: "error_incomplete_stream" } : {}),
         routing: buildRoutingRunMetadata(sendOptions),
         // The agent that answered, not the conversation's agent mode: the
         // reply header named every Kimi Code turn "Standard".
@@ -1607,12 +1610,17 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // `modelContextWindow`). Without this the turn lands with no usage at
     // all and the context read-out shows an empty window for a session
     // that is anything but.
-    const finalMessages = result.tokenUsage
+    const sealedMessages = result.tokenUsage
       ? attachUsageToLastAssistant(
           withRun,
           externalTokenUsageToUsageInfo(result.tokenUsage) as unknown as Record<string, unknown>
         )
       : withRun
+    // A tool whose result frame was lost would otherwise read as still running
+    // after every reload.
+    const finalMessages = incompleteReply
+      ? closeOpenToolParts(sealedMessages, result.error).messages
+      : sealedMessages
     store.getState().replaceSessionMessages(sessionId, finalMessages)
     chatTurnPerformance.beginFinalPersistence(sessionId)
     await persistMessages(sessionId, finalMessages, externalFence)
@@ -1646,15 +1654,27 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       }
     }
     registry.release(sessionId)
+    if (incompleteReply) {
+      store.getState().setSessionDiagnostic(
+        sessionId,
+        createDiagnostic("externalReplyIncomplete", {
+          source: "external-agent",
+          message: tDiagnostics("code.externalReplyIncomplete.hint"),
+          ...(result.error ? { detail: result.error } : {}),
+          meta: { sessionId, agentId: extAgentId },
+        })
+      )
+    }
     store.getState().setSessionStatus(sessionId, "idle")
-    await finishDirectChatExecutionRun(sessionId, "completed")
-    chatTurnPerformance.finish(sessionId, "completed")
+    await finishDirectChatExecutionRun(sessionId, incompleteReply ? "failed" : "completed")
+    chatTurnPerformance.finish(sessionId, incompleteReply ? "failed" : "completed")
     const durationMs = finishBehaviorTurn(sessionId)
     if (durationMs !== undefined) {
-      void trackEvent("chat.turn.completed", {
+      void trackEvent(incompleteReply ? "chat.turn.failed" : "chat.turn.completed", {
         sessionId,
         provider: "external",
         surface: "chat",
+        ...(incompleteReply ? { errorType: "ExternalReplyIncomplete" } : {}),
         durationMs,
       })
     }

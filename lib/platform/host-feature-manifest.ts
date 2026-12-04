@@ -802,6 +802,11 @@ export function buildLocalHostFeatureManifest({
         // Both Hosts use the shared run service to retire the conversation's
         // retained session before executing a fresh turn.
         "external_agent_run_turn_reset_session",
+        // A capability marker: an active run publishes heartbeat frames on
+        // `external-agent://session-event` (frame `seq` 0, which older
+        // clients discard), so a client may treat their absence as lost
+        // control instead of waiting forever for a terminal frame.
+        "external_agent_run_heartbeat",
       ],
     }
     // Starting the process. Named per operation like its neighbours: a host

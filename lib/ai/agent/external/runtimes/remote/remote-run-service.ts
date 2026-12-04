@@ -17,11 +17,14 @@ import {
  *     caller sent.
  *   - **Execution** is `ExternalAgentManager.execute`, the same call the
  *     desktop Composer makes. A remote turn is not a different product.
- *   - **Delivery** is `publishHostEvent`, which resolves to a Tauri `emit` on
- *     the desktop and to `companion_event_publish` on the brain, then rides the
- *     companion `EventBus` — whose frames already carry a monotonic sequence
- *     and a replay-from-cursor subscription. There is no second event bridge
- *     here because there does not need to be one.
+ *   - **Delivery** is `publishHostEventStrict`, which resolves to a Tauri
+ *     `emit` on the desktop and to `companion_event_publish` on the brain, then
+ *     rides the companion `EventBus` — whose frames already carry a monotonic
+ *     sequence and a replay-from-cursor subscription. There is no second event
+ *     bridge here because there does not need to be one. The bus can only
+ *     replay what reached it, so a frame whose publish fails is retried here,
+ *     an active run heartbeats, and the terminal frame is sent again after the
+ *     run settles (audit F1).
  *
  * What this module genuinely adds is the run's own bookkeeping: which revision
  * is mounted, a per-run sequence so a client can dedupe a replayed frame, one
@@ -32,7 +35,7 @@ import {
 import { z } from "zod"
 import type { ExternalAgentManager } from "../../manager"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { publishHostEvent } from "@/lib/companion/host-event-publisher"
+import { publishHostEventStrict } from "@/lib/companion/host-event-publisher"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type {
   AcpConfigOption,
@@ -44,6 +47,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentImageContent,
   ExternalAgentImageWithheldReason,
+  ExternalAgentTokenUsage,
 } from "@/types/agent/external-agent"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
@@ -72,6 +76,31 @@ export const EXTERNAL_RUN_EVENT_TOPIC = "external-agent://session-event"
  * turn "the user walked away" into "the user consented".
  */
 export const DECISION_TIMEOUT_MS = 120_000
+
+/**
+ * How often an active run tells its client it is still alive.
+ *
+ * A client subscribed to a healthy channel cannot tell a long silent turn from
+ * one whose remaining frames never reached the bus. Advertised as the
+ * `external_agent_run_heartbeat` capability, so only a client that knows a
+ * heartbeat is coming treats its absence as lost control.
+ */
+export const REMOTE_RUN_HEARTBEAT_MS = 10_000
+
+/**
+ * Waits between attempts to publish one frame. A frame that still fails is
+ * given up and becomes a gap the client can see; the frames behind it wait for
+ * the attempts, so the order on the bus holds.
+ */
+export const FRAME_PUBLISH_RETRY_DELAYS_MS: readonly number[] = [250, 1_000, 4_000]
+
+/**
+ * When the terminal frame is published again after the run settled. Same
+ * `seq`, so a client that already has it discards the copy as a replay, and
+ * one whose copy was lost in transit still ends the turn with the Host's own
+ * outcome instead of waiting for a frame that is never coming.
+ */
+export const TERMINAL_RETRANSMIT_DELAYS_MS: readonly number[] = [3_000, 20_000]
 
 export interface RemoteRunRequest {
   runId: string
@@ -208,6 +237,15 @@ export interface RemoteRunFrame {
    * not handed. Like `operationResult`, its `event` is only a carrier.
    */
   attachmentsWithheld?: RemoteAttachmentsWithheldFrame
+  /**
+   * A liveness frame, not part of the turn: the run is still active and every
+   * frame up to `seq` has been published or given up. Sent with frame `seq` 0,
+   * which every client already discards as a replay (a client built before
+   * heartbeats ignores it), so its `event` is only a carrier.
+   */
+  heartbeat?: { seq: number }
+  /** On the terminal frame: the turn's token usage as the Host's manager settled it. */
+  tokenUsage?: ExternalAgentTokenUsage
   /** Bounded ledger identities only. File metadata and bodies remain on the owning Host. */
   workspace?: RemoteRunWorkspace
   workspaceUnavailable?:
@@ -251,6 +289,14 @@ interface PendingDecision {
   options?: AcpPermissionOption[]
   reply?: (response: AcpPermissionResponse) => void
   timer: ReturnType<typeof setTimeout>
+  /**
+   * The answer being handed to the adapter. The decision stays registered
+   * until that succeeds, so a failed hand-over can be answered again; a second
+   * answer waits for this one.
+   */
+  delivering?: Promise<void>
+  /** The expiry came due while an answer was in flight; apply it if that fails. */
+  expireWhenDelivered?: boolean
 }
 
 interface ActiveRun {
@@ -260,6 +306,12 @@ interface ActiveRun {
   revision: string
   deviceId?: string
   seq: number
+  /** The highest `seq` whose publish has finished, delivered or given up. */
+  sentSeq?: number
+  /** Liveness for the client while the run is active. */
+  heartbeat?: ReturnType<typeof setInterval>
+  /** The usage the manager settled the turn with, for the terminal frame. */
+  tokenUsage?: ExternalAgentTokenUsage
   /** Set by whichever path ends the run first; the fence for the rest. */
   settled: boolean
   externalSessionId?: string
@@ -307,9 +359,12 @@ export interface RemoteRunDeps {
   beginPersonalRun: typeof beginRemotePersonalRun
   admit: typeof admitExternalAgentRun
   release: typeof releaseExternalAgentRun
+  /** Rejects when the frame did not reach the bus, so it can be retried. */
   publish: (topic: string, payload: unknown) => Promise<void>
   getManager: () => Promise<ExternalRunManager>
   now: () => number
+  /** Waits between publish retries. */
+  sleep: (ms: number) => Promise<void>
   /**
    * The run's staged images as prompt content, or `null` when any of them no
    * longer resolves for this run and caller (or is not a portable image).
@@ -453,12 +508,17 @@ const defaultDeps: RemoteRunDeps = {
   beginPersonalRun: beginRemotePersonalRun,
   admit: admitExternalAgentRun,
   release: releaseExternalAgentRun,
-  publish: publishHostEvent,
+  publish: publishHostEventStrict,
   getManager: async () => {
     const { getExternalAgentManager } = await import("../../manager")
     return getExternalAgentManager() as unknown as ExternalRunManager
   },
   now: () => Date.now(),
+  sleep: (ms) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      ;(timer as { unref?: () => void }).unref?.()
+    }),
   loadAttachments: async (runId, attachments, callerDeviceId) => {
     const [{ resolveAttachmentRef }, { bytesToBase64, isPortableImageType }] = await Promise.all([
       import("@/lib/db/session-attachment-uploads"),
@@ -568,6 +628,9 @@ export function __setRemoteRunDepsForTests(next: Partial<RemoteRunDeps>): () => 
 /** Test seam — forget every run, decision and mount. */
 export function __resetRemoteRunStateForTests(): void {
   for (const decision of decisions.values()) clearTimeout(decision.timer)
+  for (const run of runs.values()) if (run.heartbeat) clearInterval(run.heartbeat)
+  for (const timer of terminalRetransmits) clearTimeout(timer)
+  terminalRetransmits.clear()
   for (const watch of sessionWatches.values()) {
     clearTimeout(watch.timer)
     watch.unsubscribe()
@@ -593,13 +656,17 @@ export function __resetRemoteRunStateForTests(): void {
  * The sequence is assigned synchronously, but the publish itself is appended
  * to the run's chain rather than started immediately: the bus is reached over
  * a transport that does not promise to deliver two concurrent sends in the
- * order they were made, and the client treats a frame whose `seq` it has
- * already passed as a replay and DROPS it. An overtaken frame would therefore
- * be lost outright, so the ordering has to hold on this side.
+ * order they were made, so the order has to hold on this side.
  *
- * Returns the promise for THIS frame; a rejection is the caller's to handle.
- * The chain itself absorbs the failure so one unpublishable frame does not
- * poison every later one, including the terminal frame.
+ * A failed publish is retried ({@link FRAME_PUBLISH_RETRY_DELAYS_MS}) before
+ * the chain moves on: the bus only replays what reached it, and a frame lost
+ * here is a hole in the reply, or, for the terminal frame, a turn that never
+ * ends on the client.
+ *
+ * Returns the promise for THIS frame; a rejection (every attempt failed) is
+ * the caller's to handle. The chain itself absorbs the failure so one
+ * unpublishable frame does not poison every later one, including the terminal
+ * frame.
  */
 function emit(
   run: ActiveRun,
@@ -609,8 +676,22 @@ function emit(
   operationResult?: RemoteRunFrame["operationResult"],
   attachmentsWithheld?: RemoteRunFrame["attachmentsWithheld"]
 ): Promise<void> {
+  return publishInOrder(
+    run,
+    nextFrame(run, event, terminal, error, operationResult, attachmentsWithheld)
+  )
+}
+
+function nextFrame(
+  run: ActiveRun,
+  event: ExternalAgentEvent,
+  terminal?: RemoteRunFrame["terminal"],
+  error?: string,
+  operationResult?: RemoteRunFrame["operationResult"],
+  attachmentsWithheld?: RemoteRunFrame["attachmentsWithheld"]
+): RemoteRunFrame {
   run.seq += 1
-  const frame: RemoteRunFrame = {
+  return {
     runId: run.runId,
     chatSessionId: run.chatSessionId,
     seq: run.seq,
@@ -619,6 +700,7 @@ function emit(
     ...(error ? { error } : {}),
     ...(operationResult ? { operationResult } : {}),
     ...(attachmentsWithheld ? { attachmentsWithheld } : {}),
+    ...(terminal && run.tokenUsage ? { tokenUsage: run.tokenUsage } : {}),
     ...(terminal && run.workspace && !run.workspaceUnavailable
       ? {
           workspace: {
@@ -631,9 +713,76 @@ function emit(
       ? { workspaceUnavailable: run.workspaceUnavailable }
       : {}),
   }
-  const published = run.publishing.then(() => deps.publish(EXTERNAL_RUN_EVENT_TOPIC, frame))
+}
+
+function publishInOrder(run: ActiveRun, frame: RemoteRunFrame): Promise<void> {
+  const published = run.publishing.then(() =>
+    publishFrame(frame).finally(() => {
+      run.sentSeq = Math.max(run.sentSeq ?? 0, frame.seq)
+    })
+  )
   run.publishing = published.catch(() => undefined)
   return published
+}
+
+async function publishFrame(frame: RemoteRunFrame): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await deps.publish(EXTERNAL_RUN_EVENT_TOPIC, frame)
+      return
+    } catch (error) {
+      const delay = FRAME_PUBLISH_RETRY_DELAYS_MS[attempt]
+      if (delay === undefined) throw error
+      await deps.sleep(delay)
+    }
+  }
+}
+
+/**
+ * Tell the client, every {@link REMOTE_RUN_HEARTBEAT_MS}, that this run is
+ * still active and how far its frames have gone. Outside the publish chain on
+ * purpose: a heartbeat is about the publish path being alive, and one stuck
+ * behind a retrying frame would say nothing new. One in flight at a time.
+ */
+function startHeartbeat(run: ActiveRun): void {
+  let inFlight = false
+  const timer = setInterval(() => {
+    if (run.settled) {
+      clearInterval(timer)
+      return
+    }
+    if (inFlight) return
+    inFlight = true
+    const frame: RemoteRunFrame = {
+      runId: run.runId,
+      chatSessionId: run.chatSessionId,
+      seq: 0,
+      heartbeat: { seq: run.sentSeq ?? 0 },
+      event: { type: "progress", timestamp: new Date(deps.now()), message: "", progress: 0 },
+    }
+    void deps
+      .publish(EXTERNAL_RUN_EVENT_TOPIC, frame)
+      .catch(() => undefined)
+      .finally(() => {
+        inFlight = false
+      })
+  }, REMOTE_RUN_HEARTBEAT_MS)
+  // A brain must be able to exit with a run's timer pending.
+  ;(timer as { unref?: () => void }).unref?.()
+  run.heartbeat = timer
+}
+
+const terminalRetransmits = new Set<ReturnType<typeof setTimeout>>()
+
+function retransmitTerminal(frame: RemoteRunFrame): void {
+  for (const delay of TERMINAL_RETRANSMIT_DELAYS_MS) {
+    const timer = setTimeout(() => {
+      terminalRetransmits.delete(timer)
+      void deps.publish(EXTERNAL_RUN_EVENT_TOPIC, frame).catch(() => undefined)
+    }, delay)
+    ;(timer as { unref?: () => void }).unref?.()
+    terminalRetransmits.add(timer)
+  }
 }
 
 /**
@@ -726,6 +875,7 @@ async function settle(
 ): Promise<void> {
   if (run.settled) return
   run.settled = true
+  if (run.heartbeat) clearInterval(run.heartbeat)
   releaseDecisionsForRun(run.runId, "abandoned")
   runs.delete(run.runId)
   try {
@@ -746,7 +896,7 @@ async function settle(
     // The adapter emits one only on the paths it knows about — a thrown
     // execute, an abort and a dropped connection all end the turn without it —
     // so the client would otherwise have to infer the ending from silence.
-    await emit(
+    const frame = nextFrame(
       run,
       {
         type: "session_end",
@@ -758,6 +908,11 @@ async function settle(
       finalTerminal,
       finalError
     )
+    const published = publishInOrder(run, frame)
+    // After the first attempt has finished, so a copy never overtakes the
+    // frames queued ahead of the original.
+    void published.catch(() => undefined).finally(() => retransmitTerminal(frame))
+    await published
   } finally {
     await deps.release(run.runId)
   }
@@ -826,6 +981,14 @@ function releaseDecisionsForRun(runId: string, _reason: "abandoned"): void {
 
 /** The answer sent when nobody answered. Deny, never allow. See the constant. */
 async function expireDecision(id: string): Promise<void> {
+  const held = decisions.get(id)
+  if (!held) return
+  // An answer is on its way to the adapter. If it lands, this expiry is moot;
+  // if it fails, the deny is applied then (see `resolveRemoteDecision`).
+  if (held.delivering) {
+    held.expireWhenDelivered = true
+    return
+  }
   const decision = forget(id)
   if (!decision) return
   const manager = await deps.getManager()
@@ -860,6 +1023,12 @@ export type ResolveDecisionOutcome =
  * than the one the question was addressed to. Both are `resolved: false` rather
  * than a throw: neither is an error on the host, and the client needs to tell
  * them apart to know whether to re-read or to give up.
+ *
+ * The question is forgotten only once the adapter has taken the answer. A
+ * hand-over that throws leaves it registered, its expiry still running, so the
+ * client's retry reaches the agent instead of `unknown` while the agent keeps
+ * waiting (audit F3). A second answer arriving meanwhile waits for the first:
+ * if that one lands, the second is `unknown`; if it fails, the second is tried.
  */
 export async function resolveRemoteDecision(input: {
   decisionId: string
@@ -867,7 +1036,11 @@ export async function resolveRemoteDecision(input: {
   decision?: ApprovalDecision
   elicitation?: AcpElicitationResponse
 }): Promise<ResolveDecisionOutcome> {
-  const held = decisions.get(input.decisionId)
+  let held = decisions.get(input.decisionId)
+  while (held?.delivering) {
+    await held.delivering.catch(() => undefined)
+    held = decisions.get(input.decisionId)
+  }
   if (!held) return { resolved: false, reason: "unknown" }
   if (held.deviceId && input.callerDeviceId !== held.deviceId) {
     // Deliberately left pending: the rightful device may still answer, and
@@ -875,7 +1048,27 @@ export async function resolveRemoteDecision(input: {
     return { resolved: false, reason: "wrong-device" }
   }
 
+  const pending = held
+  const delivery = deliverDecision(pending, input)
+  pending.delivering = delivery
+  try {
+    await delivery
+  } catch (error) {
+    pending.delivering = undefined
+    if (pending.expireWhenDelivered) {
+      pending.expireWhenDelivered = false
+      await expireDecision(input.decisionId)
+    }
+    throw error
+  }
   forget(input.decisionId)
+  return { resolved: true }
+}
+
+async function deliverDecision(
+  held: PendingDecision,
+  input: { decision?: ApprovalDecision; elicitation?: AcpElicitationResponse }
+): Promise<void> {
   const manager = await deps.getManager()
   if (held.kind === "permission") {
     const decision: ApprovalDecision = input.decision ?? "deny"
@@ -893,7 +1086,6 @@ export async function resolveRemoteDecision(input: {
       requestId: held.responseRequestId,
     })
   }
-  return { resolved: true }
 }
 
 // ---------------------------------------------------------------------------
@@ -1002,6 +1194,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     workspacePending: true,
   }
   runs.set(run.runId, run)
+  startHeartbeat(run)
 
   // Not awaited: the RPC answers "accepted" and the turn streams.
   //
@@ -1136,6 +1329,10 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
           revision: request.stamp.revision,
         })
       }
+      // The manager's settled figure rides the terminal frame, so a client that
+      // lost a usage frame still books what the turn cost.
+      const settledUsage = (result as { tokenUsage?: ExternalAgentTokenUsage } | null)?.tokenUsage
+      if (settledUsage) run.tokenUsage = settledUsage
       await reportSessionModels(run, manager)
       // The manager reports a turn the agent could not run (not connected,
       // refused, crashed mid-turn) as a result, not a throw. Settling that as

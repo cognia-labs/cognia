@@ -1220,6 +1220,9 @@ export async function respondAcpFleetQuestion(
   const pending = pendingDecisions.get(requestId)
   if (!pending) return false
   const manager = await resolveManager()
+  // An elicitation a paired Host already expired is taken down like an
+  // answered one, but reported as not applied.
+  let applied = true
   try {
     if (pending.kind === "elicitation") {
       const content = elicitationContent(pending, selections)
@@ -1230,7 +1233,7 @@ export async function respondAcpFleetQuestion(
         content,
       }
       const storeEntry = findElicitationEntry(pending.request.id)
-      await deliverExternalElicitation(
+      applied = await deliverExternalElicitation(
         storeEntry ?? {
           agentId: pending.agentId,
           chatSessionId: pending.sessionId
@@ -1276,7 +1279,7 @@ export async function respondAcpFleetQuestion(
       }
     }
     emit()
-    return true
+    return applied
   } catch {
     return false
   }
@@ -1290,10 +1293,11 @@ export async function rejectAcpFleetQuestion(requestId: string): Promise<boolean
   const pending = pendingDecisions.get(requestId)
   if (!pending) return false
   const manager = await resolveManager()
+  let applied = true
   try {
     if (pending.kind === "elicitation") {
       const storeEntry = findElicitationEntry(pending.request.id)
-      await deliverExternalElicitation(
+      applied = await deliverExternalElicitation(
         storeEntry ?? {
           agentId: pending.agentId,
           chatSessionId: pending.sessionId
@@ -1328,7 +1332,7 @@ export async function rejectAcpFleetQuestion(requestId: string): Promise<boolean
       }
     }
     emit()
-    return true
+    return applied
   } catch {
     return false
   }
