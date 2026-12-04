@@ -46,7 +46,20 @@ import { MediaGrantEditor } from "./media-grant-editor"
 import type { MediaModelGrant } from "@/lib/connectors/media-model-gate"
 import { updateAdapterConfigSection, type AdapterInstancePatch } from "@/lib/db/adapter-instances"
 import { getDb } from "@/lib/db/schema"
-import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
+import {
+  confirmQQGroupLink,
+  findCandidateUnionGroups,
+  listConfirmedQQGroupLinks,
+  unlinkQQGroupLink,
+  type CandidateQQGroupLink,
+} from "@/lib/connectors/adapters/qq-official/group-links"
+import type {
+  AdapterInstanceRow,
+  ConversationOverrideRow,
+  GroupAutoSpeakPolicy,
+  QQGroupLinkRecord,
+} from "@/lib/db/connector-types"
 import type {
   ActiveRunDispatchMode,
   ConnectorMode,
@@ -134,6 +147,20 @@ function parseSlaMinutes(buffer: string): number | undefined {
 function parseActivationTtlMs(buffer: string): number | undefined {
   const hours = Number(buffer.trim())
   return Number.isFinite(hours) && hours > 0 ? Math.round(hours * 3_600_000) : undefined
+}
+
+function parsePositiveInt(buffer: string): number | undefined {
+  const trimmed = buffer.trim()
+  if (!trimmed) return undefined
+  const n = Number(trimmed)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
+}
+
+function parseKeywordList(buffer: string): string[] {
+  return buffer
+    .split(/[\n,，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
 }
 
 export interface ConversationOverrideFormProps {
@@ -355,6 +382,120 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     [platform],
     EMPTY_ADAPTERS
   )
+  const conversationState = useLiveQuery(
+    () =>
+      typeof window === "undefined"
+        ? Promise.resolve(undefined)
+        : getConnectorConversationState(conversationKey).catch(() => undefined),
+    [conversationKey]
+  )
+  const isQQOfficial = platform === "qq-official"
+  const isPrivateChat = conversationState?.deliveryTarget?.address.scopeKind === "private"
+  const showGroupControls = !isPrivateChat
+
+  // Per-group auto-speak controls (QQ-08, platform-neutral).
+  const [autoSpeakEnabled, setAutoSpeakEnabled] = useState(
+    initialRow?.groupAutoSpeak?.enabled === true
+  )
+  const [autoSpeakIgnoreBots, setAutoSpeakIgnoreBots] = useState(
+    initialRow?.groupAutoSpeak?.ignoreBots !== false
+  )
+  const [autoSpeakMinChars, setAutoSpeakMinChars] = useState(
+    initialRow?.groupAutoSpeak?.minChars != null ? String(initialRow.groupAutoSpeak.minChars) : ""
+  )
+  const [autoSpeakCooldownSecs, setAutoSpeakCooldownSecs] = useState(
+    initialRow?.groupAutoSpeak?.cooldownSecs != null
+      ? String(initialRow.groupAutoSpeak.cooldownSecs)
+      : ""
+  )
+  const [autoSpeakMaxPerMinute, setAutoSpeakMaxPerMinute] = useState(
+    initialRow?.groupAutoSpeak?.maxPerMinute != null
+      ? String(initialRow.groupAutoSpeak.maxPerMinute)
+      : ""
+  )
+  const [autoSpeakAllowKeywords, setAutoSpeakAllowKeywords] = useState(
+    (initialRow?.groupAutoSpeak?.allowKeywords ?? []).join(", ")
+  )
+  const [autoSpeakBlockKeywords, setAutoSpeakBlockKeywords] = useState(
+    (initialRow?.groupAutoSpeak?.blockKeywords ?? []).join(", ")
+  )
+
+  // QQ developer-admin 50-reply passive opt-in (QQ-02).
+  const [qqDeveloperAdminGroup, setQqDeveloperAdminGroup] = useState(
+    initialRow?.qqDeveloperAdminGroup === true
+  )
+
+  // Operator-confirmed cross-app QQ union_group_openid links (QQ-12).
+  const [qqLinkRevision, setQqLinkRevision] = useState(0)
+  const [qqLinkBusyKey, setQqLinkBusyKey] = useState<string | null>(null)
+  const [qqLinkError, setQqLinkError] = useState<string | null>(null)
+  const qqGroupLinkData = useLiveQuery<{
+    candidates: CandidateQQGroupLink[]
+    confirmed: QQGroupLinkRecord[]
+  }>(
+    async () => {
+      if (typeof window === "undefined" || !isQQOfficial || isPrivateChat) {
+        return { candidates: [], confirmed: [] }
+      }
+      const [candidates, confirmed] = await Promise.all([
+        findCandidateUnionGroups(conversationKey).catch(() => []),
+        listConfirmedQQGroupLinks(conversationKey).catch(() => []),
+      ])
+      return { candidates, confirmed }
+    },
+    [
+      conversationKey,
+      isQQOfficial,
+      isPrivateChat,
+      conversationState?.qqUnionGroupOpenId,
+      qqLinkRevision,
+    ],
+    { candidates: [], confirmed: [] }
+  )
+
+  const handleConfirmQQGroupLink = async (candidate: CandidateQQGroupLink) => {
+    setQqLinkBusyKey(candidate.conversationKey)
+    setQqLinkError(null)
+    try {
+      await confirmQQGroupLink({
+        primaryConversationKey: conversationKey,
+        linkedConversationKey: candidate.conversationKey,
+        unionGroupOpenId: candidate.unionGroupOpenId,
+        confirmedBy: "operator",
+      })
+      setQqLinkRevision((n) => n + 1)
+    } catch (err) {
+      setQqLinkError(
+        t("fields.qqGroupLinks.actionFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      )
+    } finally {
+      setQqLinkBusyKey(null)
+    }
+  }
+
+  const handleUnlinkQQGroupLink = async (link: QQGroupLinkRecord) => {
+    const peerKey =
+      link.primaryConversationKey === conversationKey
+        ? link.linkedConversationKey
+        : link.primaryConversationKey
+    setQqLinkBusyKey(peerKey)
+    setQqLinkError(null)
+    try {
+      await unlinkQQGroupLink(link.primaryConversationKey, link.linkedConversationKey)
+      setQqLinkRevision((n) => n + 1)
+    } catch (err) {
+      setQqLinkError(
+        t("fields.qqGroupLinks.actionFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      )
+    } finally {
+      setQqLinkBusyKey(null)
+    }
+  }
+
   const [saving, setSaving] = useState(false)
 
   // Quiet hours — toggle + three inputs. The "enabled" boolean tracks
@@ -499,6 +640,32 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
           // `undefined` clears the override, which is what "inherit everything"
           // means; `resolveBinding` reads an absent or empty partial the same way.
           trigger,
+          groupAutoSpeak: (() => {
+            if (!autoSpeakEnabled) return undefined
+            const minChars = parsePositiveInt(autoSpeakMinChars)
+            const cooldownSecs = parsePositiveInt(autoSpeakCooldownSecs)
+            const maxPerMinute = parsePositiveInt(autoSpeakMaxPerMinute)
+            const allowKeywords = parseKeywordList(autoSpeakAllowKeywords)
+            const blockKeywords = parseKeywordList(autoSpeakBlockKeywords)
+            const policy: GroupAutoSpeakPolicy = {
+              enabled: true,
+              ignoreBots: autoSpeakIgnoreBots,
+              ...(minChars !== undefined ? { minChars } : {}),
+              ...(cooldownSecs !== undefined ? { cooldownSecs } : {}),
+              ...(maxPerMinute !== undefined ? { maxPerMinute } : {}),
+              ...(allowKeywords.length > 0 ? { allowKeywords } : {}),
+              ...(blockKeywords.length > 0 ? { blockKeywords } : {}),
+              ...(initialRow?.groupAutoSpeak?.selectiveAbstention
+                ? { selectiveAbstention: true }
+                : {}),
+            }
+            return policy
+          })(),
+          qqDeveloperAdminGroup: isQQOfficial
+            ? qqDeveloperAdminGroup
+              ? true
+              : undefined
+            : initialRow?.qqDeveloperAdminGroup,
         },
       })
       await mutateConversationOverride({
@@ -748,6 +915,245 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                     </div>
                   )}
                 </div>
+
+                {(showGroupControls || Boolean(initialRow?.groupAutoSpeak)) && (
+                  <div className="space-y-3 border-b pb-5" data-testid="conv-override-auto-speak">
+                    <div className="flex items-start gap-3">
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <Label
+                            htmlFor="conv-override-auto-speak-enabled"
+                            className="cursor-pointer"
+                          >
+                            {t("fields.groupAutoSpeak.enableLabel")}
+                          </Label>
+                          <Switch
+                            id="conv-override-auto-speak-enabled"
+                            checked={autoSpeakEnabled}
+                            onCheckedChange={setAutoSpeakEnabled}
+                            data-testid="conv-override-auto-speak-enabled"
+                          />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t("fields.groupAutoSpeak.enableHelp")}
+                        </p>
+                      </div>
+                    </div>
+                    {autoSpeakEnabled && (
+                      <div className="space-y-3 rounded-md border bg-muted/20 p-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <Label
+                            htmlFor="conv-override-auto-speak-ignore-bots"
+                            className="cursor-pointer text-xs"
+                          >
+                            {t("fields.groupAutoSpeak.ignoreBotsLabel")}
+                          </Label>
+                          <Switch
+                            id="conv-override-auto-speak-ignore-bots"
+                            checked={autoSpeakIgnoreBots}
+                            onCheckedChange={setAutoSpeakIgnoreBots}
+                            data-testid="conv-override-auto-speak-ignore-bots"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label htmlFor="conv-override-auto-speak-min-chars" className="text-xs">
+                              {t("fields.groupAutoSpeak.minCharsLabel")}
+                            </Label>
+                            <Input
+                              id="conv-override-auto-speak-min-chars"
+                              type="number"
+                              min={1}
+                              inputMode="numeric"
+                              value={autoSpeakMinChars}
+                              placeholder={t("fields.groupAutoSpeak.minCharsPlaceholder")}
+                              onChange={(e) => setAutoSpeakMinChars(e.target.value)}
+                              data-testid="conv-override-auto-speak-min-chars"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="conv-override-auto-speak-cooldown" className="text-xs">
+                              {t("fields.groupAutoSpeak.cooldownSecsLabel")}
+                            </Label>
+                            <Input
+                              id="conv-override-auto-speak-cooldown"
+                              type="number"
+                              min={1}
+                              inputMode="numeric"
+                              value={autoSpeakCooldownSecs}
+                              placeholder={t("fields.groupAutoSpeak.cooldownSecsPlaceholder")}
+                              onChange={(e) => setAutoSpeakCooldownSecs(e.target.value)}
+                              data-testid="conv-override-auto-speak-cooldown"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label
+                              htmlFor="conv-override-auto-speak-max-per-min"
+                              className="text-xs"
+                            >
+                              {t("fields.groupAutoSpeak.maxPerMinuteLabel")}
+                            </Label>
+                            <Input
+                              id="conv-override-auto-speak-max-per-min"
+                              type="number"
+                              min={1}
+                              inputMode="numeric"
+                              value={autoSpeakMaxPerMinute}
+                              placeholder={t("fields.groupAutoSpeak.maxPerMinutePlaceholder")}
+                              onChange={(e) => setAutoSpeakMaxPerMinute(e.target.value)}
+                              data-testid="conv-override-auto-speak-max-per-min"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <Label htmlFor="conv-override-auto-speak-allow" className="text-xs">
+                              {t("fields.groupAutoSpeak.allowKeywordsLabel")}
+                            </Label>
+                            <Input
+                              id="conv-override-auto-speak-allow"
+                              value={autoSpeakAllowKeywords}
+                              placeholder={t("fields.groupAutoSpeak.allowKeywordsPlaceholder")}
+                              onChange={(e) => setAutoSpeakAllowKeywords(e.target.value)}
+                              data-testid="conv-override-auto-speak-allow"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="conv-override-auto-speak-block" className="text-xs">
+                              {t("fields.groupAutoSpeak.blockKeywordsLabel")}
+                            </Label>
+                            <Input
+                              id="conv-override-auto-speak-block"
+                              value={autoSpeakBlockKeywords}
+                              placeholder={t("fields.groupAutoSpeak.blockKeywordsPlaceholder")}
+                              onChange={(e) => setAutoSpeakBlockKeywords(e.target.value)}
+                              data-testid="conv-override-auto-speak-block"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isQQOfficial &&
+                  (showGroupControls || initialRow?.qqDeveloperAdminGroup !== undefined) && (
+                    <div className="flex items-start gap-3 border-b pb-5">
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="conv-override-qq-dev-admin" className="cursor-pointer">
+                            {t("fields.qqDeveloperAdminGroup.label")}
+                          </Label>
+                          <Switch
+                            id="conv-override-qq-dev-admin"
+                            checked={qqDeveloperAdminGroup}
+                            onCheckedChange={setQqDeveloperAdminGroup}
+                            data-testid="conv-override-qq-dev-admin"
+                          />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t("fields.qqDeveloperAdminGroup.help")}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                {isQQOfficial &&
+                  showGroupControls &&
+                  (Boolean(conversationState?.qqUnionGroupOpenId) ||
+                    qqGroupLinkData.confirmed.length > 0) && (
+                    <div
+                      className="space-y-3 border-b pb-5"
+                      data-testid="conv-override-qq-group-links"
+                    >
+                      <div className="space-y-1">
+                        <h4 className="text-sm font-medium">{t("fields.qqGroupLinks.title")}</h4>
+                        {conversationState?.qqUnionGroupOpenId && (
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {t("fields.qqGroupLinks.unionIdLabel", {
+                              id: conversationState.qqUnionGroupOpenId,
+                            })}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {t("fields.qqGroupLinks.isolationHint")}
+                        </p>
+                      </div>
+                      {qqLinkError && (
+                        <Alert variant="destructive">
+                          <AlertDescription className="text-xs">{qqLinkError}</AlertDescription>
+                        </Alert>
+                      )}
+                      {qqGroupLinkData.confirmed.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium">
+                            {t("fields.qqGroupLinks.confirmedHeading")}
+                          </p>
+                          <ul className="space-y-1.5">
+                            {qqGroupLinkData.confirmed.map((link) => {
+                              const peerKey =
+                                link.primaryConversationKey === conversationKey
+                                  ? link.linkedConversationKey
+                                  : link.primaryConversationKey
+                              return (
+                                <li
+                                  key={peerKey}
+                                  className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                                  data-testid={`qq-group-link-confirmed-${peerKey}`}
+                                >
+                                  <span className="truncate font-mono">{peerKey}</span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={qqLinkBusyKey === peerKey}
+                                    onClick={() => handleUnlinkQQGroupLink(link)}
+                                  >
+                                    {t("fields.qqGroupLinks.unlinkAction")}
+                                  </Button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                      {qqGroupLinkData.candidates.filter((c) => !c.alreadyLinked).length > 0 ? (
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium">
+                            {t("fields.qqGroupLinks.candidatesHeading")}
+                          </p>
+                          <ul className="space-y-1.5">
+                            {qqGroupLinkData.candidates
+                              .filter((c) => !c.alreadyLinked)
+                              .map((candidate) => (
+                                <li
+                                  key={candidate.conversationKey}
+                                  className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                                  data-testid={`qq-group-link-candidate-${candidate.conversationKey}`}
+                                >
+                                  <span className="truncate font-mono">
+                                    {candidate.conversationKey}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={qqLinkBusyKey === candidate.conversationKey}
+                                    onClick={() => handleConfirmQQGroupLink(candidate)}
+                                  >
+                                    {t("fields.qqGroupLinks.confirmAction")}
+                                  </Button>
+                                </li>
+                              ))}
+                          </ul>
+                        </div>
+                      ) : qqGroupLinkData.confirmed.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t("fields.qqGroupLinks.noCandidates")}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
               </>
             ),
           },

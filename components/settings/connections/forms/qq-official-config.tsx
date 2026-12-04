@@ -11,7 +11,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { CheckCircle2Icon, LoaderIcon, XCircleIcon } from "lucide-react"
+import { CheckCircle2Icon, InfoIcon, LoaderIcon, XCircleIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
@@ -25,6 +25,7 @@ import { getQQAccessToken, getQQGatewayUrl } from "@/lib/connectors/adapters/qq-
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
+import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
 import { WebhookUrlCard } from "./shared/webhook-url-card"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
@@ -99,6 +100,7 @@ export function QQOfficialConfigDialog({
 
   const reach = useConnectorControlReach()
   const ingress = useConnectorIngress()
+  const adapterHealth = useAdapterHealth(open && transportMode === "webhook" && row ? row.id : null)
   // This form has offered a webhook radio since it shipped and never told the
   // operator where to point it, so choosing webhook here produced a bot that
   // could not receive anything and gave no clue why.
@@ -409,14 +411,100 @@ export function QQOfficialConfigDialog({
           </div>
         </div>
         {transportMode === "webhook" && (
-          <WebhookUrlCard
-            ingress={ingress}
-            webhookPath={webhookPath}
-            namespace="settings.connections.qqOfficial"
-            testIdPrefix="qq"
-            onCopy={handleCopyWebhookUrl}
-            consoleUrl="https://q.qq.com/qqbot"
-          />
+          <div className="space-y-3">
+            <WebhookUrlCard
+              ingress={ingress}
+              webhookPath={webhookPath}
+              namespace="settings.connections.qqOfficial"
+              testIdPrefix="qq"
+              onCopy={handleCopyWebhookUrl}
+              consoleUrl="https://q.qq.com/qqbot"
+            />
+            <div
+              className="rounded-md border bg-muted/30 px-3 py-2.5 text-xs"
+              data-testid="qq-webhook-readiness"
+            >
+              <div className="mb-1.5 flex items-center gap-1.5 font-medium text-foreground">
+                <InfoIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span>{t("webhookReadinessTitle")}</span>
+              </div>
+              <ul className="space-y-1 text-muted-foreground">
+                <li
+                  data-testid="qq-webhook-readiness-credentials"
+                  data-status={
+                    testResult === null ? "unverified" : testResult.ok ? "ready" : "error"
+                  }
+                >
+                  <span className="font-medium text-foreground">
+                    {t("webhookReadinessCredentialsLabel")}:{" "}
+                  </span>
+                  {testResult === null
+                    ? t("webhookReadinessCredentialsUnverified")
+                    : testResult.ok
+                      ? t("webhookReadinessCredentialsVerified")
+                      : t("webhookReadinessCredentialsFailed")}
+                </li>
+                <li
+                  data-testid="qq-webhook-readiness-ingress"
+                  data-status={
+                    !row
+                      ? "pending"
+                      : ingress.loading
+                        ? "loading"
+                        : webhookPath && ingress.base
+                          ? "ready"
+                          : "unavailable"
+                  }
+                >
+                  <span className="font-medium text-foreground">
+                    {t("webhookReadinessIngressLabel")}:{" "}
+                  </span>
+                  {!row
+                    ? t("webhookReadinessIngressSaveFirst")
+                    : ingress.loading
+                      ? t("webhookReadinessIngressLoading")
+                      : webhookPath && ingress.base
+                        ? t("webhookReadinessIngressReady")
+                        : t("webhookReadinessIngressUnavailable")}
+                </li>
+                <li
+                  data-testid="qq-webhook-readiness-runtime"
+                  data-status={
+                    !row
+                      ? "pending"
+                      : adapterHealth.reauthRequired
+                        ? "error"
+                        : adapterHealth.current.state === "down" ||
+                            adapterHealth.current.state === "degraded"
+                          ? "error"
+                          : adapterHealth.lastOk
+                            ? "ready"
+                            : adapterHealth.current.state === "running"
+                              ? "awaiting"
+                              : "unknown"
+                  }
+                >
+                  <span className="font-medium text-foreground">
+                    {t("webhookReadinessRuntimeLabel")}:{" "}
+                  </span>
+                  {!row
+                    ? t("webhookReadinessRuntimeNotCreated")
+                    : adapterHealth.reauthRequired
+                      ? t("webhookReadinessRuntimeReauth")
+                      : adapterHealth.current.state === "down" ||
+                          adapterHealth.current.state === "degraded"
+                        ? t("webhookReadinessRuntimeDegraded")
+                        : adapterHealth.lastOk
+                          ? t("webhookReadinessRuntimeObserved", {
+                              at: new Date(adapterHealth.lastOk.at).toLocaleString(),
+                            })
+                          : adapterHealth.current.state === "running"
+                            ? t("webhookReadinessRuntimeAwaitingEvent")
+                            : t("webhookReadinessRuntimeUnknown")}
+                </li>
+              </ul>
+            </div>
+          </div>
         )}
       </div>
     ),

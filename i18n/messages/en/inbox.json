@@ -522,7 +522,38 @@
       "promoteConfirmTitle": "Promote to adapter defaults?",
       "promoteConfirmAction": "Promote",
       "promotePermissionTitle": "This affects other conversations",
-      "promotePermissionAction": "Promote anyway"
+      "promotePermissionAction": "Promote anyway",
+      "groupAutoSpeak": {
+        "title": "Group auto-speak filters",
+        "enableLabel": "Filter unmentioned group messages",
+        "enableHelp": "Applies noise filters, cooldown, and per-minute rate limits to unmentioned messages when auto-reply is active. Direct @mentions and replies to the bot always bypass these filters.",
+        "ignoreBotsLabel": "Ignore messages from other bots",
+        "minCharsLabel": "Minimum characters",
+        "minCharsPlaceholder": "e.g. 4",
+        "cooldownSecsLabel": "Cooldown (seconds)",
+        "cooldownSecsPlaceholder": "e.g. 30",
+        "maxPerMinuteLabel": "Max replies per minute",
+        "maxPerMinutePlaceholder": "e.g. 3",
+        "allowKeywordsLabel": "Allow keywords (comma-separated)",
+        "allowKeywordsPlaceholder": "e.g. deploy, alert, help",
+        "blockKeywordsLabel": "Block keywords (comma-separated)",
+        "blockKeywordsPlaceholder": "e.g. spam, test"
+      },
+      "qqDeveloperAdminGroup": {
+        "label": "QQ developer-admin group (50 passive replies)",
+        "help": "Enable only when the QQ bot developer or account administrator is the owner or an administrator of this group. Lifts the per-message passive reply cap from 5 to 50 within the 60-minute window."
+      },
+      "qqGroupLinks": {
+        "title": "Cross-app QQ group links",
+        "unionIdLabel": "Observed union_group_openid: {id}",
+        "isolationHint": "Confirmed links are observational only — routing keys, passive quotas, and overrides stay strictly isolated per QQ bot app.",
+        "candidatesHeading": "Candidate groups on other QQ bots",
+        "confirmedHeading": "Confirmed linked groups",
+        "confirmAction": "Confirm link",
+        "unlinkAction": "Unlink",
+        "noCandidates": "No other QQ bot apps have observed this union_group_openid yet.",
+        "actionFailed": "Could not update QQ group link: {error}"
+      }
     },
     "gearAria": "Open per-conversation override settings",
     "mediaGrant": {

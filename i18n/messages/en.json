@@ -25155,6 +25155,22 @@
         "dispatchMode": {
           "label": "Dispatch mode"
         },
+        "groupAutoSpeak": {
+          "allowKeywordsLabel": "Allow keywords (comma-separated)",
+          "allowKeywordsPlaceholder": "e.g. deploy, alert, help",
+          "blockKeywordsLabel": "Block keywords (comma-separated)",
+          "blockKeywordsPlaceholder": "e.g. spam, test",
+          "cooldownSecsLabel": "Cooldown (seconds)",
+          "cooldownSecsPlaceholder": "e.g. 30",
+          "enableHelp": "Applies noise filters, cooldown, and per-minute rate limits to unmentioned messages when auto-reply is active. Direct @mentions and replies to the bot always bypass these filters.",
+          "enableLabel": "Filter unmentioned group messages",
+          "ignoreBotsLabel": "Ignore messages from other bots",
+          "maxPerMinuteLabel": "Max replies per minute",
+          "maxPerMinutePlaceholder": "e.g. 3",
+          "minCharsLabel": "Minimum characters",
+          "minCharsPlaceholder": "e.g. 4",
+          "title": "Group auto-speak filters"
+        },
         "liveActivity": "Live activity card",
         "liveActivityHint": "Show a live progress card in chat while the assistant is working (tool count, elapsed time, current action, file edits). On by default; turn off for noisy channels.",
         "memberVoices": {
@@ -25207,6 +25223,21 @@
         "providerModelOverride": "Provider and model",
         "providerOverride": "Provider override",
         "providerOverridePlaceholder": "anthropic",
+        "qqDeveloperAdminGroup": {
+          "help": "Enable only when the QQ bot developer or account administrator is the owner or an administrator of this group. Lifts the per-message passive reply cap from 5 to 50 within the 60-minute window.",
+          "label": "QQ developer-admin group (50 passive replies)"
+        },
+        "qqGroupLinks": {
+          "actionFailed": "Could not update QQ group link: {error}",
+          "candidatesHeading": "Candidate groups on other QQ bots",
+          "confirmAction": "Confirm link",
+          "confirmedHeading": "Confirmed linked groups",
+          "isolationHint": "Confirmed links are observational only — routing keys, passive quotas, and overrides stay strictly isolated per QQ bot app.",
+          "noCandidates": "No other QQ bot apps have observed this union_group_openid yet.",
+          "title": "Cross-app QQ group links",
+          "unionIdLabel": "Observed union_group_openid: {id}",
+          "unlinkAction": "Unlink"
+        },
         "quietHours": {
           "enabled": "Per-conversation quiet hours",
           "from": "From",
@@ -52874,6 +52905,23 @@
         "transportLabel": "Inbound transport",
         "transportWebhook": "HTTPS webhook",
         "transportWebhookHelp": "Receive events at this adapter's registered callback URL.",
+        "webhookReadinessCredentialsFailed": "Credential verification failed — recheck App ID and Client Secret.",
+        "webhookReadinessCredentialsLabel": "App credentials",
+        "webhookReadinessCredentialsUnverified": "Not tested in this session — test credentials to verify token issuance.",
+        "webhookReadinessCredentialsVerified": "Token issuance verified (does not prove inbound callback delivery).",
+        "webhookReadinessIngressLabel": "Callback URL",
+        "webhookReadinessIngressLoading": "Checking public ingress status…",
+        "webhookReadinessIngressReady": "Callback URL is ready to register in the QQ Bot console.",
+        "webhookReadinessIngressSaveFirst": "Save this connector first to generate its callback URL.",
+        "webhookReadinessIngressUnavailable": "Public HTTPS endpoint unavailable — start a tunnel or configure a public origin.",
+        "webhookReadinessRuntimeAwaitingEvent": "Runtime listening — awaiting first signed QQ callback verification or event.",
+        "webhookReadinessRuntimeDegraded": "Runtime degraded or offline — check Connections → Health and audit logs.",
+        "webhookReadinessRuntimeLabel": "Signed callbacks & runtime",
+        "webhookReadinessRuntimeNotCreated": "Not running yet — save the connector before validating the URL in QQ.",
+        "webhookReadinessRuntimeObserved": "Runtime healthy — last verified activity at {at}.",
+        "webhookReadinessRuntimeReauth": "Credential rejected — update credentials and restart the adapter.",
+        "webhookReadinessRuntimeUnknown": "No verified callback or heartbeat recorded yet.",
+        "webhookReadinessTitle": "Webhook readiness",
         "webhookUrlCopied": "Callback URL copied.",
         "webhookUrlCopy": "Copy URL",
         "webhookUrlCopyAria": "Copy callback URL",

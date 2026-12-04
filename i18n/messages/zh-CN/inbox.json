@@ -522,7 +522,38 @@
       "promoteConfirmTitle": "提升为 Adapter 默认值？",
       "promoteConfirmAction": "提升",
       "promotePermissionTitle": "此操作会影响其他会话",
-      "promotePermissionAction": "仍然提升"
+      "promotePermissionAction": "仍然提升",
+      "groupAutoSpeak": {
+        "title": "群聊自动发言过滤",
+        "enableLabel": "过滤未 @ 机器人的群消息",
+        "enableHelp": "当群聊开启自动模式时，对未直接 @ 机器人的消息应用字数、关键词、冷却和每分钟频控。直接 @ 机器人或引用回复机器人始终不受这些过滤限制。",
+        "ignoreBotsLabel": "忽略其他机器人发送的消息",
+        "minCharsLabel": "最短字数",
+        "minCharsPlaceholder": "例如 4",
+        "cooldownSecsLabel": "冷却时间（秒）",
+        "cooldownSecsPlaceholder": "例如 30",
+        "maxPerMinuteLabel": "每分钟最多自动发言次数",
+        "maxPerMinutePlaceholder": "例如 3",
+        "allowKeywordsLabel": "允许关键词（逗号分隔）",
+        "allowKeywordsPlaceholder": "例如 发布, 告警, 帮助",
+        "blockKeywordsLabel": "屏蔽关键词（逗号分隔）",
+        "blockKeywordsPlaceholder": "例如 刷屏, 测试"
+      },
+      "qqDeveloperAdminGroup": {
+        "label": "QQ 开发者管理群（50 次被动回复）",
+        "help": "仅当该 QQ 机器人的开发者或账号管理员同时是本群群主或管理员时开启。开启后每条群消息 60 分钟内的被动回复上限由 5 次提升至 50 次。"
+      },
+      "qqGroupLinks": {
+        "title": "跨应用 QQ 群关联",
+        "unionIdLabel": "观测到的 union_group_openid：{id}",
+        "isolationHint": "经确认的关联仅用于身份对照 — 各 QQ 机器人应用的路由键、被动回复额度和会话覆盖仍严格隔离。",
+        "candidatesHeading": "其他 QQ 机器人观测到的同源候选群",
+        "confirmedHeading": "已确认关联的群",
+        "confirmAction": "确认关联",
+        "unlinkAction": "解除关联",
+        "noCandidates": "暂未在其他 QQ 机器人应用中观测到相同的 union_group_openid。",
+        "actionFailed": "更新 QQ 群关联失败：{error}"
+      }
     },
     "gearAria": "打开该会话的覆盖设置",
     "mediaGrant": {

@@ -431,4 +431,38 @@ describe("QQOfficialConfigDialog callback URL", () => {
     )
     expect(screen.queryByTestId("qq-webhook-url-tunnel-off")).not.toBeInTheDocument()
   })
+
+  it("surfaces distinct credential, ingress, and runtime webhook readiness states (QQ-07)", async () => {
+    mockConnectorsHttpRequest.mockResolvedValueOnce(
+      httpResp(200, { access_token: "tok", expires_in: 7200 })
+    )
+    render(<QQOfficialConfigDialog open onOpenChange={jest.fn()} row={webhookRow} />)
+    expect(screen.getByTestId("qq-webhook-readiness-credentials")).toHaveAttribute(
+      "data-status",
+      "unverified"
+    )
+    expect(screen.getByTestId("qq-webhook-readiness-ingress")).toHaveAttribute(
+      "data-status",
+      "ready"
+    )
+    expect(screen.getByTestId("qq-webhook-readiness-runtime")).toHaveAttribute(
+      "data-status",
+      "unknown"
+    )
+
+    fireEvent.change(screen.getByLabelText(/app id/i), { target: { value: "102000" } })
+    fireEvent.change(screen.getByLabelText(/client secret/i), { target: { value: "secret" } })
+    fireEvent.click(screen.getByRole("button", { name: /test credentials/i }))
+    await waitFor(() =>
+      expect(screen.getByTestId("qq-webhook-readiness-credentials")).toHaveAttribute(
+        "data-status",
+        "ready"
+      )
+    )
+    // Verifying credentials does not falsely mark runtime/signed callback delivery as ready.
+    expect(screen.getByTestId("qq-webhook-readiness-runtime")).toHaveAttribute(
+      "data-status",
+      "unknown"
+    )
+  })
 })

@@ -25155,6 +25155,22 @@
         "dispatchMode": {
           "label": "调度模式"
         },
+        "groupAutoSpeak": {
+          "allowKeywordsLabel": "允许关键词（逗号分隔）",
+          "allowKeywordsPlaceholder": "例如 发布, 告警, 帮助",
+          "blockKeywordsLabel": "屏蔽关键词（逗号分隔）",
+          "blockKeywordsPlaceholder": "例如 刷屏, 测试",
+          "cooldownSecsLabel": "冷却时间（秒）",
+          "cooldownSecsPlaceholder": "例如 30",
+          "enableHelp": "当群聊开启自动模式时，对未直接 @ 机器人的消息应用字数、关键词、冷却和每分钟频控。直接 @ 机器人或引用回复机器人始终不受这些过滤限制。",
+          "enableLabel": "过滤未 @ 机器人的群消息",
+          "ignoreBotsLabel": "忽略其他机器人发送的消息",
+          "maxPerMinuteLabel": "每分钟最多自动发言次数",
+          "maxPerMinutePlaceholder": "例如 3",
+          "minCharsLabel": "最短字数",
+          "minCharsPlaceholder": "例如 4",
+          "title": "群聊自动发言过滤"
+        },
         "liveActivity": "实时活动卡片",
         "liveActivityHint": "助手工作时在对话中显示实时进度卡片（工具数、用时、当前操作、文件编辑）。默认开启；频道消息过多时可关闭。",
         "memberVoices": {
@@ -25207,6 +25223,21 @@
         "providerModelOverride": "Provider 和 Model",
         "providerOverride": "Provider 覆盖",
         "providerOverridePlaceholder": "anthropic",
+        "qqDeveloperAdminGroup": {
+          "help": "仅当该 QQ 机器人的开发者或账号管理员同时是本群群主或管理员时开启。开启后每条群消息 60 分钟内的被动回复上限由 5 次提升至 50 次。",
+          "label": "QQ 开发者管理群（50 次被动回复）"
+        },
+        "qqGroupLinks": {
+          "actionFailed": "更新 QQ 群关联失败：{error}",
+          "candidatesHeading": "其他 QQ 机器人观测到的同源候选群",
+          "confirmAction": "确认关联",
+          "confirmedHeading": "已确认关联的群",
+          "isolationHint": "经确认的关联仅用于身份对照 — 各 QQ 机器人应用的路由键、被动回复额度和会话覆盖仍严格隔离。",
+          "noCandidates": "暂未在其他 QQ 机器人应用中观测到相同的 union_group_openid。",
+          "title": "跨应用 QQ 群关联",
+          "unionIdLabel": "观测到的 union_group_openid：{id}",
+          "unlinkAction": "解除关联"
+        },
         "quietHours": {
           "enabled": "本会话静默时段",
           "from": "起始",
@@ -52874,6 +52905,23 @@
         "transportLabel": "入站传输方式",
         "transportWebhook": "HTTPS Webhook",
         "transportWebhookHelp": "通过此适配器注册的回调地址接收事件。",
+        "webhookReadinessCredentialsFailed": "凭据校验失败 — 请核对 App ID 与 Client Secret。",
+        "webhookReadinessCredentialsLabel": "应用凭据",
+        "webhookReadinessCredentialsUnverified": "本次会话尚未测试 — 可点击测试凭据验证 Token 签发。",
+        "webhookReadinessCredentialsVerified": "已验证 Token 签发（尚未证明公网回调入站可达）。",
+        "webhookReadinessIngressLabel": "回调地址",
+        "webhookReadinessIngressLoading": "正在检查公网入口状态…",
+        "webhookReadinessIngressReady": "回调地址已就绪，可填入 QQ 机器人控制台完成验证。",
+        "webhookReadinessIngressSaveFirst": "请先保存适配器以生成回调地址。",
+        "webhookReadinessIngressUnavailable": "尚无公网 HTTPS 入口 — 请先启动隧道或配置公网来源。",
+        "webhookReadinessRuntimeAwaitingEvent": "运行态已监听 — 等待首次 QQ 签名回调验证或事件送达。",
+        "webhookReadinessRuntimeDegraded": "运行态降级或离线 — 请查看「平台连接 → 健康状态」与审计日志。",
+        "webhookReadinessRuntimeLabel": "签名回调与运行态",
+        "webhookReadinessRuntimeNotCreated": "尚未启动 — 请先保存适配器再前往 QQ 控制台验证回调地址。",
+        "webhookReadinessRuntimeObserved": "运行正常 — 最近一次已验证活动时间：{at}。",
+        "webhookReadinessRuntimeReauth": "凭据已被拒绝 — 请更新凭据并重启适配器。",
+        "webhookReadinessRuntimeUnknown": "尚无已验证的回调事件或心跳记录。",
+        "webhookReadinessTitle": "Webhook 就绪状态",
         "webhookUrlCopied": "回调地址已复制。",
         "webhookUrlCopy": "复制 URL",
         "webhookUrlCopyAria": "复制回调地址",

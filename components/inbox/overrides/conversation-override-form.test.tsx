@@ -1522,4 +1522,121 @@ describe("ConversationOverrideForm: sections", () => {
       expect(targetEl).toHaveAttribute("data-status", "ready")
     })
   })
+
+  it("persists per-group auto-speak filters and QQ developer-admin 50-reply opt-in (QQ-02, QQ-08)", async () => {
+    const onDone = jest.fn()
+    renderForm(
+      <ConversationOverrideForm
+        adapterId="qq-1"
+        conversationKey="qq-official:qq-1:GO_ADMIN"
+        sessionId="s_qq_group"
+        onDone={onDone}
+      />
+    )
+    fireEvent.click(screen.getByTestId("conv-override-auto-speak-enabled"))
+    fireEvent.change(screen.getByTestId("conv-override-auto-speak-min-chars"), {
+      target: { value: "6" },
+    })
+    fireEvent.change(screen.getByTestId("conv-override-auto-speak-cooldown"), {
+      target: { value: "45" },
+    })
+    fireEvent.change(screen.getByTestId("conv-override-auto-speak-max-per-min"), {
+      target: { value: "2" },
+    })
+    fireEvent.change(screen.getByTestId("conv-override-auto-speak-allow"), {
+      target: { value: "deploy, alert" },
+    })
+    fireEvent.change(screen.getByTestId("conv-override-auto-speak-block"), {
+      target: { value: "spam" },
+    })
+    fireEvent.click(screen.getByTestId("conv-override-qq-dev-admin"))
+    fireEvent.click(screen.getByTestId("conv-override-save"))
+
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    const persisted = await getDb()
+      .conversationOverrides.where("conversationKey")
+      .equals("qq-official:qq-1:GO_ADMIN")
+      .first()
+    expect(persisted?.qqDeveloperAdminGroup).toBe(true)
+    expect(persisted?.groupAutoSpeak).toEqual({
+      enabled: true,
+      ignoreBots: true,
+      minChars: 6,
+      cooldownSecs: 45,
+      maxPerMinute: 2,
+      allowKeywords: ["deploy", "alert"],
+      blockKeywords: ["spam"],
+    })
+  })
+
+  it("lets operators explicitly confirm and unlink cross-app QQ union_group_openid peer groups (QQ-12)", async () => {
+    const keyA = "qq-official:qq-a:GO_A"
+    const keyB = "qq-official:qq-b:GO_B"
+    await getDb().connectorConversationStates.bulkPut([
+      {
+        conversationKey: keyA,
+        adapterId: "qq-a",
+        qqUnionGroupOpenId: "UNION_UI_1",
+        deliveryTarget: {
+          address: {
+            conversationKey: keyA,
+            platform: "qq-official",
+            adapterId: "qq-a",
+            scopeKind: "group",
+            containerId: "GO_A",
+          },
+          conversationRef: {
+            platform: "qq-official",
+            adapterId: "qq-a",
+            scene: "group",
+            sceneId: "GO_A",
+            unionGroupOpenId: "UNION_UI_1",
+          },
+          refreshedAt: 100,
+        },
+        deliveryReadiness: "verified",
+        updatedAt: 100,
+      },
+      {
+        conversationKey: keyB,
+        adapterId: "qq-b",
+        qqUnionGroupOpenId: "UNION_UI_1",
+        deliveryTarget: {
+          address: {
+            conversationKey: keyB,
+            platform: "qq-official",
+            adapterId: "qq-b",
+            scopeKind: "group",
+            containerId: "GO_B",
+          },
+          conversationRef: {
+            platform: "qq-official",
+            adapterId: "qq-b",
+            scene: "group",
+            sceneId: "GO_B",
+            unionGroupOpenId: "UNION_UI_1",
+          },
+          refreshedAt: 100,
+        },
+        deliveryReadiness: "verified",
+        updatedAt: 100,
+      },
+    ])
+
+    renderForm(
+      <ConversationOverrideForm adapterId="qq-a" conversationKey={keyA} sessionId="s_qq_a" />
+    )
+
+    const candidateRow = await screen.findByTestId(`qq-group-link-candidate-${keyB}`)
+    fireEvent.click(within(candidateRow).getByRole("button", { name: /confirm link/i }))
+
+    const confirmedRow = await screen.findByTestId(`qq-group-link-confirmed-${keyB}`)
+    expect(confirmedRow).toBeInTheDocument()
+
+    fireEvent.click(within(confirmedRow).getByRole("button", { name: /unlink/i }))
+    await waitFor(() =>
+      expect(screen.queryByTestId(`qq-group-link-confirmed-${keyB}`)).not.toBeInTheDocument()
+    )
+    expect(await screen.findByTestId(`qq-group-link-candidate-${keyB}`)).toBeInTheDocument()
+  })
 })
