@@ -1,6 +1,9 @@
 //! Exact browser-origin policy shared by HTTP preflights and WS upgrades.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use axum::{
     extract::{Request, State},
@@ -29,8 +32,54 @@ const VARY: &str = "Origin, Access-Control-Request-Method, Access-Control-Reques
 
 #[derive(Clone, Debug, Default)]
 pub struct WebOriginPolicy {
-    allowed_origins: BTreeSet<String>,
-    allow_private_network: bool,
+    /// `COGNIA_ALLOWED_WEB_ORIGINS`: fixed for the life of the process.
+    env_origins: BTreeSet<String>,
+    /// `COGNIA_ALLOW_PRIVATE_NETWORK`, or a listener opted into explicitly
+    /// (`--browser-listener-port`).
+    env_private_network: bool,
+    /// The saved browser-access config's half. Shared with every clone of the
+    /// policy the router holds, so a save reaches the running listener: a
+    /// removed origin is refused on its next request, not after a restart.
+    saved: Arc<RwLock<SavedOrigins>>,
+}
+
+#[derive(Debug, Default)]
+struct SavedOrigins {
+    origins: BTreeSet<String>,
+    /// The saved config turns the plaintext listener on, which is what carries
+    /// the Private Network Access opt-in (see [`WebOriginPolicy::from_env_and_config`]).
+    listener_enabled: bool,
+}
+
+impl SavedOrigins {
+    fn from_config(config: &super::browser_access::BrowserAccessConfig) -> Self {
+        Self {
+            origins: config.allowed_origins.iter().cloned().collect(),
+            listener_enabled: config.listener_enabled(),
+        }
+    }
+}
+
+/// The policy the running browser listener enforces, so a saved change can
+/// reach it ([`apply_saved_config`]). `None` while no listener runs.
+static LIVE_POLICY: once_cell::sync::Lazy<RwLock<Option<WebOriginPolicy>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(None));
+
+/// Make `policy` the one a saved browser-access change updates. Called with
+/// the policy a browser listener is spawned with; `None` when it stops.
+pub fn install_live(policy: Option<&WebOriginPolicy>) {
+    *LIVE_POLICY.write() = policy.cloned();
+}
+
+/// Apply a just-saved browser-access config to the running listener's policy,
+/// and answer the origins it no longer allows — the ones whose live
+/// connections the caller has to close. An origin the environment still allows
+/// is not among them. Empty when no listener runs.
+pub fn apply_saved_config(config: &super::browser_access::BrowserAccessConfig) -> Vec<String> {
+    match LIVE_POLICY.read().as_ref() {
+        Some(policy) => policy.apply_saved(config),
+        None => Vec::new(),
+    }
 }
 
 impl WebOriginPolicy {
@@ -49,33 +98,51 @@ impl WebOriginPolicy {
     /// GUI-launched app inherits no shell environment and therefore could never
     /// be configured by env alone. Both feed one allowlist so a Host answers the
     /// same set of origins regardless of which surface named them.
+    ///
+    /// Loopback is a private-network destination as far as Chrome's PNA check
+    /// is concerned, so an explicitly configured browser origin carries the
+    /// opt-in with it while the saved config turns the listener on, or the
+    /// preflight it triggers would 403.
     pub fn from_env_and_config(config: &super::browser_access::BrowserAccessConfig) -> Self {
-        let mut policy = Self::from_env();
-        for origin in &config.allowed_origins {
-            policy.allowed_origins.insert(origin.clone());
-        }
-        // Loopback is a private-network destination as far as Chrome's PNA
-        // check is concerned, so an explicitly configured browser origin has to
-        // carry the opt-in with it or the preflight it triggers would 403.
-        if config.listener_enabled() {
-            policy.allow_private_network = true;
-        }
+        let policy = Self::from_env();
+        *policy.saved.write() = SavedOrigins::from_config(config);
         policy
+    }
+
+    /// Replace the saved half with `config`, and answer the origins this
+    /// policy allowed before and no longer does. Every clone shares the saved
+    /// half, so the running router sees the change on its next request.
+    pub fn apply_saved(&self, config: &super::browser_access::BrowserAccessConfig) -> Vec<String> {
+        let next = SavedOrigins::from_config(config);
+        let mut saved = self.saved.write();
+        let removed = saved
+            .origins
+            .iter()
+            .filter(|origin| !next.origins.contains(*origin) && !self.env_origins.contains(*origin))
+            .cloned()
+            .collect();
+        *saved = next;
+        removed
     }
 
     /// Turn on Private Network Access for this policy.
     ///
     /// A browser classifies `127.0.0.1` as a *private* destination, so a page
     /// on `http://localhost:3000` sends a PNA preflight before it may reach the
-    /// plaintext loopback listener. [`Self::from_env_and_config`] sets this for
-    /// the desktop whenever the saved config turns that listener on. The
+    /// plaintext loopback listener. [`Self::from_env_and_config`] carries it
+    /// for the desktop whenever the saved config turns that listener on. The
     /// headless binary has no such config — its listener is opted into by
     /// `--browser-listener-port` — so it carries the same opt-in explicitly.
     /// Without it every cross-origin request to the browser plane dies in its
     /// preflight with `private_network_access_forbidden`.
     pub fn allowing_private_network(mut self) -> Self {
-        self.allow_private_network = true;
+        self.env_private_network = true;
         self
+    }
+
+    /// Whether a Private Network Access preflight may be answered.
+    pub fn allow_private_network(&self) -> bool {
+        self.env_private_network || self.saved.read().listener_enabled
     }
 
     /// Whether any browser origin is allowed at all.
@@ -86,24 +153,30 @@ impl WebOriginPolicy {
     /// plane check this first so the misconfiguration surfaces at startup
     /// instead of as an unexplained failure inside a tab.
     pub fn allows_any_origin(&self) -> bool {
-        !self.allowed_origins.is_empty()
+        !self.env_origins.is_empty() || !self.saved.read().origins.is_empty()
+    }
+
+    /// Whether `origin` is on this policy's allowlist right now.
+    pub fn allows_origin(&self, origin: &str) -> bool {
+        self.env_origins.contains(origin) || self.saved.read().origins.contains(origin)
     }
 
     fn from_values(origins: Option<&str>, allow_private_network: Option<&str>) -> Self {
-        let allowed_origins = origins
+        let env_origins = origins
             .into_iter()
             .flat_map(|raw| raw.split(','))
             .filter_map(normalize_allowed_origin)
             .collect();
-        let allow_private_network = allow_private_network.is_some_and(|value| {
+        let env_private_network = allow_private_network.is_some_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes"
             )
         });
         Self {
-            allowed_origins,
-            allow_private_network,
+            env_origins,
+            env_private_network,
+            saved: Arc::default(),
         }
     }
 
@@ -117,7 +190,7 @@ impl WebOriginPolicy {
         if request_origin(headers).as_deref() == Some(origin) {
             return OriginDecision::SameOrigin;
         }
-        if self.allowed_origins.contains(origin) {
+        if self.allows_origin(origin) {
             return OriginDecision::AllowedCrossOrigin(origin.to_string());
         }
         OriginDecision::Denied
@@ -186,7 +259,7 @@ pub async fn enforce(
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         if asks_private_network
-            && (!policy.allow_private_network
+            && (!policy.allow_private_network()
                 || !matches!(decision, OriginDecision::AllowedCrossOrigin(_)))
         {
             return super::api::public_error_response(
@@ -436,7 +509,7 @@ mod tests {
             policy.evaluate(&headers(Some("https://web.example"), "127.0.0.1:27891")),
             OriginDecision::AllowedCrossOrigin("https://web.example".into())
         );
-        assert!(policy.allow_private_network);
+        assert!(policy.allow_private_network());
     }
 
     #[test]
@@ -446,7 +519,7 @@ mod tests {
         // env origins plus Private Network Access.
         let policy = WebOriginPolicy::from_values(Some("http://localhost:3000"), None)
             .allowing_private_network();
-        assert!(policy.allow_private_network);
+        assert!(policy.allow_private_network());
         assert_eq!(
             policy.evaluate(&headers(Some("http://localhost:3000"), "127.0.0.1:27891")),
             OriginDecision::AllowedCrossOrigin("http://localhost:3000".into())
@@ -479,17 +552,72 @@ mod tests {
         );
         // The origin is remembered for the next enable, so it is still allowed
         // on the HTTPS plane — but nothing turns PNA on behind the user's back.
-        assert!(!policy.allow_private_network);
+        assert!(!policy.allow_private_network());
+    }
+
+    /// B08: a save reaches the policy the running router holds. A removed
+    /// origin is refused on its next request and reported for its live
+    /// connections to be closed; one the environment still allows is neither.
+    #[test]
+    fn a_saved_origin_removal_reaches_the_running_policy() {
+        use super::super::browser_access::BrowserAccessConfig;
+        let config = |origins: &[&str]| {
+            BrowserAccessConfig {
+                enabled: true,
+                allowed_origins: origins.iter().map(|origin| origin.to_string()).collect(),
+                port: 27891,
+            }
+            .sanitized()
+            .unwrap()
+        };
+        let policy = WebOriginPolicy::from_values(Some("https://web.example"), None);
+        *policy.saved.write() = SavedOrigins::from_config(&config(&[
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "https://web.example",
+        ]));
+        // What the router holds: a clone taken before the save.
+        let router = policy.clone();
+        let request = |origin: &str| router.evaluate(&headers(Some(origin), "127.0.0.1:27891"));
+        assert_eq!(
+            request("http://localhost:3000"),
+            OriginDecision::AllowedCrossOrigin("http://localhost:3000".into())
+        );
+
+        let removed = policy.apply_saved(&config(&["http://127.0.0.1:3000"]));
+        assert_eq!(removed, vec!["http://localhost:3000".to_string()]);
+        assert_eq!(request("http://localhost:3000"), OriginDecision::Denied);
+        assert_eq!(
+            request("http://127.0.0.1:3000"),
+            OriginDecision::AllowedCrossOrigin("http://127.0.0.1:3000".into())
+        );
+        // Still on the environment's list: allowed, and not reported.
+        assert_eq!(
+            request("https://web.example"),
+            OriginDecision::AllowedCrossOrigin("https://web.example".into())
+        );
+        assert!(router.allow_private_network());
+
+        // Switching browser access off withdraws the listener's PNA opt-in.
+        let off = BrowserAccessConfig {
+            enabled: false,
+            allowed_origins: vec!["http://127.0.0.1:3000".into()],
+            port: 27891,
+        }
+        .sanitized()
+        .unwrap();
+        assert!(policy.apply_saved(&off).is_empty());
+        assert!(!router.allow_private_network());
     }
 
     #[test]
     fn pna_is_disabled_unless_explicitly_enabled() {
         assert!(
-            !WebOriginPolicy::from_values(Some("https://web.example"), None).allow_private_network
+            !WebOriginPolicy::from_values(Some("https://web.example"), None).allow_private_network()
         );
         assert!(
             WebOriginPolicy::from_values(Some("https://web.example"), Some("true"))
-                .allow_private_network
+                .allow_private_network()
         );
     }
 

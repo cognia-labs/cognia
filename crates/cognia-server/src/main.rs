@@ -1557,6 +1557,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if swept > 0 {
             log::info!("removed the host secrets of {swept} revoked device(s)");
         }
+        // Likewise their signaling registrations: a revocation whose cleanup
+        // never finished must not leave one for the next run to carry.
+        let swept = cognia_companion::device_lifecycle::sweep_stale_signaling_registrations();
+        if swept > 0 {
+            log::info!("removed the signaling registrations of {swept} revoked device(s)");
+        }
     }
 
     // One tenant owns one Headless data volume and exactly one live server
@@ -3300,6 +3306,9 @@ async fn run_serve(
     // exactly like a working port.
     let browser_handle = match browser_plane {
         Some((browser_port, policy)) => {
+            // A saved browser-access change (`companion_browser_access_set`)
+            // reaches this listener's policy instead of waiting for a restart.
+            cognia_companion::web_origin::install_live(Some(&policy));
             // A bind failure must not take the HTTPS listener down with it:
             // the port may simply be taken, and every already-paired client
             // depends on the server that just came up.

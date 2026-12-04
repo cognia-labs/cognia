@@ -510,6 +510,17 @@ impl cognia_companion::standing::DepartureEnforcer for Fleet {
             Err(code) => log::warn!("workspace departure left runs for {}: {code}", person.user),
         }
     }
+    async fn active_workspaces(&self) -> Vec<(cognia_companion::host_surface_gate::Person, String)> {
+        let Some(records) = self.execution_records_root() else { return Vec::new() };
+        match cognia_companion::host_surface_gate::active_workspace_placements(&records, self.person_exec.as_ref()).await {
+            Ok(placements) => placements,
+            Err(code) => {
+                // Nothing is stopped on an unreadable ledger; the next sweep asks again.
+                log::warn!("standing sweep could not read workspace placements: {code}");
+                Vec::new()
+            }
+        }
+    }
 }
 
 impl Fleet {

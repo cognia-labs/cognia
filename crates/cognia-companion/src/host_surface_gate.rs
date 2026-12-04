@@ -278,6 +278,29 @@ pub async fn stop_workspace_executions(directory: &std::path::Path, backend: &dy
     }).await.map_err(|_| "execution_stop_timeout")?
 }
 
+/// Every live run placed in an organization workspace, as the person who
+/// placed it and the workspace (ADR-0253 §3): what the standing sweep and a
+/// reconnect re-check per workspace, so a `workspace_removed` notice the Host
+/// never received still stops the run. Person-partition runs are left out —
+/// their standing is the person's organization standing, checked separately.
+pub async fn active_workspace_placements(directory: &std::path::Path,
+    backend: &dyn cognia_external_agent::exec_backend::ExecBackend) -> Result<Vec<(crate::host_surface_gate::Person, String)>, &'static str> {
+    use cognia_external_agent::process::ExternalAgentProcessState::{Stopped, Failed};
+    let path = directory.join("companion/execution-bindings.json");
+    let records = tokio::task::spawn_blocking(move || ExecutionBindings(path).read())
+        .await.map_err(|_| "execution_binding_store_unavailable")?.map_err(|refusal| refusal.code)?;
+    let mut placements = Vec::new();
+    for (key, binding) in records {
+        let Some(id) = key.strip_prefix("external-agent:") else { continue };
+        if person_execution_owner(&binding).is_some() { continue; }
+        if matches!(backend.status(id).await, None | Some(Stopped | Failed)) { continue; }
+        placements.push((Person { org: binding.org_id, user: binding.actor_user_id }, binding.workspace_id));
+    }
+    placements.sort_by(|a, b| (&a.0.org, &a.0.user, &a.1).cmp(&(&b.0.org, &b.0.user, &b.1)));
+    placements.dedup();
+    Ok(placements)
+}
+
 /// P6d ownership is derived from a Host binding, never from event/request ids.
 pub fn person_execution_owner(binding: &PlacementBinding) -> Option<crate::person_partition::PersonPartition> {
     let person = crate::person_partition::PersonPartition::new(binding.org_id.clone(), binding.actor_user_id.clone());
@@ -1129,6 +1152,33 @@ mod tests {
         }
         forget_run_stop_reason("adr0253-ada-a");
         assert_eq!(run_stop_reason("adr0253-ada-a"), None);
+    }
+
+    /// F38: what the standing sweep re-checks per workspace — each live run
+    /// placed in an organization workspace, never a finished one or a
+    /// person-partition run (whose standing is the person's own).
+    #[tokio::test]
+    async fn adr0253_live_workspace_placements_are_listed_for_the_standing_sweep() {
+        let temp = tempfile::tempdir().unwrap();
+        let ada = crate::person_partition::PersonPartition::new("org_f38".into(), "usr_ada".into());
+        let placed = |user: &str, workspace: &str, run: &str| PlacementBinding {
+            org_id: "org_f38".into(), workspace_id: workspace.into(), actor_user_id: user.into(), run_id: run.into() };
+        let runs = [
+            ("f38-ada-a", placed("usr_ada", "ws_a", "1"), ExternalAgentProcessState::Running),
+            ("f38-ada-a-again", placed("usr_ada", "ws_a", "2"), ExternalAgentProcessState::Running),
+            ("f38-bob-b", placed("usr_bob", "ws_b", "3"), ExternalAgentProcessState::Running),
+            ("f38-ada-done", placed("usr_ada", "ws_c", "4"), ExternalAgentProcessState::Stopped),
+            ("f38-member", placed("usr_ada", &format!("person:{}", ada.account_id), "5"), ExternalAgentProcessState::Running),
+        ];
+        let store = ExecutionBindings(temp.path().join("companion/execution-bindings.json"));
+        let backend = Runs(Mutex::new(HashMap::new()));
+        for (id, binding, state) in &runs {
+            store.insert(&format!("external-agent:{id}"), binding).unwrap();
+            backend.0.lock().insert(id.to_string(), (state.clone(), binding.clone()));
+        }
+        let placements = active_workspace_placements(temp.path(), &backend).await.unwrap();
+        let person = |user: &str| Person { org: "org_f38".into(), user: user.into() };
+        assert_eq!(placements, vec![(person("usr_ada"), "ws_a".to_string()), (person("usr_bob"), "ws_b".to_string())]);
     }
 
     #[tokio::test]

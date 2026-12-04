@@ -601,6 +601,9 @@ impl CompanionServerState {
         // be refused without a restart.
         browser_access::set_submissions_enabled(browser_config.listener_enabled());
         let origin_policy = web_origin::WebOriginPolicy::from_env_and_config(&browser_config);
+        // The policy a later save updates: the router holds a clone sharing
+        // its saved half, so a removed origin is refused without a restart.
+        web_origin::install_live(Some(&origin_policy));
         let handle = server::spawn_server(port, bind_loopback_only, tls, state.clone()).await?;
         let bound_port = handle.bound_port;
         *self.shared.write() = Some(state.clone());
@@ -654,6 +657,7 @@ impl CompanionServerState {
         // would be told access was switched off and wait minutes to retry.
         ws_browser_companion::close_all_for_host_stop();
         browser_access::set_submissions_enabled(false);
+        web_origin::install_live(None);
         inner.bind_mode = None;
         // Mirror the bind state in the process-global so /healthz responses
         // reflect "server stopped" rather than a stale port.

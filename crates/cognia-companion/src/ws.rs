@@ -73,7 +73,14 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(params): Query<WsParams>,
     State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    // The browser origin this socket was opened from, if any: removing it from
+    // Browser Access closes the socket (`SocketClosure::Origin`).
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let Some(store) = super::security_store::security_store() else {
         return super::api::public_error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -109,6 +116,7 @@ pub async fn ws_handler(
         state,
         None,
         params.channels,
+        origin,
     )
 }
 
@@ -165,6 +173,8 @@ pub async fn internal_ws_handler(
         state,
         person_generation,
         params.channels,
+        // The headless brain's stream: a native client, no browser origin.
+        None,
     )
 }
 
@@ -180,6 +190,7 @@ fn initial_subscription(scope: ConnectionScope, channels: Option<&str>) -> Resul
     Ok(subscription)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upgrade_events_ws(
     ws: WebSocketUpgrade,
     since: Option<u64>,
@@ -189,6 +200,7 @@ fn upgrade_events_ws(
     state: SharedState,
     person_generation: Option<(String, String)>,
     channels: Option<String>,
+    origin: Option<String>,
 ) -> Response {
     let subscription = match initial_subscription(scope, channels.as_deref()) {
         Ok(subscription) => subscription,
@@ -201,7 +213,7 @@ fn upgrade_events_ws(
     const MAX_WS_FRAME_BYTES: usize = 64 * 1024;
     ws.max_message_size(MAX_WS_FRAME_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, since, tenant_id, device_id, scope, state, person_generation, subscription))
+        .on_upgrade(move |socket| handle_socket(socket, since, tenant_id, device_id, scope, state, person_generation, subscription, origin))
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +357,7 @@ fn subscribe_socket_events(
     }
 }
 /// Drive the WebSocket connection for one client.
+#[allow(clippy::too_many_arguments)]
 async fn handle_socket(
     mut socket: WebSocket,
     since: Option<u64>,
@@ -354,6 +367,7 @@ async fn handle_socket(
     state: SharedState,
     person_generation: Option<(String, String)>,
     mut subscription: EventSubscription,
+    origin: Option<String>,
 ) {
     let person_live = || person_generation.as_ref().is_none_or(|(account, generation)|
         crate::person_partition::fleet().is_some_and(|fleet| fleet.accepts_bridge(account, generation)));
@@ -467,7 +481,8 @@ async fn handle_socket(
         tokio::select! {
             closure = closures.recv() => {
                 let close = match closure {
-                    Ok(closure) => closure.closes(&device_id, socket_person.as_ref()),
+                    Ok(closure) => closure.closes(&device_id, socket_person.as_ref())
+                        || closure.closes_origin(origin.as_deref()),
                     // Missed closures: decide this socket's standing now.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => match &audience_principal {
                         Some(principal) => match super::host_surface_gate::events_audience(principal).await {

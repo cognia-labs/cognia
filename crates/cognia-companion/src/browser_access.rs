@@ -288,14 +288,22 @@ pub fn save(
     Ok(sanitized)
 }
 
-/// Persist the config and apply its switch to this running Host.
+/// Persist the config and apply it to this running Host.
 ///
 /// Every place the Owner changes browser access goes through here — the
 /// desktop command and the host-admin RPC a headless Host is configured over.
-/// Saving alone binds nothing until a restart, but refusing new submissions
-/// (and new device-socket tickets) must not wait for one: that is the kill
-/// switch ADR-0154 describes. The saved config is applied, not the argument —
-/// `sanitized()` turns `enabled` off when no origin survives.
+/// Saving alone binds or unbinds no listener until a restart, but nothing else
+/// may wait for one:
+///
+/// - the switch refuses new submissions (and new device-socket tickets) at
+///   once — the kill switch ADR-0154 describes;
+/// - the allowed origins reach the running listener's origin policy, so an
+///   origin the Owner removed is refused on its next request, and every live
+///   socket that origin opened — a Browser Companion extension's, a web
+///   client's event stream — is closed now.
+///
+/// The saved config is applied, not the argument — `sanitized()` turns
+/// `enabled` off when no origin survives.
 pub fn save_and_apply(
     data_dir: Option<&Path>,
     config: BrowserAccessConfig,
@@ -311,10 +319,22 @@ fn save_and_apply_to(
     let saved = save(data_dir, config)?;
     if std::ptr::eq(switch, &SUBMISSIONS_ENABLED) {
         set_submissions_enabled(saved.listener_enabled());
+        close_removed_origins(&super::web_origin::apply_saved_config(&saved));
     } else {
         switch.store(saved.listener_enabled(), Ordering::Relaxed);
     }
     Ok(saved)
+}
+
+/// Close every live socket an origin the Owner just removed opened.
+fn close_removed_origins(removed: &[String]) {
+    if removed.is_empty() {
+        return;
+    }
+    super::ws_browser_companion::close_for_removed_origins(removed);
+    for origin in removed {
+        super::standing::authority().close_origin(origin);
+    }
 }
 
 #[cfg(test)]

@@ -95,6 +95,9 @@ pub enum SocketClosure {
     Person(Person),
     Org(String),
     Device(String),
+    /// A browser origin the Owner removed from Browser Access: every socket a
+    /// page or extension at that origin opened closes (B08).
+    Origin(String),
 }
 
 impl SocketClosure {
@@ -104,7 +107,14 @@ impl SocketClosure {
             Self::Device(target) => target == device,
             Self::Person(target) => person == Some(target),
             Self::Org(org) => person.is_some_and(|person| &person.org == org),
+            Self::Origin(_) => false,
         }
+    }
+
+    /// Whether this closes a socket that a browser at `origin` opened. A
+    /// socket with no `Origin` (a native client) is never named by one.
+    pub fn closes_origin(&self, origin: Option<&str>) -> bool {
+        matches!((self, origin), (Self::Origin(target), Some(origin)) if target == origin)
     }
 }
 
@@ -122,6 +132,11 @@ pub trait DepartureEnforcer: Send + Sync {
     async fn depart(&self, person: &Person, code: &'static str);
     /// Cancel `person`'s runs placed in `workspace`; their other work goes on.
     async fn workspace_removed(&self, person: &Person, workspace: &str);
+    /// Every (person, workspace) with a live run placed in an organization
+    /// workspace on this Host. The sweep and a reconnect re-check each pair's
+    /// workspace standing, so a `workspace_removed` notice the Host missed
+    /// still stops the run.
+    async fn active_workspaces(&self) -> Vec<(Person, String)>;
 }
 
 static ENFORCER: RwLock<Option<Arc<dyn DepartureEnforcer>>> = RwLock::new(None);
@@ -345,6 +360,12 @@ impl StandingAuthority {
         let _ = self.closures.send(SocketClosure::Device(device.to_string()));
     }
 
+    /// The Owner removed `origin` from Browser Access: close every socket a
+    /// browser at that origin opened, on every transport, now.
+    pub fn close_origin(&self, origin: &str) {
+        let _ = self.closures.send(SocketClosure::Origin(origin.to_string()));
+    }
+
     /// Sockets subscribe here and close when a closure names them.
     pub fn closures(&self) -> tokio::sync::broadcast::Receiver<SocketClosure> {
         self.closures.subscribe()
@@ -386,16 +407,7 @@ impl StandingAuthority {
             (ChangeKind::WorkspaceRemoved, Some(person)) => {
                 self.invalidate_person(&person);
                 let Some(workspace) = change.workspace.as_deref() else { return };
-                let standing = self.actions(&person, Some(workspace), Freshness::Fresh).await;
-                let lost = match &standing {
-                    Ok(actions) => !actions.iter().any(|action| action == "execution.request"),
-                    Err(refusal) => matches!(refusal.code, "person_not_member" | "org_suspended" | "host_surface_forbidden"),
-                };
-                if lost {
-                    if let Some(enforcer) = enforcer() {
-                        enforcer.workspace_removed(&person, workspace).await;
-                    }
-                }
+                self.recheck_workspace(&person, workspace).await;
             }
             (ChangeKind::OrgSuspended, _) => {
                 self.invalidate_org(&change.org);
@@ -410,15 +422,47 @@ impl StandingAuthority {
     }
 
     /// The stream lost its place (resync, gap, reconnect): forget everything
-    /// and re-check everyone active.
+    /// and re-check everyone active, and every workspace a live run was placed
+    /// in — a `workspace_removed` notice lost with the gap is found here.
     pub async fn flush(&self) {
         self.invalidate_all();
         self.recheck(self.active_people()).await;
+        self.recheck_workspaces().await;
     }
 
-    /// One sweep: re-check everyone active, asking the plane now.
+    /// One sweep: re-check everyone active and every workspace a live run was
+    /// placed in, asking the plane now. A missed notice of either kind is
+    /// bounded by [`SWEEP_INTERVAL`].
     pub async fn sweep(&self) {
         self.recheck(self.active_people()).await;
+        self.recheck_workspaces().await;
+    }
+
+    /// Ask the plane, now, whether `person` may still execute in `workspace`;
+    /// if not, stop their runs placed there. A lookup that cannot answer
+    /// (`host_authority_unavailable`) stops nothing: the next sweep asks again.
+    async fn recheck_workspace(&self, person: &Person, workspace: &str) {
+        let standing = self.actions(person, Some(workspace), Freshness::Fresh).await;
+        let lost = match &standing {
+            Ok(actions) => !actions.iter().any(|action| action == "execution.request"),
+            Err(refusal) => matches!(refusal.code, "person_not_member" | "org_suspended" | "host_surface_forbidden"),
+        };
+        if lost {
+            if let Some(enforcer) = enforcer() {
+                enforcer.workspace_removed(person, workspace).await;
+            }
+        }
+    }
+
+    async fn recheck_workspaces(&self) {
+        use futures_util::StreamExt;
+        let Some(enforcer) = enforcer() else { return };
+        let placements = enforcer.active_workspaces().await;
+        futures_util::stream::iter(placements)
+            .for_each_concurrent(8, |(person, workspace)| async move {
+                self.recheck_workspace(&person, &workspace).await;
+            })
+            .await;
     }
 
     async fn recheck(&self, people: Vec<Person>) {
@@ -552,6 +596,7 @@ mod tests {
         active: Vec<Person>,
         departed: Mutex<Vec<(Person, &'static str)>>,
         workspaces: Mutex<Vec<(Person, String)>>,
+        placements: Vec<(Person, String)>,
     }
 
     #[async_trait::async_trait]
@@ -564,6 +609,9 @@ mod tests {
         }
         async fn workspace_removed(&self, person: &Person, workspace: &str) {
             if person.org == self.org { self.workspaces.lock().push((person.clone(), workspace.into())); }
+        }
+        async fn active_workspaces(&self) -> Vec<(Person, String)> {
+            self.placements.clone()
         }
     }
 
@@ -615,7 +663,7 @@ mod tests {
         let org = "org_standing_depart";
         let standing = test_support::Installed::new(org);
         let ada = person(org, "usr_ada");
-        let recorder = Arc::new(Recorder { org, active: vec![ada.clone()], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]) });
+        let recorder = Arc::new(Recorder { org, active: vec![ada.clone()], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]), placements: vec![] });
         install_enforcer(Some(recorder.clone()));
         let _installed = Installed;
         let authority = StandingAuthority::new();
@@ -672,7 +720,7 @@ mod tests {
         // asks a real plane.
         let _other = test_support::Installed::new("org_standing_other");
         let (ada, bob, other) = (person(org, "usr_ada"), person(org, "usr_bob"), person("org_standing_other", "usr_cy"));
-        let recorder = Arc::new(Recorder { org, active: vec![ada.clone(), bob.clone(), other.clone()], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]) });
+        let recorder = Arc::new(Recorder { org, active: vec![ada.clone(), bob.clone(), other.clone()], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]), placements: vec![] });
         install_enforcer(Some(recorder.clone()));
         let _installed = Installed;
         let authority = StandingAuthority::new();
@@ -701,7 +749,7 @@ mod tests {
         let org = "org_standing_workspace";
         let standing = test_support::Installed::new(org);
         let ada = person(org, "usr_ada");
-        let recorder = Arc::new(Recorder { org, active: vec![], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]) });
+        let recorder = Arc::new(Recorder { org, active: vec![], departed: Mutex::new(vec![]), workspaces: Mutex::new(vec![]), placements: vec![] });
         install_enforcer(Some(recorder.clone()));
         let _installed = Installed;
         let authority = StandingAuthority::new();
@@ -715,6 +763,40 @@ mod tests {
         assert_eq!(recorder.workspaces.lock().len(), 1);
         assert!(recorder.departed.lock().is_empty());
         assert_eq!(authority.revocation(&ada), None);
+    }
+
+    /// F38: a `workspace_removed` notice the Host never received (the stream
+    /// was down, or replayed past it) is found by the sweep and by a
+    /// reconnect's flush, which re-check every workspace a live run was placed
+    /// in — not only each person's organization standing.
+    #[tokio::test]
+    async fn the_sweep_and_a_flush_stop_runs_in_a_workspace_whose_removal_was_missed() {
+        let _turn = ENFORCER_TURN.lock().await;
+        let org = "org_standing_missed_workspace";
+        let standing = test_support::Installed::new(org);
+        let ada = person(org, "usr_ada");
+        let recorder = Arc::new(Recorder {
+            org,
+            active: vec![],
+            departed: Mutex::new(vec![]),
+            workspaces: Mutex::new(vec![]),
+            placements: vec![(ada.clone(), "ws_a".into())],
+        });
+        install_enforcer(Some(recorder.clone()));
+        let _installed = Installed;
+        let authority = StandingAuthority::new();
+        // The stand-in answers a member with no actions in ws_a: no
+        // `execution.request`, so the run placed there has lost its standing.
+        authority.sweep().await;
+        assert_eq!(recorder.workspaces.lock().clone(), vec![(ada.clone(), "ws_a".to_string())]);
+        authority.flush().await;
+        assert_eq!(recorder.workspaces.lock().len(), 2);
+        // A plane that cannot answer stops nothing on a guess.
+        standing.refuse("host_authority_unavailable");
+        authority.sweep().await;
+        assert_eq!(recorder.workspaces.lock().len(), 2);
+        // The workspace check never departs the person from the organization.
+        assert!(recorder.departed.lock().is_empty());
     }
 
     #[tokio::test]
@@ -760,6 +842,14 @@ mod tests {
         }
         assert_eq!(ChangeKind::parse("Offboarded"), None);
         assert!(SocketClosure::Device("d".into()).closes("d", None));
+        // B08: an origin closure names sockets by the origin that opened them,
+        // never a native client's, and never by device or person.
+        let origin = SocketClosure::Origin("http://localhost:3000".into());
+        assert!(origin.closes_origin(Some("http://localhost:3000")));
+        assert!(!origin.closes_origin(Some("http://127.0.0.1:3000")));
+        assert!(!origin.closes_origin(None));
+        assert!(!origin.closes("d", Some(&person("o", "u"))));
+        assert!(!SocketClosure::Device("d".into()).closes_origin(Some("http://localhost:3000")));
         assert!(!SocketClosure::Person(person("o", "u")).closes("d", None));
     }
 }
