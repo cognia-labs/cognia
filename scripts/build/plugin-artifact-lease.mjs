@@ -115,14 +115,23 @@ function ownerAlive(pid) {
   }
 }
 
-export async function withPluginArtifactLock(root, operation, { timeoutMs = 5000 } = {}) {
-  const directory = path.join(root, ".cache/plugin-artifact-access")
-  fs.mkdirSync(directory, { recursive: true })
-  // Kernel-backed SQLite locking is released even on SIGKILL. PID-file locks
-  // cannot safely compare-and-remove a dead owner's reused pathname.
-  const database = new DatabaseSync(path.join(directory, "writer.sqlite"))
+/**
+ * Run `operation` while this process holds the exclusive mutex kept in the
+ * SQLite file `databaseFile`. Kernel-backed SQLite locking is released even on
+ * SIGKILL; PID-file locks cannot safely compare-and-remove a dead owner's
+ * reused pathname. Waits up to `timeoutMs` for another holder, calling
+ * `onWait` once when it starts waiting, then throws `busyError()`.
+ */
+export async function withSqliteMutex(
+  databaseFile,
+  operation,
+  { timeoutMs, busyError, onWait } = {}
+) {
+  fs.mkdirSync(path.dirname(databaseFile), { recursive: true })
+  const database = new DatabaseSync(databaseFile)
   activeWriterConnections.add(database)
   const deadline = Date.now() + timeoutMs
+  let waiting = false
   try {
     database.exec("PRAGMA busy_timeout = 0")
     while (true) {
@@ -134,15 +143,14 @@ export async function withPluginArtifactLock(root, operation, { timeoutMs = 5000
         break
       } catch (error) {
         if (error.errcode !== 5 && error.code !== "SQLITE_BUSY") throw error
-        if (Date.now() >= deadline)
-          throw new Error(
-            "artifact_in_use: another process is preparing plugin artifacts; use an isolated checkout"
-          )
+        if (Date.now() >= deadline) throw busyError()
+        if (!waiting) onWait?.()
+        waiting = true
         await setTimeout(20)
       }
     }
     try {
-      return await operation(directory)
+      return await operation()
     } finally {
       database.exec("ROLLBACK")
     }
@@ -150,6 +158,17 @@ export async function withPluginArtifactLock(root, operation, { timeoutMs = 5000
     database.close()
     activeWriterConnections.delete(database)
   }
+}
+
+export async function withPluginArtifactLock(root, operation, { timeoutMs = 5000 } = {}) {
+  const directory = path.join(root, ".cache/plugin-artifact-access")
+  return withSqliteMutex(path.join(directory, "writer.sqlite"), () => operation(directory), {
+    timeoutMs,
+    busyError: () =>
+      new Error(
+        "artifact_in_use: another process is preparing plugin artifacts; use an isolated checkout"
+      ),
+  })
 }
 
 /** A reader record is published under this name once it is complete. */
