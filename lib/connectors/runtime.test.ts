@@ -3246,6 +3246,46 @@ describe("installRuntime — ai-run (suppression gate)", () => {
     const audits = await getDb().connectorAudit.toArray()
     expect(audits.some((a) => a.kind === "inbound.deferred_manual_mode")).toBe(true)
   })
+
+  it("holds the reply while the conversation's workspace is archived, and answers once restored (F02)", async () => {
+    const conversationKey = "telegram:adapter_1:chat_archived"
+    await callHandler(makeEvent({ conversationKey }), "ai-run")
+    const [session] = (await getDb().sessions.toArray()).filter(
+      (row) => row.platformBinding?.conversationKey === conversationKey
+    )
+    await getDb().projects.put({
+      id: "p-arch",
+      name: "Docs",
+      roots: [],
+      knowledgeBase: [],
+      sessionIds: [],
+      sessionCount: 0,
+      messageCount: 0,
+      isArchived: true,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      lastAccessedAt: new Date(0),
+    } as never)
+    await getDb().sessions.update(session!.id, { projectId: "p-arch" })
+    ;(DEFAULT_RUN_AND_CAPTURE as jest.Mock).mockClear()
+
+    await callHandler(makeEvent({ conversationKey }), "ai-run")
+    expect(DEFAULT_RUN_AND_CAPTURE).not.toHaveBeenCalled()
+    const held = (await getDb().connectorAudit.toArray()).filter(
+      (a) => a.kind === "inbound.deferred_workspace_archived"
+    )
+    expect(held).toHaveLength(1)
+    expect(held[0]).toMatchObject({
+      conversationKey,
+      reason: "workspace_archived",
+      fields: expect.objectContaining({ projectId: "p-arch" }),
+    })
+
+    await getDb().projects.update("p-arch", { isArchived: false })
+    await callHandler(makeEvent({ conversationKey }), "ai-run")
+    expect(DEFAULT_RUN_AND_CAPTURE).toHaveBeenCalledTimes(1)
+    await getDb().projects.delete("p-arch")
+  })
 })
 
 describe("installRuntime — ai-run (capture failure)", () => {

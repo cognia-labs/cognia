@@ -1136,6 +1136,7 @@
     "overlapCancelled": "Cancelled by a newer run",
     "overlapSkipped": "Skipped by overlap policy",
     "ownedElsewhere": "Skipped: owned by another host",
+    "workspaceArchived": "Skipped: its workspace is archived. Restore the workspace to run it.",
     "pluginVetoed": "Skipped: denied by plugin",
     "queueExpired": "Skipped: queued start expired before resume",
     "retryChainActive": "Skipped: retry chain active",

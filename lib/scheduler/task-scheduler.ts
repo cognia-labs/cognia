@@ -32,6 +32,12 @@ import {
   isDeprecatedTaskType,
 } from "./host-support"
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
+import {
+  archivedWorkspaceOfTask,
+  archivedWorkspaceSkipMessage,
+  taskNamesWorkspace,
+  WORKSPACE_ARCHIVED_TERMINAL_REASON,
+} from "./archived-workspace-gate"
 import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
 import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
 import { getNextCronTime, getPreviousCronTime } from "./cron-parser"
@@ -3813,6 +3819,25 @@ class TaskSchedulerImpl {
           scheduledFor: context.scheduledFor,
           terminalReason: "owned-elsewhere",
           message: `Skipped: this task runs on ${task.owner.hostLabel}`,
+          retryAttempt,
+        },
+        db
+      )
+    }
+    // An archived workspace starts no new run (F02), whichever path asked.
+    // Skipped, not failed: a failure counts toward auto-pause, and restoring
+    // the workspace must be all it takes to run again.
+    const archivedWorkspace = taskNamesWorkspace(task) ? await archivedWorkspaceOfTask(task) : null
+    if (archivedWorkspace) {
+      log.warn(`Not running ${task.name}: its workspace ${archivedWorkspace.id} is archived`)
+      return this.createSkippedExecution(
+        task,
+        {
+          id: executionId,
+          triggerSource,
+          scheduledFor: context.scheduledFor,
+          terminalReason: WORKSPACE_ARCHIVED_TERMINAL_REASON,
+          message: archivedWorkspaceSkipMessage(archivedWorkspace),
           retryAttempt,
         },
         db

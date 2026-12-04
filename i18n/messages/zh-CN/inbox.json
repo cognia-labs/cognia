@@ -41,6 +41,7 @@
       "goalBlockedIm": "目标被拦截",
       "goalStartedIm": "目标已启动",
       "inboundDeferredManualMode": "回复已挂起——手动模式",
+      "inboundDeferredWorkspaceArchived": "回复已挂起——工作区已归档，恢复后即可再次回复",
       "inboundDeferredMuted": "回复已延后——已静音",
       "inboundDeferredQuietHours": "回复已延后——安静时段",
       "inboundDeleted": "消息已撤回",

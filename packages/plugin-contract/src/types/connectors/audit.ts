@@ -56,6 +56,10 @@ export type AuditKind =
   | "inbound.deferred_quiet_hours"
   | "inbound.deferred_muted"
   | "inbound.deferred_manual_mode"
+  // The conversation's workspace is archived, so its inbound message starts no
+  // AI turn (F02). The message is stored; restoring the workspace lets the
+  // next one be answered. fields: { sourceMessageId, projectId }.
+  | "inbound.deferred_workspace_archived"
   // Cross-provider help / welcome card subsystem (lib/connectors/help). The
   // bus served an on-demand help card in response to a help-trigger message
   // (`inbound.help_served`) or pushed a proactive welcome card on bot-join /

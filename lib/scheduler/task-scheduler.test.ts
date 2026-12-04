@@ -65,6 +65,15 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   }),
 }))
 
+// The archive gate reads Dexie; each test says which workspace is archived.
+const mockArchivedWorkspaceOfTask = jest.fn(
+  async (_task: unknown): Promise<{ id: string; name: string } | null> => null
+)
+jest.mock("./archived-workspace-gate", () => ({
+  ...jest.requireActual("./archived-workspace-gate"),
+  archivedWorkspaceOfTask: (task: unknown) => mockArchivedWorkspaceOfTask(task),
+}))
+
 // Mock dependencies
 jest.mock("./scheduler-db", () => ({
   schedulerDb: {
@@ -1476,6 +1485,58 @@ describe("TaskScheduler", () => {
         await jest.advanceTimersByTimeAsync(100)
 
         expect(executor).toHaveBeenCalled()
+      })
+
+      it("skips, never fails, a start whose workspace is archived (F02)", async () => {
+        const executor = jest.fn().mockResolvedValue({ success: true })
+        registerTaskExecutor("test", executor)
+        mockArchivedWorkspaceOfTask.mockResolvedValueOnce({ id: "p-arch", name: "Docs" })
+        mockSchedulerDb.createExecution.mockClear()
+        mockSchedulerDb.mutateTask.mockClear()
+        const task: ScheduledTask = {
+          id: "archived-task",
+          name: "Archived Task",
+          type: "test",
+          projectId: "p-arch",
+          trigger: { type: "event", eventType: "archived-event" },
+          config: {
+            maxRetries: 3,
+            retryDelay: 1000,
+            timeout: 30000,
+            allowConcurrent: true,
+            runMissedOnStartup: true,
+          },
+          notification: { onStart: false, onComplete: false, onError: true },
+          status: "active",
+          runCount: 0,
+          successCount: 0,
+          failureCount: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }
+        mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([task])
+
+        await scheduler.triggerEventTask("archived-event")
+        await jest.advanceTimersByTimeAsync(100)
+
+        expect(executor).not.toHaveBeenCalled()
+        expect(mockArchivedWorkspaceOfTask).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "archived-task" })
+        )
+        expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
+          expect.objectContaining({
+            taskId: "archived-task",
+            status: "skipped",
+            terminalReason: "workspace-archived",
+            logs: [
+              expect.objectContaining({
+                message: expect.stringContaining("Restore the workspace to run this"),
+              }),
+            ],
+          })
+        )
+        // No failure counted: nothing that could auto-pause it.
+        expect(mockSchedulerDb.mutateTask).not.toHaveBeenCalled()
       })
 
       function gatedTask(): ScheduledTask {

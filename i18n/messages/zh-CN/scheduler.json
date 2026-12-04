@@ -1136,6 +1136,7 @@
     "overlapCancelled": "已被更新的运行取代并取消",
     "overlapSkipped": "按重叠策略跳过",
     "ownedElsewhere": "已跳过：由其他主机负责执行",
+    "workspaceArchived": "已跳过：所属工作区已归档。恢复工作区后即可运行。",
     "pluginVetoed": "已跳过：插件拒绝执行",
     "queueExpired": "已跳过：排队项在恢复前已过期",
     "retryChainActive": "已跳过：存在进行中的重试链",

@@ -42,6 +42,7 @@ const KIND_LABEL_KEY: Partial<Record<AuditKind, string>> = {
   // Silent-reply diagnostics — why THIS conversation produced no reply.
   "inbound.policy_blocked": "inboundPolicyBlocked",
   "inbound.deferred_manual_mode": "inboundDeferredManualMode",
+  "inbound.deferred_workspace_archived": "inboundDeferredWorkspaceArchived",
   "delivery.error": "deliveryError",
   "delivery.deadlettered": "deliveryDeadlettered",
   "plugin.inbound_blocked": "pluginInboundBlocked",

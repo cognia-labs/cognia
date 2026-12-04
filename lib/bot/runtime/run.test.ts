@@ -142,6 +142,47 @@ describe("botRunId", () => {
 })
 
 describe("runBotDelivery", () => {
+  it("refuses a new run of a Bot installed in an archived workspace, and runs once restored (F02)", async () => {
+    const { delivery, resolved } = await seed()
+    const db = getDb()
+    await db.projects.put({
+      id: "p-arch",
+      name: "Docs",
+      roots: [],
+      knowledgeBase: [],
+      sessionIds: [],
+      sessionCount: 0,
+      messageCount: 0,
+      isArchived: true,
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+      lastAccessedAt: new Date(NOW),
+    } as never)
+    resolved.installation = { ...resolved.installation, projectId: "p-arch" }
+    const handler = jest.fn(async () => ({ output: {} }))
+
+    const refused = await runBotDelivery({ delivery, resolved, now, executors: { handler } })
+    expect(refused).toEqual({
+      status: "unavailable",
+      runId: botRunId(delivery.id),
+      error: 'The workspace "Docs" is archived. Restore the workspace to run this.',
+    })
+    expect(handler).not.toHaveBeenCalled()
+    expect(await getExecutionRun(botRunId(delivery.id))).toBeUndefined()
+    const [dismissed] = await listBotDeliveries({ installationId: "boti_1" })
+    expect(dismissed?.status).toBe("dismissed")
+
+    await db.projects.update("p-arch", { isArchived: false })
+    const next = await enqueueBotDelivery({
+      envelope: { ...envelope(), eventId: "bev_2", deliveryId: "bdl_2" },
+      now: NOW,
+    })
+    const ran = await runBotDelivery({ delivery: next, resolved, now, executors: { handler } })
+    expect(ran.status).toBe("completed")
+    expect(handler).toHaveBeenCalledTimes(1)
+    await db.projects.delete("p-arch")
+  })
+
   it("keeps a Bot's cost ledger over a Squad it admits, without refusing remote worker policy", async () => {
     const { delivery, resolved } = await seed()
     resolved.policy = { maxRunCostUsd: 2 }

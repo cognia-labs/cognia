@@ -849,12 +849,31 @@ describe("WorkspaceManageDialog", () => {
 })
 
 describe("WorkspaceManageDialog archive", () => {
-  it("archives into its own group and restores from there", async () => {
+  /** Archive asks first, because it stops the workspace's background runs (F02). */
+  async function archiveConfirmed() {
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive-confirm-button")))
+  }
+
+  it("asks first, says what stops, and cancelling leaves the workspace alone (F02)", async () => {
     const [keep, shelve] = seed("Keep", "Shelve")
     act(() => useProjectStore.getState().setActiveProject(keep))
     renderDialog({ initialId: shelve })
 
     await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+    expect(screen.getByTestId("workspace-archive-confirm")).toHaveTextContent("archiveQuestion")
+    expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive-cancel")))
+    expect(screen.queryByTestId("workspace-archive-confirm")).not.toBeInTheDocument()
+    expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
+  })
+
+  it("archives into its own group and restores from there", async () => {
+    const [keep, shelve] = seed("Keep", "Shelve")
+    act(() => useProjectStore.getState().setActiveProject(keep))
+    renderDialog({ initialId: shelve })
+
+    await archiveConfirmed()
 
     expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(true)
     expect(toastSuccess).toHaveBeenCalledWith("archived")
@@ -864,8 +883,10 @@ describe("WorkspaceManageDialog archive", () => {
     // An archived workspace cannot be made the working one without restoring it.
     expect(screen.queryByText("setActive")).not.toBeInTheDocument()
 
+    // Restoring needs no confirmation: it only lets the workspace run again.
     await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
     expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
+    expect(toastSuccess).toHaveBeenCalledWith("unarchived")
     expect(screen.queryByTestId("workspace-manage-archived")).not.toBeInTheDocument()
   })
 
@@ -878,7 +899,7 @@ describe("WorkspaceManageDialog archive", () => {
     renderDialog()
     putProjectMock.mockRejectedValueOnce(new Error("disk full"))
 
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+    await archiveConfirmed()
 
     expect(toastError).toHaveBeenCalledWith("archiveFailed")
     expect(toastSuccess).not.toHaveBeenCalled()
@@ -899,7 +920,7 @@ describe("WorkspaceManageDialog archive", () => {
     })
     renderDialog()
 
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+    await archiveConfirmed()
 
     expect(useProjectStore.getState().activeProjectId).toBe(newer)
     expect(useProjectStore.getState().projects.find((p) => p.id === active)?.isArchived).toBe(true)

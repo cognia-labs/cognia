@@ -91,6 +91,7 @@ const TERMINAL_REASON_KEYS = {
   "condition-met": "conditionMet",
   "occurrence-skipped": "occurrenceSkipped",
   "owned-elsewhere": "ownedElsewhere",
+  "workspace-archived": "workspaceArchived",
   "plugin-vetoed": "pluginVetoed",
   "once-expired": "onceExpired",
   "max-runs-reached": "maxRunsReached",

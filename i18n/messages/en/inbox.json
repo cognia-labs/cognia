@@ -41,6 +41,7 @@
       "goalBlockedIm": "Goal blocked",
       "goalStartedIm": "Goal started",
       "inboundDeferredManualMode": "Reply held — manual mode",
+      "inboundDeferredWorkspaceArchived": "Reply held — workspace archived; restore it to reply again",
       "inboundDeferredMuted": "Reply deferred — muted",
       "inboundDeferredQuietHours": "Reply deferred — quiet hours",
       "inboundDeleted": "Message deleted",

@@ -30,6 +30,7 @@ import {
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
 import { isMediaSegment, resolveMediaModelPolicy } from "./media-model-gate"
+import { findArchivedWorkspace, WORKSPACE_ARCHIVED_CODE } from "@/lib/workspace/archived-workspace"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import { buildConversationKey } from "@/types/connectors/event"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
@@ -1925,6 +1926,24 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           session: { model: session.model, providerOverride: session.providerOverride },
           scope: event.channel.kind,
         })
+        // An archived workspace starts no new AI turn for its conversations
+        // (F02): the message is stored and the person can read it, and the
+        // next one after a restore is answered. A turn the Host owes the room
+        // (a Squad's result) finishes work already started, so it goes on.
+        const archivedWorkspace = automatedTurn
+          ? null
+          : await findArchivedWorkspace([session.projectId]).catch(() => null)
+        if (archivedWorkspace) {
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "inbound.deferred_workspace_archived",
+            at: now,
+            conversationKey: event.conversationKey,
+            reason: WORKSPACE_ARCHIVED_CODE,
+            fields: { sourceMessageId: storedMsg.id, projectId: archivedWorkspace.id },
+          })
+          break
+        }
         const suppression = resolveInboxSuppression(adapterRow, override)
         const quiet = suppression.quietHours
         const suppressedReason =

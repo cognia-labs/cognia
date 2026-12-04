@@ -213,6 +213,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const [search, setSearch] = useState("")
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  /** Archive asked to confirm: it stops the workspace's background runs. */
+  const [confirmingArchive, setConfirmingArchive] = useState(false)
   const [deleting, setDeleting] = useState(false)
   /** A save, create, archive or restore whose write has not answered yet. */
   const [writing, setWriting] = useState(false)
@@ -266,6 +268,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     setDefaultAgentId(loaded.defaultAgentId)
     setManualDir("")
     setConfirmingDelete(false)
+    setConfirmingArchive(false)
   }
 
   const { live, archived } = useMemo(() => {
@@ -481,6 +484,13 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
 
   const handleArchive = async () => {
     if (!editing || isDefault || writing) return
+    // Archiving stops the workspace's scheduled tasks, bots and auto-replies
+    // from starting new runs (F02), so it asks first; restoring does not.
+    if (!editing.isArchived && !confirmingArchive) {
+      setConfirmingArchive(true)
+      return
+    }
+    setConfirmingArchive(false)
     setWriting(true)
     try {
       if (editing.isArchived) {
@@ -1180,7 +1190,39 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                         {t("defaultLocked")}
                       </p>
                     ) : null}
-                    {editing && !isDefault && !confirmingDelete ? (
+                    {editing && !isDefault && !confirmingDelete && confirmingArchive ? (
+                      <div
+                        className="flex animate-in flex-wrap items-center gap-1.5 rounded-control border px-2 py-1.5 fade-in-0 duration-150"
+                        data-testid="workspace-archive-confirm"
+                      >
+                        <span className="text-xs text-muted-foreground">
+                          {t("archiveQuestion")}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="h-7"
+                          onClick={() => void handleArchive()}
+                          disabled={writing || (isActive && !archiveFallback)}
+                          data-testid="workspace-archive-confirm-button"
+                        >
+                          {t("confirmArchive")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7"
+                          onClick={() => setConfirmingArchive(false)}
+                          disabled={writing}
+                          data-testid="workspace-archive-cancel"
+                        >
+                          {t("cancelArchive")}
+                        </Button>
+                      </div>
+                    ) : null}
+                    {editing && !isDefault && !confirmingDelete && !confirmingArchive ? (
                       <Button
                         type="button"
                         variant="ghost"

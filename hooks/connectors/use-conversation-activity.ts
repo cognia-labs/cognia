@@ -41,6 +41,7 @@ export const ACTIVITY_KINDS: ReadonlySet<AuditKind> = new Set<AuditKind>([
   // suppressed / dead-lettered shows an empty activity log.
   "inbound.policy_blocked",
   "inbound.deferred_manual_mode",
+  "inbound.deferred_workspace_archived",
   "delivery.error",
   "delivery.deadlettered",
   "plugin.inbound_blocked",

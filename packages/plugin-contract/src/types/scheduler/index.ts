@@ -196,6 +196,11 @@ export type TaskExecutionTerminalReason =
   // (ADR-0224): something asked this machine to run it anyway, and it did not.
   // The host that owns it runs it; recorded so the refusal is visible.
   | "owned-elsewhere"
+  // The workspace the run belongs to (the task's, its pinned execution
+  // context's, or its conversation's) is archived. Recorded as a skipped
+  // start, never a failure, so it counts toward no auto-pause and the task
+  // runs again once the workspace is restored.
+  | "workspace-archived"
   // No executor was registered for the task type when the run was due — even
   // after the boot registration grace period.
   | "executor-not-found"

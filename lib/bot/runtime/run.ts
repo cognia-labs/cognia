@@ -41,6 +41,10 @@ import {
   readBotRunExecutionMs,
 } from "@/lib/db/bot-run-steps"
 import { BOT_RUN_POLICY_STEP } from "@/lib/bot/policy/run-authority"
+import {
+  archivedWorkspaceRunMessage,
+  findArchivedWorkspace,
+} from "@/lib/workspace/archived-workspace"
 import { NEEDS_APPROVAL_STATUS } from "@/lib/ai/agent/execution/permissions/unattended-responder"
 import { expireRunInterruptFromSource } from "@/lib/execution/run-control"
 import { readBotTriggerState, writeBotTriggerState } from "@/lib/db/bot-installations"
@@ -548,6 +552,21 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   if (latest && !botInputStillMatches(latest, resolved.definition, delivery.envelope)) {
     await cancelAcceptedBotDeliveries(delivery.installationId, delivery.id)
     return { status: "unavailable", runId, error: "Input account binding changed" }
+  }
+  // An archived workspace starts no new Bot run (F02). Dismissed with the
+  // reason, not retried: the same delivery meets the same refusal until the
+  // workspace is restored, and events after the restore run again. A run
+  // already started (a re-entry, a resumed park) finishes.
+  if (!existing) {
+    const archived = await findArchivedWorkspace([
+      resolved.installation.projectId,
+      resolved.installation.workspaceId,
+    ])
+    if (archived) {
+      const error = archivedWorkspaceRunMessage(archived)
+      await dismissBotDelivery(delivery.id, error, ts)
+      return { status: "unavailable", runId, error }
+    }
   }
   const admitted = await getDb().transaction(
     "rw",

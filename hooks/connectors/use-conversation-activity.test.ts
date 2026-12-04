@@ -31,6 +31,7 @@ describe("isActivityKind", () => {
   it("accepts the silent-reply diagnostic kinds (why no reply)", () => {
     expect(isActivityKind("inbound.policy_blocked")).toBe(true)
     expect(isActivityKind("inbound.deferred_manual_mode")).toBe(true)
+    expect(isActivityKind("inbound.deferred_workspace_archived")).toBe(true)
     expect(isActivityKind("delivery.error")).toBe(true)
     expect(isActivityKind("delivery.deadlettered")).toBe(true)
     expect(isActivityKind("plugin.inbound_blocked")).toBe(true)
@@ -52,8 +53,8 @@ describe("isActivityKind", () => {
     expect(isActivityKind("sla.escalation_action_failed")).toBe(true)
   })
 
-  it("covers exactly the 29 curated kinds", () => {
-    expect(ACTIVITY_KINDS.size).toBe(29)
+  it("covers exactly the 30 curated kinds", () => {
+    expect(ACTIVITY_KINDS.size).toBe(30)
   })
 })
 

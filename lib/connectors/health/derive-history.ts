@@ -60,6 +60,7 @@ function classify(entry: AuditEntry): HealthCellState {
     kind === "inbound.deferred_quiet_hours" ||
     kind === "inbound.deferred_muted" ||
     kind === "inbound.deferred_manual_mode" ||
+    kind === "inbound.deferred_workspace_archived" ||
     kind === "inbound.policy_blocked"
   ) {
     return "degraded"

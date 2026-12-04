@@ -255,9 +255,9 @@
     "unarchive": "恢复",
     "archived": "工作区已归档",
     "archivedSwitched": "工作区已归档，已切换到 {name}。",
-    "unarchived": "工作区已恢复",
+    "unarchived": "工作区已恢复。其定时任务、机器人和自动回复会重新运行。",
     "archivedHeading": "已归档",
-    "archivedNote": "已归档：不会出现在任何工作区选择器中。对话会保留，恢复后即可继续在此工作。",
+    "archivedNote": "已归档：不会出现在任何工作区选择器中，其定时任务、机器人和自动回复也不会再开始新的运行。对话会保留，恢复后即可继续在此工作。",
     "defaultLocked": "默认工作区不能归档或移除。被移除的工作区会把对话移交给它。",
     "deleteRunning": "此工作区中仍有对话在运行。请先停止，再移除工作区。",
     "deleteIssueRunning": "此工作区中仍有 Agent 正在处理议题。请先取消该运行，再移除工作区。",
@@ -306,7 +306,10 @@
       "deletePause": "删除内容：{count, plural, other {# 个定时任务}}向这些对话发消息，将被暂停（{names}）。",
       "deleteUnbind": "删除内容：{count, plural, other {# 个定时任务}}将在所有工作区中显示（{names}）。",
       "remote": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。"
-    }
+    },
+    "archiveQuestion": "确定归档吗？在恢复之前，其定时任务、机器人和自动回复都不会再开始新的运行。对话会保留。",
+    "confirmArchive": "归档",
+    "cancelArchive": "取消"
   },
   "switcher": {
     "active": "当前工作区：{name}",
@@ -433,8 +436,7 @@
       "roleChanged": "在工作区名册中更改角色",
       "orgRoleChanged": "在工作区成员列表中更改了组织角色",
       "invitationRevoked": "在工作区成员列表中撤销",
-      "ownershipTransferred": "从工作区成员列表转让所有权",
-      "left": "从工作区成员列表退出"
+      "ownershipTransferred": "从工作区成员列表转让所有权"
     },
     "toast": {
       "failed": "协作服务器拒绝了这次更改。",
@@ -443,8 +445,7 @@
       "roleChanged": "角色已更新。",
       "orgRoleChanged": "组织角色已更新。",
       "invitationRevoked": "邀请已撤销。",
-      "ownershipTransferred": "所有权已转让。",
-      "left": "你已退出该工作区。"
+      "ownershipTransferred": "所有权已转让。"
     },
     "inviteDialog": {
       "cancel": "取消",
@@ -484,9 +485,7 @@
       "noWorkspace": "没有选中的工作区。",
       "notAvailable": "此配置文件上没有可用的协作平面。",
       "notSignedIn": "请重新登录后再管理成员。",
-      "server": "协作服务器返回：{message}",
-      "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
-      "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。"
+      "server": "协作服务器返回：{message}"
     },
     "orgRoleAria": "组织角色",
     "orgRole": {
@@ -556,8 +555,7 @@
         "auditExported": "导出了审计",
         "orgOwnershipTransferred": "移交了组织所有权",
         "sessionBreakGlassRead": "以紧急访问读取了会话",
-        "sessionBreakGlassRevoked": "结束了紧急访问",
-        "workspaceMemberLeft": "退出了工作区"
+        "sessionBreakGlassRevoked": "结束了紧急访问"
       },
       "whereOrg": "组织",
       "whereThisWorkspace": "本工作区",
@@ -600,16 +598,6 @@
       "maintainer": "维护者",
       "member": "成员",
       "viewer": "只读者"
-    },
-    "leave": {
-      "action": "退出工作区",
-      "title": "退出这个工作区？",
-      "body": "你将在所有设备上失去它的共享对话、议题和文件的访问权限。本设备上的内容不会被删除。之后要回来需要新的邀请。",
-      "successorLabel": "由谁接任维护者",
-      "successorHint": "你持有最后一个维护者席位。你选择的人会在你退出时成为维护者。",
-      "successorPlaceholder": "选择一位成员",
-      "noCandidates": "你持有最后一个维护者席位，而这里没有其他组织成员。请先让另一位组织成员加入此工作区，或联系组织管理员，然后再退出。",
-      "confirm": "退出"
     }
   },
   "activity": {

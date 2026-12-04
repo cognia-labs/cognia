@@ -255,9 +255,9 @@
     "unarchive": "Restore",
     "archived": "Workspace archived",
     "archivedSwitched": "Workspace archived. Switched to {name}.",
-    "unarchived": "Workspace restored",
+    "unarchived": "Workspace restored. Its scheduled tasks, bots and auto-replies run again.",
     "archivedHeading": "Archived",
-    "archivedNote": "Archived: hidden from every workspace picker. Its conversations are kept; restore it to work here again.",
+    "archivedNote": "Archived: hidden from every workspace picker, and its scheduled tasks, bots and auto-replies start no new runs. Its conversations are kept; restore it to work here again.",
     "defaultLocked": "Default can't be archived or removed. Removed workspaces hand their conversations to it.",
     "deleteRunning": "A conversation in this workspace is still running. Stop it, then remove the workspace.",
     "deleteIssueRunning": "An agent is still working on an issue in this workspace. Cancel its run, then remove the workspace.",
@@ -306,7 +306,10 @@
       "deletePause": "Deleting contents: {count, plural, one {# schedule posts} other {# schedules post}} into these conversations and will be paused ({names}).",
       "deleteUnbind": "Deleting contents: {count, plural, one {# schedule becomes} other {# schedules become}} visible in every workspace ({names}).",
       "remote": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stays as it is."
-    }
+    },
+    "archiveQuestion": "Archive it? Its scheduled tasks, bots and auto-replies stop starting new runs until you restore it. Its conversations are kept.",
+    "confirmArchive": "Archive",
+    "cancelArchive": "Cancel"
   },
   "switcher": {
     "active": "Active workspace: {name}",
@@ -433,8 +436,7 @@
       "roleChanged": "Role changed in the workspace roster",
       "orgRoleChanged": "Organization role changed in the workspace roster",
       "invitationRevoked": "Revoked from the workspace roster",
-      "ownershipTransferred": "Ownership transferred from the workspace roster",
-      "left": "Left the workspace from the roster"
+      "ownershipTransferred": "Ownership transferred from the workspace roster"
     },
     "toast": {
       "failed": "The collaboration server refused that change.",
@@ -443,8 +445,7 @@
       "roleChanged": "Role updated.",
       "orgRoleChanged": "Organization role updated.",
       "invitationRevoked": "Invitation revoked.",
-      "ownershipTransferred": "Ownership transferred.",
-      "left": "You left the workspace."
+      "ownershipTransferred": "Ownership transferred."
     },
     "inviteDialog": {
       "cancel": "Cancel",
@@ -484,9 +485,7 @@
       "noWorkspace": "No workspace is selected.",
       "notAvailable": "The collaboration plane is not available on this profile.",
       "notSignedIn": "Sign in again to manage members.",
-      "server": "The collaboration server answered: {message}",
-      "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
-      "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization."
+      "server": "The collaboration server answered: {message}"
     },
     "orgRoleAria": "Organization role",
     "orgRole": {
@@ -556,8 +555,7 @@
         "auditExported": "Audit exported",
         "orgOwnershipTransferred": "Organization ownership transferred",
         "sessionBreakGlassRead": "Conversation read with emergency access",
-        "sessionBreakGlassRevoked": "Emergency access ended",
-        "workspaceMemberLeft": "Left workspace"
+        "sessionBreakGlassRevoked": "Emergency access ended"
       },
       "whereOrg": "Organization",
       "whereThisWorkspace": "This workspace",
@@ -600,16 +598,6 @@
       "maintainer": "Maintainer",
       "member": "Member",
       "viewer": "Viewer"
-    },
-    "leave": {
-      "action": "Leave workspace",
-      "title": "Leave this workspace?",
-      "body": "You lose access to its shared conversations, issues and files on every device. Nothing on this device is deleted. Coming back takes a new invitation.",
-      "successorLabel": "Who maintains it after you",
-      "successorHint": "You hold the last maintainer seat. The person you pick becomes a maintainer when you leave.",
-      "successorPlaceholder": "Choose a member",
-      "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
-      "confirm": "Leave"
     }
   },
   "activity": {
