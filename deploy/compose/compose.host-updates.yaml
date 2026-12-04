@@ -77,6 +77,10 @@ services:
       # Empty means the root and the Worker compiled into the agent.
       COGNIA_UPDATE_TRUST_ROOT: ${COGNIA_UPDATE_TRUST_ROOT:-}
       COGNIA_UPDATE_URL: ${COGNIA_UPDATE_URL:-}
+      # The repository whose images workflow must have built a release image
+      # (ADR-0265 §2). Change it only with a release line and trust root of
+      # your own. Never empty: an empty value would refuse every image.
+      COGNIA_HOST_UPDATES_RELEASE_REPOSITORY: ${COGNIA_HOST_UPDATES_RELEASE_REPOSITORY:-cognia-labs/cognia-next}
     depends_on:
       host-updates-docker:
         condition: service_started

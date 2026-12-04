@@ -88,8 +88,17 @@ pub enum AgentResponse {
     Cancelled(AttemptRef),
     Refused {
         error: String,
+        /// A refusal the owner's device explains in its own words, by a
+        /// stable code ([`REFUSAL_CODES`]); `None` for everything else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
+
+/// The refusal codes an agent may send: an image whose build provenance is
+/// not attached, or does not say the release workflow built it from the
+/// release's commit (ADR-0265 §2).
+pub const REFUSAL_CODES: [&str; 2] = ["provenance_missing", "provenance_mismatch"];
 
 /// Where the agent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,8 +305,22 @@ mod tests {
         assert_eq!(value["trial"]["deadlineMs"], 9);
         assert_eq!(value["lastOutcome"]["result"], "installed");
         assert_eq!(
-            serde_json::to_value(AgentResponse::Refused { error: "no".into() }).unwrap(),
+            serde_json::to_value(AgentResponse::Refused {
+                error: "no".into(),
+                code: None
+            })
+            .unwrap(),
             serde_json::json!({ "result": "refused", "error": "no" })
+        );
+        let coded = AgentResponse::Refused {
+            error: "provenance_mismatch: built from another commit".into(),
+            code: Some("provenance_mismatch".into()),
+        };
+        let value = serde_json::to_value(&coded).unwrap();
+        assert_eq!(value["code"], "provenance_mismatch");
+        assert_eq!(
+            serde_json::from_value::<AgentResponse>(value).unwrap(),
+            coded
         );
     }
 
@@ -381,6 +404,7 @@ mod tests {
                 &mut write,
                 &AgentResponse::Refused {
                     error: "held back".into(),
+                    code: None,
                 },
             )
             .await
@@ -402,7 +426,8 @@ mod tests {
         assert_eq!(
             answer,
             AgentResponse::Refused {
-                error: "held back".into()
+                error: "held back".into(),
+                code: None,
             }
         );
         server.await.unwrap();

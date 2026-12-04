@@ -999,7 +999,7 @@ mod tests {
                     stderr: String::new(),
                 });
             }
-            let failed = self.fail.is_some_and(|word| has(word));
+            let failed = self.fail.is_some_and(has);
             if !failed {
                 if has("restart") || has("bootstrap") {
                     *self.active.borrow_mut() = true;

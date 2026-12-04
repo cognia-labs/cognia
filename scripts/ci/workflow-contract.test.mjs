@@ -147,6 +147,35 @@ test("server images share one builder and retain intermediate caches and Cargo d
   )
 })
 
+test("server images carry the build labels a Compose host's provenance check reads", async () => {
+  const { EVENT_LABEL, RELEASE_WORKFLOW, REVISION_LABEL, WORKFLOW_LABEL } =
+    await import("../release/image-admission.mjs")
+  const job = parse(await readWorkflow("images.yml")).jobs["cognia-server-image"]
+  const labels = job.steps.find((step) => step.id === "build-labels")
+  assert.ok(labels, "the server image job derives its build labels in one step")
+  assert.match(
+    labels.run,
+    new RegExp(`${WORKFLOW_LABEL.replaceAll(".", "\\.")}=\\$\\{GITHUB_WORKFLOW_REF\\}`)
+  )
+  assert.match(
+    labels.run,
+    new RegExp(`${EVENT_LABEL.replaceAll(".", "\\.")}=\\$\\{GITHUB_EVENT_NAME\\}`)
+  )
+  assert.match(
+    labels.run,
+    new RegExp(`${REVISION_LABEL.replaceAll(".", "\\.")}=\\$\\{GITHUB_SHA\\}`)
+  )
+  assert.match(labels.run, />> "\$GITHUB_OUTPUT"/)
+  for (const id of ["build-full", "build-slim"]) {
+    const build = job.steps.find((step) => step.id === id)
+    assert.ok(job.steps.indexOf(labels) < job.steps.indexOf(build), `${id} runs after its labels`)
+    assert.match(build.with.labels, /\$\{\{ steps\.build-labels\.outputs\.labels \}\}/, id)
+    assert.match(build.with.provenance, /mode=max/, `${id} records its build arguments`)
+  }
+  // The checker matches the workflow label against this file's own path.
+  assert.equal(RELEASE_WORKFLOW, ".github/workflows/images.yml")
+})
+
 test("iOS tagged releases verify the IPA before uploading to TestFlight and gate publication", async () => {
   const { jobs } = parse(await readWorkflow("release.yml"))
   const ios = jobs["build-ios"]

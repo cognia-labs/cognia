@@ -7,6 +7,7 @@ import { describe, it } from "node:test"
 import {
   FIXTURE_NOW,
   FIXTURE_PATH,
+  FIXTURE_SCAN,
   FIXTURE_SEEDS,
   HOST_TARGETS,
   ROLES,
@@ -22,14 +23,25 @@ import {
   parseArgs,
   readRoleKeys,
   repoContractIdentity,
+  repoSourceRevision,
   signCatalog,
   trustRootEnvValue,
   verifyCatalog,
 } from "./update-catalog.mjs"
+import { describing, memoryRegistry } from "./memory-registry.mjs"
 
 const keys = Object.fromEntries(ROLES.map((role) => [role, keyFromSeed(FIXTURE_SEEDS[role])]))
 const root = buildRoot(keys, { version: 1, expires: "2036-01-01T00:00:00Z" })
-const identity = { contractVersion: 3, catalogHash: "a".repeat(64) }
+const identity = {
+  contractVersion: 3,
+  catalogHash: "a".repeat(64),
+  sourceRevision: "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+}
+const imageArtifact = (digest = `sha256:${"d".repeat(64)}`) => ({
+  repository: "ghcr.io/o/cognia-server",
+  digest,
+  vulnerabilityScan: structuredClone(FIXTURE_SCAN),
+})
 
 function release(version = "1.4.0", overrides = {}) {
   return hostEntries({
@@ -125,9 +137,11 @@ describe("host entries", () => {
       target: "oci-full-amd64",
       releasedAt: "2026-10-11T00:00:00Z",
       ...identity,
-      image: { repository: "ghcr.io/o/cognia-server", digest: `sha256:${"d".repeat(64)}` },
+      image: imageArtifact(),
     })
     assert.equal(server.digest, `sha256:${"d".repeat(64)}`)
+    assert.equal(server.sourceRevision, identity.sourceRevision)
+    assert.equal(server.vulnerabilityScan.findings.high, 1)
     assert.throws(
       () =>
         hostEntries({
@@ -138,8 +152,42 @@ describe("host entries", () => {
           ...identity,
           image: { repository: "ghcr.io/o/cognia-server:latest", digest: "latest" },
         }),
-      /without a tag or digest[\s\S]*sha256: digest/
+      /without a tag or digest[\s\S]*sha256: digest[\s\S]*needs its vulnerabilityScan/
     )
+  })
+
+  it("names the commit every release was built from and the scan every image was admitted with", () => {
+    const [server, brain] = release()
+    assert.match(
+      entryProblems([{ ...server, sourceRevision: undefined }, brain]).join(),
+      /sourceRevision must be the 40-character commit/
+    )
+    assert.match(
+      entryProblems([{ ...server, sourceRevision: "v1.4.0" }, brain]).join(),
+      /sourceRevision/
+    )
+    const [imageServer, imageBrain] = hostEntries({
+      version: "1.4.0",
+      channel: "stable",
+      target: "oci-full-amd64",
+      releasedAt: "2026-10-11T00:00:00Z",
+      ...identity,
+      image: imageArtifact(),
+    })
+    const unwaived = { ...FIXTURE_SCAN, waivers: [] }
+    assert.match(
+      entryProblems([{ ...imageServer, vulnerabilityScan: unwaived }, imageBrain]).join(),
+      /fewer waivers/
+    )
+    assert.match(
+      entryProblems([{ ...imageServer, vulnerabilityScan: undefined }, imageBrain]).join(),
+      /needs its vulnerabilityScan/
+    )
+    assert.deepEqual(entryProblems([imageServer, imageBrain]), [])
+  })
+
+  it("reads this tree's commit", () => {
+    assert.match(repoSourceRevision(), /^[0-9a-f]{40}$/)
   })
 
   it("refuses a half-published release, a contract split and a half revocation", () => {
@@ -202,7 +250,7 @@ describe("host entries", () => {
         target: "oci-slim-amd64",
         releasedAt: "2026-10-11T00:00:00Z",
         ...identity,
-        image: { repository: "ghcr.io/o/cognia-server", digest: `sha256:${"d".repeat(64)}` },
+        image: imageArtifact(),
       })
     )
     assert.deepEqual(
@@ -321,7 +369,33 @@ describe("cli", () => {
         "--out",
         join(dir, "entries.json"),
       ])
-      await main([
+      const provenance = JSON.parse(
+        readFileSync(
+          new URL("../../test-fixtures/updates/provenance-statement.json", import.meta.url),
+          "utf8"
+        )
+      )
+      const built = memoryRegistry({
+        image: "ghcr.io/o/cognia-server",
+        provenance: (manifest) => [describing(provenance.statements["v0.2"], manifest)],
+        sboms: () => [{ predicateType: "https://spdx.dev/Document", predicate: {} }],
+      })
+      const deps = {
+        registryReader: () => built.reader,
+        scan: async () => [
+          {
+            descriptor: { name: "grype", version: "0.87.0" },
+            matches: [{ vulnerability: { id: "CVE-2026-0002", severity: "High" } }],
+          },
+        ],
+        now: () => Date.parse("2026-12-01T00:00:00Z"),
+      }
+      const waivers = join(dir, "waivers.json")
+      writeFileSync(
+        waivers,
+        JSON.stringify([{ id: "CVE-2026-0002", reason: "not reachable", expires: "2027-03-01" }])
+      )
+      const imageArgs = [
         "host-entries",
         "--version",
         "1.4.0",
@@ -331,11 +405,24 @@ describe("cli", () => {
         "oci-full-amd64",
         "--image",
         "ghcr.io/o/cognia-server",
-        "--digest",
-        `sha256:${"f".repeat(64)}`,
+        "--source-revision",
+        provenance.expect.sourceRevision,
         "--out",
         join(dir, "entries.json"),
-      ])
+      ]
+      // Without the waiver, the high finding refuses to sign.
+      await assert.rejects(main([...imageArgs, "--tag", "1.4.0-full"], deps), /has no waiver/)
+      // Another commit than the one the workflow built refuses too.
+      await assert.rejects(
+        main(
+          [...imageArgs, "--tag", "1.4.0-full", "--waivers", waivers].map((arg) =>
+            arg === provenance.expect.sourceRevision ? "0".repeat(40) : arg
+          ),
+          deps
+        ),
+        /provenance_mismatch/
+      )
+      await main([...imageArgs, "--tag", "1.4.0-full", "--waivers", waivers], deps)
       await main([
         "sign",
         "--keys",
@@ -351,6 +438,13 @@ describe("cli", () => {
       const entries = JSON.parse(readFileSync(join(dir, "entries.json"), "utf8"))
       assert.equal(entries.length, 4)
       assert.equal(entries[0].sizeBytes, "archive bytes".length)
+      assert.match(entries[0].sourceRevision, /^[0-9a-f]{40}$/)
+      // The tag resolved to the index digest, and the scan was signed in.
+      assert.equal(entries[2].digest, built.indexDigest)
+      assert.equal(entries[2].sourceRevision, provenance.expect.sourceRevision)
+      assert.deepEqual(entries[2].vulnerabilityScan.waivers, [
+        { id: "CVE-2026-0002", reason: "not reachable", expires: "2027-03-01" },
+      ])
       await assert.rejects(main(["bogus"]), /usage:/)
     } finally {
       console.log = log

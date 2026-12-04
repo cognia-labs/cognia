@@ -77,6 +77,7 @@ async fn handle(
             &mut write,
             &AgentResponse::Refused {
                 error: format!("uid {uid} may not ask this deploy agent"),
+                code: None,
             },
         )
         .await;
@@ -145,7 +146,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(answer, AgentResponse::Refused { error } if error.contains("may not ask"))
+            matches!(answer, AgentResponse::Refused { error, .. } if error.contains("may not ask"))
         );
     }
 
@@ -183,7 +184,10 @@ mod tests {
         };
         assert_eq!(prepared.to, "1.5.0");
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(h.compose.recreates.lock().is_empty(), "prepare switches nothing");
+        assert!(
+            h.compose.recreates.lock().is_empty(),
+            "prepare switches nothing"
+        );
 
         // The host asks, then is gone before the answer can be written.
         let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -199,7 +203,10 @@ mod tests {
         drop(write);
         drop(_read);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(h.compose.recreates.lock().is_empty(), "an unheard answer switches nothing");
+        assert!(
+            h.compose.recreates.lock().is_empty(),
+            "an unheard answer switches nothing"
+        );
         assert_eq!(h.agent.status().phase, AgentPhase::Prepared);
 
         let answer = call(

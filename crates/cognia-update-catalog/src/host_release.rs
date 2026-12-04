@@ -7,14 +7,17 @@
 //! contract. [`host_releases`] keeps only matched pairs whose two halves name
 //! the same contract and whose artifact is pinned (an archive's sha256, an
 //! image's digest), so a release published half-way, or with a server and
-//! brain that disagree, is never offered. The signer refuses to sign either
-//! (`scripts/release/update-catalog.mjs`); this is the same rule on the side
-//! that installs.
+//! brain that disagree, is never offered. Every host release names the commit
+//! it was built from (`sourceRevision`), which an image's build provenance must
+//! match (ADR-0265 §2), and an image release carries the vulnerability scan
+//! its signer admitted it with (§3). The signer refuses to sign any of these
+//! missing (`scripts/release/update-catalog.mjs`); this is the same rule on the
+//! side that installs.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use crate::verify::{CatalogEntry, Rollout};
+use crate::verify::{CatalogEntry, Rollout, VulnerabilityScan};
 
 /// The asset id every host release is published under.
 pub const HOST_ASSET_ID: &str = "host";
@@ -30,15 +33,22 @@ pub enum HostArtifact {
         sha256: String,
         size_bytes: Option<u64>,
     },
-    /// The Compose image (`Dockerfile.cognia-server`), by digest only.
-    Image { repository: String, digest: String },
+    /// The Compose image (`Dockerfile.cognia-server`), by its index digest
+    /// only, with the scan its signer admitted it with.
+    Image {
+        repository: String,
+        digest: String,
+        vulnerability_scan: VulnerabilityScan,
+    },
 }
 
 impl HostArtifact {
     /// `repository@digest`, the only form a Compose host pulls.
     pub fn image_reference(&self) -> Option<String> {
         match self {
-            Self::Image { repository, digest } => Some(format!("{repository}@{digest}")),
+            Self::Image {
+                repository, digest, ..
+            } => Some(format!("{repository}@{digest}")),
             Self::Archive { .. } => None,
         }
     }
@@ -56,6 +66,8 @@ pub struct HostRelease {
     /// The command contract both the server and the brain serve.
     pub contract_version: u32,
     pub catalog_hash: String,
+    /// The commit the release was built from (40 lowercase hex).
+    pub source_revision: String,
     pub artifact: HostArtifact,
     pub rollout: Option<Rollout>,
 }
@@ -139,16 +151,29 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// A full git commit id.
+fn is_commit(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn artifact_of(server: &CatalogEntry, target: &str) -> Option<HostArtifact> {
     if target.starts_with("oci-") {
         let repository = server.image.as_deref()?;
         let last = repository.rsplit('/').next().unwrap_or_default();
         let digest = server.digest.as_deref()?;
         let pinned = digest.strip_prefix("sha256:").is_some_and(is_sha256_hex);
+        let scan = server
+            .vulnerability_scan
+            .as_ref()
+            .filter(|scan| scan.admits())?;
         (!last.is_empty() && !repository.contains('@') && !last.contains(':') && pinned).then(
             || HostArtifact::Image {
                 repository: repository.to_owned(),
                 digest: digest.to_owned(),
+                vulnerability_scan: scan.clone(),
             },
         )
     } else {
@@ -202,6 +227,13 @@ pub fn host_releases(entries: &[CatalogEntry]) -> Vec<HostRelease> {
         {
             continue;
         }
+        let Some(source_revision) = server
+            .source_revision
+            .as_deref()
+            .filter(|revision| is_commit(revision))
+        else {
+            continue;
+        };
         let Some(artifact) = artifact_of(server, target) else {
             continue;
         };
@@ -217,6 +249,7 @@ pub fn host_releases(entries: &[CatalogEntry]) -> Vec<HostRelease> {
             release_notes: server.release_notes.clone(),
             contract_version,
             catalog_hash: catalog_hash.to_owned(),
+            source_revision: source_revision.to_owned(),
             artifact,
             rollout: server.rollout.clone(),
         });
@@ -286,6 +319,8 @@ mod tests {
         if kind == "host-server" {
             value["url"] = json!("https://example.test/host.tar.gz");
             value["sha256"] = json!("a".repeat(64));
+            value["sourceRevision"] = json!("e".repeat(40));
+            value["vulnerabilityScan"] = scan();
         }
         for (key, field) in extra.as_object().expect("object") {
             value[key] = field.clone();
@@ -341,6 +376,104 @@ mod tests {
         assert!(host_releases(&[server.clone(), revoked]).is_empty());
         // Listed twice: ambiguous, so neither.
         assert!(host_releases(&[server.clone(), server, brain]).is_empty());
+    }
+
+    /// A scan with one waived high finding.
+    fn scan() -> serde_json::Value {
+        json!({
+            "scannedAt": "2026-12-01T00:00:00Z",
+            "scanner": "grype 0.87.0",
+            "failOn": "high",
+            "findings": { "critical": 0, "high": 1, "medium": 4, "low": 9 },
+            "waivers": [{ "id": "CVE-2026-0001", "reason": "not reachable", "expires": "2027-01-01" }]
+        })
+    }
+
+    fn image_release(extra: serde_json::Value) -> Vec<HostRelease> {
+        let mut server = json!({
+            "target": "oci-full-amd64",
+            "image": "ghcr.io/o/cognia-server",
+            "digest": format!("sha256:{}", "d".repeat(64)),
+        });
+        for (key, field) in extra.as_object().expect("object") {
+            server[key] = field.clone();
+        }
+        host_releases(&[
+            entry("host-server", server),
+            entry("host-brain", json!({ "target": "oci-full-amd64" })),
+        ])
+    }
+
+    #[test]
+    fn needs_the_commit_it_was_built_from() {
+        assert_eq!(image_release(json!({})).len(), 1);
+        assert_eq!(image_release(json!({}))[0].source_revision, "e".repeat(40));
+        for revision in [
+            json!(null),
+            json!("e".repeat(39)),
+            json!("E".repeat(40)),
+            json!("v1.4.0"),
+        ] {
+            assert!(
+                image_release(json!({ "sourceRevision": revision })).is_empty(),
+                "{revision}"
+            );
+        }
+        // An archive release names its commit too.
+        let brain = entry("host-brain", json!({}));
+        let unnamed = entry("host-server", json!({ "sourceRevision": null }));
+        assert!(host_releases(&[unnamed, brain]).is_empty());
+    }
+
+    #[test]
+    fn an_image_needs_the_scan_its_signer_admitted_it_with() {
+        let release = image_release(json!({}));
+        let HostArtifact::Image {
+            vulnerability_scan, ..
+        } = &release[0].artifact
+        else {
+            panic!("an image release");
+        };
+        assert_eq!(vulnerability_scan.findings.high, 1);
+        assert_eq!(vulnerability_scan.waivers[0].id, "CVE-2026-0001");
+
+        let mut unwaived = scan();
+        unwaived["waivers"] = json!([]);
+        let mut reasonless = scan();
+        reasonless["waivers"][0]["reason"] = json!(" ");
+        let mut unknown_threshold = scan();
+        unknown_threshold["failOn"] = json!("severe");
+        let mut undated = scan();
+        undated["scannedAt"] = json!("yesterday");
+        let mut critical = scan();
+        critical["findings"]["critical"] = json!(1);
+        for bad in [
+            json!(null),
+            unwaived,
+            reasonless,
+            unknown_threshold,
+            undated,
+            critical,
+        ] {
+            assert!(
+                image_release(json!({ "vulnerabilityScan": bad })).is_empty(),
+                "{bad}"
+            );
+        }
+        // Below the threshold nothing needs a waiver.
+        let mut clean = scan();
+        clean["findings"]["high"] = json!(0);
+        clean["waivers"] = json!([]);
+        assert_eq!(
+            image_release(json!({ "vulnerabilityScan": clean })).len(),
+            1
+        );
+        // An archive carries no image SBOM, so no scan.
+        let archive = entry("host-server", json!({ "vulnerabilityScan": null }));
+        assert_eq!(
+            host_releases(&[archive, entry("host-brain", json!({}))]).len(),
+            1
+        );
     }
 
     #[test]

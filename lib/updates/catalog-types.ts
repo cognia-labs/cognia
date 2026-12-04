@@ -115,11 +115,31 @@ export interface CatalogEntry {
   sha256?: string
   /** Host images: the repository, without a tag or digest. */
   image?: string
-  /** Host images: the `sha256:` manifest digest. */
+  /** Host images: the `sha256:` digest of the image index (ADR-0265 §2). */
   digest?: string
   /** Host releases: the command contract both halves serve. */
   contractVersion?: number
   catalogHash?: string
+  /** Host releases: the commit the release was built from (ADR-0265 §2). */
+  sourceRevision?: string
+  /** Host images: the release-time vulnerability admission (ADR-0265 §3). */
+  vulnerabilityScan?: CatalogVulnerabilityScan
+}
+
+/** The severities a release's vulnerability scan may refuse on, most severe first. */
+export type VulnerabilitySeverity = "critical" | "high" | "medium" | "low"
+
+/** What the signer found when it scanned an image's SBOM before signing it. */
+export interface CatalogVulnerabilityScan {
+  /** RFC 3339. */
+  scannedAt: string
+  /** The scanner and its version (`grype 0.87.0`). */
+  scanner: string
+  failOn: VulnerabilitySeverity
+  /** Distinct vulnerabilities per severity, waived ones included. */
+  findings: Record<VulnerabilitySeverity | "unknown", number>
+  /** The vulnerabilities at or above `failOn` the release accepted. */
+  waivers: { id: string; reason: string; expires: string }[]
 }
 
 export interface CatalogTargetsPayload {

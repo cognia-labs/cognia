@@ -25,6 +25,8 @@ cognia-deployment = { path = "../cognia-deployment" }
 # Standalone host mode (ADR-0224 A10): the socket protocol and the catalog check.
 cognia-host-service = { path = "../cognia-host-service" }
 cognia-update-catalog = { path = "../cognia-update-catalog", features = ["client"] }
+# A release image's build provenance, read from its registry before the pull (ADR-0265 §2).
+cognia-environment = { path = "../cognia-environment", default-features = false, features = ["registry"] }
 ed25519-dalek.workspace = true
 futures-util = "0.3"
 hex.workspace = true

@@ -33,7 +33,7 @@ pub fn manifest_accept() -> String {
 }
 
 /// Annotation BuildKit puts on provenance/SBOM manifests inside an index.
-const REFERENCE_TYPE_ANNOTATION: &str = "vnd.docker.reference.type";
+pub(crate) const REFERENCE_TYPE_ANNOTATION: &str = "vnd.docker.reference.type";
 
 /// A platform the environment plane can run. Only `linux` images run.
 #[derive(
@@ -341,6 +341,49 @@ pub fn parse_image_layers(
     let layers = raw.layers.ok_or_else(|| RegistryError::ResponseInvalid {
         message: "image manifest has no layers".into(),
     })?;
+    for descriptor in &layers {
+        validate_descriptor(descriptor)?;
+    }
+    Ok(layers)
+}
+
+/// Every descriptor of an image index, attestation manifests included, or
+/// `None` when `body` is a single image manifest. Validated as
+/// [`parse_manifest`] validates them.
+pub fn index_descriptors(
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<Option<Vec<Descriptor>>, RegistryError> {
+    match parse_manifest(content_type, body)? {
+        ParsedManifest::Image { .. } => Ok(None),
+        ParsedManifest::Index { .. } => {
+            let raw: RawManifest =
+                serde_json::from_slice(body).map_err(|error| RegistryError::ResponseInvalid {
+                    message: format!("manifest is not JSON: {error}"),
+                })?;
+            Ok(raw.manifests)
+        }
+    }
+}
+
+/// The layer descriptors of an attestation manifest. Its config is
+/// BuildKit's placeholder, not a runnable image config, so unlike
+/// [`parse_image_layers`] this does not judge the config type.
+pub fn attestation_layers(body: &[u8]) -> Result<Vec<Descriptor>, RegistryError> {
+    let raw: RawManifest =
+        serde_json::from_slice(body).map_err(|error| RegistryError::ResponseInvalid {
+            message: format!("manifest is not JSON: {error}"),
+        })?;
+    if raw.schema_version != 2 || raw.manifests.is_some() {
+        return Err(RegistryError::ResponseInvalid {
+            message: "an attestation must be a schemaVersion 2 image manifest".into(),
+        });
+    }
+    let layers: RawLayers =
+        serde_json::from_slice(body).map_err(|error| RegistryError::ResponseInvalid {
+            message: format!("manifest is not JSON: {error}"),
+        })?;
+    let layers = layers.layers.unwrap_or_default();
     for descriptor in &layers {
         validate_descriptor(descriptor)?;
     }

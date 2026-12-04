@@ -692,6 +692,21 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ needs.vars.outputs.stable_release == 'true' }}
 
+      # ADR-0265 §2: a Compose host admits a release image only when its
+      # BuildKit provenance names this workflow, a non-PR event and the commit
+      # the signed catalog names. BuildKit records build labels with its
+      # arguments, so these three say it (crates/cognia-update-catalog
+      # provenance.rs, scripts/release/image-admission.mjs).
+      - id: build-labels
+        run: |
+          {
+            echo "labels<<COGNIA_LABELS"
+            echo "cognia.build.workflow=${GITHUB_WORKFLOW_REF}"
+            echo "cognia.build.event=${GITHUB_EVENT_NAME}"
+            echo "cognia.build.revision=${GITHUB_SHA}"
+            echo "COGNIA_LABELS"
+          } >> "$GITHUB_OUTPUT"
+
       # Full is the superset, so its mode=max export holds every stage slim
       # needs too; slim exports nothing, or it would overwrite the ref with a
       # subset. `ignore-error` keeps a registry hiccup from failing a good build.
@@ -707,7 +722,9 @@ jobs:
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}
           tags: ${{ steps.meta-full.outputs.tags }}
-          labels: ${{ steps.meta-full.outputs.labels }}
+          labels: |
+            ${{ steps.meta-full.outputs.labels }}
+            ${{ steps.build-labels.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/${{ needs.vars.outputs.owner }}/cognia-server:buildcache
           cache-to: type=registry,ref=ghcr.io/${{ needs.vars.outputs.owner }}/cognia-server:buildcache,mode=max,compression=zstd,compression-level=3,ignore-error=true
 
@@ -723,7 +740,9 @@ jobs:
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}
           tags: ${{ steps.meta-slim.outputs.tags }}
-          labels: ${{ steps.meta-slim.outputs.labels }}
+          labels: |
+            ${{ steps.meta-slim.outputs.labels }}
+            ${{ steps.build-labels.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/${{ needs.vars.outputs.owner }}/cognia-server:buildcache
 
       - name: Export server Cargo timings
@@ -743,8 +762,9 @@ jobs:
           retention-days: 7
 
       # ADR-0224 A10: a Compose host updates by digest, never by tag. The
-      # offline catalog signer needs the exact digest this run pushed
-      # (`pnpm update:catalog host-entries --target oci-amd64 --digest …`).
+      # offline catalog signer needs the exact index digest this run pushed
+      # (`pnpm update:catalog host-entries --target oci-full-amd64 --image …
+      # --digest …`), which it checks against this run's provenance.
       - name: Record the pushed digests
         if: needs.vars.outputs.should_push == 'true'
         env:

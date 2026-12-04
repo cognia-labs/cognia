@@ -20,6 +20,11 @@
 // Artifacts are not signed separately. A host release's archive sha256 or
 // image digest sits inside the signed targets document, so it is exactly as
 // trusted as the catalog (TUF's model), and there is no second key to lose.
+// Every host release names the commit it was built from (`sourceRevision`).
+// An image is admitted before it is signed (ADR-0265, image-admission.mjs):
+// its reference must resolve to the image index, its BuildKit provenance must
+// say the release workflow built it from that commit, and its SBOM is scanned;
+// the scan is signed into the entry.
 
 import {
   createHash,
@@ -29,9 +34,18 @@ import {
   sign,
   verify,
 } from "node:crypto"
+import { execFileSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import {
+  RELEASE_REPOSITORY,
+  admitImage,
+  createRegistryReader,
+  scanProblems,
+  scanWithGrype,
+} from "./image-admission.mjs"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const projectRoot = resolve(scriptDir, "../..")
@@ -62,6 +76,7 @@ export const HOST_TARGETS = Object.freeze({
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const OCI_DIGEST = /^sha256:[0-9a-f]{64}$/
+const COMMIT = /^[0-9a-f]{40}$/
 
 // ── Canonical form and keys ────────────────────────────────────────────────
 
@@ -198,11 +213,18 @@ export function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex")
 }
 
+/** The commit this tree is at: what `host-entries` signs as `sourceRevision` by default. */
+export function repoSourceRevision() {
+  return execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectRoot, encoding: "utf8" }).trim()
+}
+
 /**
  * The two entries one host release is published as, for one platform: the
- * `host-server` entry carries the artifact, the `host-brain` entry the
- * brain's identity. Both name the contract, so a release whose server and
- * brain disagree is refused before it is signed and again on the host.
+ * `host-server` entry carries the artifact and the commit it was built from,
+ * the `host-brain` entry the brain's identity. Both name the contract, so a
+ * release whose server and brain disagree is refused before it is signed and
+ * again on the host. An image also carries the vulnerability scan that
+ * admitted it (`admitImage`).
  */
 export function hostEntries({
   version,
@@ -213,6 +235,7 @@ export function hostEntries({
   releaseNotes,
   contractVersion,
   catalogHash,
+  sourceRevision,
   archive,
   image,
 }) {
@@ -241,10 +264,14 @@ export function hostEntries({
   } else {
     if (!image?.repository || !image.digest)
       throw new Error(`${target} needs an image repository and digest`)
-    artifact = { image: image.repository, digest: image.digest }
+    artifact = {
+      image: image.repository,
+      digest: image.digest,
+      vulnerabilityScan: image.vulnerabilityScan,
+    }
   }
   const entries = [
-    { ...common, kind: "host-server", ...artifact },
+    { ...common, kind: "host-server", sourceRevision, ...artifact },
     { ...common, kind: "host-brain" },
   ]
   validateEntries(entries)
@@ -275,6 +302,9 @@ export function entryProblems(entries) {
     if (map.has(unit(entry))) problems.push(`${where}: listed twice`)
     map.set(unit(entry), entry)
     if (entry.kind !== "host-server" || entry.revoked) continue
+    if (!COMMIT.test(entry.sourceRevision ?? "")) {
+      problems.push(`${where}: sourceRevision must be the 40-character commit it was built from`)
+    }
     if (HOST_TARGETS[entry.target] === "archive") {
       if (typeof entry.url !== "string" || !entry.url.startsWith("https://")) {
         problems.push(`${where}: an archive needs an https url`)
@@ -288,6 +318,9 @@ export function entryProblems(entries) {
       }
       if (!OCI_DIGEST.test(entry.digest ?? ""))
         problems.push(`${where}: an image needs its sha256: digest`)
+      problems.push(
+        ...scanProblems(entry.vulnerabilityScan).map((problem) => `${where}: ${problem}`)
+      )
     }
   }
   for (const [key, server] of servers) {
@@ -461,10 +494,26 @@ export const FIXTURE_SEEDS = Object.freeze({
 })
 export const FIXTURE_NOW = Date.parse("2026-10-12T00:00:00Z")
 
+/** The commit and scan every fixture release names. */
+export const FIXTURE_SOURCE_REVISION = "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+export const FIXTURE_SCAN = Object.freeze({
+  scannedAt: "2026-10-11T00:00:00Z",
+  scanner: "grype 0.87.0",
+  failOn: "high",
+  findings: { critical: 0, high: 1, medium: 4, low: 12, unknown: 0 },
+  waivers: [
+    { id: "CVE-2026-0001", reason: "the vulnerable code path is not built", expires: "2027-01-01" },
+  ],
+})
+
 export function buildFixture() {
   const keys = Object.fromEntries(ROLES.map((role) => [role, keyFromSeed(FIXTURE_SEEDS[role])]))
   const root = buildRoot(keys, { version: 1, expires: "2036-10-12T00:00:00Z" })
-  const identity = { contractVersion: 3, catalogHash: "c".repeat(64) }
+  const identity = {
+    contractVersion: 3,
+    catalogHash: "c".repeat(64),
+    sourceRevision: FIXTURE_SOURCE_REVISION,
+  }
   const release = (version, channel, extra = {}) => [
     ...hostEntries({
       version,
@@ -488,6 +537,7 @@ export function buildFixture() {
       image: {
         repository: "ghcr.io/maxqian888/cognia-server",
         digest: `sha256:${createHash("sha256").update(`image ${version}`).digest("hex")}`,
+        vulnerabilityScan: structuredClone(FIXTURE_SCAN),
       },
       ...extra,
     }),
@@ -549,16 +599,27 @@ const USAGE = `usage: update-catalog.mjs <command> [options]
   keygen --keys <dir>
   root --keys <dir> --version <n> --expires <iso> --out <root.json> [--also-sign <old-root.key.json>]
   host-entries --version <v> --channel <c> --target <t> --out <entries.json>
-               (--archive <tar.gz> --url <https url> | --image <repo> --digest sha256:…)
+               (--archive <tar.gz> --url <https url>
+                | --image <repo> (--digest sha256:… | --tag <tag>)
+                  [--fail-on critical|high|medium|low] [--waivers <waivers.json>]
+                  [--grype <path>] [--release-repository <owner/repo>])
                [--criticality routine|recommended|critical] [--notes <text>] [--released-at <iso>]
                [--contract-version <n> --catalog-hash <hex>]   (default: this tree's contract)
+               [--source-revision <commit>]                    (default: this tree's HEAD)
+               An image's digest is resolved to its index; its provenance and SBOM
+               scan must admit it (registry credentials: REGISTRY_USERNAME/REGISTRY_PASSWORD).
   sign --keys <dir> --root <root.json> --entries <entries.json> --out <bundle.json> [--previous <bundle.json>]
   verify --bundle <bundle.json> --root <trusted-root.json>
   publish --bundle <bundle.json> --channel <c> --url <worker> (token in UPDATE_ADMIN_SECRET)
   stage-host --entries <entries.json> --url <worker> (token in UPDATE_ADMIN_SECRET)
   fixture`
 
-export async function main(argv = process.argv.slice(2)) {
+/**
+ * `deps` replaces what reaches outside this machine, for tests: the registry
+ * reader for an image (`registryReader(image)`), the SBOM scanner (`scan`)
+ * and the clock (`now`).
+ */
+export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, options } = parseArgs(argv)
   switch (command) {
     case "keygen": {
@@ -588,14 +649,45 @@ export async function main(argv = process.argv.slice(2)) {
             }
           : repoContractIdentity()
       const archivePath = options.archive
+      const target = need(options, "target")
+      const sourceRevision = options["source-revision"] ?? repoSourceRevision()
+      let image
+      if (options.image) {
+        const reference = options.digest ?? need(options, "tag")
+        image = {
+          repository: options.image,
+          ...(await admitImage({
+            reader:
+              deps.registryReader?.(options.image) ??
+              createRegistryReader({
+                image: options.image,
+                credentials: {
+                  username: process.env.REGISTRY_USERNAME,
+                  password: process.env.REGISTRY_PASSWORD,
+                },
+              }),
+            reference,
+            target,
+            sourceRevision,
+            repository: options["release-repository"] ?? RELEASE_REPOSITORY,
+            failOn: options["fail-on"] ?? "high",
+            waivers: options.waivers ? readJson(options.waivers) : [],
+            scan:
+              deps.scan ?? ((sboms) => scanWithGrype(sboms, { grype: options.grype ?? "grype" })),
+            now: deps.now?.() ?? Date.now(),
+          })),
+        }
+        console.log(`${options.image}: admitted index ${image.digest} built from ${sourceRevision}`)
+      }
       const entries = hostEntries({
         version: need(options, "version"),
         channel: need(options, "channel"),
-        target: need(options, "target"),
+        target,
         releasedAt: options["released-at"] ?? new Date().toISOString(),
         criticality: options.criticality,
         releaseNotes: options.notes,
         ...identity,
+        sourceRevision,
         archive: archivePath
           ? {
               url: need(options, "url"),
@@ -603,9 +695,7 @@ export async function main(argv = process.argv.slice(2)) {
               sizeBytes: statSync(archivePath).size,
             }
           : undefined,
-        image: options.image
-          ? { repository: options.image, digest: need(options, "digest") }
-          : undefined,
+        image,
       })
       const out = need(options, "out")
       const existing = existsSync(out) ? readJson(out) : []

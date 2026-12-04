@@ -145,6 +145,7 @@
             "contractVersion": 3,
             "catalogHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "kind": "host-server",
+            "sourceRevision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
             "url": "https://github.com/maxqian888/cognia/releases/download/v1.4.0/cognia-host-1.4.0-darwin-arm64.tar.gz",
             "sha256": "c36633a6558ad757087defbcc4f33980654f3e0e615c848c89c3996b6953f701",
             "sizeBytes": 104857600
@@ -172,8 +173,28 @@
             "contractVersion": 3,
             "catalogHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "kind": "host-server",
+            "sourceRevision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
             "image": "ghcr.io/maxqian888/cognia-server",
-            "digest": "sha256:20b2859526e54902a67e4b2ecb2763a0408bfe0bc4deb74892cbe57f54d2213a"
+            "digest": "sha256:20b2859526e54902a67e4b2ecb2763a0408bfe0bc4deb74892cbe57f54d2213a",
+            "vulnerabilityScan": {
+              "scannedAt": "2026-10-11T00:00:00Z",
+              "scanner": "grype 0.87.0",
+              "failOn": "high",
+              "findings": {
+                "critical": 0,
+                "high": 1,
+                "medium": 4,
+                "low": 12,
+                "unknown": 0
+              },
+              "waivers": [
+                {
+                  "id": "CVE-2026-0001",
+                  "reason": "the vulnerable code path is not built",
+                  "expires": "2027-01-01"
+                }
+              ]
+            }
           },
           {
             "assetId": "host",
@@ -198,6 +219,7 @@
             "contractVersion": 3,
             "catalogHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "kind": "host-server",
+            "sourceRevision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
             "url": "https://github.com/maxqian888/cognia/releases/download/v1.5.0-beta.1/cognia-host-1.5.0-beta.1-darwin-arm64.tar.gz",
             "sha256": "d4e32598f714d4169132eb8610a160200988897fcd95bb39115007b431db239e",
             "sizeBytes": 104857600
@@ -225,8 +247,28 @@
             "contractVersion": 3,
             "catalogHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "kind": "host-server",
+            "sourceRevision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
             "image": "ghcr.io/maxqian888/cognia-server",
-            "digest": "sha256:67a2a53b3fd36abdcff8a94f1130f0bfdb21e98188fb86b205c25e6631c1f3ff"
+            "digest": "sha256:67a2a53b3fd36abdcff8a94f1130f0bfdb21e98188fb86b205c25e6631c1f3ff",
+            "vulnerabilityScan": {
+              "scannedAt": "2026-10-11T00:00:00Z",
+              "scanner": "grype 0.87.0",
+              "failOn": "high",
+              "findings": {
+                "critical": 0,
+                "high": 1,
+                "medium": 4,
+                "low": 12,
+                "unknown": 0
+              },
+              "waivers": [
+                {
+                  "id": "CVE-2026-0001",
+                  "reason": "the vulnerable code path is not built",
+                  "expires": "2027-01-01"
+                }
+              ]
+            }
           },
           {
             "assetId": "host",
@@ -245,7 +287,7 @@
       "signatures": [
         {
           "keyid": "1325b850c2871916eae203f0efc3c8987f64e5e3cdb27679e6d1fa97808357e6",
-          "sig": "6ed023287cce556904a29b04fe6b0661af1d78803e42842471c07db0a07fe2663eea585f3f768b14746147f1586e3ecc3fb0709544485b878f1ba5d70f388e03"
+          "sig": "d41b0bac3ae52bb64bbea71a1b2fa1b66c693f2ed969dc2577e7d3a434c7d73ec2303a493180cfc6f7d9868c9d167898eb39ae1c598802a9eb6102d4687d250b"
         }
       ]
     }

@@ -2,14 +2,16 @@
 //!
 //! A personal always-on host run with Docker Compose cannot replace its own
 //! image, and it has no Ops Controller to send signed deployment operations.
-//! `cognia-deploy-agent host-updates run` sits beside it instead: it holds the
-//! Docker socket the server never sees, listens on a Unix socket only the
-//! server container shares, and swaps the server image when the server asks,
-//! after checking the signed catalog and the rollout gate itself.
+//! `cognia-deploy-agent host-updates run` sits beside it instead: it reaches
+//! Docker through a docker proxy scoped to the server's Compose service
+//! (ADR-0265 §1), listens on a Unix socket only the server container shares,
+//! and swaps the server image when the server asks, after checking the signed
+//! catalog, the rollout gate and the image's build provenance itself.
 //!
 //! * [`agent`]: the check, pull, switch and proof, and `adopt`.
 //! * [`docker`]: the Compose stack, found through its own labels.
 //! * [`env_file`]: the one `.env` line the agent pins the image in.
+//! * [`provenance`]: the release image's build provenance, read before the pull.
 //! * [`socket`]: the server's way in.
 //! * [`state`]: the swap in progress, kept across restarts.
 //!
@@ -19,9 +21,11 @@
 pub mod agent;
 pub mod docker;
 pub mod env_file;
+pub mod provenance;
 pub mod socket;
 pub mod state;
 
 pub use agent::{AdoptReport, HostUpdateAgent, Timing};
 pub use docker::{ComposeHost, DockerCli, Readiness, ServerContainer};
+pub use provenance::{ProvenanceCheck, Refusal, RegistryProvenance};
 pub use state::StateFile;

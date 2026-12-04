@@ -5,7 +5,7 @@ description: "Compose 的 host-updates 代理不再直接持有 Docker 套接字
 
 # ADR 0265 — 更新代理经受限代理访问 Docker，并按构建来源准入镜像
 
-**状态：** 提议中
+**状态：** 已接受
 **日期：** 2026-12-04
 
 **相关：**
@@ -78,7 +78,25 @@ description: "Compose 的 host-updates 代理不再直接持有 Docker 套接字
 - **对照 Sigstore 校验 cosign 无密钥签名。** 身份更强，但主机需要访问 Fulcio 与 Rekor 或内置信任根，离线或使用镜像站的安装做不到。被固定索引中的来源证明只需要镜像本来所在的仓库。以后可以追加，不改变本决定。
 - **在主机上扫描。** 否决，见第 3 节。
 
+## 实现
+
+**第 1 节，代理角色。** `crates/cognia-docker-proxy` 有两种角色（`Role::Pool`、`Role::ComposeService`），每个实例只取一种，由 `COGNIA_DOCKER_PROXY_ROLE` 选择；Compose 角色读取 `COGNIA_DOCKER_PROXY_COMPOSE_PROJECT` 与 `…_SERVICE`。`src/compose.rs` 保存其路由表与“不宽于”比较（`no_wider`）。Compose 会先以临时名称创建替代容器，再停止、删除并重命名旧容器，因此创建请求只要不宽于该服务现有的任一容器即可放行。调用清单取自 Compose v2 中 `up --no-deps` 的源码（创建、停止、删除、重命名、启动、网络连接与断开、按项目过滤的列表、网络、卷与镜像读取），以及代理自身的 `docker` 调用。沙箱池角色的测试固定了网络与重命名调用在那里仍被拒绝。`deploy/compose/compose.host-updates.yaml` 以 `host-updates-docker` 运行该代理，套接字所在卷只有更新代理以只读方式挂载。
+
+**第 2 节，构建来源。** BuildKit 的来源证明记录构建者（Actions 运行的 URL）、构建参数和 Git 源，但不记录工作流文件和触发事件。因此 `.github/workflows/images.yml` 为两个服务器构建打上三个标签：`cognia.build.workflow`（`GITHUB_WORKFLOW_REF`）、`cognia.build.event` 和 `cognia.build.revision`。`mode=max` 的来源证明会把它们作为 `label:` 参数保留。同一条规则分别实现在 `crates/cognia-update-catalog/src/provenance.rs` 和 JavaScript 版 `scripts/release/image-admission.mjs` 中，读取 SLSA v0.2 与 v1 两种声明，两者都固定在 `test-fixtures/updates/provenance-statement.json`。规则只在以下条件同时成立时放行：
+
+- 声明主体是平台清单；
+- 构建者是发布仓库的一次运行；
+- 工作流标签指向该仓库的 `images.yml`；
+- 触发事件不是拉取请求；
+- 提交标签等于 `sourceRevision`；BuildKit 记录了 Git 提交与仓库时，二者也须与之一致。
+
+`crates/cognia-environment/src/registry/attestation.rs` 依次读取索引、平台清单、证明清单和 in-toto 层，并逐级校验摘要。`HostRelease.source_revision` 为必填（完整提交号），更新代理在 `docker compose pull` 之前检查来源证明。拒绝会带上代码（`update_agent::Refused.code`），服务器将其保存为 `HostUpdateStatus.lastErrorCode`，**主机更新** 据此说明原因。`COGNIA_HOST_UPDATES_RELEASE_REPOSITORY` 可指定另一条发布线；取值无效时，更新代理在启动时即退出。
+
+**第 3 节，扫描。** `update-catalog.mjs host-entries --image` 把 `--tag` 或 `--digest` 解析到索引，拒绝平台清单。它按同一规则读取来源证明，用 grype 扫描索引中的每个 SBOM 证明。超过 `--fail-on` 的发现若没有未过期的豁免（`--waivers`），就拒绝写入条目。签名条目中的 `vulnerabilityScan` 记录 `scannedAt`、`scanner`、`failOn`、各严重度计数和所用豁免。缺少可放行扫描结果的 `host-server` 镜像条目在主机上同样被拒绝，**主机更新** 会随可用版本展示扫描结果。
+
+**尚未实际运行：** 经代理对真实守护进程执行 Compose 重建、从 GHCR 读取来源证明、对已发布 SBOM 运行 grype，以及标签改动在真实镜像构建中的效果。按此工作流构建的第一个镜像，才是主机能放行的第一个镜像。
+
 ## 待定问题
 
-1. Compose v2.29 及以上的 `docker compose up` 是否需要第 1 节之外的调用。固定该角色前，须在真实运行中经代理实测。
+1. Compose v2.29 及以上的 `docker compose up` 是否需要第 1 节之外的调用。清单取自 Compose 源码。被拒绝的调用会在 `docker compose logs host-updates-docker` 中显示为 403，首次真实运行须确认没有出现。
 2. macOS 归档路径是否也带 `sourceRevision` 并校验归档的构建来源。归档没有索引，需要单独的证明。

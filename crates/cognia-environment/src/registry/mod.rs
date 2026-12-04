@@ -24,6 +24,7 @@
 //! Credentials are answered to challenges only, never sent up front, and a
 //! redirect to a different host (a CDN presigned URL) drops `Authorization`.
 
+pub mod attestation;
 pub mod auth;
 #[cfg(feature = "registry")]
 pub mod http;

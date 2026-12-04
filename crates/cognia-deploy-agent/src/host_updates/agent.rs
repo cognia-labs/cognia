@@ -6,7 +6,9 @@
 //!    expects; a different answer is a refusal. Confirm the operator's Compose
 //!    files take the server image from `COGNIA_SERVER_IMAGE` and would
 //!    recreate the server with the ports, mounts and environment it runs with
-//!    now, pull `repository@digest`, and record the swap under an attempt id.
+//!    now, check that the image's build provenance names the release workflow
+//!    and the release's commit (ADR-0265 §2, [`super::provenance`]), pull
+//!    `repository@digest`, and record the swap under an attempt id.
 //! 2. **Activate**, only when the host asks for that attempt after stopping
 //!    writes, and only once the answer saying so is written: pin the digest in
 //!    the project's env file and recreate only the server (`up --no-deps`).
@@ -25,8 +27,7 @@ use std::time::Duration;
 
 use cognia_host_service::install_home::{UpdateOutcome, UpdateResult};
 use cognia_host_service::update_agent::{
-    AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus, AgentTrial,
-    UpdateRequest,
+    AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus, AgentTrial, UpdateRequest,
 };
 use cognia_update_catalog::client::{check_host_release, HostCheck, TrustFile, UpdateNetwork};
 use cognia_update_catalog::RootPayload;
@@ -35,6 +36,7 @@ use serde::Serialize;
 
 use super::docker::{ComposeHost, Readiness, ServerContainer};
 use super::env_file::{read_var, set_var, write_preserving, SERVER_IMAGE_VAR};
+use super::provenance::{ProvenanceCheck, Refusal};
 use super::state::{AgentState, PendingSwap, StateFile};
 
 /// How long a new version has to prove itself (as on a native host), and how
@@ -81,6 +83,7 @@ pub struct AdoptReport {
 pub struct HostUpdateAgent {
     compose: Arc<dyn ComposeHost>,
     network: Arc<dyn UpdateNetwork>,
+    provenance: Arc<dyn ProvenanceCheck>,
     root: Option<RootPayload>,
     trust: TrustFile,
     state: StateFile,
@@ -106,6 +109,7 @@ impl HostUpdateAgent {
     pub fn new(
         compose: Arc<dyn ComposeHost>,
         network: Arc<dyn UpdateNetwork>,
+        provenance: Arc<dyn ProvenanceCheck>,
         root: Option<RootPayload>,
         state: StateFile,
         timing: Timing,
@@ -114,6 +118,7 @@ impl HostUpdateAgent {
         Arc::new(Self {
             compose,
             network,
+            provenance,
             root,
             trust: TrustFile::new(state.trust_path()),
             state,
@@ -160,20 +165,26 @@ impl HostUpdateAgent {
     pub async fn answer(&self, request: AgentRequest) -> (AgentResponse, Option<String>) {
         match request {
             AgentRequest::Status => (AgentResponse::Status(self.status()), None),
-            AgentRequest::Prepare(request) => match self.prepare_update(&request).await {
+            AgentRequest::Prepare(request) => match self.prepare_coded(&request).await {
                 Ok(prepared) => (AgentResponse::Prepared(prepared), None),
-                Err(error) => (AgentResponse::Refused { error }, None),
+                Err(refusal) => (
+                    AgentResponse::Refused {
+                        error: refusal.error,
+                        code: refusal.code.map(str::to_owned),
+                    },
+                    None,
+                ),
             },
             AgentRequest::Activate(attempt) => match self.claim_activation(&attempt.attempt_id) {
                 Ok(()) => {
                     let id = attempt.attempt_id.clone();
                     (AgentResponse::Activating(attempt), Some(id))
                 }
-                Err(error) => (AgentResponse::Refused { error }, None),
+                Err(error) => (AgentResponse::Refused { error, code: None }, None),
             },
             AgentRequest::Cancel(attempt) => match self.cancel(&attempt.attempt_id) {
                 Ok(()) => (AgentResponse::Cancelled(attempt), None),
-                Err(error) => (AgentResponse::Refused { error }, None),
+                Err(error) => (AgentResponse::Refused { error, code: None }, None),
             },
         }
     }
@@ -182,6 +193,14 @@ impl HostUpdateAgent {
     /// asks to [`Self::activate`] it. A swap prepared earlier and never
     /// activated is dropped: a new `prepare` means the host gave up on it.
     pub async fn prepare_update(&self, request: &UpdateRequest) -> Result<AcceptedUpdate, String> {
+        self.prepare_coded(request)
+            .await
+            .map_err(|refusal| refusal.error)
+    }
+
+    /// [`Self::prepare_update`], keeping a refusal's stable code for the
+    /// owner's device.
+    pub async fn prepare_coded(&self, request: &UpdateRequest) -> Result<AcceptedUpdate, Refusal> {
         {
             let mut inner = self.inner.lock();
             if !matches!(inner.phase, AgentPhase::Idle | AgentPhase::Prepared) {
@@ -196,22 +215,23 @@ impl HostUpdateAgent {
                 inner.phase = AgentPhase::Prepared;
                 inner.last_error = None;
             }
-            Err(error) => {
+            Err(refusal) => {
                 inner.phase = AgentPhase::Idle;
-                inner.last_error = Some(error.clone());
+                inner.last_error = Some(refusal.error.clone());
             }
         }
         result
     }
 
-    async fn prepare(&self, request: &UpdateRequest) -> Result<AcceptedUpdate, String> {
+    async fn prepare(&self, request: &UpdateRequest) -> Result<AcceptedUpdate, Refusal> {
         let mut state = self.state.load()?;
         match &state.pending {
             Some(pending) if pending.rolling_back.is_some() => {
                 return Err(format!(
                     "going back from {} to {} has not finished; it is retried until it does",
                     pending.to, pending.from
-                ))
+                )
+                .into())
             }
             Some(pending) if pending.activated => {
                 return Err("an update is already in progress".into())
@@ -224,7 +244,7 @@ impl HostUpdateAgent {
             None => {}
         }
         if !CHANNELS.contains(&request.channel.as_str()) {
-            return Err(format!("{:?} is not a release channel", request.channel));
+            return Err(format!("{:?} is not a release channel", request.channel).into());
         }
         let root = self
             .root
@@ -255,15 +275,19 @@ impl HostUpdateAgent {
             return Err(format!(
                 "the deploy agent finds {} rolling, not {}",
                 release.version, request.expect_version
-            ));
+            )
+            .into());
         }
         let image = release
             .artifact
             .image_reference()
             .ok_or("the release is not a server image")?;
         if at.runs(&image) {
-            return Err(format!("this host already runs {}", release.version));
+            return Err(format!("this host already runs {}", release.version).into());
         }
+        // Before anything is pulled: the image the catalog pins must be the
+        // release workflow's build of the commit the catalog names.
+        self.provenance.admit(&release).await?;
         self.confirm_pinnable(&at, &image).await?;
         let drift = self.compose.drift(&at, &image).await?;
         let env_file = visible_env_file(&at)?;
@@ -274,7 +298,7 @@ impl HostUpdateAgent {
                  put those settings in {} and start the stack again before updating",
                 drift.join("; "),
                 env_file.display()
-            ));
+            ).into());
         }
         let baseline_failed_required_runtimes = self
             .compose
@@ -492,7 +516,10 @@ impl HostUpdateAgent {
         let mut ready_since: Option<(i64, String)> = None;
         loop {
             let (readiness, container) = match self.compose.locate().await {
-                Ok(at) if !at.running => (Readiness::NotReady("the server is not running".into()), None),
+                Ok(at) if !at.running => (
+                    Readiness::NotReady("the server is not running".into()),
+                    None,
+                ),
                 Ok(at) if image.is_some_and(|image| !at.runs(image)) => (
                     Readiness::NotReady("the server does not run the expected image".into()),
                     None,
@@ -522,9 +549,9 @@ impl HostUpdateAgent {
                         return Proof::Ready;
                     }
                 }
-                Readiness::NotReady(_) | Readiness::Unavailable(_) | Readiness::RuntimeHealth { .. } => {
-                    ready_since = None
-                }
+                Readiness::NotReady(_)
+                | Readiness::Unavailable(_)
+                | Readiness::RuntimeHealth { .. } => ready_since = None,
             }
             tokio::time::sleep(self.timing.poll).await;
         }
@@ -593,7 +620,10 @@ impl HostUpdateAgent {
         if !pending.activated {
             // Nothing was pinned or recreated: the old server never stopped.
             tracing::warn!(from = %pending.from, to = %pending.to, %reason, "host update not switched");
-            return self.finish(self.outcome(&pending, UpdateResult::RolledBack, reason), None);
+            return self.finish(
+                self.outcome(&pending, UpdateResult::RolledBack, reason),
+                None,
+            );
         }
         if let Err(error) = self.save_pending(&pending) {
             tracing::warn!(%error, "could not record the rollback before starting it");
@@ -626,7 +656,9 @@ impl HostUpdateAgent {
                 Proof::Refused(refusal) => Err(format!(
                     "the previous version's server refused its brain ({refusal})"
                 )),
-                Proof::TimedOut(_) => Err("the previous version did not become ready in time".into()),
+                Proof::TimedOut(_) => {
+                    Err("the previous version did not become ready in time".into())
+                }
             }
         }
         .await;
@@ -654,14 +686,21 @@ impl HostUpdateAgent {
                 inner.phase = AgentPhase::Idle;
                 inner.last_error = Some(match saved {
                     Ok(()) => error,
-                    Err(save) => format!("{error}; and the failed rollback could not be recorded: {save}"),
+                    Err(save) => {
+                        format!("{error}; and the failed rollback could not be recorded: {save}")
+                    }
                 });
                 outcome
             }
         }
     }
 
-    fn outcome(&self, pending: &PendingSwap, result: UpdateResult, reason: String) -> UpdateOutcome {
+    fn outcome(
+        &self,
+        pending: &PendingSwap,
+        result: UpdateResult,
+        reason: String,
+    ) -> UpdateOutcome {
         UpdateOutcome {
             attempt_id: pending.attempt_id.clone(),
             from: pending.from.clone(),
@@ -833,7 +872,9 @@ pub(crate) mod tests {
         }
         async fn recreate(&self, _: &ServerContainer, image: Option<&str>) -> Result<(), String> {
             self.recreates.lock().push(image.map(str::to_owned));
-            if let Some(error) = image.and_then(|image| self.recreate_fails.lock().get(image).cloned()) {
+            if let Some(error) =
+                image.and_then(|image| self.recreate_fails.lock().get(image).cloned())
+            {
                 return Err(error);
             }
             if let Some(image) = image {
@@ -897,10 +938,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// The provenance check, answering as told and recording what it was asked.
+    #[derive(Default)]
+    pub struct FakeProvenance {
+        pub refusal: Mutex<Option<Refusal>>,
+        pub asked: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl ProvenanceCheck for FakeProvenance {
+        async fn admit(&self, release: &cognia_update_catalog::HostRelease) -> Result<(), Refusal> {
+            self.asked.lock().push((
+                release.artifact.image_reference().unwrap_or_default(),
+                release.source_revision.clone(),
+            ));
+            match self.refusal.lock().clone() {
+                Some(refusal) => Err(refusal),
+                None => Ok(()),
+            }
+        }
+    }
+
     pub struct Harness {
         pub tmp: tempfile::TempDir,
         pub compose: Arc<FakeCompose>,
         pub worker: Arc<FakeWorker>,
+        pub provenance: Arc<FakeProvenance>,
         pub agent: Arc<HostUpdateAgent>,
     }
 
@@ -925,10 +988,12 @@ pub(crate) mod tests {
         .unwrap();
         let compose = Arc::new(FakeCompose::new(tmp.path()));
         let worker = Arc::new(worker());
+        let provenance = Arc::new(FakeProvenance::default());
         let start = tokio::time::Instant::now();
         let agent = HostUpdateAgent::new(
             compose.clone(),
             worker.clone(),
+            provenance.clone(),
             Some(test_support::root()),
             StateFile::new(tmp.path().join("state")),
             Timing {
@@ -942,6 +1007,7 @@ pub(crate) mod tests {
             tmp,
             compose,
             worker,
+            provenance,
             agent,
         }
     }
@@ -972,7 +1038,10 @@ pub(crate) mod tests {
             .env()
             .contains("COGNIA_SERVER_IMAGE=ghcr.io/x/cognia-server:latest-full"));
         assert_eq!(h.agent.status().phase, AgentPhase::Prepared);
-        assert_eq!(h.agent.status().trial.unwrap().attempt_id, prepared.attempt_id);
+        assert_eq!(
+            h.agent.status().trial.unwrap().attempt_id,
+            prepared.attempt_id
+        );
 
         *h.compose.readiness.lock() =
             vec![Readiness::NotReady("starting".into()), Readiness::Ready];
@@ -1181,8 +1250,16 @@ pub(crate) mod tests {
             .insert(digest_ref('a'), "image not found".into());
         let outcome = h.activate(&prepared.attempt_id).await;
         assert_eq!(outcome.result, UpdateResult::RollbackFailed);
-        assert!(outcome.reason.as_deref().unwrap().contains("image not found"));
-        assert_eq!(*h.compose.running.lock(), digest_ref('b'), "the new build still runs");
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("image not found"));
+        assert_eq!(
+            *h.compose.running.lock(),
+            digest_ref('b'),
+            "the new build still runs"
+        );
         let status = h.agent.status();
         assert_eq!(status.phase, AgentPhase::Idle);
         assert_ne!(status.image.as_deref(), Some(digest_ref('a').as_str()));
@@ -1221,7 +1298,10 @@ pub(crate) mod tests {
         *h.compose.old_readiness.lock() = Some(Readiness::NotReady("starting".into()));
         let outcome = h.activate(&prepared.attempt_id).await;
         assert_eq!(outcome.result, UpdateResult::RollbackFailed);
-        assert!(outcome.reason.unwrap().contains("previous version did not become ready"));
+        assert!(outcome
+            .reason
+            .unwrap()
+            .contains("previous version did not become ready"));
         assert!(h.agent.state.load().unwrap().pending.is_some());
     }
 
@@ -1243,6 +1323,7 @@ pub(crate) mod tests {
         let restarted = HostUpdateAgent::new(
             h.compose.clone(),
             h.worker.clone(),
+            h.provenance.clone(),
             Some(test_support::root()),
             StateFile::new(h.tmp.path().join("state")),
             Timing {
@@ -1294,7 +1375,10 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn activation_and_cancellation_follow_the_attempt_id() {
         let h = harness();
-        assert!(h.agent.claim_activation("nope").is_err(), "nothing is prepared");
+        assert!(
+            h.agent.claim_activation("nope").is_err(),
+            "nothing is prepared"
+        );
         let first = h.agent.prepare_update(&request("1.5.0")).await.unwrap();
         assert!(h.agent.claim_activation("nope").is_err());
         // A new prepare replaces one the host never activated.
@@ -1310,7 +1394,11 @@ pub(crate) mod tests {
 
         let third = h.agent.prepare_update(&request("1.5.0")).await.unwrap();
         h.agent.claim_activation(&third.attempt_id).unwrap();
-        assert!(h.agent.cancel(&third.attempt_id).unwrap_err().contains("switching"));
+        assert!(h
+            .agent
+            .cancel(&third.attempt_id)
+            .unwrap_err()
+            .contains("switching"));
         // An answer that was never written gives the attempt back.
         h.agent.release_activation(&third.attempt_id);
         assert_eq!(h.agent.status().phase, AgentPhase::Prepared);
@@ -1392,6 +1480,7 @@ pub(crate) mod tests {
         let agent = HostUpdateAgent::new(
             h.compose.clone(),
             h.worker.clone(),
+            h.provenance.clone(),
             None,
             StateFile::new(h.tmp.path().join("state")),
             Timing::default(),
@@ -1417,6 +1506,48 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_image_without_the_release_workflows_provenance_is_never_pulled() {
+        let h = harness();
+        *h.provenance.refusal.lock() = Some(Refusal::from(
+            cognia_update_catalog::provenance::ProvenanceRefusal::Mismatch(
+                "it was built from 0000, not the release's 0123".into(),
+            ),
+        ));
+        let (response, activate) = h
+            .agent
+            .answer(AgentRequest::Prepare(request("1.5.0")))
+            .await;
+        assert!(activate.is_none());
+        let AgentResponse::Refused { error, code } = response else {
+            panic!("{response:?}");
+        };
+        assert_eq!(code.as_deref(), Some("provenance_mismatch"));
+        assert!(error.starts_with("provenance_mismatch: "), "{error}");
+        // Asked about the release the catalog signed, with its commit.
+        assert_eq!(
+            *h.provenance.asked.lock(),
+            vec![(digest_ref('b'), test_support::SOURCE_REVISION.to_string())]
+        );
+        assert!(h.compose.pulls.lock().is_empty(), "nothing was pulled");
+        assert!(h.agent.state.load().unwrap().pending.is_none());
+        let status = h.agent.status();
+        assert_eq!(status.phase, AgentPhase::Idle);
+        assert!(status.last_error.unwrap().contains("provenance_mismatch"));
+
+        // Once the registry holds the release workflow's build, it goes ahead.
+        *h.provenance.refusal.lock() = None;
+        let (response, _) = h
+            .agent
+            .answer(AgentRequest::Prepare(request("1.5.0")))
+            .await;
+        assert!(
+            matches!(response, AgentResponse::Prepared(_)),
+            "{response:?}"
+        );
+        assert_eq!(*h.compose.pulls.lock(), vec![digest_ref('b')]);
+    }
+
+    #[tokio::test]
     async fn every_request_answers_over_the_same_entry_point() {
         let h = harness();
         let (response, activate) = h.agent.answer(AgentRequest::Status).await;
@@ -1424,7 +1555,10 @@ pub(crate) mod tests {
         assert!(
             matches!(response, AgentResponse::Status(ref status) if status.phase == AgentPhase::Idle)
         );
-        let (response, activate) = h.agent.answer(AgentRequest::Prepare(request("1.5.0"))).await;
+        let (response, activate) = h
+            .agent
+            .answer(AgentRequest::Prepare(request("1.5.0")))
+            .await;
         assert!(activate.is_none(), "prepare never switches");
         let AgentResponse::Prepared(prepared) = response else {
             panic!("{response:?}");
@@ -1432,7 +1566,10 @@ pub(crate) mod tests {
         let attempt = AttemptRef {
             attempt_id: prepared.attempt_id.clone(),
         };
-        let (response, activate) = h.agent.answer(AgentRequest::Activate(attempt.clone())).await;
+        let (response, activate) = h
+            .agent
+            .answer(AgentRequest::Activate(attempt.clone()))
+            .await;
         assert_eq!(response, AgentResponse::Activating(attempt.clone()));
         assert_eq!(activate.as_deref(), Some(prepared.attempt_id.as_str()));
         let (response, _) = h.agent.answer(AgentRequest::Cancel(attempt)).await;

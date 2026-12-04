@@ -1,0 +1,158 @@
+{
+  "description": "A cognia-server build's SLSA provenance as docker/build-push-action pushes it from .github/workflows/images.yml (ADR-0265 \u00a72), in BuildKit's v0.2 and v1 formats. Both the signer (scripts/release/image-admission.test.mjs) and the agent (crates/cognia-update-catalog provenance) must admit both and refuse the same mutations.",
+  "expect": {
+    "repository": "cognia-labs/cognia-next",
+    "workflow": ".github/workflows/images.yml",
+    "sourceRevision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+    "manifestDigest": "sha256:2b3df68f5792026b1612b3f7b9a259b5a2d7d7aff704bfda4d29d60bab911a6d"
+  },
+  "statements": {
+    "v0.2": {
+      "_type": "https://in-toto.io/Statement/v0.1",
+      "predicateType": "https://slsa.dev/provenance/v0.2",
+      "subject": [
+        {
+          "name": "pkg:docker/ghcr.io/cognia-labs/cognia-server@1.4.0-full?platform=linux%2Famd64",
+          "digest": {
+            "sha256": "2b3df68f5792026b1612b3f7b9a259b5a2d7d7aff704bfda4d29d60bab911a6d"
+          }
+        }
+      ],
+      "predicate": {
+        "builder": {
+          "id": "https://github.com/cognia-labs/cognia-next/actions/runs/12345678901"
+        },
+        "buildType": "https://mobyproject.org/buildkit@v1",
+        "materials": [
+          {
+            "uri": "pkg:docker/docker/dockerfile@1.12",
+            "digest": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "invocation": {
+          "configSource": {
+            "entryPoint": "Dockerfile.cognia-server"
+          },
+          "parameters": {
+            "frontend": "dockerfile.v0",
+            "args": {
+              "label:cognia.build.workflow": "cognia-labs/cognia-next/.github/workflows/images.yml@refs/tags/v1.4.0",
+              "label:cognia.build.event": "push",
+              "label:cognia.build.revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+              "label:org.opencontainers.image.revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+              "label:org.opencontainers.image.source": "https://github.com/cognia-labs/cognia-next",
+              "label:org.opencontainers.image.version": "1.4.0-full",
+              "target": "runtime-full",
+              "context:plugin-artifacts": "local:plugin-artifacts"
+            },
+            "locals": [
+              {
+                "name": "context"
+              },
+              {
+                "name": "dockerfile"
+              }
+            ]
+          },
+          "environment": {
+            "platform": "linux/amd64"
+          }
+        },
+        "metadata": {
+          "buildInvocationID": "rpv7a389uzil5lqmrgwhijwjz",
+          "buildStartedOn": "2026-12-01T10:00:00Z",
+          "buildFinishedOn": "2026-12-01T11:05:00Z",
+          "completeness": {
+            "parameters": true,
+            "environment": true,
+            "materials": false
+          },
+          "reproducible": false,
+          "https://mobyproject.org/buildkit@v1#metadata": {
+            "vcs": {
+              "localdir:context": ".",
+              "localdir:dockerfile": "deploy/docker",
+              "revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+              "source": "https://github.com/cognia-labs/cognia-next"
+            }
+          }
+        }
+      }
+    },
+    "v1": {
+      "_type": "https://in-toto.io/Statement/v0.1",
+      "predicateType": "https://slsa.dev/provenance/v1",
+      "subject": [
+        {
+          "name": "pkg:docker/ghcr.io/cognia-labs/cognia-server@1.4.0-full?platform=linux%2Famd64",
+          "digest": {
+            "sha256": "2b3df68f5792026b1612b3f7b9a259b5a2d7d7aff704bfda4d29d60bab911a6d"
+          }
+        }
+      ],
+      "predicate": {
+        "buildDefinition": {
+          "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
+          "externalParameters": {
+            "configSource": {
+              "path": "Dockerfile.cognia-server"
+            },
+            "request": {
+              "frontend": "dockerfile.v0",
+              "args": {
+                "label:cognia.build.workflow": "cognia-labs/cognia-next/.github/workflows/images.yml@refs/tags/v1.4.0",
+                "label:cognia.build.event": "push",
+                "label:cognia.build.revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+                "label:org.opencontainers.image.revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+                "label:org.opencontainers.image.source": "https://github.com/cognia-labs/cognia-next",
+                "label:org.opencontainers.image.version": "1.4.0-full",
+                "target": "runtime-full",
+                "context:plugin-artifacts": "local:plugin-artifacts"
+              },
+              "locals": [
+                {
+                  "name": "context"
+                },
+                {
+                  "name": "dockerfile"
+                }
+              ]
+            }
+          },
+          "internalParameters": {
+            "builderPlatform": "linux/amd64",
+            "targetPlatform": "linux/amd64"
+          },
+          "resolvedDependencies": [
+            {
+              "uri": "pkg:docker/docker/dockerfile@1.12",
+              "digest": {
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          ]
+        },
+        "runDetails": {
+          "builder": {
+            "id": "https://github.com/cognia-labs/cognia-next/actions/runs/12345678901"
+          },
+          "metadata": {
+            "invocationID": "rpv7a389uzil5lqmrgwhijwjz",
+            "startedOn": "2026-12-01T10:00:00Z",
+            "finishedOn": "2026-12-01T11:05:00Z",
+            "buildkit_metadata": {
+              "vcs": {
+                "localdir:context": ".",
+                "localdir:dockerfile": "deploy/docker",
+                "revision": "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+                "source": "https://github.com/cognia-labs/cognia-next"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

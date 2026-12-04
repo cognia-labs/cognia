@@ -62,6 +62,15 @@ struct HostUpdatesArgs {
         default_value = "https://localhost:27890/readyz"
     )]
     ready_url: String,
+    /// The repository whose `.github/workflows/images.yml` must have built
+    /// a release image (ADR-0265 §2). Change it only with a release line of
+    /// your own, signed under your own `COGNIA_UPDATE_TRUST_ROOT`.
+    #[arg(
+        long,
+        env = "COGNIA_HOST_UPDATES_RELEASE_REPOSITORY",
+        default_value = cognia_update_catalog::provenance::RELEASE_REPOSITORY
+    )]
+    release_repository: String,
     /// Peers allowed on the socket; the server image runs as 10001.
     #[arg(
         long = "allowed-uid",
@@ -163,9 +172,10 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(unix)]
 async fn run_host_updates(args: HostUpdatesArgs) -> anyhow::Result<()> {
     use cognia_deploy_agent::host_updates::{
-        socket, DockerCli, HostUpdateAgent, StateFile, Timing,
+        socket, DockerCli, HostUpdateAgent, RegistryProvenance, StateFile, Timing,
     };
     use cognia_update_catalog::client::{self, HttpUpdateNetwork};
+    use cognia_update_catalog::provenance::ReleaseBuilder;
 
     let root = client::trust_root();
     if root.is_none() {
@@ -181,6 +191,10 @@ async fn run_host_updates(args: HostUpdatesArgs) -> anyhow::Result<()> {
             args.ready_url,
         )),
         Arc::new(HttpUpdateNetwork::new(client::update_url())),
+        Arc::new(RegistryProvenance::new(
+            ReleaseBuilder::for_repository(&args.release_repository).map_err(anyhow::Error::msg)?,
+            RegistryProvenance::docker_config_path(|key| std::env::var(key).ok()),
+        )),
         root,
         StateFile::new(args.state_dir),
         Timing::default(),

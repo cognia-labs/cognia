@@ -2366,6 +2366,7 @@ dependencies = [
  "chrono",
  "clap",
  "cognia-deployment",
+ "cognia-environment",
  "cognia-host-service",
  "cognia-update-catalog",
  "ed25519-dalek 3.0.0",

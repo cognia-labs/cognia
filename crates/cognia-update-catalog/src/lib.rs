@@ -19,6 +19,11 @@
 //!   contract; an unpaired or split release is never offered, which is the
 //!   catalog-level twin of the half-updated host A10a refuses at runtime.
 //!
+//! * [`provenance`] is the rule an image release's build provenance must
+//!   pass (ADR-0265 §2): built by the release workflow from the commit the
+//!   release names. The signer and a Compose host's deploy agent both apply
+//!   it, pinned to `test-fixtures/updates/provenance-statement.json`.
+//!
 //! * [`client`] (feature `client`) is the update Worker as a host talks to
 //!   it, and [`client::check_host_release`], the one check a host and its
 //!   Compose deploy agent both run.
@@ -29,6 +34,7 @@
 #[cfg(feature = "client")]
 pub mod client;
 pub mod host_release;
+pub mod provenance;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod verify;
@@ -39,6 +45,6 @@ pub use host_release::{
 };
 pub use verify::{
     parse_trust_root, verify_signed_catalog, CatalogEntry, CatalogError, CatalogRole,
-    RejectionReason, Rollout, RootPayload, SeenVersions, TargetsPayload, TrustState,
-    VerifiedCatalog,
+    RejectionReason, Rollout, RootPayload, SeenVersions, SeverityCounts, TargetsPayload,
+    TrustState, VerifiedCatalog, VulnerabilityScan, VulnerabilityWaiver, FAIL_ON_SEVERITIES,
 };

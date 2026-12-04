@@ -5,7 +5,7 @@ description: "The Compose host-updates agent stops holding the raw Docker socket
 
 # ADR 0265 — The update agent reaches Docker through a scoped proxy and admits an image by its build provenance
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-04
 
 **Related:**
@@ -78,7 +78,25 @@ A host does not scan SBOMs. It has no reliable vulnerability feed, and a scan re
 - **cosign keyless signatures checked against Sigstore.** Stronger identity, but the host would need Fulcio and Rekor reachability or a bundled trust root, which an offline or mirrored install does not have. Provenance inside the pinned index needs nothing beyond the registry the image already comes from. It can be added later without changing the decision.
 - **Scanning on the host.** Rejected in §3.
 
+## Implementation
+
+**§1, the proxy role.** `crates/cognia-docker-proxy` has two roles (`Role::Pool`, `Role::ComposeService`), one per instance, chosen by `COGNIA_DOCKER_PROXY_ROLE`; the compose role reads `COGNIA_DOCKER_PROXY_COMPOSE_PROJECT` and `…_SERVICE`. `src/compose.rs` holds its route table and the "no wider" comparison (`no_wider`). A create is admitted when it is within any container the service already has, because Compose creates the replacement under a temporary name before it stops, removes and renames the old one. The call list was taken from the Compose v2 source of `up --no-deps` (create, stop, remove, rename, start, network connect and disconnect, project-filtered lists, network, volume and image reads) and the agent's own `docker` calls. The pool role's tests pin that network and rename calls stay refused there. `deploy/compose/compose.host-updates.yaml` runs the proxy as `host-updates-docker` on a volume only the agent mounts, read-only.
+
+**§2, provenance.** BuildKit's provenance records the builder (the Actions run URL), the build arguments and the Git source, but not the workflow file or the triggering event. So `.github/workflows/images.yml` labels both server builds with `cognia.build.workflow` (`GITHUB_WORKFLOW_REF`), `cognia.build.event` and `cognia.build.revision`, which provenance in `mode=max` keeps as `label:` arguments. One rule, in `crates/cognia-update-catalog/src/provenance.rs` and its JavaScript twin `scripts/release/image-admission.mjs`, reads SLSA v0.2 and v1 statements. Both are pinned to `test-fixtures/updates/provenance-statement.json`. The rule admits a statement only when all of these hold:
+
+- its subject is the platform manifest;
+- its builder is a run of the release repository;
+- the workflow label names that repository's `images.yml`;
+- the event is not a pull request;
+- the revision label equals `sourceRevision`, and so do the Git revision and repository BuildKit recorded, when it recorded them.
+
+`crates/cognia-environment/src/registry/attestation.rs` walks index → platform manifest → attestation manifest → in-toto layer and checks every digest on the way. `HostRelease.source_revision` is required (a full commit), and the agent checks provenance before `docker compose pull`. Its refusals carry a code (`update_agent::Refused.code`), which the server keeps as `HostUpdateStatus.lastErrorCode` and **Host updates** explains. `COGNIA_HOST_UPDATES_RELEASE_REPOSITORY` names another release line; an invalid value stops the agent at start.
+
+**§3, scan.** `update-catalog.mjs host-entries --image` resolves `--tag` or `--digest` to the index and refuses a platform manifest. It reads the provenance with the same rule, scans every SBOM attestation in the index with grype, and refuses to write the entry above `--fail-on` unless each blocking finding has an unexpired waiver (`--waivers`). The entry's signed `vulnerabilityScan` records `scannedAt`, `scanner`, `failOn`, the counts per severity and the waivers it used. A `host-server` image entry without an admitting scan is refused on the host as well, and **Host updates** shows it with the offered release.
+
+**Not yet run for real:** a Compose recreate through the proxy against a live daemon, a provenance read from GHCR, a grype scan of a published SBOM, and the label change in a real images run. The first image built under this workflow is the first one a host admits.
+
 ## Open questions
 
-1. Whether `docker compose up` on Compose v2.29+ needs any call outside §1's list. This must be measured against the proxy in a real run before the role is fixed.
+1. Whether `docker compose up` on Compose v2.29+ needs any call outside §1's list. The list comes from the Compose source. A refused call shows up as a 403 in `docker compose logs host-updates-docker`, and the first live run must confirm none appears.
 2. Whether the macOS archive path should also carry `sourceRevision` and check the archive's build provenance. That would mean a separate attestation, since archives have no index.

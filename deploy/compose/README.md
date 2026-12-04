@@ -684,9 +684,12 @@ How an update runs:
    files take the server image from `COGNIA_SERVER_IMAGE`. It renders the
    service as it would recreate it and refuses if its ports, mounts or
    environment keys differ from the running container's (values are never
-   shown), so a recreate cannot quietly move the listener. It records the old
-   version's failed required runtimes and pulls `repository@digest`, then
-   answers with an attempt id.
+   shown), so a recreate cannot quietly move the listener. Before it pulls
+   anything it reads the build provenance attached to the image index the
+   catalog pins (ADR-0265 §2) and refuses an image that release workflow did
+   not build from the release's commit. It records the old version's failed
+   required runtimes and pulls `repository@digest`, then answers with an
+   attempt id.
 3. The server stops taking writes, checks it is still idle and still wants the
    update, and asks the agent to **activate** that attempt. The agent switches
    only after its answer reached the server; a server that lost the answer
@@ -744,6 +747,24 @@ What the agent may touch, and why it is safe to leave running:
   the Worker is rolling for this host.
 - **Its state** (`host_updates_state`): the swap in progress, so an agent
   restarted mid-update finishes or rolls back, and the catalog's trust state.
+- **Only images the release workflow built.** The catalog pins the digest of
+  the multi-platform image index, and BuildKit keeps each platform's SLSA
+  provenance inside that index, so the signed digest covers it. The agent
+  fetches the index, the host platform's manifest and its provenance by
+  digest and admits the image only when the builder is a GitHub Actions run
+  of `.github/workflows/images.yml` in `COGNIA_HOST_UPDATES_RELEASE_REPOSITORY`
+  (default `cognia-labs/cognia-next`), the build was not for a pull request,
+  and it was built from the commit the catalog entry names (`sourceRevision`).
+  Otherwise the update is refused as `provenance_missing` or
+  `provenance_mismatch`, and **Host updates** shows why. A registry mirror must
+  keep the index and its attestation manifests; one that flattens them to a
+  single image is refused as `provenance_missing`. A private registry reads the
+  credentials `docker login` leaves in the agent's state volume.
+- **What the release's vulnerability scan found.** The host never scans. The
+  release signer scanned the image's SBOM, refused it above a severity
+  threshold unless each finding was waived, and signed the counts, the
+  threshold and the waivers into the entry. **Host updates** shows them with
+  the offered release.
 
 It trusts the root compiled into its build (`COGNIA_UPDATE_TRUST_ROOT` pins
 another) and asks `COGNIA_UPDATE_URL` (default `https://update.cognia.cn`).
@@ -752,6 +773,25 @@ so a self-hosted update source in `.env` reaches both sides.
 Watch it with `docker compose logs -f host-updates`. A Compose file that
 hard-codes the server image cannot be updated this way, and the agent says so
 instead of swapping anything.
+
+Signing a release for these hosts (offline, with the catalog keys):
+
+```bash
+pnpm update:catalog host-entries --version 1.4.0 --channel stable \
+  --target oci-full-amd64 --image ghcr.io/cognia-labs/cognia-server \
+  --tag 1.4.0-full --source-revision <commit> --out entries.json
+```
+
+`--tag` (or `--digest`) must reach the multi-platform index, never a platform
+manifest. The script reads the platform's provenance with the same rule the
+agent applies, scans every SBOM attestation in the index with
+[grype](https://github.com/anchore/grype) (on `PATH`, or `--grype <path>`), and
+refuses to write the entry when a finding at or above `--fail-on` (default
+`high`) is not waived in `--waivers <file.json>`
+(`[{ "id": "CVE-…", "reason": "…", "expires": "2027-01-31" }]`, unexpired).
+A private registry takes `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. The
+images workflow adds the three `cognia.build.*` labels the provenance check
+reads, so only images it pushed from a branch or tag can pass.
 
 ## Seccomp profile (`seccomp/cognia-userns.json`)
 

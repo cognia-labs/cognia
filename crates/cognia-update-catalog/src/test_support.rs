@@ -66,7 +66,23 @@ pub fn sign_bundle(entries: Vec<Value>, version: u64, now: DateTime<Utc>) -> Val
     })
 }
 
-/// The two entries of one host release.
+/// The commit every test release names.
+pub const SOURCE_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A scan that admits: nothing at or above `high`.
+pub fn vulnerability_scan() -> Value {
+    json!({
+        "scannedAt": "2026-10-10T00:00:00Z",
+        "scanner": "grype 0.87.0",
+        "failOn": "high",
+        "findings": { "critical": 0, "high": 0, "medium": 2, "low": 5 },
+        "waivers": []
+    })
+}
+
+/// The two entries of one host release. The server names
+/// [`SOURCE_REVISION`] and, for an image, carries [`vulnerability_scan`];
+/// `artifact` may override either.
 pub fn host_release_entries(
     version: &str,
     channel: &str,
@@ -86,6 +102,10 @@ pub fn host_release_entries(
     });
     let mut server = common.clone();
     server["kind"] = json!("host-server");
+    server["sourceRevision"] = json!(SOURCE_REVISION);
+    if target.starts_with("oci-") {
+        server["vulnerabilityScan"] = vulnerability_scan();
+    }
     for (field, value) in artifact.as_object().expect("artifact object") {
         server[field] = value.clone();
     }

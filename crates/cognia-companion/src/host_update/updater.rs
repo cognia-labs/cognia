@@ -38,10 +38,10 @@ use cognia_host_service::install_home::{
 use cognia_host_service::server::HostLayout;
 use cognia_host_service::update_agent::{
     self as agent_wire, AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus,
-    AttemptRef, UpdateRequest,
+    AttemptRef, UpdateRequest, REFUSAL_CODES,
 };
 use cognia_update_catalog::client::{check_host_release, HostCheck};
-use cognia_update_catalog::{HostArtifact, HostRelease, RootPayload};
+use cognia_update_catalog::{HostArtifact, HostRelease, RootPayload, VulnerabilityScan};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Notify;
@@ -239,6 +239,10 @@ pub struct AvailableRelease {
     pub released_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
+    /// An image release: the vulnerability scan its signer admitted it with
+    /// (ADR-0265 §3). A host never scans; its owner sees what was signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vulnerability_scan: Option<VulnerabilityScan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -275,6 +279,10 @@ pub struct HostUpdateStatus {
     pub last_checked_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// The stable code of `last_error` when it is a refusal the device
+    /// explains in its own words (`update_agent::REFUSAL_CODES`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_outcome: Option<UpdateOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,6 +388,9 @@ struct Inner {
     staged: Option<String>,
     last_checked_at: Option<i64>,
     last_error: Option<String>,
+    /// The deploy agent's coded refusal, with the exact error it became: the
+    /// code is reported only while that error is the one shown.
+    refusal: Option<(String, String)>,
     next_check_at: i64,
     trial: Option<PendingUpdate>,
     busy: bool,
@@ -492,10 +503,21 @@ impl HostUpdater {
                 criticality: release.criticality.clone(),
                 released_at: release.released_at.clone(),
                 release_notes: release.release_notes.clone(),
+                vulnerability_scan: match &release.artifact {
+                    HostArtifact::Image {
+                        vulnerability_scan, ..
+                    } => Some(vulnerability_scan.clone()),
+                    HostArtifact::Archive { .. } => None,
+                },
             }),
             install_requested: inner.install_requested.is_some(),
             waiting_for: inner.waiting_for.clone(),
             last_checked_at: inner.last_checked_at,
+            last_error_code: inner
+                .refusal
+                .as_ref()
+                .filter(|(_, message)| inner.last_error.as_ref() == Some(message))
+                .map(|(code, _)| code.clone()),
             last_error: inner
                 .last_error
                 .clone()
@@ -623,8 +645,7 @@ impl HostUpdater {
     /// always is; an automatic one only while it is queued and automatic
     /// updates stay on. Asked again right before anything switches.
     fn still_wanted(&self, manual: bool) -> bool {
-        self.inner.lock().install_requested.is_some()
-            && (manual || self.store.load().auto_update)
+        self.inner.lock().install_requested.is_some() && (manual || self.store.load().auto_update)
     }
 
     /// Stop an install that is no longer wanted before it switches.
@@ -632,7 +653,9 @@ impl HostUpdater {
         let mut inner = self.inner.lock();
         inner.phase = None;
         inner.waiting_for = None;
-        log::info!("host update: automatic updates were turned off; the queued install is withdrawn");
+        log::info!(
+            "host update: automatic updates were turned off; the queued install is withdrawn"
+        );
         Ok(())
     }
 
@@ -817,8 +840,14 @@ impl HostUpdater {
             .await
         {
             Ok(AgentResponse::Prepared(prepared)) => prepared,
-            Ok(AgentResponse::Refused { error }) => {
-                return Err(format!("the deploy agent refused: {error}"))
+            Ok(AgentResponse::Refused { error, code }) => {
+                let message = format!("the deploy agent refused: {error}");
+                // Only a code the device knows is kept: the status it
+                // reports is a closed contract.
+                self.inner.lock().refusal = code
+                    .filter(|code| REFUSAL_CODES.contains(&code.as_str()))
+                    .map(|code| (code, message.clone()));
+                return Err(message);
             }
             Ok(other) => {
                 return Err(format!(
@@ -859,14 +888,17 @@ impl HostUpdater {
         };
         let switching = match agent.0.ask(AgentRequest::Activate(attempt.clone())).await {
             Ok(AgentResponse::Activating(answered)) if answered == attempt => Ok(true),
-            Ok(AgentResponse::Refused { error }) => Err(format!("the deploy agent refused: {error}")),
-            Ok(other) => self
-                .reconcile_activation(
+            Ok(AgentResponse::Refused { error, .. }) => {
+                Err(format!("the deploy agent refused: {error}"))
+            }
+            Ok(other) => {
+                self.reconcile_activation(
                     agent,
                     &prepared,
                     format!("the deploy agent answered an activate with {other:?}"),
                 )
-                .await,
+                .await
+            }
             Err(error) => self.reconcile_activation(agent, &prepared, error).await,
         };
         match switching {
@@ -1554,7 +1586,8 @@ mod tests {
             ..quiet()
         };
         let automatic = harness();
-        *automatic.idle.1.lock() = Err("cannot record runtime failures while the brain is disconnected".into());
+        *automatic.idle.1.lock() =
+            Err("cannot record runtime failures while the brain is disconnected".into());
         automatic.idle.set(vec![no_brain.clone()]);
         automatic.updater.check(false).await.unwrap();
         automatic.updater.inner.lock().install_requested = Some(false);
@@ -1566,7 +1599,8 @@ mod tests {
         assert_eq!(automatic.network.downloads.load(Ordering::SeqCst), 0);
 
         let manual = harness();
-        *manual.idle.1.lock() = Err("cannot record runtime failures while the brain is disconnected".into());
+        *manual.idle.1.lock() =
+            Err("cannot record runtime failures while the brain is disconnected".into());
         manual.idle.set(vec![no_brain]);
         manual.updater.request_install().await.unwrap();
         manual.updater.tick().await;
@@ -1732,13 +1766,18 @@ mod tests {
             .supervise_trial(
                 h.home.clone(),
                 pending,
-                Arc::new(FixedHealth(TrialSignal::Refused("contract_mismatch".into()))),
+                Arc::new(FixedHealth(TrialSignal::Refused(
+                    "contract_mismatch".into(),
+                ))),
                 Duration::from_secs(1),
                 Duration::from_secs(30),
             )
             .await;
         assert_eq!(outcome.result, UpdateResult::RollbackFailed);
-        assert!(h.home.pending().is_some(), "the marker stays for the next boot");
+        assert!(
+            h.home.pending().is_some(),
+            "the marker stays for the next boot"
+        );
         assert_eq!(h.restarts.load(Ordering::SeqCst), 1);
     }
 
@@ -2000,7 +2039,12 @@ mod tests {
         }
 
         fn asked(&self, op: fn(&AgentRequest) -> bool) -> Vec<AgentRequest> {
-            self.asked.lock().iter().filter(|request| op(request)).cloned().collect()
+            self.asked
+                .lock()
+                .iter()
+                .filter(|request| op(request))
+                .cloned()
+                .collect()
         }
 
         fn prepares(&self) -> Vec<AgentRequest> {
@@ -2217,7 +2261,11 @@ mod tests {
         *switching.agent.phase_after_activate.lock() = Some(AgentPhase::Activating);
         switching.updater.request_install().await.unwrap();
         switching.updater.tick().await;
-        assert_eq!(switching.writes.held(), 1, "a switch under way keeps writes held");
+        assert_eq!(
+            switching.writes.held(),
+            1,
+            "a switch under way keeps writes held"
+        );
         assert_eq!(switching.updater.status().phase, UpdatePhase::Restarting);
         assert!(switching.agent.cancels().is_empty());
 
@@ -2245,7 +2293,11 @@ mod tests {
         *unknown.agent.status_reachable.lock() = false;
         unknown.updater.request_install().await.unwrap();
         unknown.updater.tick().await;
-        assert_eq!(unknown.writes.held(), 1, "never resume writes over a possible switch");
+        assert_eq!(
+            unknown.writes.held(),
+            1,
+            "never resume writes over a possible switch"
+        );
         tokio::time::advance(ACTIVATION_GRACE + Duration::from_secs(1)).await;
         unknown.updater.tick().await;
         assert_eq!(unknown.writes.held(), 0);
@@ -2257,11 +2309,17 @@ mod tests {
         let h = compose_harness();
         *h.agent.activate_answer.lock() = Ok(AgentResponse::Refused {
             error: "a1 is not the update prepared".into(),
+            code: None,
         });
         h.updater.request_install().await.unwrap();
         h.updater.tick().await;
         assert_eq!(h.writes.held(), 0);
-        assert!(h.updater.status().last_error.unwrap().contains("not the update prepared"));
+        assert!(h
+            .updater
+            .status()
+            .last_error
+            .unwrap()
+            .contains("not the update prepared"));
     }
 
     /// F15: turning automatic updates off withdraws the install they queued,
@@ -2310,14 +2368,77 @@ mod tests {
         let h = compose_harness();
         *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
             error: "the deploy agent finds 1.4.1 rolling, not 1.5.0".into(),
+            code: None,
         });
         h.updater.request_install().await.unwrap();
         h.updater.tick().await;
         assert_eq!(h.writes.held(), 0);
-        assert_eq!(h.writes.0.load(Ordering::SeqCst), 0, "writes were never held");
+        assert_eq!(
+            h.writes.0.load(Ordering::SeqCst),
+            0,
+            "writes were never held"
+        );
         let status = h.updater.status();
         assert!(status.last_error.unwrap().contains("refused"));
+        assert_eq!(status.last_error_code, None);
         assert!(!status.install_requested);
+    }
+
+    /// ADR-0265: an image without the release workflow's provenance is
+    /// refused with a code the owner's device explains, and the release on
+    /// offer carries the scan its signer admitted it with.
+    #[tokio::test(start_paused = true)]
+    async fn a_provenance_refusal_reaches_the_owner_with_its_code() {
+        let h = compose_harness();
+        h.updater.check(false).await.unwrap();
+        let scan = h
+            .updater
+            .status()
+            .available
+            .and_then(|release| release.vulnerability_scan)
+            .expect("an image release carries its scan");
+        assert_eq!(scan.fail_on, "high");
+        assert_eq!(scan.scanner, "grype 0.87.0");
+
+        *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
+            error: "provenance_mismatch: builder \"https://ci.example/1\" is not a GitHub Actions run of cognia-labs/cognia-next".into(),
+            code: Some("provenance_mismatch".into()),
+        });
+        h.updater.request_install().await.unwrap();
+        h.updater.tick().await;
+        assert_eq!(h.writes.held(), 0, "writes were never held");
+        let status = h.updater.status();
+        assert_eq!(
+            status.last_error_code.as_deref(),
+            Some("provenance_mismatch")
+        );
+        assert!(status.last_error.unwrap().contains("provenance_mismatch"));
+        let json = serde_json::to_value(h.updater.status()).unwrap();
+        assert_eq!(json["lastErrorCode"], "provenance_mismatch");
+        assert_eq!(json["available"]["vulnerabilityScan"]["failOn"], "high");
+
+        // A code the device does not know is never reported.
+        *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
+            error: "something new".into(),
+            code: Some("from_the_future".into()),
+        });
+        h.updater.request_install().await.unwrap();
+        h.updater.tick().await;
+        assert_eq!(h.updater.status().last_error_code, None);
+
+        // A later error of another kind does not keep the old explanation.
+        *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
+            error: "provenance_missing: nothing attached".into(),
+            code: Some("provenance_missing".into()),
+        });
+        h.updater.request_install().await.unwrap();
+        h.updater.tick().await;
+        assert_eq!(
+            h.updater.status().last_error_code.as_deref(),
+            Some("provenance_missing")
+        );
+        h.updater.inner.lock().last_error = Some("the catalog could not be read".into());
+        assert_eq!(h.updater.status().last_error_code, None);
     }
 
     #[tokio::test(start_paused = true)]

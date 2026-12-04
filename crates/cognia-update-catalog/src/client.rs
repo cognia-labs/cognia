@@ -384,6 +384,8 @@ mod tests {
         let image = HostArtifact::Image {
             repository: "ghcr.io/x/cognia-server".into(),
             digest: format!("sha256:{}", "a".repeat(64)),
+            vulnerability_scan: serde_json::from_value(crate::test_support::vulnerability_scan())
+                .unwrap(),
         };
         assert!(digest_matches(Some(&"a".repeat(64)), &image));
         assert!(digest_matches(

@@ -152,8 +152,97 @@ pub struct CatalogEntry {
     pub contract_version: Option<u32>,
     #[serde(default)]
     pub catalog_hash: Option<String>,
+    /// Host releases: the commit the release was built from (ADR-0265 §2).
+    /// An image's build provenance must name it.
+    #[serde(default)]
+    pub source_revision: Option<String>,
+    /// Host images: the release-time vulnerability admission (ADR-0265 §3).
+    #[serde(default)]
+    pub vulnerability_scan: Option<VulnerabilityScan>,
     #[serde(default)]
     pub revoked: bool,
+}
+
+/// What the signer found when it scanned an image's SBOM before signing it
+/// (ADR-0265 §3). A host never scans; it shows this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VulnerabilityScan {
+    /// When the SBOM was scanned (RFC 3339).
+    pub scanned_at: String,
+    /// The scanner and its version (`grype 0.87.0`).
+    pub scanner: String,
+    /// The lowest severity that refuses a release: `critical`, `high`,
+    /// `medium` or `low`.
+    pub fail_on: String,
+    /// Distinct vulnerabilities per severity, waived ones included.
+    pub findings: SeverityCounts,
+    /// The vulnerabilities at or above `fail_on` the release accepted.
+    #[serde(default)]
+    pub waivers: Vec<VulnerabilityWaiver>,
+}
+
+/// Distinct vulnerabilities per severity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeverityCounts {
+    #[serde(default)]
+    pub critical: u32,
+    #[serde(default)]
+    pub high: u32,
+    #[serde(default)]
+    pub medium: u32,
+    #[serde(default)]
+    pub low: u32,
+    /// Negligible or unrated.
+    #[serde(default)]
+    pub unknown: u32,
+}
+
+/// One accepted vulnerability, with why and until when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VulnerabilityWaiver {
+    pub id: String,
+    pub reason: String,
+    /// When the waiver lapses (RFC 3339 date or time).
+    pub expires: String,
+}
+
+/// The severities a scan may refuse on, most severe first.
+pub const FAIL_ON_SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
+
+impl VulnerabilityScan {
+    /// Findings at or above `fail_on`, waived or not.
+    pub fn blocking(&self) -> Option<u32> {
+        let rank = FAIL_ON_SEVERITIES
+            .iter()
+            .position(|severity| *severity == self.fail_on)?;
+        let counts = [
+            self.findings.critical,
+            self.findings.high,
+            self.findings.medium,
+            self.findings.low,
+        ];
+        Some(counts[..=rank].iter().sum())
+    }
+
+    /// The signer's rule, repeated where the release is installed: a known
+    /// threshold, a parseable scan time, and every blocking finding waived
+    /// with a reason and an expiry.
+    pub fn admits(&self) -> bool {
+        let Some(blocking) = self.blocking() else {
+            return false;
+        };
+        chrono::DateTime::parse_from_rfc3339(&self.scanned_at).is_ok()
+            && !self.scanner.trim().is_empty()
+            && self.waivers.iter().all(|waiver| {
+                !waiver.id.trim().is_empty()
+                    && !waiver.reason.trim().is_empty()
+                    && !waiver.expires.trim().is_empty()
+            })
+            && blocking as usize <= self.waivers.len()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

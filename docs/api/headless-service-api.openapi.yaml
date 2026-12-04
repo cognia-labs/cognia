@@ -110393,6 +110393,69 @@ paths:
                         type: string
                       releaseNotes:
                         type: string
+                      vulnerabilityScan:
+                        description: The release-time vulnerability admission its signer recorded for an image release (ADR-0265 §3).
+                        type: object
+                        required:
+                          - scannedAt
+                          - scanner
+                          - failOn
+                          - findings
+                          - waivers
+                        properties:
+                          scannedAt:
+                            type: string
+                          scanner:
+                            type: string
+                          failOn:
+                            type: string
+                            enum:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                          findings:
+                            type: object
+                            required:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                              - unknown
+                            properties:
+                              critical:
+                                type: integer
+                                minimum: 0
+                              high:
+                                type: integer
+                                minimum: 0
+                              medium:
+                                type: integer
+                                minimum: 0
+                              low:
+                                type: integer
+                                minimum: 0
+                              unknown:
+                                type: integer
+                                minimum: 0
+                            additionalProperties: false
+                          waivers:
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - id
+                                - reason
+                                - expires
+                              properties:
+                                id:
+                                  type: string
+                                reason:
+                                  type: string
+                                expires:
+                                  type: string
+                              additionalProperties: false
+                        additionalProperties: false
                     additionalProperties: false
                   installRequested:
                     type: boolean
@@ -110431,6 +110494,12 @@ paths:
                     format: int64
                   lastError:
                     type: string
+                  lastErrorCode:
+                    description: The stable code of lastError when the device explains it in its own words (ADR-0265 §2).
+                    type: string
+                    enum:
+                      - provenance_missing
+                      - provenance_mismatch
                   lastOutcome:
                     type: object
                     required:
@@ -110700,6 +110769,69 @@ paths:
                         type: string
                       releaseNotes:
                         type: string
+                      vulnerabilityScan:
+                        description: The release-time vulnerability admission its signer recorded for an image release (ADR-0265 §3).
+                        type: object
+                        required:
+                          - scannedAt
+                          - scanner
+                          - failOn
+                          - findings
+                          - waivers
+                        properties:
+                          scannedAt:
+                            type: string
+                          scanner:
+                            type: string
+                          failOn:
+                            type: string
+                            enum:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                          findings:
+                            type: object
+                            required:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                              - unknown
+                            properties:
+                              critical:
+                                type: integer
+                                minimum: 0
+                              high:
+                                type: integer
+                                minimum: 0
+                              medium:
+                                type: integer
+                                minimum: 0
+                              low:
+                                type: integer
+                                minimum: 0
+                              unknown:
+                                type: integer
+                                minimum: 0
+                            additionalProperties: false
+                          waivers:
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - id
+                                - reason
+                                - expires
+                              properties:
+                                id:
+                                  type: string
+                                reason:
+                                  type: string
+                                expires:
+                                  type: string
+                              additionalProperties: false
+                        additionalProperties: false
                     additionalProperties: false
                   installRequested:
                     type: boolean
@@ -110738,6 +110870,12 @@ paths:
                     format: int64
                   lastError:
                     type: string
+                  lastErrorCode:
+                    description: The stable code of lastError when the device explains it in its own words (ADR-0265 §2).
+                    type: string
+                    enum:
+                      - provenance_missing
+                      - provenance_mismatch
                   lastOutcome:
                     type: object
                     required:
@@ -111005,6 +111143,69 @@ paths:
                         type: string
                       releaseNotes:
                         type: string
+                      vulnerabilityScan:
+                        description: The release-time vulnerability admission its signer recorded for an image release (ADR-0265 §3).
+                        type: object
+                        required:
+                          - scannedAt
+                          - scanner
+                          - failOn
+                          - findings
+                          - waivers
+                        properties:
+                          scannedAt:
+                            type: string
+                          scanner:
+                            type: string
+                          failOn:
+                            type: string
+                            enum:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                          findings:
+                            type: object
+                            required:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                              - unknown
+                            properties:
+                              critical:
+                                type: integer
+                                minimum: 0
+                              high:
+                                type: integer
+                                minimum: 0
+                              medium:
+                                type: integer
+                                minimum: 0
+                              low:
+                                type: integer
+                                minimum: 0
+                              unknown:
+                                type: integer
+                                minimum: 0
+                            additionalProperties: false
+                          waivers:
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - id
+                                - reason
+                                - expires
+                              properties:
+                                id:
+                                  type: string
+                                reason:
+                                  type: string
+                                expires:
+                                  type: string
+                              additionalProperties: false
+                        additionalProperties: false
                     additionalProperties: false
                   installRequested:
                     type: boolean
@@ -111043,6 +111244,12 @@ paths:
                     format: int64
                   lastError:
                     type: string
+                  lastErrorCode:
+                    description: The stable code of lastError when the device explains it in its own words (ADR-0265 §2).
+                    type: string
+                    enum:
+                      - provenance_missing
+                      - provenance_mismatch
                   lastOutcome:
                     type: object
                     required:
@@ -111310,6 +111517,69 @@ paths:
                         type: string
                       releaseNotes:
                         type: string
+                      vulnerabilityScan:
+                        description: The release-time vulnerability admission its signer recorded for an image release (ADR-0265 §3).
+                        type: object
+                        required:
+                          - scannedAt
+                          - scanner
+                          - failOn
+                          - findings
+                          - waivers
+                        properties:
+                          scannedAt:
+                            type: string
+                          scanner:
+                            type: string
+                          failOn:
+                            type: string
+                            enum:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                          findings:
+                            type: object
+                            required:
+                              - critical
+                              - high
+                              - medium
+                              - low
+                              - unknown
+                            properties:
+                              critical:
+                                type: integer
+                                minimum: 0
+                              high:
+                                type: integer
+                                minimum: 0
+                              medium:
+                                type: integer
+                                minimum: 0
+                              low:
+                                type: integer
+                                minimum: 0
+                              unknown:
+                                type: integer
+                                minimum: 0
+                            additionalProperties: false
+                          waivers:
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - id
+                                - reason
+                                - expires
+                              properties:
+                                id:
+                                  type: string
+                                reason:
+                                  type: string
+                                expires:
+                                  type: string
+                              additionalProperties: false
+                        additionalProperties: false
                     additionalProperties: false
                   installRequested:
                     type: boolean
@@ -111348,6 +111618,12 @@ paths:
                     format: int64
                   lastError:
                     type: string
+                  lastErrorCode:
+                    description: The stable code of lastError when the device explains it in its own words (ADR-0265 §2).
+                    type: string
+                    enum:
+                      - provenance_missing
+                      - provenance_mismatch
                   lastOutcome:
                     type: object
                     required:
