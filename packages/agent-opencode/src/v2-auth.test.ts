@@ -29,7 +29,8 @@ function fixture() {
   }
   const auth = new OpenCodeV2Auth(
     {
-      model: { list: jest.fn(async () => ({ data: [] })) },
+      // An activated server: its first model list already names its models.
+      model: { list: jest.fn(async () => ({ data: [{ id: "opencode/model" }] })) },
       event: {
         subscribe: ({ signal }: { signal: AbortSignal }) => ({
           async *[Symbol.asyncIterator]() {

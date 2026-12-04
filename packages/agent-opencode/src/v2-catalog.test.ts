@@ -1,4 +1,4 @@
-import { OpenCodeV2Catalog } from "./v2-catalog"
+import { OPENCODE_ACTIVATION_WAIT_MS, OpenCodeV2Catalog } from "./v2-catalog"
 
 function fixture() {
   let deliver!: (event: unknown) => void
@@ -7,11 +7,16 @@ function fixture() {
     release = resolve
   })
   const client = {
+    // OpenCode 2.2.7: the first model list is held until plugin activation,
+    // and then answers with the activated catalog.
     model: {
-      list: jest.fn(async () => {
+      list: jest.fn(async (): Promise<{ data: Array<{ id: string }> }> => {
         await barrier
-        return { data: [] }
+        return { data: [{ id: "fixture/model" }] }
       }),
+    },
+    provider: {
+      list: jest.fn(async () => ({ location: { directory: "/repo" }, data: [{ id: "base" }] })),
     },
     integration: {
       list: jest.fn(async () => ({ location: { directory: "/repo" }, data: [{ id: "base" }] })),
@@ -139,7 +144,7 @@ it("does not let an old activation barrier complete a reconnected catalog", asyn
     await new Promise<void>((resolve) => {
       releaseNew = resolve
     })
-    return { data: [] }
+    return { data: [{ id: "fixture/model" }] }
   })
   const next = catalog.refresh()
   await flush()
@@ -152,4 +157,96 @@ it("does not let an old activation barrier complete a reconnected catalog", asyn
   await next
   expect(catalog.getSnapshot().states.agents).toBe("ready")
   catalog.dispose()
+})
+
+// Audit F5: OpenCode 2.4.3 answers the first model list at once with nothing,
+// before its plugins have activated, then announces activation. Treating that
+// answer as the barrier put the picker into its "no models" state early.
+describe("an empty first model list (OpenCode 2.4.3)", () => {
+  function emptyFirst() {
+    const f = fixture()
+    f.client.model.list.mockImplementation(async () => ({ data: [] }))
+    f.client.provider.list.mockResolvedValue({ location: { directory: "/repo" }, data: [] })
+    return f
+  }
+
+  it("stays partial until the server announces activation, then reads everything as ready", async () => {
+    const { catalog, client, flush, emit } = emptyFirst()
+    const loading = catalog.refresh()
+    await flush()
+    expect(catalog.getSnapshot().states.providers).toBe("partial")
+    expect(catalog.getSnapshot().providers).toEqual([])
+    client.provider.list.mockResolvedValue({
+      location: { directory: "/repo" },
+      data: [{ id: "fixture" }],
+    })
+    await emit({ type: "plugin.updated", location: { directory: "/repo" }, data: {} })
+    await loading
+    await flush()
+    expect(catalog.getSnapshot().providers).toEqual([{ id: "fixture" }])
+    expect(catalog.getSnapshot().states.providers).toBe("ready")
+    catalog.dispose()
+  })
+
+  it("does not take another location's activation for its own", async () => {
+    jest.useFakeTimers()
+    const { catalog, flush, emit } = emptyFirst()
+    try {
+      void catalog.refresh()
+      await flush()
+      await emit({ type: "plugin.updated", location: { directory: "/other" }, data: {} })
+      expect(catalog.getSnapshot().states.providers).toBe("partial")
+    } finally {
+      catalog.dispose()
+      jest.useRealTimers()
+    }
+  })
+
+  it("settles a genuinely empty catalog as ready once the wait runs out", async () => {
+    jest.useFakeTimers()
+    const { catalog, flush } = emptyFirst()
+    try {
+      const loading = catalog.refresh()
+      await flush()
+      await jest.advanceTimersByTimeAsync(OPENCODE_ACTIVATION_WAIT_MS - 1)
+      expect(catalog.getSnapshot().states.providers).toBe("partial")
+      await jest.advanceTimersByTimeAsync(1)
+      await loading
+      await flush()
+      expect(catalog.getSnapshot().states.providers).toBe("ready")
+      expect(catalog.getSnapshot().providers).toEqual([])
+    } finally {
+      catalog.dispose()
+      jest.useRealTimers()
+    }
+  })
+
+  it("does not wait when activation was announced before the list answered (2.2.7)", async () => {
+    jest.useFakeTimers()
+    const { catalog, client, flush, emit, release } = fixture()
+    try {
+      client.model.list.mockImplementation(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10))
+        return { data: [] }
+      })
+      const loading = catalog.refresh()
+      await flush()
+      await emit({ type: "plugin.updated", location: { directory: "/repo" }, data: {} })
+      await jest.advanceTimersByTimeAsync(10)
+      await loading
+      expect(catalog.getSnapshot().states.providers).toBe("ready")
+    } finally {
+      release()
+      catalog.dispose()
+      jest.useRealTimers()
+    }
+  })
+
+  it("stops waiting when disposed", async () => {
+    const { catalog, flush } = emptyFirst()
+    const loading = catalog.refresh()
+    await flush()
+    catalog.dispose()
+    await expect(loading).resolves.toBeUndefined()
+  })
 })

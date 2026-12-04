@@ -1,5 +1,12 @@
-/** Progressive plugin discovery for OpenCode 2.2.7, shared by UI and OAuth.
- * model.list still waits for activation; list successes alone do not prove it.
+/** Progressive plugin discovery for OpenCode V2 servers, shared by UI and OAuth.
+ *
+ * Activation (the server's plugins loading the providers and models) is what
+ * makes the catalog "ready"; list successes alone do not prove it. OpenCode
+ * 2.2.7 held the first `model.list` answer until activation, so its return was
+ * the barrier. 2.4.3 answers at once with no models and no plugins, then
+ * announces activation with a `plugin.updated` burst a moment later, so an
+ * empty first answer is not yet the catalog: the barrier waits, bounded, for
+ * that event before reading everything as ready (audit F5).
  */
 import type {
   AgentInfo,
@@ -10,6 +17,13 @@ import type {
 } from "@opencode/client"
 
 export type OpenCodeDiscoveryState = "loading" | "partial" | "ready" | "error"
+
+/**
+ * How long an empty first model list waits for the server to announce plugin
+ * activation. Past it, the catalog is ready with what it has: a server with no
+ * provider configured is genuinely empty, and must not load forever.
+ */
+export const OPENCODE_ACTIVATION_WAIT_MS = 15_000
 export type OpenCodeCatalogClient = {
   event: Pick<OpenCodeClient["event"], "subscribe">
   model: Pick<OpenCodeClient["model"], "list">
@@ -41,6 +55,9 @@ export class OpenCodeV2Catalog {
   private controller?: AbortController
   private disposed = false
   private activated = false
+  /** The server announced plugin activation (`plugin.updated`) on this connection. */
+  private pluginsActivated = false
+  private readonly activationWaiters = new Set<() => void>()
   private activation?: Promise<void>
   private connected?: Promise<void>
   private canonical?: string
@@ -152,6 +169,7 @@ export class OpenCodeV2Catalog {
                 void this.read("providers")
                 break
               case "plugin.updated":
+                this.markPluginsActivated()
                 void this.readAll()
                 break
             }
@@ -163,6 +181,8 @@ export class OpenCodeV2Catalog {
             controller.abort()
             this.connected = undefined
             this.activated = false
+            // A reconnected server proves its own activation again.
+            this.pluginsActivated = false
             if (this.controller === controller) this.activation = undefined
             this.publish({
               states: {
@@ -192,9 +212,12 @@ export class OpenCodeV2Catalog {
       if (!this.activated && !this.activation) {
         this.activation = (async () => {
           try {
-            await this.client.model.list(this.input, {
+            const models = await this.client.model.list(this.input, {
               signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
             })
+            if (this.disposed || controller.signal.aborted) return
+            if (!(models as { data?: unknown[] } | undefined)?.data?.length)
+              await this.whenPluginsActivated(controller.signal)
             if (this.disposed || controller.signal.aborted) return
             this.activated = true
             await this.readAll()
@@ -225,9 +248,31 @@ export class OpenCodeV2Catalog {
     }
   }
 
+  private markPluginsActivated() {
+    this.pluginsActivated = true
+    for (const wake of [...this.activationWaiters]) wake()
+  }
+
+  /** Resolves on plugin activation, abort, or {@link OPENCODE_ACTIVATION_WAIT_MS}. */
+  private whenPluginsActivated(signal: AbortSignal): Promise<void> {
+    if (this.pluginsActivated || signal.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", done)
+        this.activationWaiters.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(done, OPENCODE_ACTIVATION_WAIT_MS)
+      signal.addEventListener("abort", done, { once: true })
+      this.activationWaiters.add(done)
+    })
+  }
+
   dispose() {
     this.disposed = true
     this.controller?.abort()
+    for (const wake of [...this.activationWaiters]) wake()
     this.listeners.clear()
   }
 }

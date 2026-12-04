@@ -23,6 +23,8 @@ const v2Client = {
     subscribe: ({ signal }: { signal: AbortSignal }) => ({
       async *[Symbol.asyncIterator]() {
         yield { type: "server.connected" }
+        // Plugin activation, as every OpenCode V2 server announces it.
+        yield { type: "plugin.updated" }
         await new Promise<void>((resolve) => {
           if (signal.aborted) resolve()
           else signal.addEventListener("abort", () => resolve(), { once: true })
