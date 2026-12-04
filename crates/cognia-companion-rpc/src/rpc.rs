@@ -119,8 +119,11 @@ pub use crate::rpc_host::{headless_orchestration_event_sink, BusAgentEmitter};
 use crate::rpc_host::RpcHost;
 
 pub use cognia_companion::rpc_error::RpcError;
-/// The workspace-grant operations (ADR-0245), for the desktop's IPC shells.
-pub use host_admin::{workspace_grant_revoke, workspace_grant_set, workspace_grants_list};
+/// The workspace-grant operations and the restricted-device class change
+/// (ADR-0245), for the desktop's IPC shells.
+pub use host_admin::{
+    device_promote, workspace_grant_revoke, workspace_grant_set, workspace_grants_list,
+};
 
 const TWIN_DRAFT_REVIEW_CONFLICT_SENTINEL: &str = "[TWIN_DRAFT_REVIEW_CONFLICT]";
 /// Prefix `lib/workflow/remote/run-rejection.ts` puts on a refused workflow run.

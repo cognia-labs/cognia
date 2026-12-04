@@ -290,7 +290,11 @@ pub(super) fn granted_workspaces(
     use cognia_companion::device_grants::WorkspaceCapability;
     let mut held: std::collections::BTreeMap<&str, Vec<(WorkspaceCapability, Option<&str>)>> =
         std::collections::BTreeMap::new();
-    for grant in grants.iter().filter(|grant| grant.revoked_at.is_none()) {
+    // A temporary grant past its expiry opens nothing, swept or not.
+    let now = crate::command_services::unix_time_secs();
+    for grant in grants.iter().filter(|grant| {
+        grant.revoked_at.is_none() && grant.expires_at.is_none_or(|expires_at| expires_at > now)
+    }) {
         let Some(capability) = WorkspaceCapability::parse(&grant.capability) else {
             continue;
         };

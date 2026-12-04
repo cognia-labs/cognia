@@ -290,6 +290,26 @@
     "backToList": "Back to all devices"
   },
   "access": {
+    "promotion": {
+      "title": "Restricted device",
+      "body": "This device was paired with a restricted invitation, so it reaches only the workspaces granted below. Making it a Host device is a separate, deliberate step.",
+      "action": "Make this a Host device…",
+      "confirmTitle": "Make {label} a Host device?",
+      "confirmIntro": "It will hold what a device paired with an Owner invitation holds, without pairing again:",
+      "consequenceAgents": "Run agents and read and write every workspace on this Host, not only the granted ones.",
+      "consequenceShell": "Open terminals and start processes on this Host.",
+      "consequenceAdmin": "Administer this Host, including its paired devices and pairing invitations.",
+      "consequenceGrants": "Its workspace grants end; they no longer limit it.",
+      "confirmAudit": "The change is recorded in this Host's audit log. To make it a restricted device again, revoke it and pair it with a restricted invitation.",
+      "confirm": "Make it a Host device",
+      "cancel": "Cancel",
+      "reason": "Make {label} a Host device",
+      "guardTitle": "Confirm the class change",
+      "guardDescription": "This gives the device Owner-level access to this Host.",
+      "successToast": "{label} is now a Host device.",
+      "failedToast": "{label} was not changed: {error}",
+      "blocked": "The change needs confirmation: {reason}"
+    },
     "partialHint": "This device holds only some of the capabilities this grant confers. Toggle it off and on to bring it back in line.",
     "reason": {
       "mirrorOnly": "From the local mirror — this host could not be asked.",
@@ -350,6 +370,18 @@
       "missing": "not in effect: this Host no longer has the workspace",
       "regrant": "Grant again",
       "regrantAria": "Grant {capability} again on {workspaceId}",
+      "durationLabel": "Lasts",
+      "durations": {
+        "never": "Until revoked",
+        "1h": "1 hour",
+        "1d": "1 day",
+        "7d": "7 days",
+        "30d": "30 days"
+      },
+      "expiresIn": "ends {when}",
+      "expired": "ended: no longer in effect",
+      "renew": "Renew",
+      "renewAria": "Renew {capability} on {workspaceId} for another term",
       "dormantOption": "{capability} (not in effect yet)",
       "capabilities": {
         "filesRead": "Read files",

@@ -39,6 +39,7 @@ function actions(): DeviceGrantActions {
     resume: jest.fn(async () => {}),
     revoke: jest.fn(async () => {}),
     forget: jest.fn(async () => {}),
+    promote: jest.fn(async () => {}),
   }
 }
 
@@ -69,6 +70,28 @@ function row(overrides: Partial<DeviceRow> = {}): DeviceRow {
     ...overrides,
   }
 }
+
+describe("AccessSection — restricted device class change (A04)", () => {
+  it("offers the class change for a restricted device only, and runs actions.promote", async () => {
+    const user = userEvent.setup()
+    const handlers = actions()
+    const { unmount } = render(<AccessSection row={row()} actions={handlers} />)
+    expect(screen.queryByTestId("device-access-restricted")).not.toBeInTheDocument()
+    unmount()
+
+    render(<AccessSection row={row({ restricted: true })} actions={handlers} />)
+    await user.click(screen.getByTestId("device-promote-d1"))
+    await user.click(await screen.findByTestId("device-promote-confirm-d1"))
+    expect(handlers.promote).toHaveBeenCalledWith("d1", "Phone")
+  })
+
+  it("cannot start the class change for a revoked device", () => {
+    render(
+      <AccessSection row={row({ restricted: true, adminState: "revoked" })} actions={actions()} />
+    )
+    expect(screen.getByTestId("device-promote-d1")).toBeDisabled()
+  })
+})
 
 describe("AccessSection — grants", () => {
   it("keeps the paired-devices card's test ids so its coverage ports across", () => {

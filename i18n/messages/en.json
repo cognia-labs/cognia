@@ -16502,6 +16502,26 @@
       "partialHint": "This device holds only some of the capabilities this grant confers. Toggle it off and on to bring it back in line.",
       "pause": "Pause",
       "pauseHint": "Pausing blocks this device until you resume it.",
+      "promotion": {
+        "action": "Make this a Host device…",
+        "blocked": "The change needs confirmation: {reason}",
+        "body": "This device was paired with a restricted invitation, so it reaches only the workspaces granted below. Making it a Host device is a separate, deliberate step.",
+        "cancel": "Cancel",
+        "confirm": "Make it a Host device",
+        "confirmAudit": "The change is recorded in this Host's audit log. To make it a restricted device again, revoke it and pair it with a restricted invitation.",
+        "confirmIntro": "It will hold what a device paired with an Owner invitation holds, without pairing again:",
+        "confirmTitle": "Make {label} a Host device?",
+        "consequenceAdmin": "Administer this Host, including its paired devices and pairing invitations.",
+        "consequenceAgents": "Run agents and read and write every workspace on this Host, not only the granted ones.",
+        "consequenceGrants": "Its workspace grants end; they no longer limit it.",
+        "consequenceShell": "Open terminals and start processes on this Host.",
+        "failedToast": "{label} was not changed: {error}",
+        "guardDescription": "This gives the device Owner-level access to this Host.",
+        "guardTitle": "Confirm the class change",
+        "reason": "Make {label} a Host device",
+        "successToast": "{label} is now a Host device.",
+        "title": "Restricted device"
+      },
       "reason": {
         "deviceRevoked": "Revoked devices hold nothing, whatever the local record still says.",
         "lockedUseUnavailable": "This grant has no enforcement point on this build, so it cannot be handed out.",
@@ -16530,7 +16550,17 @@
         "description": "Let a restricted paired device read or write files only inside the Host workspaces you pick (ADR-0245).",
         "dormant": "not in effect yet",
         "dormantOption": "{capability} (not in effect yet)",
+        "durationLabel": "Lasts",
+        "durations": {
+          "1d": "1 day",
+          "1h": "1 hour",
+          "30d": "30 days",
+          "7d": "7 days",
+          "never": "Until revoked"
+        },
         "empty": "No per-workspace grants assigned to this device.",
+        "expired": "ended: no longer in effect",
+        "expiresIn": "ends {when}",
         "grantedToast": "Granted {capability} on {workspaceId}.",
         "hostLevelWarning": "Workspace grants confine the workspace file commands. Terminal, shell, and agent execution grants remain Host-level unless the workspace runs inside a container sandbox.",
         "hostLevelWarningTitle": "Host-level shell and agent grants bypass file-tool limits",
@@ -16540,6 +16570,8 @@
         "refresh": "Refresh",
         "regrant": "Grant again",
         "regrantAria": "Grant {capability} again on {workspaceId}",
+        "renew": "Renew",
+        "renewAria": "Renew {capability} on {workspaceId} for another term",
         "revoke": "Revoke",
         "revokeAria": "Revoke {capability} on {workspaceId}",
         "revokedToast": "Revoked {capability} on {workspaceId}.",
@@ -24467,10 +24499,6 @@
         "desc": "Fires when CLAUDE.md / instructions are loaded.",
         "label": "Instructions loaded"
       },
-      "Interrupt": {
-        "desc": "Fires once when an interrupt ends the turn. It can only observe.",
-        "label": "Turn interrupted"
-      },
       "MessageDisplay": {
         "desc": "Fires when the runtime displays a message to the user.",
         "label": "Message displayed"
@@ -24514,10 +24542,6 @@
       "PreModelSwitch": {
         "desc": "Fires before a model change and can allow, deny, or ask for confirmation.",
         "label": "Before model switch"
-      },
-      "PreSkillShellCommand": {
-        "desc": "Fires before a shell command embedded in a skill runs. It can only block the command.",
-        "label": "Before skill shell command"
       },
       "PreToolUse": {
         "desc": "Fires before a tool runs; a hook can block or rewrite the call.",

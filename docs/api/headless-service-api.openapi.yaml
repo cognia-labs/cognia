@@ -37462,6 +37462,209 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/companion_device_promote:
+    post:
+      operationId: internalRpcCompanionDevicePromote
+      tags:
+        - headless-rpc
+      summary: companion_device_promote (host.admin)
+      description: "Loopback service-token command. Target: host-admin; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceId:
+                  type: string
+                  minLength: 1
+                device_id:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+              allOf:
+                - anyOf:
+                    - required:
+                        - device_id
+                    - required:
+                        - deviceId
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                description: "The ADR-0245 class change of a restricted device: what it was, what it is now and what it holds."
+                type: object
+                properties:
+                  deviceId:
+                    type: string
+                  previousRole:
+                    type: string
+                  role:
+                    type: string
+                    enum:
+                      - owner
+                  restricted:
+                    type: boolean
+                    const: false
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+                  workspaceGrantsEnded:
+                    type: integer
+                    minimum: 0
+                required:
+                  - deviceId
+                  - previousRole
+                  - role
+                  - restricted
+                  - capabilities
+                  - workspaceGrantsEnded
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/companion_endpoints:
     post:
       operationId: internalRpcCompanionEndpoints
@@ -40794,6 +40997,13 @@ paths:
                     - files.read
                     - files.write
                     - sessions.read
+                expiresAt:
+                  type: integer
+                  minimum: 1
+                  description: Unix seconds after which the grant lapses; omit for a standing grant. Also accepted as `expires_at`.
+                expires_at:
+                  type: integer
+                  minimum: 1
               additionalProperties: false
               allOf:
                 - anyOf:
@@ -40812,7 +41022,7 @@ paths:
           content:
             application/json:
               schema:
-                description: Upserted ADR-0245 workspace grant record.
+                description: Upserted ADR-0245 workspace grant record, bound to the directory the workspace names now.
                 type: object
                 properties:
                   id:
@@ -40833,12 +41043,22 @@ paths:
                     type:
                       - integer
                       - "null"
+                  expiresAt:
+                    type: integer
+                  resourceState:
+                    type: string
+                    enum:
+                      - current
+                      - stale
+                      - missing
+                      - expired
                 required:
                   - id
                   - deviceId
                   - workspaceId
                   - capability
                   - createdAt
+                  - resourceState
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -41029,12 +41249,27 @@ paths:
                       type:
                         - integer
                         - "null"
+                    expiresAt:
+                      type: integer
+                      description: When a temporary grant lapses (unix seconds); absent for a standing grant.
+                    resourceState:
+                      type: string
+                      enum:
+                        - current
+                        - stale
+                        - missing
+                        - expired
+                      description: "Whether the grant is in effect on the directory the workspace names now: made on it (current), made on
+                        another directory under this id or before grants were bound to one (stale), the Host no longer
+                        holds the workspace (missing), or a temporary grant past its expiry the sweep has not revoked
+                        yet (expired)."
                   required:
                     - id
                     - deviceId
                     - workspaceId
                     - capability
                     - createdAt
+                    - resourceState
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -82834,6 +83069,12 @@ paths:
                       type: array
                       items:
                         type: string
+                    userId:
+                      type:
+                        - string
+                        - "null"
+                    restricted:
+                      type: boolean
                     hostRef:
                       type: string
                   additionalProperties: false
@@ -238720,6 +238961,7 @@ components:
           - companion_can_control
           - companion_create_owner_invitation
           - companion_create_restricted_invitation
+          - companion_device_promote
           - companion_endpoints
           - companion_push_clear_apns
           - companion_push_clear_fcm
@@ -239865,10 +240107,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1036
-  generatedRequestSchemaCount: 1036
+  internalCommandCount: 1037
+  generatedRequestSchemaCount: 1037
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1036
+  contractRequestSchemaCount: 1037
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1036
+  generatedResponseSchemaCount: 1037
   loopbackOnly: true

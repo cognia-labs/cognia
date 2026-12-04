@@ -16502,6 +16502,26 @@
       "partialHint": "该设备只持有此项授权所包含能力中的一部分。关闭再打开可将其恢复一致。",
       "pause": "暂停",
       "pauseHint": "暂停会阻断该设备，直到你恢复它。",
+      "promotion": {
+        "action": "改为 Host 设备…",
+        "blocked": "此更改需要确认：{reason}",
+        "body": "此设备通过受限邀请配对，只能访问下方授权的工作区。将它改为 Host 设备是一个单独、需要明确确认的操作。",
+        "cancel": "取消",
+        "confirm": "改为 Host 设备",
+        "confirmAudit": "此变更会记录在此 Host 的审计日志中。若要改回受限设备，请撤销它，再用受限邀请重新配对。",
+        "confirmIntro": "它将无需重新配对，就获得通过 Owner 邀请配对的设备所拥有的权限：",
+        "confirmTitle": "将 {label} 改为 Host 设备？",
+        "consequenceAdmin": "管理此 Host，包括其已配对设备和配对邀请。",
+        "consequenceAgents": "运行 Agent，并读写此 Host 上的所有工作区，而不只是已授权的工作区。",
+        "consequenceGrants": "它的工作区授权随之结束，不再限制它。",
+        "consequenceShell": "在此 Host 上打开终端并启动进程。",
+        "failedToast": "{label} 未被更改：{error}",
+        "guardDescription": "这会让该设备获得此 Host 的 Owner 级访问权限。",
+        "guardTitle": "确认更改设备类别",
+        "reason": "将 {label} 改为 Host 设备",
+        "successToast": "{label} 现在是 Host 设备。",
+        "title": "受限设备"
+      },
       "reason": {
         "deviceRevoked": "已吊销的设备不持有任何能力，无论本地记录还写着什么。",
         "lockedUseUnavailable": "此授权在当前构建中没有强制执行点，因此无法发放。",
@@ -16530,7 +16550,17 @@
         "description": "让受限配对设备只能在你选定的主机工作区内读写文件（ADR-0245）。",
         "dormant": "暂未生效",
         "dormantOption": "{capability}（暂未生效）",
+        "durationLabel": "有效期",
+        "durations": {
+          "1d": "1 天",
+          "1h": "1 小时",
+          "30d": "30 天",
+          "7d": "7 天",
+          "never": "直到撤销"
+        },
         "empty": "该设备尚未分配任何工作区级授权。",
+        "expired": "已到期：不再生效",
+        "expiresIn": "{when}到期",
         "grantedToast": "已授予 {workspaceId} 的 {capability}。",
         "hostLevelWarning": "工作区级授权只约束工作区文件命令。终端、Shell 与 Agent 执行授权仍是主机级权限，除非该工作区运行在容器沙箱内。",
         "hostLevelWarningTitle": "主机级 Shell 与 Agent 授权会绕过文件工具限制",
@@ -16540,6 +16570,8 @@
         "refresh": "刷新",
         "regrant": "重新授予",
         "regrantAria": "在 {workspaceId} 上重新授予 {capability}",
+        "renew": "续期",
+        "renewAria": "将 {workspaceId} 上的 {capability} 再续一个周期",
         "revoke": "撤销",
         "revokeAria": "撤销 {workspaceId} 上的 {capability}",
         "revokedToast": "已撤销 {workspaceId} 的 {capability}。",
@@ -24467,10 +24499,6 @@
         "desc": "加载 CLAUDE.md / 指令时触发。",
         "label": "指令加载"
       },
-      "Interrupt": {
-        "desc": "中断结束当前回合时触发一次，只能观察。",
-        "label": "回合被中断"
-      },
       "MessageDisplay": {
         "desc": "运行时向用户显示消息时触发。",
         "label": "消息显示"
@@ -24514,10 +24542,6 @@
       "PreModelSwitch": {
         "desc": "在切换模型前触发，可允许、拒绝或要求确认。",
         "label": "模型切换前"
-      },
-      "PreSkillShellCommand": {
-        "desc": "在技能中内嵌的 Shell 命令运行前触发，只能阻止该命令。",
-        "label": "技能 Shell 命令前"
       },
       "PreToolUse": {
         "desc": "工具运行前触发；hook 可拦截或改写该调用。",

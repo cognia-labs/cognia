@@ -1436,6 +1436,7 @@ pub fn run() {
             companion_api::commands::companion_workspace_grants_list,
             companion_api::commands::companion_workspace_grant_set,
             companion_api::commands::companion_workspace_grant_revoke,
+            companion_api::commands::companion_device_promote,
             companion_api::commands::companion_create_worker_enrollment,
             companion_api::commands::companion_create_browser_enrollment,
             companion_api::commands::companion_list_workers,

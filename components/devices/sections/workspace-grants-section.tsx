@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { FolderLockIcon, PlusIcon, RefreshCwIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -24,14 +24,19 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
 import {
   DORMANT_WORKSPACE_CAPABILITIES,
+  expiresAtFor,
   grantWorkspaceCapability,
   groupWorkspaceGrants,
+  isWorkspaceGrantExpired,
   listGrantableWorkspaces,
   listWorkspaceGrants,
+  renewedExpiresAt,
   revokeWorkspaceCapability,
   WORKSPACE_CAPABILITIES,
+  WORKSPACE_GRANT_DURATIONS,
   type GrantableWorkspace,
   type WorkspaceCapability,
+  type WorkspaceGrantDuration,
   type WorkspaceGrantRecord,
 } from "@/lib/devices/workspace-grants"
 import { isTauri } from "@/lib/tauri"
@@ -40,10 +45,13 @@ import { isTauri } from "@/lib/tauri"
  * A grant row as the Host lists it: with whether it is in effect on the
  * directory its workspace names now (ADR-0245 §2). A grant covers the folder
  * it was made on; the same id re-pointed at another folder (`stale`) or gone
- * from the Host (`missing`) authorizes nothing until it is granted again.
- * Absent from a Host that predates the field, which is read as in effect.
+ * from the Host (`missing`) authorizes nothing until it is granted again, and
+ * a temporary grant past its expiry (`expired`) authorizes nothing at all.
  */
-type ListedGrant = WorkspaceGrantRecord & { resourceState?: "current" | "stale" | "missing" }
+type ListedGrant = WorkspaceGrantRecord
+
+/** How often the remaining time of a temporary grant is redrawn. */
+const EXPIRY_TICK_MS = 30_000
 
 const CAPABILITY_LABEL_KEYS: Record<
   WorkspaceCapability,
@@ -64,6 +72,7 @@ export interface WorkspaceGrantsSectionProps {
     deviceId: string
     workspaceId: string
     capability: WorkspaceCapability
+    expiresAt?: number
   }) => Promise<WorkspaceGrantRecord>
   revokeCapability?: (input: {
     deviceId: string
@@ -81,6 +90,7 @@ export function WorkspaceGrantsSection({
   revokeCapability: revokeCapabilityProp,
 }: WorkspaceGrantsSectionProps) {
   const t = useTranslations("devices.access.workspaceGrants")
+  const format = useFormatter()
   const reach = useHostAdminReachForCommand("companion_workspace_grants_list")
 
   const listFn = listGrantsProp ?? listWorkspaceGrants
@@ -95,6 +105,8 @@ export function WorkspaceGrantsSection({
   const [workspaces, setWorkspaces] = useState<GrantableWorkspace[]>([])
   const [workspaceId, setWorkspaceId] = useState("")
   const [capability, setCapability] = useState<WorkspaceCapability>("files.read")
+  const [duration, setDuration] = useState<WorkspaceGrantDuration>("never")
+  const [now, setNow] = useState(() => Date.now())
 
   const canInteract = Boolean(deviceId) && reach.available && !revoked
 
@@ -144,29 +156,46 @@ export function WorkspaceGrantsSection({
   }, [deviceId, listFn, listGrantsProp, listWorkspacesFn, reach.available])
 
   const grouped = useMemo(() => Array.from(groupWorkspaceGrants(grants).entries()), [grants])
-  const resourceStates = useMemo(
+  const liveGrants = useMemo(
     () =>
       new Map(
         grants
           .filter((grant) => grant.revokedAt == null)
-          .map((grant) => [`${grant.workspaceId}:${grant.capability}`, grant.resourceState])
+          .map((grant) => [`${grant.workspaceId}:${grant.capability}`, grant])
       ),
     [grants]
   )
+  const resourceStates = useMemo(
+    () => new Map(Array.from(liveGrants, ([key, grant]) => [key, grant.resourceState])),
+    [liveGrants]
+  )
+  // Redraw the remaining time while any grant is temporary.
+  const anyTemporary = useMemo(() => grants.some((grant) => grant.expiresAt != null), [grants])
+  useEffect(() => {
+    if (!anyTemporary) return
+    const timer = window.setInterval(() => setNow(Date.now()), EXPIRY_TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [anyTemporary])
   const workspaceNames = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace.displayName])),
     [workspaces]
   )
 
   const grant = useCallback(
-    async (targetWorkspaceId: string, targetCapability: WorkspaceCapability) => {
+    async (
+      targetWorkspaceId: string,
+      targetCapability: WorkspaceCapability,
+      expiresAt: number | undefined
+    ) => {
       setSaving(true)
       try {
         const record: ListedGrant = await grantFn({
           deviceId,
           workspaceId: targetWorkspaceId,
           capability: targetCapability,
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
         })
+        setNow(Date.now())
         setGrants((prev) => {
           const filtered = prev.filter(
             (item) =>
@@ -195,8 +224,21 @@ export function WorkspaceGrantsSection({
   const onGrant = useCallback(async () => {
     const trimmed = workspaceId.trim()
     if (!trimmed || !canInteract || DORMANT_WORKSPACE_CAPABILITIES.has(capability)) return
-    if (await grant(trimmed, capability)) setWorkspaceId("")
-  }, [canInteract, capability, grant, workspaceId])
+    if (await grant(trimmed, capability, expiresAtFor(duration))) setWorkspaceId("")
+  }, [canInteract, capability, duration, grant, workspaceId])
+
+  /** Grant again on the same terms: a temporary grant gets its term again. */
+  const grantAgain = useCallback(
+    (targetWorkspaceId: string, targetCapability: WorkspaceCapability) => {
+      const existing = liveGrants.get(`${targetWorkspaceId}:${targetCapability}`)
+      return grant(
+        targetWorkspaceId,
+        targetCapability,
+        existing ? renewedExpiresAt(existing) : undefined
+      )
+    },
+    [grant, liveGrants]
+  )
 
   const onRevoke = useCallback(
     async (targetWorkspaceId: string, targetCapability: WorkspaceCapability) => {
@@ -262,7 +304,7 @@ export function WorkspaceGrantsSection({
         <AlertDescription>{t("hostLevelWarning")}</AlertDescription>
       </Alert>
 
-      <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+      <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
         <div className="space-y-1">
           <Label htmlFor={`workspace-grant-id-${deviceId}`} className="text-xs">
             {t("workspaceLabel")}
@@ -308,6 +350,25 @@ export function WorkspaceGrantsSection({
                       capability: t(`capabilities.${CAPABILITY_LABEL_KEYS[cap]}`),
                     })
                   : t(`capabilities.${CAPABILITY_LABEL_KEYS[cap]}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`workspace-grant-duration-${deviceId}`} className="text-xs">
+            {t("durationLabel")}
+          </Label>
+          <NativeSelect
+            id={`workspace-grant-duration-${deviceId}`}
+            value={duration}
+            onChange={(event) => setDuration(event.target.value as WorkspaceGrantDuration)}
+            disabled={!canInteract || saving}
+            wrapperClassName="w-36"
+            data-testid="workspace-grant-duration-select"
+          >
+            {WORKSPACE_GRANT_DURATIONS.map((option) => (
+              <NativeSelectOption key={option} value={option}>
+                {t(`durations.${option}`)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -373,7 +434,7 @@ export function WorkspaceGrantsSection({
                       <button
                         type="button"
                         className="rounded-sm px-1 font-sans hover:bg-muted disabled:opacity-40"
-                        onClick={() => void grant(wsId, cap)}
+                        onClick={() => void grantAgain(wsId, cap)}
                         disabled={!canInteract || saving}
                         aria-label={t("regrantAria", {
                           workspaceId: workspaceNames.get(wsId) ?? wsId,
@@ -384,6 +445,44 @@ export function WorkspaceGrantsSection({
                         {t("regrant")}
                       </button>
                     ) : null}
+                    {(() => {
+                      const listed = liveGrants.get(`${wsId}:${cap}`)
+                      if (!listed || listed.expiresAt == null) return null
+                      const lapsed = isWorkspaceGrantExpired(listed, now)
+                      return (
+                        <>
+                          <span
+                            className={
+                              lapsed
+                                ? "font-sans text-amber-600 dark:text-amber-400"
+                                : "font-sans text-muted-foreground"
+                            }
+                            data-testid={`workspace-grant-${lapsed ? "expired" : "expires"}-${wsId}-${cap}`}
+                          >
+                            {lapsed
+                              ? t("expired")
+                              : t("expiresIn", {
+                                  when: format.relativeTime(new Date(listed.expiresAt * 1000), now),
+                                })}
+                          </span>
+                          {!DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
+                            <button
+                              type="button"
+                              className="rounded-sm px-1 font-sans hover:bg-muted disabled:opacity-40"
+                              onClick={() => void grantAgain(wsId, cap)}
+                              disabled={!canInteract || saving}
+                              aria-label={t("renewAria", {
+                                workspaceId: workspaceNames.get(wsId) ?? wsId,
+                                capability: cap,
+                              })}
+                              data-testid={`workspace-grant-renew-${wsId}-${cap}`}
+                            >
+                              {t("renew")}
+                            </button>
+                          ) : null}
+                        </>
+                      )
+                    })()}
                     {DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
                       <span
                         className="font-sans text-muted-foreground"

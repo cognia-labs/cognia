@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils"
 
 import { DeviceSection } from "../device-section"
 import { GrantStateBadge } from "../device-visuals"
+import { RestrictedDevicePromotion } from "./restricted-device-promotion"
 import { WorkspaceGrantsSection } from "./workspace-grants-section"
 
 /** The `data-testid` the card used, kept so its coverage ports across. */
@@ -290,6 +291,18 @@ export function AccessSection({ row, actions }: { row: DeviceRow; actions: Devic
           <SurfaceUnavailableNotice
             reach={shellReach}
             data-testid="device-access-shell-unavailable"
+          />
+        ) : null}
+
+        {/* A restricted device's grant switches stay off: the Host refuses it
+            any Host-level grant. Its one way out is the audited class change
+            (ADR-0245 §1), reachable from any shell the Host answers. */}
+        {row.restricted === true && row.deviceId ? (
+          <RestrictedDevicePromotion
+            deviceId={row.deviceId}
+            label={row.label}
+            disabled={revoked}
+            promote={actions.promote}
           />
         ) : null}
 

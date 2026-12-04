@@ -4638,6 +4638,20 @@
       "properties": {},
       "additionalProperties": false
     },
+    "companion_device_promote": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "companion_endpoints": {
       "type": "object",
       "description": "Empty body."
@@ -4904,6 +4918,15 @@
             "files.write",
             "sessions.read"
           ]
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Unix seconds after which the grant lapses; omit for a standing grant. Also accepted as `expires_at`."
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "additionalProperties": false

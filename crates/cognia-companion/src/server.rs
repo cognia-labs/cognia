@@ -347,14 +347,30 @@ async fn maintain_security_store() {
             continue;
         };
         // SQLite and its connection mutex must not block the server executor.
+        let retained = store.clone();
         match tokio::task::spawn_blocking(move || {
-            store.purge_completed_idempotency_records(super::security_store::unix_time_secs())
+            retained.purge_completed_idempotency_records(super::security_store::unix_time_secs())
         })
         .await
         {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => log::warn!("companion idempotency retention failed: {error}"),
             Err(error) => log::warn!("companion idempotency retention worker failed: {error}"),
+        }
+        // Lapsed workspace grants (ADR-0245 §6): revoked, and the streams of
+        // each device that lost one closed, on whichever Host runs this.
+        match tokio::task::spawn_blocking(move || {
+            super::device_lifecycle::sweep_expired_workspace_grants(
+                &store,
+                super::security_store::unix_time_secs(),
+            )
+        })
+        .await
+        {
+            Ok(Ok(0)) => {}
+            Ok(Ok(ended)) => log::info!("{ended} workspace grant(s) lapsed and were revoked"),
+            Ok(Err(error)) => log::warn!("workspace grant expiry sweep failed: {error}"),
+            Err(error) => log::warn!("workspace grant expiry sweep worker failed: {error}"),
         }
     }
 }

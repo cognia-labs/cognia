@@ -23,7 +23,9 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
 
 ## Decision
 
-1. **Two invitations.** The Owner invitation stays for a person's own devices and keeps today's grants. A restricted invitation enrols a device with no workspace grants and no Host management. "Pairing does not grant everything" is the restricted invitation's meaning, and the console says which kind a device holds.
+1. **Two invitations.** The Owner invitation stays for a person's own devices and keeps today's grants; it remains the default pairing mode (re-confirmed 2026-12-05). A restricted invitation enrols a device with no workspace grants and no Host management. "Pairing does not grant everything" is the restricted invitation's meaning, and the console says which kind a device holds.
+
+   **The class is a standing constraint, and changes in one place.** No write that edits a device's capabilities may hand a restricted device a Host-level one (the store refuses it, and re-confirms on open). The only way a restricted device becomes a Host-level device is the class change `companion_device_promote` (store `promote_restricted_device`): an explicit console action behind the biometric guard, with the consequences spelled out first, answered by the desktop's own IPC and by the host-admin RPC arm (`approval: interactive`, so a paired owner device mints an admin lease for the click). The device takes what an Owner invitation would have given it — role `owner` and the Owner default grant set — without pairing again; its workspace grants end; the change is audited as `device.class_changed` with both classes, and it advances the device's authorization revision and closes its streams so it reconnects under its new authority. There is no demotion: a device that should be restricted again is revoked and paired with a restricted invitation.
 
 2. **Workspace grants.** A grant is `(device, workspaceId, capabilities)` with capabilities drawn from `files.read`, `files.write` and `sessions.read`. `workspaceId` names a Host workspace (a registered desktop project root, or a directory under a headless Host's spawn-policy workspaces root). It is listed, granted, revoked and audited from the device console. No grant means no access.
 
@@ -33,7 +35,7 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
 
 5. **Host management keeps its name.** Owner and admin capabilities (`host.admin`, `secret.manage`, lifecycle actions) are shown as Host management. They are never presented as, or migrated into, workspace grants, and existing Owner devices keep them.
 
-6. **Changes re-check.** A grant change or revocation takes effect for the next operation. Queued tasks and pending interrupts re-check at dispatch or decision time (ADR-0244 decision 7); in-flight runs follow the ADR-0244 stop path.
+6. **Changes re-check.** A grant change or revocation takes effect for the next operation, and closes the device's live streams. A workspace grant may be temporary: an optional expiry (at most a year), past which the checks refuse it at once; the Host's security-store maintenance (every minute, on desktop and headless Hosts) revokes it at its expiry, audits `workspace_grant.expired` and closes the device's streams. The console picks the term when granting, shows the time left, and renews a grant for its own term. Queued tasks and pending interrupts re-check at dispatch or decision time (ADR-0244 decision 7); in-flight runs follow the ADR-0244 stop path.
 
 7. **Identity is verified on every path.** A direct-path pairing pins the Host's SPKI on every client that can (desktop through its own TLS stack, Capacitor native), compares the pin against the certificate on the wire before the invitation is spent, and refuses a mismatch. The pairing room closes when the invitation is redeemed, not only at expiry.
 

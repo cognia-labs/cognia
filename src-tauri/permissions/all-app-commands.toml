@@ -292,6 +292,7 @@ commands.allow = [
   "companion_create_restricted_invitation",
   "companion_create_worker_enrollment",
   "companion_desktop_write_response",
+  "companion_device_promote",
   "companion_forget_device",
   "companion_get_tls_fingerprint",
   "companion_host_state_publish",

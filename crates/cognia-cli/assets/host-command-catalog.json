@@ -17425,6 +17425,92 @@
       "outputTyped": true
     },
     {
+      "name": "companion_device_promote",
+      "category": "system",
+      "resource": "companion",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "companion_device_promote (host.admin)",
+      "description": "Loopback service-token command. Target: host-admin; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "device_id"
+                ]
+              },
+              {
+                "required": [
+                  "deviceId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "description": "The ADR-0245 class change of a restricted device: what it was, what it is now and what it holds.",
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "previousRole": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner"
+            ]
+          },
+          "restricted": {
+            "type": "boolean",
+            "const": false
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "workspaceGrantsEnded": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "deviceId",
+          "previousRole",
+          "role",
+          "restricted",
+          "capabilities",
+          "workspaceGrantsEnded"
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "companion_endpoints",
       "category": "system",
       "resource": "companion",
@@ -18471,6 +18557,15 @@
               "files.write",
               "sessions.read"
             ]
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Unix seconds after which the grant lapses; omit for a standing grant. Also accepted as `expires_at`."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "additionalProperties": false,
@@ -18507,7 +18602,7 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "description": "Upserted ADR-0245 workspace grant record.",
+        "description": "Upserted ADR-0245 workspace grant record, bound to the directory the workspace names now.",
         "type": "object",
         "properties": {
           "id": {
@@ -18535,6 +18630,18 @@
               "integer",
               "null"
             ]
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "resourceState": {
+            "type": "string",
+            "enum": [
+              "current",
+              "stale",
+              "missing",
+              "expired"
+            ]
           }
         },
         "required": [
@@ -18542,7 +18649,8 @@
           "deviceId",
           "workspaceId",
           "capability",
-          "createdAt"
+          "createdAt",
+          "resourceState"
         ]
       },
       "outputTyped": true
@@ -18606,6 +18714,20 @@
                 "integer",
                 "null"
               ]
+            },
+            "expiresAt": {
+              "type": "integer",
+              "description": "When a temporary grant lapses (unix seconds); absent for a standing grant."
+            },
+            "resourceState": {
+              "type": "string",
+              "enum": [
+                "current",
+                "stale",
+                "missing",
+                "expired"
+              ],
+              "description": "Whether the grant is in effect on the directory the workspace names now: made on it (current), made on another directory under this id or before grants were bound to one (stale), the Host no longer holds the workspace (missing), or a temporary grant past its expiry the sweep has not revoked yet (expired)."
             }
           },
           "required": [
@@ -18613,7 +18735,8 @@
             "deviceId",
             "workspaceId",
             "capability",
-            "createdAt"
+            "createdAt",
+            "resourceState"
           ]
         }
       },
@@ -39060,6 +39183,15 @@
               "items": {
                 "type": "string"
               }
+            },
+            "userId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "restricted": {
+              "type": "boolean"
             },
             "hostRef": {
               "type": "string"
@@ -120430,5 +120562,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "428ad0004ffcf96a9542488ca8bf7e29903078804a96ea17796ee00edd82f8b6"
+  "catalogHash": "b2683d2ea6c538e25840173a124924888a7c8557fc2541c22462fa8f90cde700"
 }

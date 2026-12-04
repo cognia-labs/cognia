@@ -17726,10 +17726,14 @@
           },
           "createdAt": { "type": "integer" },
           "revokedAt": { "type": ["integer", "null"] },
+          "expiresAt": {
+            "type": "integer",
+            "description": "When a temporary grant lapses (unix seconds); absent for a standing grant."
+          },
           "resourceState": {
             "type": "string",
-            "enum": ["current", "stale", "missing"],
-            "description": "Whether the grant is in effect on the directory the workspace names now: made on it (current), made on another directory under this id or before grants were bound to one (stale), or the Host no longer holds the workspace (missing)."
+            "enum": ["current", "stale", "missing", "expired"],
+            "description": "Whether the grant is in effect on the directory the workspace names now: made on it (current), made on another directory under this id or before grants were bound to one (stale), the Host no longer holds the workspace (missing), or a temporary grant past its expiry the sweep has not revoked yet (expired)."
           }
         },
         "required": ["id", "deviceId", "workspaceId", "capability", "createdAt", "resourceState"]
@@ -17745,7 +17749,8 @@
         "capability": { "type": "string", "enum": ["files.read", "files.write", "sessions.read"] },
         "createdAt": { "type": "integer" },
         "revokedAt": { "type": ["integer", "null"] },
-        "resourceState": { "type": "string", "enum": ["current", "stale", "missing"] }
+        "expiresAt": { "type": "integer" },
+        "resourceState": { "type": "string", "enum": ["current", "stale", "missing", "expired"] }
       },
       "required": ["id", "deviceId", "workspaceId", "capability", "createdAt", "resourceState"]
     },
@@ -17756,6 +17761,26 @@
         "revoked": { "type": "boolean" }
       },
       "required": ["revoked"]
+    },
+    "companion_device_promote": {
+      "description": "The ADR-0245 class change of a restricted device: what it was, what it is now and what it holds.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "previousRole": { "type": "string" },
+        "role": { "type": "string", "enum": ["owner"] },
+        "restricted": { "type": "boolean", "const": false },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "workspaceGrantsEnded": { "type": "integer", "minimum": 0 }
+      },
+      "required": [
+        "deviceId",
+        "previousRole",
+        "role",
+        "restricted",
+        "capabilities",
+        "workspaceGrantsEnded"
+      ]
     },
     "companion_signaling_status": {
       "$ref": "#/$defs/SignalingStatus"

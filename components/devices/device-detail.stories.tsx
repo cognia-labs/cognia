@@ -28,6 +28,7 @@ const noopActions: DeviceGrantActions = {
   resume: async () => {},
   revoke: async () => {},
   forget: async () => {},
+  promote: async () => {},
 }
 
 function fleet(overrides: Partial<Parameters<typeof buildDeviceRows>[0]> = {}): DeviceRow[] {

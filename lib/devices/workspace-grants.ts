@@ -17,6 +17,7 @@
 import { hostWorkspaceRegistrations } from "@/lib/files/allowed-roots-sync"
 import { isTauri, transport } from "@/lib/tauri"
 import { callHostAdmin } from "@/lib/tauri/host-admin-target"
+import { withInteractiveApproval } from "@/lib/tauri/interactive-approval"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export const WORKSPACE_CAPABILITIES = ["files.read", "files.write", "sessions.read"] as const
@@ -55,8 +56,60 @@ export interface WorkspaceGrantRecord {
   deviceId: string
   workspaceId: string
   capability: WorkspaceCapability
+  /** Unix seconds; a renewal moves it, so `expiresAt - createdAt` is the term. */
   createdAt: number
   revokedAt?: number | null
+  /** Unix seconds after which a temporary grant lapses; absent when standing. */
+  expiresAt?: number | null
+  /**
+   * Whether the grant is in effect on the folder its workspace names now
+   * (ADR-0245 §2): made on it, made on another folder under the same id,
+   * the workspace gone from the Host, or a temporary grant past its expiry.
+   * Absent from a Host that predates the field, which reads as in effect.
+   */
+  resourceState?: "current" | "stale" | "missing" | "expired"
+}
+
+/** How long a grant made from the console lasts; `never` is standing. */
+export const WORKSPACE_GRANT_DURATIONS = ["never", "1h", "1d", "7d", "30d"] as const
+export type WorkspaceGrantDuration = (typeof WORKSPACE_GRANT_DURATIONS)[number]
+
+const DURATION_SECONDS: Record<Exclude<WorkspaceGrantDuration, "never">, number> = {
+  "1h": 60 * 60,
+  "1d": 24 * 60 * 60,
+  "7d": 7 * 24 * 60 * 60,
+  "30d": 30 * 24 * 60 * 60,
+}
+
+/** The expiry (unix seconds) a grant made at `nowMs` for `duration` gets. */
+export function expiresAtFor(
+  duration: WorkspaceGrantDuration,
+  nowMs: number = Date.now()
+): number | undefined {
+  if (duration === "never") return undefined
+  return Math.floor(nowMs / 1000) + DURATION_SECONDS[duration]
+}
+
+/**
+ * The expiry a renewal gives: the grant's own term again, counted from now.
+ * `undefined` for a standing grant, which has nothing to renew.
+ */
+export function renewedExpiresAt(
+  grant: Pick<WorkspaceGrantRecord, "createdAt" | "expiresAt">,
+  nowMs: number = Date.now()
+): number | undefined {
+  if (grant.expiresAt == null) return undefined
+  const term = Math.max(60, grant.expiresAt - grant.createdAt)
+  return Math.floor(nowMs / 1000) + term
+}
+
+/** Whether a temporary grant has lapsed at `nowMs`. */
+export function isWorkspaceGrantExpired(
+  grant: Pick<WorkspaceGrantRecord, "expiresAt" | "resourceState">,
+  nowMs: number = Date.now()
+): boolean {
+  if (grant.resourceState === "expired") return true
+  return grant.expiresAt != null && grant.expiresAt * 1000 <= nowMs
 }
 
 export interface RestrictedInvitationIssue {
@@ -92,6 +145,8 @@ export async function grantWorkspaceCapability(input: {
   deviceId: string
   workspaceId: string
   capability: WorkspaceCapability
+  /** Unix seconds; omit for a standing grant. Granting again renews it. */
+  expiresAt?: number
 }): Promise<WorkspaceGrantRecord> {
   return callHostAdmin<WorkspaceGrantRecord>("self", "companion_workspace_grant_set", input)
 }
@@ -107,6 +162,34 @@ export async function revokeWorkspaceCapability(input: {
     input
   )
   return result.revoked === true
+}
+
+/** What the Host reports after the class change of a restricted device. */
+export interface DeviceClassChange {
+  deviceId: string
+  previousRole: string
+  role: "owner"
+  restricted: false
+  capabilities: string[]
+  workspaceGrantsEnded: number
+}
+
+/**
+ * Make a restricted device a Host-level device (ADR-0245 §1): the one
+ * operation that changes its class. It takes the Owner class and grant set,
+ * as an Owner invitation would have given it, and its workspace grants end.
+ * The caller holds the biometric guard. From a paired device the Host asks
+ * for an admin lease minted for this click (`approval: interactive`); the
+ * desktop's own IPC needs none.
+ */
+export async function promoteRestrictedDevice(deviceId: string): Promise<DeviceClassChange> {
+  const command = "companion_device_promote"
+  const args = await withInteractiveApproval(
+    command,
+    { deviceId },
+    isTauri() ? { isRemote: () => false } : {}
+  )
+  return callHostAdmin<DeviceClassChange>("self", command, args)
 }
 
 /** Group flat grant rows by `workspaceId` -> set of granted capabilities. */

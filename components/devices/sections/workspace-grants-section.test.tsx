@@ -172,6 +172,89 @@ describe("WorkspaceGrantsSection (ADR-0245)", () => {
     )
   })
 
+  // D2: a grant can be temporary. The console picks its term, shows what is
+  // left, renews it for the same term, and marks a lapsed one as ended.
+  it("grants for a chosen term, shows the time left, renews and marks a lapsed grant", async () => {
+    const NOW_MS = 1_800_000_000_000
+    const now = jest.spyOn(Date, "now").mockReturnValue(NOW_MS)
+    try {
+      const user = userEvent.setup()
+      const listGrants = jest.fn(async () => [
+        {
+          id: "g1",
+          deviceId: "d1",
+          workspaceId: "ws-alpha",
+          capability: "files.read" as const,
+          createdAt: 1_800_000_000 - 3_600,
+          expiresAt: 1_800_000_000 + 1_800,
+          resourceState: "current" as const,
+        },
+        {
+          id: "g2",
+          deviceId: "d1",
+          workspaceId: "ws-beta",
+          capability: "files.read" as const,
+          createdAt: 1_799_000_000,
+          expiresAt: 1_799_999_000,
+          resourceState: "expired" as const,
+        },
+      ])
+      const grantCapability = jest.fn(
+        async (input: {
+          deviceId: string
+          workspaceId: string
+          capability: WorkspaceCapability
+          expiresAt?: number
+        }) => ({
+          id: "g-new",
+          ...input,
+          createdAt: 1_800_000_000,
+          resourceState: "current" as const,
+        })
+      )
+      render(
+        <WorkspaceGrantsSection
+          deviceId="d1"
+          listGrants={listGrants}
+          listWorkspaces={listWorkspaces}
+          grantCapability={grantCapability}
+        />
+      )
+
+      expect(
+        await screen.findByTestId("workspace-grant-expires-ws-alpha-files.read")
+      ).toBeInTheDocument()
+      expect(screen.getByTestId("workspace-grant-expired-ws-beta-files.read")).toBeInTheDocument()
+
+      // Renewing gives the grant its own term (an hour and a half) again.
+      await user.click(screen.getByTestId("workspace-grant-renew-ws-alpha-files.read"))
+      await waitFor(() =>
+        expect(grantCapability).toHaveBeenCalledWith({
+          deviceId: "d1",
+          workspaceId: "ws-alpha",
+          capability: "files.read",
+          expiresAt: 1_800_000_000 + 5_400,
+        })
+      )
+
+      // A new grant for a day.
+      await selectOption(screen.getByTestId("workspace-grant-workspace-select"), "ws-beta")
+      await selectOption(screen.getByTestId("workspace-grant-capability-select"), "files.write")
+      await selectOption(screen.getByTestId("workspace-grant-duration-select"), "1d")
+      await user.click(screen.getByTestId("workspace-grant-add-button"))
+      await waitFor(() =>
+        expect(grantCapability).toHaveBeenLastCalledWith({
+          deviceId: "d1",
+          workspaceId: "ws-beta",
+          capability: "files.write",
+          expiresAt: 1_800_000_000 + 86_400,
+        })
+      )
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it("says so when the Host has no workspace to grant", async () => {
     render(
       <WorkspaceGrantsSection

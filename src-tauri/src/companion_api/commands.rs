@@ -1106,13 +1106,15 @@ pub async fn companion_workspace_grants_list(
 }
 
 /// Grant a restricted device one capability on one of this desktop's
-/// workspaces, bound to the directory the workspace names now.
+/// workspaces, bound to the directory the workspace names now; `expires_at`
+/// (unix seconds) makes it temporary, and granting again renews it.
 #[tauri::command]
 pub async fn companion_workspace_grant_set(
     app: tauri::AppHandle,
     device_id: String,
     workspace_id: String,
     capability: String,
+    expires_at: Option<i64>,
 ) -> Result<serde_json::Value, super::rpc::RpcError> {
     on_blocking_pool(move || {
         let host = super::dispatch_host::DispatchHost::Tauri(app);
@@ -1122,10 +1124,26 @@ pub async fn companion_workspace_grant_set(
             &device_id,
             &workspace_id,
             &capability,
+            expires_at,
             LOCAL_GRANT_ACTOR,
         )
     })
     .await
+}
+
+/// Make a restricted device a Host-level device (ADR-0245 §1): the explicit,
+/// audited class change, behind the console's biometric guard. Answers what
+/// changed, as the host-admin arm does.
+#[tauri::command]
+pub async fn companion_device_promote(
+    device_id: String,
+) -> Result<serde_json::Value, super::rpc::RpcError> {
+    let change = on_blocking_pool(move || {
+        super::rpc::device_promote(&paired_tenant_id(), &device_id, LOCAL_GRANT_ACTOR)
+    })
+    .await?;
+    serde_json::to_value(change)
+        .map_err(|error| super::rpc::RpcError::new("internal", error.to_string()))
 }
 
 /// Revoke one workspace capability; answers `{ revoked }` as the RPC arm does.
@@ -1797,6 +1815,8 @@ mod tests {
             "companion_workspace_grants_list",
             "companion_workspace_grant_set",
             "companion_workspace_grant_revoke",
+            // The restricted-device class change (ADR-0245 §1, A04).
+            "companion_device_promote",
         ] {
             assert!(
                 commands.contains(&format!("#[tauri::command]\npub async fn {command}(")),

@@ -25316,6 +25316,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "companion_device_promote",
+      "resource": "companion.device_class",
+      "verb": "promote",
+      "arm": "companion_device_promote",
+      "target": "host-admin",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "ssh_terminal_forward_status",
       "resource": "ssh.terminal_forward",
       "verb": "status",

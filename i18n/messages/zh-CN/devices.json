@@ -290,6 +290,26 @@
     "backToList": "返回设备列表"
   },
   "access": {
+    "promotion": {
+      "title": "受限设备",
+      "body": "此设备通过受限邀请配对，只能访问下方授权的工作区。将它改为 Host 设备是一个单独、需要明确确认的操作。",
+      "action": "改为 Host 设备…",
+      "confirmTitle": "将 {label} 改为 Host 设备？",
+      "confirmIntro": "它将无需重新配对，就获得通过 Owner 邀请配对的设备所拥有的权限：",
+      "consequenceAgents": "运行 Agent，并读写此 Host 上的所有工作区，而不只是已授权的工作区。",
+      "consequenceShell": "在此 Host 上打开终端并启动进程。",
+      "consequenceAdmin": "管理此 Host，包括其已配对设备和配对邀请。",
+      "consequenceGrants": "它的工作区授权随之结束，不再限制它。",
+      "confirmAudit": "此变更会记录在此 Host 的审计日志中。若要改回受限设备，请撤销它，再用受限邀请重新配对。",
+      "confirm": "改为 Host 设备",
+      "cancel": "取消",
+      "reason": "将 {label} 改为 Host 设备",
+      "guardTitle": "确认更改设备类别",
+      "guardDescription": "这会让该设备获得此 Host 的 Owner 级访问权限。",
+      "successToast": "{label} 现在是 Host 设备。",
+      "failedToast": "{label} 未被更改：{error}",
+      "blocked": "此更改需要确认：{reason}"
+    },
     "partialHint": "该设备只持有此项授权所包含能力中的一部分。关闭再打开可将其恢复一致。",
     "reason": {
       "mirrorOnly": "来自本地镜像——无法向主机查询。",
@@ -350,6 +370,18 @@
       "missing": "未生效：此 Host 上已没有该工作区",
       "regrant": "重新授予",
       "regrantAria": "在 {workspaceId} 上重新授予 {capability}",
+      "durationLabel": "有效期",
+      "durations": {
+        "never": "直到撤销",
+        "1h": "1 小时",
+        "1d": "1 天",
+        "7d": "7 天",
+        "30d": "30 天"
+      },
+      "expiresIn": "{when}到期",
+      "expired": "已到期：不再生效",
+      "renew": "续期",
+      "renewAria": "将 {workspaceId} 上的 {capability} 再续一个周期",
       "dormantOption": "{capability}（暂未生效）",
       "capabilities": {
         "filesRead": "读取文件",

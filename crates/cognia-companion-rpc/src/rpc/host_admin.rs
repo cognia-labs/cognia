@@ -56,6 +56,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "companion_workspace_grants_list",
     "companion_workspace_grant_set",
     "companion_workspace_grant_revoke",
+    "companion_device_promote",
 ];
 
 /// This host's updater (ADR-0224 A10); the desktop app has none.
@@ -582,6 +583,7 @@ pub(super) async fn dispatch(
             let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
             let workspace_id: String = required_aliased(&args, "workspace_id", "workspaceId")?;
             let capability: String = required(&args, "capability")?;
+            let expires_at: Option<i64> = optional_aliased(&args, "expires_at", "expiresAt")?;
             let resolved_tenant = tenant_id
                 .map(str::to_string)
                 .unwrap_or_else(crate::command_services::paired_tenant_id);
@@ -591,6 +593,7 @@ pub(super) async fn dispatch(
                 &target_device,
                 &workspace_id,
                 &capability,
+                expires_at,
                 device_id,
             )?)
         }
@@ -610,6 +613,15 @@ pub(super) async fn dispatch(
                 device_id,
             )?;
             to_json(serde_json::json!({ "revoked": revoked }))
+        }
+
+        // ADR-0245 §1: the explicit class change of a restricted device.
+        "companion_device_promote" => {
+            let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
+            let resolved_tenant = tenant_id
+                .map(str::to_string)
+                .unwrap_or_else(crate::command_services::paired_tenant_id);
+            to_json(device_promote(&resolved_tenant, &target_device, device_id)?)
         }
 
         _ => Err(RpcError::unknown_command(name)),
@@ -645,18 +657,28 @@ pub fn workspace_grants_list(
 }
 
 /// Grant `capability` (its wire name) and answer the record as the console
-/// lists it.
+/// lists it. `expires_at` (unix seconds) makes it temporary; granting again
+/// with a new one renews it.
+#[allow(clippy::too_many_arguments)]
 pub fn workspace_grant_set(
     host: &dyn crate::rpc_host::RpcHost,
     tenant_id: &str,
     target_device: &str,
     workspace_id: &str,
     capability: &str,
+    expires_at: Option<i64>,
     actor_id: &str,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
     let capability = parse_workspace_capability(capability)?;
-    let record =
-        set_workspace_grant(host, tenant_id, target_device, workspace_id, capability, actor_id)?;
+    let record = set_workspace_grant(
+        host,
+        tenant_id,
+        target_device,
+        workspace_id,
+        capability,
+        expires_at,
+        actor_id,
+    )?;
     workspace_grant_listing(host, tenant_id, vec![record])
         .pop()
         .ok_or_else(|| RpcError::internal("the granted record could not be listed".into()))
@@ -673,7 +695,7 @@ pub fn workspace_grant_revoke(
     let capability = parse_workspace_capability(capability)?;
     let store = cognia_companion::security_store::security_store()
         .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
-    store
+    let revoked = store
         .revoke_workspace_capability(
             tenant_id,
             target_device,
@@ -682,7 +704,46 @@ pub fn workspace_grant_revoke(
             actor_id,
             crate::command_services::unix_time_secs(),
         )
-        .map_err(|e| RpcError::malformed(e.to_string()))
+        .map_err(|e| RpcError::malformed(e.to_string()))?;
+    if revoked {
+        // Nothing the device opened under the grant keeps running on it.
+        cognia_companion::device_lifecycle::close_device_streams(target_device);
+    }
+    Ok(revoked)
+}
+
+/// Make a restricted device a Host-level device (ADR-0245 §1): the one write
+/// that changes its class, audited `device.class_changed`. Answers what
+/// changed.
+pub fn device_promote(
+    tenant_id: &str,
+    target_device: &str,
+    actor_id: &str,
+) -> Result<cognia_companion::security_store::DeviceClassChange, (StatusCode, Json<RpcError>)> {
+    use cognia_companion::security_store::SecurityStoreError;
+    if target_device.trim().is_empty() {
+        return Err(RpcError::malformed("deviceId is required".into()));
+    }
+    let store = cognia_companion::security_store::security_store()
+        .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+    cognia_companion::device_lifecycle::promote_restricted_device(
+        &store,
+        tenant_id,
+        actor_id,
+        target_device,
+        crate::command_services::unix_time_secs(),
+    )
+    .map_err(|error| match error {
+        SecurityStoreError::DeviceNotRestricted => (
+            StatusCode::CONFLICT,
+            Json(RpcError::new("device_not_restricted", error.to_string())),
+        ),
+        SecurityStoreError::DeviceUnavailable => (
+            StatusCode::NOT_FOUND,
+            Json(RpcError::new("device_unavailable", error.to_string())),
+        ),
+        other => RpcError::internal(other.to_string()),
+    })
 }
 
 /// Grant `capability` on `workspace_id` to `target_device` (ADR-0245 §2), bound
@@ -694,12 +755,14 @@ pub fn workspace_grant_revoke(
 /// grant can never name an id the Host does not resolve, and it records that
 /// directory's identity (`cognia_files::files::workspace_root_identity`): the
 /// grant covers that directory, not whatever the id names later.
+#[allow(clippy::too_many_arguments)]
 fn set_workspace_grant(
     host: &dyn crate::rpc_host::RpcHost,
     tenant_id: &str,
     target_device: &str,
     workspace_id: &str,
     capability: cognia_companion::device_grants::WorkspaceCapability,
+    expires_at: Option<i64>,
     actor_id: &str,
 ) -> Result<cognia_companion::security_store::WorkspaceGrantRecord, (StatusCode, Json<RpcError>)> {
     set_workspace_grant_in(
@@ -708,16 +771,19 @@ fn set_workspace_grant(
         target_device,
         workspace_id,
         capability,
+        expires_at,
         actor_id,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn set_workspace_grant_in(
     source: &super::source_control::GitWorkspaceSource,
     tenant_id: &str,
     target_device: &str,
     workspace_id: &str,
     capability: cognia_companion::device_grants::WorkspaceCapability,
+    expires_at: Option<i64>,
     actor_id: &str,
 ) -> Result<cognia_companion::security_store::WorkspaceGrantRecord, (StatusCode, Json<RpcError>)> {
     let store = cognia_companion::security_store::security_store()
@@ -739,6 +805,7 @@ pub(super) fn set_workspace_grant_in(
             workspace_id,
             capability,
             &resource_key,
+            expires_at,
             actor_id,
             crate::command_services::unix_time_secs(),
         )
@@ -752,7 +819,9 @@ pub(super) fn set_workspace_grant_in(
 /// - `stale`: the Host resolves the id to another directory (moved,
 ///   re-registered, recreated) or the grant predates directory binding — it
 ///   authorizes nothing until granted again;
-/// - `missing`: the Host no longer holds the workspace at all.
+/// - `missing`: the Host no longer holds the workspace at all;
+/// - `expired`: a temporary grant past its expiry that the sweep has not
+///   revoked yet — it authorizes nothing already.
 fn workspace_grant_listing(
     host: &dyn crate::rpc_host::RpcHost,
     tenant_id: &str,
@@ -779,10 +848,13 @@ pub(super) fn workspace_grant_listing_in(
                 (workspace.workspace_id, identity)
             })
             .collect();
+    let now = crate::command_services::unix_time_secs();
     grants
         .into_iter()
         .map(|grant| {
+            let lapsed = grant.expires_at.is_some_and(|expires_at| expires_at <= now);
             let state = match identities.get(&grant.workspace_id) {
+                _ if lapsed => "expired",
                 None | Some(None) => "missing",
                 Some(Some(identity)) if grant.resource_key.as_deref() == Some(identity.as_str()) => {
                     "current"

@@ -2964,6 +2964,16 @@ fn store_error(error: SecurityStoreError) -> Problem {
             "capability_outside_device_class",
             "a browser companion device can hold only browser.submit, browser.read-own and browser.drive",
         ),
+        SecurityStoreError::InvalidGrantExpiry => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant_expiry",
+            "a workspace grant's expiry must be in the future and at most a year away",
+        ),
+        SecurityStoreError::DeviceNotRestricted => api_error(
+            StatusCode::CONFLICT,
+            "device_not_restricted",
+            "only a device enrolled through a restricted invitation changes class",
+        ),
         SecurityStoreError::HostBindingMismatch => api_error(
             StatusCode::FORBIDDEN,
             "host_binding_mismatch",

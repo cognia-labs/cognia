@@ -73,7 +73,8 @@ use serde_json::json;
 use super::deny_list::DenyList;
 use super::event_bus::EventBus;
 use super::security_store::{
-    security_store, unix_time_secs, DeviceLifecycleState, SecurityStoreError,
+    security_store, unix_time_secs, DeviceClassChange, DeviceLifecycleState, SecurityStore,
+    SecurityStoreError,
 };
 
 /// What the caller is asking for.
@@ -280,9 +281,7 @@ fn apply_local_teardown(
     // precondition an attach renewal checks. Closing a lease twice is a no-op,
     // so racing the socket's own teardown is safe.
     if matches!(action, LifecycleAction::Suspend | LifecycleAction::Revoke) {
-        super::event_leases::close_device(device_id);
-        // Every transport's socket, the data channel included (ADR-0253 §3).
-        super::standing::authority().close_device(device_id);
+        close_device_streams(device_id);
     }
 
     // Bus frame — closes `/ws/events` for this device.
@@ -347,6 +346,52 @@ fn converge_device_cleanup(
         first_error.get_or_insert(LifecycleError::Signaling(error));
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Drop the device's event-plane leases and close its sockets on every
+/// transport, the data channel included (ADR-0253 §3).
+///
+/// For a change of what the device may do while it stays paired — a workspace
+/// grant revoked or lapsed, its class changed — as much as for a suspension:
+/// nothing it opened under the old authority keeps running on it, and it
+/// reconnects under the new one. Closing twice is a no-op.
+pub fn close_device_streams(device_id: &str) {
+    super::event_leases::close_device(device_id);
+    super::standing::authority().close_device(device_id);
+}
+
+/// Revoke every workspace grant that has lapsed and close the live streams of
+/// each device that lost one (ADR-0245 §6). The checks refuse a lapsed grant
+/// already; this ends the record and anything still running under it. Run by
+/// both Hosts' security-store maintenance (`server::maintain_security_store`).
+/// Answers how many grants ended.
+pub fn sweep_expired_workspace_grants(
+    store: &SecurityStore,
+    now: i64,
+) -> Result<usize, SecurityStoreError> {
+    let expired = store.expire_workspace_grants(now)?;
+    let mut devices: Vec<&str> = expired.iter().map(|grant| grant.device_id.as_str()).collect();
+    devices.sort_unstable();
+    devices.dedup();
+    for device in devices {
+        close_device_streams(device);
+    }
+    Ok(expired.len())
+}
+
+/// Make a restricted device a Host-level device — the explicit, audited class
+/// change (ADR-0245 §1) — and close what it opened as a restricted device, so
+/// it reconnects with the authority it holds now.
+pub fn promote_restricted_device(
+    store: &SecurityStore,
+    tenant_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    now: i64,
+) -> Result<DeviceClassChange, SecurityStoreError> {
+    let change = store.promote_restricted_device(tenant_id, actor_id, device_id, now)?;
+    close_device_streams(device_id);
+    Ok(change)
 }
 
 /// Remove the signaling registration (and its Host-side key) of every device
@@ -1294,6 +1339,106 @@ mod tests {
         .expect("the retry completes the owed cleanup");
         assert!(!retried.changed);
         assert!(receiver.try_recv().is_err());
+    }
+
+    fn register_restricted_device(store: &SecurityStore, device: &str) {
+        let challenge = store.issue_challenge(TENANT, NOW, 600).expect("challenge");
+        let invitation = store
+            .create_invitation_with_kind(
+                TENANT,
+                "trust-root",
+                crate::device_grants::InvitationKind::Restricted,
+                NOW,
+                600,
+            )
+            .expect("invitation");
+        store
+            .register_owner_device(
+                TENANT,
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                device,
+                "Guest",
+                "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
+                &format!("thumb-{device}"),
+                NOW,
+            )
+            .expect("register restricted");
+    }
+
+    /// Whether a closure naming `device` was broadcast since `receiver`
+    /// subscribed (other suites broadcast too, so look past theirs).
+    fn closed(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::standing::SocketClosure>,
+        device: &str,
+    ) -> bool {
+        while let Ok(closure) = receiver.try_recv() {
+            if closure.closes(device, None) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// D2: the expiry sweep revokes a lapsed workspace grant and closes the
+    /// streams of the device that held it; a standing grant and other devices
+    /// are left alone.
+    #[test]
+    fn a_lapsed_workspace_grant_is_revoked_and_closes_the_devices_streams() {
+        use crate::device_grants::WorkspaceCapability;
+        let _scope = store_scope();
+        let store = store_with_owners(&["owner-keep"]);
+        register_restricted_device(&store, "lapse-guest");
+        for (capability, expires_at) in [
+            (WorkspaceCapability::FilesRead, Some(NOW + 60)),
+            (WorkspaceCapability::FilesWrite, None),
+        ] {
+            store
+                .grant_workspace_capability(
+                    TENANT,
+                    "lapse-guest",
+                    "ws-a",
+                    capability,
+                    "dir-a",
+                    expires_at,
+                    "trust-root",
+                    NOW,
+                )
+                .expect("grant");
+        }
+        let mut closures = crate::standing::authority().closures();
+
+        assert_eq!(sweep_expired_workspace_grants(&store, NOW + 30).expect("early sweep"), 0);
+        assert!(!closed(&mut closures, "lapse-guest"));
+        assert_eq!(sweep_expired_workspace_grants(&store, NOW + 120).expect("sweep"), 1);
+        assert!(closed(&mut closures, "lapse-guest"));
+        let left = store
+            .list_workspace_grants(TENANT, Some("lapse-guest"))
+            .expect("grants");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].capability, "files.write");
+    }
+
+    /// D1: the class change makes the device a Host-level one and closes what
+    /// it opened as a restricted device, so it reconnects with its new
+    /// authority. An owner device is refused, and nothing is closed for it.
+    #[test]
+    fn promoting_a_restricted_device_closes_its_streams() {
+        let _scope = store_scope();
+        let store = store_with_owners(&["promote-owner"]);
+        register_restricted_device(&store, "promote-guest");
+        let mut closures = crate::standing::authority().closures();
+        assert!(matches!(
+            promote_restricted_device(&store, TENANT, "trust-root", "promote-owner", NOW),
+            Err(SecurityStoreError::DeviceNotRestricted)
+        ));
+        assert!(!closed(&mut closures, "promote-owner"));
+        let change = promote_restricted_device(&store, TENANT, "trust-root", "promote-guest", NOW)
+            .expect("promote");
+        assert_eq!(change.role, "owner");
+        assert!(closed(&mut closures, "promote-guest"));
+        assert!(!store.is_restricted_device(TENANT, "promote-guest").expect("class"));
     }
 
     /// A15: at boot, the registration of a device that is revoked (or gone)

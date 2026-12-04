@@ -41,6 +41,14 @@ pub enum SecurityStoreError {
     LastOwner,
     #[error("the requested device capability set is invalid")]
     InvalidCapabilities,
+    /// A temporary workspace grant must end in the future and within
+    /// [`MAX_WORKSPACE_GRANT_LIFETIME_SECS`].
+    #[error("a workspace grant's expiry must be in the future and at most a year away")]
+    InvalidGrantExpiry,
+    /// Only a device enrolled through a restricted invitation changes class
+    /// ([`SecurityStore::promote_restricted_device`]).
+    #[error("this device is not a restricted device, so it has no class to change")]
+    DeviceNotRestricted,
     /// A grant the target device's class does not admit, whichever surface —
     /// the desktop toggles, `fleet_worker_set`, the Owner route or
     /// `cognia-server devices` — asks for it.
@@ -1706,6 +1714,12 @@ impl SecurityStore {
     /// a root moved, unregistered and registered again, or a headless
     /// workspace deleted and recreated under the same name — does not match
     /// it ([`Self::workspace_grant_bound`]) until someone grants again.
+    ///
+    /// `expires_at` (unix seconds) makes the grant temporary: past it the grant
+    /// authorizes nothing ([`Self::workspace_grant_bound`],
+    /// [`Self::has_workspace_capability`]) and the Host's sweep revokes it
+    /// ([`Self::expire_workspace_grants`]). Granting again replaces the expiry,
+    /// which is how a grant is renewed; `None` makes it standing.
     #[allow(clippy::too_many_arguments)]
     pub fn grant_workspace_capability(
         &self,
@@ -1714,6 +1728,7 @@ impl SecurityStore {
         workspace_id: &str,
         capability: super::device_grants::WorkspaceCapability,
         resource_key: &str,
+        expires_at: Option<i64>,
         actor_id: &str,
         now: i64,
     ) -> Result<WorkspaceGrantRecord, SecurityStoreError> {
@@ -1724,6 +1739,11 @@ impl SecurityStore {
         let resource_key = resource_key.trim();
         if resource_key.is_empty() || resource_key.len() > 256 {
             return Err(SecurityStoreError::InvalidCapabilities);
+        }
+        if let Some(expires_at) = expires_at {
+            if expires_at <= now || expires_at - now > MAX_WORKSPACE_GRANT_LIFETIME_SECS {
+                return Err(SecurityStoreError::InvalidGrantExpiry);
+            }
         }
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1738,12 +1758,22 @@ impl SecurityStore {
         let id = uuid::Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO workspace_grants
-             (id, tenant_id, device_id, workspace_id, capability, resource_key, created_at, revoked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+             (id, tenant_id, device_id, workspace_id, capability, resource_key, created_at, revoked_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)
              ON CONFLICT(tenant_id, device_id, workspace_id, capability)
              DO UPDATE SET revoked_at = NULL, created_at = excluded.created_at,
-                           resource_key = excluded.resource_key",
-            params![id, tenant_id, device_id, workspace_id, capability.as_str(), resource_key, now],
+                           resource_key = excluded.resource_key,
+                           expires_at = excluded.expires_at",
+            params![
+                id,
+                tenant_id,
+                device_id,
+                workspace_id,
+                capability.as_str(),
+                resource_key,
+                now,
+                expires_at
+            ],
         )?;
         insert_audit(
             &tx,
@@ -1754,7 +1784,7 @@ impl SecurityStore {
             now,
         )?;
         let record = tx.query_row(
-            "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
+            "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key, expires_at
              FROM workspace_grants
              WHERE tenant_id = ?1 AND device_id = ?2 AND workspace_id = ?3 AND capability = ?4",
             params![tenant_id, device_id, workspace_id, capability.as_str()],
@@ -1767,6 +1797,7 @@ impl SecurityStore {
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
                     resource_key: row.get(6)?,
+                    expires_at: row.get(7)?,
                 })
             },
         )?;
@@ -1818,7 +1849,7 @@ impl SecurityStore {
         let mut records = Vec::new();
         if let Some(dev) = device_id {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key, expires_at
                  FROM workspace_grants
                  WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
                  ORDER BY workspace_id, capability",
@@ -1832,6 +1863,7 @@ impl SecurityStore {
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
                     resource_key: row.get(6)?,
+                    expires_at: row.get(7)?,
                 })
             })?;
             for row in rows {
@@ -1839,7 +1871,7 @@ impl SecurityStore {
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key, expires_at
                  FROM workspace_grants
                  WHERE tenant_id = ?1 AND revoked_at IS NULL
                  ORDER BY device_id, workspace_id, capability",
@@ -1853,6 +1885,7 @@ impl SecurityStore {
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
                     resource_key: row.get(6)?,
+                    expires_at: row.get(7)?,
                 })
             })?;
             for row in rows {
@@ -1860,6 +1893,58 @@ impl SecurityStore {
             }
         }
         Ok(records)
+    }
+
+    /// Revoke every workspace grant whose expiry has passed, as of `now`.
+    ///
+    /// The checks already refuse an expired grant; this makes the record say
+    /// so (revoked at its expiry, audited `workspace_grant.expired` by the
+    /// store) and answers which grants ended, so the Host can close the
+    /// device's live streams (`cognia_companion::device_lifecycle::
+    /// sweep_expired_workspace_grants`).
+    pub fn expire_workspace_grants(
+        &self,
+        now: i64,
+    ) -> Result<Vec<ExpiredWorkspaceGrant>, SecurityStoreError> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expired: Vec<(String, ExpiredWorkspaceGrant, i64)> = {
+            let mut statement = tx.prepare(
+                "SELECT id, tenant_id, device_id, workspace_id, capability, expires_at
+                 FROM workspace_grants
+                 WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?1
+                 ORDER BY tenant_id, device_id, workspace_id, capability",
+            )?;
+            let rows = statement.query_map(params![now], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    ExpiredWorkspaceGrant {
+                        tenant_id: row.get(1)?,
+                        device_id: row.get(2)?,
+                        workspace_id: row.get(3)?,
+                        capability: row.get(4)?,
+                    },
+                    row.get::<_, i64>(5)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, grant, expires_at) in &expired {
+            tx.execute(
+                "UPDATE workspace_grants SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+                params![expires_at, id],
+            )?;
+            insert_audit(
+                &tx,
+                &grant.tenant_id,
+                "security-store",
+                "workspace_grant.expired",
+                &format!("{}:{}:{}", grant.device_id, grant.workspace_id, grant.capability),
+                now,
+            )?;
+        }
+        tx.commit()?;
+        Ok(expired.into_iter().map(|(_, grant, _)| grant).collect())
     }
 
     /// Check whether `device_id` may exercise `capability` on `workspace_id`.
@@ -1896,11 +1981,14 @@ impl SecurityStore {
         if restricted == 0 {
             return self.has_capability(tenant_id, device_id, capability.host_equivalent());
         }
+        // An expired grant authorizes nothing from the second it lapses, not
+        // from the sweep that revokes it.
         let count: i64 = self.conn.lock().query_row(
             "SELECT COUNT(*) FROM workspace_grants
              WHERE tenant_id = ?1 AND device_id = ?2 AND workspace_id = ?3
-               AND capability = ?4 AND revoked_at IS NULL",
-            params![tenant_id, device_id, workspace_id, capability.as_str()],
+               AND capability = ?4 AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?5)",
+            params![tenant_id, device_id, workspace_id, capability.as_str(), unix_time_secs()],
             |row| row.get(0),
         )?;
         Ok(count > 0)
@@ -1933,9 +2021,17 @@ impl SecurityStore {
                  JOIN devices d ON d.tenant_id = g.tenant_id AND d.id = g.device_id
                  WHERE g.tenant_id = ?1 AND g.device_id = ?2 AND g.workspace_id = ?3
                    AND g.capability = ?4 AND g.revoked_at IS NULL AND g.resource_key = ?5
+                   AND (g.expires_at IS NULL OR g.expires_at > ?6)
                    AND d.status = 'active' AND d.restricted != 0
              )",
-            params![tenant_id, device_id, workspace_id, capability.as_str(), resource_key],
+            params![
+                tenant_id,
+                device_id,
+                workspace_id,
+                capability.as_str(),
+                resource_key,
+                unix_time_secs()
+            ],
             |row| row.get(0),
         )?;
         Ok(bound)
@@ -2165,6 +2261,98 @@ impl SecurityStore {
         }
         invalidate_worker_authorization();
         Ok(normalized)
+    }
+
+    /// Make a restricted device a Host-level device (ADR-0245 §1, class
+    /// change): the one write that clears `restricted`.
+    ///
+    /// Every other write keeps refusing a restricted device a Host-level
+    /// capability ([`Self::replace_device_capabilities`], the confinement on
+    /// open, service principals). This one is explicit and audited on its
+    /// own: the device takes the class an Owner invitation enrols — role
+    /// `owner` with the Owner default grant set — exactly as if it had been
+    /// paired again with one, without losing its keys. Its workspace grants
+    /// end in the same transaction (a Host-level device reaches every
+    /// workspace through its own capabilities, and a grant a later demotion
+    /// could revive is not one anybody chose). The `device.class_changed`
+    /// audit row records both classes and advances the device's
+    /// authorization revision.
+    ///
+    /// Only an active, restricted, non-browser device qualifies.
+    pub fn promote_restricted_device(
+        &self,
+        tenant_id: &str,
+        actor_id: &str,
+        device_id: &str,
+        now: i64,
+    ) -> Result<DeviceClassChange, SecurityStoreError> {
+        let _authorization_guard = WORKER_AUTHORIZATION_GATE.write();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let device: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT role, restricted FROM devices
+                 WHERE tenant_id = ?1 AND id = ?2 AND status = 'active'",
+                params![tenant_id, device_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (previous_role, restricted) = device.ok_or(SecurityStoreError::DeviceUnavailable)?;
+        if restricted == 0 || is_browser_device(&tx, tenant_id, device_id)? {
+            return Err(SecurityStoreError::DeviceNotRestricted);
+        }
+        const PROMOTED_ROLE: &str = "owner";
+        tx.execute(
+            "UPDATE devices SET role = ?1, restricted = 0, updated_at = ?2
+             WHERE tenant_id = ?3 AND id = ?4",
+            params![PROMOTED_ROLE, now, tenant_id, device_id],
+        )?;
+        tx.execute(
+            "UPDATE capability_grants SET revoked_at = ?1
+             WHERE tenant_id = ?2 AND device_id = ?3 AND revoked_at IS NULL",
+            params![now, tenant_id, device_id],
+        )?;
+        let capabilities: Vec<String> = default_capabilities_for_role(PROMOTED_ROLE)
+            .iter()
+            .map(|capability| (*capability).to_string())
+            .collect();
+        for capability in &capabilities {
+            upsert_capability_grant(&tx, tenant_id, device_id, capability, now)?;
+        }
+        let workspace_grants_ended = tx.execute(
+            "UPDATE workspace_grants SET revoked_at = ?1
+             WHERE tenant_id = ?2 AND device_id = ?3 AND revoked_at IS NULL",
+            params![now, tenant_id, device_id],
+        )?;
+        let details = serde_json::json!({
+            "from": { "role": previous_role, "restricted": true },
+            "to": { "role": PROMOTED_ROLE, "restricted": false },
+            "capabilities": capabilities,
+            "workspaceGrantsEnded": workspace_grants_ended,
+        });
+        tx.execute(
+            "INSERT INTO audit_events
+             (id, tenant_id, actor_id, action, target_id, details_json, created_at)
+             VALUES (?1, ?2, ?3, 'device.class_changed', ?4, ?5, ?6)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                tenant_id,
+                actor_id,
+                device_id,
+                details.to_string(),
+                now
+            ],
+        )?;
+        tx.commit()?;
+        invalidate_worker_authorization();
+        Ok(DeviceClassChange {
+            device_id: device_id.to_string(),
+            previous_role,
+            role: PROMOTED_ROLE.to_string(),
+            restricted: false,
+            capabilities,
+            workspace_grants_ended,
+        })
     }
 
     /// Provision a loopback-authenticated protocol adapter as a durable
@@ -4239,6 +4427,7 @@ const MIGRATION_DEVICE_USER: &str = "device-user-v1";
 const MIGRATION_DEVICE_PERSON: &str = "device-person-binding-v1";
 const MIGRATION_WORKSPACE_GRANTS: &str = "workspace-grants-adr0245-v1";
 const MIGRATION_WORKSPACE_GRANT_RESOURCE: &str = "workspace-grant-resource-v1";
+const MIGRATION_WORKSPACE_GRANT_EXPIRY: &str = "workspace-grant-expiry-v1";
 
 /// One ADR-0245 per-workspace capability grant record.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -4258,7 +4447,37 @@ pub struct WorkspaceGrantRecord {
     /// therefore matches no directory until it is granted again.
     #[serde(skip)]
     pub resource_key: Option<String>,
+    /// When a temporary grant lapses (unix seconds); absent for a standing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
+
+/// What [`SecurityStore::promote_restricted_device`] changed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceClassChange {
+    pub device_id: String,
+    pub previous_role: String,
+    pub role: String,
+    pub restricted: bool,
+    /// The capabilities the device holds now.
+    pub capabilities: Vec<String>,
+    /// How many of its workspace grants ended with the change.
+    pub workspace_grants_ended: usize,
+}
+
+/// A workspace grant [`SecurityStore::expire_workspace_grants`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredWorkspaceGrant {
+    pub tenant_id: String,
+    pub device_id: String,
+    pub workspace_id: String,
+    pub capability: String,
+}
+
+/// The longest a temporary workspace grant may run: a year. Longer than that
+/// is a standing grant, which says so by having no expiry.
+pub const MAX_WORKSPACE_GRANT_LIFETIME_SECS: i64 = 366 * 24 * 60 * 60;
 const MIGRATION_DEVICE_QUARANTINE: &str = "device-quarantine-v1";
 
 /// Steps 4-7 of the rebuild. The column list is spelled out rather than
@@ -4354,6 +4573,7 @@ fn apply_schema_migrations(
     migrate_device_person_binding(conn, now)?;
     migrate_workspace_grants(conn, now)?;
     migrate_workspace_grant_resource(conn, now)?;
+    migrate_workspace_grant_expiry(conn, now)?;
     Ok(())
 }
 
@@ -4384,6 +4604,24 @@ fn migrate_workspace_grant_resource(
         tx.execute("ALTER TABLE workspace_grants ADD COLUMN resource_key TEXT", [])?;
     }
     mark_migration(&tx, MIGRATION_WORKSPACE_GRANT_RESOURCE, now)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Let a workspace grant lapse (ADR-0245 §6). Existing grants keep `NULL`:
+/// standing, as they were made.
+fn migrate_workspace_grant_expiry(
+    conn: &mut Connection,
+    now: i64,
+) -> Result<(), SecurityStoreError> {
+    if migration_applied(conn, MIGRATION_WORKSPACE_GRANT_EXPIRY)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !table_has_column(&tx, "workspace_grants", "expires_at")? {
+        tx.execute("ALTER TABLE workspace_grants ADD COLUMN expires_at INTEGER", [])?;
+    }
+    mark_migration(&tx, MIGRATION_WORKSPACE_GRANT_EXPIRY, now)?;
     tx.commit()?;
     Ok(())
 }
@@ -4872,6 +5110,7 @@ CREATE TABLE IF NOT EXISTS workspace_grants (
     resource_key TEXT,
     created_at INTEGER NOT NULL,
     revoked_at INTEGER,
+    expires_at INTEGER,
     UNIQUE (tenant_id, device_id, workspace_id, capability),
     FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id) ON DELETE CASCADE
 );
@@ -9140,6 +9379,7 @@ CREATE TABLE devices (
                 "ws-alpha",
                 WorkspaceCapability::FilesRead,
                 "dir-alpha",
+                None,
                 "owner-1",
                 110,
             )
@@ -9434,6 +9674,7 @@ CREATE TABLE devices (
                 "ws-alpha",
                 WorkspaceCapability::FilesRead,
                 "dir-alpha-v1",
+                None,
                 "owner-1",
                 110,
             )
@@ -9460,6 +9701,7 @@ CREATE TABLE devices (
                 "ws-alpha",
                 WorkspaceCapability::FilesRead,
                 "dir-alpha-v2",
+                None,
                 "owner-1",
                 120,
             )
@@ -9500,6 +9742,7 @@ CREATE TABLE devices (
                 "ws-alpha",
                 WorkspaceCapability::FilesRead,
                 "  ",
+                None,
                 "owner-1",
                 130,
             ),
@@ -9508,6 +9751,221 @@ CREATE TABLE devices (
     }
 
     /// A16: the committed class, not the registration route's default.
+    /// A04 (D1): the class change is the one write that makes a restricted
+    /// device a Host-level device. It takes the Owner class and grant set,
+    /// ends the workspace grants, records both classes in its own audit row
+    /// and advances the authorization revision; the restricted refusal stays
+    /// for every other device and write.
+    #[test]
+    fn promoting_a_restricted_device_is_the_one_class_change_and_is_audited() {
+        use super::super::device_grants::WorkspaceCapability;
+        let store = SecurityStore::in_memory().unwrap();
+        register(&store, "tenant-a", "dev-owner", 100);
+        register_restricted(&store, "tenant-a", "dev-restricted", 101);
+        register_restricted(&store, "tenant-a", "dev-other", 101);
+        store
+            .grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "dir-alpha",
+                None,
+                "owner-1",
+                105,
+            )
+            .unwrap();
+        let before = store
+            .device_authorization_revision("tenant-a", "dev-restricted")
+            .unwrap();
+
+        let change = store
+            .promote_restricted_device("tenant-a", "owner-1", "dev-restricted", 110)
+            .unwrap();
+        assert_eq!(change.previous_role, "member");
+        assert_eq!(change.role, "owner");
+        assert!(!change.restricted);
+        assert_eq!(change.workspace_grants_ended, 1);
+        assert_eq!(
+            store.device_class("tenant-a", "dev-restricted").unwrap(),
+            Some(DeviceClass { role: "owner".into(), restricted: false })
+        );
+        let mut held = store
+            .capability_snapshot("tenant-a", "dev-restricted")
+            .unwrap()
+            .unwrap();
+        held.sort();
+        let mut expected: Vec<String> =
+            default_capabilities_for_role("owner").iter().map(|c| c.to_string()).collect();
+        expected.sort();
+        assert_eq!(held, expected);
+        assert!(store
+            .list_workspace_grants("tenant-a", Some("dev-restricted"))
+            .unwrap()
+            .is_empty());
+        assert_ne!(
+            store
+                .device_authorization_revision("tenant-a", "dev-restricted")
+                .unwrap(),
+            before
+        );
+        let (action, details): (String, String) = store
+            .conn
+            .lock()
+            .query_row(
+                "SELECT action, details_json FROM audit_events
+                 WHERE target_id = 'dev-restricted' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(action, "device.class_changed");
+        let details: serde_json::Value = serde_json::from_str(&details).unwrap();
+        assert_eq!(details["from"]["restricted"], true);
+        assert_eq!(details["to"]["role"], "owner");
+        // Reopening the store does not confine the promoted device again.
+        confine_restricted_device_grants(&mut store.conn.lock(), 120).unwrap();
+        assert!(store
+            .capability_snapshot("tenant-a", "dev-restricted")
+            .unwrap()
+            .unwrap()
+            .contains(&"host.admin".to_string()));
+
+        // Nothing else changes a class: a second promotion, an owner device,
+        // an unknown device, and a capability write to another restricted one.
+        assert!(matches!(
+            store.promote_restricted_device("tenant-a", "owner-1", "dev-restricted", 130),
+            Err(SecurityStoreError::DeviceNotRestricted)
+        ));
+        assert!(matches!(
+            store.promote_restricted_device("tenant-a", "owner-1", "dev-owner", 130),
+            Err(SecurityStoreError::DeviceNotRestricted)
+        ));
+        assert!(matches!(
+            store.promote_restricted_device("tenant-a", "owner-1", "nobody", 130),
+            Err(SecurityStoreError::DeviceUnavailable)
+        ));
+        assert!(matches!(
+            store.replace_device_capabilities(
+                "tenant-a",
+                "owner-1",
+                "dev-other",
+                &["host.admin".to_string()],
+                130
+            ),
+            Err(SecurityStoreError::CapabilityOutsideDeviceClass)
+        ));
+    }
+
+    /// A suspended restricted device is not promoted: the class change is a
+    /// decision about a device in use, made while it is.
+    #[test]
+    fn a_suspended_restricted_device_is_not_promoted() {
+        let store = SecurityStore::in_memory().unwrap();
+        register_restricted(&store, "tenant-a", "dev-restricted", 100);
+        store
+            .suspend_device("tenant-a", "owner-1", "dev-restricted", true, 105)
+            .unwrap();
+        assert!(matches!(
+            store.promote_restricted_device("tenant-a", "owner-1", "dev-restricted", 110),
+            Err(SecurityStoreError::DeviceUnavailable)
+        ));
+    }
+
+    /// D2: a temporary workspace grant authorizes nothing once it lapses, the
+    /// sweep revokes it at its expiry and says which grant ended, and granting
+    /// again renews it; a standing grant is untouched.
+    #[test]
+    fn a_temporary_workspace_grant_lapses_and_is_swept() {
+        use super::super::device_grants::WorkspaceCapability;
+        let store = SecurityStore::in_memory().unwrap();
+        register_restricted(&store, "tenant-a", "dev-restricted", 100);
+        let now = unix_time_secs();
+        let grant = |capability, expires_at| {
+            store.grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                capability,
+                "dir-alpha",
+                expires_at,
+                "owner-1",
+                now,
+            )
+        };
+        // The expiry must be ahead and within a year.
+        for bad in [now, now - 1, now + MAX_WORKSPACE_GRANT_LIFETIME_SECS + 1] {
+            assert!(matches!(
+                grant(WorkspaceCapability::FilesRead, Some(bad)),
+                Err(SecurityStoreError::InvalidGrantExpiry)
+            ));
+        }
+        let record = grant(WorkspaceCapability::FilesRead, Some(now + 3_600)).unwrap();
+        assert_eq!(record.expires_at, Some(now + 3_600));
+        assert_eq!(
+            serde_json::to_value(&record).unwrap()["expiresAt"],
+            serde_json::json!(now + 3_600)
+        );
+        grant(WorkspaceCapability::FilesWrite, None).unwrap();
+        let bound = |capability| {
+            store
+                .workspace_grant_bound("tenant-a", "dev-restricted", "ws-alpha", capability, "dir-alpha")
+                .unwrap()
+        };
+        let admitted = |capability| {
+            store
+                .has_workspace_capability("tenant-a", "dev-restricted", "ws-alpha", capability)
+                .unwrap()
+        };
+        assert!(bound(WorkspaceCapability::FilesRead));
+        assert!(admitted(WorkspaceCapability::FilesRead));
+
+        // Lapsed: refused at once, before any sweep.
+        store
+            .conn
+            .lock()
+            .execute(
+                "UPDATE workspace_grants SET expires_at = ?1 WHERE capability = 'files.read'",
+                params![now - 10],
+            )
+            .unwrap();
+        assert!(!bound(WorkspaceCapability::FilesRead));
+        assert!(!admitted(WorkspaceCapability::FilesRead));
+        assert!(bound(WorkspaceCapability::FilesWrite));
+
+        let expired = store.expire_workspace_grants(now).unwrap();
+        assert_eq!(
+            expired,
+            vec![ExpiredWorkspaceGrant {
+                tenant_id: "tenant-a".into(),
+                device_id: "dev-restricted".into(),
+                workspace_id: "ws-alpha".into(),
+                capability: "files.read".into(),
+            }]
+        );
+        assert!(store.expire_workspace_grants(now).unwrap().is_empty());
+        let listed = store
+            .list_workspace_grants("tenant-a", Some("dev-restricted"))
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].capability, "files.write");
+        let audited: i64 = store
+            .conn
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE action = 'workspace_grant.expired'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 1);
+
+        // Renewing is granting again with a new expiry.
+        let renewed = grant(WorkspaceCapability::FilesRead, Some(now + 86_400)).unwrap();
+        assert_eq!(renewed.expires_at, Some(now + 86_400));
+        assert!(bound(WorkspaceCapability::FilesRead));
+    }
+
     #[test]
     fn device_class_reports_what_enrollment_committed() {
         let store = SecurityStore::in_memory().unwrap();

@@ -1704,6 +1704,7 @@ mod tests {
                 created_at: 1,
                 revoked_at: revoked,
                 resource_key: key,
+                expires_at: None,
             }
         };
         let workspaces = super::super::filesystem::granted_workspaces(
@@ -1721,6 +1722,11 @@ mod tests {
                 grant("workspace-a", "files.read", None, None),
                 // No longer registered on the Host.
                 grant("workspace-gone", "files.read", None, identity(alpha.path())),
+                // A temporary grant past its expiry (D2), not yet swept.
+                cognia_companion::security_store::WorkspaceGrantRecord {
+                    expires_at: Some(1),
+                    ..grant("workspace-a", "files.write", None, identity(alpha.path()))
+                },
             ],
         );
         let value = serde_json::to_value(&workspaces).unwrap();
@@ -1783,6 +1789,7 @@ mod tests {
             "guest-a07",
             "ws-unknown",
             WorkspaceCapability::FilesRead,
+            None,
             "owner",
         )
         .is_err());
@@ -1792,6 +1799,7 @@ mod tests {
             "guest-a07",
             "ws-a07",
             WorkspaceCapability::FilesRead,
+            None,
             "owner",
         )
         .unwrap();
@@ -1845,11 +1853,22 @@ mod tests {
             "guest-a07",
             "ws-a07",
             WorkspaceCapability::FilesRead,
+            None,
             "owner",
         )
         .unwrap();
         assert!(confirm(&canonical(&second)).is_ok());
         assert_eq!(states(&accounts.store), vec!["current"]);
+
+        // A temporary grant past its expiry reads `expired` before the sweep
+        // revokes it (and authorizes nothing meanwhile).
+        let mut lapsed = accounts.store.list_workspace_grants(&tenant, Some("guest-a07")).unwrap();
+        lapsed[0].expires_at = Some(1);
+        assert_eq!(
+            super::super::host_admin::workspace_grant_listing_in(&source, &tenant, lapsed)[0]
+                ["resourceState"],
+            "expired"
+        );
 
         // Gone from the Host altogether.
         register_workspace("acct-a07", "ws-other", second.path());
@@ -1884,6 +1903,31 @@ mod tests {
             &canonical(&first),
         )
         .is_ok());
+    }
+
+    /// A04 (D1): the class change answers what changed, ends the device's
+    /// workspace grants, and refuses a device that is not restricted with its
+    /// own code.
+    #[test]
+    fn the_class_change_promotes_only_a_restricted_device() {
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-promote");
+        register_restricted(&accounts.store, &tenant, "guest-promote");
+        let change =
+            super::super::host_admin::device_promote(&tenant, "guest-promote", "owner-device")
+                .unwrap();
+        assert_eq!(change.role, "owner");
+        assert!(!change.restricted);
+        assert!(change.capabilities.iter().any(|capability| capability == "host.admin"));
+        let (status, Json(error)) =
+            super::super::host_admin::device_promote(&tenant, "guest-promote", "owner-device")
+                .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "device_not_restricted");
+        let (status, _) =
+            super::super::host_admin::device_promote(&tenant, "nobody", "owner-device").unwrap_err();
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(super::super::host_admin::device_promote(&tenant, " ", "owner-device").is_err());
     }
 
     #[test]

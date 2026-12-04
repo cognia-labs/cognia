@@ -45,6 +45,7 @@ import {
   type DeviceLifecycleAction,
 } from "@/lib/devices/lifecycle-http"
 import { detectHostProfile } from "@/lib/platform/capabilities"
+import { promoteRestrictedDevice } from "@/lib/devices/workspace-grants"
 
 /**
  * Raised when the enforcement side cannot be reached from this shell.
@@ -116,6 +117,13 @@ export interface DeviceGrantActions {
   revoke: (deviceId: string, label: string) => Promise<void>
   /** Remove a revoked device from every list. The Host refuses anything else. */
   forget: (deviceId: string, label: string) => Promise<void>
+  /**
+   * Make a restricted device a Host-level device (ADR-0245 §1): the explicit,
+   * audited class change. Always behind the biometric guard — it hands the
+   * device Owner-level access — and answered by this app's own Host on every
+   * shell (`companion_device_promote`), not only the desktop.
+   */
+  promote: (deviceId: string, label: string) => Promise<void>
 }
 
 /**
@@ -171,6 +179,7 @@ export function useDeviceGrantActions(onChanged?: () => void | Promise<void>): D
   const tAc = useTranslations("mobile.companion.agentControl")
   const tSshFiles = useTranslations("mobile.companion.sshFiles")
   const tLocked = useTranslations("mobile.companion.lockedComputerUse")
+  const tPromote = useTranslations("devices.access.promotion")
 
   const notifyChanged = useCallback(async () => {
     await onChanged?.()
@@ -449,6 +458,29 @@ export function useDeviceGrantActions(onChanged?: () => void | Promise<void>): D
     [blockReason, guard, notifyChanged, requireBiometricForRevoke, tForget]
   )
 
+  const promote = useCallback(
+    async (deviceId: string, label: string) => {
+      const result = await guard(
+        {
+          reason: tPromote("reason", { label }),
+          title: tPromote("guardTitle"),
+          description: tPromote("guardDescription"),
+        },
+        async () => {
+          await promoteRestrictedDevice(deviceId)
+        }
+      )
+      if (result.kind === "blocked") {
+        if (result.reason === "cancelled") return
+        toast.error(tPromote("blocked", { reason: blockReason(result.reason) }))
+        return
+      }
+      await notifyChanged()
+      toast.success(tPromote("successToast", { label }))
+    },
+    [blockReason, guard, notifyChanged, tPromote]
+  )
+
   // Wrapped at the boundary rather than inside each body: the seven actions
   // already differ in their success and "blocked" toasts, and a refusal reads
   // the same for all of them.
@@ -471,5 +503,10 @@ export function useDeviceGrantActions(onChanged?: () => void | Promise<void>): D
     resume: wrap(resume),
     revoke: wrap(revoke),
     forget: wrap(forget),
+    // Its own refusal line: the Host's answer (not restricted, not active) is
+    // the reason, and there is no desktop-only case to explain.
+    promote: reportingHostFailures(promote, (error, label) => {
+      toast.error(tPromote("failedToast", { label, error: describeError(error) }))
+    }),
   }
 }

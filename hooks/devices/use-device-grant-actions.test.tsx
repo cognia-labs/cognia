@@ -71,6 +71,16 @@ jest.mock("@/hooks/companion/use-remote-terminal-grant", () => ({
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
+const promoted: string[] = []
+const promotion = { refuse: null as string | null }
+jest.mock("@/lib/devices/workspace-grants", () => ({
+  promoteRestrictedDevice: async (deviceId: string) => {
+    promoted.push(deviceId)
+    if (promotion.refuse) throw new Error(promotion.refuse)
+    return { deviceId, role: "owner", restricted: false }
+  },
+}))
+
 // Settings → Security → "Require biometrics to delete a pairing".
 const biometricPolicy: { value: { deletePairing?: boolean } | undefined } = { value: undefined }
 jest.mock("@/stores/settings", () => ({
@@ -92,7 +102,47 @@ beforeEach(() => {
   shell.refuse = null
   companion.profile = "web-standalone"
   lifecycleHttp.length = 0
+  promoted.length = 0
+  promotion.refuse = null
   jest.clearAllMocks()
+})
+
+/**
+ * A04 (D1): the class change hands a restricted device Owner-level access, so
+ * it is always behind the biometric guard, whatever the deletion policy, and
+ * is answered by the Host on every shell — a paired owner device included.
+ */
+describe("the restricted-device class change", () => {
+  it("is gated, promotes and asks for a refresh", async () => {
+    biometricPolicy.value = { deletePairing: false }
+    const { actions: a, onChanged } = actions()
+    await a.promote("d1", "Guest laptop")
+    expect(guardCalls).toHaveLength(1)
+    expect(promoted).toEqual(["d1"])
+    expect(onChanged).toHaveBeenCalled()
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it("changes nothing when the guard refuses", async () => {
+    guardResult = { kind: "blocked", reason: "cancelled" }
+    const { actions: a, onChanged } = actions()
+    await a.promote("d1", "Guest laptop")
+    expect(promoted).toEqual([])
+    expect(onChanged).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("works from a paired companion too, and reports the Host's refusal", async () => {
+    shell.isTauri = false
+    companion.profile = "mobile-companion"
+    promotion.refuse = "this device is not a restricted device"
+    const { actions: a, onChanged } = actions()
+    await a.promote("d1", "Guest laptop")
+    expect(promoted).toEqual(["d1"])
+    expect(onChanged).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
 })
 
 describe("enabling is gated, disabling is not", () => {

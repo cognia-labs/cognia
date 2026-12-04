@@ -49,6 +49,7 @@ function actions(): DeviceGrantActions {
     resume: jest.fn(async () => {}),
     revoke: jest.fn(async () => {}),
     forget: jest.fn(async () => {}),
+    promote: jest.fn(async () => {}),
   }
 }
 
