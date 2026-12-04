@@ -12,6 +12,9 @@ export default defineHostModule({
   // desktop's initializer, the brain's runtime and the companion's write
   // source start.
   api: ["lib/browser-companion/host-dispatch.ts", "lib/browser-companion/host-transport.ts"],
+  // Which paired browser each agent-mode conversation acts in (B09): its own
+  // table, apart from the prunable submission history.
+  owns: ["lib/db/browser-agent-bindings.ts"],
   // The agent-mode instruction a conversation started from the browser runs
   // with (ADR-0198 amendment).
   capabilityContributions: { load: () => import("./agent-grant") },

@@ -511,20 +511,72 @@ export const hostFileReader: ExtensionFileReader = async (path) => {
  * ledger on start, so a restart does not leave a conversation that was told it
  * could act in the browser suddenly routed elsewhere. `routeEngine` reads it
  * synchronously.
+ *
+ * A binding whose browser lost the Owner's `browser.drive` grant — turned off
+ * in Settings, or the browser unpaired — is kept, marked unavailable, rather
+ * than dropped (B09): it no longer adds the browser tools or the agent-mode
+ * instruction ({@link extensionBindingFor} answers `null`), but the router
+ * still knows the conversation belongs to that browser and refuses with the
+ * reason instead of quietly acting in another backend
+ * ({@link extensionEngineFor}). It becomes available again when the grant
+ * comes back.
  */
-const bindings = new Map<string, ExtensionBinding>()
+interface StoredExtensionBinding {
+  binding: ExtensionBinding
+  /** Set while the browser may not be driven. */
+  unavailable?: ExtensionBindingUnavailable
+}
+
+/** Why a bound conversation's browser cannot act right now. */
+export type ExtensionBindingUnavailable = "drive-not-allowed"
+
+/** A conversation's binding as the router sees it, available or not. */
+export interface ExtensionBindingState {
+  binding: ExtensionBinding
+  available: boolean
+  unavailable?: ExtensionBindingUnavailable
+}
+
+const bindings = new Map<string, StoredExtensionBinding>()
 
 export function bindExtensionSession(chatSessionId: string, binding: ExtensionBinding): void {
-  bindings.set(chatSessionId, { ...binding })
+  bindings.set(chatSessionId, { binding: { ...binding } })
 }
 
-export function unbindExtensionSession(chatSessionId: string): void {
-  bindings.delete(chatSessionId)
+/**
+ * Keep the binding but stop it acting: its browser may not be driven. A
+ * conversation with no binding is left alone.
+ */
+export function markExtensionBindingUnavailable(
+  chatSessionId: string,
+  reason: ExtensionBindingUnavailable
+): void {
+  const stored = bindings.get(chatSessionId)
+  if (stored) bindings.set(chatSessionId, { binding: stored.binding, unavailable: reason })
 }
 
+/**
+ * The conversation's browser binding while it may act — what adds the browser
+ * tools and the agent-mode instruction to a turn. `null` when there is none or
+ * its browser may not be driven now.
+ */
 export function extensionBindingFor(chatSessionId: string | undefined): ExtensionBinding | null {
+  const state = extensionBindingStateFor(chatSessionId)
+  return state?.available ? state.binding : null
+}
+
+/** The conversation's browser binding, available or not. */
+export function extensionBindingStateFor(
+  chatSessionId: string | undefined
+): ExtensionBindingState | null {
   if (!chatSessionId) return null
-  return bindings.get(chatSessionId) ?? null
+  const stored = bindings.get(chatSessionId)
+  if (!stored) return null
+  return {
+    binding: stored.binding,
+    available: stored.unavailable === undefined,
+    ...(stored.unavailable ? { unavailable: stored.unavailable } : {}),
+  }
 }
 
 /** Test seam. */
@@ -537,12 +589,20 @@ export function extensionEngineFor(
   chatSessionId: string | undefined,
   options: { transport?: ExtensionTransport; readFile?: ExtensionFileReader } = {}
 ): ExtensionBrowserEngine {
-  const binding = extensionBindingFor(chatSessionId)
-  if (!binding || !chatSessionId) {
+  const state = extensionBindingStateFor(chatSessionId)
+  if (!state || !chatSessionId) {
     throw new BrowserSessionError(
       "browser_feature_unsupported",
       "This conversation is not connected to a browser through the Cognia extension. Start it from the extension's side panel with “Act in this browser”."
     )
   }
-  return new ExtensionBrowserEngine({ binding, chatSessionId, ...options })
+  if (!state.available) {
+    // The conversation belongs to that browser; acting anywhere else would be
+    // a different execution target than the one the user started it in.
+    throw new BrowserSessionError(
+      "browser_feature_unsupported",
+      "The browser this conversation acts in may no longer be driven by Cognia: its “Let agents act here” switch was turned off or it was unpaired. Turn the permission back on in Settings → Connectivity → Browser Companion, or choose another browser in the browser pane to continue elsewhere."
+    )
+  }
+  return new ExtensionBrowserEngine({ binding: state.binding, chatSessionId, ...options })
 }

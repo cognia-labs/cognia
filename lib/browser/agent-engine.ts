@@ -17,7 +17,7 @@ import {
 } from "@/lib/browser/downloads-client"
 import type { BrowserExtension } from "@/lib/browser/extensions-client"
 import { isUserChromeBrowser, localBrowser } from "@/lib/browser/local-client"
-import { extensionBindingFor, extensionEngineFor } from "@/lib/browser/extension-engine"
+import { extensionBindingStateFor, extensionEngineFor } from "@/lib/browser/extension-engine"
 import { LocalChromiumEngine, type LocalEngineBackend } from "@/lib/browser/local-chromium-engine"
 import { fillCredential } from "@/lib/browser/passwords"
 import {
@@ -987,7 +987,13 @@ export function routeEngine(url: string, context: EngineRoutingContext = {}): En
   // this browser" acts there, whatever the URL: that is what they asked for.
   // Checked before the host profile: a headless Host serves the extension's
   // device socket too, and only a Host ever binds a conversation to a browser.
-  if (extensionBindingFor(context.chatSessionId)) {
+  //
+  // A binding whose browser may not be driven right now still routes there,
+  // and the extension route refuses with the reason (B09): quietly acting in
+  // the embedded or local browser instead would change what the conversation
+  // acts on without anyone choosing it. Picking a backend in the pane is the
+  // explicit way out, handled by the preference above.
+  if (extensionBindingStateFor(context.chatSessionId)) {
     return extensionRoute(tier, context.chatSessionId)
   }
   if (profile === "cloud-companion" || profile === "mobile-companion" || profile === "headless") {

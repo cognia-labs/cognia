@@ -36,6 +36,12 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v271 keeps browser agent bindings in their own table, apart from the submission history (B09)", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(271)
+  expect(CURRENT_SCHEMA.browserAgentBindings).toBe("&sessionId, deviceId, updatedAt")
+  expect(CURRENT_SCHEMA.browserSubmissions).toBeTruthy()
+})
+
 it("v270 keys the collaboration workspace directory and rosters by org (F25)", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(270)
   const name = "cognia-collab-org-keys-v270-upgrade"

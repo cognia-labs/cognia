@@ -177,7 +177,7 @@ import type {
   CollabChatSessionMirrorRow,
   CollabChatSyncStateRow,
 } from "./collab-chat-mirror-types"
-import type { BrowserSubmissionRow } from "./browser-submissions-types"
+import type { BrowserAgentBindingRow, BrowserSubmissionRow } from "./browser-submissions-types"
 import type { SftpTransferRow } from "@/lib/sftp/transfer-types"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import type { GithubIssueMirrorRow } from "./github-issue-mirror-types"
@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 270
+export const CURRENT_SCHEMA_VERSION = 271
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1201,6 +1201,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   collabPlans: "&id, orgId, workspaceId, [orgId+workspaceId], status, updatedAt, fetchedAt",
   collabRuns:
     "&id, orgId, workspaceId, [orgId+workspaceId], issueId, planId, status, startedAt, fetchedAt",
+  // v271 — which paired browser a conversation acts in (ADR-0228 §6, B09),
+  // kept apart from the prunable submission history it used to be read from
+  // (`lib/db/browser-agent-bindings.ts`).
+  browserAgentBindings: "&sessionId, deviceId, updatedAt",
 }
 
 let databaseConnectionSequence = 0
@@ -1917,6 +1921,9 @@ export class CogniaDB extends Dexie {
   // v199 — Browser Companion submission side-notes. See
   // `lib/db/browser-submissions.ts`.
   browserSubmissions!: Table<BrowserSubmissionRow, string>
+  // v271 — which paired browser a conversation acts in. See
+  // `lib/db/browser-agent-bindings.ts`.
+  browserAgentBindings!: Table<BrowserAgentBindingRow, string>
   // v216 — ADR-0162 SFTP transfer queue. LOCAL ONLY, and deliberately so: a
   // row carries the bytes still to be uploaded, and the machine on the other
   // end is reachable from this host and not from a phone that synced the row.

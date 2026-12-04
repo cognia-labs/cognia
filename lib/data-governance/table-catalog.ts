@@ -117,6 +117,7 @@ export const CORE_TABLE_NAMES = [
   "botEventDeliveries",
   "botInstallations",
   "botRunSteps",
+  "browserAgentBindings",
   "browserAnnotations",
   "browserCredentialMeta",
   "browserDomainGrants",
@@ -1772,6 +1773,12 @@ const WORKFLOW_APP_ROW_EXPIRY: DataRetentionPolicy = {
 }
 
 const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> = {
+  browserAgentBindings: {
+    mode: "cap",
+    enforcement: "domain",
+    reason:
+      'One row per conversation started with "Act in this browser" (`lib/db/browser-agent-bindings.ts`); the Host\'s binding reconcile drops the rows of conversations it no longer has.',
+  },
   externalAgentA2aSessions: {
     mode: "ttl",
     days: 30,

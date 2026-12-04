@@ -49,6 +49,7 @@
   "botEventDeliveries": "encrypted-content",
   "botInstallations": "encrypted-content",
   "botRunSteps": "encrypted-content",
+  "browserAgentBindings": "metadata-only",
   "browserAnnotations": "metadata-only",
   "browserCredentialMeta": "metadata-only",
   "browserDomainGrants": "metadata-only",

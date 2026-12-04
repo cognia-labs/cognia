@@ -173,6 +173,18 @@ which binds that conversation to the device and its starting tab and adds the
 browser tools to the run through an ADR-0198 capability grant — never by
 editing resolved send options.
 
+The binding is its own record, the `browserAgentBindings` table (schema v271,
+`lib/db/browser-agent-bindings.ts`), written before the conversation is
+reported started. It is not read back from the submission history, which is
+capped, aged out and cleared by the person: a binding that vanished with its
+history row sent the conversation's browser calls to another backend after a
+restart. When the browser loses the Owner's `browser.drive` grant, or is
+unpaired, the binding is kept and marked unavailable: the tools and the
+instruction stop, and an automatically routed browser call is refused with the
+reason instead of moving to the embedded or local browser. Choosing a backend
+in the pane is the explicit way to continue elsewhere; the binding acts again
+when the grant comes back. A binding goes when its conversation does.
+
 ### 7. The person stays in charge of every site
 
 Driving requires the optional `<all_urls>` host permission, requested once when

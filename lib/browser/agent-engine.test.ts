@@ -95,7 +95,11 @@ import {
   resetEmbeddedSnapshotCache,
 } from "@/lib/browser/agent-engine"
 import { setActivePaneRect } from "@/lib/browser/pane-rect"
-import { bindExtensionSession, resetExtensionBindings } from "@/lib/browser/extension-engine"
+import {
+  bindExtensionSession,
+  markExtensionBindingUnavailable,
+  resetExtensionBindings,
+} from "@/lib/browser/extension-engine"
 
 const mockClient = browserClient as unknown as Record<string, jest.Mock>
 
@@ -172,6 +176,33 @@ describe("routeEngine", () => {
       expect(
         routeEngine("https://example.com/", { hostProfile: "headless", chatSessionId: "other" })
       ).toMatchObject({ backend: "remote-chromium" })
+    } finally {
+      resetExtensionBindings()
+    }
+  })
+
+  // B09: a conversation started in a paired browser that may no longer be
+  // driven is refused with the reason, never quietly moved to another backend;
+  // choosing a backend in the pane is the explicit way to continue elsewhere.
+  it("refuses a bound conversation whose browser may not be driven instead of switching", () => {
+    const remote = new EmbeddedEngine()
+    configureRemoteBrowserEngine(remote, { enabled: true, healthy: true })
+    setLocalChromiumInstalled(true)
+    bindExtensionSession("chat-bound", { deviceId: "browser-a" })
+    markExtensionBindingUnavailable("chat-bound", "drive-not-allowed")
+    try {
+      for (const hostProfile of ["headless", "desktop"] as const) {
+        expect(() =>
+          routeEngine("https://example.com/", { hostProfile, chatSessionId: "chat-bound" })
+        ).toThrow(/may no longer be driven/)
+      }
+      expect(
+        routeEngine("https://example.com/", {
+          hostProfile: "desktop",
+          chatSessionId: "chat-bound",
+          backendPreference: "embedded",
+        })
+      ).toMatchObject({ backend: "embedded" })
     } finally {
       resetExtensionBindings()
     }

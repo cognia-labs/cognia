@@ -6,6 +6,9 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { listBrowserAgentBindings, putBrowserAgentBinding } from "@/lib/db/browser-agent-bindings"
+import { putBrowserSubmission } from "@/lib/db/browser-submissions"
+import { extensionBindingStateFor, resetExtensionBindings } from "@/lib/browser/extension-engine"
 import { useSettingsStore } from "@/stores/settings"
 import * as statusNotifier from "./status-notifier"
 
@@ -70,6 +73,56 @@ describe("browser companion runtime startup and teardown", () => {
       schedule.mockRestore()
       clear.mockRestore()
       notifier.mockRestore()
+    }
+  })
+
+  // B09: a restart rebinds conversations from their own table, not from the
+  // prunable submission history — and a browser that may not be driven (no
+  // Host answers here) leaves the binding unavailable, never forgotten.
+  it("rebinds conversations from the durable table after a restart", async () => {
+    const notifier = jest
+      .spyOn(statusNotifier, "startBrowserStatusNotifier")
+      .mockReturnValueOnce(() => undefined)
+    resetExtensionBindings()
+    await getDb().sessions.bulkPut([{ id: "s-kept" }, { id: "s-seeded" }] as never)
+    await putBrowserAgentBinding({ sessionId: "s-kept", deviceId: "browser-a", tabId: 7 }, 1_000)
+    await putBrowserAgentBinding({ sessionId: "s-deleted", deviceId: "browser-a" }, 1_000)
+    // Bound before bindings had a table: known only from its history row.
+    await putBrowserSubmission(
+      {
+        submissionId: "sub-1",
+        deviceId: "browser-b",
+        sessionId: "s-seeded",
+        title: "t",
+        sourceHost: "example.com",
+        targetId: "browser-agent:new",
+        captureMode: "selection",
+        contentBytes: 1,
+        truncated: false,
+        status: "queued",
+        submittedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      Date.now()
+    )
+    let stop: (() => void) | undefined
+    try {
+      stop = await startBrowserCompanionAgentRuntime()
+      expect(extensionBindingStateFor("s-kept")).toEqual({
+        binding: { deviceId: "browser-a", tabId: 7 },
+        available: false,
+        unavailable: "drive-not-allowed",
+      })
+      expect(extensionBindingStateFor("s-seeded")?.binding).toEqual({ deviceId: "browser-b" })
+      expect(extensionBindingStateFor("s-deleted")).toBeNull()
+      expect((await listBrowserAgentBindings()).map((row) => row.sessionId).sort()).toEqual([
+        "s-kept",
+        "s-seeded",
+      ])
+    } finally {
+      stop?.()
+      notifier.mockRestore()
+      resetExtensionBindings()
     }
   })
 })
@@ -329,6 +382,10 @@ describe("createBrowserCompanionDeps", () => {
 })
 
 describe("agent mode on each kind of Host", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
   const marker = globalThis as Record<string, unknown>
   afterEach(() => {
     delete marker.__COGNIA_HEADLESS__
@@ -343,6 +400,21 @@ describe("agent mode on each kind of Host", () => {
     const created = deps()
     expect(created.driveStatus).toBeUndefined()
     expect(created.bindBrowserAgent).toBeUndefined()
+  })
+
+  it("binds a conversation durably before reporting it bound (B09)", async () => {
+    marker.__COGNIA_HEADLESS__ = true
+    resetExtensionBindings()
+    await getDb().browserAgentBindings.clear()
+    try {
+      await deps().bindBrowserAgent?.({ sessionId: "s1", deviceId: "browser-a", tabId: 7 })
+      expect(await listBrowserAgentBindings()).toEqual([
+        expect.objectContaining({ sessionId: "s1", deviceId: "browser-a", tabId: 7 }),
+      ])
+      expect(extensionBindingStateFor("s1")?.available).toBe(true)
+    } finally {
+      resetExtensionBindings()
+    }
   })
 
   it("is offered by a headless Host, whose brain reaches the socket over its service plane", () => {

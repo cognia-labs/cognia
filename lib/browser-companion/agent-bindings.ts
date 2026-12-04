@@ -7,27 +7,43 @@
  * (`lib/claude/build-options.ts`). A binding that outlived the Owner's
  * `browser.drive` grant — revoked in Settings, or the browser unpaired —
  * would keep offering tools the Host then refuses on every call. So bindings
- * are reconciled against the grant: dropped when it goes, restored when it
- * comes back. A browser that is merely offline keeps its bindings; it will
- * reconnect, and the engine already says "offline" in the meantime.
+ * are reconciled against the grant: marked unavailable when it goes — the tools
+ * and the instruction stop, and the router refuses with the reason instead of
+ * acting in another backend (B09) — and available again when it comes back. A
+ * browser that is merely offline keeps its bindings; it will reconnect, and the
+ * engine already says "offline" in the meantime.
  */
 
 export interface AgentBindingRow {
   sessionId?: string
   deviceId: string
+  /** The tab the conversation started on, when the source knows it. */
+  tabId?: number
 }
 
 export interface ReconcileBindingsDeps {
-  /** The ledger's `browser-agent` submissions, newest first. */
+  /**
+   * The conversations' bindings, the one that decides first: the durable
+   * bindings, then any older source. The first row of a conversation wins.
+   */
   rows: readonly AgentBindingRow[]
   /** Whether the device still holds `browser.drive`. */
   driveAllowed: (deviceId: string) => Promise<boolean>
-  isBound: (sessionId: string) => boolean
-  bind: (sessionId: string, deviceId: string) => void
-  unbind: (sessionId: string) => void
+  /**
+   * The conversation's binding as it stands: `null` when there is none,
+   * otherwise whether it may act now.
+   */
+  bindingState: (sessionId: string) => { available: boolean } | null
+  /** Make (or make available again) the binding to this browser. */
+  bind: (sessionId: string, deviceId: string, tabId?: number) => void
+  /** Keep the binding, stop it acting: the browser may not be driven. */
+  markUnavailable: (sessionId: string) => void
 }
 
-/** Answers how many bindings were added and dropped. */
+/**
+ * Answers how many bindings were made or made available again (`bound`) and
+ * how many were marked unavailable (`unbound`).
+ */
 export async function reconcileAgentBindings(
   deps: ReconcileBindingsDeps
 ): Promise<{ bound: number; unbound: number }> {
@@ -37,18 +53,22 @@ export async function reconcileAgentBindings(
   let unbound = 0
   for (const row of deps.rows) {
     if (!row.sessionId || seen.has(row.sessionId)) continue
-    // Newest row wins: a conversation is bound to the browser that last
-    // started it.
+    // First row wins: the durable binding, else the newest submission.
     seen.add(row.sessionId)
     if (!allowed.has(row.deviceId)) allowed.set(row.deviceId, await deps.driveAllowed(row.deviceId))
+    const state = deps.bindingState(row.sessionId)
     if (allowed.get(row.deviceId)) {
-      // An existing binding keeps its starting tab; only a missing one is made.
-      if (!deps.isBound(row.sessionId)) {
-        deps.bind(row.sessionId, row.deviceId)
+      // An available binding keeps its starting tab; a missing or unavailable
+      // one is made again.
+      if (!state?.available) {
+        deps.bind(row.sessionId, row.deviceId, row.tabId)
         bound += 1
       }
-    } else if (deps.isBound(row.sessionId)) {
-      deps.unbind(row.sessionId)
+    } else if (state?.available !== false) {
+      // Not driveable: the conversation still belongs to that browser, so a
+      // restart records it as unavailable rather than forgetting it.
+      if (!state) deps.bind(row.sessionId, row.deviceId, row.tabId)
+      deps.markUnavailable(row.sessionId)
       unbound += 1
     }
   }

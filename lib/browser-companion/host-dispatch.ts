@@ -24,9 +24,14 @@ import {
   putBrowserSubmission,
 } from "@/lib/db/browser-submissions"
 import {
+  deleteBrowserAgentBindings,
+  listBrowserAgentBindings,
+  putBrowserAgentBinding,
+} from "@/lib/db/browser-agent-bindings"
+import {
   bindExtensionSession,
-  extensionBindingFor,
-  unbindExtensionSession,
+  extensionBindingStateFor,
+  markExtensionBindingUnavailable,
 } from "@/lib/browser/extension-engine"
 import { listExecutionRuns } from "@/lib/db/execution-runs"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
@@ -148,11 +153,13 @@ export function createBrowserCompanionDeps(
     ...(hostServesBrowserSockets()
       ? {
           driveStatus: hostDriveStatus,
-          bindBrowserAgent: ({ sessionId, deviceId, tabId }: BindBrowserAgentInput) =>
-            bindExtensionSession(sessionId, {
-              deviceId,
-              ...(tabId !== undefined ? { tabId } : {}),
-            }),
+          bindBrowserAgent: async ({ sessionId, deviceId, tabId }: BindBrowserAgentInput) => {
+            const binding = { deviceId, ...(tabId !== undefined ? { tabId } : {}) }
+            // Durable first (B09): the in-memory binding is what a restart
+            // rebuilds from this row, not from the prunable history.
+            await putBrowserAgentBinding({ sessionId, ...binding })
+            bindExtensionSession(sessionId, binding)
+          },
         }
       : {}),
     listDeliveryTargets: (callerDeviceId) => listDeliveryTargets(targetDeps(), callerDeviceId),
@@ -612,11 +619,21 @@ export async function startBrowserCompanionAgentRuntime(): Promise<() => void> {
   // grant stops adding browser tools to the conversation (agent-bindings.ts).
   const reconcile = async () =>
     reconcileAgentBindings({
-      rows: await listBrowserAgentSubmissions(BROWSER_AGENT_TARGET_ID),
+      rows: await durableAgentBindingRows(),
       driveAllowed: async (deviceId) => (await hostDriveStatus(deviceId)).allowed,
-      isBound: (sessionId) => extensionBindingFor(sessionId) !== null,
-      bind: (sessionId, deviceId) => bindExtensionSession(sessionId, { deviceId }),
-      unbind: unbindExtensionSession,
+      bindingState: (sessionId) => extensionBindingStateFor(sessionId),
+      bind: (sessionId, deviceId, tabId) => {
+        // Made available again, a binding keeps the tab it started on.
+        const existing = extensionBindingStateFor(sessionId)?.binding
+        bindExtensionSession(
+          sessionId,
+          existing?.deviceId === deviceId
+            ? existing
+            : { deviceId, ...(tabId !== undefined ? { tabId } : {}) }
+        )
+      },
+      markUnavailable: (sessionId) =>
+        markExtensionBindingUnavailable(sessionId, "drive-not-allowed"),
     }).catch(() => undefined)
   await reconcile()
   const [{ default: Dexie }, { getDb }] = await Promise.all([
@@ -647,6 +664,42 @@ export async function startBrowserCompanionAgentRuntime(): Promise<() => void> {
     clearInterval(reconcileTimer)
     stop()
   }
+}
+
+/**
+ * The bindings reconcile works from, durable ones first (B09).
+ *
+ * A conversation bound before bindings had their own table is known only from
+ * its `browser-agent` submission row, which retention will eventually delete;
+ * it is written to the table here, once, so it outlives that row. A binding
+ * whose conversation this Host no longer has is dropped.
+ */
+async function durableAgentBindingRows(): Promise<
+  { sessionId: string; deviceId: string; tabId?: number }[]
+> {
+  const durable = await listBrowserAgentBindings()
+  const known = new Set(durable.map((row) => row.sessionId))
+  const seeded = new Set<string>()
+  for (const row of await listBrowserAgentSubmissions(BROWSER_AGENT_TARGET_ID)) {
+    // Newest first: the browser that last started the conversation.
+    if (!row.sessionId || known.has(row.sessionId) || seeded.has(row.sessionId)) continue
+    seeded.add(row.sessionId)
+    await putBrowserAgentBinding(
+      { sessionId: row.sessionId, deviceId: row.deviceId },
+      Math.max(row.submittedAt, row.updatedAt)
+    )
+  }
+  const rows = seeded.size > 0 ? await listBrowserAgentBindings() : durable
+  const existing = await hostExistingSessionIds(rows.map((row) => row.sessionId))
+  const gone = rows.filter((row) => !existing.has(row.sessionId)).map((row) => row.sessionId)
+  if (gone.length > 0) await deleteBrowserAgentBindings(gone)
+  return rows
+    .filter((row) => existing.has(row.sessionId))
+    .map(({ sessionId, deviceId, tabId }) => ({
+      sessionId,
+      deviceId,
+      ...(tabId !== undefined ? { tabId } : {}),
+    }))
 }
 
 /**

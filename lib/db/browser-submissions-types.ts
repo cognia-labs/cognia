@@ -112,3 +112,24 @@ export interface BrowserSubmissionRow {
   submittedAt: number
   updatedAt: number
 }
+
+/**
+ * Which paired browser a conversation acts in (ADR-0228 §6) — Dexie table
+ * `browserAgentBindings` (v271), accessor `lib/db/browser-agent-bindings.ts`.
+ *
+ * Kept apart from {@link BrowserSubmissionRow} on purpose (B09): submission
+ * rows are history, capped and aged out and cleared by the person, while a
+ * binding decides where every later turn of the conversation acts. A binding
+ * that vanished with its history row sent a conversation's browser calls to
+ * another backend after a restart without anyone choosing that.
+ */
+export interface BrowserAgentBindingRow {
+  /** The conversation; one binding each. */
+  sessionId: string
+  /** The paired browser device that runs its browser operations. */
+  deviceId: string
+  /** The tab the conversation started on, when it started from one. */
+  tabId?: number
+  createdAt: number
+  updatedAt: number
+}

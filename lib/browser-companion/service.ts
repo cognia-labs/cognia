@@ -180,7 +180,11 @@ export interface BrowserCompanionDeps {
    * browser tools act there (ADR-0228 §6). Absent on a Host that cannot be
    * driven, which then never offers the target.
    */
-  bindBrowserAgent?: (input: { sessionId: string; deviceId: string; tabId?: number }) => void
+  bindBrowserAgent?: (input: {
+    sessionId: string
+    deviceId: string
+    tabId?: number
+  }) => void | Promise<void>
   /** Persist the side-note row. */
   recordSubmission: (row: BrowserSubmissionRow) => Promise<void>
   /** Read one side-note row back. */
@@ -651,7 +655,9 @@ async function placeWork(
       projectId: work.workspaceId,
       programmaticCreator: "browser-companion",
     })
-    deps.bindBrowserAgent({
+    // Awaited: the binding is durable before the conversation is reported
+    // started, so a restart cannot route it to another browser (B09).
+    await deps.bindBrowserAgent({
       sessionId: session.id,
       deviceId: work.deviceId,
       ...(work.tabId !== undefined ? { tabId: work.tabId } : {}),

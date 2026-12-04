@@ -12,12 +12,13 @@ import {
   ExtensionBrowserOpError,
   bindExtensionSession,
   extensionBindingFor,
+  extensionBindingStateFor,
   extensionEngineFor,
   hostFileReader,
   mediaTypeForPath,
   resetExtensionBindings,
+  markExtensionBindingUnavailable,
   setExtensionHostFileReader,
-  unbindExtensionSession,
   type ExtensionTransport,
 } from "./extension-engine"
 
@@ -181,13 +182,31 @@ describe("mediaTypeForPath", () => {
 })
 
 describe("conversation bindings", () => {
-  it("binds, reads and unbinds a conversation", () => {
+  it("binds and reads a conversation", () => {
     expect(extensionBindingFor("session-1")).toBeNull()
     bindExtensionSession("session-1", { deviceId: "browser-a", tabId: 7 })
     expect(extensionBindingFor("session-1")).toEqual({ deviceId: "browser-a", tabId: 7 })
     expect(extensionBindingFor(undefined)).toBeNull()
-    unbindExtensionSession("session-1")
+  })
+
+  // B09: a browser that may no longer be driven keeps the conversation's
+  // binding, so the router refuses with the reason instead of acting elsewhere;
+  // it stops adding the tools and the instruction meanwhile.
+  it("keeps an unavailable binding and refuses to act through it", () => {
+    markExtensionBindingUnavailable("unbound", "drive-not-allowed")
+    expect(extensionBindingStateFor("unbound")).toBeNull()
+    bindExtensionSession("session-1", { deviceId: "browser-a", tabId: 7 })
+    markExtensionBindingUnavailable("session-1", "drive-not-allowed")
     expect(extensionBindingFor("session-1")).toBeNull()
+    expect(extensionBindingStateFor("session-1")).toEqual({
+      binding: { deviceId: "browser-a", tabId: 7 },
+      available: false,
+      unavailable: "drive-not-allowed",
+    })
+    expect(() => extensionEngineFor("session-1")).toThrow(/may no longer be driven/)
+    // The grant comes back: binding again makes it act.
+    bindExtensionSession("session-1", { deviceId: "browser-a", tabId: 7 })
+    expect(extensionEngineFor("session-1").deviceId).toBe("browser-a")
   })
 
   it("builds an engine only for a bound conversation", () => {
