@@ -37,6 +37,8 @@ jest.mock("@/lib/plugin/core/vscode-loader", () => ({
 
 import {
   authorizeRemoteLspHost,
+  configureLspRestartAuthorizer,
+  LSP_AUTHORIZE_RESTART_METHOD,
   LSP_TAURI_CHANNEL_ID,
   TauriLspClientAdapter,
 } from "./lsp-client-adapter-tauri"
@@ -198,6 +200,120 @@ describe("TauriLspClientAdapter", () => {
     expect(onServerNotification).toHaveBeenCalledWith(
       expect.objectContaining({ method: "$/progress" })
     )
+  })
+
+  describe("crash restarts the editor decides (B12)", () => {
+    const folders = [{ uri: "file:///repo", name: "repo" }]
+    const config = { id: "ts", name: "TS", languages: ["ts"], command: "/x" }
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    }
+
+    it("starts a project's server gated only while an authorizer is installed", async () => {
+      const { adapter, invokeCalls } = makeAdapter()
+      await adapter.start({
+        ownerId: "user",
+        serverId: "ts",
+        config,
+        workspaceFolders: folders,
+        onDiagnostics: () => {},
+      })
+      expect(invokeCalls.at(-1)?.payload).not.toHaveProperty("restartGate")
+      const uninstall = configureLspRestartAuthorizer(async () => true)
+      await adapter.start({
+        ownerId: "user",
+        serverId: "ts2",
+        config,
+        workspaceFolders: folders,
+        onDiagnostics: () => {},
+      })
+      expect(invokeCalls.at(-1)?.payload).toMatchObject({ restartGate: true })
+      // A server outside any project has no trust to lose.
+      await adapter.start({ ownerId: "user", serverId: "ts3", config, onDiagnostics: () => {} })
+      expect(invokeCalls.at(-1)?.payload).not.toHaveProperty("restartGate")
+      uninstall()
+    })
+
+    it("answers the sidecar's restart question with the authorizer's verdict on the server's folders", async () => {
+      const authorize = jest.fn(async () => false)
+      const uninstall = configureLspRestartAuthorizer(authorize)
+      const { adapter, invokeCalls, handlers } = makeAdapter()
+      adapter.install()
+      await adapter.start({
+        ownerId: "user",
+        serverId: "ts",
+        config,
+        workspaceFolders: folders,
+        onDiagnostics: () => {},
+      })
+      handlers.get("lsp:serverRequest")?.({
+        ownerId: "user",
+        serverId: "ts",
+        requestId: "restart-1",
+        method: LSP_AUTHORIZE_RESTART_METHOD,
+        payload: {},
+      })
+      await flush()
+      expect(authorize).toHaveBeenCalledWith({
+        ownerId: "user",
+        serverId: "ts",
+        workspaceFolders: folders,
+      })
+      expect(invokeCalls.at(-1)).toMatchObject({
+        method: "lsp:serverResponse",
+        payload: { requestId: "restart-1", result: { allowed: false } },
+      })
+      authorize.mockResolvedValueOnce(true)
+      handlers.get("lsp:serverRequest")?.({
+        ownerId: "user",
+        serverId: "ts",
+        requestId: "restart-2",
+        method: LSP_AUTHORIZE_RESTART_METHOD,
+        payload: {},
+      })
+      await flush()
+      expect(invokeCalls.at(-1)).toMatchObject({
+        payload: { requestId: "restart-2", result: { allowed: true } },
+      })
+      uninstall()
+    })
+
+    it("says no for a server it did not start, or with no authorizer, or when the check throws", async () => {
+      const { adapter, invokeCalls, handlers } = makeAdapter()
+      adapter.install()
+      await adapter.start({
+        ownerId: "user",
+        serverId: "ts",
+        config,
+        workspaceFolders: folders,
+        onDiagnostics: () => {},
+      })
+      const ask = (requestId: string, serverId = "ts") =>
+        handlers.get("lsp:serverRequest")?.({
+          ownerId: "user",
+          serverId,
+          requestId,
+          method: LSP_AUTHORIZE_RESTART_METHOD,
+          payload: {},
+        })
+      ask("no-authorizer")
+      await flush()
+      expect(invokeCalls.at(-1)).toMatchObject({ payload: { result: { allowed: false } } })
+      const uninstall = configureLspRestartAuthorizer(async () => {
+        throw new Error("Host unreachable")
+      })
+      ask("throws")
+      await flush()
+      expect(invokeCalls.at(-1)).toMatchObject({
+        payload: { requestId: "throws", result: { allowed: false } },
+      })
+      ask("unknown", "other")
+      await flush()
+      expect(invokeCalls.at(-1)).toMatchObject({
+        payload: { requestId: "unknown", result: { allowed: false } },
+      })
+      uninstall()
+    })
   })
 
   it("rejects an orphaned server request instead of leaving the LSP hung", async () => {

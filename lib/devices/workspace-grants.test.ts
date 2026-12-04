@@ -5,6 +5,15 @@ jest.mock("@/lib/tauri", () => ({
   transport: { call: (...args: unknown[]) => mockCall(...args) },
 }))
 
+const mockAdminCall = jest.fn()
+const mockAdminTargets: string[] = []
+jest.mock("@/lib/tauri/host-admin-target", () => ({
+  callHostAdmin: (target: string, ...args: unknown[]) => {
+    mockAdminTargets.push(target)
+    return mockAdminCall(...args)
+  },
+}))
+
 const mockProjects: { projects: unknown[] } = { projects: [] }
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => mockProjects },
@@ -23,6 +32,8 @@ import {
 
 beforeEach(() => {
   mockCall.mockReset()
+  mockAdminCall.mockReset()
+  mockAdminTargets.length = 0
   mockIsTauri.mockReturnValue(false)
   mockProjects.projects = []
 })
@@ -71,7 +82,7 @@ describe("dormant workspace capabilities", () => {
 
 describe("workspace-grants client (ADR-0245 / D2.2)", () => {
   it("lists, grants, revokes workspace capabilities and mints restricted invitations", async () => {
-    mockCall.mockResolvedValueOnce({
+    mockAdminCall.mockResolvedValueOnce({
       invitation: "inv-1",
       expiresAtMs: 999,
       baseUrl: "https://10.0.0.5:27890",
@@ -83,9 +94,9 @@ describe("workspace-grants client (ADR-0245 / D2.2)", () => {
     })
     const inv = await createRestrictedInvitation()
     expect(inv.invitationKind).toBe("restricted")
-    expect(mockCall).toHaveBeenCalledWith("companion_create_restricted_invitation", {})
+    expect(mockAdminCall).toHaveBeenCalledWith("companion_create_restricted_invitation", {})
 
-    mockCall.mockResolvedValueOnce([
+    mockAdminCall.mockResolvedValueOnce([
       {
         id: "g1",
         deviceId: "dev-1",
@@ -96,9 +107,11 @@ describe("workspace-grants client (ADR-0245 / D2.2)", () => {
     ])
     const list = await listWorkspaceGrants("dev-1")
     expect(list).toHaveLength(1)
-    expect(mockCall).toHaveBeenCalledWith("companion_workspace_grants_list", { deviceId: "dev-1" })
+    expect(mockAdminCall).toHaveBeenCalledWith("companion_workspace_grants_list", {
+      deviceId: "dev-1",
+    })
 
-    mockCall.mockResolvedValueOnce({
+    mockAdminCall.mockResolvedValueOnce({
       id: "g2",
       deviceId: "dev-1",
       workspaceId: "ws-app",
@@ -110,13 +123,13 @@ describe("workspace-grants client (ADR-0245 / D2.2)", () => {
       workspaceId: "ws-app",
       capability: "files.write",
     })
-    expect(mockCall).toHaveBeenCalledWith("companion_workspace_grant_set", {
+    expect(mockAdminCall).toHaveBeenCalledWith("companion_workspace_grant_set", {
       deviceId: "dev-1",
       workspaceId: "ws-app",
       capability: "files.write",
     })
 
-    mockCall.mockResolvedValueOnce({ revoked: true })
+    mockAdminCall.mockResolvedValueOnce({ revoked: true })
     await expect(
       revokeWorkspaceCapability({
         deviceId: "dev-1",
@@ -124,6 +137,9 @@ describe("workspace-grants client (ADR-0245 / D2.2)", () => {
         capability: "files.write",
       })
     ).resolves.toBe(true)
+    // This Host's own devices and invitations: never the selected remote Host (A05).
+    expect(mockAdminTargets).toEqual(["self", "self", "self", "self"])
+    expect(mockCall).not.toHaveBeenCalled()
   })
 
   it("groups active workspace grants and ignores revoked entries", () => {

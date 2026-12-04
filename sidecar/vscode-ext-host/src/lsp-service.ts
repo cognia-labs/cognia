@@ -88,7 +88,19 @@ export interface LspStartParams {
   memoryLimitMb?: number
   /** Only clients with an explicit responder can receive server requests. */
   forwardServerRequests?: boolean | string[]
+  /**
+   * Ask the client before restarting the server after a crash
+   * ({@link LSP_AUTHORIZE_RESTART_METHOD}). The client sets it for a server
+   * that runs in a project whose trust can be withdrawn while it runs: a
+   * restart with the parameters it was started with would otherwise bring it
+   * back in a folder that is no longer trusted. An unanswered question leaves
+   * the server down (`broken`) until the client starts it again.
+   */
+  restartGate?: boolean
 }
+
+/** The client request a gated restart waits for; the answer is `{ allowed: boolean }`. */
+export const LSP_AUTHORIZE_RESTART_METHOD = "cognia/authorizeRestart"
 
 export interface LspDocumentParams {
   ownerId: string
@@ -377,6 +389,16 @@ export class LspService {
       if (method === "workspace/workspaceFolders") return tracked.params.workspaceFolders ?? null
       throw new jsonrpc.ResponseError(-32601, `LSP_CLIENT_METHOD_UNAVAILABLE: ${method}`)
     }
+    return this.askClient(key, tracked, method, payload)
+  }
+
+  /** Send a request to the client over `lsp:serverRequest` and await its `lsp:serverResponse`. */
+  private async askClient(
+    key: string,
+    tracked: TrackedServer,
+    method: string,
+    payload: unknown
+  ): Promise<unknown> {
     const requestId = crypto.randomUUID()
     const preconditions =
       method === "workspace/applyEdit"
@@ -502,7 +524,36 @@ export class LspService {
     }, delay)
   }
 
+  /** Whether the client lets a gated server restart; anything but a yes is a no. */
+  private async restartAuthorized(k: string, tracked: TrackedServer): Promise<boolean> {
+    try {
+      const answer = await this.askClient(k, tracked, LSP_AUTHORIZE_RESTART_METHOD, {
+        cwd: tracked.params.cwd ?? null,
+        workspaceFolders: tracked.params.workspaceFolders ?? [],
+        restarts: tracked.restarts,
+      })
+      return (answer as { allowed?: unknown } | null)?.allowed === true
+    } catch {
+      return false
+    }
+  }
+
   private async restart(k: string, prev: TrackedServer): Promise<void> {
+    if (this.servers.get(k) !== prev || prev.stopping) return
+    if (prev.params.restartGate === true && !(await this.restartAuthorized(k, prev))) {
+      if (this.servers.get(k) !== prev || prev.stopping) return
+      this.rejectServerRequests(prev, "LSP_CLIENT_DISCONNECTED")
+      prev.broken = true
+      prev.lastError = "LSP_RESTART_NOT_AUTHORIZED: the client did not authorize a restart"
+      this.pushLog(
+        k,
+        prev.params.serverId,
+        "warn",
+        "restart not authorized by the client; the server stays down"
+      )
+      this.emitState(k, prev)
+      return
+    }
     if (this.servers.get(k) !== prev || prev.stopping) return
     this.rejectServerRequests(prev, "LSP_CLIENT_DISCONNECTED")
     // Tear down the dead client's subscriptions; build a fresh one.

@@ -7,10 +7,16 @@
  * specific Host workspaces, plus zero-grant restricted pairing invitations.
  * Shell / agent / browser access stays Host-level (never relabelled here)
  * unless a workspace enforces a container sandbox.
+ *
+ * Every command here administers the Host this app is or is paired to
+ * (`callHostAdmin("self", …)`): on the desktop its own IPC, whichever remote
+ * Host is selected, because the paired devices a grant names are this
+ * machine's; off the desktop, the paired Host, which checks `host.admin`.
  */
 
 import { hostWorkspaceRegistrations } from "@/lib/files/allowed-roots-sync"
 import { isTauri, transport } from "@/lib/tauri"
+import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export const WORKSPACE_CAPABILITIES = ["files.read", "files.write", "sessions.read"] as const
@@ -67,11 +73,16 @@ export interface RestrictedInvitationIssue {
 }
 
 export async function createRestrictedInvitation(): Promise<RestrictedInvitationIssue> {
-  return transport.call<RestrictedInvitationIssue>("companion_create_restricted_invitation", {})
+  return callHostAdmin<RestrictedInvitationIssue>(
+    "self",
+    "companion_create_restricted_invitation",
+    {}
+  )
 }
 
 export async function listWorkspaceGrants(deviceId?: string): Promise<WorkspaceGrantRecord[]> {
-  return transport.call<WorkspaceGrantRecord[]>(
+  return callHostAdmin<WorkspaceGrantRecord[]>(
+    "self",
     "companion_workspace_grants_list",
     deviceId ? { deviceId } : {}
   )
@@ -82,7 +93,7 @@ export async function grantWorkspaceCapability(input: {
   workspaceId: string
   capability: WorkspaceCapability
 }): Promise<WorkspaceGrantRecord> {
-  return transport.call<WorkspaceGrantRecord>("companion_workspace_grant_set", input)
+  return callHostAdmin<WorkspaceGrantRecord>("self", "companion_workspace_grant_set", input)
 }
 
 export async function revokeWorkspaceCapability(input: {
@@ -90,7 +101,8 @@ export async function revokeWorkspaceCapability(input: {
   workspaceId: string
   capability: WorkspaceCapability
 }): Promise<boolean> {
-  const result = await transport.call<{ revoked: boolean }>(
+  const result = await callHostAdmin<{ revoked: boolean }>(
+    "self",
     "companion_workspace_grant_revoke",
     input
   )

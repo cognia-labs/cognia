@@ -13,6 +13,8 @@
  *   3. Subscribe to the settings store so any change to `settings.lsp`
  *      triggers `syncUserLspServers`.
  *   4. Apply the initial settings snapshot once on bootstrap.
+ *   5. Decide crash restarts here: a server whose project the Host no longer
+ *      trusts stays down instead of coming back with its old parameters.
  *
  * The bootstrap is idempotent — repeated calls return the same
  * disposer. Production code calls it once during app init; tests
@@ -40,9 +42,14 @@ import { isWorkspaceRestricted } from "@/lib/workspace/trust-gate"
 import { watchRoot } from "@/lib/plugin/vscode-shim/root-watchers"
 import { onHostTrustChange } from "@/lib/workspace/host-trust"
 import type { LspServerConfig } from "@/types/lsp/config"
+import { fileUriToPath } from "@/lib/files/path-uri"
 import { configureLspRegistry, type LspBridgeAdapter, type LspClientAdapter } from "./lsp-registry"
 import { editorEligibleServers, syncUserLspServers } from "./lsp-user-servers"
-import { getSystemLspClient } from "./lsp-client-adapter-tauri"
+import {
+  configureLspRestartAuthorizer,
+  getSystemLspClient,
+  type LspRestartAuthorizer,
+} from "./lsp-client-adapter-tauri"
 
 interface BootstrapDeps {
   /** Override the production adapter — used by tests. */
@@ -64,6 +71,8 @@ interface BootstrapDeps {
   resolveWorkspaceFolders?: () => Array<{ uri: string; name: string }>
   /** Override `Date.now()` — used by tests. */
   now?: () => number
+  /** Override the crash-restart decision — used by tests. */
+  authorizeRestart?: LspRestartAuthorizer
 }
 
 let installed = false
@@ -162,6 +171,7 @@ export function bootstrapLspRegistry(deps: BootstrapDeps = {}): () => void {
   }
 
   refreshServers = applyEditorServers
+  disposers.push(configureLspRestartAuthorizer(deps.authorizeRestart ?? defaultAuthorizeRestart))
   void applyEditorServers()
 
   const subscribeFn = deps.subscribeChanges ?? defaultSubscribeChanges
@@ -219,8 +229,27 @@ async function defaultResolveEditorServers(): Promise<LspServerConfig[]> {
   return editorEligibleServers(resolved)
 }
 
+/**
+ * May a crashed editor server restart? Only while the subsystem is on and the
+ * Host still trusts every folder it runs in — the same questions that decided
+ * it could start (`defaultResolveEditorServers`), asked again now.
+ */
+async function defaultAuthorizeRestart({
+  workspaceFolders,
+}: Parameters<LspRestartAuthorizer>[0]): Promise<boolean> {
+  if (useSettingsStore.getState().settings?.lsp?.enabled === false) return false
+  const paths = (workspaceFolders ?? [])
+    .map((folder) => fileUriToPath(folder.uri))
+    .filter((path): path is string => Boolean(path))
+  if (paths.length === 0) return false
+  return !(await isWorkspaceRestricted({
+    roots: paths.map((path, index) => ({ id: path, path, isPrimary: index === 0 })),
+  }))
+}
+
 /** Default subscription — fires the callback whenever `settings.lsp`, the
- *  active project or this app's trust decisions change. Reference equality
+ *  active project or the Host's trust changes (this app's decisions at once,
+ *  another writer's within `HOST_TRUST_WATCH_MS`). Reference equality
  *  tracks "did the user edit" because the settings store re-creates the object
  *  on every save. */
 function defaultSubscribeChanges(cb: () => void): () => void {

@@ -16,9 +16,18 @@ jest.mock("./lsp-registry", () => ({
   configureLspRegistry: (input: unknown) => configureLspRegistryMock(input),
 }))
 
+const authorizerState: { current: ((server: unknown) => Promise<boolean>) | null } = {
+  current: null,
+}
 jest.mock("./lsp-client-adapter-tauri", () => {
   return {
     LSP_TAURI_CHANNEL_ID: "cognia.lsp-service",
+    configureLspRestartAuthorizer: (next: (server: unknown) => Promise<boolean>) => {
+      authorizerState.current = next
+      return () => {
+        if (authorizerState.current === next) authorizerState.current = null
+      }
+    },
     getSystemLspClient: jest.fn().mockImplementation(() => ({
       install: jest.fn(),
       start: jest.fn(),
@@ -43,6 +52,10 @@ jest.mock("@/lib/lsp/project-file-reader", () => ({
 }))
 jest.mock("@/lib/workspace/roots", () => ({
   primaryRootOf: jest.fn(() => undefined),
+}))
+const restrictedMock = jest.fn(async (_project: unknown) => false)
+jest.mock("@/lib/workspace/trust-gate", () => ({
+  isWorkspaceRestricted: (project: unknown) => restrictedMock(project),
 }))
 
 const settingsState: {
@@ -82,6 +95,8 @@ beforeEach(() => {
   registryDisposeMock.mockClear()
   configureLspRegistryMock.mockClear()
   settingsState.settings = { lsp: {} }
+  restrictedMock.mockReset()
+  restrictedMock.mockResolvedValue(false)
 })
 
 describe("bootstrapLspRegistry", () => {
@@ -235,5 +250,47 @@ describe("bootstrapLspRegistry", () => {
     const arg = configureLspRegistryMock.mock.calls[0][0] as { client: unknown; bridge: unknown }
     expect(arg.client).toBe(customClient)
     expect(arg.bridge).toBe(customBridge)
+  })
+
+  describe("crash restarts (B12)", () => {
+    const folders = [{ uri: "file:///repo/app", name: "app" }]
+
+    it("installs the restart authorizer for its lifetime", () => {
+      const authorizeRestart = jest.fn(async () => true)
+      const dispose = bootstrapLspRegistry({
+        subscribeChanges: () => () => {},
+        resolveEditorServers: async () => [],
+        authorizeRestart,
+      })
+      expect(authorizerState.current).toBe(authorizeRestart)
+      dispose()
+      expect(authorizerState.current).toBeNull()
+    })
+
+    it("lets a server back only while the subsystem is on and the Host trusts its folders", async () => {
+      bootstrapLspRegistry({
+        subscribeChanges: () => () => {},
+        resolveEditorServers: async () => [],
+      })
+      const authorize = authorizerState.current!
+      await expect(
+        authorize({ ownerId: "user", serverId: "ts", workspaceFolders: folders })
+      ).resolves.toBe(true)
+      expect(restrictedMock).toHaveBeenLastCalledWith({
+        roots: [{ id: "/repo/app", path: "/repo/app", isPrimary: true }],
+      })
+      // Revoked by the CLI or another device since the server started.
+      restrictedMock.mockResolvedValue(true)
+      await expect(
+        authorize({ ownerId: "user", serverId: "ts", workspaceFolders: folders })
+      ).resolves.toBe(false)
+      restrictedMock.mockResolvedValue(false)
+      settingsState.settings = { lsp: { enabled: false } }
+      await expect(
+        authorize({ ownerId: "user", serverId: "ts", workspaceFolders: folders })
+      ).resolves.toBe(false)
+      settingsState.settings = { lsp: {} }
+      await expect(authorize({ ownerId: "user", serverId: "ts" })).resolves.toBe(false)
+    })
   })
 })

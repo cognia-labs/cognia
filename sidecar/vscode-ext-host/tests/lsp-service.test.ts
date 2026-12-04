@@ -735,6 +735,79 @@ test("supervisor: repeated failures end in 'broken'; manual start recovers", asy
   assert.equal(service.status()[0].state, "running")
 })
 
+test("supervisor: a gated server asks the client before a crash restart, and restarts on a yes", async () => {
+  const { service, created, fireTimers, notifications } = makeSupervisedHarness()
+  await service.start({
+    ownerId: "user",
+    serverId: "ts",
+    command: "/x",
+    cwd: "/repo",
+    workspaceFolders: [{ uri: "file:///repo", name: "repo" }],
+    restartGate: true,
+  })
+  created[0].crash()
+  await fireTimers()
+  const ask = notifications.find(
+    (n: any) => n.method === "lsp:serverRequest" && n.params.method === "cognia/authorizeRestart"
+  )
+  assert.ok(ask, "the client is asked first")
+  assert.equal(ask.params.payload.cwd, "/repo")
+  assert.equal(created.length, 1, "nothing restarts before the answer")
+  service.serverResponse({
+    ownerId: "user",
+    serverId: "ts",
+    requestId: ask.params.requestId,
+    result: { allowed: true },
+  })
+  await new Promise<any>((r: any) => setImmediate(r))
+  assert.equal(created.length, 2)
+  assert.equal(service.status()[0].state, "running")
+})
+
+test("supervisor: a refused or failed restart question leaves a gated server down until started again", async () => {
+  for (const answer of [
+    { result: { allowed: false } },
+    { error: { code: -32601, message: "no" } },
+  ]) {
+    const { service, created, fireTimers, notifications } = makeSupervisedHarness()
+    await service.start({ ownerId: "user", serverId: "ts", command: "/x", restartGate: true })
+    created[0].crash()
+    await fireTimers()
+    const ask = notifications.find(
+      (n: any) => n.method === "lsp:serverRequest" && n.params.method === "cognia/authorizeRestart"
+    )
+    service.serverResponse({
+      ownerId: "user",
+      serverId: "ts",
+      requestId: ask.params.requestId,
+      ...answer,
+    })
+    await new Promise<any>((r: any) => setImmediate(r))
+    assert.equal(created.length, 1, "no restart without a yes")
+    const status = service.status()[0]
+    assert.equal(status.state, "broken")
+    assert.match(status.lastError ?? "", /LSP_RESTART_NOT_AUTHORIZED/)
+    // The client starts it again once the folder is trusted.
+    const result = await service.start({
+      ownerId: "user",
+      serverId: "ts",
+      command: "/x",
+      restartGate: true,
+    })
+    assert.equal(result.state, "running")
+    assert.equal(created.length, 2)
+  }
+})
+
+test("supervisor: an ungated server restarts without asking", async () => {
+  const { service, created, fireTimers, notifications } = makeSupervisedHarness()
+  await service.start({ ownerId: "agent", serverId: "ts", command: "/x" })
+  created[0].crash()
+  await fireTimers()
+  assert.equal(created.length, 2)
+  assert.ok(!notifications.some((n: any) => n.method === "lsp:serverRequest"))
+})
+
 test("supervisor: stop() cancels a pending restart timer", async () => {
   const { service, created, pendingTimers } = makeSupervisedHarness()
   await service.start({ ownerId: "agent", serverId: "ts", command: "/x" })

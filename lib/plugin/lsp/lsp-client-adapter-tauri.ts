@@ -36,6 +36,31 @@ import { lspServerKey } from "./lsp-registry"
  */
 export const LSP_TAURI_CHANNEL_ID = "cognia.lsp-service"
 const WORKSPACE_FOLDERS_REQUEST = "workspace/workspaceFolders"
+/** The sidecar's question before it restarts a gated server after a crash. */
+export const LSP_AUTHORIZE_RESTART_METHOD = "cognia/authorizeRestart"
+
+/** Whether a server that crashed may come back with the parameters it was started with. */
+export type LspRestartAuthorizer = (server: {
+  ownerId: string
+  serverId: string
+  workspaceFolders?: Array<{ uri: string; name: string }>
+}) => Promise<boolean>
+
+let restartAuthorizer: LspRestartAuthorizer | null = null
+
+/**
+ * Decide crash restarts here instead of in the sidecar: a server started while
+ * an authorizer is installed is started gated, so the sidecar asks before it
+ * restarts it, and anything but a yes leaves it down until the editor starts
+ * it again. The editor plane installs one that re-checks workspace trust
+ * (`lsp-bootstrap.ts`). Returns the uninstaller.
+ */
+export function configureLspRestartAuthorizer(next: LspRestartAuthorizer | null): () => void {
+  restartAuthorizer = next
+  return () => {
+    if (restartAuthorizer === next) restartAuthorizer = null
+  }
+}
 
 type InvokeFn = (pluginId: string, method: string, payload: unknown) => Promise<unknown>
 
@@ -190,6 +215,10 @@ export class TauriLspClientAdapter implements LspClientAdapter {
         this.remoteCallbacks.set(p.requestId, { host, expiresAt: now + 30_000 })
       }
       const input = this.route(p.ownerId, p.serverId)
+      if (p.method === LSP_AUTHORIZE_RESTART_METHOD) {
+        void this.answerRestart(p, input)
+        return
+      }
       if (input?.onServerRequest) {
         input.onServerRequest({
           requestId: p.requestId,
@@ -284,6 +313,9 @@ export class TauriLspClientAdapter implements LspClientAdapter {
         : route.host
           ? [WORKSPACE_FOLDERS_REQUEST]
           : false,
+      // A project's server asks before a crash restart while the editor
+      // decides restarts (trust may have been withdrawn since it started).
+      ...(restartAuthorizer && input.workspaceFolders?.length ? { restartGate: true } : {}),
     }
     try {
       return (await this.invoke(this.channelId, "lsp:start", payload)) as {
@@ -357,6 +389,35 @@ export class TauriLspClientAdapter implements LspClientAdapter {
     requestId?: string
   }): Promise<unknown> {
     return this.invoke(this.channelId, "lsp:request", input)
+  }
+
+  /** Answer the sidecar's restart question; a server this renderer did not start gets a no. */
+  private async answerRestart(
+    request: { ownerId: string; serverId: string; requestId: string },
+    input: LspStartInput | undefined
+  ): Promise<void> {
+    const authorize = restartAuthorizer
+    let allowed = false
+    if (input && authorize) {
+      try {
+        allowed = await authorize({
+          ownerId: request.ownerId,
+          serverId: request.serverId,
+          workspaceFolders: input.workspaceFolders,
+        })
+      } catch {
+        allowed = false
+      }
+    }
+    await this.serverResponse({
+      ownerId: request.ownerId,
+      serverId: request.serverId,
+      requestId: request.requestId,
+      result: { allowed },
+    }).catch(() => {
+      // A switch or expired approval can retire the route before we reply;
+      // the sidecar then reads silence as a no.
+    })
   }
 
   async serverResponse(input: {

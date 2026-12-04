@@ -1,7 +1,23 @@
+/** @jest-environment jsdom */
 const call = jest.fn()
-jest.mock("@/lib/tauri", () => ({ transport: { call: (...args: unknown[]) => call(...args) } }))
+const targets: string[] = []
+jest.mock("@/lib/tauri/host-admin-target", () => ({
+  callHostAdmin: (target: string, ...args: unknown[]) => {
+    targets.push(target)
+    return call(...args)
+  },
+}))
+const routingListeners = new Set<(remote: unknown) => void>()
+jest.mock("@/lib/tauri/transport-routing", () => ({
+  subscribeActiveRemoteTransport: (listener: (remote: unknown) => void) => {
+    routingListeners.add(listener)
+    return () => routingListeners.delete(listener)
+  },
+}))
 
 import {
+  HOST_TRUST_WATCH_MS,
+  checkHostTrustNow,
   hostTrustVersion,
   onHostTrustChange,
   getHostTrustListing,
@@ -12,7 +28,10 @@ import {
   setHostTrustEnforced,
 } from "./host-trust"
 
-beforeEach(() => call.mockReset())
+beforeEach(() => {
+  call.mockReset()
+  targets.length = 0
+})
 
 const status = (restricted: boolean) => ({
   path: "/repo/src",
@@ -67,6 +86,16 @@ describe("host trust", () => {
     ])
   })
 
+  it("asks the Host the work runs on, never an ambiguous route (B11)", async () => {
+    call.mockResolvedValue(status(false))
+    await getHostTrustStatus("/repo/src")
+    await grantHostTrust("/repo")
+    await revokeHostTrust("/repo")
+    await getHostTrustListing()
+    await setHostTrustEnforced(true)
+    expect(targets).toEqual(["execution", "execution", "execution", "execution", "execution"])
+  })
+
   it("lets a refused change reach the caller", async () => {
     call.mockRejectedValueOnce(new Error("trusted-folders.json cannot be used"))
     await expect(grantHostTrust("/repo")).rejects.toThrow(/cannot be used/)
@@ -107,5 +136,101 @@ describe("trust changes", () => {
     await expect(grantHostTrust("/a")).resolves.toEqual({})
     expect(second).toHaveBeenCalledTimes(1)
     for (const stop of stops) stop()
+  })
+})
+
+describe("watching the Host's trust file (B12)", () => {
+  const listing = (folders: string[], grants: Record<string, string> = {}) => ({
+    file: "/home/.cognia/trusted-folders.json",
+    enforce: true,
+    folders,
+    grants,
+  })
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+  }
+
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+
+  it("tells listeners about a change another writer made, once, within the watch interval", async () => {
+    call.mockResolvedValue(listing(["/repo"], { "/repo": "a" }))
+    const heard = jest.fn()
+    const stop = onHostTrustChange(heard)
+    await flush()
+    expect(call).toHaveBeenCalledWith("workspace_trust_get", {})
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
+    await flush()
+    expect(heard).not.toHaveBeenCalled()
+    // The CLI revokes the folder.
+    call.mockResolvedValue(listing([]))
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
+    await flush()
+    expect(heard).toHaveBeenCalledTimes(1)
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
+    await flush()
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it("sees a revocation and a new grant of the same folder as a change", async () => {
+    call.mockResolvedValue(listing(["/repo"], { "/repo": "a" }))
+    const heard = jest.fn()
+    const stop = onHostTrustChange(heard)
+    await flush()
+    call.mockResolvedValue(listing(["/repo"], { "/repo": "b" }))
+    await checkHostTrustNow()
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it("reads again when the window comes back to the foreground", async () => {
+    call.mockResolvedValue(listing(["/repo"]))
+    const heard = jest.fn()
+    const stop = onHostTrustChange(heard)
+    await flush()
+    call.mockResolvedValue(listing([]))
+    window.dispatchEvent(new Event("focus"))
+    await flush()
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it("tells listeners when another Host starts answering, without a stale read leaking in", async () => {
+    let resolveOld: (value: unknown) => void = () => undefined
+    call.mockReturnValueOnce(new Promise((resolve) => (resolveOld = resolve)))
+    const heard = jest.fn()
+    const stop = onHostTrustChange(heard)
+    call.mockResolvedValue(listing(["/remote"]))
+    for (const listener of routingListeners) listener({})
+    expect(heard).toHaveBeenCalledTimes(1)
+    await flush()
+    // The old Host's answer arrives late and is dropped.
+    resolveOld(listing([]))
+    await flush()
+    call.mockResolvedValue(listing(["/remote"]))
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
+    await flush()
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it("does not double-report this app's own change, and stops watching with the last listener", async () => {
+    call.mockResolvedValue(listing(["/repo"], { "/repo": "a" }))
+    const heard = jest.fn()
+    const stop = onHostTrustChange(heard)
+    await flush()
+    call.mockResolvedValue(listing([]))
+    await revokeHostTrust("/repo")
+    await flush()
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
+    await flush()
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+    call.mockClear()
+    jest.advanceTimersByTime(HOST_TRUST_WATCH_MS * 3)
+    await flush()
+    expect(call).not.toHaveBeenCalled()
+    expect(routingListeners.size).toBe(0)
   })
 })
