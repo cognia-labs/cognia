@@ -333,6 +333,29 @@ describe("presentation", () => {
     )
   })
 
+  it("tells a member their conversation was read under emergency access, as a warning", async () => {
+    const read = row(7, {
+      kind: "chat.break_glass_read",
+      subject: { entity: "chat_session", id: "ses_9" },
+    })
+    await expect(
+      describeCollabNotification(
+        read,
+        context,
+        describeDeps({
+          sharedSession: async () => ({ localSessionId: "shared:abc", title: "Release war room" }),
+        })
+      )
+    ).resolves.toEqual({
+      title: 'breakGlassReadTitle({"actor":"Bob"})',
+      body: "Release war room",
+      href: "/?session=shared%3Aabc",
+    })
+    const unprojected = await describeCollabNotification(read, context, describeDeps())
+    expect(unprojected.body).toBe("breakGlassReadFallback")
+    expect(levelForCollabNotification(read)).toBe("warning")
+  })
+
   it("sends an invitation to the accept link on the conversation route", async () => {
     await expect(
       describeCollabNotification(

@@ -47,6 +47,8 @@
   "collab": {
     "approvalRequestedFallback": "共享会话中有一个运行正在等待你处理。",
     "approvalRequestedTitle": "{actor} 请求你审批",
+    "breakGlassReadFallback": "组织管理员以紧急访问打开了你所在的会话，此次读取已写入审计。",
+    "breakGlassReadTitle": "{actor} 以紧急访问读取了一个共享会话",
     "genericTitle": "{actor} 给你发来一条通知",
     "invitedBody": "打开后可接受或拒绝邀请。",
     "invitedTitle": "{actor} 邀请你加入共享会话",

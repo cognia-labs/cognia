@@ -513,7 +513,12 @@ export interface CollabCanvasPresence {
 
 /** What a notification row says happened to its reader. */
 export type CollabNotificationKind =
-  "issue.assigned" | "issue.mentioned" | "chat.approval_requested" | "chat.invited"
+  | "issue.assigned"
+  | "issue.mentioned"
+  | "chat.approval_requested"
+  | "chat.invited"
+  /** A conversation you are in was read under an emergency grant (once per grant). */
+  | "chat.break_glass_read"
 
 /**
  * One row addressed to the signed-in person. References only, never content:
@@ -592,6 +597,80 @@ export interface CollabInvitation {
   redeemedBy?: string
   revokedAt?: number
   createdAt: number
+}
+
+/** Where an invitation stands. Expiry is a clock, decided by the server's. */
+export type CollabInvitationState = "pending" | "redeemed" | "revoked" | "expired"
+
+/** A keyset cursor: the last row of the previous page. */
+export interface CollabPageCursor {
+  createdAt: number
+  id: string
+}
+
+/**
+ * What an invitation page narrows to. The server applies every filter before
+ * it cuts the page, so an older outstanding invitation is never pushed out by
+ * newer ones (F37). Someone who manages no org gets their own whatever
+ * `createdBy` says.
+ */
+export interface CollabInvitationQuery {
+  workspaceId?: string
+  state?: CollabInvitationState
+  createdBy?: string
+  before?: CollabPageCursor
+  /** At most 200 a page. */
+  limit?: number
+  signal?: AbortSignal
+}
+
+/**
+ * What an audit read narrows to (F05). Every filter runs on the server before
+ * the page is cut.
+ */
+export interface CollabAuditFilter {
+  workspaceId?: string
+  actionPrefix?: string
+  /** Any of these exact actions. */
+  actions?: readonly string[]
+  actorUserId?: string
+  targetUserId?: string
+  /** The person as actor or target. */
+  personUserId?: string
+  /** The object an event names: a session, an invitation, a member. */
+  resourceId?: string
+  /** Epoch ms, inclusive. */
+  since?: number
+  /** Epoch ms, exclusive. */
+  until?: number
+}
+
+/** One audit export, ready to save. */
+export interface CollabAuditExport {
+  blob: Blob
+  filename: string
+  /** The filter selected more rows than one export carries (20 000). */
+  truncated: boolean
+}
+
+function auditSearch(filter: CollabAuditFilter): URLSearchParams {
+  const params = new URLSearchParams()
+  if (filter.workspaceId) params.set("workspaceId", filter.workspaceId)
+  if (filter.actionPrefix) params.set("actionPrefix", filter.actionPrefix)
+  if (filter.actions?.length) params.set("actions", filter.actions.join(","))
+  if (filter.actorUserId) params.set("actorUserId", filter.actorUserId)
+  if (filter.targetUserId) params.set("targetUserId", filter.targetUserId)
+  if (filter.personUserId) params.set("personUserId", filter.personUserId)
+  if (filter.resourceId) params.set("resourceId", filter.resourceId)
+  if (filter.since !== undefined) params.set("since", String(filter.since))
+  if (filter.until !== undefined) params.set("until", String(filter.until))
+  return params
+}
+
+/** `attachment; filename="x.csv"` → `x.csv`. */
+function attachmentName(disposition: string | null, fallback: string): string {
+  const match = disposition?.match(/filename="([^"]+)"/)
+  return match?.[1] ?? fallback
 }
 
 /** The create answer. `token` is returned exactly once and never stored. */
@@ -916,11 +995,31 @@ export class CollabClient {
   }
 
   /**
-   * The org's invitations, newest first. Owners and admins see all of them,
-   * anybody else the ones they minted. The server narrows, not the client.
+   * One page of the org's invitations, newest first. Owners and admins see all
+   * of them, anybody else the ones they minted. The server narrows and filters,
+   * not the client; page on with `before` set to the last row.
    */
-  async listInvitations(orgId: string): Promise<CollabInvitation[]> {
-    return this.json<CollabInvitation[]>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/invitations`)
+  async listInvitations(
+    orgId: string,
+    query: CollabInvitationQuery = {}
+  ): Promise<CollabInvitation[]> {
+    const params = new URLSearchParams()
+    if (query.workspaceId) params.set("workspaceId", query.workspaceId)
+    if (query.state) params.set("state", query.state)
+    if (query.createdBy) params.set("createdBy", query.createdBy)
+    if (query.before) {
+      params.set("beforeCreatedAt", String(query.before.createdAt))
+      params.set("beforeId", query.before.id)
+    }
+    if (query.limit !== undefined) {
+      params.set("limit", String(Math.max(1, Math.min(query.limit, 200))))
+    }
+    const suffix = params.toString() ? `?${params.toString()}` : ""
+    return this.json<CollabInvitation[]>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/invitations${suffix}`,
+      query.signal ? { signal: query.signal } : {}
+    )
   }
 
   async revokeInvitation(
@@ -1007,17 +1106,50 @@ export class CollabClient {
   async listAuthorizationAudit(
     orgId: string,
     limit = 100,
-    options: { workspaceId?: string; actionPrefix?: string; signal?: AbortSignal } = {}
+    options: CollabAuditFilter & { before?: CollabPageCursor; signal?: AbortSignal } = {}
   ): Promise<CollabMembershipAuditEvent[]> {
-    const params = new URLSearchParams()
+    const params = auditSearch(options)
     params.set("limit", String(Math.max(1, Math.min(limit, 500))))
-    if (options.workspaceId) params.set("workspaceId", options.workspaceId)
-    if (options.actionPrefix) params.set("actionPrefix", options.actionPrefix)
+    if (options.before) {
+      params.set("beforeCreatedAt", String(options.before.createdAt))
+      params.set("beforeId", options.before.id)
+    }
     return this.json<CollabMembershipAuditEvent[]>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/audit-events?${params.toString()}`,
       options.signal ? { signal: options.signal } : {}
     )
+  }
+
+  /**
+   * Download the events a filter selects (org owners and admins). The server
+   * records the export itself in the audit before it sends a row, so a failed
+   * record means no file.
+   */
+  async exportAuthorizationAudit(
+    orgId: string,
+    format: "csv" | "json",
+    filter: CollabAuditFilter = {}
+  ): Promise<CollabAuditExport> {
+    const params = auditSearch(filter)
+    params.set("format", format)
+    const response = await this.request(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/audit-events/export?${params.toString()}`,
+      { cache: "no-store" }
+    )
+    if (!response.ok) {
+      // Same error shape as every JSON call.
+      await readJson<never>(response)
+    }
+    return {
+      blob: await response.blob(),
+      filename: attachmentName(
+        response.headers.get("content-disposition"),
+        `cognia-audit-${orgId}.${format}`
+      ),
+      truncated: response.headers.get("x-cognia-audit-truncated") === "true",
+    }
   }
 
   async listSharedSessions(orgId: string, workspaceId: string): Promise<SharedSession[]> {
@@ -1668,6 +1800,34 @@ export class CollabClient {
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/break-glass`,
       { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /**
+   * The conversation's emergency grants, newest first (org owners and admins
+   * who may open break-glass there), so an open one can be found and ended.
+   */
+  async listSessionBreakGlassGrants(orgId: string, sessionId: string): Promise<BreakGlassGrant[]> {
+    return this.json<BreakGlassGrant[]>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/break-glass`
+    )
+  }
+
+  /**
+   * End an emergency grant before it expires. Idempotent: a grant already
+   * ended or expired comes back unchanged. The next raw read is refused.
+   */
+  async revokeSessionBreakGlassGrant(
+    orgId: string,
+    sessionId: string,
+    grantId: string,
+    reason?: string
+  ): Promise<BreakGlassGrant> {
+    return this.json<BreakGlassGrant>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/break-glass/${encodeURIComponent(grantId)}/revoke`,
+      { method: "POST", body: JSON.stringify(reason ? { reason } : {}) }
     )
   }
 

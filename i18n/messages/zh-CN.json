@@ -11937,8 +11937,14 @@
     "backgroundLabel": "给成员的背景说明（可选）",
     "breakGlass": "紧急访问",
     "breakGlassAction": "授予 15 分钟紧急访问",
+    "breakGlassEnd": "立即结束",
+    "breakGlassEndFailed": "无法结束紧急访问。",
+    "breakGlassEndLabel": "立即结束 {user} 的紧急访问",
+    "breakGlassEnded": "紧急访问已结束，之后的读取将被拒绝。",
     "breakGlassFailed": "无法授予紧急访问。",
     "breakGlassGranted": "紧急访问已授予并记录审计。",
+    "breakGlassOpenGrants": "进行中的紧急访问",
+    "breakGlassOpenUntil": "{user} · 有效至 {date}",
     "breakGlassReason": "事故原因",
     "breakGlassWarning": "此操作会显示脱敏前的原始事件，仅组织管理员可用，自动过期且始终记录审计。",
     "cancelDelete": "取消",
@@ -24461,6 +24467,10 @@
         "desc": "加载 CLAUDE.md / 指令时触发。",
         "label": "指令加载"
       },
+      "Interrupt": {
+        "desc": "中断结束当前回合时触发一次，只能观察。",
+        "label": "回合被中断"
+      },
       "MessageDisplay": {
         "desc": "运行时向用户显示消息时触发。",
         "label": "消息显示"
@@ -24504,6 +24514,10 @@
       "PreModelSwitch": {
         "desc": "在切换模型前触发，可允许、拒绝或要求确认。",
         "label": "模型切换前"
+      },
+      "PreSkillShellCommand": {
+        "desc": "在技能中内嵌的 Shell 命令运行前触发，只能阻止该命令。",
+        "label": "技能 Shell 命令前"
       },
       "PreToolUse": {
         "desc": "工具运行前触发；hook 可拦截或改写该调用。",
@@ -33282,6 +33296,8 @@
     "collab": {
       "approvalRequestedFallback": "共享会话中有一个运行正在等待你处理。",
       "approvalRequestedTitle": "{actor} 请求你审批",
+      "breakGlassReadFallback": "组织管理员以紧急访问打开了你所在的会话，此次读取已写入审计。",
+      "breakGlassReadTitle": "{actor} 以紧急访问读取了一个共享会话",
       "genericTitle": "{actor} 给你发来一条通知",
       "invitedBody": "打开后可接受或拒绝邀请。",
       "invitedTitle": "{actor} 邀请你加入共享会话",
@@ -77659,11 +77675,15 @@
       "audit": {
         "actions": {
           "accountBootstrapped": "组织已初始化",
+          "auditExported": "导出了审计",
           "invitationCreated": "已创建邀请",
           "invitationRedeemed": "邀请已接受",
           "invitationRevoked": "邀请已撤销",
           "orgMemberChanged": "已设置组织角色",
           "orgMemberOffboarded": "已移出组织",
+          "orgOwnershipTransferred": "移交了组织所有权",
+          "sessionBreakGlassRead": "以紧急访问读取了会话",
+          "sessionBreakGlassRevoked": "结束了紧急访问",
           "sessionOwnershipReclaimed": "会话所有权已被接管",
           "sessionOwnershipSucceeded": "会话所有权已移交",
           "sessionOwnershipVacated": "会话失去所有者",
@@ -77671,14 +77691,34 @@
           "workspaceMemberRemoved": "已移出工作区"
         },
         "actor": "操作者 {who}",
+        "categoryAll": "全部",
+        "categoryConversations": "会话访问",
+        "categoryMembership": "成员变更",
         "detail": "{reason} · {actor}",
-        "empty": "尚未记录任何成员变更。",
+        "empty": "没有符合筛选条件的变更记录。",
+        "exportCsv": "导出 CSV",
+        "exportFailed": "无法导出审计。",
+        "exportJson": "导出 JSON",
+        "exportTruncated": "已导出最近的 20,000 条事件。请缩小筛选范围导出其余部分。",
+        "exported": "审计已导出，本次导出也已写入审计。",
         "failed": "无法加载审计日志。",
-        "hide": "隐藏最近变更",
+        "filterCategoryAria": "变更类型",
+        "filterScopeAria": "哪些工作区",
+        "hide": "隐藏审计",
+        "loadMore": "加载更早的变更",
         "loading": "正在加载变更",
+        "personAria": "此人执行或涉及此人的变更",
+        "personPlaceholder": "人员（usr_…）",
         "roleChange": "{from} → {to}",
-        "show": "显示最近变更",
-        "title": "成员变更"
+        "scopeOrg": "整个组织",
+        "scopeThisWorkspace": "本工作区",
+        "show": "显示审计",
+        "sinceAria": "开始日期",
+        "title": "成员变更",
+        "untilAria": "结束日期",
+        "whereOrg": "组织",
+        "whereThisWorkspace": "本工作区",
+        "whereWorkspace": "工作区 {id}"
       },
       "cachedNote": "服务端名册的本地缓存。",
       "configureCollaboration": "设置协作",
@@ -77697,10 +77737,17 @@
       "guest": "访客",
       "invitations": {
         "createdBy": "由 {who} 创建",
-        "empty": "还没有创建过邀请。",
+        "empty": "没有符合筛选条件的邀请。",
         "expires": "{date} 过期",
         "failed": "无法加载邀请。",
+        "filterAll": "全部状态",
+        "filterMine": "我签发的",
+        "filterScopeAria": "显示哪些邀请",
+        "filterStateAria": "按状态筛选邀请",
+        "filterThisWorkspace": "本工作区",
+        "filterWholeOrg": "整个组织",
         "hide": "隐藏邀请",
+        "loadMore": "加载更早的邀请",
         "loading": "正在加载邀请",
         "reload": "重新加载",
         "revoke": "撤销",
@@ -77713,6 +77760,9 @@
           "redeemed": "已接受",
           "revoked": "已撤销"
         },
+        "targetOrg": "· 整个组织",
+        "targetThisWorkspace": "· 本工作区",
+        "targetWorkspace": "· 工作区 {id}",
         "title": "邀请"
       },
       "invite": "邀请",

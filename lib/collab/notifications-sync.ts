@@ -349,6 +349,12 @@ export async function describeCollabNotification(
       }
     case "chat.invited":
       return { title: t("invitedTitle", { actor }), body: t("invitedBody"), href }
+    case "chat.break_glass_read":
+      return {
+        title: t("breakGlassReadTitle", { actor }),
+        body: subjectTitle || t("breakGlassReadFallback"),
+        href,
+      }
     default:
       // A kind added on the server after this build: still tell the person,
       // in words that promise nothing about what it is.
@@ -360,11 +366,17 @@ export async function describeCollabNotification(
   }
 }
 
-/** `warning` for an approval request, since a run is blocked on it; `info` otherwise. */
+/**
+ * `warning` for an approval request, since a run is blocked on it, and for an
+ * emergency read of your conversation, which you may want to question;
+ * `info` otherwise.
+ */
 export function levelForCollabNotification(
   row: Pick<CollabNotification, "kind">
 ): NotificationLevel {
-  return row.kind === "chat.approval_requested" ? "warning" : "info"
+  return row.kind === "chat.approval_requested" || row.kind === "chat.break_glass_read"
+    ? "warning"
+    : "info"
 }
 
 /** The center record's `logicalKey` for one server row; indexed, so lookups are direct. */

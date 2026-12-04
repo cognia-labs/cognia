@@ -154,7 +154,11 @@ describe("membership administration", () => {
     const client = stubClient()
     const rows = await listInvitations(context(client))
     expect(rows.map((row) => row.id)).toEqual(["inv_1"])
-    expect(client.listInvitations).toHaveBeenCalledWith(ORG)
+    expect(client.listInvitations).toHaveBeenCalledWith(ORG, {})
+    // The filters and cursor go to the server, which pages after filtering (F37).
+    const query = { state: "pending" as const, workspaceId: "proj_1", limit: 20 }
+    await listInvitations(context(client), query)
+    expect(client.listInvitations).toHaveBeenLastCalledWith(ORG, query)
   })
 
   it("revokes an invitation without touching the roster", async () => {

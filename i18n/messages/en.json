@@ -11937,8 +11937,14 @@
     "backgroundLabel": "Background for members (optional)",
     "breakGlass": "Emergency access",
     "breakGlassAction": "Grant 15-minute emergency access",
+    "breakGlassEnd": "End now",
+    "breakGlassEndFailed": "Emergency access could not be ended.",
+    "breakGlassEndLabel": "End {user}'s emergency access now",
+    "breakGlassEnded": "Emergency access ended. Further reads are refused.",
     "breakGlassFailed": "Emergency access could not be granted.",
     "breakGlassGranted": "Emergency access granted and audited.",
+    "breakGlassOpenGrants": "Open emergency access",
+    "breakGlassOpenUntil": "{user} · open until {date}",
     "breakGlassReason": "Incident reason",
     "breakGlassWarning": "This reveals original redacted events. It is limited to organization administrators, expires automatically, and is always audited.",
     "cancelDelete": "Cancel",
@@ -24461,6 +24467,10 @@
         "desc": "Fires when CLAUDE.md / instructions are loaded.",
         "label": "Instructions loaded"
       },
+      "Interrupt": {
+        "desc": "Fires once when an interrupt ends the turn. It can only observe.",
+        "label": "Turn interrupted"
+      },
       "MessageDisplay": {
         "desc": "Fires when the runtime displays a message to the user.",
         "label": "Message displayed"
@@ -24504,6 +24514,10 @@
       "PreModelSwitch": {
         "desc": "Fires before a model change and can allow, deny, or ask for confirmation.",
         "label": "Before model switch"
+      },
+      "PreSkillShellCommand": {
+        "desc": "Fires before a shell command embedded in a skill runs. It can only block the command.",
+        "label": "Before skill shell command"
       },
       "PreToolUse": {
         "desc": "Fires before a tool runs; a hook can block or rewrite the call.",
@@ -33282,6 +33296,8 @@
     "collab": {
       "approvalRequestedFallback": "A run in a shared conversation is waiting for you.",
       "approvalRequestedTitle": "{actor} needs your approval",
+      "breakGlassReadFallback": "An organization administrator opened a conversation you are in with emergency access. It is in the audit.",
+      "breakGlassReadTitle": "{actor} read a shared conversation under emergency access",
       "genericTitle": "{actor} sent you a notification",
       "invitedBody": "Open it to accept or decline the invitation.",
       "invitedTitle": "{actor} invited you to a shared conversation",
@@ -77659,11 +77675,15 @@
       "audit": {
         "actions": {
           "accountBootstrapped": "Organization set up",
+          "auditExported": "Audit exported",
           "invitationCreated": "Invitation created",
           "invitationRedeemed": "Invitation accepted",
           "invitationRevoked": "Invitation revoked",
           "orgMemberChanged": "Organization role set",
           "orgMemberOffboarded": "Removed from organization",
+          "orgOwnershipTransferred": "Organization ownership transferred",
+          "sessionBreakGlassRead": "Conversation read with emergency access",
+          "sessionBreakGlassRevoked": "Emergency access ended",
           "sessionOwnershipReclaimed": "Conversation ownership taken over",
           "sessionOwnershipSucceeded": "Conversation ownership passed on",
           "sessionOwnershipVacated": "Conversation left without an owner",
@@ -77671,14 +77691,34 @@
           "workspaceMemberRemoved": "Removed from workspace"
         },
         "actor": "by {who}",
+        "categoryAll": "Everything",
+        "categoryConversations": "Conversations",
+        "categoryMembership": "Membership",
         "detail": "{reason} · {actor}",
-        "empty": "No membership changes recorded yet.",
+        "empty": "No recorded changes match these filters.",
+        "exportCsv": "Export CSV",
+        "exportFailed": "The audit could not be exported.",
+        "exportJson": "Export JSON",
+        "exportTruncated": "Exported the newest 20,000 events. Narrow the filters to export the rest.",
+        "exported": "Audit exported. The export is recorded in the audit.",
         "failed": "Could not load the audit log.",
-        "hide": "Hide recent changes",
+        "filterCategoryAria": "Kind of change",
+        "filterScopeAria": "Which workspaces",
+        "hide": "Hide audit",
+        "loadMore": "Load older changes",
         "loading": "Loading changes",
+        "personAria": "Changes made by or to this person",
+        "personPlaceholder": "Person (usr_…)",
         "roleChange": "{from} → {to}",
-        "show": "Show recent changes",
-        "title": "Membership changes"
+        "scopeOrg": "Whole organization",
+        "scopeThisWorkspace": "This workspace",
+        "show": "Show audit",
+        "sinceAria": "From date",
+        "title": "Membership changes",
+        "untilAria": "To date",
+        "whereOrg": "Organization",
+        "whereThisWorkspace": "This workspace",
+        "whereWorkspace": "Workspace {id}"
       },
       "cachedNote": "Cached copy of the server roster.",
       "configureCollaboration": "Set up collaboration",
@@ -77697,10 +77737,17 @@
       "guest": "Guest",
       "invitations": {
         "createdBy": "by {who}",
-        "empty": "No invitations have been minted.",
+        "empty": "No invitations match these filters.",
         "expires": "Expires {date}",
         "failed": "Could not load invitations.",
+        "filterAll": "All states",
+        "filterMine": "Issued by me",
+        "filterScopeAria": "Which invitations to show",
+        "filterStateAria": "Filter invitations by state",
+        "filterThisWorkspace": "This workspace",
+        "filterWholeOrg": "Whole organization",
         "hide": "Hide invitations",
+        "loadMore": "Load older invitations",
         "loading": "Loading invitations",
         "reload": "Reload",
         "revoke": "Revoke",
@@ -77713,6 +77760,9 @@
           "redeemed": "Redeemed",
           "revoked": "Revoked"
         },
+        "targetOrg": "· whole organization",
+        "targetThisWorkspace": "· this workspace",
+        "targetWorkspace": "· workspace {id}",
         "title": "Invitations"
       },
       "invite": "Invite",

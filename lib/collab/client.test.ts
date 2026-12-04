@@ -90,6 +90,115 @@ describe("CollabClient", () => {
     })
   })
 
+  it("sends invitation filters and cursors, and audit filters, to the server (F37, F05)", async () => {
+    const { calls, fetchImpl } = harness()
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "logto-token",
+      fetchImpl,
+      now: () => 0,
+    })
+    await client.listInvitations(ORG)
+    expect(calls.at(-1)!.url).toBe(`https://collab.test/v1/orgs/${ORG}/invitations`)
+    await client.listInvitations(ORG, {
+      workspaceId: "ws 1",
+      state: "pending",
+      createdBy: ADA,
+      before: { createdAt: 7, id: "inv_9" },
+      limit: 999,
+    })
+    const invitations = new URL(calls.at(-1)!.url)
+    expect(Object.fromEntries(invitations.searchParams)).toEqual({
+      workspaceId: "ws 1",
+      state: "pending",
+      createdBy: ADA,
+      beforeCreatedAt: "7",
+      beforeId: "inv_9",
+      limit: "200",
+    })
+
+    await client.listAuthorizationAudit(ORG, 50, {
+      actions: ["invitation.created", "org.member.changed"],
+      personUserId: ADA,
+      since: 1,
+      until: 2,
+      before: { createdAt: 5, id: "aud_1" },
+    })
+    const audit = new URL(calls.at(-1)!.url)
+    expect(audit.pathname).toBe(`/v1/orgs/${ORG}/audit-events`)
+    expect(Object.fromEntries(audit.searchParams)).toEqual({
+      actions: "invitation.created,org.member.changed",
+      personUserId: ADA,
+      since: "1",
+      until: "2",
+      limit: "50",
+      beforeCreatedAt: "5",
+      beforeId: "aud_1",
+    })
+  })
+
+  it("downloads an audit export with its name and truncation flag", async () => {
+    const { calls, fetchImpl } = harness()
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "logto-token",
+      fetchImpl: async (url, init) => {
+        const response = await fetchImpl(url, init)
+        return url.includes("/audit-events/export")
+          ? new Response("createdAt,id\r\n", {
+              status: 200,
+              headers: {
+                "content-type": "text/csv",
+                "content-disposition": 'attachment; filename="cognia-audit-x.csv"',
+                "x-cognia-audit-truncated": "true",
+              },
+            })
+          : response
+      },
+      now: () => 0,
+    })
+    const file = await client.exportAuthorizationAudit(ORG, "csv", { workspaceId: "ws_1" })
+    expect(file.filename).toBe("cognia-audit-x.csv")
+    expect(file.truncated).toBe(true)
+    expect(await file.blob.text()).toBe("createdAt,id\r\n")
+    const url = new URL(calls.at(-1)!.url)
+    expect(Object.fromEntries(url.searchParams)).toEqual({ workspaceId: "ws_1", format: "csv" })
+    expect(calls.at(-1)!.init?.cache).toBe("no-store")
+
+    const denied = harness({ issueStatuses: [403] })
+    const deniedClient = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "token",
+      fetchImpl: denied.fetchImpl,
+      now: () => 0,
+    })
+    await expect(deniedClient.exportAuthorizationAudit(ORG, "json")).rejects.toMatchObject({
+      status: 403,
+    })
+  })
+
+  it("lists and ends a conversation's emergency grants (A09)", async () => {
+    const { calls, fetchImpl } = harness()
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "logto-token",
+      fetchImpl,
+      now: () => 0,
+    })
+    await client.listSessionBreakGlassGrants(ORG, "s/1")
+    expect(calls.at(-1)!.url).toBe(
+      `https://collab.test/v1/orgs/${ORG}/chat-sessions/s%2F1/break-glass`
+    )
+    await client.revokeSessionBreakGlassGrant(ORG, "s/1", "bg_1", "done")
+    expect(calls.at(-1)!.url).toBe(
+      `https://collab.test/v1/orgs/${ORG}/chat-sessions/s%2F1/break-glass/bg_1/revoke`
+    )
+    expect(calls.at(-1)!.init?.method).toBe("POST")
+    expect(calls.at(-1)!.init?.body).toBe(JSON.stringify({ reason: "done" }))
+    await client.revokeSessionBreakGlassGrant(ORG, "s/1", "bg_1")
+    expect(calls.at(-1)!.init?.body).toBe("{}")
+  })
+
   it("authorizes a file share with the files scope and reads the policy revision", async () => {
     const { calls, fetchImpl } = harness()
     const client = new CollabClient({

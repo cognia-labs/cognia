@@ -252,6 +252,8 @@ function configured(role = "owner") {
     cancelSessionRunQueueItem: jest.fn().mockResolvedValue({}),
     createSessionBreakGlassGrant: jest.fn().mockResolvedValue({ id: "grant" }),
     listSessionBreakGlassEvents: jest.fn().mockResolvedValue([{ id: "raw" }]),
+    listSessionBreakGlassGrants: jest.fn().mockResolvedValue([]),
+    revokeSessionBreakGlassGrant: jest.fn().mockResolvedValue({}),
     deleteSharedSession: jest.fn().mockResolvedValue({}),
     updateSessionMember: jest.fn().mockResolvedValue({}),
   }
@@ -613,6 +615,57 @@ it("requires a reason before an organization admin can expose audited raw events
   fireEvent.click(screen.getByRole("button", { name: "breakGlassAction" }))
   await waitFor(() => expect(client.createSessionBreakGlassGrant).toHaveBeenCalled())
   expect(await screen.findByLabelText("rawEvents")).toBeInTheDocument()
+})
+
+it("retries a failed emergency grant with the same operation id, and a new reason with a new one", async () => {
+  const client = configured()
+  client.myMemberships.mockResolvedValue({ orgRole: "admin" })
+  client.createSessionBreakGlassGrant
+    .mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValueOnce({ id: "grant" })
+  render(<SharedSessionPanel session={shared} />)
+  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  await screen.findByRole("button", { name: "breakGlassAction" })
+  fireEvent.change(screen.getByLabelText("breakGlassReason"), {
+    target: { value: "Investigating an incident" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "breakGlassAction" }))
+  await waitFor(() => expect(client.createSessionBreakGlassGrant).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByRole("button", { name: "breakGlassAction" }))
+  await waitFor(() => expect(client.createSessionBreakGlassGrant).toHaveBeenCalledTimes(2))
+  const [first, second] = client.createSessionBreakGlassGrant.mock.calls.map((call) => call[2])
+  // A09: the retry is the same request, so the server can return the grant
+  // it may already have made instead of opening a second one.
+  expect(second.operationId).toBe(first.operationId)
+
+  fireEvent.change(screen.getByLabelText("breakGlassReason"), {
+    target: { value: "A different investigation" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "breakGlassAction" }))
+  await waitFor(() => expect(client.createSessionBreakGlassGrant).toHaveBeenCalledTimes(3))
+  expect(client.createSessionBreakGlassGrant.mock.calls[2][2].operationId).not.toBe(
+    first.operationId
+  )
+})
+
+it("lists open emergency grants and ends one early", async () => {
+  const client = configured()
+  client.myMemberships.mockResolvedValue({ orgRole: "owner" })
+  const future = Date.now() + 10 * 60_000
+  client.listSessionBreakGlassGrants.mockResolvedValue([
+    { id: "bg_open", grantedToUserId: "usr_admin", expiresAt: future, revokedAt: null },
+    { id: "bg_ended", grantedToUserId: "usr_admin", expiresAt: future, revokedAt: 5 },
+    { id: "bg_expired", grantedToUserId: "usr_admin", expiresAt: 1, revokedAt: null },
+  ])
+  render(<SharedSessionPanel session={shared} />)
+  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  const list = await screen.findByLabelText("breakGlassOpenGrants")
+  // Only the grant that still reads is offered for ending.
+  expect(list.querySelectorAll("li")).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: /breakGlassEndLabel/ }))
+  await waitFor(() =>
+    expect(client.revokeSessionBreakGlassGrant).toHaveBeenCalledWith("org_1", "shared_1", "bg_open")
+  )
 })
 
 it("removes another member and updates their explicit approver flag", async () => {

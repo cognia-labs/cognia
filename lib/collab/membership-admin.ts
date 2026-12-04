@@ -26,6 +26,7 @@ import { requestCollabRefresh } from "./refresh-scheduler"
 import type {
   CollabClient,
   CollabInvitation,
+  CollabInvitationQuery,
   CreateCollabInvitationInput,
   IssuedCollabInvitation,
 } from "./client"
@@ -89,9 +90,15 @@ export async function inviteToOrg(
   return context.client.createInvitation(context.orgId, body)
 }
 
-/** Invitations this person may see. Read straight from the server: nothing mirrors them. */
-export async function listInvitations(context: CurrentCollabContext): Promise<CollabInvitation[]> {
-  return context.client.listInvitations(context.orgId)
+/**
+ * One page of the invitations this person may see, filtered by the server.
+ * Read straight from the server: nothing mirrors them.
+ */
+export async function listInvitations(
+  context: CurrentCollabContext,
+  query: CollabInvitationQuery = {}
+): Promise<CollabInvitation[]> {
+  return context.client.listInvitations(context.orgId, query)
 }
 
 export async function revokeInvitation(

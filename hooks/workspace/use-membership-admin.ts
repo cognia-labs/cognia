@@ -58,7 +58,11 @@ import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/co
 import { getOrgMembership, resolveWorkspaceAccessFor } from "@/lib/db/identity"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
 
-import type { CollabInvitation, IssuedCollabInvitation } from "@/lib/collab/client"
+import type {
+  CollabInvitation,
+  CollabInvitationQuery,
+  IssuedCollabInvitation,
+} from "@/lib/collab/client"
 import {
   allowsCapability,
   allowsOrgRole,
@@ -72,6 +76,8 @@ export interface MembershipAdminState {
   status: "loading" | "unavailable" | "ready"
   reason: MembershipAdminUnavailableReason | null
   context: CurrentCollabContext | null
+  /** The workspace this roster is for, as the caller passed it. */
+  workspaceId: string | null
   /** This person's access in the workspace, from the projection. */
   access: EffectiveWorkspaceAccess | null
   orgRole: OrgRole | null
@@ -108,8 +114,13 @@ export interface MembershipAdminState {
   changeOrgRole: (input: ChangeOrgRoleInput) => Promise<void>
   offboardFromOrg: (input: OffboardFromOrgInput) => Promise<void>
   transferOwnership: (input: TransferOrgOwnershipInput) => Promise<void>
-  /** Read from the server each time: invitations are not mirrored locally. */
-  listInvitations: () => Promise<CollabInvitation[]>
+  /**
+   * One filtered page, read from the server each time: invitations are not
+   * mirrored locally. A read is not a write: it neither sets `busy` nor
+   * replaces `error`, so a list that loads does not wipe a refused write's
+   * message, and the caller shows its own load failure.
+   */
+  listInvitations: (query?: CollabInvitationQuery) => Promise<CollabInvitation[]>
   revokeInvitation: (invitationId: string, reason: string) => Promise<CollabInvitation>
 }
 
@@ -326,6 +337,7 @@ export function useMembershipAdmin(
     status,
     reason,
     context,
+    workspaceId,
     access,
     orgRole,
     canManageWorkspace,
@@ -362,7 +374,10 @@ export function useMembershipAdmin(
       afterWrite(run((ready) => offboardFromOrg(ready, input, adminDeps))),
     transferOwnership: (input) =>
       afterWrite(run((ready) => transferOrgOwnership(ready, input, adminDeps))),
-    listInvitations: () => run((ready) => listInvitations(ready)),
+    listInvitations: async (query) => {
+      if (!context) throw new MembershipAdminError({ kind: "not-available" })
+      return listInvitations(context, query)
+    },
     revokeInvitation: (invitationId, reason) =>
       run((ready) => revokeInvitation(ready, invitationId, reason)),
   }

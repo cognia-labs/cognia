@@ -8,6 +8,14 @@ const mockMissingKeys = new Set<string>([
   "role.overlord",
 ])
 
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }))
+const mockDownload = jest.fn(async (_blob: Blob, _name: string) => ({
+  kind: "downloaded" as const,
+}))
+jest.mock("@/lib/files/download", () => ({
+  downloadBlob: (blob: Blob, name: string) => mockDownload(blob, name),
+}))
+
 jest.mock("next-intl", () => ({
   useTranslations: () => {
     const t = (key: string, values?: Record<string, unknown>) =>
@@ -25,11 +33,16 @@ import enWorkspace from "@/i18n/messages/en/workspace.json"
 import zhWorkspace from "@/i18n/messages/zh-CN/workspace.json"
 import { CollabError, type CollabMembershipAuditEvent } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { getNativeSelect } from "@/lib/testing/select-option"
+
+import { toast } from "sonner"
 
 import {
+  CONVERSATION_AUDIT_ACTIONS,
   MEMBERSHIP_AUDIT_ACTIONS,
   WorkspaceMembershipAudit,
   auditActionKey,
+  auditFilterFor,
 } from "./workspace-membership-audit"
 
 function event(overrides: Partial<CollabMembershipAuditEvent> = {}): CollabMembershipAuditEvent {
@@ -49,14 +62,30 @@ function event(overrides: Partial<CollabMembershipAuditEvent> = {}): CollabMembe
   }
 }
 
-function adminWith(listAuthorizationAudit: jest.Mock, canManageOrg = true) {
-  const context: CurrentCollabContext = {
+function contextWith(
+  listAuthorizationAudit: jest.Mock,
+  orgId = "org_acme",
+  exportAuthorizationAudit: jest.Mock = jest.fn()
+): CurrentCollabContext {
+  return {
     localAccountId: "acct_a",
-    orgId: "org_acme",
+    orgId,
     userId: "usr_ada",
-    client: { listAuthorizationAudit } as unknown as CurrentCollabContext["client"],
+    client: {
+      baseUrl: "https://collab.test",
+      listAuthorizationAudit,
+      exportAuthorizationAudit,
+    } as unknown as CurrentCollabContext["client"],
   }
-  return { status: "ready" as const, canManageOrg, context }
+}
+
+function adminWith(listAuthorizationAudit: jest.Mock, canManageOrg = true) {
+  return {
+    status: "ready" as const,
+    canManageOrg,
+    context: contextWith(listAuthorizationAudit),
+    workspaceId: "proj_1",
+  }
 }
 
 describe("WorkspaceMembershipAudit", () => {
@@ -78,7 +107,13 @@ describe("WorkspaceMembershipAudit", () => {
     expect(list).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
     const row = await screen.findByTestId("workspace-membership-audit-aud_1")
-    expect(list).toHaveBeenCalledWith("org_acme", 50)
+    // The membership view asks for membership actions only, so grant mints
+    // and conversation reads do not bury them.
+    expect(list).toHaveBeenCalledWith(
+      "org_acme",
+      50,
+      expect.objectContaining({ actions: MEMBERSHIP_AUDIT_ACTIONS, workspaceId: undefined })
+    )
     // The headline is the translated action, never the server's dotted code.
     expect(row).toHaveTextContent("audit.actions.workspaceMemberChanged")
     expect(row).not.toHaveTextContent("workspace.member.changed")
@@ -146,6 +181,115 @@ describe("WorkspaceMembershipAudit", () => {
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
   })
 
+  it("says which workspace each event touched, or that it was org-wide", async () => {
+    const list = jest.fn(async () => [
+      event({ id: "aud_here" }),
+      event({ id: "aud_there", workspaceId: "proj_9" }),
+      event({ id: "aud_org", workspaceId: undefined, action: "org.ownership.transferred" }),
+    ])
+    render(<WorkspaceMembershipAudit admin={adminWith(list)} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    expect(await screen.findByTestId("workspace-membership-audit-aud_here")).toHaveTextContent(
+      "audit.whereThisWorkspace"
+    )
+    expect(screen.getByTestId("workspace-membership-audit-aud_there")).toHaveTextContent(
+      "audit.whereWorkspace(proj_9)"
+    )
+    const org = screen.getByTestId("workspace-membership-audit-aud_org")
+    expect(org).toHaveTextContent("audit.whereOrg")
+    // F36: an ownership transfer has its own label, not its dotted code.
+    expect(org).toHaveTextContent("audit.actions.orgOwnershipTransferred")
+  })
+
+  /** F05: every filter is the server's to apply, and the page goes on from the last row. */
+  it("sends the filters to the server and pages on from the last row", async () => {
+    const first = Array.from({ length: 50 }, (_, index) =>
+      event({ id: `aud_${index}`, createdAt: 1000 - index })
+    )
+    const list = jest.fn(async (..._args: unknown[]) => first)
+    list
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce([event({ id: "aud_old", createdAt: 1 })])
+    render(<WorkspaceMembershipAudit admin={adminWith(list)} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    fireEvent.click(await screen.findByTestId("workspace-membership-audit-more"))
+    expect(await screen.findByTestId("workspace-membership-audit-aud_old")).toBeInTheDocument()
+    expect(list).toHaveBeenLastCalledWith(
+      "org_acme",
+      50,
+      expect.objectContaining({ before: { createdAt: 951, id: "aud_49" } })
+    )
+
+    list.mockResolvedValue([])
+    fireEvent.change(getNativeSelect(screen.getByTestId("workspace-membership-audit-category")), {
+      target: { value: "conversations" },
+    })
+    fireEvent.change(getNativeSelect(screen.getByTestId("workspace-membership-audit-scope")), {
+      target: { value: "workspace" },
+    })
+    fireEvent.change(screen.getByTestId("workspace-membership-audit-person"), {
+      target: { value: "usr_cleo" },
+    })
+    fireEvent.keyDown(screen.getByTestId("workspace-membership-audit-person"), { key: "Enter" })
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        "org_acme",
+        50,
+        expect.objectContaining({
+          actions: CONVERSATION_AUDIT_ACTIONS,
+          workspaceId: "proj_1",
+          personUserId: "usr_cleo",
+          before: undefined,
+        })
+      )
+    )
+    expect(await screen.findByTestId("workspace-membership-audit-empty")).toBeInTheDocument()
+  })
+
+  it("exports what the filters select and warns when the export was capped", async () => {
+    const list = jest.fn(async () => [event()])
+    const exportAudit = jest.fn(async () => ({
+      blob: new Blob(["a,b"]),
+      filename: "cognia-audit.csv",
+      truncated: true,
+    }))
+    const admin = { ...adminWith(list), context: contextWith(list, "org_acme", exportAudit) }
+    render(<WorkspaceMembershipAudit admin={admin} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    await screen.findByTestId("workspace-membership-audit-aud_1")
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-export-csv"))
+    await waitFor(() =>
+      expect(mockDownload).toHaveBeenCalledWith(expect.any(Blob), "cognia-audit.csv")
+    )
+    expect(exportAudit).toHaveBeenCalledWith(
+      "org_acme",
+      "csv",
+      expect.objectContaining({ actions: MEMBERSHIP_AUDIT_ACTIONS })
+    )
+    expect(toast.warning).toHaveBeenCalledWith("audit.exportTruncated")
+  })
+
+  /** F17: switching org hides the old rows and drops their late answer. */
+  it("drops a late answer from the org it switched away from", async () => {
+    let releaseOld: (rows: CollabMembershipAuditEvent[]) => void = () => {}
+    const oldList = jest.fn(
+      () => new Promise<CollabMembershipAuditEvent[]>((resolve) => (releaseOld = resolve))
+    )
+    const { rerender } = render(<WorkspaceMembershipAudit admin={adminWith(oldList)} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    await waitFor(() => expect(oldList).toHaveBeenCalledTimes(1))
+    const newList = jest.fn(async () => [event({ id: "aud_beta", orgId: "org_beta" })])
+    rerender(
+      <WorkspaceMembershipAudit
+        admin={{ ...adminWith(newList), context: contextWith(newList, "org_beta") }}
+      />
+    )
+    expect(await screen.findByTestId("workspace-membership-audit-aud_beta")).toBeInTheDocument()
+    releaseOld([event({ id: "aud_acme" })])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByTestId("workspace-membership-audit-aud_acme")).not.toBeInTheDocument()
+  })
+
   it("says when nothing has been recorded", async () => {
     render(<WorkspaceMembershipAudit admin={adminWith(jest.fn(async () => []))} />)
     fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
@@ -186,10 +330,43 @@ describe("auditActionKey", () => {
    */
   it("has a label in both locales for every action the server writes", () => {
     type Actions = { members: { audit: { actions: Record<string, string> } } }
-    for (const action of MEMBERSHIP_AUDIT_ACTIONS) {
+    for (const action of [...MEMBERSHIP_AUDIT_ACTIONS, ...CONVERSATION_AUDIT_ACTIONS]) {
       const key = auditActionKey(action)
       expect((enWorkspace as Actions).members.audit.actions[key]).toBeTruthy()
       expect((zhWorkspace as Actions).members.audit.actions[key]).toBeTruthy()
     }
+  })
+})
+
+describe("auditFilterFor", () => {
+  it("turns local dates into a half-open window that covers the whole last day", () => {
+    const filter = auditFilterFor(
+      {
+        category: "all",
+        scope: "org",
+        person: " usr_a ",
+        since: "2026-03-01",
+        until: "2026-03-02",
+      },
+      "proj_1"
+    )
+    expect(filter.actions).toBeUndefined()
+    expect(filter.workspaceId).toBeUndefined()
+    expect(filter.personUserId).toBe("usr_a")
+    expect(filter.since).toBe(new Date(2026, 2, 1).getTime())
+    expect(filter.until).toBe(new Date(2026, 2, 3).getTime())
+    expect(
+      auditFilterFor(
+        { category: "membership", scope: "workspace", person: "", since: "x", until: "" },
+        "proj_1"
+      )
+    ).toEqual(
+      expect.objectContaining({
+        workspaceId: "proj_1",
+        since: undefined,
+        until: undefined,
+        personUserId: undefined,
+      })
+    )
   })
 })

@@ -9,6 +9,7 @@ import { toast } from "sonner"
 import type {
   ApprovalRequest,
   AuthorizationAuditEvent,
+  BreakGlassGrant,
   ChatSession,
   RunLease,
   RunQueueItem,
@@ -138,6 +139,12 @@ export function SharedSessionPanel({
   const [isOrgAdmin, setIsOrgAdmin] = useState(false)
   const [breakGlassReason, setBreakGlassReason] = useState("")
   const [breakGlassEvents, setBreakGlassEvents] = useState<SessionEvent[]>([])
+  const [breakGlassGrants, setBreakGlassGrants] = useState<BreakGlassGrant[]>([])
+  const [breakGlassEventsGrantId, setBreakGlassEventsGrantId] = useState<string | null>(null)
+  // One request, one operation id: a retry after a lost response reuses it,
+  // so the server answers with the grant it already made instead of opening
+  // a second one (A09). A different reason is a different request.
+  const breakGlassOperationRef = useRef<{ reason: string; id: string } | null>(null)
   const [summary, setSummary] = useState<HistorySummary>({ messages: 0, attachments: 0 })
   const [inviteUserId, setInviteUserId] = useState("")
   const [inviteRole, setInviteRole] = useState<Exclude<SessionRole, "owner">>("member")
@@ -272,7 +279,16 @@ export function SharedSessionPanel({
         setAudit(
           mayAudit ? await resolved.client.listSessionAuthorizationAudit(orgId, sessionId) : []
         )
-        setIsOrgAdmin(standing.orgRole === "owner" || standing.orgRole === "admin")
+        const orgAdmin = standing.orgRole === "owner" || standing.orgRole === "admin"
+        setIsOrgAdmin(orgAdmin)
+        // Refused for an admin who may not open break-glass here: nothing to end.
+        setBreakGlassGrants(
+          orgAdmin
+            ? await resolved.client
+                .listSessionBreakGlassGrants(orgId, sessionId)
+                .catch(() => [] as BreakGlassGrant[])
+            : []
+        )
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t("loadFailed"))
       } finally {
@@ -542,24 +558,51 @@ export function SharedSessionPanel({
   }
 
   const handleBreakGlass = async () => {
-    if (!context || !session.collaboration || breakGlassReason.trim().length < 8) return
+    const reason = breakGlassReason.trim()
+    if (!context || !session.collaboration || reason.length < 8) return
+    if (breakGlassOperationRef.current?.reason !== reason) {
+      breakGlassOperationRef.current = { reason, id: `break-glass:${crypto.randomUUID()}` }
+    }
+    const operationId = breakGlassOperationRef.current.id
     try {
       const { orgId, sessionId } = session.collaboration
       const grant = await context.client.createSessionBreakGlassGrant(orgId, sessionId, {
-        reason: breakGlassReason.trim(),
+        reason,
         durationMs: 15 * 60_000,
-        operationId: `break-glass:${crypto.randomUUID()}`,
+        operationId,
       })
+      breakGlassOperationRef.current = null
+      setBreakGlassReason("")
+      toast.success(t("breakGlassGranted"))
       setBreakGlassEvents(
         await context.client.listSessionBreakGlassEvents(orgId, sessionId, grant.id)
       )
-      setBreakGlassReason("")
-      toast.success(t("breakGlassGranted"))
+      setBreakGlassEventsGrantId(grant.id)
       await load()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("breakGlassFailed"))
     }
   }
+
+  const endBreakGlass = async (grantId: string) => {
+    if (!context || !session.collaboration) return
+    try {
+      const { orgId, sessionId } = session.collaboration
+      await context.client.revokeSessionBreakGlassGrant(orgId, sessionId, grantId)
+      if (breakGlassEventsGrantId === grantId) {
+        setBreakGlassEvents([])
+        setBreakGlassEventsGrantId(null)
+      }
+      toast.success(t("breakGlassEnded"))
+      await load()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("breakGlassEndFailed"))
+    }
+  }
+
+  const openBreakGlassGrants = breakGlassGrants.filter(
+    (grant) => grant.revokedAt == null && grant.expiresAt > loadedAt
+  )
 
   const deleteSharedConversation = async () => {
     if (!context || !session.collaboration || !remote) return
@@ -1176,6 +1219,28 @@ export function SharedSessionPanel({
                     >
                       {t("breakGlassAction")}
                     </Button>
+                    {openBreakGlassGrants.length ? (
+                      <ul className="space-y-1" aria-label={t("breakGlassOpenGrants")}>
+                        {openBreakGlassGrants.map((grant) => (
+                          <li key={grant.id} className="flex items-center gap-2 text-xs">
+                            <span className="flex-1">
+                              {t("breakGlassOpenUntil", {
+                                user: grant.grantedToUserId,
+                                date: new Date(grant.expiresAt).toLocaleString(),
+                              })}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              aria-label={t("breakGlassEndLabel", { user: grant.grantedToUserId })}
+                              onClick={() => void endBreakGlass(grant.id)}
+                            >
+                              {t("breakGlassEnd")}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                     {breakGlassEvents.length ? (
                       <div className="max-h-64 space-y-2 overflow-auto" aria-label={t("rawEvents")}>
                         {breakGlassEvents.map((event) => (

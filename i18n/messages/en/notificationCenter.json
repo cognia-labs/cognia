@@ -47,6 +47,8 @@
   "collab": {
     "approvalRequestedFallback": "A run in a shared conversation is waiting for you.",
     "approvalRequestedTitle": "{actor} needs your approval",
+    "breakGlassReadFallback": "An organization administrator opened a conversation you are in with emergency access. It is in the audit.",
+    "breakGlassReadTitle": "{actor} read a shared conversation under emergency access",
     "genericTitle": "{actor} sent you a notification",
     "invitedBody": "Open it to accept or decline the invitation.",
     "invitedTitle": "{actor} invited you to a shared conversation",

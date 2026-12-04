@@ -19,6 +19,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 import { toast } from "sonner"
 import { CollabError, type CollabInvitation } from "@/lib/collab/client"
 
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { getNativeSelect } from "@/lib/testing/select-option"
+
 import { WorkspaceInvitations, invitationStatus } from "./workspace-invitations"
 
 const NOW = 1_000_000
@@ -36,12 +39,24 @@ function invitation(overrides: Partial<CollabInvitation> = {}): CollabInvitation
   }
 }
 
-function adminStub(rows: CollabInvitation[] = [invitation()]) {
+function contextFor(orgId = "org_acme", userId = "usr_ada"): CurrentCollabContext {
+  return {
+    localAccountId: "acct_a",
+    orgId,
+    userId,
+    client: { baseUrl: "https://collab.test" } as unknown as CurrentCollabContext["client"],
+  }
+}
+
+function adminStub(rows: CollabInvitation[] = [invitation()], canManageOrg = false) {
   return {
     status: "ready" as const,
     canManageWorkspace: true,
+    canManageOrg,
     busy: false,
-    listInvitations: jest.fn(async () => rows),
+    context: contextFor(),
+    workspaceId: "proj_1",
+    listInvitations: jest.fn(async (_query?: unknown) => rows),
     revokeInvitation: jest.fn(async (id: string) => invitation({ id, revokedAt: NOW })),
   }
 }
@@ -127,6 +142,140 @@ describe("WorkspaceInvitations", () => {
     expect(await screen.findByTestId("workspace-invitations-error")).toHaveTextContent(
       "errors.forbidden"
     )
+  })
+
+  /** F37: the filters go to the server, which narrows before it pages. */
+  it("asks for this workspace's pending invitations first, and an org manager may widen it", async () => {
+    const admin = adminStub([invitation()], true)
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    await screen.findByTestId("workspace-invitation-inv_1")
+    expect(admin.listInvitations).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        state: "pending",
+        workspaceId: "proj_1",
+        createdBy: undefined,
+        limit: 50,
+      })
+    )
+    fireEvent.change(getNativeSelect(screen.getByTestId("workspace-invitations-scope")), {
+      target: { value: "org" },
+    })
+    await waitFor(() =>
+      expect(admin.listInvitations).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state: "pending", workspaceId: undefined })
+      )
+    )
+    fireEvent.change(getNativeSelect(screen.getByTestId("workspace-invitations-state")), {
+      target: { value: "all" },
+    })
+    await waitFor(() =>
+      expect(admin.listInvitations).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state: undefined, workspaceId: undefined })
+      )
+    )
+    fireEvent.click(screen.getByTestId("workspace-invitations-mine"))
+    await waitFor(() =>
+      expect(admin.listInvitations).toHaveBeenLastCalledWith(
+        expect.objectContaining({ createdBy: "usr_ada" })
+      )
+    )
+  })
+
+  it("offers a maintainer no org-wide filters, and names each invitation's target", async () => {
+    const admin = adminStub([
+      invitation(),
+      invitation({ id: "inv_other", workspaceId: "proj_9" }),
+      invitation({
+        id: "inv_org",
+        workspaceId: undefined,
+        orgRole: "member",
+        workspaceRole: undefined,
+      }),
+    ])
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    expect(await screen.findByTestId("workspace-invitation-inv_1")).toHaveTextContent(
+      "invitations.targetThisWorkspace"
+    )
+    expect(screen.getByTestId("workspace-invitation-inv_other")).toHaveTextContent(
+      "invitations.targetWorkspace(proj_9)"
+    )
+    expect(screen.getByTestId("workspace-invitation-inv_org")).toHaveTextContent(
+      "invitations.targetOrg"
+    )
+    expect(screen.queryByTestId("workspace-invitations-scope")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-invitations-mine")).not.toBeInTheDocument()
+  })
+
+  it("pages on from the last row until a short page says nothing older matches", async () => {
+    const first = Array.from({ length: 50 }, (_, index) =>
+      invitation({ id: `inv_${index}`, createdAt: NOW - index })
+    )
+    const admin = adminStub(first)
+    admin.listInvitations
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce([invitation({ id: "inv_old", createdAt: 5 })])
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    fireEvent.click(await screen.findByTestId("workspace-invitations-more"))
+    expect(await screen.findByTestId("workspace-invitation-inv_old")).toBeInTheDocument()
+    expect(admin.listInvitations).toHaveBeenLastCalledWith(
+      expect.objectContaining({ before: { createdAt: NOW - 49, id: "inv_49" } })
+    )
+    expect(screen.getByTestId("workspace-invitation-inv_0")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-invitations-more")).not.toBeInTheDocument()
+  })
+
+  /** F17: an answer belongs to the org and person it was asked for. */
+  it("hides the old org's rows at once and drops its late answer after a switch", async () => {
+    let releaseOld: (rows: CollabInvitation[]) => void = () => {}
+    const admin = adminStub()
+    admin.listInvitations.mockImplementationOnce(
+      () => new Promise<CollabInvitation[]>((resolve) => (releaseOld = resolve))
+    )
+    const { rerender } = render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    await waitFor(() => expect(admin.listInvitations).toHaveBeenCalledTimes(1))
+
+    // The person switches org before the first answer arrives.
+    const switched = {
+      ...admin,
+      context: contextFor("org_beta"),
+      listInvitations: jest.fn(async () => [invitation({ id: "inv_beta", orgId: "org_beta" })]),
+    }
+    rerender(<WorkspaceInvitations admin={switched} now={() => NOW} />)
+    expect(await screen.findByTestId("workspace-invitation-inv_beta")).toBeInTheDocument()
+    // The old org's answer lands late and is dropped.
+    releaseOld([invitation({ id: "inv_acme_secret" })])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByTestId("workspace-invitation-inv_acme_secret")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-invitation-inv_beta")).toBeInTheDocument()
+
+    // A user switch in the same org hides what was shown until it is re-read.
+    let releaseUser: (rows: CollabInvitation[]) => void = () => {}
+    const otherUser = {
+      ...switched,
+      context: contextFor("org_beta", "usr_bob"),
+      listInvitations: jest.fn(
+        () => new Promise<CollabInvitation[]>((resolve) => (releaseUser = resolve))
+      ),
+    }
+    rerender(<WorkspaceInvitations admin={otherUser} now={() => NOW} />)
+    expect(screen.queryByTestId("workspace-invitation-inv_beta")).not.toBeInTheDocument()
+    await waitFor(() => expect(otherUser.listInvitations).toHaveBeenCalled())
+    releaseUser([])
+    expect(await screen.findByTestId("workspace-invitations-empty")).toBeInTheDocument()
+  })
+
+  it("asks again when the window comes back", async () => {
+    const admin = adminStub()
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    await screen.findByTestId("workspace-invitation-inv_1")
+    const before = admin.listInvitations.mock.calls.length
+    fireEvent(window, new Event("focus"))
+    await waitFor(() => expect(admin.listInvitations.mock.calls.length).toBe(before + 1))
   })
 
   it("says when there is nothing", async () => {
