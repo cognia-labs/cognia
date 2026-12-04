@@ -17299,6 +17299,22 @@
         "trial": "正在确认 {version} 版本是否正常，不正常将退回 {from}。",
         "waiting-for-idle": "主机空闲后将安装 {version} 版本。"
       },
+      "refusal": {
+        "provenance_mismatch": "更新被拒绝：该版本镜像的构建记录（来源证明）没有表明它由 Cognia 的发布工作流从该版本的提交构建。",
+        "provenance_missing": "更新被拒绝：镜像仓库中没有该版本镜像的构建记录（来源证明），主机无法确认它由 Cognia 的发布工作流构建。丢弃镜像证明的镜像站会导致这种情况。"
+      },
+      "refusalDetail": "详情：{error}",
+      "scan": {
+        "severity": {
+          "critical": "严重",
+          "high": "高危",
+          "low": "低危",
+          "medium": "中危"
+        },
+        "summary": "已于 {when} 使用 {scanner} 扫描已知漏洞：严重 {critical} 个，高危 {high} 个，中危 {medium} 个，低危 {low} 个。",
+        "threshold": "存在{severity}及以上漏洞的版本不会发布，除非每个漏洞都已豁免。",
+        "waived": "已豁免 {id}，有效期至 {expires}：{reason}"
+      },
       "title": "主机更新",
       "unmanaged": {
         "desktop-app": "这台主机是 Cognia 桌面应用，它通过自己的更新中心更新。",

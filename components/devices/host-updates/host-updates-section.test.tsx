@@ -145,6 +145,59 @@ describe("HostUpdatesSection", () => {
     )
   })
 
+  it("shows the vulnerability scan an image release was signed with", async () => {
+    renderSection(
+      status({
+        install: "compose",
+        available: {
+          version: "1.5.0",
+          criticality: "routine",
+          vulnerabilityScan: {
+            scannedAt: "2026-12-01T00:00:00Z",
+            scanner: "grype 0.87.0",
+            failOn: "high",
+            findings: { critical: 0, high: 1, medium: 2, low: 3, unknown: 0 },
+            waivers: [
+              {
+                id: "CVE-2026-0001",
+                reason: "the vulnerable code is not built",
+                expires: "2027-01-01",
+              },
+            ],
+          },
+        },
+      })
+    )
+    const scan = await screen.findByTestId("host-updates-scan")
+    expect(scan).toHaveTextContent("grype 0.87.0")
+    expect(scan).toHaveTextContent("0 critical, 1 high, 2 medium, 3 low")
+    expect(scan).toHaveTextContent("Releases with high or worse vulnerabilities")
+    expect(screen.getByTestId("host-updates-scan-waiver")).toHaveTextContent(
+      "Waived CVE-2026-0001 until 2027-01-01: the vulnerable code is not built"
+    )
+  })
+
+  it("shows no scan for a release that has none", async () => {
+    renderSection(status())
+    await screen.findByTestId("host-updates-phase")
+    expect(screen.queryByTestId("host-updates-scan")).toBeNull()
+  })
+
+  it("explains a refusal over the image's build provenance in its own words", async () => {
+    renderSection(
+      status({
+        install: "compose",
+        lastError:
+          "the deploy agent refused: provenance_mismatch: it was built from 0000, not the release's 3f2a",
+        lastErrorCode: "provenance_mismatch",
+      })
+    )
+    const error = await screen.findByTestId("host-updates-error")
+    expect(error).toHaveAttribute("data-code", "provenance_mismatch")
+    expect(error).toHaveTextContent("does not say that Cognia's release workflow built it")
+    expect(error).toHaveTextContent("Details: the deploy agent refused: provenance_mismatch")
+  })
+
   it("names a host from before self-update", async () => {
     const tooOld = async (): Promise<HostUpdateStatus> => {
       throw new HostUpdateUnsupportedError()

@@ -61,6 +61,30 @@ export interface HostUpdateOutcome {
   atMs: number
 }
 
+/**
+ * The release-time vulnerability admission the signer recorded for an image
+ * release (ADR-0265 §3). The host never scans; it shows what was signed.
+ */
+export interface HostUpdateVulnerabilityScan {
+  /** RFC 3339. */
+  scannedAt: string
+  /** The scanner and its version (`grype 0.87.0`). */
+  scanner: string
+  /** The lowest severity that keeps a release from being published. */
+  failOn: "critical" | "high" | "medium" | "low"
+  /** Distinct vulnerabilities per severity, waived ones included. */
+  findings: { critical: number; high: number; medium: number; low: number; unknown: number }
+  /** The vulnerabilities at or above `failOn` the release accepted. */
+  waivers: { id: string; reason: string; expires: string }[]
+}
+
+/**
+ * A refusal this device explains in its own words: the release image's build
+ * provenance is not attached, or does not name the release workflow and the
+ * release's commit (ADR-0265 §2).
+ */
+export type HostUpdateErrorCode = "provenance_missing" | "provenance_mismatch"
+
 /** `host_update_status`, as `crates/cognia-companion/src/host_update` sends it. */
 export interface HostUpdateStatus {
   install: "native" | "compose" | "unmanaged"
@@ -76,11 +100,14 @@ export interface HostUpdateStatus {
     criticality: string
     releasedAt?: string
     releaseNotes?: string
+    vulnerabilityScan?: HostUpdateVulnerabilityScan
   }
   installRequested: boolean
   waitingFor?: HostUpdateIdleReport
   lastCheckedAt?: number
   lastError?: string
+  /** Set when `lastError` is a refusal with a stable code. */
+  lastErrorCode?: HostUpdateErrorCode
   lastOutcome?: HostUpdateOutcome
   trial?: { from: string; to: string; deadlineMs: number }
 }

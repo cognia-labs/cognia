@@ -17299,6 +17299,22 @@
         "trial": "Checking that version {version} is healthy. It goes back to {from} if not.",
         "waiting-for-idle": "Version {version} will install once the host is idle."
       },
+      "refusal": {
+        "provenance_mismatch": "The update was refused: the build record (provenance) of this release's image does not say that Cognia's release workflow built it from the release's commit.",
+        "provenance_missing": "The update was refused: the registry holds no build record (provenance) for this release's image, so the host cannot tell that Cognia's release workflow built it. A registry mirror that drops image attestations causes this."
+      },
+      "refusalDetail": "Details: {error}",
+      "scan": {
+        "severity": {
+          "critical": "critical",
+          "high": "high",
+          "low": "low",
+          "medium": "medium"
+        },
+        "summary": "Scanned for known vulnerabilities on {when} with {scanner}: {critical} critical, {high} high, {medium} medium, {low} low.",
+        "threshold": "Releases with {severity} or worse vulnerabilities are not published unless each one is waived.",
+        "waived": "Waived {id} until {expires}: {reason}"
+      },
       "title": "Host updates",
       "unmanaged": {
         "desktop-app": "This host is the Cognia desktop app. It updates from its own Update Center.",

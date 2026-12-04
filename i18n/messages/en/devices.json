@@ -993,7 +993,23 @@
     "lastChecked": "Last checked {when}",
     "lastError": "The last check failed: {error}",
     "installRequested": "The host will update as soon as it can.",
-    "actionFailed": "The host did not take that: {error}"
+    "actionFailed": "The host did not take that: {error}",
+    "refusal": {
+      "provenance_missing": "The update was refused: the registry holds no build record (provenance) for this release's image, so the host cannot tell that Cognia's release workflow built it. A registry mirror that drops image attestations causes this.",
+      "provenance_mismatch": "The update was refused: the build record (provenance) of this release's image does not say that Cognia's release workflow built it from the release's commit."
+    },
+    "refusalDetail": "Details: {error}",
+    "scan": {
+      "summary": "Scanned for known vulnerabilities on {when} with {scanner}: {critical} critical, {high} high, {medium} medium, {low} low.",
+      "threshold": "Releases with {severity} or worse vulnerabilities are not published unless each one is waived.",
+      "waived": "Waived {id} until {expires}: {reason}",
+      "severity": {
+        "critical": "critical",
+        "high": "high",
+        "medium": "medium",
+        "low": "low"
+      }
+    }
   },
   "remoteDesktop": {
     "title": "Remote desktops",

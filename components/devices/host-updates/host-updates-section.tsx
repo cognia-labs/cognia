@@ -14,6 +14,9 @@
  *  * **A host that cannot update itself says why**: the desktop app, an
  *    unpacked archive, a process outside its OS service, or a Compose host
  *    without a deploy agent; a host from before self-update says so too.
+ *  * **What was signed, shown as signed**: an image release's vulnerability
+ *    scan, and a refusal because its build provenance does not check out
+ *    (ADR-0265), in this device's own words.
  */
 
 import { ArrowUpCircleIcon, RotateCwIcon } from "lucide-react"
@@ -39,6 +42,7 @@ import {
   type HostUpdateChannel,
   type HostUpdateIdleReport,
   type HostUpdateStatus,
+  type HostUpdateVulnerabilityScan,
 } from "@/lib/remote-host/host-update"
 
 import { DeviceSection } from "../device-section"
@@ -63,6 +67,46 @@ export function waitingReasons(t: Translate, report: HostUpdateIdleReport): stri
   if (report.adminLeases > 0) reasons.push(t("waitingFor.adminLeases"))
   if (report.brainUnavailable) reasons.push(t("waitingFor.brainUnavailable"))
   return reasons
+}
+
+type Format = ReturnType<typeof useFormatter>
+
+/**
+ * What the release's signer found when it scanned the image (ADR-0265 §3):
+ * the counts, the threshold, and every vulnerability it accepted and why.
+ */
+function ScanSummary({
+  t,
+  format,
+  scan,
+}: {
+  t: Translate
+  format: Format
+  scan: HostUpdateVulnerabilityScan
+}) {
+  const when = Date.parse(scan.scannedAt)
+  return (
+    <div className="space-y-0.5 text-xs text-muted-foreground" data-testid="host-updates-scan">
+      <p>
+        {t("scan.summary", {
+          when: Number.isNaN(when)
+            ? scan.scannedAt
+            : format.dateTime(when, { dateStyle: "medium" }),
+          scanner: scan.scanner,
+          critical: scan.findings.critical,
+          high: scan.findings.high,
+          medium: scan.findings.medium,
+          low: scan.findings.low,
+        })}
+      </p>
+      <p>{t("scan.threshold", { severity: t(`scan.severity.${scan.failOn}`) })}</p>
+      {scan.waivers.map((waiver) => (
+        <p key={waiver.id} data-testid="host-updates-scan-waiver">
+          {t("scan.waived", { id: waiver.id, expires: waiver.expires, reason: waiver.reason })}
+        </p>
+      ))}
+    </div>
+  )
 }
 
 function phaseLine(t: Translate, status: HostUpdateStatus): string {
@@ -165,7 +209,21 @@ export function HostUpdatesSection({ row, deps }: { row: DeviceRow; deps?: UseHo
                   })}
                 </p>
               ) : null}
-              {status.lastError ? (
+              {status.available?.vulnerabilityScan ? (
+                <ScanSummary t={t} format={format} scan={status.available.vulnerabilityScan} />
+              ) : null}
+              {status.lastError && status.lastErrorCode ? (
+                <div
+                  className="space-y-0.5"
+                  data-testid="host-updates-error"
+                  data-code={status.lastErrorCode}
+                >
+                  <p className="text-destructive">{t(`refusal.${status.lastErrorCode}`)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {t("refusalDetail", { error: status.lastError })}
+                  </p>
+                </div>
+              ) : status.lastError ? (
                 <p className="text-destructive" data-testid="host-updates-error">
                   {t("lastError", { error: status.lastError })}
                 </p>
