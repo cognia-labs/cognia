@@ -159,10 +159,51 @@ describe("useOrgCapabilities", () => {
     expect(result.current.status === "ready" && result.current.capabilities.orgId).toBe("org_b")
   })
 
-  it("keeps a cached answer on screen when a refresh fails", async () => {
+  it("keeps a cached answer on screen when a refresh fails, marked stale with when it was confirmed (F07)", async () => {
+    let clock = 5_000
     let fail = false
     const fetch = jest.fn(async () => {
       if (fail) throw new Error("offline")
+      return ready("org_a", "ws_1")
+    })
+    const deps: UseOrgCapabilitiesDeps = {
+      resolveContext: async () => contextFor("org_a"),
+      fetch,
+      now: () => clock,
+    }
+    const { result } = renderHook(() => useOrgCapabilities("ws_1", deps))
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(result.current).toMatchObject({ confirmedAt: 5_000, refreshError: null })
+
+    fail = true
+    clock = 9_000
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current).toMatchObject({ refreshError: "offline" }))
+    expect(result.current).toMatchObject({ status: "ready", confirmedAt: 5_000 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    // Another subscriber sees the same stale mark and asks again even though
+    // the cached answer is still within the fresh window.
+    const other = renderHook(() => useOrgCapabilities("ws_1", deps))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(other.result.current).toMatchObject({ refreshError: "offline" }))
+
+    // The next success clears the mark and moves the confirmation time.
+    fail = false
+    clock = 12_000
+    act(() => result.current.refresh())
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ confirmedAt: 12_000, refreshError: null })
+    )
+  })
+
+  it.each([
+    [403, { status: "error", message: "org suspended" }],
+    [401, { status: "unavailable", reason: "not-signed-in" }],
+  ])("drops a cached answer when a refresh is refused with %s (F07)", async (status, expected) => {
+    let refuse = false
+    const fetch = jest.fn(async () => {
+      if (refuse) throw new CollabError(status, status === 403 ? "org suspended" : "signed out")
       return ready("org_a", "ws_1")
     })
     const deps: UseOrgCapabilitiesDeps = {
@@ -172,10 +213,14 @@ describe("useOrgCapabilities", () => {
     const { result } = renderHook(() => useOrgCapabilities("ws_1", deps))
     await waitFor(() => expect(result.current.status).toBe("ready"))
 
-    fail = true
+    refuse = true
     act(() => result.current.refresh())
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    expect(result.current.status).toBe("ready")
+    await waitFor(() => expect(result.current).toMatchObject(expected))
+
+    // Nothing cached survives: a fresh mount does not paint the old answer.
+    const fresh = renderHook(() => useOrgCapabilities("ws_1", deps))
+    await waitFor(() => expect(fresh.result.current).toMatchObject(expected))
+    expect(fresh.result.current.status).not.toBe("ready")
   })
 
   it("does not repopulate cache with a late stale response after scope invalidation (A02 sibling)", async () => {

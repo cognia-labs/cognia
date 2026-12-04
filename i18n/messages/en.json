@@ -77153,6 +77153,7 @@
   "workspace": {
     "access": {
       "actionsHeading": "What you can do",
+      "confirmed": "Last confirmed",
       "featuresHeading": "Shared features",
       "guest": "Guest",
       "loading": "Checking your access…",
@@ -77160,6 +77161,7 @@
       "none": "None",
       "orgRole": "Organization role",
       "refresh": "Refresh access",
+      "stale": "Couldn't recheck your access ({message}). This is what the server said {time}; it may have changed since.",
       "title": "Your access",
       "unavailable": {
         "error": "Access could not be checked: {message}",

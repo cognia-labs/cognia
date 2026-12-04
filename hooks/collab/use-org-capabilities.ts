@@ -16,6 +16,16 @@
  * into the new org's view, so every result is applied only if the scope it was
  * asked for is still the current one, and the cache is keyed by the full scope.
  *
+ * # A failed refresh is shown, not hidden
+ *
+ * A refresh that fails for a transient reason (offline, a 5xx) keeps the last
+ * answer on screen, but marked: `confirmedAt` says when the server last said
+ * so, and `refreshError` says that the recheck failed. Painting an hours-old
+ * answer as plainly `ready` is how a revoked person keeps seeing controls they
+ * no longer hold. A refusal that IS an answer (401 signed out, 403 not in the
+ * org or the org suspended) drops the cached answer at once: keeping it would
+ * be exactly the stale authorization this hook must not show.
+ *
  * # In memory only
  *
  * Nothing is written to Dexie. A persisted copy would outlive a revocation on
@@ -44,7 +54,14 @@ export type OrgCapabilitiesView =
   | { status: "unavailable"; reason: "not-configured" | "not-signed-in" }
   | { status: "hidden" }
   | { status: "error"; message: string }
-  | { status: "ready"; capabilities: OrgCapabilities }
+  | {
+      status: "ready"
+      capabilities: OrgCapabilities
+      /** When this client last heard this answer from the server. */
+      confirmedAt: number
+      /** The last recheck failed for a transient reason; the answer may be stale. */
+      refreshError: string | null
+    }
 
 export interface UseOrgCapabilitiesDeps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
@@ -54,8 +71,11 @@ export interface UseOrgCapabilitiesDeps {
 }
 
 interface CacheEntry {
+  /** When the server last confirmed `result`. */
   at: number
   result: OrgCapabilitiesResult
+  /** Set while the latest recheck failed transiently; cleared by the next success. */
+  refreshError?: string
 }
 
 const cache = new Map<string, CacheEntry>()
@@ -85,17 +105,35 @@ function scopeKey(context: CurrentCollabContext, workspaceId: string | null): st
   ].join("|")
 }
 
-function viewOf(result: OrgCapabilitiesResult): OrgCapabilitiesView {
-  return result.status === "ready"
-    ? { status: "ready", capabilities: result.capabilities }
-    : { status: result.status }
+function viewOf(entry: CacheEntry): OrgCapabilitiesView {
+  return entry.result.status === "ready"
+    ? {
+        status: "ready",
+        capabilities: entry.result.capabilities,
+        confirmedAt: entry.at,
+        refreshError: entry.refreshError ?? null,
+      }
+    : { status: entry.result.status }
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+/**
+ * A refusal the server meant: signed out (401), or no standing in this org at
+ * all, including a suspended org (403). Unlike a dropped connection, it is the
+ * answer, and a cached `ready` must not outlive it.
+ */
+function isAuthoritativeRefusal(cause: unknown): boolean {
+  return cause instanceof CollabError && (cause.status === 401 || cause.status === 403)
 }
 
 function failureView(cause: unknown): OrgCapabilitiesView {
   if (cause instanceof CollabError && cause.status === 401) {
     return { status: "unavailable", reason: "not-signed-in" }
   }
-  return { status: "error", message: cause instanceof Error ? cause.message : String(cause) }
+  return { status: "error", message: messageOf(cause) }
 }
 
 export function useOrgCapabilities(
@@ -162,9 +200,12 @@ export function useOrgCapabilities(
       const key = scopeKey(context, workspace)
       const cached = cache.get(key)
       if (cached) {
-        // Show what is known at once; only skip the request while it is fresh.
-        apply(viewOf(cached.result))
-        if (!forced && now() - cached.at < ORG_CAPABILITIES_FRESH_MS) return
+        // Show what is known at once; only skip the request while it is fresh
+        // and the last recheck did not fail.
+        apply(viewOf(cached))
+        if (!forced && !cached.refreshError && now() - cached.at < ORG_CAPABILITIES_FRESH_MS) {
+          return
+        }
       }
       const myEpoch = cacheEpoch
       let pending = inflight.get(key)
@@ -182,14 +223,26 @@ export function useOrgCapabilities(
       }
       try {
         const result = await pending
-        if (myEpoch === cacheEpoch) {
-          cache.set(key, { at: now(), result })
-        }
-        apply(viewOf(result))
+        const entry: CacheEntry = { at: now(), result }
+        if (myEpoch === cacheEpoch) cache.set(key, entry)
+        apply(viewOf(entry))
       } catch (cause) {
-        // A refresh that fails keeps a cached answer on screen rather than
-        // replacing it with an error; the next tick tries again.
-        if (!cached) apply(failureView(cause))
+        const current = myEpoch === cacheEpoch ? cache.get(key) : undefined
+        if (isAuthoritativeRefusal(cause)) {
+          // The server answered "no": whatever was cached is no longer true.
+          if (current) cache.delete(key)
+          apply(failureView(cause))
+          return
+        }
+        if (!current) {
+          apply(failureView(cause))
+          return
+        }
+        // Transient: keep the last confirmed answer on screen, marked stale,
+        // and try again on the next tick.
+        const stale: CacheEntry = { ...current, refreshError: messageOf(cause) }
+        cache.set(key, stale)
+        apply(viewOf(stale))
       }
     })()
 

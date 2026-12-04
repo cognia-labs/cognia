@@ -12,14 +12,20 @@
  * next step. The server already decided which; this card says it, in the
  * reader's locale, instead of greying a button with no explanation.
  *
+ * # When the server said so
+ *
+ * The card says when the server last confirmed the answer, and says so loudly
+ * when the latest recheck failed: an answer kept on screen across a failed
+ * refresh is the last known state, not the current one (F07).
+ *
  * # Mirror only
  *
  * Nothing here gates anything. Every write is decided by the server again on
  * its own request (`lib/collab/capabilities.ts`).
  */
 
-import { useTranslations } from "next-intl"
-import { RefreshCwIcon, ShieldCheckIcon } from "lucide-react"
+import { useFormatter, useNow, useTranslations } from "next-intl"
+import { RefreshCwIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react"
 
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Badge } from "@/components/ui/badge"
@@ -54,6 +60,9 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
   const tWorkspaceRole = useTranslations("workspace.members.role")
   const tOrgRole = useTranslations("account.identity.roleName")
   const view = useOrgCapabilities(workspaceId, deps)
+  const format = useFormatter()
+  // Re-render once a minute so "confirmed 2 minutes ago" keeps telling the truth.
+  const now = useNow({ updateInterval: 60_000 })
 
   if (!workspaceId) return null
 
@@ -97,6 +106,21 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
           </div>
         ) : view.status === "ready" ? (
           <>
+            {view.refreshError ? (
+              <p
+                role="status"
+                className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-amber-700 dark:text-amber-400"
+                data-testid="workspace-access-stale"
+              >
+                <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                <span>
+                  {t("stale", {
+                    message: view.refreshError,
+                    time: format.relativeTime(new Date(view.confirmedAt), now),
+                  })}
+                </span>
+              </p>
+            ) : null}
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
               <dt className="text-muted-foreground">{t("orgRole")}</dt>
               <dd data-testid="workspace-access-org-role">
@@ -114,6 +138,12 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
                 {view.capabilities.standing.via === "org-admin" ? (
                   <span className="text-muted-foreground"> · {t("viaOrgAdmin")}</span>
                 ) : null}
+              </dd>
+              <dt className="text-muted-foreground">{t("confirmed")}</dt>
+              <dd data-testid="workspace-access-confirmed">
+                <time dateTime={new Date(view.confirmedAt).toISOString()}>
+                  {format.relativeTime(new Date(view.confirmedAt), now)}
+                </time>
               </dd>
             </dl>
 

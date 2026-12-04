@@ -77153,6 +77153,7 @@
   "workspace": {
     "access": {
       "actionsHeading": "可执行的操作",
+      "confirmed": "最近确认",
       "featuresHeading": "共享功能",
       "guest": "访客",
       "loading": "正在检查权限…",
@@ -77160,6 +77161,7 @@
       "none": "无",
       "orgRole": "组织角色",
       "refresh": "刷新权限",
+      "stale": "无法重新检查权限（{message}）。以下是服务器{time}给出的结果，之后可能已有变化。",
       "title": "我的权限",
       "unavailable": {
         "error": "无法检查权限：{message}",

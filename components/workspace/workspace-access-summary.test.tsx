@@ -19,6 +19,11 @@ import {
 jest.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) =>
     `${namespace}.${key}${values ? `:${Object.values(values).join(",")}` : ""}`,
+  useFormatter: () => ({
+    relativeTime: (date: Date, now: Date) =>
+      `${Math.round((now.getTime() - date.getTime()) / 60_000)}m-ago`,
+  }),
+  useNow: () => new Date(10 * 60_000),
 }))
 
 let view: Record<string, unknown> = { status: "loading" }
@@ -52,6 +57,8 @@ function readyView() {
       },
       { orgId: "org_a", workspaceId: "ws_1" }
     ),
+    confirmedAt: 7 * 60_000,
+    refreshError: null as string | null,
   }
 }
 
@@ -100,6 +107,25 @@ describe("WorkspaceAccessSummary", () => {
     // An available feature carries no reason line.
     expect(screen.getByTestId("workspace-access-feature-shared-chat")).not.toHaveTextContent(
       "collabCapabilities.reason"
+    )
+  })
+
+  it("says when the server last confirmed the answer, and nothing stale while rechecks succeed (F07)", () => {
+    view = readyView()
+    render(<WorkspaceAccessSummary workspaceId="ws_1" />)
+    expect(screen.getByTestId("workspace-access-confirmed")).toHaveTextContent("3m-ago")
+    expect(screen.queryByTestId("workspace-access-stale")).not.toBeInTheDocument()
+  })
+
+  it("marks a kept answer stale when the latest recheck failed (F07)", () => {
+    view = { ...readyView(), refreshError: "offline" }
+    render(<WorkspaceAccessSummary workspaceId="ws_1" />)
+    const stale = screen.getByTestId("workspace-access-stale")
+    expect(stale).toHaveAttribute("role", "status")
+    expect(stale).toHaveTextContent("workspace.access.stale:offline,3m-ago")
+    // The answer itself stays readable underneath.
+    expect(screen.getByTestId("workspace-access-org-role")).toHaveTextContent(
+      "account.identity.roleName.admin"
     )
   })
 
