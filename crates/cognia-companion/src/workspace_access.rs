@@ -32,8 +32,9 @@ use std::time::Duration;
 
 use axum::{http::StatusCode, Json};
 use cognia_environment::approval::ApprovalAuthority;
-use cognia_tenant_auth::membership::{allows_capability, EffectiveWorkspaceAccess};
-use cognia_tenant_auth::{OrgId, UserId, WorkspaceCapability};
+use cognia_tenant_auth::actions::Action;
+use cognia_tenant_auth::membership::EffectiveWorkspaceAccess;
+use cognia_tenant_auth::{OrgId, UserId};
 use serde::Deserialize;
 
 use super::deployment::{deployment_mode, DeploymentMode};
@@ -226,12 +227,13 @@ impl CollabServiceConfig {
     }
 }
 
-/// What `user_id` may do in `workspace_id`, or `None` for no access at all.
+/// What `user_id` may do in `workspace_id`: the plane's resolved access and
+/// the action preset it derived from the same standing.
 pub async fn workspace_access(
     org_id: &str,
     workspace_id: &str,
     user_id: &str,
-) -> Result<Option<EffectiveWorkspaceAccess>, WorkspaceAccessError> {
+) -> Result<WorkspaceStanding, WorkspaceAccessError> {
     let config = CollabServiceConfig::from_env().ok_or(WorkspaceAccessError::NotConfigured)?;
     workspace_access_with(&config, org_id, workspace_id, user_id).await
 }
@@ -243,7 +245,7 @@ pub async fn workspace_access_with(
     org_id: &str,
     workspace_id: &str,
     user_id: &str,
-) -> Result<Option<EffectiveWorkspaceAccess>, WorkspaceAccessError> {
+) -> Result<WorkspaceStanding, WorkspaceAccessError> {
     let endpoint = access_endpoint(&config.base_url, org_id, workspace_id, user_id)?;
     let client = collab_client(&endpoint)?;
     let response = client
@@ -269,19 +271,41 @@ pub async fn workspace_access_with(
         .bytes()
         .await
         .map_err(|error| WorkspaceAccessError::Unreachable(error.to_string()))?;
-    parse_access(&body)
+    parse_workspace_standing(&body)
 }
 
-#[derive(Debug, Deserialize)]
+/// One person's standing in one workspace as the plane publishes it.
+///
+/// `actions` is the plane's `actions_for` preset (`cognia_tenant_auth::actions`)
+/// for the same two memberships `access` was resolved from, so a Host decision
+/// that names an action answers from the rule the plane's own routes, its
+/// capability list and its invitation issuer use — including the guest
+/// exclusions a bare capability comparison cannot see (F23).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WorkspaceAccessBody {
+pub struct WorkspaceStanding {
+    /// `None` when this person has no access at all.
     #[serde(default)]
-    access: Option<EffectiveWorkspaceAccess>,
+    pub access: Option<EffectiveWorkspaceAccess>,
+    /// Required: a plane answer without it is unreadable, never "no actions"
+    /// that a later reader could mistake for a complete preset. Kept as
+    /// strings so an action a newer plane adds does not make the whole answer
+    /// unreadable to this Host.
+    pub actions: Vec<String>,
 }
 
-fn parse_access(body: &[u8]) -> Result<Option<EffectiveWorkspaceAccess>, WorkspaceAccessError> {
-    serde_json::from_slice::<WorkspaceAccessBody>(body)
-        .map(|body| body.access)
+impl WorkspaceStanding {
+    /// Whether the plane granted `action` in this workspace.
+    pub fn allows(&self, action: Action) -> bool {
+        let Ok(serde_json::Value::String(wire)) = serde_json::to_value(action) else {
+            return false;
+        };
+        self.actions.iter().any(|granted| *granted == wire)
+    }
+}
+
+fn parse_workspace_standing(body: &[u8]) -> Result<WorkspaceStanding, WorkspaceAccessError> {
+    serde_json::from_slice::<WorkspaceStanding>(body)
         .map_err(|error| WorkspaceAccessError::Malformed(error.to_string()))
 }
 
@@ -508,19 +532,18 @@ fn parse_standing_actions(body: &[u8]) -> Result<Vec<String>, WorkspaceAccessErr
 
 /// Who may approve a repository-declared runtime environment (ADR-0182).
 ///
-/// `Manage` is the bar because that is exactly what a Workspace Maintainer
-/// holds and what an Org owner or admin traverses into — `resolve_workspace_access`
-/// already collapsed those two ladders into one capability, and re-deriving
-/// the roles here would put the rule in two places.
+/// The bar is the plane's `environment.manage` action, read from the preset
+/// it published for this person in this workspace rather than re-derived from
+/// the capability: `environment.manage` is Manage **and not a guest**, so a
+/// person who holds a Maintainer seat without Org membership may not approve,
+/// exactly as the plane's own governance refuses them (F23). Re-deriving it
+/// here from `access.capability` was the second rule that let them through.
 ///
 /// `host_owner` is the case the collaboration plane cannot see: on a
 /// single-tenant Host the owner principal is the authority, and there may be
 /// no plane at all.
-pub fn may_approve_environment(
-    access: Option<&EffectiveWorkspaceAccess>,
-    host_owner: bool,
-) -> bool {
-    host_owner || allows_capability(access, WorkspaceCapability::Manage)
+pub fn may_approve_environment(standing: Option<&WorkspaceStanding>, host_owner: bool) -> bool {
+    host_owner || standing.is_some_and(|standing| standing.allows(Action::EnvironmentManage))
 }
 
 // ---------------------------------------------------------------------------
@@ -635,7 +658,7 @@ pub async fn require_environment_authority(
             ))
         }
     };
-    let access = workspace_access(&org_id, workspace_id, &user_id)
+    let standing = workspace_access(&org_id, workspace_id, &user_id)
         .await
         .map_err(|error| {
             (
@@ -643,17 +666,19 @@ pub async fn require_environment_authority(
                 Json(RpcError::new(error.code(), format!("{name}: {error}"))),
             )
         })?;
-    if !(may_approve_environment(access.as_ref(), false)
-        || (!manage
-            && access.as_ref().is_some_and(|access| {
-                access.allows(cognia_tenant_auth::WorkspaceCapability::Read)
-            })))
+    // Reading an environment's records is `workspace.read` from the same
+    // preset; changing or approving one is `environment.manage`.
+    if !(may_approve_environment(Some(&standing), false)
+        || (!manage && standing.allows(Action::WorkspaceRead)))
     {
         return Err((
             StatusCode::FORBIDDEN,
             Json(RpcError::new(
                 "approval_authority_insufficient",
-                format!("{name}: approving a runtime environment needs workspace management"),
+                format!(
+                    "{name}: approving a runtime environment needs workspace management \
+                     as an organization member"
+                ),
             )),
         ));
     }
@@ -1033,45 +1058,72 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_access_key_reads_as_no_access() {
-        assert_eq!(parse_access(b"{}").unwrap(), None);
-        assert_eq!(parse_access(br#"{"access":null}"#).unwrap(), None);
-        let access = parse_access(
-            br#"{"access":{"role":"maintainer","capability":"manage","via":"org-admin","guest":false}}"#,
-        )
-        .unwrap()
-        .expect("an access object");
-        assert_eq!(access.role, WorkspaceRole::Maintainer);
-        assert_eq!(access.capability, WorkspaceCapability::Manage);
-        assert_eq!(access.via, WorkspaceAccessVia::OrgAdmin);
-        // A body that is not the shape this endpoint answers with is a
-        // refusal, never an empty access that would read as "no".
+    fn a_missing_access_key_reads_as_no_access_but_missing_actions_are_unreadable() {
+        let empty = parse_workspace_standing(br#"{"actions":[]}"#).unwrap();
+        assert_eq!(empty.access, None);
+        assert!(empty.actions.is_empty());
         assert_eq!(
-            parse_access(b"not json").unwrap_err().code(),
-            "approval_authority_unavailable"
+            parse_workspace_standing(br#"{"access":null,"actions":[]}"#).unwrap().access,
+            None
         );
+        let standing = parse_workspace_standing(
+            br#"{"access":{"role":"maintainer","capability":"manage","via":"org-admin","guest":false},
+                "orgRole":"admin","actions":["workspace.read","environment.manage","a.future.action"],
+                "features":[]}"#,
+        )
+        .unwrap();
+        let access = standing.access.clone().expect("an access object");
+        assert_eq!(access.role, WorkspaceRole::Maintainer);
+        assert_eq!(access.capability, cognia_tenant_auth::WorkspaceCapability::Manage);
+        assert_eq!(access.via, WorkspaceAccessVia::OrgAdmin);
+        // An action this build does not know is carried, not a parse failure.
+        assert!(standing.allows(Action::EnvironmentManage));
+        assert!(!standing.allows(Action::CredentialManage));
+        // A body that is not the shape this endpoint answers with is a
+        // refusal, never an empty preset that would read as "no" — and an
+        // answer without its preset is not that shape.
+        for body in [&b"not json"[..], b"{}", br#"{"access":null}"#] {
+            assert_eq!(
+                parse_workspace_standing(body).unwrap_err().code(),
+                "approval_authority_unavailable",
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    /// The standing the plane's internal access route publishes for these two
+    /// memberships (`internal_workspace_access`: `resolve_workspace_access` +
+    /// `actions_for`).
+    fn published(org: Option<OrgRole>, workspace: Option<WorkspaceRole>) -> WorkspaceStanding {
+        let actions = cognia_tenant_auth::actions::actions_for(org, workspace)
+            .into_iter()
+            .map(|action| match serde_json::to_value(action).unwrap() {
+                serde_json::Value::String(wire) => wire,
+                other => panic!("an action serializes as a string, got {other}"),
+            })
+            .collect();
+        WorkspaceStanding { access: resolve_workspace_access(org, workspace), actions }
     }
 
     /// The deny path is the point of this module: everyone below Maintainer
     /// is refused, including an ordinary Org member who happens to be in the
-    /// workspace.
+    /// workspace — and a guest holding a Maintainer seat, whom the plane's
+    /// `environment.manage` excludes (F23).
     #[test]
     fn only_workspace_management_or_the_host_owner_may_approve() {
-        let access = |org: Option<OrgRole>, workspace: Option<WorkspaceRole>| {
-            resolve_workspace_access(org, workspace)
-        };
         for (org, workspace) in [
             (Some(OrgRole::Owner), None),
             (Some(OrgRole::Admin), None),
             (Some(OrgRole::Member), Some(WorkspaceRole::Maintainer)),
-            (None, Some(WorkspaceRole::Maintainer)),
         ] {
             assert!(
-                may_approve_environment(access(org, workspace).as_ref(), false),
+                may_approve_environment(Some(&published(org, workspace)), false),
                 "{org:?}/{workspace:?}"
             );
         }
         for (org, workspace) in [
+            (None, Some(WorkspaceRole::Maintainer)),
             (Some(OrgRole::Member), Some(WorkspaceRole::Member)),
             (Some(OrgRole::Member), Some(WorkspaceRole::Viewer)),
             (None, Some(WorkspaceRole::Member)),
@@ -1079,12 +1131,28 @@ mod tests {
             (None, None),
         ] {
             assert!(
-                !may_approve_environment(access(org, workspace).as_ref(), false),
+                !may_approve_environment(Some(&published(org, workspace)), false),
                 "{org:?}/{workspace:?}"
             );
         }
         // No plane, no access — the single-tenant Host's owner principal.
         assert!(may_approve_environment(None, true));
+        assert!(!may_approve_environment(None, false));
+    }
+
+    /// The preset is the authority, not the capability beside it: a guest
+    /// Maintainer's access reads `manage`, and the Host still refuses because
+    /// the plane did not publish `environment.manage` for them.
+    #[test]
+    fn a_guest_maintainer_seat_reads_manage_but_may_not_approve() {
+        let guest = published(None, Some(WorkspaceRole::Maintainer));
+        let access = guest.access.clone().expect("a guest maintainer has access");
+        assert!(access.guest);
+        assert!(access.allows(cognia_tenant_auth::WorkspaceCapability::Manage));
+        assert!(!guest.allows(Action::EnvironmentManage));
+        assert!(!may_approve_environment(Some(&guest), false));
+        // Reading an environment's records stays open to them.
+        assert!(guest.allows(Action::WorkspaceRead));
     }
 
     /// `workspace_access` reads the process environment, which every other
