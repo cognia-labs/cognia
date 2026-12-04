@@ -325,3 +325,21 @@ describe("buildGrantRows under a suspended owner", () => {
     expect(after).toEqual(before)
   })
 })
+
+describe("buildGrantRows for a restricted device (ADR-0245 §1, A04)", () => {
+  it("draws every Host-level grant inert with the reason, whatever the tables say", () => {
+    const rows = buildGrantRows(evidence({ hostCapabilities: [...CONTROL], restricted: true }))
+    for (const row of rows) {
+      expect(row.available).toBe(false)
+      expect(row.state).toBe("denied")
+      expect(row.heldCapabilities).toEqual([])
+      expect(row.reasonKey).toBe("restrictedDevice")
+      expect(isGrantEnabled(row)).toBe(false)
+    }
+  })
+
+  it("lets revocation win, as it does for every other device", () => {
+    const rows = buildGrantRows(evidence({ restricted: true, revoked: true }))
+    expect(rowFor(rows, "control").reasonKey).toBe("deviceRevoked")
+  })
+})

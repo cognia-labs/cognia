@@ -115,6 +115,8 @@
     "appVersion": "App version",
     "serverVersion": "Server version",
     "role": "Role",
+    "deviceClass": "Pairing class",
+    "deviceClassRestricted": "Restricted — workspace grants only",
     "owner": "Belongs to",
     "ownerNone": "Unclaimed",
     "adminState": "State",
@@ -293,7 +295,8 @@
       "mirrorOnly": "From the local mirror — this host could not be asked.",
       "deviceRevoked": "Revoked devices hold nothing, whatever the local record still says.",
       "lockedUseUnavailable": "This grant has no enforcement point on this build, so it cannot be handed out.",
-      "ownerMismatch": "This device belongs to a different person than the one signed in here, so the host is not honouring its grants. Nothing was revoked — they take effect again for the person it belongs to."
+      "ownerMismatch": "This device belongs to a different person than the one signed in here, so the host is not honouring its grants. Nothing was revoked — they take effect again for the person it belongs to.",
+      "restrictedDevice": "Enrolled through a restricted invitation: this device holds no Host-level grant, and the Host refuses one. Its access is the workspace grants below."
     },
     "pause": "Pause",
     "resume": "Resume",
@@ -343,6 +346,10 @@
       "grantedToast": "Granted {capability} on {workspaceId}.",
       "revokedToast": "Revoked {capability} on {workspaceId}.",
       "dormant": "not in effect yet",
+      "stale": "not in effect: the workspace now names another folder",
+      "missing": "not in effect: this Host no longer has the workspace",
+      "regrant": "Grant again",
+      "regrantAria": "Grant {capability} again on {workspaceId}",
       "dormantOption": "{capability} (not in effect yet)",
       "capabilities": {
         "filesRead": "Read files",

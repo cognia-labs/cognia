@@ -353,6 +353,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             capabilities: vec!["host.admin".into()],
+            restricted: false,
         }];
         assert!(is_active_owner(&devices, "owner-a"));
         assert!(!is_active_owner(&devices, "worker-a"));

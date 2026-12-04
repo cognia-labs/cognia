@@ -2301,6 +2301,7 @@ mod tests {
                 "device-a",
                 "ws-a",
                 WorkspaceCapability::FilesWrite,
+                "dir-ws-a",
                 "owner",
                 110,
             )
@@ -2376,7 +2377,7 @@ mod tests {
         ] {
             store
                 .grant_workspace_capability(
-                    "tenant-a", "device-a", "ws-a", capability, "owner", 110,
+                    "tenant-a", "device-a", "ws-a", capability, "dir-ws-a", "owner", 110,
                 )
                 .unwrap();
         }

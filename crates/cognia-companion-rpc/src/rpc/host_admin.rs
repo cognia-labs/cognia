@@ -572,73 +572,230 @@ pub(super) async fn dispatch(
         "companion_workspace_grants_list" => {
             let target_device: Option<String> =
                 optional_aliased(&args, "device_id", "deviceId")?;
-            let store = cognia_companion::security_store::security_store()
-                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
             let resolved_tenant = tenant_id
                 .map(str::to_string)
                 .unwrap_or_else(crate::command_services::paired_tenant_id);
-            let grants = store
-                .list_workspace_grants(&resolved_tenant, target_device.as_deref())
-                .map_err(|e| RpcError::internal(e.to_string()))?;
-            to_json(grants)
+            to_json(workspace_grants_list(host, &resolved_tenant, target_device.as_deref())?)
         }
 
         "companion_workspace_grant_set" => {
             let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
             let workspace_id: String = required_aliased(&args, "workspace_id", "workspaceId")?;
-            let raw_cap: String = required(&args, "capability")?;
-            let cap =
-                cognia_companion::device_grants::WorkspaceCapability::parse(&raw_cap)
-                    .ok_or_else(|| {
-                        RpcError::malformed(format!("unsupported workspace capability: {raw_cap}"))
-                    })?;
-            let store = cognia_companion::security_store::security_store()
-                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+            let capability: String = required(&args, "capability")?;
             let resolved_tenant = tenant_id
                 .map(str::to_string)
                 .unwrap_or_else(crate::command_services::paired_tenant_id);
-            let record = store
-                .grant_workspace_capability(
-                    &resolved_tenant,
-                    &target_device,
-                    &workspace_id,
-                    cap,
-                    device_id,
-                    crate::command_services::unix_time_secs(),
-                )
-                .map_err(|e| RpcError::malformed(e.to_string()))?;
-            to_json(record)
+            to_json(workspace_grant_set(
+                host,
+                &resolved_tenant,
+                &target_device,
+                &workspace_id,
+                &capability,
+                device_id,
+            )?)
         }
 
         "companion_workspace_grant_revoke" => {
             let target_device: String = required_aliased(&args, "device_id", "deviceId")?;
             let workspace_id: String = required_aliased(&args, "workspace_id", "workspaceId")?;
-            let raw_cap: String = required(&args, "capability")?;
-            let cap =
-                cognia_companion::device_grants::WorkspaceCapability::parse(&raw_cap)
-                    .ok_or_else(|| {
-                        RpcError::malformed(format!("unsupported workspace capability: {raw_cap}"))
-                    })?;
-            let store = cognia_companion::security_store::security_store()
-                .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+            let capability: String = required(&args, "capability")?;
             let resolved_tenant = tenant_id
                 .map(str::to_string)
                 .unwrap_or_else(crate::command_services::paired_tenant_id);
-            let revoked = store
-                .revoke_workspace_capability(
-                    &resolved_tenant,
-                    &target_device,
-                    &workspace_id,
-                    cap,
-                    device_id,
-                    crate::command_services::unix_time_secs(),
-                )
-                .map_err(|e| RpcError::malformed(e.to_string()))?;
+            let revoked = workspace_grant_revoke(
+                &resolved_tenant,
+                &target_device,
+                &workspace_id,
+                &capability,
+                device_id,
+            )?;
             to_json(serde_json::json!({ "revoked": revoked }))
         }
 
         _ => Err(RpcError::unknown_command(name)),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace grants (ADR-0245): one implementation for the RPC arms a paired
+// owner device reaches and the desktop's own IPC shells
+// (`src-tauri/src/companion_api/commands.rs`), so the two cannot disagree.
+// ---------------------------------------------------------------------------
+
+fn parse_workspace_capability(
+    raw: &str,
+) -> Result<cognia_companion::device_grants::WorkspaceCapability, (StatusCode, Json<RpcError>)> {
+    cognia_companion::device_grants::WorkspaceCapability::parse(raw)
+        .ok_or_else(|| RpcError::malformed(format!("unsupported workspace capability: {raw}")))
+}
+
+/// Every workspace grant of `tenant_id` (one device's when `target_device` is
+/// given), each with its `resourceState`.
+pub fn workspace_grants_list(
+    host: &dyn crate::rpc_host::RpcHost,
+    tenant_id: &str,
+    target_device: Option<&str>,
+) -> Result<Vec<Value>, (StatusCode, Json<RpcError>)> {
+    let store = cognia_companion::security_store::security_store()
+        .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+    let grants = store
+        .list_workspace_grants(tenant_id, target_device)
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+    Ok(workspace_grant_listing(host, tenant_id, grants))
+}
+
+/// Grant `capability` (its wire name) and answer the record as the console
+/// lists it.
+pub fn workspace_grant_set(
+    host: &dyn crate::rpc_host::RpcHost,
+    tenant_id: &str,
+    target_device: &str,
+    workspace_id: &str,
+    capability: &str,
+    actor_id: &str,
+) -> Result<Value, (StatusCode, Json<RpcError>)> {
+    let capability = parse_workspace_capability(capability)?;
+    let record =
+        set_workspace_grant(host, tenant_id, target_device, workspace_id, capability, actor_id)?;
+    workspace_grant_listing(host, tenant_id, vec![record])
+        .pop()
+        .ok_or_else(|| RpcError::internal("the granted record could not be listed".into()))
+}
+
+/// Revoke `capability` (its wire name); answers whether a live grant ended.
+pub fn workspace_grant_revoke(
+    tenant_id: &str,
+    target_device: &str,
+    workspace_id: &str,
+    capability: &str,
+    actor_id: &str,
+) -> Result<bool, (StatusCode, Json<RpcError>)> {
+    let capability = parse_workspace_capability(capability)?;
+    let store = cognia_companion::security_store::security_store()
+        .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+    store
+        .revoke_workspace_capability(
+            tenant_id,
+            target_device,
+            workspace_id,
+            capability,
+            actor_id,
+            crate::command_services::unix_time_secs(),
+        )
+        .map_err(|e| RpcError::malformed(e.to_string()))
+}
+
+/// Grant `capability` on `workspace_id` to `target_device` (ADR-0245 §2), bound
+/// to the directory the Host resolves the id to right now. The one write path
+/// for a workspace grant, whichever surface asks.
+///
+/// The workspace must be one this Host holds for the tenant — its own project
+/// root on the desktop, a directory under the headless workspaces root — so a
+/// grant can never name an id the Host does not resolve, and it records that
+/// directory's identity (`cognia_files::files::workspace_root_identity`): the
+/// grant covers that directory, not whatever the id names later.
+fn set_workspace_grant(
+    host: &dyn crate::rpc_host::RpcHost,
+    tenant_id: &str,
+    target_device: &str,
+    workspace_id: &str,
+    capability: cognia_companion::device_grants::WorkspaceCapability,
+    actor_id: &str,
+) -> Result<cognia_companion::security_store::WorkspaceGrantRecord, (StatusCode, Json<RpcError>)> {
+    set_workspace_grant_in(
+        &super::source_control::GitWorkspaceSource::for_host(host),
+        tenant_id,
+        target_device,
+        workspace_id,
+        capability,
+        actor_id,
+    )
+}
+
+pub(super) fn set_workspace_grant_in(
+    source: &super::source_control::GitWorkspaceSource,
+    tenant_id: &str,
+    target_device: &str,
+    workspace_id: &str,
+    capability: cognia_companion::device_grants::WorkspaceCapability,
+    actor_id: &str,
+) -> Result<cognia_companion::security_store::WorkspaceGrantRecord, (StatusCode, Json<RpcError>)> {
+    let store = cognia_companion::security_store::security_store()
+        .ok_or_else(|| RpcError::internal("security store unavailable".into()))?;
+    let workspace_id = workspace_id.trim();
+    let workspace = source
+        .list(tenant_id)
+        .into_iter()
+        .find(|workspace| workspace.workspace_id == workspace_id)
+        .ok_or_else(|| {
+            RpcError::malformed(format!("this Host holds no workspace `{workspace_id}`"))
+        })?;
+    let resource_key = cognia_files::files::workspace_root_identity(&workspace.path)
+        .map_err(RpcError::malformed)?;
+    store
+        .grant_workspace_capability(
+            tenant_id,
+            target_device,
+            workspace_id,
+            capability,
+            &resource_key,
+            actor_id,
+            crate::command_services::unix_time_secs(),
+        )
+        .map_err(|e| RpcError::malformed(e.to_string()))
+}
+
+/// Grant records as the device console reads them: each with whether it is in
+/// effect on the directory its workspace names now (ADR-0245 §2).
+///
+/// - `current`: made on that directory;
+/// - `stale`: the Host resolves the id to another directory (moved,
+///   re-registered, recreated) or the grant predates directory binding — it
+///   authorizes nothing until granted again;
+/// - `missing`: the Host no longer holds the workspace at all.
+fn workspace_grant_listing(
+    host: &dyn crate::rpc_host::RpcHost,
+    tenant_id: &str,
+    grants: Vec<cognia_companion::security_store::WorkspaceGrantRecord>,
+) -> Vec<Value> {
+    workspace_grant_listing_in(
+        &super::source_control::GitWorkspaceSource::for_host(host),
+        tenant_id,
+        grants,
+    )
+}
+
+pub(super) fn workspace_grant_listing_in(
+    source: &super::source_control::GitWorkspaceSource,
+    tenant_id: &str,
+    grants: Vec<cognia_companion::security_store::WorkspaceGrantRecord>,
+) -> Vec<Value> {
+    let identities: std::collections::HashMap<String, Option<String>> =
+        source
+            .list(tenant_id)
+            .into_iter()
+            .map(|workspace| {
+                let identity = cognia_files::files::workspace_root_identity(&workspace.path).ok();
+                (workspace.workspace_id, identity)
+            })
+            .collect();
+    grants
+        .into_iter()
+        .map(|grant| {
+            let state = match identities.get(&grant.workspace_id) {
+                None | Some(None) => "missing",
+                Some(Some(identity)) if grant.resource_key.as_deref() == Some(identity.as_str()) => {
+                    "current"
+                }
+                Some(Some(_)) => "stale",
+            };
+            let mut value = serde_json::to_value(&grant).unwrap_or(Value::Null);
+            if let Value::Object(object) = &mut value {
+                object.insert("resourceState".into(), Value::String(state.into()));
+            }
+            value
+        })
+        .collect()
 }
 
 /// The folder a trust command is about; a blank one is the caller's mistake.

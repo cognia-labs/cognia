@@ -115,6 +115,8 @@
     "appVersion": "应用版本",
     "serverVersion": "服务端版本",
     "role": "角色",
+    "deviceClass": "配对类别",
+    "deviceClassRestricted": "受限 — 仅工作区授权",
     "owner": "归属",
     "ownerNone": "无人认领",
     "adminState": "状态",
@@ -293,7 +295,8 @@
       "mirrorOnly": "来自本地镜像——无法向主机查询。",
       "deviceRevoked": "已吊销的设备不持有任何能力，无论本地记录还写着什么。",
       "lockedUseUnavailable": "此授权在当前构建中没有强制执行点，因此无法发放。",
-      "ownerMismatch": "这台设备属于另一个人，而不是当前登录的人，因此宿主不会兑现它的授权。授权本身没有被撤销——回到它所属的人手上就会重新生效。"
+      "ownerMismatch": "这台设备属于另一个人，而不是当前登录的人，因此宿主不会兑现它的授权。授权本身没有被撤销——回到它所属的人手上就会重新生效。",
+      "restrictedDevice": "通过受限邀请登记：此设备不持有任何 Host 级授权，Host 也会拒绝授予。它的访问范围仅为下方的工作区授权。"
     },
     "pause": "暂停",
     "resume": "恢复",
@@ -343,6 +346,10 @@
       "grantedToast": "已授予 {workspaceId} 的 {capability}。",
       "revokedToast": "已撤销 {workspaceId} 的 {capability}。",
       "dormant": "暂未生效",
+      "stale": "未生效：该工作区现在指向另一个文件夹",
+      "missing": "未生效：此 Host 上已没有该工作区",
+      "regrant": "重新授予",
+      "regrantAria": "在 {workspaceId} 上重新授予 {capability}",
       "dormantOption": "{capability}（暂未生效）",
       "capabilities": {
         "filesRead": "读取文件",

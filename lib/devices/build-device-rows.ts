@@ -263,6 +263,7 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
     // ADR-0149 §5 step two. The host re-decides this per request; the mirror
     // exists so the console can explain a switch it is drawing as off.
     ownerSuspended: !ownerPermits(input.hostPersonUserId, hostDevice?.userId),
+    restricted: hostDevice?.restricted === true,
   }
 
   // No platform matrix for a browser, for the reason a worker has none: what it
@@ -289,6 +290,7 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
     appVersion: row.appVersion,
     fingerprint: row.serverFingerprint,
     role: hostDevice?.role,
+    ...(hostDevice?.restricted === true ? { restricted: true } : {}),
     // Only the host knows this; the Dexie mirror has never carried it.
     ...(hostDevice?.userId
       ? {

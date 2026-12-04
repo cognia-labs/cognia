@@ -65,6 +65,56 @@ pub struct RemoteGitWorkspace {
     pub path: String,
 }
 
+/// The identity of a workspace root directory, for binding a device's
+/// workspace grant to the directory it was made on (ADR-0245 §2).
+///
+/// A digest of the canonical path together with the directory's filesystem
+/// identity — device and inode on Unix, volume serial and file index on
+/// Windows — so the same id resolved to another directory, or a directory
+/// deleted and recreated under the same name, yields a different identity.
+/// Opaque by design: it is compared, never shown, and it does not carry the
+/// path off the Host. Fails for a root that does not exist or is not a
+/// directory.
+pub fn workspace_root_identity(path: &str) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| format!("workspace root is not reachable: {error}"))?;
+    let metadata = std::fs::metadata(&canonical)
+        .map_err(|error| format!("workspace root is not readable: {error}"))?;
+    if !metadata.is_dir() {
+        return Err("workspace root is not a directory".to_string());
+    }
+    let filesystem_identity = filesystem_identity(&canonical, &metadata)?;
+    let mut digest = Sha256::new();
+    digest.update(canonical.to_string_lossy().as_bytes());
+    digest.update([0u8]);
+    digest.update(filesystem_identity.as_bytes());
+    let hex: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("wsr1:{hex}"))
+}
+
+#[cfg(unix)]
+fn filesystem_identity(_path: &Path, metadata: &std::fs::Metadata) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn filesystem_identity(path: &Path, _metadata: &std::fs::Metadata) -> Result<String, String> {
+    let handle = winapi_util::Handle::from_path_any(path)
+        .map_err(|error| format!("workspace root is not readable: {error}"))?;
+    let information = winapi_util::file::information(&handle)
+        .map_err(|error| format!("workspace root is not readable: {error}"))?;
+    Ok(format!(
+        "windows:{}:{}",
+        information.volume_serial_number(),
+        information.file_index()
+    ))
+}
+
 fn remote_git_workspaces_registry(
 ) -> &'static RwLock<HashMap<String, HashMap<String, RemoteGitWorkspace>>> {
     static REG: OnceLock<RwLock<HashMap<String, HashMap<String, RemoteGitWorkspace>>>> =
@@ -3317,6 +3367,42 @@ pub fn memory_append(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A07: a workspace grant binds to the directory itself. The identity is
+    /// stable for one directory, whatever spelling of its path, and differs
+    /// for another directory or for one recreated under the same name.
+    #[test]
+    fn a_workspace_root_identity_names_one_directory() {
+        let parent = make_sandbox("root-identity");
+        let root = parent.join("ws");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.to_string_lossy().to_string();
+        let first = workspace_root_identity(&path).unwrap();
+        assert!(first.starts_with("wsr1:"));
+        assert!(!first.contains(&path), "the identity must not carry the path");
+        assert_eq!(workspace_root_identity(&format!("{path}/")).unwrap(), first);
+        assert_eq!(
+            workspace_root_identity(&parent.join("ws/../ws").to_string_lossy()).unwrap(),
+            first
+        );
+
+        let other = parent.join("other");
+        std::fs::create_dir(&other).unwrap();
+        assert_ne!(workspace_root_identity(&other.to_string_lossy()).unwrap(), first);
+
+        // Deleted and recreated under the same name: a new directory. Holding
+        // a file open in the old one keeps its inode from being reused at once.
+        let keep = parent.join("keep");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::rename(&root, keep.join("old")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert_ne!(workspace_root_identity(&path).unwrap(), first);
+
+        std::fs::write(parent.join("file"), b"x").unwrap();
+        assert!(workspace_root_identity(&parent.join("file").to_string_lossy()).is_err());
+        assert!(workspace_root_identity(&parent.join("missing").to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&parent);
+    }
 
     #[test]
     fn write_and_read_roundtrip() {

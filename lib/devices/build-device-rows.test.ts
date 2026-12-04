@@ -711,6 +711,18 @@ describe("device ownership (ADR-0149 §5, step one)", () => {
     expect(owned?.grants).toEqual(unowned?.grants)
   })
 
+  it("carries the host's restricted class onto the row and its grants (A04, A16)", () => {
+    const restricted = pairedRow(
+      rowsWith({ hostDevices: hostDevice({ role: "member", restricted: true }) })
+    )
+    expect(restricted?.restricted).toBe(true)
+    expect(restricted?.grants.every((grant) => grant.reasonKey === "restrictedDevice")).toBe(true)
+    expect(restricted?.grants.every((grant) => !grant.available)).toBe(true)
+    const ordinary = pairedRow(rowsWith({ hostDevices: hostDevice() }))
+    expect(ordinary?.restricted).toBeUndefined()
+    expect(ordinary?.grants.some((grant) => grant.reasonKey === "restrictedDevice")).toBe(false)
+  })
+
   it("reports no owner when the host could not be asked at all", () => {
     const rows = rowsWith({ hostDevices: undefined })
     expect(pairedRow(rows)?.ownerUserId).toBeUndefined()

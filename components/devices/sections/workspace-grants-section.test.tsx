@@ -1,7 +1,11 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { GrantableWorkspace, WorkspaceGrantRecord } from "@/lib/devices/workspace-grants"
+import type {
+  GrantableWorkspace,
+  WorkspaceCapability,
+  WorkspaceGrantRecord,
+} from "@/lib/devices/workspace-grants"
 import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
 
 import { WorkspaceGrantsSection } from "./workspace-grants-section"
@@ -87,6 +91,85 @@ describe("WorkspaceGrantsSection (ADR-0245)", () => {
     await expect(
       selectOption(screen.getByTestId("workspace-grant-capability-select"), "sessions.read")
     ).rejects.toThrow("is disabled")
+  })
+
+  // A07: a grant covers the folder it was made on. The Host lists one whose
+  // workspace now names another folder as stale, and one whose workspace is
+  // gone as missing; neither authorizes anything, and a stale one can be
+  // granted again on the folder the workspace names now.
+  it("marks grants on a re-pointed or vanished workspace as not in effect, and re-grants", async () => {
+    const user = userEvent.setup()
+    const listGrants = jest.fn(async () => [
+      {
+        id: "g1",
+        deviceId: "d1",
+        workspaceId: "ws-alpha",
+        capability: "files.read" as const,
+        createdAt: 1000,
+        resourceState: "stale" as const,
+      },
+      {
+        id: "g2",
+        deviceId: "d1",
+        workspaceId: "ws-gone",
+        capability: "files.write" as const,
+        createdAt: 1000,
+        resourceState: "missing" as const,
+      },
+      {
+        id: "g3",
+        deviceId: "d1",
+        workspaceId: "ws-beta",
+        capability: "files.read" as const,
+        createdAt: 1000,
+        resourceState: "current" as const,
+      },
+    ])
+    const grantCapability = jest.fn(
+      async (input: {
+        deviceId: string
+        workspaceId: string
+        capability: WorkspaceCapability
+      }) => ({
+        id: "g1",
+        deviceId: input.deviceId,
+        workspaceId: input.workspaceId,
+        capability: input.capability,
+        createdAt: 2000,
+        resourceState: "current" as const,
+      })
+    )
+    render(
+      <WorkspaceGrantsSection
+        deviceId="d1"
+        listGrants={listGrants}
+        listWorkspaces={listWorkspaces}
+        grantCapability={grantCapability}
+      />
+    )
+
+    expect(
+      await screen.findByTestId("workspace-grant-stale-ws-alpha-files.read")
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("workspace-grant-missing-ws-gone-files.write")).toBeInTheDocument()
+    expect(
+      screen.queryByTestId("workspace-grant-regrant-ws-gone-files.write")
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-grant-stale-ws-beta-files.read")).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId("workspace-grant-regrant-ws-alpha-files.read"))
+    await waitFor(() =>
+      expect(grantCapability).toHaveBeenCalledWith({
+        deviceId: "d1",
+        workspaceId: "ws-alpha",
+        capability: "files.read",
+      })
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("workspace-grant-stale-ws-alpha-files.read")
+      ).not.toBeInTheDocument()
+    )
   })
 
   it("says so when the Host has no workspace to grant", async () => {

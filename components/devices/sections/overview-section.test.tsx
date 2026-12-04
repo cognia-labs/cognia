@@ -63,6 +63,16 @@ describe("OverviewSection", () => {
    * one inside a card that can be scrolled past is how it goes unread.
    * `device-detail.test.tsx` owns them now.
    */
+  it("names a restricted device's pairing class (A16)", () => {
+    const { unmount } = render(<OverviewSection row={row({ role: "member", restricted: true })} />)
+    expect(screen.getByTestId("overview-device-class")).toHaveTextContent(
+      "Restricted — workspace grants only"
+    )
+    unmount()
+    render(<OverviewSection row={row({ role: "owner" })} />)
+    expect(screen.queryByTestId("overview-device-class")).not.toBeInTheDocument()
+  })
+
   it("still states the lifecycle the host is enforcing", () => {
     render(<OverviewSection row={row({ adminState: "paused", adminStateConflict: true })} />)
     expect(screen.getByText("Paused")).toBeInTheDocument()

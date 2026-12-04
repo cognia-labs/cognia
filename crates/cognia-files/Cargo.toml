@@ -53,5 +53,11 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", 
 # submodule (E0255).
 tauri = { workspace = true, optional = true, features = ["macos-private-api", "macos-proxy", "tray-icon", "image-png", "unstable"] }
 
+# A workspace root's filesystem identity on Windows (volume serial + file
+# index), for binding a device's workspace grant to the directory it was made
+# on. Already in the tree through `ignore` → `same-file`.
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [lints]
 workspace = true

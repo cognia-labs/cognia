@@ -26,25 +26,30 @@
 //! # Ordering
 //!
 //! 1. Store transaction — the authority. Nothing else happens if it refuses.
-//! 2. Short-circuit when the device was already in the target state, so a
-//!    repeated click does not re-publish teardown to live sockets.
-//! 3. Signaling registration cleanup, the device's host secrets
-//!    (ADR-0224 A6) and its push tokens — **revoke only**. A suspended device
-//!    keeps its registration, its keyring entry, the secrets it sent and its
-//!    push token so resume can bring the same identity back; dropping them
-//!    would make suspension a slow revocation. Push delivery withholds a
-//!    suspended device through [`LifecyclePushEligibility`] instead.
-//! 4. Refresh the signaling hub, for every action. The hub is rebuilt from the
-//!    registrations filtered to active devices, and `sync_devices` cancels
-//!    whatever disappeared — so suspend cancels the WebRTC client and resume
-//!    re-creates it, with no new hub API.
-//! 5. Mirror into the deny-list cache.
-//! 6. Publish `security://device-lifecycle` on the bus. Deliberately absent
-//!    from `EVENT_CHANNELS`: this frame is never *delivered* to a subscriber,
-//!    it closes their socket.
-//! 7. Emit `companion://device-lifecycle` to the renderer, which mirrors it
-//!    into Dexie. Note the direction — Rust is the authority and the renderer
-//!    follows. The paired-devices card used to do the reverse.
+//! 2. Local teardown, once per transition (skipped when the device was
+//!    already in the target state, so a repeated click does not re-publish
+//!    teardown to live sockets). None of it can fail, so it comes before
+//!    anything that talks to the outside world:
+//!    - mirror into the deny-list cache;
+//!    - close the device's event-plane leases and every transport's socket;
+//!    - publish `security://device-lifecycle` on the bus. Deliberately absent
+//!      from `EVENT_CHANNELS`: this frame is never *delivered* to a
+//!      subscriber, it closes their socket;
+//!    - emit `companion://device-lifecycle` to the renderer, which mirrors it
+//!      into Dexie. Rust is the authority and the renderer follows.
+//! 3. Convergent cleanup, on **every** call, derived from the state the store
+//!    holds now: for a revoked device the signaling registration and its key,
+//!    the device's host secrets (ADR-0224 A6) and its push tokens; for every
+//!    state a rebuild of the signaling hub from the registrations filtered to
+//!    active devices (`sync_devices` cancels whatever disappeared, so suspend
+//!    cancels the WebRTC client and resume re-creates it). A suspended device
+//!    keeps its registration, keyring entry, secrets and push token so resume
+//!    can bring the same identity back; push delivery withholds it through
+//!    [`LifecyclePushEligibility`] instead. Every step is attempted and the
+//!    first failure is reported after the rest ran. Because the step is
+//!    idempotent and derived from the store, repeating the request finishes
+//!    what a failed one left — the store is the durable record of what is
+//!    owed — and [`sweep_stale_signaling_registrations`] settles it at boot.
 //!
 //! # Deliberately synchronous
 //!
@@ -55,7 +60,7 @@
 //!
 //! # Live socket teardown
 //!
-//! `/ws/events` closes from the bus frame in step 6. The other four planes
+//! `/ws/events` closes from the bus frame in step 2. The other four planes
 //! re-check authorization on a 1s timer against the store, which is strict
 //! about `status = 'active'`, so suspension bites there without any push from
 //! here. That bound is uniform across `/ws/terminal`, `/ws/worker`,
@@ -222,73 +227,178 @@ pub fn apply(
         changed,
     };
 
-    // ── 2. Idempotent short-circuit ─────────────────────────────────────────
-    // Republishing teardown for an unchanged device would close sockets a
-    // second time and emit a renderer event describing a transition that did
-    // not happen.
-    if !changed {
-        return Ok(outcome);
+    if changed {
+        // ── 2. Local teardown — cannot fail, so it runs first ───────────────
+        // The store has already committed the new state. Everything in this
+        // process that still acts on the old one stops before any step that
+        // talks to the outside world: a signaling or keyring error below used
+        // to return before the deny list, the leases, the bus frame and the
+        // renderer mirror, leaving a revoked device's live sockets open.
+        apply_local_teardown(context, &actor.tenant_id, device_id, action, &outcome, now);
     }
 
-    // ── 3. Signaling registration, secrets and push tokens (revoke only) ────
-    // Suspension keeps the push token: `LifecyclePushEligibility` withholds a
-    // suspended device from every fan-out, and resume brings it back without
-    // the phone re-registering.
-    if action == LifecycleAction::Revoke {
-        clear_signaling_registration(device_id)?;
-        forget_device_secrets(device_id);
-        forget_device_push_tokens(context, device_id);
-    }
+    // ── 3. Convergent cleanup — every call, changed or not ──────────────────
+    // Derived from the state the store holds now, and idempotent, so a
+    // repeated request finishes what an earlier one could not (a signaling
+    // registration that refused to go, a hub that failed to rebuild) instead
+    // of short-circuiting on "already in that state". The store is the
+    // persistent record of what is owed; `sweep_stale_signaling_registrations`
+    // settles the same debt at boot.
+    converge_device_cleanup(context, &actor.tenant_id, device_id, current)?;
 
-    // ── 4. Rebuild the signaling hub ────────────────────────────────────────
-    super::signaling::refresh_installed_hub().map_err(LifecycleError::Signaling)?;
+    Ok(outcome)
+}
 
-    // ── 5. Mirror into the deny-list cache ──────────────────────────────────
-    if let Some(deny_list) = context.deny_list.as_ref() {
-        match action {
-            LifecycleAction::Suspend | LifecycleAction::Revoke => {
-                deny_list.revoke(&actor.tenant_id, device_id);
-            }
-            LifecycleAction::Resume => {
-                deny_list.unrevoke(&actor.tenant_id, device_id);
-            }
-        }
-    }
+/// The in-process half of a transition: the deny-list cache, event-plane
+/// leases, every transport's socket, the bus frame that closes `/ws/events`
+/// and the renderer mirror. None of it can fail. Runs once per transition —
+/// an unchanged device must not republish teardown.
+fn apply_local_teardown(
+    context: &LifecycleContext,
+    tenant_id: &str,
+    device_id: &str,
+    action: LifecycleAction,
+    outcome: &LifecycleOutcome,
+    now: i64,
+) {
+    mirror_deny_list(context, tenant_id, device_id, outcome.current);
 
     let payload = json!({
-        "tenantId": actor.tenant_id,
+        "tenantId": tenant_id,
         "deviceId": device_id,
         "action": action.as_str(),
         "previousState": outcome.previous.as_str(),
-        "state": current.as_str(),
+        "state": outcome.current.as_str(),
         "atMs": now.saturating_mul(1_000),
     });
 
-    // ── 6. Event-plane leases ───────────────────────────────────────────────
-    // Dropped here rather than waiting for the socket teardown in step 7 to
-    // reach `Drop`. A suspended or revoked device must stop counting as an
-    // in-band listener the moment authority ends: while a lease survives it
-    // still suppresses the push that would otherwise reach a device that CAN
-    // still act, and it still satisfies the live-stream precondition an attach
-    // renewal checks. Closing a lease twice is a no-op, so racing the socket's
-    // own teardown is safe.
+    // Event-plane leases are dropped here rather than waiting for the socket
+    // teardown to reach `Drop`. A suspended or revoked device must stop
+    // counting as an in-band listener the moment authority ends: while a lease
+    // survives it still suppresses the push that would otherwise reach a
+    // device that CAN still act, and it still satisfies the live-stream
+    // precondition an attach renewal checks. Closing a lease twice is a no-op,
+    // so racing the socket's own teardown is safe.
     if matches!(action, LifecycleAction::Suspend | LifecycleAction::Revoke) {
         super::event_leases::close_device(device_id);
         // Every transport's socket, the data channel included (ADR-0253 §3).
         super::standing::authority().close_device(device_id);
     }
 
-    // ── 7. Bus frame — closes `/ws/events` for this device ──────────────────
+    // Bus frame — closes `/ws/events` for this device.
     if let Some(bus) = context.event_bus.as_ref() {
         bus.publish(LIFECYCLE_EVENT.to_string(), payload.clone());
     }
 
-    // ── 8. Renderer mirror ──────────────────────────────────────────────────
+    // Renderer mirror.
     if let Some(renderer) = context.renderer.as_ref() {
         renderer.emit(RENDERER_LIFECYCLE_EVENT, payload);
     }
+}
 
-    Ok(outcome)
+fn mirror_deny_list(
+    context: &LifecycleContext,
+    tenant_id: &str,
+    device_id: &str,
+    state: DeviceLifecycleState,
+) {
+    if let Some(deny_list) = context.deny_list.as_ref() {
+        match state {
+            DeviceLifecycleState::Active => {
+                deny_list.unrevoke(tenant_id, device_id);
+            }
+            DeviceLifecycleState::Suspended
+            | DeviceLifecycleState::Revoked
+            | DeviceLifecycleState::Quarantined => {
+                deny_list.revoke(tenant_id, device_id);
+            }
+        }
+    }
+}
+
+/// Bring every effect outside this process in line with `state`.
+///
+/// Revoked: the signaling registration and its Host-side key, the device's
+/// host secrets and its push tokens go (a suspended device keeps all of them
+/// so resume brings the same identity back; push delivery withholds it through
+/// [`LifecyclePushEligibility`] instead). Every state: the signaling hub is
+/// rebuilt from the registrations filtered to active devices, so suspend
+/// cancels the WebRTC client and resume re-creates it, and the deny-list
+/// cache matches the store. Each step is idempotent; every one is attempted
+/// and the first failure is reported after the rest have run.
+fn converge_device_cleanup(
+    context: &LifecycleContext,
+    tenant_id: &str,
+    device_id: &str,
+    state: DeviceLifecycleState,
+) -> Result<(), LifecycleError> {
+    mirror_deny_list(context, tenant_id, device_id, state);
+    let mut first_error: Option<LifecycleError> = None;
+    if state == DeviceLifecycleState::Revoked {
+        if let Err(error) = clear_signaling_registration(device_id) {
+            log::warn!("revoked device {device_id}: signaling cleanup failed, retry owed: {error}");
+            first_error.get_or_insert(error);
+        }
+        forget_device_secrets(device_id);
+        forget_device_push_tokens(context, device_id);
+    }
+    if let Err(error) = super::signaling::refresh_installed_hub() {
+        log::warn!("device {device_id}: signaling hub refresh failed, retry owed: {error}");
+        first_error.get_or_insert(LifecycleError::Signaling(error));
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Remove the signaling registration (and its Host-side key) of every device
+/// this Host no longer knows as anything but revoked.
+///
+/// A revocation whose signaling cleanup failed, one made by `cognia-server
+/// devices revoke-device` beside a stopped Host, or one whose process died
+/// before cleanup leaves a registration behind. The hub already ignores it —
+/// it filters to active devices — but its keyring entry outlives the device.
+/// Run at boot, before the listener accepts anything. A suspended device keeps
+/// its registration: resume needs it. Returns how many were removed.
+pub fn sweep_stale_signaling_registrations() -> usize {
+    let (Some(store), Some(registrations)) = (
+        security_store(),
+        super::signaling::registration_store::installed(),
+    ) else {
+        return 0;
+    };
+    let loaded = match registrations.load_all() {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            log::warn!("signaling registrations could not be read for the revocation sweep: {error}");
+            return 0;
+        }
+    };
+    let mut removed = 0;
+    for registration in loaded {
+        let states = match store.device_states_across_tenants(&registration.device_id) {
+            Ok(states) => states,
+            Err(error) => {
+                log::warn!(
+                    "device {}: state unreadable, signaling registration kept: {error}",
+                    registration.device_id
+                );
+                continue;
+            }
+        };
+        let gone = states
+            .iter()
+            .all(|state| *state == DeviceLifecycleState::Revoked);
+        if !gone {
+            continue;
+        }
+        match clear_signaling_registration(&registration.device_id) {
+            Ok(()) => removed += 1,
+            Err(error) => log::warn!(
+                "device {}: stale signaling registration could not be removed: {error}",
+                registration.device_id
+            ),
+        }
+    }
+    removed
 }
 
 /// What forgetting a device did.
@@ -1099,6 +1209,138 @@ mod tests {
             receiver.try_recv().is_err(),
             "an unchanged device must not republish teardown"
         );
+    }
+
+    /// Installs a signaling registration store for one test and removes it
+    /// again, so no other test sees it.
+    struct RegistrationScope;
+
+    impl Drop for RegistrationScope {
+        fn drop(&mut self) {
+            super::super::signaling::registration_store::install(None);
+        }
+    }
+
+    /// A15: a signaling failure after the store committed a revocation used to
+    /// return before the deny list, the socket closures, the bus frame and the
+    /// renderer mirror — and a retry short-circuited on "already revoked", so
+    /// nothing ever finished the job. Now the local teardown runs first, the
+    /// failure is reported, and the retry completes the cleanup it owes
+    /// without publishing the teardown a second time.
+    #[test]
+    fn a_signaling_failure_neither_skips_local_teardown_nor_blocks_the_retry() {
+        let _scope = store_scope();
+        let store = store_with_owners(&["owner-keep", "victim"]);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("signaling.sqlite");
+        let registrations =
+            super::super::signaling::registration_store::SignalingRegistrationStore::open(&path)
+                .expect("registration store");
+        super::super::signaling::registration_store::install(Some(registrations));
+        let _registrations = RegistrationScope;
+        // A row the hub cannot load: every rebuild fails until it is gone.
+        let raw = rusqlite::Connection::open(&path).expect("raw connection");
+        raw.execute(
+            "INSERT INTO signaling_registrations
+             (device_id, rendezvous_id, room_descriptor_json, signaling_key_ref, updated_at_ms)
+             VALUES ('unreadable', 'room', 'not json', 'unreadable', 1)",
+            [],
+        )
+        .expect("seed an unreadable registration");
+
+        let context = lifecycle_context();
+        let mut receiver = match context
+            .event_bus
+            .as_ref()
+            .expect("bus")
+            .subscribe(None, NOW.saturating_mul(1_000))
+        {
+            super::super::event_bus::SubscribeResult::Ok { receiver, .. } => receiver,
+            _ => panic!("a fresh bus must accept a subscriber"),
+        };
+
+        let failed = apply(
+            &context,
+            &LifecycleActor::local_trust_root(TENANT),
+            "victim",
+            LifecycleAction::Revoke,
+        );
+        assert!(matches!(failed, Err(LifecycleError::Signaling(_))));
+        // The store committed, and every in-process consequence happened.
+        assert_eq!(
+            store.device_state(TENANT, "victim").expect("state"),
+            Some(DeviceLifecycleState::Revoked)
+        );
+        assert!(context
+            .deny_list
+            .as_ref()
+            .expect("deny list")
+            .is_revoked(TENANT, "victim"));
+        assert_eq!(
+            receiver.try_recv().map(|frame| frame.event_type),
+            Ok(LIFECYCLE_EVENT.to_string())
+        );
+
+        // The retry finds the device revoked already and still finishes the
+        // cleanup, without republishing the teardown.
+        raw.execute("DELETE FROM signaling_registrations WHERE device_id = 'unreadable'", [])
+            .expect("repair");
+        let retried = apply(
+            &context,
+            &LifecycleActor::local_trust_root(TENANT),
+            "victim",
+            LifecycleAction::Revoke,
+        )
+        .expect("the retry completes the owed cleanup");
+        assert!(!retried.changed);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// A15: at boot, the registration of a device that is revoked (or gone)
+    /// everywhere is removed; a suspended device keeps its own for resume.
+    #[test]
+    fn the_boot_sweep_removes_only_revoked_devices_signaling_registrations() {
+        let _scope = store_scope();
+        let store = store_with_owners(&["owner-keep", "gone", "paused"]);
+        store
+            .revoke_device(TENANT, "trust-root", "gone", true, NOW)
+            .expect("revoke elsewhere");
+        store
+            .suspend_device(TENANT, "trust-root", "paused", true, NOW)
+            .expect("suspend");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("signaling.sqlite");
+        let registrations =
+            super::super::signaling::registration_store::SignalingRegistrationStore::open(&path)
+                .expect("registration store");
+        super::super::signaling::registration_store::install(Some(registrations.clone()));
+        let _registrations = RegistrationScope;
+        let raw = rusqlite::Connection::open(&path).expect("raw connection");
+        let descriptor = serde_json::to_string(&super::super::signaling::envelope::build_room_descriptor(
+            "nonce".into(),
+            "desktop-public-key".into(),
+            "mobile-public-key".into(),
+            1_700_000_000_000,
+        ))
+        .expect("descriptor");
+        for device in ["owner-keep", "gone", "paused", "forgotten"] {
+            raw.execute(
+                "INSERT INTO signaling_registrations
+                 (device_id, rendezvous_id, room_descriptor_json, signaling_key_ref, updated_at_ms)
+                 VALUES (?1, 'room-' || ?1, ?2, ?1, 1)",
+                rusqlite::params![device, descriptor],
+            )
+            .expect("seed a registration");
+        }
+
+        assert_eq!(sweep_stale_signaling_registrations(), 2);
+        let left: Vec<String> = registrations
+            .load_all()
+            .expect("load")
+            .into_iter()
+            .map(|registration| registration.device_id)
+            .collect();
+        assert_eq!(left, vec!["owner-keep".to_string(), "paused".to_string()]);
     }
 
     /// The deny-list cache tracks the store in both directions.

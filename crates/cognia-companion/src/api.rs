@@ -1690,7 +1690,11 @@ struct RegisterRequest {
 struct RegisterResponse {
     device_id: String,
     tenant_id: String,
-    role: &'static str,
+    /// The role the store committed, read back after registration — never the
+    /// route's default: a restricted invitation enrols a `member` (ADR-0245 §1).
+    role: String,
+    /// Enrolled through a restricted invitation: no Host-level capability.
+    restricted: bool,
     server_version: &'static str,
     signaling: SignalingRegistrationResponse,
 }
@@ -1787,6 +1791,11 @@ pub(crate) struct DevicePairedEvent {
     pub pubkey: String,
     pub paired_at_ms: i64,
     pub app_version: String,
+    /// The role the store committed for the device (`owner` | `member`).
+    pub role: String,
+    /// Enrolled through an ADR-0245 restricted invitation, so every client
+    /// mirroring the pairing can say which class the device is.
+    pub restricted: bool,
     /// ADR-0021 signaling room. `None` for a device class that has no WAN
     /// plane — a paired browser talks only to the loopback listener — and then
     /// omitted from the payload, which the renderer already treats as optional
@@ -1825,6 +1834,10 @@ pub(crate) fn browser_device_paired_event(
         // made-up one would be worse than the word the phone path uses for
         // the same absence.
         app_version: "unknown".to_owned(),
+        // What `register_browser_device` commits, and what the browser's own
+        // registration answer says.
+        role: "member".to_owned(),
+        restricted: false,
         rendezvous_id: None,
         room_descriptor: None,
         signaling_key_ref: None,
@@ -1952,6 +1965,10 @@ async fn register_handler(
             error,
         ));
     }
+    // The answer and the event report the device as the store committed it.
+    // The route's own default is "owner", which a restricted invitation does
+    // not enrol (ADR-0245 §1).
+    let committed = registered_device_class(&security, &authority.tenant_id, &request.device_id)?;
     // ADR-0127: the pairing lifecycle event. `lib/companion/event-bridge.ts`
     // has listened for `companion://device-paired` since ADR-0021 to mirror
     // new devices into every client's `pairedDevices` table, but nothing ever
@@ -1976,6 +1993,8 @@ async fn register_handler(
                 .app_version
                 .clone()
                 .unwrap_or_else(|| "unknown".to_owned()),
+            role: committed.role.clone(),
+            restricted: committed.restricted,
             rendezvous_id: Some(signaling.rendezvous_id.clone()),
             signaling_key_ref: Some(signaling.signaling_key_ref.clone()),
             room_descriptor: Some(
@@ -1986,10 +2005,29 @@ async fn register_handler(
     Ok(Json(RegisterResponse {
         device_id: request.device_id,
         tenant_id: authority.tenant_id,
-        role: authority.role,
+        role: committed.role,
+        restricted: committed.restricted,
         server_version: env!("CARGO_PKG_VERSION"),
         signaling,
     }))
+}
+
+/// The role and class registration just committed for `device_id`.
+fn registered_device_class(
+    security: &SecurityStore,
+    tenant_id: &str,
+    device_id: &str,
+) -> Result<super::security_store::DeviceClass, Problem> {
+    security
+        .device_class(tenant_id, device_id)
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "device_registration_unreadable",
+                "the registered device could not be read back",
+            )
+        })
 }
 
 async fn worker_register_handler(
@@ -3130,6 +3168,8 @@ mod tests {
                 pubkey: "-----BEGIN PUBLIC KEY-----".into(),
                 paired_at_ms: 1_700_000_000_000,
                 app_version: "1.2.3".into(),
+                role: "member".into(),
+                restricted: true,
                 rendezvous_id: Some("rv-1".into()),
                 signaling_key_ref: Some("dev-1".into()),
                 room_descriptor: Some(json!({ "roomId": "r1" })),
@@ -3148,6 +3188,43 @@ mod tests {
         assert_eq!(frame.payload["rendezvous_id"], "rv-1");
         assert_eq!(frame.payload["room_descriptor"]["roomId"], "r1");
         assert_eq!(frame.payload["signaling_key_ref"], "dev-1");
+        assert_eq!(frame.payload["role"], "member");
+        assert_eq!(frame.payload["restricted"], true);
+    }
+
+    /// A16: what a registration reports is the committed record, so a device
+    /// redeemed through a restricted invitation is a restricted member in the
+    /// answer and the pairing event, not the route's default owner.
+    #[test]
+    fn a_restricted_registration_reports_the_committed_member_class() {
+        use super::super::device_grants::InvitationKind;
+        let store = SecurityStore::in_memory().expect("store");
+        let invitation = store
+            .create_invitation_with_kind("tenant-a16", "owner-ui", InvitationKind::Restricted, 100, 300)
+            .expect("invitation");
+        let challenge = store.issue_challenge("tenant-a16", 100, 60).expect("challenge");
+        store
+            .register_owner_device(
+                "tenant-a16",
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                "dev-a16",
+                "Guest",
+                "pem",
+                "thumb-a16",
+                101,
+            )
+            .expect("register");
+        let class = registered_device_class(&store, "tenant-a16", "dev-a16").expect("class");
+        assert_eq!(class.role, "member");
+        assert!(class.restricted);
+        assert_eq!(
+            registered_device_class(&store, "tenant-a16", "missing")
+                .expect_err("an unknown device is not answered")
+                .code,
+            "device_registration_unreadable"
+        );
     }
 
     #[test]

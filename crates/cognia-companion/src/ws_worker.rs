@@ -1421,6 +1421,7 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             capabilities: vec!["agent.worker".to_string()],
+            restricted: false,
         };
         let summaries = worker_device_summaries("tenant-a", vec![device]);
         let value = serde_json::to_value(&summaries[0]).unwrap();

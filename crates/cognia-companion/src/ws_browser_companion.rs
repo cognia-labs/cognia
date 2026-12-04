@@ -574,6 +574,35 @@ pub fn close_all_for_host_stop() {
     close_all_for_stop(&CONNECTIONS.read());
 }
 
+/// Close the socket of every paired browser whose extension origin the Owner
+/// just removed from Browser Access (B08). The extension's next request is
+/// refused by the origin policy; this ends what it already had open, failing
+/// its pending operations rather than letting them run on an origin nobody
+/// allows any more. A device whose origin cannot be read is closed too: the
+/// socket re-opens only through a ticket exchange the policy decides.
+pub(crate) fn close_for_removed_origins(removed: &[String]) {
+    let store = super::security_store::security_store();
+    let connections = CONNECTIONS.read();
+    for ((tenant_id, device_id), connection) in connections.iter() {
+        let origin = store
+            .as_ref()
+            .map(|store| store.browser_device_origin(tenant_id, device_id));
+        let close = match origin {
+            Some(Ok(Some(origin))) => removed.contains(&origin),
+            Some(Ok(None)) => false,
+            Some(Err(_)) | None => true,
+        };
+        if close {
+            fail_pending(&connection.pending, "browser_origin_removed");
+            if connection.shutdown.borrow().is_none() {
+                let _ = connection
+                    .shutdown
+                    .send(Some(CloseReason::AuthorizationChanged));
+            }
+        }
+    }
+}
+
 fn close_all_for_stop(connections: &HashMap<ConnectionKey, Connection>) {
     for connection in connections.values() {
         let _ = connection.shutdown.send(Some(CloseReason::HostStopping));
@@ -1404,6 +1433,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             capabilities: vec![],
+            restricted: false,
         };
         let (connection, _rx, _shutdown) = test_connection("metadata");
         let live = paired_browser(device.clone(), Some(&connection));
@@ -1574,6 +1604,74 @@ mod tests {
         assert!(set_drive_allowed("tenant-d", " ", true).is_err());
         let unknown = set_drive_allowed("tenant-d", "browser-unknown", true).unwrap_err();
         assert!(unknown.contains("unknown or revoked"), "{unknown}");
+    }
+
+    /// B10: saving the drive switch to the value it already has is not an
+    /// authorization change. It used to advance the grant revision anyway,
+    /// which closed the browser's socket and failed its pending operations.
+    #[test]
+    fn re_saving_the_same_drive_permission_keeps_the_connection() {
+        let (_scope, _store) = store_with_browser("tenant-b10", "browser-b10");
+        set_drive_allowed("tenant-b10", "browser-b10", true).expect("grant");
+        let (connection, _frames, shutdown) = test_connection("b10");
+        install(("tenant-b10".into(), "browser-b10".into()), connection);
+
+        set_drive_allowed("tenant-b10", "browser-b10", true).expect("same value again");
+        assert!(shutdown.borrow().is_none(), "an unchanged grant must not retire the socket");
+
+        set_drive_allowed("tenant-b10", "browser-b10", false).expect("revoke");
+        assert!(
+            matches!(*shutdown.borrow(), Some(CloseReason::AuthorizationChanged)),
+            "a real change still fences the old connection"
+        );
+        remove("tenant-b10", "browser-b10", "b10");
+    }
+
+    /// B08: removing a paired browser's extension origin from Browser Access
+    /// closes that browser's live socket; a browser at another origin keeps
+    /// its own.
+    #[test]
+    fn removing_an_extension_origin_closes_that_browsers_socket() {
+        let (_scope, store) = store_with_browser("tenant-b08", "browser-b08");
+        let other_enrollment = store
+            .create_browser_enrollment("tenant-b08", "trust-root", 100, 600)
+            .expect("enrollment");
+        let challenge = store.issue_challenge("tenant-b08", 100, 600).expect("challenge");
+        store
+            .register_browser_device(
+                "tenant-b08",
+                &other_enrollment,
+                &challenge.id,
+                &challenge.nonce,
+                "browser-b08-other",
+                "Edge",
+                "pem",
+                "thumb-b08-other",
+                "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba",
+                100,
+            )
+            .expect("register the other browser");
+        let (removed_connection, _frames, removed_shutdown) = test_connection("b08");
+        let pending = Arc::clone(&removed_connection.pending);
+        let (waiter, answer) = oneshot::channel();
+        pending.lock().insert("op-1".into(), waiter);
+        install(("tenant-b08".into(), "browser-b08".into()), removed_connection);
+        let (kept_connection, _kept_frames, kept_shutdown) = test_connection("b08-other");
+        install(("tenant-b08".into(), "browser-b08-other".into()), kept_connection);
+
+        close_for_removed_origins(&["chrome-extension://abcdefghijklmnopabcdefghijklmnop".into()]);
+
+        assert!(matches!(
+            *removed_shutdown.borrow(),
+            Some(CloseReason::AuthorizationChanged)
+        ));
+        assert_eq!(
+            answer.blocking_recv().expect("the pending operation is answered").unwrap_err().code,
+            "browser_origin_removed"
+        );
+        assert!(kept_shutdown.borrow().is_none());
+        remove("tenant-b08", "browser-b08", "b08");
+        remove("tenant-b08", "browser-b08-other", "b08-other");
     }
 
     #[tokio::test]

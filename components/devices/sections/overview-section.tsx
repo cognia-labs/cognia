@@ -107,6 +107,11 @@ export function IdentitySection({ row }: { row: DeviceRow }) {
           </DeviceFactRow>
         ) : null}
         {row.role ? <DeviceFactRow label={t("overview.role")}>{row.role}</DeviceFactRow> : null}
+        {row.restricted ? (
+          <DeviceFactRow label={t("overview.deviceClass")}>
+            <span data-testid="overview-device-class">{t("overview.deviceClassRestricted")}</span>
+          </DeviceFactRow>
+        ) : null}
         {row.hostRole ? (
           <DeviceFactRow label={t("overview.hostRole")}>
             <span data-testid="overview-host-role">{t(`hostRole.${row.hostRole}`)}</span>

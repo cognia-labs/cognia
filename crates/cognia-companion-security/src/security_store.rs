@@ -41,13 +41,18 @@ pub enum SecurityStoreError {
     LastOwner,
     #[error("the requested device capability set is invalid")]
     InvalidCapabilities,
-    /// A grant the target device's class does not admit. A browser companion
-    /// (ADR-0154, ADR-0228) holds `browser.submit`, `browser.read-own` and, when
-    /// the Owner allows it, `browser.drive` — and nothing else, whichever
-    /// surface — the desktop toggles, `fleet_worker_set`, the Owner route or
-    /// `cognia-server devices` — asks for more.
+    /// A grant the target device's class does not admit, whichever surface —
+    /// the desktop toggles, `fleet_worker_set`, the Owner route or
+    /// `cognia-server devices` — asks for it.
+    ///
+    /// - A browser companion (ADR-0154, ADR-0228) holds `browser.submit`,
+    ///   `browser.read-own` and, when the Owner allows it, `browser.drive`, and
+    ///   nothing else.
+    /// - A restricted device (ADR-0245 §1) holds no Host-level capability at
+    ///   all, for as long as it exists: its access is its `workspace_grants`.
+    ///   The class is decided by the invitation it redeemed, never by a grant.
     #[error(
-        "the device's class does not admit this capability: a browser companion holds only browser.submit, browser.read-own and browser.drive"
+        "the device's class does not admit this capability: a browser companion holds only browser.submit, browser.read-own and browser.drive, and a restricted device holds no Host-level capability"
     )]
     CapabilityOutsideDeviceClass,
     #[error("security schema migration failed: {0}")]
@@ -254,6 +259,14 @@ impl DeviceLifecycleState {
     }
 }
 
+/// A device's committed role and enrollment class — see
+/// [`SecurityStore::device_class`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceClass {
+    pub role: String,
+    pub restricted: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSummary {
@@ -270,6 +283,10 @@ pub struct DeviceSummary {
     pub created_at: i64,
     pub updated_at: i64,
     pub capabilities: Vec<String>,
+    /// Enrolled through an ADR-0245 restricted invitation: no Host-level
+    /// capability, only per-workspace grants. Recorded at enrollment and never
+    /// changed by a grant, so the console can say which class a device is.
+    pub restricted: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -619,6 +636,7 @@ impl SecurityStore {
         apply_schema_migrations(&mut conn, now, Some(path))?;
         let workers_before = authorized_workers(&conn)?;
         confine_browser_device_grants(&mut conn, now)?;
+        confine_restricted_device_grants(&mut conn, now)?;
         record_lost_worker_authorizations(&conn, workers_before);
         reconcile_interrupted_operations(&mut conn, now)?;
         invalidate_worker_authorization();
@@ -639,6 +657,7 @@ impl SecurityStore {
         apply_schema_migrations(&mut conn, now, None)?;
         let workers_before = authorized_workers(&conn)?;
         confine_browser_device_grants(&mut conn, now)?;
+        confine_restricted_device_grants(&mut conn, now)?;
         record_lost_worker_authorizations(&conn, workers_before);
         invalidate_worker_authorization();
         Ok(Arc::new(Self {
@@ -1633,19 +1652,77 @@ impl SecurityStore {
         Ok(restricted.unwrap_or(0) != 0)
     }
 
+    /// The extension origin a browser companion registered from (ADR-0154),
+    /// or `None` for any other device.
+    pub fn browser_device_origin(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<Option<String>, SecurityStoreError> {
+        Ok(self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT extension_origin FROM browser_devices WHERE tenant_id = ?1 AND device_id = ?2",
+                params![tenant_id, device_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The committed role and class of a device, as registration recorded it.
+    ///
+    /// What a registration answer and a pairing event report, so neither can
+    /// say "owner" about a device the store enrolled as a restricted member
+    /// (ADR-0245 §1). `None` for a device this tenant does not know.
+    pub fn device_class(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<Option<DeviceClass>, SecurityStoreError> {
+        Ok(self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT role, restricted FROM devices WHERE tenant_id = ?1 AND id = ?2",
+                params![tenant_id, device_id],
+                |row| {
+                    Ok(DeviceClass {
+                        role: row.get(0)?,
+                        restricted: row.get::<_, i64>(1)? != 0,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Grant one ADR-0245 per-workspace capability (`files.read`, `files.write`,
     /// or `sessions.read`) to a paired device.
+    ///
+    /// `resource_key` is the identity of the directory the Host resolved
+    /// `workspace_id` to when the grant was made
+    /// (`cognia_files::files::workspace_root_identity`). The grant covers that
+    /// directory and no other: an id the Host later resolves somewhere else —
+    /// a root moved, unregistered and registered again, or a headless
+    /// workspace deleted and recreated under the same name — does not match
+    /// it ([`Self::workspace_grant_bound`]) until someone grants again.
+    #[allow(clippy::too_many_arguments)]
     pub fn grant_workspace_capability(
         &self,
         tenant_id: &str,
         device_id: &str,
         workspace_id: &str,
         capability: super::device_grants::WorkspaceCapability,
+        resource_key: &str,
         actor_id: &str,
         now: i64,
     ) -> Result<WorkspaceGrantRecord, SecurityStoreError> {
         let workspace_id = workspace_id.trim();
         if workspace_id.is_empty() || workspace_id.len() > 256 {
+            return Err(SecurityStoreError::InvalidCapabilities);
+        }
+        let resource_key = resource_key.trim();
+        if resource_key.is_empty() || resource_key.len() > 256 {
             return Err(SecurityStoreError::InvalidCapabilities);
         }
         let mut conn = self.conn.lock();
@@ -1660,11 +1737,13 @@ impl SecurityStore {
         }
         let id = uuid::Uuid::new_v4().to_string();
         tx.execute(
-            "INSERT INTO workspace_grants (id, tenant_id, device_id, workspace_id, capability, created_at, revoked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+            "INSERT INTO workspace_grants
+             (id, tenant_id, device_id, workspace_id, capability, resource_key, created_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
              ON CONFLICT(tenant_id, device_id, workspace_id, capability)
-             DO UPDATE SET revoked_at = NULL, created_at = excluded.created_at",
-            params![id, tenant_id, device_id, workspace_id, capability.as_str(), now],
+             DO UPDATE SET revoked_at = NULL, created_at = excluded.created_at,
+                           resource_key = excluded.resource_key",
+            params![id, tenant_id, device_id, workspace_id, capability.as_str(), resource_key, now],
         )?;
         insert_audit(
             &tx,
@@ -1675,7 +1754,7 @@ impl SecurityStore {
             now,
         )?;
         let record = tx.query_row(
-            "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+            "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
              FROM workspace_grants
              WHERE tenant_id = ?1 AND device_id = ?2 AND workspace_id = ?3 AND capability = ?4",
             params![tenant_id, device_id, workspace_id, capability.as_str()],
@@ -1687,6 +1766,7 @@ impl SecurityStore {
                     capability: row.get(3)?,
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
+                    resource_key: row.get(6)?,
                 })
             },
         )?;
@@ -1738,7 +1818,7 @@ impl SecurityStore {
         let mut records = Vec::new();
         if let Some(dev) = device_id {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
                  FROM workspace_grants
                  WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
                  ORDER BY workspace_id, capability",
@@ -1751,6 +1831,7 @@ impl SecurityStore {
                     capability: row.get(3)?,
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
+                    resource_key: row.get(6)?,
                 })
             })?;
             for row in rows {
@@ -1758,7 +1839,7 @@ impl SecurityStore {
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at
+                "SELECT id, device_id, workspace_id, capability, created_at, revoked_at, resource_key
                  FROM workspace_grants
                  WHERE tenant_id = ?1 AND revoked_at IS NULL
                  ORDER BY device_id, workspace_id, capability",
@@ -1771,6 +1852,7 @@ impl SecurityStore {
                     capability: row.get(3)?,
                     created_at: row.get(4)?,
                     revoked_at: row.get(5)?,
+                    resource_key: row.get(6)?,
                 })
             })?;
             for row in rows {
@@ -1824,6 +1906,41 @@ impl SecurityStore {
         Ok(count > 0)
     }
 
+    /// Whether a restricted device holds `capability` on `workspace_id` **as
+    /// the directory the Host resolves it to now** (ADR-0245 §2–§3).
+    ///
+    /// [`Self::has_workspace_capability`] admits a command before the Host has
+    /// resolved the workspace; this is the check once it has, made by the
+    /// command that is about to touch `resource_key`'s directory. A grant made
+    /// on another directory under the same id — or one that predates resource
+    /// identities — does not count. Inactive or non-restricted devices answer
+    /// `false`: they reach no file through a workspace grant.
+    pub fn workspace_grant_bound(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+        workspace_id: &str,
+        capability: super::device_grants::WorkspaceCapability,
+        resource_key: &str,
+    ) -> Result<bool, SecurityStoreError> {
+        let workspace_id = workspace_id.trim();
+        if workspace_id.is_empty() || resource_key.is_empty() {
+            return Ok(false);
+        }
+        let bound: bool = self.conn.lock().query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM workspace_grants g
+                 JOIN devices d ON d.tenant_id = g.tenant_id AND d.id = g.device_id
+                 WHERE g.tenant_id = ?1 AND g.device_id = ?2 AND g.workspace_id = ?3
+                   AND g.capability = ?4 AND g.revoked_at IS NULL AND g.resource_key = ?5
+                   AND d.status = 'active' AND d.restricted != 0
+             )",
+            params![tenant_id, device_id, workspace_id, capability.as_str(), resource_key],
+            |row| row.get(0),
+        )?;
+        Ok(bound)
+    }
+
     /// Every device that is not `active`, across all tenants.
     ///
     /// Feeds [`super::deny_list::DenyList::seed_from_store`] at startup. The
@@ -1850,7 +1967,7 @@ impl SecurityStore {
     pub fn list_devices(&self, tenant_id: &str) -> Result<Vec<DeviceSummary>, SecurityStoreError> {
         let conn = self.conn.lock();
         let mut statement = conn.prepare(
-            "SELECT id, display_name, role, status, user_id, created_at, updated_at
+            "SELECT id, display_name, role, status, user_id, created_at, updated_at, restricted
              FROM devices
              WHERE tenant_id = ?1 AND role != 'service'
              ORDER BY created_at, id",
@@ -1865,6 +1982,7 @@ impl SecurityStore {
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
                 capabilities: Vec::new(),
+                restricted: row.get::<_, i64>(7)? != 0,
             })
         })?;
         let mut devices = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1946,15 +2064,15 @@ impl SecurityStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Management plane: a suspended device's grants must stay editable, or
         // the Device Center's switches would silently no-op on a paused device.
-        let role: Option<String> = tx
+        let device: Option<(String, i64)> = tx
             .query_row(
-                "SELECT role FROM devices
+                "SELECT role, restricted FROM devices
                  WHERE tenant_id = ?1 AND id = ?2 AND status IN ('active', 'suspended')",
                 params![tenant_id, device_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let role = role.ok_or(SecurityStoreError::DeviceUnavailable)?;
+        let (role, restricted) = device.ok_or(SecurityStoreError::DeviceUnavailable)?;
         // A name that is neither assignable nor a browser-class capability is
         // not a capability at all, whichever device it is aimed at.
         if normalized.iter().any(|capability| {
@@ -1988,12 +2106,39 @@ impl SecurityStore {
         {
             return Err(SecurityStoreError::InvalidCapabilities);
         }
+        // ADR-0245 §1: a restricted device holds zero Host-level capabilities
+        // for as long as it exists. Its access is its `workspace_grants`, and
+        // the execution gate (`remote_execution::authorize_capability`) admits
+        // a held Host-level capability before it ever looks at those, so one
+        // grant here would turn the device into a Host-level one without the
+        // class change anybody chose. The empty set still round-trips.
+        if restricted != 0 && !normalized.is_empty() {
+            return Err(SecurityStoreError::CapabilityOutsideDeviceClass);
+        }
         if role == "owner"
             && !normalized
                 .iter()
                 .any(|capability| capability == "host.admin")
         {
             return Err(SecurityStoreError::InvalidCapabilities);
+        }
+        // Writing back the set the device already holds changes nothing, and
+        // must say so: the audit row below advances the device's
+        // authorization revision, which retires its live sockets and fails
+        // its pending operations (`ws_browser_companion::
+        // update_device_authorization`). A repeated save of the same switch
+        // used to cut a browser off mid-task for no change at all.
+        let held: Vec<String> = {
+            let mut statement = tx.prepare(
+                "SELECT capability FROM capability_grants
+                 WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
+                 ORDER BY capability",
+            )?;
+            let rows = statement.query_map(params![tenant_id, device_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>, _>>()?
+        };
+        if held == normalized {
+            return Ok(normalized);
         }
         tx.execute(
             "UPDATE capability_grants SET revoked_at = ?1
@@ -2040,7 +2185,11 @@ impl SecurityStore {
         // already has this id. A browser device's id is client-chosen at
         // registration, so without this a collision would turn the extension's
         // key into a service principal holding the service's capabilities.
-        if is_browser_device(&tx, tenant_id, device_id)? {
+        // The same holds for a restricted device (ADR-0245 §1), whose id is
+        // client-chosen too: the upsert would hand it the service's grants.
+        if is_browser_device(&tx, tenant_id, device_id)?
+            || is_restricted_device_row(&tx, tenant_id, device_id)?
+        {
             return Err(SecurityStoreError::CapabilityOutsideDeviceClass);
         }
         tx.execute(
@@ -3917,6 +4066,64 @@ fn is_browser_device(
     )
 }
 
+/// Whether `device_id` enrolled through an ADR-0245 restricted invitation.
+fn is_restricted_device_row(
+    conn: &Connection,
+    tenant_id: &str,
+    device_id: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM devices WHERE tenant_id = ?1 AND id = ?2 AND restricted != 0
+         )",
+        params![tenant_id, device_id],
+        |row| row.get(0),
+    )
+}
+
+/// Revoke every live Host-level grant a restricted device holds.
+///
+/// Until this build `replace_device_capabilities` let the device console hand
+/// a restricted device (ADR-0245 §1) any assignable capability, and the
+/// execution gate admits a held Host-level capability before it consults the
+/// device's workspace grants. The write side refuses new ones; this clears the
+/// old ones, on every open for the reason [`confine_browser_device_grants`]
+/// gives. Audited per device, and only when it revoked something.
+fn confine_restricted_device_grants(
+    conn: &mut Connection,
+    now: i64,
+) -> Result<(), SecurityStoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let held: Vec<(String, String)> = {
+        let mut statement = tx.prepare(
+            "SELECT DISTINCT g.tenant_id, g.device_id
+             FROM capability_grants g
+             JOIN devices d ON d.tenant_id = g.tenant_id AND d.id = g.device_id
+             WHERE g.revoked_at IS NULL AND d.restricted != 0
+             ORDER BY g.tenant_id, g.device_id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (tenant_id, device_id) in &held {
+        tx.execute(
+            "UPDATE capability_grants SET revoked_at = ?1
+             WHERE tenant_id = ?2 AND device_id = ?3 AND revoked_at IS NULL",
+            params![now, tenant_id, device_id],
+        )?;
+        insert_audit(
+            &tx,
+            tenant_id,
+            "security-store",
+            "device.capabilities_confined",
+            device_id,
+            now,
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Revoke every live grant a browser device holds outside its class.
 ///
 /// Until this build `replace_device_capabilities` admitted any assignable
@@ -4031,6 +4238,7 @@ const MIGRATION_HOST_BINDING_RECOVERY: &str = "host-binding-recovery-v1";
 const MIGRATION_DEVICE_USER: &str = "device-user-v1";
 const MIGRATION_DEVICE_PERSON: &str = "device-person-binding-v1";
 const MIGRATION_WORKSPACE_GRANTS: &str = "workspace-grants-adr0245-v1";
+const MIGRATION_WORKSPACE_GRANT_RESOURCE: &str = "workspace-grant-resource-v1";
 
 /// One ADR-0245 per-workspace capability grant record.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -4043,6 +4251,13 @@ pub struct WorkspaceGrantRecord {
     pub created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<i64>,
+    /// The identity of the directory the grant was made on — see
+    /// [`SecurityStore::grant_workspace_capability`]. Opaque (a digest), and
+    /// never sent: callers compare it with the identity of the root the Host
+    /// resolves now. `None` on a grant made before grants carried one, which
+    /// therefore matches no directory until it is granted again.
+    #[serde(skip)]
+    pub resource_key: Option<String>,
 }
 const MIGRATION_DEVICE_QUARANTINE: &str = "device-quarantine-v1";
 
@@ -4138,6 +4353,7 @@ fn apply_schema_migrations(
     migrate_device_quarantine(conn, now, backup_target)?;
     migrate_device_person_binding(conn, now)?;
     migrate_workspace_grants(conn, now)?;
+    migrate_workspace_grant_resource(conn, now)?;
     Ok(())
 }
 
@@ -4151,6 +4367,25 @@ fn table_has_column(
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(names.iter().any(|name| name == column))
+}
+
+/// Bind each workspace grant to the directory it was made on (ADR-0245 §2).
+/// Grants that predate the column keep `NULL`, which matches no directory:
+/// what they named cannot be recovered, so they have to be granted again.
+fn migrate_workspace_grant_resource(
+    conn: &mut Connection,
+    now: i64,
+) -> Result<(), SecurityStoreError> {
+    if migration_applied(conn, MIGRATION_WORKSPACE_GRANT_RESOURCE)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !table_has_column(&tx, "workspace_grants", "resource_key")? {
+        tx.execute("ALTER TABLE workspace_grants ADD COLUMN resource_key TEXT", [])?;
+    }
+    mark_migration(&tx, MIGRATION_WORKSPACE_GRANT_RESOURCE, now)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn migrate_workspace_grants(conn: &mut Connection, now: i64) -> Result<(), SecurityStoreError> {
@@ -4634,6 +4869,7 @@ CREATE TABLE IF NOT EXISTS workspace_grants (
     device_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     capability TEXT NOT NULL,
+    resource_key TEXT,
     created_at INTEGER NOT NULL,
     revoked_at INTEGER,
     UNIQUE (tenant_id, device_id, workspace_id, capability),
@@ -8903,6 +9139,7 @@ CREATE TABLE devices (
                 "dev-restricted",
                 "ws-alpha",
                 WorkspaceCapability::FilesRead,
+                "dir-alpha",
                 "owner-1",
                 110,
             )
@@ -9025,5 +9262,283 @@ CREATE TABLE devices (
         assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM socket_tickets"), 1);
         assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM audit_events"), 0);
         store.checkpoint_truncate().unwrap();
+    }
+
+    fn register_restricted(store: &SecurityStore, tenant: &str, device: &str, now: i64) {
+        use super::super::device_grants::InvitationKind;
+        let invitation = store
+            .create_invitation_with_kind(tenant, "owner-ui", InvitationKind::Restricted, now, 300)
+            .unwrap();
+        let challenge = store.issue_challenge(tenant, now, 120).unwrap();
+        store
+            .register_owner_device(
+                tenant,
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                device,
+                "Guest Laptop",
+                &format!("pem-{device}"),
+                &format!("tp-{device}"),
+                now,
+            )
+            .unwrap();
+    }
+
+    /// A04: the restricted class is a standing constraint, not an enrollment
+    /// default. No surface that writes a device's capability set can hand a
+    /// restricted device a Host-level capability, which the execution gate
+    /// would admit before it ever looked at the device's workspace grants.
+    #[test]
+    fn a_restricted_device_can_never_be_granted_a_host_level_capability() {
+        let store = SecurityStore::in_memory().unwrap();
+        register_restricted(&store, "tenant-a", "dev-restricted", 100);
+        for capabilities in [
+            vec!["host.admin".to_string()],
+            vec!["workspace.read".to_string()],
+            vec!["agent.run".to_string(), "workspace.write".to_string()],
+        ] {
+            assert!(matches!(
+                store.replace_device_capabilities(
+                    "tenant-a",
+                    "owner",
+                    "dev-restricted",
+                    &capabilities,
+                    110
+                ),
+                Err(SecurityStoreError::CapabilityOutsideDeviceClass)
+            ));
+        }
+        // The empty set is the class's own and still round-trips.
+        assert_eq!(
+            store
+                .replace_device_capabilities("tenant-a", "owner", "dev-restricted", &[], 111)
+                .unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(!store
+            .has_capability("tenant-a", "dev-restricted", "workspace.read")
+            .unwrap());
+        // A service principal upsert under the device's (client-chosen) id
+        // would re-role it and hand it the service's grants.
+        assert!(matches!(
+            store.ensure_service_principal(
+                "tenant-a",
+                "dev-restricted",
+                "Adapter",
+                &["workspace.read"],
+                112
+            ),
+            Err(SecurityStoreError::CapabilityOutsideDeviceClass)
+        ));
+        assert!(store.is_restricted_device("tenant-a", "dev-restricted").unwrap());
+    }
+
+    /// A04: a Host-level grant an older build let a restricted device keep is
+    /// revoked when the store opens, and audited.
+    #[test]
+    fn opening_the_store_revokes_host_level_grants_a_restricted_device_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("security.sqlite");
+        {
+            let store = SecurityStore::open(&path).unwrap();
+            register_restricted(&store, "tenant-a", "dev-restricted", 100);
+            // What the previous build's `replace_device_capabilities` wrote.
+            store
+                .conn
+                .lock()
+                .execute(
+                    "INSERT INTO capability_grants (id, tenant_id, device_id, capability, created_at)
+                     VALUES ('legacy', 'tenant-a', 'dev-restricted', 'workspace.read', 101)",
+                    [],
+                )
+                .unwrap();
+            assert!(store
+                .has_capability("tenant-a", "dev-restricted", "workspace.read")
+                .unwrap());
+        }
+        let reopened = SecurityStore::open(&path).unwrap();
+        assert!(!reopened
+            .has_capability("tenant-a", "dev-restricted", "workspace.read")
+            .unwrap());
+        assert_eq!(
+            scalar_i64(
+                &reopened,
+                "SELECT COUNT(*) FROM audit_events
+                 WHERE action = 'device.capabilities_confined' AND target_id = 'dev-restricted'"
+            ),
+            1
+        );
+    }
+
+    /// B10: writing back the set a device already holds is not a change. It
+    /// must not advance the authorization revision, which is what retires the
+    /// device's sockets and fails its pending operations.
+    #[test]
+    fn replacing_capabilities_with_the_held_set_does_not_advance_the_revision() {
+        let store = SecurityStore::in_memory().unwrap();
+        register(&store, "tenant-a", "dev-1", 100);
+        let held = store
+            .capability_snapshot("tenant-a", "dev-1")
+            .unwrap()
+            .unwrap();
+        let before = store
+            .device_authorization_revision("tenant-a", "dev-1")
+            .unwrap();
+        // Same set, in another order and with a duplicate.
+        let mut shuffled = held.clone();
+        shuffled.reverse();
+        shuffled.push(held[0].clone());
+        assert_eq!(
+            store
+                .replace_device_capabilities("tenant-a", "owner", "dev-1", &shuffled, 110)
+                .unwrap(),
+            held
+        );
+        assert_eq!(
+            store
+                .device_authorization_revision("tenant-a", "dev-1")
+                .unwrap(),
+            before
+        );
+        // A real change still advances it.
+        let narrowed: Vec<String> = held
+            .iter()
+            .filter(|capability| capability.as_str() != "terminal.open")
+            .cloned()
+            .collect();
+        assert_ne!(narrowed, held);
+        store
+            .replace_device_capabilities("tenant-a", "owner", "dev-1", &narrowed, 111)
+            .unwrap();
+        assert_ne!(
+            store
+                .device_authorization_revision("tenant-a", "dev-1")
+                .unwrap(),
+            before
+        );
+    }
+
+    /// A07: a workspace grant covers the directory it was made on. The same
+    /// id resolved to another directory — or a grant from before resource
+    /// identities — authorizes nothing until it is granted again.
+    #[test]
+    fn a_workspace_grant_is_bound_to_the_directory_it_was_made_on() {
+        use super::super::device_grants::WorkspaceCapability;
+        let store = SecurityStore::in_memory().unwrap();
+        register_restricted(&store, "tenant-a", "dev-restricted", 100);
+        store
+            .grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "dir-alpha-v1",
+                "owner-1",
+                110,
+            )
+            .unwrap();
+        let bound = |key: &str| {
+            store
+                .workspace_grant_bound(
+                    "tenant-a",
+                    "dev-restricted",
+                    "ws-alpha",
+                    WorkspaceCapability::FilesRead,
+                    key,
+                )
+                .unwrap()
+        };
+        assert!(bound("dir-alpha-v1"));
+        assert!(!bound("dir-alpha-v2"), "a recreated directory is a new resource");
+        assert!(!bound(""));
+        // Granting again moves the grant to the directory the id names now.
+        store
+            .grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "dir-alpha-v2",
+                "owner-1",
+                120,
+            )
+            .unwrap();
+        assert!(bound("dir-alpha-v2"));
+        assert!(!bound("dir-alpha-v1"));
+        let records = store
+            .list_workspace_grants("tenant-a", Some("dev-restricted"))
+            .unwrap();
+        assert_eq!(records[0].resource_key.as_deref(), Some("dir-alpha-v2"));
+        // The digest never crosses the wire.
+        assert!(serde_json::to_value(&records[0])
+            .unwrap()
+            .get("resourceKey")
+            .is_none());
+        // A grant with no recorded directory matches none.
+        store
+            .conn
+            .lock()
+            .execute("UPDATE workspace_grants SET resource_key = NULL", [])
+            .unwrap();
+        assert!(!bound("dir-alpha-v2"));
+        // The coarse admission check still sees the grant; only the bound
+        // check, made once the Host has resolved the root, refuses it.
+        assert!(store
+            .has_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead
+            )
+            .unwrap());
+        // A grant needs a directory to bind to.
+        assert!(matches!(
+            store.grant_workspace_capability(
+                "tenant-a",
+                "dev-restricted",
+                "ws-alpha",
+                WorkspaceCapability::FilesRead,
+                "  ",
+                "owner-1",
+                130,
+            ),
+            Err(SecurityStoreError::InvalidCapabilities)
+        ));
+    }
+
+    /// A16: the committed class, not the registration route's default.
+    #[test]
+    fn device_class_reports_what_enrollment_committed() {
+        let store = SecurityStore::in_memory().unwrap();
+        register(&store, "tenant-a", "dev-owner", 100);
+        register_restricted(&store, "tenant-a", "dev-restricted", 101);
+        assert_eq!(
+            store.device_class("tenant-a", "dev-owner").unwrap(),
+            Some(DeviceClass {
+                role: "owner".into(),
+                restricted: false
+            })
+        );
+        assert_eq!(
+            store.device_class("tenant-a", "dev-restricted").unwrap(),
+            Some(DeviceClass {
+                role: "member".into(),
+                restricted: true
+            })
+        );
+        assert_eq!(store.device_class("tenant-a", "nobody").unwrap(), None);
+        let listed = store.list_devices("tenant-a").unwrap();
+        let restricted = listed
+            .iter()
+            .find(|device| device.device_id == "dev-restricted")
+            .unwrap();
+        assert!(restricted.restricted);
+        assert_eq!(restricted.role, "member");
+        assert!(!listed
+            .iter()
+            .find(|device| device.device_id == "dev-owner")
+            .unwrap()
+            .restricted);
     }
 }

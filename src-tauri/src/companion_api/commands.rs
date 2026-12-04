@@ -1064,6 +1064,90 @@ pub async fn companion_create_restricted_invitation(
     .await
 }
 
+// ---------------------------------------------------------------------------
+// Workspace grants (ADR-0245, A05)
+// ---------------------------------------------------------------------------
+//
+// The device console on this desktop administers this desktop's own paired
+// devices, so it reaches these through its own IPC (`callHostAdmin("self", …)`
+// in `lib/devices/workspace-grants.ts`), whichever remote Host is selected.
+// Each shell answers through the same functions the host-admin RPC arms call
+// (`cognia_companion_rpc::rpc::workspace_grant_*`), as the local trust root of
+// this desktop's tenant.
+
+/// The actor every grant this desktop's own UI makes is recorded under.
+const LOCAL_GRANT_ACTOR: &str = "local-trust-root";
+
+/// The security store and the workspace roots it binds against are files; the
+/// blocking pool keeps a busy disk from stalling every other IPC command.
+async fn on_blocking_pool<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, (axum::http::StatusCode, axum::Json<super::rpc::RpcError>)>
+        + Send
+        + 'static,
+) -> Result<T, super::rpc::RpcError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| super::rpc::RpcError::new("internal", error.to_string()))?
+        .map_err(|(_, axum::Json(error))| error)
+}
+
+/// This desktop's workspace grants (one device's when `device_id` is given),
+/// each with whether it still covers the directory its workspace names.
+#[tauri::command]
+pub async fn companion_workspace_grants_list(
+    app: tauri::AppHandle,
+    device_id: Option<String>,
+) -> Result<Vec<serde_json::Value>, super::rpc::RpcError> {
+    on_blocking_pool(move || {
+        let host = super::dispatch_host::DispatchHost::Tauri(app);
+        super::rpc::workspace_grants_list(&host, &paired_tenant_id(), device_id.as_deref())
+    })
+    .await
+}
+
+/// Grant a restricted device one capability on one of this desktop's
+/// workspaces, bound to the directory the workspace names now.
+#[tauri::command]
+pub async fn companion_workspace_grant_set(
+    app: tauri::AppHandle,
+    device_id: String,
+    workspace_id: String,
+    capability: String,
+) -> Result<serde_json::Value, super::rpc::RpcError> {
+    on_blocking_pool(move || {
+        let host = super::dispatch_host::DispatchHost::Tauri(app);
+        super::rpc::workspace_grant_set(
+            &host,
+            &paired_tenant_id(),
+            &device_id,
+            &workspace_id,
+            &capability,
+            LOCAL_GRANT_ACTOR,
+        )
+    })
+    .await
+}
+
+/// Revoke one workspace capability; answers `{ revoked }` as the RPC arm does.
+#[tauri::command]
+pub async fn companion_workspace_grant_revoke(
+    device_id: String,
+    workspace_id: String,
+    capability: String,
+) -> Result<serde_json::Value, super::rpc::RpcError> {
+    let revoked = on_blocking_pool(move || {
+        super::rpc::workspace_grant_revoke(
+            &paired_tenant_id(),
+            &device_id,
+            &workspace_id,
+            &capability,
+            LOCAL_GRANT_ACTOR,
+        )
+    })
+    .await?;
+    Ok(serde_json::json!({ "revoked": revoked }))
+}
+
 /// Where a paired device reaches this desktop and how it pins it, for an
 /// invitation of either kind: the tunnel when one is up, else the bound
 /// listener (its LAN address in LAN mode) with the certificate fingerprint.
@@ -1707,7 +1791,13 @@ mod tests {
     fn restricted_pairing_is_a_desktop_command() {
         let commands = include_str!("commands.rs");
         let lib = include_str!("../lib.rs");
-        for command in ["companion_create_restricted_invitation"] {
+        for command in [
+            "companion_create_restricted_invitation",
+            // The device console's workspace grants (ADR-0245, A05).
+            "companion_workspace_grants_list",
+            "companion_workspace_grant_set",
+            "companion_workspace_grant_revoke",
+        ] {
             assert!(
                 commands.contains(&format!("#[tauri::command]\npub async fn {command}(")),
                 "{command} must be a Tauri command"

@@ -36,6 +36,15 @@ import {
 } from "@/lib/devices/workspace-grants"
 import { isTauri } from "@/lib/tauri"
 
+/**
+ * A grant row as the Host lists it: with whether it is in effect on the
+ * directory its workspace names now (ADR-0245 §2). A grant covers the folder
+ * it was made on; the same id re-pointed at another folder (`stale`) or gone
+ * from the Host (`missing`) authorizes nothing until it is granted again.
+ * Absent from a Host that predates the field, which is read as in effect.
+ */
+type ListedGrant = WorkspaceGrantRecord & { resourceState?: "current" | "stale" | "missing" }
+
 const CAPABILITY_LABEL_KEYS: Record<
   WorkspaceCapability,
   "filesRead" | "filesWrite" | "sessionsRead"
@@ -79,7 +88,7 @@ export function WorkspaceGrantsSection({
   const grantFn = grantCapabilityProp ?? grantWorkspaceCapability
   const revokeFn = revokeCapabilityProp ?? revokeWorkspaceCapability
 
-  const [grants, setGrants] = useState<WorkspaceGrantRecord[]>([])
+  const [grants, setGrants] = useState<ListedGrant[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -135,39 +144,59 @@ export function WorkspaceGrantsSection({
   }, [deviceId, listFn, listGrantsProp, listWorkspacesFn, reach.available])
 
   const grouped = useMemo(() => Array.from(groupWorkspaceGrants(grants).entries()), [grants])
+  const resourceStates = useMemo(
+    () =>
+      new Map(
+        grants
+          .filter((grant) => grant.revokedAt == null)
+          .map((grant) => [`${grant.workspaceId}:${grant.capability}`, grant.resourceState])
+      ),
+    [grants]
+  )
   const workspaceNames = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace.displayName])),
     [workspaces]
   )
 
+  const grant = useCallback(
+    async (targetWorkspaceId: string, targetCapability: WorkspaceCapability) => {
+      setSaving(true)
+      try {
+        const record: ListedGrant = await grantFn({
+          deviceId,
+          workspaceId: targetWorkspaceId,
+          capability: targetCapability,
+        })
+        setGrants((prev) => {
+          const filtered = prev.filter(
+            (item) =>
+              !(item.workspaceId === record.workspaceId && item.capability === record.capability)
+          )
+          return [...filtered, record]
+        })
+        toast.success(
+          t("grantedToast", {
+            workspaceId: workspaceNames.get(targetWorkspaceId) ?? targetWorkspaceId,
+            capability: targetCapability,
+          })
+        )
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        toast.error(t("saveError", { error: message }))
+        return false
+      } finally {
+        setSaving(false)
+      }
+    },
+    [deviceId, grantFn, t, workspaceNames]
+  )
+
   const onGrant = useCallback(async () => {
     const trimmed = workspaceId.trim()
     if (!trimmed || !canInteract || DORMANT_WORKSPACE_CAPABILITIES.has(capability)) return
-    setSaving(true)
-    try {
-      const record = await grantFn({
-        deviceId,
-        workspaceId: trimmed,
-        capability,
-      })
-      setGrants((prev) => {
-        const filtered = prev.filter(
-          (item) =>
-            !(item.workspaceId === record.workspaceId && item.capability === record.capability)
-        )
-        return [...filtered, record]
-      })
-      setWorkspaceId("")
-      toast.success(
-        t("grantedToast", { workspaceId: workspaceNames.get(trimmed) ?? trimmed, capability })
-      )
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      toast.error(t("saveError", { error: message }))
-    } finally {
-      setSaving(false)
-    }
-  }, [canInteract, capability, deviceId, grantFn, t, workspaceId, workspaceNames])
+    if (await grant(trimmed, capability)) setWorkspaceId("")
+  }, [canInteract, capability, grant, workspaceId])
 
   const onRevoke = useCallback(
     async (targetWorkspaceId: string, targetCapability: WorkspaceCapability) => {
@@ -330,6 +359,31 @@ export function WorkspaceGrantsSection({
                     className="gap-1 font-mono text-[10px]"
                   >
                     <span>{cap}</span>
+                    {resourceStates.get(`${wsId}:${cap}`) === "stale" ||
+                    resourceStates.get(`${wsId}:${cap}`) === "missing" ? (
+                      <span
+                        className="font-sans text-amber-600 dark:text-amber-400"
+                        data-testid={`workspace-grant-${resourceStates.get(`${wsId}:${cap}`)}-${wsId}-${cap}`}
+                      >
+                        {t(resourceStates.get(`${wsId}:${cap}`) === "stale" ? "stale" : "missing")}
+                      </span>
+                    ) : null}
+                    {resourceStates.get(`${wsId}:${cap}`) === "stale" &&
+                    !DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
+                      <button
+                        type="button"
+                        className="rounded-sm px-1 font-sans hover:bg-muted disabled:opacity-40"
+                        onClick={() => void grant(wsId, cap)}
+                        disabled={!canInteract || saving}
+                        aria-label={t("regrantAria", {
+                          workspaceId: workspaceNames.get(wsId) ?? wsId,
+                          capability: cap,
+                        })}
+                        data-testid={`workspace-grant-regrant-${wsId}-${cap}`}
+                      >
+                        {t("regrant")}
+                      </button>
+                    ) : null}
                     {DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
                       <span
                         className="font-sans text-muted-foreground"

@@ -59,22 +59,36 @@ impl GitWorkspaceSource {
         }
     }
 
-    pub(super) fn list(&self, account_id: &str) -> Vec<cognia_files::files::RemoteGitWorkspace> {
+    /// The workspaces the caller's tenant may name.
+    ///
+    /// `tenant_id` is the request's device tenant (the security store's id
+    /// space). The desktop registry is keyed by the **local account** the
+    /// renderer registered its roots under (`lib/files/allowed-roots-sync.ts`),
+    /// a different id space: the Host translates through its own binding
+    /// (`host_identity::namespace_for_tenant`) and never takes the requester's
+    /// word for the account. A tenant no unlocked account is bound to has no
+    /// workspaces.
+    pub(super) fn list(&self, tenant_id: &str) -> Vec<cognia_files::files::RemoteGitWorkspace> {
         match self {
-            Self::DesktopRegistry => cognia_files::files::list_remote_git_workspaces(account_id),
+            Self::DesktopRegistry => desktop_registry_account(tenant_id)
+                .map(|account| cognia_files::files::list_remote_git_workspaces(&account))
+                .unwrap_or_default(),
             Self::HeadlessPolicy(policy) => list_headless_git_workspaces(policy),
         }
     }
 
+    /// Resolve `relative_path` inside the workspace `tenant_id` names by
+    /// `workspace_id` — see [`Self::list`] for the id spaces.
     pub(super) fn resolve(
         &self,
-        account_id: &str,
+        tenant_id: &str,
         workspace_id: &str,
         relative_path: &str,
     ) -> Result<(cognia_files::files::RemoteGitWorkspace, std::path::PathBuf), String> {
         match self {
             Self::DesktopRegistry => cognia_files::files::resolve_remote_git_workspace_path(
-                account_id,
+                &desktop_registry_account(tenant_id)
+                    .ok_or_else(|| "Git workspace is not authorized for this account".to_string())?,
                 workspace_id,
                 Some(relative_path),
             ),
@@ -88,6 +102,12 @@ impl GitWorkspaceSource {
             }
         }
     }
+}
+
+/// The local account whose desktop-registered roots a request from `tenant_id`
+/// may name: the account this Host bound that tenant to, or none.
+fn desktop_registry_account(tenant_id: &str) -> Option<String> {
+    cognia_companion::host_identity::namespace_for_tenant(tenant_id)
 }
 
 /// A headless Git workspace id is the bare name of a directory directly under
@@ -1537,6 +1557,35 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// An installed in-memory security store that binds local accounts to
+    /// tenants the way the Host does, so a request carries a **tenant** while
+    /// the desktop registry is keyed by the **account** (A06). Holds the
+    /// store's test lock and leaves no store installed when dropped.
+    struct Accounts {
+        store: std::sync::Arc<cognia_companion::security_store::SecurityStore>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Accounts {
+        fn new() -> Self {
+            let guard = cognia_companion::security_store::test_guard();
+            let store = cognia_companion::security_store::SecurityStore::in_memory().unwrap();
+            cognia_companion::security_store::install_security_store(Some(store.clone()));
+            Self { store, _guard: guard }
+        }
+
+        /// The tenant this Host serves `account` under.
+        fn tenant(&self, account: &str) -> String {
+            self.store.bind_host_account(account, None, 1).unwrap().tenant_id
+        }
+    }
+
+    impl Drop for Accounts {
+        fn drop(&mut self) {
+            cognia_companion::security_store::install_security_store(None);
+        }
+    }
+
     fn register_workspace(account_id: &str, workspace_id: &str, root: &std::path::Path) {
         cognia_files::files::fs_set_allowed_roots(
             vec![root.to_string_lossy().to_string()],
@@ -1554,16 +1603,19 @@ mod tests {
         // ADR-0245 §3: a restricted device names a workspace, never a root,
         // and the Host answers with the root it registered for that id.
         let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant_a = accounts.tenant("acct-files-a");
+        let tenant_b = accounts.tenant("acct-files-b");
         let root = tempfile::TempDir::new().unwrap();
         register_workspace("acct-files-a", "workspace-a", root.path());
         let source = GitWorkspaceSource::DesktopRegistry;
-        let resolve = |account: Option<&str>, args: Value| {
-            super::super::filesystem::workspace_root_for_id(&source, account, &args)
+        let resolve = |tenant: Option<&str>, args: Value| {
+            super::super::filesystem::workspace_root_for_id(&source, tenant, &args)
                 .map_err(|(status, _)| status)
         };
 
         assert_eq!(
-            resolve(Some("acct-files-a"), json!({ "workspaceId": "workspace-a" })).unwrap(),
+            resolve(Some(&tenant_a), json!({ "workspaceId": "workspace-a" })).unwrap(),
             Some(
                 root.path()
                     .canonicalize()
@@ -1572,25 +1624,54 @@ mod tests {
                     .into_owned()
             )
         );
-        assert_eq!(resolve(Some("acct-files-a"), json!({ "root": "/r" })).unwrap(), None);
-        // Another account's id, an unknown id, no account, or a root beside
-        // the id never resolve.
-        for (account, args) in [
-            (Some("acct-files-b"), json!({ "workspaceId": "workspace-a" })),
-            (Some("acct-files-a"), json!({ "workspaceId": "workspace-b" })),
+        assert_eq!(resolve(Some(&tenant_a), json!({ "root": "/r" })).unwrap(), None);
+        // Another tenant, an unknown id, no tenant, a root beside the id, or
+        // the account id itself presented as a tenant never resolve.
+        for (tenant, args) in [
+            (Some(tenant_b.as_str()), json!({ "workspaceId": "workspace-a" })),
+            (Some(tenant_a.as_str()), json!({ "workspaceId": "workspace-b" })),
             (None, json!({ "workspaceId": "workspace-a" })),
             (
-                Some("acct-files-a"),
+                Some(tenant_a.as_str()),
                 json!({ "workspaceId": "workspace-a", "root": "/elsewhere" }),
             ),
+            (Some("acct-files-a"), json!({ "workspaceId": "workspace-a" })),
         ] {
-            assert!(resolve(account, args).is_err());
+            assert!(resolve(tenant, args).is_err());
         }
+    }
+
+    /// A06: the desktop registry is keyed by the local account, a request by
+    /// the device tenant. The Host translates through its own binding, so a
+    /// tenant whose account registered the root lists and resolves it — and
+    /// before the fix, which looked the tenant up as an account, it listed
+    /// nothing at all.
+    #[test]
+    fn a_tenant_reaches_the_roots_its_bound_account_registered() {
+        let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-a06");
+        assert_ne!(tenant, "acct-a06", "the two id spaces differ on a real Host");
+        let root = tempfile::TempDir::new().unwrap();
+        register_workspace("acct-a06", "workspace-a06", root.path());
+        let source = GitWorkspaceSource::DesktopRegistry;
+        let listed: Vec<String> = source
+            .list(&tenant)
+            .into_iter()
+            .map(|workspace| workspace.workspace_id)
+            .collect();
+        assert_eq!(listed, vec!["workspace-a06".to_string()]);
+        assert!(source.resolve(&tenant, "workspace-a06", "").is_ok());
+        // An unbound tenant has no account, so no workspaces.
+        assert!(source.list("tenant-nobody-bound").is_empty());
+        assert!(source.resolve("tenant-nobody-bound", "workspace-a06", "").is_err());
     }
 
     #[test]
     fn a_restricted_device_sees_its_granted_workspaces_by_name_never_by_path() {
         let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-grants-a");
         let alpha = tempfile::TempDir::new().unwrap();
         let beta = tempfile::TempDir::new().unwrap();
         let registration = |id: &str, name: &str, root: &std::path::Path| {
@@ -1611,7 +1692,10 @@ mod tests {
                 registration("workspace-b", "Beta", beta.path()),
             ]),
         );
-        let grant = |workspace: &str, capability: &str, revoked: Option<i64>| {
+        let identity = |root: &std::path::Path| {
+            Some(cognia_files::files::workspace_root_identity(&root.to_string_lossy()).unwrap())
+        };
+        let grant = |workspace: &str, capability: &str, revoked: Option<i64>, key: Option<String>| {
             cognia_companion::security_store::WorkspaceGrantRecord {
                 id: format!("{workspace}-{capability}"),
                 device_id: "device-a".into(),
@@ -1619,19 +1703,24 @@ mod tests {
                 capability: capability.into(),
                 created_at: 1,
                 revoked_at: revoked,
+                resource_key: key,
             }
         };
         let workspaces = super::super::filesystem::granted_workspaces(
             &GitWorkspaceSource::DesktopRegistry,
-            "acct-grants-a",
+            &tenant,
             &[
-                grant("workspace-b", "files.write", None),
-                grant("workspace-b", "files.read", None),
+                grant("workspace-b", "files.write", None, identity(beta.path())),
+                grant("workspace-b", "files.read", None, identity(beta.path())),
                 // Dormant: authorizes nothing, so it opens no workspace.
-                grant("workspace-a", "sessions.read", None),
-                grant("workspace-a", "files.read", Some(9)),
+                grant("workspace-a", "sessions.read", None, identity(alpha.path())),
+                grant("workspace-a", "files.read", Some(9), identity(alpha.path())),
+                // Made on another directory under this id (A07), or before
+                // grants were bound to one: not in effect here.
+                grant("workspace-a", "files.write", None, identity(beta.path())),
+                grant("workspace-a", "files.read", None, None),
                 // No longer registered on the Host.
-                grant("workspace-gone", "files.read", None),
+                grant("workspace-gone", "files.read", None, identity(alpha.path())),
             ],
         );
         let value = serde_json::to_value(&workspaces).unwrap();
@@ -1646,6 +1735,157 @@ mod tests {
         assert!(!value.to_string().contains(&*beta.path().to_string_lossy()));
     }
 
+    fn register_restricted(
+        store: &cognia_companion::security_store::SecurityStore,
+        tenant: &str,
+        device: &str,
+    ) {
+        use cognia_companion::device_grants::InvitationKind;
+        let invitation = store
+            .create_invitation_with_kind(tenant, "owner-ui", InvitationKind::Restricted, 100, 300)
+            .unwrap();
+        let challenge = store.issue_challenge(tenant, 100, 120).unwrap();
+        store
+            .register_owner_device(
+                tenant,
+                &invitation,
+                &challenge.id,
+                &challenge.nonce,
+                device,
+                "Guest",
+                "pem",
+                &format!("thumb-{device}"),
+                101,
+            )
+            .unwrap();
+    }
+
+    /// A07: a workspace grant is made on, and covers, the directory the Host
+    /// resolved the id to at that moment. Re-pointing the id at another
+    /// directory leaves the grant stale — listed as such and refused at the
+    /// file command — until the owner grants again.
+    #[test]
+    fn a_workspace_grant_follows_the_directory_not_the_id() {
+        use cognia_companion::device_grants::WorkspaceCapability;
+        let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-a07");
+        register_restricted(&accounts.store, &tenant, "guest-a07");
+        let first = tempfile::TempDir::new().unwrap();
+        let second = tempfile::TempDir::new().unwrap();
+        register_workspace("acct-a07", "ws-a07", first.path());
+        let source = GitWorkspaceSource::DesktopRegistry;
+
+        // A grant can only name a workspace the Host holds.
+        assert!(super::super::host_admin::set_workspace_grant_in(
+            &source,
+            &tenant,
+            "guest-a07",
+            "ws-unknown",
+            WorkspaceCapability::FilesRead,
+            "owner",
+        )
+        .is_err());
+        super::super::host_admin::set_workspace_grant_in(
+            &source,
+            &tenant,
+            "guest-a07",
+            "ws-a07",
+            WorkspaceCapability::FilesRead,
+            "owner",
+        )
+        .unwrap();
+        let canonical = |dir: &tempfile::TempDir| {
+            dir.path().canonicalize().unwrap().to_string_lossy().into_owned()
+        };
+        let confirm = |root: &str| {
+            super::super::filesystem::confirm_grant_binds_root(
+                "guest-a07",
+                Some(&tenant),
+                "fs_read_workspace_file",
+                &json!({ "workspaceId": "ws-a07" }),
+                root,
+            )
+            .map_err(|(status, _)| status)
+        };
+        assert!(confirm(&canonical(&first)).is_ok());
+        let states = |store: &cognia_companion::security_store::SecurityStore| {
+            super::super::host_admin::workspace_grant_listing_in(
+                &source,
+                &tenant,
+                store.list_workspace_grants(&tenant, Some("guest-a07")).unwrap(),
+            )
+            .into_iter()
+            .map(|grant| grant["resourceState"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(states(&accounts.store), vec!["current"]);
+
+        // The same id now names another directory.
+        register_workspace("acct-a07", "ws-a07", second.path());
+        assert_eq!(
+            confirm(&canonical(&second)).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(states(&accounts.store), vec!["stale"]);
+        // A command the grant does not cover is refused, whatever the root.
+        assert!(super::super::filesystem::confirm_grant_binds_root(
+            "guest-a07",
+            Some(&tenant),
+            "fs_write_workspace_file",
+            &json!({ "workspaceId": "ws-a07" }),
+            &canonical(&first),
+        )
+        .is_err());
+
+        // Granting again binds it to the directory the id names now.
+        super::super::host_admin::set_workspace_grant_in(
+            &source,
+            &tenant,
+            "guest-a07",
+            "ws-a07",
+            WorkspaceCapability::FilesRead,
+            "owner",
+        )
+        .unwrap();
+        assert!(confirm(&canonical(&second)).is_ok());
+        assert_eq!(states(&accounts.store), vec!["current"]);
+
+        // Gone from the Host altogether.
+        register_workspace("acct-a07", "ws-other", second.path());
+        assert_eq!(states(&accounts.store), vec!["missing"]);
+
+        // A device reaching the root through its own Host-level grant is not
+        // asked about workspace grants.
+        let owner_invitation = accounts
+            .store
+            .create_owner_invitation(&tenant, "trust-root", 100, 300)
+            .unwrap();
+        let challenge = accounts.store.issue_challenge(&tenant, 100, 120).unwrap();
+        accounts
+            .store
+            .register_owner_device(
+                &tenant,
+                &owner_invitation,
+                &challenge.id,
+                &challenge.nonce,
+                "owner-a07",
+                "Owner",
+                "pem",
+                "thumb-owner-a07",
+                101,
+            )
+            .unwrap();
+        assert!(super::super::filesystem::confirm_grant_binds_root(
+            "owner-a07",
+            Some(&tenant),
+            "fs_read_workspace_file",
+            &json!({ "workspaceId": "ws-a07" }),
+            &canonical(&first),
+        )
+        .is_ok());
+    }
+
     #[test]
     fn command_family_is_non_empty_and_unique() {
         assert!(!COMMANDS.is_empty());
@@ -1656,6 +1896,9 @@ mod tests {
     #[test]
     fn remote_target_uses_account_scoped_workspace_and_rejects_traversal() {
         let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant_a = accounts.tenant("acct-source-a");
+        let tenant_b = accounts.tenant("acct-source-b");
         let root = tempfile::TempDir::new().unwrap();
         register_workspace("acct-source-a", "workspace-a", root.path());
         let args = json!({ "workspaceId": "workspace-a", "relativePath": "nested" });
@@ -1664,7 +1907,7 @@ mod tests {
             &GitWorkspaceSource::DesktopRegistry,
             "git_repo_state",
             args,
-            Some("acct-source-a"),
+            Some(&tenant_a),
             None,
         )
         .unwrap();
@@ -1679,7 +1922,7 @@ mod tests {
                 &GitWorkspaceSource::DesktopRegistry,
                 "git_repo_state",
                 json!({ "workspaceId": "workspace-a", "relativePath": "../escape" }),
-                Some("acct-source-a"),
+                Some(&tenant_a),
                 None,
             )
             .is_err()
@@ -1689,7 +1932,7 @@ mod tests {
                 &GitWorkspaceSource::DesktopRegistry,
                 "git_repo_state",
                 json!({ "workspaceId": "workspace-a" }),
-                Some("acct-source-b"),
+                Some(&tenant_b),
                 None,
             )
             .is_err()
@@ -1702,6 +1945,8 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     async fn upward_repository_discovery_is_rejected_but_nested_repository_is_allowed() {
         let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-upward");
         let parent = tempfile::TempDir::new().unwrap();
         cognia_git::repo::init(&parent.path().to_string_lossy())
             .await
@@ -1715,7 +1960,7 @@ mod tests {
                 &GitWorkspaceSource::DesktopRegistry,
                 "git_status",
                 json!({ "workspaceId": "workspace-upward" }),
-                Some("acct-upward"),
+                Some(&tenant),
                 None,
             )
             .is_err()
@@ -1731,7 +1976,7 @@ mod tests {
                 &GitWorkspaceSource::DesktopRegistry,
                 "git_status",
                 json!({ "workspaceId": "workspace-upward", "relativePath": "nested" }),
-                Some("acct-upward"),
+                Some(&tenant),
                 None,
             )
             .is_ok()
@@ -1742,6 +1987,8 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     async fn remote_worktree_requests_keep_the_authorized_repository_path() {
         let _roots = lock_roots();
+        let accounts = Accounts::new();
+        let tenant = accounts.tenant("acct-worktree");
         let root = tempfile::TempDir::new().unwrap();
         cognia_git::repo::init(&root.path().to_string_lossy())
             .await
@@ -1762,7 +2009,7 @@ mod tests {
                 "destinationRelativePath": "new-worktree",
                 "branch": "feature"
             }),
-            Some("acct-worktree"),
+            Some(&tenant),
             None,
         )
         .unwrap();
@@ -1781,7 +2028,7 @@ mod tests {
                 "worktreeRelativePath": "nested-worktree",
                 "force": false
             }),
-            Some("acct-worktree"),
+            Some(&tenant),
             None,
         )
         .unwrap();

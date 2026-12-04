@@ -289,6 +289,12 @@ export interface DeviceRow {
   fingerprint?: string
   /** Owner vs member, from the host SecurityStore. */
   role?: string
+  /**
+   * Paired devices only: enrolled through a restricted invitation (ADR-0245
+   * §1), so the Host-level grants are not offered and only workspace grants
+   * apply. From the host SecurityStore, never from the local mirror.
+   */
+  restricted?: boolean
   /** Host rows only: what kind of host this is. See {@link HostRole}. */
   hostRole?: HostRole
   /**
@@ -485,6 +491,12 @@ export interface HostDeviceSummaryInput {
   userId?: string
   /** Raw SecurityStore capability ids this device holds. */
   capabilities: readonly string[]
+  /**
+   * Enrolled through an ADR-0245 restricted invitation: it holds no Host-level
+   * capability, ever — only per-workspace grants. Recorded at enrollment; no
+   * grant changes it. Absent from a Host that predates the field.
+   */
+  restricted?: boolean
 }
 
 /** This machine, as the console describes it. */

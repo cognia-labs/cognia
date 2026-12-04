@@ -154,6 +154,13 @@ export interface GrantEvidence {
    * decides it, because the decision is the host's and this is a mirror.
    */
   ownerSuspended?: boolean
+  /**
+   * The device enrolled through a restricted invitation (ADR-0245 §1). It holds
+   * no Host-level capability for as long as it exists, and the Host refuses any
+   * grant of one (`CapabilityOutsideDeviceClass`), so these switches are inert
+   * and say why; its access is its workspace grants.
+   */
+  restricted?: boolean
 }
 
 /**
@@ -198,6 +205,20 @@ export function buildGrantRows(evidence: GrantEvidence): DeviceGrantRow[] {
 
   return DEVICE_GRANT_IDS.map((id): DeviceGrantRow => {
     const capabilities = GRANT_CAPABILITIES[id]
+
+    // A restricted device's class admits no Host-level grant at all: the
+    // switch is drawn inert with the reason, never as one the Owner could
+    // flip and have refused (CLAUDE.md working rule 7).
+    if (evidence.restricted && !evidence.revoked) {
+      return {
+        id,
+        state: "denied",
+        capabilities,
+        heldCapabilities: [],
+        available: false,
+        reasonKey: "restrictedDevice",
+      }
+    }
 
     // Ahead of every other branch, including the revoked one is not right —
     // a revoked device is revoked whoever it belongs to, and that is the more
