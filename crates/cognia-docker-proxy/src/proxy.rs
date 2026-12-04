@@ -1,10 +1,13 @@
 //! The forwarding half: an HTTP/1 server in front of the daemon's Unix socket.
 //!
-//! Each request is classified and checked by [`crate::policy`]; a refusal
-//! answers 403 with Docker's own error shape (`{"message": …}`) and never
-//! reaches the daemon. A request that names a container, exec or volume is
-//! forwarded only after the daemon confirms the target carries this
-//! deployment's labels. `attach` and `exec start` hijack the connection
+//! Each request is classified and checked by the proxy's role
+//! ([`crate::policy`] for the sandbox pool, [`crate::compose`] for the
+//! host-updates agent); a refusal answers 403 with Docker's own error shape
+//! (`{"message": …}`) and never reaches the daemon. A request that names a
+//! container, exec, volume or network is forwarded only after the daemon
+//! confirms the target belongs to the role. A compose-service create is
+//! forwarded only once the daemon has shown the container it replaces and
+//! the new one is no wider. `attach` and `exec start` hijack the connection
 //! (`Upgrade: tcp` → 101): the proxy upgrades both sides and pipes them.
 
 use std::convert::Infallible;
@@ -14,6 +17,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, Limited};
 use hyper::body::Incoming;
+use hyper::http::request::Parts;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{header, Method, Request, Response, StatusCode};
@@ -22,16 +26,18 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 
+use crate::compose::{self, ComposeOwnership, ComposeRoute, ComposeServicePolicy, ServiceOp};
 use crate::policy::{
     check_container_create, check_exec_create, check_snapshot_commit, check_snapshot_remove,
-    check_volume_create, classify, scoped_list_query, snapshot_image_id, snapshot_tag, Ownership,
-    ProxyPolicy, Route, Verb,
+    check_volume_create, classify, force_label_filters, scoped_list_query, snapshot_image_id,
+    snapshot_tag, Ownership, PoolPolicy, Route, Verb,
 };
+use crate::Role;
 
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
-/// The largest request body forwarded. Every body the pool sends is a small
-/// JSON document; image builds and archive uploads are refused by route.
+/// The largest request body forwarded. Every body either role sends is a
+/// small JSON document; image builds and archive uploads are refused by route.
 pub const MAX_REQUEST_BODY: usize = 4 * 1024 * 1024;
 
 /// What the daemon says about a target.
@@ -44,9 +50,18 @@ enum Owner {
     Missing,
 }
 
+/// A request once its role has classified it.
+enum Routed {
+    Pool(Route),
+    Compose(ComposeRoute),
+}
+
+/// The query to forward with, or the answer that ends the request.
+type Admission = Result<Option<String>, Box<Response<ProxyBody>>>;
+
 #[derive(Clone)]
 pub struct Proxy {
-    policy: Arc<ProxyPolicy>,
+    role: Arc<Role>,
     upstream: Arc<PathBuf>,
 }
 
@@ -75,6 +90,12 @@ fn refusal(status: StatusCode, message: impl Into<String>) -> Response<ProxyBody
     response
 }
 
+fn forbidden(parts: &Parts, reason: impl Into<String>) -> Response<ProxyBody> {
+    let reason = reason.into();
+    tracing::warn!(method = %parts.method, path = %parts.uri.path(), %reason, "refused");
+    refusal(StatusCode::FORBIDDEN, reason)
+}
+
 fn parse_body(bytes: &Bytes, empty_is: Value) -> Result<Value, String> {
     if bytes.is_empty() {
         return Ok(empty_is);
@@ -82,7 +103,7 @@ fn parse_body(bytes: &Bytes, empty_is: Value) -> Result<Value, String> {
     serde_json::from_slice(bytes).map_err(|e| format!("the request body is not JSON: {e}"))
 }
 
-fn snapshot_image_authorized(policy: &ProxyPolicy, id: &str, info: &Value) -> bool {
+fn snapshot_image_authorized(policy: &PoolPolicy, id: &str, info: &Value) -> bool {
     let tags = info.get("RepoTags").and_then(Value::as_array);
     let same_id = !snapshot_image_id(id) || info.get("Id").and_then(Value::as_str) == Some(id);
     same_id
@@ -94,16 +115,16 @@ fn snapshot_image_authorized(policy: &ProxyPolicy, id: &str, info: &Value) -> bo
         })
 }
 
-fn snapshot_container_stopped(policy: &ProxyPolicy, info: &Value) -> bool {
+fn snapshot_container_stopped(policy: &PoolPolicy, info: &Value) -> bool {
     policy.owns(info.pointer("/Config/Labels").and_then(Value::as_object))
         && info.pointer("/State/Running").and_then(Value::as_bool) == Some(false)
         && info.pointer("/State/Paused").and_then(Value::as_bool) != Some(true)
 }
 
 impl Proxy {
-    pub fn new(policy: ProxyPolicy, upstream: PathBuf) -> Self {
+    pub fn new(role: Role, upstream: PathBuf) -> Self {
         Self {
-            policy: Arc::new(policy),
+            role: Arc::new(role),
             upstream: Arc::new(upstream),
         }
     }
@@ -158,13 +179,18 @@ impl Proxy {
             .map_err(|e| format!("{path} is not JSON: {e}"))
     }
 
-    async fn container_owner(&self, id: &str) -> Result<Owner, String> {
+    /// The daemon's verdict on a container's labels.
+    async fn container_labels(
+        &self,
+        id: &str,
+        owns: impl Fn(Option<&serde_json::Map<String, Value>>) -> bool,
+    ) -> Result<Owner, String> {
         Ok(
             match self.lookup(&format!("/containers/{id}/json")).await? {
                 None => Owner::Missing,
                 Some(inspect) => {
-                    let labels = inspect.get("Config").and_then(|c| c.get("Labels"));
-                    if self.policy.owns(labels.and_then(Value::as_object)) {
+                    let labels = inspect.pointer("/Config/Labels").and_then(Value::as_object);
+                    if owns(labels) {
                         Owner::Ours
                     } else {
                         Owner::NotOurs
@@ -174,28 +200,39 @@ impl Proxy {
         )
     }
 
-    async fn owner(&self, ownership: &Ownership) -> Result<Owner, String> {
+    /// The container an exec runs in, judged by `owns`.
+    async fn exec_owner(
+        &self,
+        id: &str,
+        owns: impl Fn(Option<&serde_json::Map<String, Value>>) -> bool,
+    ) -> Result<Owner, String> {
+        match self.lookup(&format!("/exec/{id}/json")).await? {
+            None => Ok(Owner::Missing),
+            Some(exec) => match exec.get("ContainerID").and_then(Value::as_str) {
+                Some(container) => match self.container_labels(container, owns).await? {
+                    // An exec whose container is gone belongs to no one.
+                    Owner::Missing => Ok(Owner::NotOurs),
+                    owner => Ok(owner),
+                },
+                None => Ok(Owner::NotOurs),
+            },
+        }
+    }
+
+    async fn pool_owner(
+        &self,
+        policy: &PoolPolicy,
+        ownership: &Ownership,
+    ) -> Result<Owner, String> {
+        let owns = |labels: Option<&serde_json::Map<String, Value>>| policy.owns(labels);
         match ownership {
             Ownership::None => Ok(Owner::Ours),
-            Ownership::Container(id) => self.container_owner(id).await,
-            Ownership::Exec(id) => match self.lookup(&format!("/exec/{id}/json")).await? {
-                None => Ok(Owner::Missing),
-                Some(exec) => match exec.get("ContainerID").and_then(Value::as_str) {
-                    Some(container) => match self.container_owner(container).await? {
-                        // An exec whose container is gone belongs to no one.
-                        Owner::Missing => Ok(Owner::NotOurs),
-                        owner => Ok(owner),
-                    },
-                    None => Ok(Owner::NotOurs),
-                },
-            },
+            Ownership::Container(id) => self.container_labels(id, owns).await,
+            Ownership::Exec(id) => self.exec_owner(id, owns).await,
             Ownership::Volume(name) => Ok(match self.lookup(&format!("/volumes/{name}")).await? {
                 None => Owner::Missing,
                 Some(volume) => {
-                    if self
-                        .policy
-                        .owns(volume.get("Labels").and_then(Value::as_object))
-                    {
+                    if policy.owns(volume.get("Labels").and_then(Value::as_object)) {
                         Owner::Ours
                     } else {
                         Owner::NotOurs
@@ -205,12 +242,287 @@ impl Proxy {
         }
     }
 
+    async fn compose_owner(
+        &self,
+        policy: &ComposeServicePolicy,
+        ownership: &ComposeOwnership,
+    ) -> Result<Owner, String> {
+        let owns = |labels: Option<&serde_json::Map<String, Value>>| policy.owns_container(labels);
+        match ownership {
+            ComposeOwnership::None => Ok(Owner::Ours),
+            ComposeOwnership::Container(id) => self.container_labels(id, owns).await,
+            ComposeOwnership::Exec(id) => self.exec_owner(id, owns).await,
+            ComposeOwnership::Network(id) => {
+                Ok(match self.lookup(&format!("/networks/{id}")).await? {
+                    None => Owner::Missing,
+                    Some(network) => {
+                        if policy.owns_network(network.get("Labels").and_then(Value::as_object)) {
+                            Owner::Ours
+                        } else {
+                            Owner::NotOurs
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    /// Every container of the service a create may replace, as `docker
+    /// inspect` shows it.
+    async fn replaced_containers(
+        &self,
+        policy: &ComposeServicePolicy,
+    ) -> Result<Vec<Value>, String> {
+        let query = force_label_filters(&policy.service_filter(), Some("all=1"))?;
+        let listed = self
+            .lookup(&format!("/containers/json?{query}"))
+            .await?
+            .unwrap_or(Value::Null);
+        let mut replaced = Vec::new();
+        for summary in listed.as_array().into_iter().flatten() {
+            let Some(id) = summary.get("Id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(inspect) = self.lookup(&format!("/containers/{id}/json")).await? {
+                if policy
+                    .owns_container(inspect.pointer("/Config/Labels").and_then(Value::as_object))
+                {
+                    replaced.push(inspect);
+                }
+            }
+        }
+        Ok(replaced)
+    }
+
+    /// The sandbox pool's checks (ADR-0224 A8).
+    async fn admit_pool(
+        &self,
+        policy: &PoolPolicy,
+        route: &Route,
+        parts: &Parts,
+        bytes: &Bytes,
+    ) -> Admission {
+        let checked =
+            match route {
+                Route::ContainerCreate => parse_body(bytes, Value::Null)
+                    .and_then(|body| check_container_create(policy, &body)),
+                Route::ExecCreate { .. } => parse_body(bytes, serde_json::json!({}))
+                    .and_then(|body| check_exec_create(&body)),
+                Route::SnapshotCommit => parse_body(bytes, serde_json::json!({}))
+                    .and_then(|body| check_snapshot_commit(policy, parts.uri.query(), &body))
+                    .map(|_| ()),
+                Route::SnapshotImage { id, remove: true } => {
+                    check_snapshot_remove(parts.uri.query(), id)
+                }
+                Route::ImagePull
+                    if parts.uri.query().is_some_and(|query| {
+                        url::form_urlencoded::parse(query.as_bytes())
+                            .any(|(_, value)| value.starts_with("cognia-snapshot-"))
+                    }) =>
+                {
+                    Err("snapshot namespace cannot be pulled or imported".into())
+                }
+                Route::VolumeCreate => parse_body(bytes, Value::Null)
+                    .and_then(|body| check_volume_create(policy, &body)),
+                _ => Ok(()),
+            };
+        if let Err(reason) = checked {
+            return Err(Box::new(forbidden(parts, reason)));
+        }
+
+        match route {
+            Route::SnapshotCommit => {
+                let body = parse_body(bytes, serde_json::json!({})).expect("validated commit body");
+                let id = check_snapshot_commit(policy, parts.uri.query(), &body)
+                    .expect("validated commit query");
+                match self.lookup(&format!("/containers/{id}/json")).await {
+                    Ok(Some(info)) if snapshot_container_stopped(policy, &info) => {}
+                    Ok(_) => {
+                        return Err(Box::new(refusal(
+                            StatusCode::FORBIDDEN,
+                            "snapshot requires a stopped container of this deployment",
+                        )))
+                    }
+                    Err(error) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, error))),
+                }
+            }
+            Route::SnapshotImage { id, .. } => {
+                if !snapshot_image_id(id) && !snapshot_tag(policy, id) {
+                    return Err(Box::new(refusal(
+                        StatusCode::FORBIDDEN,
+                        "snapshot image is outside this deployment",
+                    )));
+                }
+                match self.lookup(&format!("/images/{id}/json")).await {
+                    Ok(None) => {}
+                    Ok(Some(info)) => {
+                        if !snapshot_image_authorized(policy, id, &info) {
+                            return Err(Box::new(refusal(
+                                StatusCode::FORBIDDEN,
+                                "snapshot image has no exclusive deployment commit provenance",
+                            )));
+                        }
+                    }
+                    Err(error) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, error))),
+                }
+            }
+            _ => {}
+        }
+
+        match self.pool_owner(policy, &route.ownership()).await {
+            Ok(Owner::Ours | Owner::Missing) => {}
+            Ok(Owner::NotOurs) => {
+                return Err(Box::new(forbidden(
+                    parts,
+                    "the target is not a Cognia container or volume of this deployment",
+                )));
+            }
+            Err(reason) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, reason))),
+        }
+
+        match route {
+            Route::ContainerList | Route::VolumeList => {
+                match scoped_list_query(policy, parts.uri.query()) {
+                    Ok(query) => Ok(Some(query)),
+                    Err(reason) => Err(Box::new(refusal(StatusCode::BAD_REQUEST, reason))),
+                }
+            }
+            _ => Ok(parts.uri.query().map(str::to_string)),
+        }
+    }
+
+    /// The host-updates agent's checks (ADR-0265 §1).
+    async fn admit_compose(
+        &self,
+        policy: &ComposeServicePolicy,
+        route: &ComposeRoute,
+        parts: &Parts,
+        bytes: &Bytes,
+    ) -> Admission {
+        let body = match route {
+            ComposeRoute::ContainerCreate => parse_body(bytes, Value::Null),
+            ComposeRoute::ExecCreate { .. } | ComposeRoute::NetworkAttach { .. } => {
+                parse_body(bytes, serde_json::json!({}))
+            }
+            _ => Ok(Value::Null),
+        };
+        let checked = body.and_then(|body| {
+            match route {
+                ComposeRoute::ContainerCreate => compose::check_container_create(policy, &body)?,
+                ComposeRoute::ExecCreate { .. } => check_exec_create(&body)?,
+                ComposeRoute::ImagePull => compose::check_image_pull(parts.uri.query())?,
+                ComposeRoute::Container {
+                    op: ServiceOp::Rename,
+                    ..
+                } => compose::check_rename(parts.uri.query())?,
+                ComposeRoute::NetworkAttach { .. } => {
+                    compose::network_attach_container(&body)?;
+                }
+                _ => {}
+            }
+            Ok(body)
+        });
+        let body = match checked {
+            Ok(body) => body,
+            Err(reason) => return Err(Box::new(forbidden(parts, reason))),
+        };
+
+        match self.compose_owner(policy, &route.ownership()).await {
+            Ok(Owner::Ours | Owner::Missing) => {}
+            Ok(Owner::NotOurs) => {
+                return Err(Box::new(forbidden(
+                    parts,
+                    format!(
+                        "the target is not the {} service's container or a network of Compose project {}",
+                        policy.service, policy.project
+                    ),
+                )));
+            }
+            Err(reason) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, reason))),
+        }
+
+        match route {
+            ComposeRoute::NetworkAttach { .. } => {
+                let container =
+                    compose::network_attach_container(&body).expect("validated attach body");
+                let owns =
+                    |labels: Option<&serde_json::Map<String, Value>>| policy.owns_container(labels);
+                match self.container_labels(&container, owns).await {
+                    Ok(Owner::Ours) => {}
+                    Ok(_) => {
+                        return Err(Box::new(forbidden(
+                            parts,
+                            format!(
+                                "only a container of the {} service may be attached",
+                                policy.service
+                            ),
+                        )))
+                    }
+                    Err(reason) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, reason))),
+                }
+            }
+            ComposeRoute::ContainerCreate => {
+                let replaced = match self.replaced_containers(policy).await {
+                    Ok(replaced) => replaced,
+                    Err(reason) => return Err(Box::new(refusal(StatusCode::BAD_GATEWAY, reason))),
+                };
+                if replaced.is_empty() {
+                    return Err(Box::new(forbidden(
+                        parts,
+                        format!(
+                            "there is no {} container to compare a new one with; start the stack with Docker itself first",
+                            policy.service
+                        ),
+                    )));
+                }
+                // Every container of the service was either started by the
+                // operator or admitted here against an earlier one, so being
+                // within any of them keeps the operator's envelope.
+                let mut reasons = Vec::new();
+                let within_one = replaced
+                    .iter()
+                    .any(|old| match compose::no_wider(&body, old) {
+                        Ok(()) => true,
+                        Err(reason) => {
+                            reasons.push(reason);
+                            false
+                        }
+                    });
+                if !within_one {
+                    return Err(Box::new(forbidden(
+                        parts,
+                        format!(
+                            "the new {} container would be wider than the one it replaces: {}",
+                            policy.service,
+                            reasons.join("; ")
+                        ),
+                    )));
+                }
+            }
+            _ => {}
+        }
+
+        match route {
+            ComposeRoute::ProjectList => {
+                match force_label_filters(&policy.project_filter(), parts.uri.query()) {
+                    Ok(query) => Ok(Some(query)),
+                    Err(reason) => Err(Box::new(refusal(StatusCode::BAD_REQUEST, reason))),
+                }
+            }
+            _ => Ok(parts.uri.query().map(str::to_string)),
+        }
+    }
+
     /// Answer one client request.
     pub async fn handle(&self, mut request: Request<Incoming>) -> Response<ProxyBody> {
         let verb = Verb::parse(request.method().as_str());
         let path = request.uri().path().to_string();
-        let route = match classify(verb, &path) {
-            Ok(route) => route,
+        let routed = match self.role.as_ref() {
+            Role::Pool(_) => classify(verb, &path).map(Routed::Pool),
+            Role::ComposeService(_) => compose::classify(verb, &path).map(Routed::Compose),
+        };
+        let routed = match routed {
+            Ok(routed) => routed,
             Err(reason) => {
                 tracing::warn!(method = %request.method(), %path, "refused");
                 return refusal(StatusCode::FORBIDDEN, reason);
@@ -229,99 +541,37 @@ impl Proxy {
             }
         };
 
-        let checked = match &route {
-            Route::ContainerCreate => parse_body(&bytes, Value::Null)
-                .and_then(|body| check_container_create(&self.policy, &body)),
-            Route::ExecCreate { .. } => {
-                parse_body(&bytes, serde_json::json!({})).and_then(|body| check_exec_create(&body))
+        let admission = match (self.role.as_ref(), &routed) {
+            (Role::Pool(policy), Routed::Pool(route)) => {
+                self.admit_pool(policy, route, &parts, &bytes).await
             }
-            Route::SnapshotCommit => parse_body(&bytes, serde_json::json!({}))
-                .and_then(|body| check_snapshot_commit(&self.policy, parts.uri.query(), &body))
-                .map(|_| ()),
-            Route::SnapshotImage { id, remove: true } => {
-                check_snapshot_remove(parts.uri.query(), id)
+            (Role::ComposeService(policy), Routed::Compose(route)) => {
+                self.admit_compose(policy, route, &parts, &bytes).await
             }
-            Route::ImagePull
-                if parts.uri.query().is_some_and(|query| {
-                    url::form_urlencoded::parse(query.as_bytes())
-                        .any(|(_, value)| value.starts_with("cognia-snapshot-"))
-                }) =>
-            {
-                Err("snapshot namespace cannot be pulled or imported".into())
-            }
-            Route::VolumeCreate => parse_body(&bytes, Value::Null)
-                .and_then(|body| check_volume_create(&self.policy, &body)),
-            _ => Ok(()),
+            _ => unreachable!("a request is classified by the proxy's own role"),
         };
-        if let Err(reason) = checked {
-            tracing::warn!(method = %parts.method, %path, %reason, "refused");
-            return refusal(StatusCode::FORBIDDEN, reason);
+        match admission {
+            Ok(query) => {
+                self.forward(parts, &path, query, bytes, client_upgrade)
+                    .await
+            }
+            Err(answer) => *answer,
         }
+    }
 
-        match &route {
-            Route::SnapshotCommit => {
-                let body =
-                    parse_body(&bytes, serde_json::json!({})).expect("validated commit body");
-                let id = check_snapshot_commit(&self.policy, parts.uri.query(), &body)
-                    .expect("validated commit query");
-                match self.lookup(&format!("/containers/{id}/json")).await {
-                    Ok(Some(info)) if snapshot_container_stopped(&self.policy, &info) => {}
-                    Ok(_) => {
-                        return refusal(
-                            StatusCode::FORBIDDEN,
-                            "snapshot requires a stopped container of this deployment",
-                        )
-                    }
-                    Err(error) => return refusal(StatusCode::BAD_GATEWAY, error),
-                }
-            }
-            Route::SnapshotImage { id, .. } => {
-                if !snapshot_image_id(id) && !snapshot_tag(&self.policy, id) {
-                    return refusal(
-                        StatusCode::FORBIDDEN,
-                        "snapshot image is outside this deployment",
-                    );
-                }
-                match self.lookup(&format!("/images/{id}/json")).await {
-                    Ok(None) => {}
-                    Ok(Some(info)) => {
-                        if !snapshot_image_authorized(&self.policy, id, &info) {
-                            return refusal(
-                                StatusCode::FORBIDDEN,
-                                "snapshot image has no exclusive deployment commit provenance",
-                            );
-                        }
-                    }
-                    Err(error) => return refusal(StatusCode::BAD_GATEWAY, error),
-                }
-            }
-            _ => {}
-        }
-
-        match self.owner(&route.ownership()).await {
-            Ok(Owner::Ours | Owner::Missing) => {}
-            Ok(Owner::NotOurs) => {
-                tracing::warn!(method = %parts.method, %path, "refused: not this deployment's");
-                return refusal(
-                    StatusCode::FORBIDDEN,
-                    "the target is not a Cognia container or volume of this deployment",
-                );
-            }
-            Err(reason) => return refusal(StatusCode::BAD_GATEWAY, reason),
-        }
-
-        let query = match &route {
-            Route::ContainerList | Route::VolumeList => {
-                match scoped_list_query(&self.policy, parts.uri.query()) {
-                    Ok(query) => Some(query),
-                    Err(reason) => return refusal(StatusCode::BAD_REQUEST, reason),
-                }
-            }
-            _ => parts.uri.query().map(str::to_string),
-        };
+    /// Send an admitted request to the daemon and relay its answer, piping a
+    /// hijacked stream both ways.
+    async fn forward(
+        &self,
+        parts: Parts,
+        path: &str,
+        query: Option<String>,
+        bytes: Bytes,
+        client_upgrade: Option<hyper::upgrade::OnUpgrade>,
+    ) -> Response<ProxyBody> {
         let uri = match query {
             Some(query) if !query.is_empty() => format!("{path}?{query}"),
-            _ => path.clone(),
+            _ => path.to_string(),
         };
 
         let mut upstream = Request::builder().method(parts.method.clone()).uri(uri);
@@ -457,6 +707,32 @@ mod tests {
                 json(serde_json::json!({ "ContainerID": "foreign" }))
             }
             ("GET", "/volumes/vol-mine") => json(serde_json::json!({ "Labels": ours() })),
+            // The compose-service role's project: `svc-old` is the running
+            // server, `svc-run` a one-off, `caddy-1` another service.
+            ("GET", "/containers/json") => {
+                json(serde_json::json!([{ "Id": "svc-old" }, { "Id": "svc-run" }]))
+            }
+            ("GET", "/containers/svc-old/json") => json(compose_server_inspect()),
+            ("GET", "/containers/svc-run/json") => json(serde_json::json!({
+                "Config": { "Labels": {
+                    "com.docker.compose.project": "cognia",
+                    "com.docker.compose.service": "cognia-server",
+                    "com.docker.compose.oneoff": "True"
+                } },
+                "HostConfig": { "Privileged": true }
+            })),
+            ("GET", "/containers/caddy-1/json") => json(serde_json::json!({
+                "Config": { "Labels": {
+                    "com.docker.compose.project": "cognia",
+                    "com.docker.compose.service": "caddy"
+                } }
+            })),
+            ("GET", "/exec/e-svc/json") => json(serde_json::json!({ "ContainerID": "svc-old" })),
+            ("GET", "/exec/e-caddy/json") => json(serde_json::json!({ "ContainerID": "caddy-1" })),
+            ("GET", "/networks/cognia_default") => json(serde_json::json!({
+                "Labels": { "com.docker.compose.project": "cognia" }
+            })),
+            ("GET", "/networks/bridge") => json(serde_json::json!({ "Labels": {} })),
             ("GET", "/volumes/vol-foreign") => json(serde_json::json!({ "Labels": {} })),
             ("GET", p) if p.ends_with("/json") && p.starts_with("/containers/gone") => {
                 Response::builder()
@@ -468,6 +744,58 @@ mod tests {
         }
     }
 
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn compose_labels() -> Value {
+        serde_json::json!({
+            "com.docker.compose.project": "cognia",
+            "com.docker.compose.service": "cognia-server",
+            "com.docker.compose.oneoff": "False"
+        })
+    }
+
+    /// `docker inspect` of the running server.
+    fn compose_server_inspect() -> Value {
+        serde_json::json!({
+            "Id": "svc-old",
+            "Config": { "Labels": compose_labels() },
+            "HostConfig": {
+                "NetworkMode": "cognia_default",
+                "PortBindings": { "27890/tcp": [{ "HostIp": "", "HostPort": "27890" }] },
+                "ReadonlyRootfs": true,
+                "SecurityOpt": ["no-new-privileges:true"],
+                "CapDrop": ["ALL"]
+            },
+            "Mounts": [
+                { "Type": "volume", "Name": "cognia_data", "Destination": "/data", "RW": true }
+            ]
+        })
+    }
+
+    /// What `docker compose up` sends to recreate it.
+    fn compose_server_create() -> Value {
+        serde_json::json!({
+            "Image": format!("ghcr.io/cognia-labs/cognia-server@{DIGEST}"),
+            "Labels": compose_labels(),
+            "HostConfig": {
+                "Mounts": [{ "Type": "volume", "Source": "cognia_data", "Target": "/data" }],
+                "NetworkMode": "cognia_default",
+                "PortBindings": { "27890/tcp": [{ "HostIp": "", "HostPort": "27890" }] },
+                "ReadonlyRootfs": true,
+                "SecurityOpt": ["no-new-privileges:true"],
+                "CapDrop": ["ALL"]
+            }
+        })
+    }
+
+    async fn compose_harness() -> Harness {
+        harness_for(Role::ComposeService(ComposeServicePolicy::new(
+            "cognia",
+            "cognia-server",
+        )))
+        .await
+    }
+
     struct Harness {
         _dir: tempfile::TempDir,
         proxy_socket: PathBuf,
@@ -475,6 +803,10 @@ mod tests {
     }
 
     async fn harness() -> Harness {
+        harness_for(Role::Pool(PoolPolicy::new("dep1", "dep1_workspaces"))).await
+    }
+
+    async fn harness_for(role: Role) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         let daemon_socket = dir.path().join("docker.sock");
         let proxy_socket = dir.path().join("proxy.sock");
@@ -498,7 +830,7 @@ mod tests {
             }
         });
 
-        let proxy = Proxy::new(ProxyPolicy::new("dep1", "dep1_workspaces"), daemon_socket);
+        let proxy = Proxy::new(role, daemon_socket);
         let listener = UnixListener::bind(&proxy_socket).unwrap();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -559,7 +891,7 @@ mod tests {
 
     #[test]
     fn snapshot_provenance_uses_immutable_id_and_exclusive_tags_never_image_labels() {
-        let policy = ProxyPolicy::new("dep1", "dep1_workspaces");
+        let policy = PoolPolicy::new("dep1", "dep1_workspaces");
         let image = format!("sha256:{}", "a".repeat(64));
         let tag = format!(
             "{}:{}",
@@ -581,7 +913,7 @@ mod tests {
             assert!(!snapshot_image_authorized(&policy, &image, &forged));
         }
         assert!(!snapshot_image_authorized(
-            &ProxyPolicy::new("other", "v"),
+            &PoolPolicy::new("other", "v"),
             &image,
             &valid
         ));
@@ -589,7 +921,7 @@ mod tests {
 
     #[test]
     fn snapshot_commit_needs_explicit_stopped_state_and_own_container() {
-        let policy = ProxyPolicy::new("dep1", "dep1_workspaces");
+        let policy = PoolPolicy::new("dep1", "dep1_workspaces");
         let mut info = serde_json::json!({ "Config": { "Labels": ours() }, "State": { "Running": false, "Paused": false } });
         assert!(snapshot_container_stopped(&policy, &info));
         info["State"]["Running"] = serde_json::json!(true);
@@ -601,7 +933,7 @@ mod tests {
         assert!(!snapshot_container_stopped(&policy, &info));
         info["State"] = serde_json::json!({"Running": false});
         assert!(!snapshot_container_stopped(
-            &ProxyPolicy::new("other", "v"),
+            &PoolPolicy::new("other", "v"),
             &info
         ));
     }
@@ -768,5 +1100,227 @@ mod tests {
             .unwrap();
         let response = sender.send_request(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_compose_role_recreates_only_its_service() {
+        let h = compose_harness().await;
+        // The recreate Compose runs: create under a temporary name, stop and
+        // remove the old container, rename the new one, start it.
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/create?name=svc-old_cognia-cognia-server-1",
+            Some(compose_server_create()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for (method, uri) in [
+            ("POST", "/v1.47/containers/svc-old/stop?t=300"),
+            ("DELETE", "/v1.47/containers/svc-old?force=1"),
+            (
+                "POST",
+                "/v1.47/containers/svc-old/rename?name=cognia-cognia-server-1",
+            ),
+            ("POST", "/v1.47/containers/svc-old/start"),
+            ("GET", "/v1.47/containers/svc-old/json"),
+        ] {
+            let (status, _) = call(&h, method, uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{method} {uri}");
+            assert!(forwarded(&h, method, uri.split('?').next().unwrap()));
+        }
+        // Another service of the project, and a one-off of this one, are not its.
+        for (method, uri) in [
+            ("POST", "/v1.47/containers/caddy-1/stop"),
+            ("POST", "/v1.47/containers/caddy-1/rename?name=x"),
+            ("DELETE", "/v1.47/containers/svc-run"),
+            ("POST", "/v1.47/containers/foreign/start"),
+        ] {
+            let (status, _) = call(&h, method, uri, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert!(!forwarded(&h, method, uri.split('?').next().unwrap()));
+        }
+        // The pool's routes are not this role's.
+        let (status, _) = call(&h, "POST", "/v1.47/containers/svc-old/kill", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/volumes/create",
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_compose_create_is_no_wider_than_the_container_it_replaces() {
+        let h = compose_harness().await;
+        let mut widened = compose_server_create();
+        widened["HostConfig"]["Binds"] =
+            serde_json::json!(["/var/run/docker.sock:/var/run/docker.sock"]);
+        let (status, body) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/create?name=wide",
+            Some(widened),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body["message"].as_str().unwrap().contains("wider"),
+            "{body}"
+        );
+        assert!(!forwarded(&h, "POST", "/v1.47/containers/create?name=wide"));
+
+        // The privileged one-off does not widen the envelope.
+        let mut privileged = compose_server_create();
+        privileged["HostConfig"]["Privileged"] = serde_json::json!(true);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/create?name=priv",
+            Some(privileged),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let mut tagged = compose_server_create();
+        tagged["Image"] = serde_json::json!("ghcr.io/cognia-labs/cognia-server:latest");
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/create?name=tag",
+            Some(tagged),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // The comparison looked the service's containers up, scoped to it.
+        let seen = h.seen.lock().unwrap().clone();
+        let (_, listed, _) = seen
+            .iter()
+            .find(|(m, p, _)| m == "GET" && p.starts_with("/containers/json"))
+            .expect("the replaced container was looked up");
+        assert!(
+            listed.contains("com.docker.compose.service%3Dcognia-server"),
+            "{listed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_compose_role_pulls_by_digest_and_scopes_lists_to_the_project() {
+        let h = compose_harness().await;
+        let hex = &DIGEST["sha256:".len()..];
+        let (status, _) = call(
+            &h,
+            "POST",
+            &format!("/v1.47/images/create?fromImage=ghcr.io%2Fcognia-labs%2Fcognia-server&tag=sha256%3A{hex}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/images/create?fromImage=ghcr.io%2Fcognia-labs%2Fcognia-server&tag=latest",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&h, "POST", "/v1.47/images/create?fromSrc=-&repo=x", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        for list in [
+            "/v1.47/containers/json?all=1",
+            "/v1.47/networks",
+            "/v1.47/volumes",
+        ] {
+            let (status, _) = call(&h, "GET", list, None).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+        }
+        let seen = h.seen.lock().unwrap().clone();
+        for prefix in [
+            "/v1.47/containers/json",
+            "/v1.47/networks",
+            "/v1.47/volumes",
+        ] {
+            let (_, listed, _) = seen
+                .iter()
+                .find(|(m, p, _)| m == "GET" && p.starts_with(prefix))
+                .expect("list forwarded");
+            assert!(
+                listed.contains("com.docker.compose.project%3Dcognia"),
+                "{listed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_compose_role_execs_and_attaches_only_the_service() {
+        let h = compose_harness().await;
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/svc-old/exec",
+            Some(serde_json::json!({ "Cmd": ["curl", "-kfsS", "https://localhost:27890/readyz"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&h, "GET", "/v1.47/exec/e-svc/json", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&h, "GET", "/v1.47/exec/e-caddy/json", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/containers/svc-old/exec",
+            Some(serde_json::json!({ "Cmd": ["sh"], "Privileged": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let attach =
+            |container: &str| serde_json::json!({ "Container": container, "EndpointConfig": {} });
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/networks/cognia_default/connect",
+            Some(attach("svc-old")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/networks/bridge/connect",
+            Some(attach("svc-old")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            &h,
+            "POST",
+            "/v1.47/networks/cognia_default/connect",
+            Some(attach("caddy-1")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_pool_role_still_refuses_rename_and_networks() {
+        let h = harness().await;
+        for (method, uri) in [
+            ("POST", "/v1.53/containers/mine/rename?name=x"),
+            ("GET", "/v1.53/networks"),
+            ("GET", "/v1.53/networks/cognia_default"),
+            ("POST", "/v1.53/networks/cognia_default/connect"),
+            ("POST", "/v1.53/networks/cognia_default/disconnect"),
+        ] {
+            let (status, _) = call(&h, method, uri, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert!(!forwarded(&h, method, uri.split('?').next().unwrap()));
+        }
     }
 }

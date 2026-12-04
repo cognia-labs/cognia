@@ -9,15 +9,28 @@
 //! the bodies:
 //!
 //! - [`policy`] decides from the request alone (route, create bodies, list
-//!   scoping);
+//!   scoping) for the sandbox pool;
+//! - [`compose`] does the same for the host-updates agent, which may recreate
+//!   one Compose service and nothing else (ADR-0265 §1);
 //! - [`proxy`] forwards to the daemon's Unix socket once the daemon confirms
-//!   that a named container, exec or volume carries this deployment's labels,
+//!   that a named container, exec, volume or network belongs to the role,
 //!   and pipes the hijacked `attach` / `exec start` streams;
 //! - [`config`] reads the Compose environment.
 
+pub mod compose;
 pub mod config;
 pub mod policy;
 pub mod proxy;
+
+/// Whom one proxy instance serves. Each instance has exactly one role, so a
+/// client of one never reaches the other's routes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// `cognia-server`'s sandbox pool (ADR-0224 A8, ADR-0183).
+    Pool(policy::PoolPolicy),
+    /// The host-updates agent (ADR-0265 §1).
+    ComposeService(compose::ComposeServicePolicy),
+}
 
 #[cfg(test)]
 mod tests {

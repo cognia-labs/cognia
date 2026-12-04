@@ -4,8 +4,15 @@
 #     -f compose.host-updates.yaml --profile server up -d
 #
 # A container cannot replace its own image, so the swap happens beside it:
-# `cognia-deploy-agent host-updates` holds the Docker socket the server never
-# sees and listens on a Unix socket only the two of them mount (protocol 2).
+# `cognia-deploy-agent host-updates` listens on a Unix socket only it and the
+# server mount (protocol 2). It never holds the Docker socket either: it
+# reaches Docker through a second cognia-docker-proxy in the compose-service
+# role (ADR-0265), which lets through only what recreating cognia-server in
+# this project needs. Lists are scoped to the project; start, stop, rename,
+# remove and exec reach only the server's own containers; images are pulled by
+# digest only; and a new server container may not have anything (privilege,
+# capabilities, namespaces, devices, security options, mounts, published
+# ports, limits) that the container it replaces did not.
 # When the server finds an update and nothing is running, it asks the agent to
 # prepare it while writes go on: the agent checks the signed catalog and the
 # rollout gate itself, refuses a recreate that would change the service's
@@ -34,6 +41,26 @@
 #     command (or in COMPOSE_FILE) so the server keeps its socket.
 
 services:
+  # The agent's only door to Docker. Root for the daemon socket's owner
+  # permission, with every capability dropped, as the pool's docker-proxy.
+  host-updates-docker:
+    profiles: [server]
+    image: ${COGNIA_DOCKER_PROXY_IMAGE:-ghcr.io/cognia-labs/cognia-docker-proxy:latest}
+    environment:
+      COGNIA_DOCKER_PROXY_ROLE: compose-service
+      COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-host-updates-docker/docker.sock
+      COGNIA_DOCKER_PROXY_UPSTREAM: unix:///var/run/docker.sock
+      COGNIA_DOCKER_PROXY_COMPOSE_PROJECT: ${COGNIA_INSTANCE:-cognia}
+      COGNIA_DOCKER_PROXY_COMPOSE_SERVICE: cognia-server
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - host_updates_docker:/run/cognia-host-updates-docker
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   host-updates:
     profiles: [server]
     image: ${COGNIA_DEPLOY_AGENT_IMAGE:-ghcr.io/cognia-labs/cognia-deploy-agent:latest}
@@ -42,20 +69,26 @@ services:
       COGNIA_HOST_UPDATES_PROJECT: ${COGNIA_INSTANCE:-cognia}
       COGNIA_HOST_UPDATES_SOCKET: /run/cognia-host-updates/agent.sock
       COGNIA_HOST_UPDATES_STATE_DIR: /var/lib/cognia-host-updates
+      # `docker` and `docker compose` talk to the scoped proxy, not the daemon.
+      DOCKER_HOST: unix:///run/cognia-host-updates-docker/docker.sock
       # Docker's client config and anything else under HOME stays in the
       # state volume; the root filesystem is read-only.
       HOME: /var/lib/cognia-host-updates
       # Empty means the root and the Worker compiled into the agent.
       COGNIA_UPDATE_TRUST_ROOT: ${COGNIA_UPDATE_TRUST_ROOT:-}
       COGNIA_UPDATE_URL: ${COGNIA_UPDATE_URL:-}
+    depends_on:
+      host-updates-docker:
+        condition: service_started
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ${COGNIA_COMPOSE_DIR:?set COGNIA_COMPOSE_DIR to the absolute path of deploy/compose}:${COGNIA_COMPOSE_DIR}
       - host_updates_state:/var/lib/cognia-host-updates
       - host_updates_socket:/run/cognia-host-updates
-    # Root for the Docker socket's owner permission, as the docker proxy is.
-    # Of root's capabilities it keeps only the two that rewrite the
-    # operator's .env line in place and hand the file back to its owner.
+      # Read-only still connects: a socket is not written through the mount.
+      - host_updates_docker:/run/cognia-host-updates-docker:ro
+    # Root to reach the proxy's root-owned socket and to rewrite the
+    # operator's .env. Of root's capabilities it keeps only the two that
+    # rewrite that line in place and hand the file back to its owner.
     user: "0:0"
     read_only: true
     tmpfs: [/tmp]
@@ -80,3 +113,4 @@ services:
 volumes:
   host_updates_state:
   host_updates_socket:
+  host_updates_docker:

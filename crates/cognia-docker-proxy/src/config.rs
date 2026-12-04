@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use crate::policy::ProxyPolicy;
+use crate::compose::ComposeServicePolicy;
+use crate::policy::PoolPolicy;
+use crate::Role;
 
 /// Where clients reach the proxy.
 pub const LISTEN_ENV: &str = "COGNIA_DOCKER_PROXY_LISTEN";
@@ -16,6 +18,12 @@ pub const RUNTIMES_ENV: &str = "COGNIA_DOCKER_PROXY_RUNTIMES";
 pub const DEPLOYMENT_ENV: &str = "COGNIA_DEPLOYMENT_ID";
 /// Shared with `cognia-server`: the one volume a workspace mounts.
 pub const WORKSPACES_VOLUME_ENV: &str = "COGNIA_WORKSPACES_VOLUME";
+/// `pool` (the default) or `compose-service`.
+pub const ROLE_ENV: &str = "COGNIA_DOCKER_PROXY_ROLE";
+/// The compose-service role's Compose project.
+pub const COMPOSE_PROJECT_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_PROJECT";
+/// The compose-service role's one service.
+pub const COMPOSE_SERVICE_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_SERVICE";
 
 pub const DEFAULT_LISTEN: &str = "tcp://0.0.0.0:2375";
 pub const DEFAULT_UPSTREAM: &str = "unix:///var/run/docker.sock";
@@ -31,7 +39,7 @@ pub struct ProxyConfig {
     pub listen: Listen,
     /// The daemon's Unix socket.
     pub upstream: PathBuf,
-    pub policy: ProxyPolicy,
+    pub role: Role,
 }
 
 fn parse_listen(raw: &str) -> Result<Listen, String> {
@@ -47,19 +55,53 @@ fn parse_listen(raw: &str) -> Result<Listen, String> {
         .map_err(|e| format!("{LISTEN_ENV}={raw:?} is not tcp://host:port or unix:///path: {e}"))
 }
 
-fn required(lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Result<String, String> {
+fn required(
+    lookup: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    why: &str,
+) -> Result<String, String> {
     match lookup(key).map(|v| v.trim().to_string()) {
         Some(value) if !value.is_empty() => Ok(value),
-        _ => Err(format!(
-            "{key} is required: the proxy admits only this deployment's containers and volumes"
-        )),
+        _ => Err(format!("{key} is required: {why}")),
     }
+}
+
+fn pool_policy(lookup: &impl Fn(&str) -> Option<String>) -> Result<PoolPolicy, String> {
+    const WHY: &str = "the pool role admits only this deployment's containers and volumes";
+    let mut policy = PoolPolicy::new(
+        required(lookup, DEPLOYMENT_ENV, WHY)?,
+        required(lookup, WORKSPACES_VOLUME_ENV, WHY)?,
+    );
+    if let Some(raw) = lookup(RUNTIMES_ENV).filter(|v| !v.trim().is_empty()) {
+        let runtimes: BTreeSet<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if runtimes.is_empty() {
+            return Err(format!("{RUNTIMES_ENV} names no runtime"));
+        }
+        policy.allowed_runtimes = runtimes;
+    }
+    Ok(policy)
+}
+
+fn compose_policy(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<ComposeServicePolicy, String> {
+    const WHY: &str = "the compose-service role admits only one service of one Compose project";
+    Ok(ComposeServicePolicy::new(
+        required(lookup, COMPOSE_PROJECT_ENV, WHY)?,
+        required(lookup, COMPOSE_SERVICE_ENV, WHY)?,
+    ))
 }
 
 impl ProxyConfig {
     /// Read the configuration through `lookup` (the process environment in
-    /// `main`). A missing deployment id or workspaces volume refuses to start:
-    /// without them every create would be refused, or worse, every one admitted.
+    /// `main`). A role missing what it scopes to (the pool's deployment id and
+    /// workspaces volume, the compose-service role's project and service)
+    /// refuses to start: without them every create would be refused, or
+    /// worse, every one admitted.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let listen = parse_listen(
             lookup(LISTEN_ENV)
@@ -77,25 +119,23 @@ impl ProxyConfig {
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .ok_or_else(|| format!("{UPSTREAM_ENV}={upstream_raw:?} must be unix:///path"))?;
-        let mut policy = ProxyPolicy::new(
-            required(&lookup, DEPLOYMENT_ENV)?,
-            required(&lookup, WORKSPACES_VOLUME_ENV)?,
-        );
-        if let Some(raw) = lookup(RUNTIMES_ENV).filter(|v| !v.trim().is_empty()) {
-            let runtimes: BTreeSet<String> = raw
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if runtimes.is_empty() {
-                return Err(format!("{RUNTIMES_ENV} names no runtime"));
+        let role = match lookup(ROLE_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .as_deref()
+        {
+            None | Some("pool") => Role::Pool(pool_policy(&lookup)?),
+            Some("compose-service") => Role::ComposeService(compose_policy(&lookup)?),
+            Some(other) => {
+                return Err(format!(
+                    "{ROLE_ENV}={other:?} is neither pool nor compose-service"
+                ))
             }
-            policy.allowed_runtimes = runtimes;
-        }
+        };
         Ok(Self {
             listen,
             upstream,
-            policy,
+            role,
         })
     }
 }
@@ -122,7 +162,10 @@ mod tests {
         .unwrap();
         assert_eq!(config.listen, Listen::Tcp("0.0.0.0:2375".parse().unwrap()));
         assert_eq!(config.upstream, PathBuf::from("/var/run/docker.sock"));
-        assert_eq!(config.policy, ProxyPolicy::new("dep1", "dep1_workspaces"));
+        assert_eq!(
+            config.role,
+            Role::Pool(PoolPolicy::new("dep1", "dep1_workspaces"))
+        );
     }
 
     #[test]
@@ -140,10 +183,51 @@ mod tests {
             Listen::Unix("/run/cognia/docker.sock".into())
         );
         assert_eq!(config.upstream, PathBuf::from("/run/docker.sock"));
+        let Role::Pool(policy) = config.role else {
+            panic!("the default role is the pool")
+        };
         assert_eq!(
-            config.policy.allowed_runtimes,
+            policy.allowed_runtimes,
             ["runc".to_string()].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn reads_the_compose_service_role_without_the_pools_settings() {
+        let config = ProxyConfig::from_lookup(lookup(&[
+            (ROLE_ENV, "compose-service"),
+            (
+                LISTEN_ENV,
+                "unix:///run/cognia-host-updates-docker/docker.sock",
+            ),
+            (COMPOSE_PROJECT_ENV, "cognia"),
+            (COMPOSE_SERVICE_ENV, "cognia-server"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.role,
+            Role::ComposeService(ComposeServicePolicy::new("cognia", "cognia-server"))
+        );
+        for pairs in [
+            vec![
+                (ROLE_ENV, "compose-service"),
+                (COMPOSE_PROJECT_ENV, "cognia"),
+            ],
+            vec![
+                (ROLE_ENV, "compose-service"),
+                (COMPOSE_SERVICE_ENV, "cognia-server"),
+            ],
+            vec![
+                (ROLE_ENV, "anything"),
+                (DEPLOYMENT_ENV, "d"),
+                (WORKSPACES_VOLUME_ENV, "w"),
+            ],
+        ] {
+            assert!(
+                ProxyConfig::from_lookup(lookup(&pairs)).is_err(),
+                "{pairs:?}"
+            );
+        }
     }
 
     #[test]

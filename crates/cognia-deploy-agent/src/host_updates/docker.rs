@@ -343,7 +343,9 @@ fn config_mounts(config: &Value, service: &Value) -> BTreeSet<String> {
         .flatten()
         .filter_map(|mount| {
             let target = mount["target"].as_str()?;
-            let source = mount["source"].as_str().filter(|source| !source.is_empty())?;
+            let source = mount["source"]
+                .as_str()
+                .filter(|source| !source.is_empty())?;
             let source = match mount["type"].as_str() {
                 Some("volume") => config["volumes"][source]["name"]
                     .as_str()
@@ -582,6 +584,15 @@ impl DockerCli {
         command
     }
 
+    /// `docker container inspect`, never the untyped `docker inspect`: that
+    /// one also probes swarm configs and other object types, which the
+    /// compose-service proxy refuses (ADR-0265 §1).
+    fn container_inspect(&self, id: &str) -> Command {
+        let mut command = self.docker();
+        command.args(["container", "inspect"]).arg(id);
+        command
+    }
+
     async fn image_digests(&self, image_id: &str) -> Result<Vec<String>, String> {
         let mut command = self.docker();
         command
@@ -642,9 +653,7 @@ impl ComposeHost for DockerCli {
                 self.service, self.project
             )
         })?;
-        let mut inspect = self.docker();
-        inspect.arg("inspect").arg(id);
-        let raw = run(inspect, Duration::from_secs(30)).await?;
+        let raw = run(self.container_inspect(id), Duration::from_secs(30)).await?;
         let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         let image_id = value[0]["Image"].as_str().unwrap_or_default().to_owned();
         let digests = if image_id.is_empty() {
@@ -674,9 +683,7 @@ impl ComposeHost for DockerCli {
     async fn drift(&self, at: &ServerContainer, image: &str) -> Result<Vec<String>, String> {
         let raw = run(self.config_command(at, image), Duration::from_secs(60)).await?;
         let config: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-        let mut inspect = self.docker();
-        inspect.arg("inspect").arg(&at.id);
-        let raw = run(inspect, Duration::from_secs(30)).await?;
+        let raw = run(self.container_inspect(&at.id), Duration::from_secs(30)).await?;
         let container: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         let image_env = if at.image_id.is_empty() {
             Vec::new()
@@ -763,6 +770,23 @@ mod tests {
         assert!(container.runs(&digest));
         assert!(!container.runs("ghcr.io/x/cognia-server@sha256:cc"));
         assert!(!container.runs("ghcr.io/x/cognia-server:latest"));
+    }
+
+    #[test]
+    fn inspects_containers_by_type() {
+        let cli = DockerCli::new(
+            PathBuf::from("docker"),
+            "cognia".into(),
+            "cognia-server".into(),
+            "https://127.0.0.1:27890/readyz".into(),
+        );
+        let command = cli.container_inspect("c0ffee");
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["container", "inspect", "c0ffee"]);
     }
 
     #[test]
@@ -894,13 +918,17 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("failedRequiredRuntimes");
-        assert!(readiness_of(&missing_failures).trial_baseline(false).is_err());
+        assert!(readiness_of(&missing_failures)
+            .trial_baseline(false)
+            .is_err());
         let mut missing_bootstrap = required_failure();
         missing_bootstrap["checks"]
             .as_object_mut()
             .unwrap()
             .remove("bootstrapped");
-        assert!(readiness_of(&missing_bootstrap).trial_baseline(false).is_err());
+        assert!(readiness_of(&missing_bootstrap)
+            .trial_baseline(false)
+            .is_err());
         let mut missing_status = required_failure();
         missing_status.as_object_mut().unwrap().remove("status");
         assert!(readiness_of(&missing_status).trial_baseline(false).is_err());
@@ -924,17 +952,25 @@ mod tests {
         ] {
             let mut response = required_failure();
             response["checks"][name] = value;
-            assert!(readiness_of(&response).trial_baseline(false).is_err(), "{name}");
+            assert!(
+                readiness_of(&response).trial_baseline(false).is_err(),
+                "{name}"
+            );
         }
         // F17: a host whose brain is gone records no baseline; only its
         // owner's own request goes ahead, and then the trial exempts nothing.
         let mut no_brain = required_failure();
         no_brain["checks"]["brain"] = json!(false);
         assert!(readiness_of(&no_brain).trial_baseline(false).is_err());
-        assert!(readiness_of(&no_brain).trial_baseline(true).unwrap().is_empty());
+        assert!(readiness_of(&no_brain)
+            .trial_baseline(true)
+            .unwrap()
+            .is_empty());
         let mut not_bootstrapped = required_failure();
         not_bootstrapped["checks"]["bootstrapped"] = json!(false);
-        assert!(readiness_of(&not_bootstrapped).trial_baseline(true).is_err());
+        assert!(readiness_of(&not_bootstrapped)
+            .trial_baseline(true)
+            .is_err());
         let mut drained = required_failure();
         drained["checks"]["draining"] = json!(true);
         drained["checks"]["acceptingWrites"] = json!(false);
@@ -1002,7 +1038,10 @@ mod tests {
     }
 
     fn image_env() -> Vec<String> {
-        vec!["PATH=/usr/bin".into(), "COGNIA_HOST_TARGET=oci-full-amd64".into()]
+        vec![
+            "PATH=/usr/bin".into(),
+            "COGNIA_HOST_TARGET=oci-full-amd64".into(),
+        ]
     }
 
     /// F14: the agent runs Compose without the operator's shell variables, so
@@ -1027,7 +1066,10 @@ mod tests {
 
         let changed_url = rendered("127.0.0.1", "28890", "https://elsewhere.example");
         let drift = config_drift(&changed_url, "cognia-server", &running(&[]), &image_env());
-        assert_eq!(drift, vec!["environment would change for COGNIA_PUBLIC_URL"]);
+        assert_eq!(
+            drift,
+            vec!["environment would change for COGNIA_PUBLIC_URL"]
+        );
         assert!(!drift[0].contains("elsewhere"), "values are never shown");
 
         // A variable only the shell set is lost on a recreate.
@@ -1037,7 +1079,10 @@ mod tests {
             &running(&["COGNIA_FROM_SHELL=1"]),
             &image_env(),
         );
-        assert_eq!(drift, vec!["environment would change for COGNIA_FROM_SHELL"]);
+        assert_eq!(
+            drift,
+            vec!["environment would change for COGNIA_FROM_SHELL"]
+        );
         // An unspecified host address reads the same however Docker spells it.
         let any = rendered("", "28890", "https://h.example");
         let mut on_any = running(&[]);

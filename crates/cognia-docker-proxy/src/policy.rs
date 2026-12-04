@@ -1,4 +1,5 @@
-//! What the proxy lets through, decided from the request alone (ADR-0224 A8).
+//! What the proxy lets through in its sandbox pool role, decided from the
+//! request alone (ADR-0224 A8). The update agent's role is [`crate::compose`].
 //!
 //! Pure: every decision here is a function of the method, the path, the query
 //! and the body. The two decisions that need the daemon's word (does this
@@ -42,9 +43,10 @@ const UNCONFINED_SECURITY_OPTS: [&str; 4] = [
     "label=disable",
 ];
 
-/// The deployment this proxy serves.
+/// The sandbox pool role: the deployment whose containers and volumes the
+/// server may create and drive.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProxyPolicy {
+pub struct PoolPolicy {
     /// `COGNIA_DEPLOYMENT_ID`: the `cognia.deployment` label value.
     pub deployment_id: String,
     /// `COGNIA_WORKSPACES_VOLUME`: the one named volume a workspace mounts.
@@ -53,7 +55,7 @@ pub struct ProxyPolicy {
     pub allowed_runtimes: BTreeSet<String>,
 }
 
-impl ProxyPolicy {
+impl PoolPolicy {
     pub fn new(deployment_id: impl Into<String>, workspaces_volume: impl Into<String>) -> Self {
         Self {
             deployment_id: deployment_id.into(),
@@ -256,7 +258,7 @@ pub fn classify(verb: Verb, path: &str) -> Result<Route, String> {
 
 /// The namespace is deterministic across Host and proxy restarts. Only the
 /// restricted commit route can create a tag within it through this proxy.
-pub fn snapshot_repository(policy: &ProxyPolicy) -> String {
+pub fn snapshot_repository(policy: &PoolPolicy) -> String {
     use sha2::{Digest, Sha256};
     format!(
         "cognia-snapshot-{}",
@@ -281,16 +283,17 @@ fn decode_image_id(raw: &str, allow_snapshot_name: bool) -> Result<String, Strin
 /// `cognia-snapshot-<24 hex>:<uuid>`, whichever deployment it belongs to.
 fn snapshot_namespace_name(name: &str) -> bool {
     name.split_once(':').is_some_and(|(repository, tag)| {
-        repository.strip_prefix("cognia-snapshot-").is_some_and(|hash| {
-            hash.len() == 24 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        }) && uuid::Uuid::parse_str(tag).is_ok()
+        repository
+            .strip_prefix("cognia-snapshot-")
+            .is_some_and(|hash| hash.len() == 24 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            && uuid::Uuid::parse_str(tag).is_ok()
     })
 }
 pub fn snapshot_image_id(id: &str) -> bool {
     id.strip_prefix("sha256:")
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-pub fn snapshot_tag(policy: &ProxyPolicy, tag: &str) -> bool {
+pub fn snapshot_tag(policy: &PoolPolicy, tag: &str) -> bool {
     tag.strip_prefix(&format!("{}:", snapshot_repository(policy)))
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
 }
@@ -308,7 +311,7 @@ fn query_map(query: Option<&str>) -> Result<std::collections::BTreeMap<String, S
 }
 /// Return the exact stopped container to inspect before forwarding commit.
 pub fn check_snapshot_commit(
-    policy: &ProxyPolicy,
+    policy: &PoolPolicy,
     query: Option<&str>,
     body: &Value,
 ) -> Result<String, String> {
@@ -393,7 +396,7 @@ fn require_private_namespace(map: &Map<String, Value>, field: &str) -> Result<()
     }
 }
 
-fn labels_are_ours(policy: &ProxyPolicy, body: &Value) -> Result<(), String> {
+fn labels_are_ours(policy: &PoolPolicy, body: &Value) -> Result<(), String> {
     let labels = object(body, "Labels")?;
     if policy.owns(labels) {
         Ok(())
@@ -405,7 +408,7 @@ fn labels_are_ours(policy: &ProxyPolicy, body: &Value) -> Result<(), String> {
     }
 }
 
-fn check_mount(policy: &ProxyPolicy, mount: &Value) -> Result<(), String> {
+fn check_mount(policy: &PoolPolicy, mount: &Value) -> Result<(), String> {
     let kind = mount
         .get("Type")
         .and_then(Value::as_str)
@@ -434,7 +437,7 @@ fn check_mount(policy: &ProxyPolicy, mount: &Value) -> Result<(), String> {
     }
 }
 
-fn capability_name(raw: &str) -> String {
+pub(crate) fn capability_name(raw: &str) -> String {
     let upper = raw.trim().to_ascii_uppercase();
     upper
         .strip_prefix("CAP_")
@@ -443,7 +446,7 @@ fn capability_name(raw: &str) -> String {
 }
 
 /// `POST /containers/create`.
-pub fn check_container_create(policy: &ProxyPolicy, body: &Value) -> Result<(), String> {
+pub fn check_container_create(policy: &PoolPolicy, body: &Value) -> Result<(), String> {
     if !body.is_object() {
         return Err("the create body must be a JSON object".to_string());
     }
@@ -545,7 +548,7 @@ pub fn check_exec_create(body: &Value) -> Result<(), String> {
 
 /// `POST /volumes/create`: a bundle volume of this deployment, local driver,
 /// no driver options.
-pub fn check_volume_create(policy: &ProxyPolicy, body: &Value) -> Result<(), String> {
+pub fn check_volume_create(policy: &PoolPolicy, body: &Value) -> Result<(), String> {
     labels_are_ours(policy, body)?;
     let name = body.get("Name").and_then(Value::as_str).unwrap_or("");
     if !name.starts_with(&policy.bundle_volume_prefix()) {
@@ -567,7 +570,22 @@ pub fn check_volume_create(policy: &ProxyPolicy, body: &Value) -> Result<(), Str
 /// Add this deployment's labels to a list query's `filters`, so a list only
 /// ever shows our containers or volumes. Docker ANDs label filters, so a
 /// caller's own filters (`id=…`, other labels) still apply.
-pub fn scoped_list_query(policy: &ProxyPolicy, query: Option<&str>) -> Result<String, String> {
+pub fn scoped_list_query(policy: &PoolPolicy, query: Option<&str>) -> Result<String, String> {
+    force_label_filters(
+        &[
+            format!("{OWNER_LABEL}={OWNER_VALUE}"),
+            format!("{DEPLOYMENT_LABEL}={}", policy.deployment_id),
+        ],
+        query,
+    )
+}
+
+/// Add `labels` (`key=value`) to a list query's `filters`, whatever the
+/// caller sent. Shared by both roles.
+pub fn force_label_filters(
+    labels_to_force: &[String],
+    query: Option<&str>,
+) -> Result<String, String> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut filters: Map<String, Value> = Map::new();
     for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
@@ -582,28 +600,24 @@ pub fn scoped_list_query(policy: &ProxyPolicy, query: Option<&str>) -> Result<St
             pairs.push((key.into_owned(), value.into_owned()));
         }
     }
-    let ours = [
-        format!("{OWNER_LABEL}={OWNER_VALUE}"),
-        format!("{DEPLOYMENT_LABEL}={}", policy.deployment_id),
-    ];
     let labels = filters
         .entry("label")
         .or_insert_with(|| Value::Array(Vec::new()));
     match labels {
         Value::Array(items) => {
-            for label in ours {
+            for label in labels_to_force {
                 if !items
                     .iter()
                     .any(|item| item.as_str() == Some(label.as_str()))
                 {
-                    items.push(Value::String(label));
+                    items.push(Value::String(label.clone()));
                 }
             }
         }
         // The legacy `{"label": {"k=v": true}}` form.
         Value::Object(items) => {
-            for label in ours {
-                items.insert(label, Value::Bool(true));
+            for label in labels_to_force {
+                items.insert(label.clone(), Value::Bool(true));
             }
         }
         _ => return Err("filters.label must be an array or an object".to_string()),
@@ -621,8 +635,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn policy() -> ProxyPolicy {
-        ProxyPolicy::new("dep1", "dep1_workspaces")
+    fn policy() -> PoolPolicy {
+        PoolPolicy::new("dep1", "dep1_workspaces")
     }
 
     fn ours() -> Value {
@@ -681,7 +695,7 @@ mod tests {
         );
         assert!(snapshot_tag(&policy, &format!("{repository}:{id}")));
         assert!(!snapshot_tag(
-            &ProxyPolicy::new("other", "volume"),
+            &PoolPolicy::new("other", "volume"),
             &format!("{repository}:{id}")
         ));
         assert!(check_snapshot_commit(
@@ -861,6 +875,9 @@ mod tests {
             (Verb::Post, "/images/load"),
             (Verb::Get, "/networks"),
             (Verb::Post, "/networks/create"),
+            (Verb::Get, "/networks/n1"),
+            (Verb::Post, "/networks/n1/connect"),
+            (Verb::Post, "/networks/n1/disconnect"),
             (Verb::Get, "/events"),
             (Verb::Post, "/swarm/init"),
             (Verb::Get, "/secrets"),

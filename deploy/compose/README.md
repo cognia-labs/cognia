@@ -717,9 +717,25 @@ restart temporarily makes readiness fail without making the process dead.
 
 What the agent may touch, and why it is safe to leave running:
 
-- **The Docker socket** (hence root, with every capability dropped except
-  `CHOWN` and `DAC_OVERRIDE`, which rewrite the `.env` line and hand the file
-  back to its owner). It recreates only the server service.
+- **Docker, through its own proxy only.** The agent never mounts the Docker
+  socket. `host-updates-docker` runs `cognia-docker-proxy` in the
+  `compose-service` role (ADR-0265) for project `COGNIA_INSTANCE` and service
+  `cognia-server`, on a socket only the agent mounts. It lets through:
+  - lists of containers, networks and volumes, always filtered to the project;
+  - reads of networks, volumes and images;
+  - inspect, start, stop, wait, rename, remove and exec on the server's own
+    containers (not one-off `run` containers, not other services);
+  - `POST /images/create` by digest only, never a tag or an import;
+  - a new server container whose image is `repository@sha256:…` and which has
+    nothing the container it replaces did not: privilege, capabilities,
+    namespaces, runtime, devices, security options, mounts (and whether they
+    are writable), published ports, sysctls and memory, CPU and PID limits are
+    compared field by field;
+  - connecting the server's containers to the project's own networks.
+    Everything else (builds, archives, other services, volume and network
+    creation, swarm) is refused with a 403. The agent itself runs as root, with
+    every capability dropped except `CHOWN` and `DAC_OVERRIDE`, which rewrite
+    the `.env` line and hand the file back to its owner.
 - **One line of `.env`**: `COGNIA_SERVER_IMAGE`. Every other byte is kept, as
   are the file's owner and mode. The env file must live in this directory.
 - **Its socket** is on a volume only it and the server mount. The agent checks

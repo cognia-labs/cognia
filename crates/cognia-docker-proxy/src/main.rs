@@ -1,10 +1,13 @@
 //! `cognia-docker-proxy`: the always-on host's only door to the Docker daemon
-//! (ADR-0224 A8). Configuration is in [`cognia_docker_proxy::config`].
+//! (ADR-0224 A8), for the sandbox pool and, in a second instance, for the
+//! host-updates agent (ADR-0265). Configuration is in
+//! [`cognia_docker_proxy::config`].
 
 use std::path::Path;
 
 use cognia_docker_proxy::config::{Listen, ProxyConfig};
 use cognia_docker_proxy::proxy::Proxy;
+use cognia_docker_proxy::Role;
 use tokio::net::{TcpListener, UnixListener};
 
 /// Bind the Unix listener, replacing a socket a previous run left behind.
@@ -35,13 +38,23 @@ async fn main() -> Result<(), String> {
         )
         .init();
     let config = ProxyConfig::from_lookup(|key| std::env::var(key).ok())?;
-    let proxy = Proxy::new(config.policy.clone(), config.upstream.clone());
-    tracing::info!(
-        deployment = %config.policy.deployment_id,
-        workspaces = %config.policy.workspaces_volume,
-        upstream = %config.upstream.display(),
-        "cognia-docker-proxy starting"
-    );
+    let proxy = Proxy::new(config.role.clone(), config.upstream.clone());
+    match &config.role {
+        Role::Pool(policy) => tracing::info!(
+            role = "pool",
+            deployment = %policy.deployment_id,
+            workspaces = %policy.workspaces_volume,
+            upstream = %config.upstream.display(),
+            "cognia-docker-proxy starting"
+        ),
+        Role::ComposeService(policy) => tracing::info!(
+            role = "compose-service",
+            project = %policy.project,
+            service = %policy.service,
+            upstream = %config.upstream.display(),
+            "cognia-docker-proxy starting"
+        ),
+    }
     match config.listen {
         Listen::Tcp(addr) => {
             let listener = TcpListener::bind(addr)

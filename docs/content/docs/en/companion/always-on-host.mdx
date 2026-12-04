@@ -299,8 +299,10 @@ the mismatch.
 
 A container cannot replace its own image, so on a Compose host the swap happens beside
 it. The `host-updates` service in `compose.host-updates.yaml` is Cognia's deploy agent in
-standalone host mode: it holds the Docker socket the server never sees and listens on a
-socket only the server shares. When the server finds an update and is idle, it asks the
+standalone host mode. It listens on a socket only the server shares, and it never holds
+the Docker socket either: it reaches Docker through a second `cognia-docker-proxy` that
+lets it recreate `cognia-server` and nothing else, from a digest-pinned image, with no
+more privilege, mounts or published ports than the container it replaces. When the server finds an update and is idle, it asks the
 agent to prepare it while it keeps taking writes: the agent checks the signed catalog and
 the rollout itself (the server only says which version it expects), refuses a recreate
 that would change the service's ports, mounts or environment, and pulls the new image by

@@ -75,6 +75,8 @@ services:
       COGNIA_DEPLOYMENT_IMAGE_SHARE: ${SHARE_IMAGE:?set a digest-pinned SHARE_IMAGE}
       COGNIA_DEPLOYMENT_IMAGE_SERVER: ${COGNIA_SERVER_IMAGE:?set a digest-pinned COGNIA_SERVER_IMAGE}
       COGNIA_DEPLOYMENT_IMAGE_WEB: ${COGNIA_WEB_IMAGE:?set a digest-pinned COGNIA_WEB_IMAGE}
+      # Both proxy instances (the pool's and the update agent's) run it.
+      COGNIA_DEPLOYMENT_IMAGE_DOCKER_PROXY: ${COGNIA_DOCKER_PROXY_IMAGE:?set a digest-pinned COGNIA_DOCKER_PROXY_IMAGE}
     volumes:
       - ${COGNIA_SECRET_ROOT:?set COGNIA_SECRET_ROOT}:/run/cognia-secrets:ro
     read_only: true
