@@ -114,13 +114,35 @@ function parseJsonFile<T>(
   let json: unknown
   try {
     json = JSON.parse(raw)
-  } catch (err) {
-    throw new Error(`${label}: invalid JSON — ${(err as Error).message}`)
+  } catch {
+    // Never interpolate raw SyntaxError.message: V8 includes raw source text
+    // around the failure, which can leak API keys from credentials/config JSON (F23).
+    throw new Error(`${label}: invalid JSON syntax`)
   }
   try {
     return schema.parse(json)
   } catch (err) {
-    throw new Error(`${label}: ${(err as Error).message}`)
+    const issues = (
+      err as {
+        issues?: Array<{ path?: Array<string | number>; code?: string; message?: string }>
+      } | null
+    )?.issues
+    if (Array.isArray(issues) && issues.length > 0) {
+      const locations = [
+        ...new Set(
+          issues.slice(0, 5).map((issue) => {
+            const loc =
+              Array.isArray(issue.path) && issue.path.length > 0 ? issue.path.join(".") : "<root>"
+            if (issue.code === "custom" && typeof issue.message === "string") {
+              return `${loc}: ${issue.message}`
+            }
+            return issue.code ? `${loc} (${issue.code})` : loc
+          })
+        ),
+      ]
+      throw new Error(`${label}: invalid schema at ${locations.join(", ")}`)
+    }
+    throw new Error(`${label}: invalid configuration structure`)
   }
 }
 

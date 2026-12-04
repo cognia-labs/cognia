@@ -65,7 +65,25 @@ export type SettableKey = (typeof SETTABLE_KEYS)[number]
 function readUserConfig(home: string, fsx: ConfigMutateFs): CliConfigFile {
   const raw = fsx.read(userConfigPath(home))
   if (raw === null) return {}
-  return cliConfigFileSchema.parse(JSON.parse(raw))
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch {
+    throw new Error("config.json: invalid JSON syntax")
+  }
+  const parsed = cliConfigFileSchema.safeParse(json)
+  if (!parsed.success) {
+    const locations = [
+      ...new Set(
+        parsed.error.issues.slice(0, 5).map((issue) => {
+          const loc = issue.path.length > 0 ? issue.path.join(".") : "<root>"
+          return `${loc} (${issue.code})`
+        })
+      ),
+    ]
+    throw new Error(`config.json: invalid schema at ${locations.join(", ")}`)
+  }
+  return parsed.data
 }
 
 /**

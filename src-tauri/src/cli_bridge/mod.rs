@@ -511,28 +511,128 @@ fn is_safe_cli_file_name(file_name: &str) -> bool {
 /// `credentials.json`; a no-op on Windows, where the profile ACL already
 /// restricts access). Used by the desktop→CLI config / credentials / history
 /// push.
-#[tauri::command]
-pub fn write_cli_home_file(file_name: String, content: String, secret: bool) -> Result<(), String> {
-    if !is_safe_cli_file_name(&file_name) {
-        return Err(format!("invalid CLI file name: {file_name}"));
-    }
-    let home =
-        crate::agents::paths::cognia_home().ok_or_else(|| "cannot resolve CLI home".to_string())?;
-    std::fs::create_dir_all(&home).map_err(|e| format!("mkdir cli home: {e}"))?;
-    let target = home.join(&file_name);
-    std::fs::write(&target, content.as_bytes())
-        .map_err(|e| format!("write {}: {e}", target.display()))?;
-    #[cfg(unix)]
-    if secret {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&target) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(&target, perms);
+fn acquire_cli_file_lock(lock_path: &Path) -> Result<CliFileLockGuard, String> {
+    use std::io::Write;
+    let parent = lock_path
+        .parent()
+        .ok_or_else(|| "lock path has no parent".to_string())?;
+    let token = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
+    let payload = serde_json::json!({
+        "pid": std::process::id(),
+        "at": chrono::Utc::now().timestamp_millis(),
+        "token": token,
+    });
+    let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("serialize lock: {e}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".cli-lock-")
+            .tempfile_in(parent)
+            .map_err(|e| format!("stage lock file: {e}"))?;
+        tmp.write_all(&payload_bytes)
+            .map_err(|e| format!("write lock file: {e}"))?;
+        match std::fs::hard_link(tmp.path(), lock_path) {
+            Ok(()) => {
+                return Ok(CliFileLockGuard {
+                    path: lock_path.to_path_buf(),
+                    token,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(meta) = std::fs::metadata(lock_path) {
+                    let stale = meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(30));
+                    if stale {
+                        let _ = std::fs::remove_file(lock_path);
+                        continue;
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("CLI credential file is busy: timed out waiting for lock".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => return Err(format!("acquire lock {}: {err}", lock_path.display())),
         }
     }
+}
+
+struct CliFileLockGuard {
+    path: std::path::PathBuf,
+    token: String,
+}
+
+impl Drop for CliFileLockGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = std::fs::read_to_string(&self.path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if parsed.get("token").and_then(|v| v.as_str()) == Some(self.token.as_str()) {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+}
+
+/// Atomically write `<home>/<file_name>` using a private sibling tempfile
+/// (created with 0600 permissions on Unix before any bytes touch disk), synced
+/// and persisted in place. Secret files fail closed if 0600 cannot be verified
+/// (F24). Writes to `credentials.json` coordinate with the CLI via the shared
+/// `credentials.json.lock` lockfile (F22/F24).
+pub(crate) fn write_cli_home_file_in(
+    home: &Path,
+    file_name: &str,
+    content: &str,
+    secret: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    if !is_safe_cli_file_name(file_name) {
+        return Err(format!("invalid CLI file name: {file_name}"));
+    }
+    std::fs::create_dir_all(home).map_err(|e| format!("mkdir cli home: {e}"))?;
+    let target = home.join(file_name);
+    let _lock = if file_name == "credentials.json" {
+        Some(acquire_cli_file_lock(&home.join("credentials.json.lock"))?)
+    } else {
+        None
+    };
+    // `tempfile_in` creates the file with 0600 on Unix from creation (O_EXCL).
+    let mut staged = tempfile::Builder::new()
+        .prefix(".cli-write-")
+        .tempfile_in(home)
+        .map_err(|e| format!("stage {}: {e}", target.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if secret { 0o600 } else { 0o644 };
+        let perms = std::fs::Permissions::from_mode(mode);
+        staged
+            .as_file()
+            .set_permissions(perms)
+            .map_err(|e| format!("set permissions on {}: {e}", target.display()))?;
+    }
     let _ = secret;
+    staged
+        .write_all(content.as_bytes())
+        .map_err(|e| format!("write {}: {e}", target.display()))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("sync {}: {e}", target.display()))?;
+    staged
+        .persist(&target)
+        .map_err(|e| format!("replace {}: {}", target.display(), e.error))?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn write_cli_home_file(file_name: String, content: String, secret: bool) -> Result<(), String> {
+    let home =
+        crate::agents::paths::cognia_home().ok_or_else(|| "cannot resolve CLI home".to_string())?;
+    write_cli_home_file_in(&home, &file_name, &content, secret)
 }
 
 /// Receipt returned to the renderer after a successful "Load unpacked"
@@ -812,5 +912,39 @@ mod tests {
         };
         assert!(!snap.running);
         assert_eq!(snap.bound_port, None);
+    }
+
+    #[test]
+    fn write_cli_home_file_in_replaces_atomically_with_owner_only_perms_for_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_cli_home_file_in(
+            tmp.path(),
+            "credentials.json",
+            r#"{"providers":{"openai":{"apiKey":"sk-one"}}}"#,
+            true,
+        )
+        .unwrap();
+        write_cli_home_file_in(
+            tmp.path(),
+            "credentials.json",
+            r#"{"providers":{"openai":{"apiKey":"sk-two"}}}"#,
+            true,
+        )
+        .unwrap();
+        let target = tmp.path().join("credentials.json");
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert!(text.contains("sk-two"));
+        // No leftover staged temp or lock files
+        let entries: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["credentials.json".to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 }

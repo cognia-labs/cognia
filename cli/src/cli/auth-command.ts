@@ -212,36 +212,41 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
       return 0
     }
     case "logout": {
-      const result = deleteCredential(home, provider, undefined, {
-        ...(name ? { account: name } : {}),
-        all: boolFlag(args, "all"),
-      })
-      if ("missing" in result) {
-        out.error(
-          `auth logout: "${provider}" has no stored account "${result.missing}"` +
-            (result.stored.length
-              ? ` (stored: ${result.stored.join(", ")}; pass --name <account> or --all)`
-              : "")
+      try {
+        const result = deleteCredential(home, provider, undefined, {
+          ...(name ? { account: name } : {}),
+          all: boolFlag(args, "all"),
+        })
+        if ("missing" in result) {
+          out.error(
+            `auth logout: "${provider}" has no stored account "${result.missing}"` +
+              (result.stored.length
+                ? ` (stored: ${result.stored.join(", ")}; pass --name <account> or --all)`
+                : "")
+          )
+          return 1
+        }
+        out.write(
+          result.removed.length > 0
+            ? `Removed stored ${result.removed.length === 1 ? "account" : "accounts"} ${result.removed
+                .map((removed) => `"${removed}"`)
+                .join(", ")} for "${provider}"\n`
+            : `No stored credentials for "${provider}"\n`
         )
+        const remaining = (describeCredentials()[provider] ?? []).filter(
+          (source) => source.layer !== "credentials"
+        )
+        if (remaining.length > 0) {
+          out.write(
+            `  still provided by: ${remaining.map(describeSource).join("; ")}\n` +
+              "  unset or remove those to stop runs from using them\n"
+          )
+        }
+        return 0
+      } catch (err) {
+        out.error(`auth logout failed: ${(err as Error).message}`)
         return 1
       }
-      out.write(
-        result.removed.length > 0
-          ? `Removed stored ${result.removed.length === 1 ? "account" : "accounts"} ${result.removed
-              .map((removed) => `"${removed}"`)
-              .join(", ")} for "${provider}"\n`
-          : `No stored credentials for "${provider}"\n`
-      )
-      const remaining = (describeCredentials()[provider] ?? []).filter(
-        (source) => source.layer !== "credentials"
-      )
-      if (remaining.length > 0) {
-        out.write(
-          `  still provided by: ${remaining.map(describeSource).join("; ")}\n` +
-            "  unset or remove those to stop runs from using them\n"
-        )
-      }
-      return 0
     }
     default:
       out.error("auth: expected a subcommand — login | status | logout")

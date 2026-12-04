@@ -126,13 +126,125 @@ describe("pushCredentialsToCli", () => {
     expect(parsed.providers.anthropic).toEqual({ authToken: "bearer" })
   })
 
-  it("returns 0 and does not write when there are no secrets", async () => {
+  it("returns 0 and does not write when there are no secrets and nothing previously managed", async () => {
     const write = jest.fn(async () => {})
     const count = await pushCredentialsToCli(
       { providerSettings: ps({}) },
-      { readAnthropicAuthToken: async () => null, write }
+      {
+        resolveHome: async () => "/cli-home",
+        read: async () => null,
+        readAnthropicAuthToken: async () => null,
+        write,
+      }
     )
     expect(count).toBe(0)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it("preserves CLI named accounts, CLI-only providers, and searchProviders on push (F24)", async () => {
+    const files = new Map<string, string>([
+      [
+        "/cli-home/credentials.json",
+        JSON.stringify({
+          providers: {
+            openai: {
+              apiKey: "sk-old-desktop",
+              accounts: { work: { apiKey: "sk-cli-work" } },
+            },
+            deepseek: { apiKey: "sk-cli-only-deepseek" },
+          },
+          searchProviders: {
+            tavily: { apiKey: "tvly-cli-search" },
+          },
+        }),
+      ],
+      ["/cli-home/desktop-managed-providers.json", JSON.stringify({ openai: ["apiKey"] })],
+    ])
+    const write = jest.fn(async (fileName: string, content: string) => {
+      files.set(`/cli-home/${fileName}`, content)
+    })
+    const count = await pushCredentialsToCli(
+      { providerSettings: ps({ openai: { apiKey: "sk-new-desktop" } }) },
+      {
+        resolveHome: async () => "/cli-home",
+        read: async (absPath) => files.get(absPath) ?? null,
+        readAnthropicAuthToken: async () => null,
+        write,
+      }
+    )
+    expect(count).toBe(1)
+    const merged = JSON.parse(files.get("/cli-home/credentials.json")!)
+    expect(merged).toEqual({
+      providers: {
+        openai: {
+          apiKey: "sk-new-desktop",
+          accounts: { work: { apiKey: "sk-cli-work" } },
+        },
+        deepseek: { apiKey: "sk-cli-only-deepseek" },
+      },
+      searchProviders: {
+        tavily: { apiKey: "tvly-cli-search" },
+      },
+    })
+  })
+
+  it("removes the last desktop-managed key from credentials.json while keeping CLI accounts (F24)", async () => {
+    const files = new Map<string, string>([
+      [
+        "/cli-home/credentials.json",
+        JSON.stringify({
+          providers: {
+            openai: {
+              apiKey: "sk-last-desktop",
+              accounts: { work: { apiKey: "sk-cli-work" } },
+            },
+          },
+          searchProviders: { tavily: { apiKey: "tvly-cli" } },
+        }),
+      ],
+      ["/cli-home/desktop-managed-providers.json", JSON.stringify({ openai: ["apiKey"] })],
+    ])
+    const write = jest.fn(async (fileName: string, content: string) => {
+      files.set(`/cli-home/${fileName}`, content)
+    })
+    const count = await pushCredentialsToCli(
+      { providerSettings: ps({}) },
+      {
+        resolveHome: async () => "/cli-home",
+        read: async (absPath) => files.get(absPath) ?? null,
+        readAnthropicAuthToken: async () => null,
+        write,
+      }
+    )
+    expect(count).toBe(0)
+    expect(write).toHaveBeenCalled()
+    const merged = JSON.parse(files.get("/cli-home/credentials.json")!)
+    expect(merged).toEqual({
+      providers: {
+        openai: { accounts: { work: { apiKey: "sk-cli-work" } } },
+      },
+      searchProviders: { tavily: { apiKey: "tvly-cli" } },
+    })
+    expect(JSON.parse(files.get("/cli-home/desktop-managed-providers.json")!)).toEqual({})
+  })
+
+  it("refuses to overwrite corrupt credentials.json without leaking secrets (F23/F24)", async () => {
+    const sentinel = "sk-DO-NOT-ECHO"
+    const write = jest.fn(async () => {})
+    await expect(
+      pushCredentialsToCli(
+        { providerSettings: ps({ openai: { apiKey: "sk-new" } }) },
+        {
+          resolveHome: async () => "/cli-home",
+          read: async (absPath) =>
+            absPath.endsWith("credentials.json")
+              ? `{"providers":{"x":{"apiKey":${sentinel}}}}`
+              : null,
+          readAnthropicAuthToken: async () => null,
+          write,
+        }
+      )
+    ).rejects.toThrow(/invalid JSON syntax/)
     expect(write).not.toHaveBeenCalled()
   })
 })

@@ -14,6 +14,9 @@ import {
   CREDENTIALS_MODE,
   type CredentialsFs,
 } from "./credentials"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { credentialsPath } from "./load"
 
 const HOME = "/home/u/.cognia"
@@ -251,4 +254,55 @@ it("stores every newly supported search credential without changing the others",
   ])
   expect(parsed.searchProviders.tinyfish.apiKey).toBe("tinyfish-key")
   expect(m.writes.every((write) => write.mode === CREDENTIALS_MODE)).toBe(true)
+})
+
+describe("F22/F23: locking, atomic writes and redacted parse diagnostics", () => {
+  it("never echoes secret fragments when credentials.json has invalid JSON (F23)", () => {
+    const sentinel = "sk-LIVE-DO-NOT-LEAK-987654321"
+    const m = memFs({
+      [credentialsPath(HOME)]: `{"providers":{"openai":{"apiKey":${sentinel}}}}`,
+    })
+    let thrown: Error | null = null
+    try {
+      listCredentialProviders(HOME, m.fsx)
+    } catch (err) {
+      thrown = err as Error
+    }
+    expect(thrown).not.toBeNull()
+    expect(thrown!.message).toContain("invalid JSON")
+    expect(thrown!.message).not.toContain(sentinel)
+    expect(thrown!.message).not.toContain("sk-LIVE")
+  })
+
+  it("serializes mutations through withLock and writes atomically with 0600 permissions on real fs (F22)", () => {
+    const lockCalls: string[] = []
+    const m = memFs()
+    const lockedFs = {
+      ...m.fsx,
+      withLock: <T>(lockPath: string, task: () => T): T => {
+        lockCalls.push(lockPath)
+        return task()
+      },
+    }
+    setCredential(HOME, "openai", "sk-oai", lockedFs)
+    setSearchCredential(HOME, "tavily", "tvly-secret", lockedFs)
+    expect(lockCalls).toEqual([`${credentialsPath(HOME)}.lock`, `${credentialsPath(HOME)}.lock`])
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cred-f22-"))
+    try {
+      setCredential(tmpHome, "openai", "sk-real-1")
+      setSearchCredential(tmpHome, "tavily", "tvly-real-1")
+      const target = credentialsPath(tmpHome)
+      const parsed = JSON.parse(fs.readFileSync(target, "utf8"))
+      expect(parsed.providers.openai.apiKey).toBe("sk-real-1")
+      expect(parsed.searchProviders.tavily.apiKey).toBe("tvly-real-1")
+      // No leftover .tmp or .lock files
+      expect(fs.readdirSync(tmpHome)).toEqual(["credentials.json"])
+      if (process.platform !== "win32") {
+        expect(fs.statSync(target).mode & 0o777).toBe(0o600)
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

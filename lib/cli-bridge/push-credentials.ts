@@ -3,19 +3,20 @@
  *
  * Projects the desktop's configured provider secrets into the cognia CLI's
  * `~/.cognia/credentials.json` (shape `{ providers: { [id]: { apiKey?,
- * authToken? } } }`, written 0600) so the standalone `cognia-agent` CLI runs
- * with the same portable auth. Provider API keys come straight from
- * `AppSettings.providerSettings`; the Anthropic subscription bearer and Codex
- * API-key credential are read from their active vault accounts. ChatGPT-login
- * Codex credentials remain desktop-only because the CLI file cannot represent
- * their account headers and refresh lifecycle.
+ * authToken?, accounts? } }, searchProviders? }`, written 0600) so the
+ * standalone `cognia-agent` CLI runs with the same portable auth.
  *
- * The CredentialsFile shape is intentionally re-declared here (not imported
- * from `cli/`) so the app bundle never depends on the standalone CLI package.
- * It mirrors `cli/src/config/schema.ts:credentialsFileSchema`.
+ * Desktop push merges into the existing file rather than overwriting it (F24):
+ * CLI-owned named accounts (`providers[id].accounts`), CLI-only providers, and
+ * `searchProviders` are always preserved. A non-secret manifest
+ * (`desktop-managed-providers.json`) records which default-slot fields were
+ * pushed by the desktop so deleting a desktop key (including the last one)
+ * removes only the desktop-managed slot instead of leaving stale copies or
+ * deleting CLI-owned credentials.
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
+import { readTextFile } from "@/lib/file/host-file-commands"
 import { isTauri } from "@/lib/tauri"
 import { getAccount, getActiveAccount } from "@/lib/subscription/core/transport"
 import {
@@ -23,50 +24,198 @@ import {
   type CodexVaultCredential,
 } from "@/lib/subscription/codex/chat-bridge"
 
-import { writeCliHomeFile } from "./home"
+import { resolveCliHome, writeCliHomeFile } from "./home"
 
 export const CREDENTIALS_FILE_NAME = "credentials.json"
+export const MANAGED_PROVIDERS_FILE_NAME = "desktop-managed-providers.json"
+
+export type DesktopManagedSlot = "apiKey" | "authToken"
+export type DesktopManagedManifest = Record<string, DesktopManagedSlot[]>
 
 export interface CliProviderSecret {
   apiKey?: string
   authToken?: string
+  accounts?: Record<string, { apiKey?: string; authToken?: string }>
 }
 
 export interface CliCredentialsFile {
-  providers: Record<string, CliProviderSecret>
+  providers?: Record<string, CliProviderSecret>
+  searchProviders?: Record<string, { apiKey: string; cx?: string }>
 }
 
 /**
  * Pure: assemble a `credentials.json` body from gathered secrets, trimming
  * blanks and dropping any provider left without a usable secret. Returns
- * `null` when there is nothing worth writing.
+ * `null` when there is nothing to write.
  */
 export function buildCredentialsFile(
-  providers: Record<string, CliProviderSecret>
-): CliCredentialsFile | null {
-  const out: Record<string, CliProviderSecret> = {}
-  for (const [id, secret] of Object.entries(providers)) {
-    const entry: CliProviderSecret = {}
-    const apiKey = secret.apiKey?.trim()
-    const authToken = secret.authToken?.trim()
-    if (apiKey) entry.apiKey = apiKey
-    if (authToken) entry.authToken = authToken
-    if (entry.apiKey || entry.authToken) out[id] = entry
+  secrets: Record<string, CliProviderSecret>
+): { providers: Record<string, { apiKey?: string; authToken?: string }> } | null {
+  const providers: Record<string, { apiKey?: string; authToken?: string }> = {}
+  for (const [id, entry] of Object.entries(secrets)) {
+    const clean: { apiKey?: string; authToken?: string } = {}
+    if (entry.apiKey?.trim()) clean.apiKey = entry.apiKey.trim()
+    if (entry.authToken?.trim()) clean.authToken = entry.authToken.trim()
+    if (clean.apiKey || clean.authToken) providers[id] = clean
   }
-  return Object.keys(out).length > 0 ? { providers: out } : null
+  if (Object.keys(providers).length === 0) return null
+  return { providers }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value))
+}
+
+function parseManagedManifest(raw: string | null): DesktopManagedManifest {
+  if (!raw || !raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!isPlainRecord(parsed)) return {}
+    const out: DesktopManagedManifest = {}
+    for (const [id, slots] of Object.entries(parsed)) {
+      if (!Array.isArray(slots)) continue
+      const valid = slots.filter(
+        (slot): slot is DesktopManagedSlot => slot === "apiKey" || slot === "authToken"
+      )
+      if (valid.length > 0) out[id] = [...new Set(valid)]
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function parseExistingCredentials(raw: string | null): CliCredentialsFile {
+  if (raw === null || !raw.trim()) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    // Never quote raw file content in error text (F23/F24).
+    throw new Error("credentials.json: invalid JSON syntax — refusing to overwrite CLI credentials")
+  }
+  if (!isPlainRecord(parsed)) {
+    throw new Error("credentials.json: invalid format — refusing to overwrite CLI credentials")
+  }
+  const out: CliCredentialsFile = {}
+  if (isPlainRecord(parsed.providers)) {
+    const providers: Record<string, CliProviderSecret> = {}
+    for (const [id, entry] of Object.entries(parsed.providers)) {
+      if (!isPlainRecord(entry)) continue
+      const copy: CliProviderSecret = {}
+      if (typeof entry.apiKey === "string") copy.apiKey = entry.apiKey
+      if (typeof entry.authToken === "string") copy.authToken = entry.authToken
+      if (isPlainRecord(entry.accounts)) {
+        const accounts: Record<string, { apiKey?: string; authToken?: string }> = {}
+        for (const [acctName, acctVal] of Object.entries(entry.accounts)) {
+          if (!isPlainRecord(acctVal)) continue
+          const acctCopy: { apiKey?: string; authToken?: string } = {}
+          if (typeof acctVal.apiKey === "string") acctCopy.apiKey = acctVal.apiKey
+          if (typeof acctVal.authToken === "string") acctCopy.authToken = acctVal.authToken
+          if (acctCopy.apiKey || acctCopy.authToken) accounts[acctName] = acctCopy
+        }
+        if (Object.keys(accounts).length > 0) copy.accounts = accounts
+      }
+      providers[id] = copy
+    }
+    out.providers = providers
+  }
+  if (isPlainRecord(parsed.searchProviders)) {
+    const searchProviders: Record<string, { apiKey: string; cx?: string }> = {}
+    for (const [id, entry] of Object.entries(parsed.searchProviders)) {
+      if (!isPlainRecord(entry) || typeof entry.apiKey !== "string") continue
+      searchProviders[id] = {
+        apiKey: entry.apiKey,
+        ...(typeof entry.cx === "string" ? { cx: entry.cx } : {}),
+      }
+    }
+    if (Object.keys(searchProviders).length > 0) out.searchProviders = searchProviders
+  }
+  return out
+}
+
+/**
+ * Pure: merge desktop-managed default slots into an existing CLI credentials
+ * file while preserving CLI named accounts, CLI-only providers, and search
+ * credentials, and clearing previously desktop-managed slots that were removed
+ * on the desktop (F24).
+ */
+export function mergeCredentialsFile(
+  existing: CliCredentialsFile,
+  incoming: Record<string, CliProviderSecret>,
+  previouslyManaged: DesktopManagedManifest
+): {
+  file: CliCredentialsFile
+  nextManaged: DesktopManagedManifest
+  pushedCount: number
+  shouldWrite: boolean
+} {
+  const normalized = buildCredentialsFile(incoming)?.providers ?? {}
+  const providers: Record<string, CliProviderSecret> = {}
+  for (const [id, entry] of Object.entries(existing.providers ?? {})) {
+    providers[id] = {
+      ...(entry.apiKey !== undefined ? { apiKey: entry.apiKey } : {}),
+      ...(entry.authToken !== undefined ? { authToken: entry.authToken } : {}),
+      ...(entry.accounts ? { accounts: structuredClone(entry.accounts) } : {}),
+    }
+  }
+
+  let removedAnyManaged = false
+  for (const [id, prevSlots] of Object.entries(previouslyManaged)) {
+    const incomingEntry = normalized[id]
+    const current = providers[id]
+    if (!current) continue
+    for (const slot of prevSlots) {
+      if (!incomingEntry?.[slot] && current[slot] !== undefined) {
+        delete current[slot]
+        removedAnyManaged = true
+      }
+    }
+    if (!current.apiKey && !current.authToken && !Object.keys(current.accounts ?? {}).length) {
+      delete providers[id]
+    }
+  }
+
+  const nextManaged: DesktopManagedManifest = {}
+  for (const [id, entry] of Object.entries(normalized)) {
+    const slots: DesktopManagedSlot[] = []
+    const current = providers[id] ?? {}
+    if (entry.apiKey) {
+      current.apiKey = entry.apiKey
+      slots.push("apiKey")
+    }
+    if (entry.authToken) {
+      current.authToken = entry.authToken
+      slots.push("authToken")
+    }
+    providers[id] = current
+    if (slots.length > 0) nextManaged[id] = slots
+  }
+
+  const file: CliCredentialsFile = {}
+  if (Object.keys(providers).length > 0) file.providers = providers
+  if (existing.searchProviders && Object.keys(existing.searchProviders).length > 0) {
+    file.searchProviders = existing.searchProviders
+  }
+
+  const pushedCount = Object.keys(normalized).length
+  const hadPreviousManaged = Object.keys(previouslyManaged).length > 0
+  const shouldWrite = pushedCount > 0 || removedAnyManaged || hadPreviousManaged
+
+  return { file, nextManaged, pushedCount, shouldWrite }
 }
 
 export interface GatherCredentialsDeps {
-  /** Read the active Anthropic subscription bearer (→ `authToken`), or null. */
+  /** Override the Anthropic bearer lookup (for tests). */
   readAnthropicAuthToken?: () => Promise<string | null>
-  /** Read the active Codex vault credential; ChatGPT-login mode is not portable. */
+  /** Override the Codex API-key vault lookup (for tests). */
   readCodexVaultCredential?: () => Promise<CodexVaultCredential | null>
 }
 
 /**
- * Collect provider secrets from `AppSettings.providerSettings` (each provider's
- * stored `apiKey`) plus the active Anthropic subscription bearer and a portable
- * Codex API-key vault credential when connected.
+ * Gather every desktop provider secret that maps to CLI credentials.json.
+ * Never throws on missing subscription accounts — a broken vault just omits
+ * the Anthropic bearer rather than aborting the API-key push.
  */
 export async function gatherCredentials(
   settings: Pick<AppSettings, "providerSettings">,
@@ -113,22 +262,61 @@ async function defaultReadAnthropicAuthToken(): Promise<string | null> {
   }
 }
 
+function defaultJoin(home: string, file: string): string {
+  return `${home.replace(/[/\\]+$/, "")}/${file}`
+}
+
+async function readOptionalFile(
+  read: (absPath: string) => Promise<string | null>,
+  absPath: string
+): Promise<string | null> {
+  try {
+    return await read(absPath)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/ENOENT|no such file|not found|cannot find/i.test(msg)) return null
+    return null
+  }
+}
+
 export interface PushCredentialsDeps extends GatherCredentialsDeps {
+  resolveHome?: () => Promise<string | null>
+  read?: (absPath: string) => Promise<string | null>
+  join?: (home: string, file: string) => string
   write?: (fileName: string, content: string, secret: boolean) => Promise<void>
 }
 
 /**
- * Write `credentials.json` (0600) to the CLI home. Returns the number of
- * providers written, or 0 when there were no secrets to push.
+ * Merge desktop-managed provider secrets into `<cli-home>/credentials.json`
+ * (0600) while preserving CLI-owned accounts and search credentials, and
+ * clearing any previously pushed desktop keys that were deleted (F24).
+ * Returns the number of desktop providers pushed, or 0 when none remain.
  */
 export async function pushCredentialsToCli(
   settings: Pick<AppSettings, "providerSettings">,
   deps: PushCredentialsDeps = {}
 ): Promise<number> {
   const secrets = await gatherCredentials(settings, deps)
-  const file = buildCredentialsFile(secrets)
-  if (!file) return 0
+  const home = await (deps.resolveHome ?? resolveCliHome)()
+  const join = deps.join ?? defaultJoin
+  const read = deps.read ?? (home ? readTextFile : undefined)
+
+  const existingRaw =
+    home && read ? await readOptionalFile(read, join(home, CREDENTIALS_FILE_NAME)) : null
+  const managedRaw =
+    home && read ? await readOptionalFile(read, join(home, MANAGED_PROVIDERS_FILE_NAME)) : null
+
+  const existing = parseExistingCredentials(existingRaw)
+  const previouslyManaged = parseManagedManifest(managedRaw)
+  const { file, nextManaged, pushedCount, shouldWrite } = mergeCredentialsFile(
+    existing,
+    secrets,
+    previouslyManaged
+  )
+  if (!shouldWrite) return 0
+
   const write = deps.write ?? writeCliHomeFile
   await write(CREDENTIALS_FILE_NAME, JSON.stringify(file, null, 2) + "\n", true)
-  return Object.keys(file.providers).length
+  await write(MANAGED_PROVIDERS_FILE_NAME, JSON.stringify(nextManaged, null, 2) + "\n", false)
+  return pushedCount
 }

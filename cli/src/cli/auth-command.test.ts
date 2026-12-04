@@ -355,4 +355,17 @@ describe("authCommand", () => {
     })
     expect(s.stdout()).toContain("still provided by: api key from env OPENAI_API_KEY")
   })
+
+  it("logout catches corrupt credentials errors and returns exit code 1 without leaking secrets (F23)", async () => {
+    const s = sink()
+    const code = await authCommand(parseArgv(["auth", "logout", "--provider", "openai"]), {
+      out: s.out,
+      home: "/h",
+      deleteCredential: jest.fn(() => {
+        throw new Error("credentials.json: invalid JSON syntax")
+      }),
+    })
+    expect(code).toBe(1)
+    expect(s.stderr()).toContain("auth logout failed: credentials.json: invalid JSON syntax")
+  })
 })
