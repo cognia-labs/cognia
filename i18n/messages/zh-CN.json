@@ -1573,7 +1573,11 @@
         "stateMismatch": "该回调属于另一次登录尝试，请重新开始。"
       },
       "invitation": {
+        "continueCurrent": "继续使用当前组织",
+        "failedBody": "你仍登录在当前组织中。可以再次尝试接受邀请，或继续使用当前组织。",
+        "failedTitle": "邀请未能接受",
         "invalid": "这看起来不像邀请令牌。",
+        "retry": "重试",
         "submit": "加入",
         "title": "我有邀请",
         "tokenLabel": "邀请令牌",
@@ -30395,6 +30399,7 @@
         "driveConfirmDescription": "从 {name} 以“在此浏览器中操作”发起的对话中，代理将能在那里打开页面、点击、输入并读取你已登录的标签页。扩展在每个新网站上操作前仍会先询问，你随时可以停止或接管。",
         "driveConfirmTitle": "允许代理在这个浏览器中操作？",
         "driveLabel": "允许代理在此操作",
+        "driveWriteFailed": "Host 未能更改是否允许 Agent 在 {name} 中操作，开关显示的是当前仍生效的设置。",
         "expired": "配对码已过期，请重新生成。",
         "expiresIn": "{minutes} 分钟后过期",
         "forget": "移除",

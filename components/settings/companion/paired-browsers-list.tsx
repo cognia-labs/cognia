@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { BotIcon, EraserIcon } from "lucide-react"
 import { useFormatter, useTranslations } from "next-intl"
 
@@ -76,32 +76,43 @@ export function PairedBrowsersList({
   const t = useTranslations("mobile.companion.browserCompanion")
   const format = useFormatter()
   const [browsers, setBrowsers] = useState<PairedBrowser[] | null>(null)
-  const [failed, setFailed] = useState(false)
+  // A failed read and a failed change are different facts, and a successful
+  // read must not erase the second: the Host refused the switch, whatever the
+  // list now shows.
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [writeFailed, setWriteFailed] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<PairedBrowser | null>(null)
   const [forgetting, setForgetting] = useState<PairedBrowser | null>(null)
+  // Every read is numbered, and a change bumps the write generation before it
+  // starts. A read is applied only if no newer read has been applied and no
+  // change began after it was sent — so a poll that left before a switch was
+  // flipped cannot land after the post-change refresh and roll the list back.
+  const readSequence = useRef(0)
+  const appliedRead = useRef(0)
+  const writeGeneration = useRef(0)
 
-  const refresh = useCallback(async () => {
+  const read = useCallback(async (): Promise<void> => {
+    const sequence = ++readSequence.current
+    const generation = writeGeneration.current
     try {
-      setBrowsers(await loadBrowsers())
-      setFailed(false)
+      const next = await loadBrowsers()
+      if (sequence < appliedRead.current || generation !== writeGeneration.current) return
+      appliedRead.current = sequence
+      setBrowsers(next)
+      setLoadFailed(false)
     } catch {
-      setFailed(true)
+      if (sequence < appliedRead.current || generation !== writeGeneration.current) return
+      setLoadFailed(true)
     }
   }, [loadBrowsers])
+
+  const refresh = read
 
   useEffect(() => {
     let cancelled = false
     const tick = () => {
-      void loadBrowsers()
-        .then((next) => {
-          if (cancelled) return
-          setBrowsers(next)
-          setFailed(false)
-        })
-        .catch(() => {
-          if (!cancelled) setFailed(true)
-        })
+      if (!cancelled) void read()
     }
     tick()
     // The connection state changes on its own — a browser opens or closes —
@@ -109,15 +120,18 @@ export function PairedBrowsersList({
     const timer = window.setInterval(tick, refreshMs)
     return () => {
       cancelled = true
+      // Nothing this card asked for may land after it closes.
+      writeGeneration.current += 1
       window.clearInterval(timer)
     }
-  }, [loadBrowsers, refreshMs])
+  }, [read, refreshMs])
 
   const { forget: forgetDevice } = useDeviceGrantActions(refresh)
   const forget = useCallback(
     async (browser: PairedBrowser) => {
       setForgetting(null)
       setPending(browser.deviceId)
+      writeGeneration.current += 1
       try {
         // The console's action reports its own refusal and refreshes on
         // success; an injected one is refreshed here either way.
@@ -134,12 +148,16 @@ export function PairedBrowsersList({
     async (browser: PairedBrowser, allowed: boolean) => {
       setConfirming(null)
       setPending(browser.deviceId)
+      setWriteFailed(null)
+      writeGeneration.current += 1
       try {
         await setDrive(browser.deviceId, allowed)
       } catch {
-        setFailed(true)
+        setWriteFailed(browser.displayName)
       } finally {
         setPending(null)
+        // Re-read what the Host holds now: after a refusal that is the old
+        // value, which the switch must show rather than the one requested.
         await refresh()
       }
     },
@@ -148,9 +166,18 @@ export function PairedBrowsersList({
 
   return (
     <div className="space-y-2" data-testid="paired-browsers">
-      {failed ? (
+      {loadFailed ? (
         <p className="text-xs text-destructive" data-testid="paired-browsers-error">
           {t("pairedLoadFailed")}
+        </p>
+      ) : null}
+      {writeFailed !== null ? (
+        <p
+          className="text-xs text-destructive"
+          role="alert"
+          data-testid="paired-browsers-write-error"
+        >
+          {t("driveWriteFailed", { name: writeFailed })}
         </p>
       ) : null}
       {browsers && browsers.length === 0 ? (

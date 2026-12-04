@@ -1573,7 +1573,11 @@
         "stateMismatch": "The callback belongs to a different sign-in attempt. Start again."
       },
       "invitation": {
+        "continueCurrent": "Continue to my current organization",
+        "failedBody": "You are still signed in to your current organization. Try the invitation again, or continue where you were.",
+        "failedTitle": "The invitation was not accepted",
         "invalid": "That does not look like an invitation token.",
+        "retry": "Try again",
         "submit": "Join",
         "title": "I have an invitation",
         "tokenLabel": "Invitation token",
@@ -30395,6 +30399,7 @@
         "driveConfirmDescription": "Agents in conversations started from {name} with “Act in this browser” will be able to open pages, click, type and read your signed-in tabs there. The extension still asks before acting on each new site, and you can stop or take over at any time.",
         "driveConfirmTitle": "Let agents act in this browser?",
         "driveLabel": "Let agents act here",
+        "driveWriteFailed": "The Host did not change whether agents may act in {name}. The switch shows what it still allows.",
         "expired": "This code has expired. Generate a new one.",
         "expiresIn": "Expires in {minutes} min",
         "forget": "Forget",

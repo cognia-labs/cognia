@@ -511,6 +511,7 @@
     "historyClearConfirmTitle": "清除提交记录？",
     "requiresRestart": "浏览器访问已开启，但监听器尚未运行。请在 连接 → 本机主机 中重启 Companion 服务，然后再生成配对码。",
     "pairedLoadFailed": "无法读取已配对的浏览器。",
+    "driveWriteFailed": "Host 未能更改是否允许 Agent 在 {name} 中操作，开关显示的是当前仍生效的设置。",
     "pairedEmpty": "还没有配对任何浏览器。",
     "pairedConnected": "已连接",
     "pairedOffline": "未连接",

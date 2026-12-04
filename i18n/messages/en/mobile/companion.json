@@ -511,6 +511,7 @@
     "historyClearConfirmTitle": "Clear recorded submissions?",
     "requiresRestart": "Browser access is on, but its listener is not running yet. Restart the Companion server from Connectivity → Local host, then generate a code.",
     "pairedLoadFailed": "Could not read the paired browsers.",
+    "driveWriteFailed": "The Host did not change whether agents may act in {name}. The switch shows what it still allows.",
     "pairedEmpty": "No browser is paired yet.",
     "pairedConnected": "Connected",
     "pairedOffline": "Not connected",

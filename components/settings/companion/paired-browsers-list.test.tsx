@@ -124,6 +124,70 @@ describe("PairedBrowsersList", () => {
     expect(await screen.findByTestId("paired-browser-drive-browser-a")).toBeDisabled()
   })
 
+  it("never lets a read sent before a change roll the list back after it (B16)", async () => {
+    jest.useFakeTimers()
+    try {
+      const reads: Array<(value: PairedBrowser[]) => void> = []
+      const loadBrowsers = jest.fn(
+        () => new Promise<PairedBrowser[]>((resolve) => reads.push(resolve))
+      )
+      render(
+        <PairedBrowsersList
+          loadBrowsers={loadBrowsers}
+          setDrive={async () => undefined}
+          refreshMs={1_000}
+        />
+      )
+      await act(async () => reads[0]([browser({ driveAllowed: false })]))
+      // A poll leaves while the switch is still off…
+      await act(async () => {
+        jest.advanceTimersByTime(1_000)
+      })
+      expect(reads).toHaveLength(2)
+      // …then the switch is turned on and the post-change refresh lands.
+      fireEvent.click(screen.getByTestId("paired-browser-drive-browser-a"))
+      fireEvent.click(screen.getByTestId("paired-browser-drive-confirm"))
+      await waitFor(() => expect(reads).toHaveLength(3))
+      await act(async () => reads[2]([browser({ driveAllowed: true })]))
+      expect(screen.getByTestId("paired-browser-drive-browser-a")).toHaveAttribute(
+        "data-state",
+        "checked"
+      )
+      // The old poll answers last; it must not undo what the Host now holds.
+      await act(async () => reads[1]([browser({ driveAllowed: false })]))
+      expect(screen.getByTestId("paired-browser-drive-browser-a")).toHaveAttribute(
+        "data-state",
+        "checked"
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("keeps a refused change visible after the list reads fine again (B16)", async () => {
+    render(
+      <PairedBrowsersList
+        loadBrowsers={async () => [browser({ driveAllowed: true })]}
+        setDrive={async () => {
+          throw new Error("refused")
+        }}
+      />
+    )
+    fireEvent.click(await screen.findByTestId("paired-browser-drive-browser-a"))
+    expect(await screen.findByTestId("paired-browsers-write-error")).toHaveTextContent(
+      "mobile.companion.browserCompanion.driveWriteFailed:Chrome"
+    )
+    // The re-read succeeded: the list is fine, the change still was not made.
+    await waitFor(() =>
+      expect(screen.getByTestId("paired-browser-drive-browser-a")).toHaveAttribute(
+        "data-state",
+        "checked"
+      )
+    )
+    expect(screen.getByTestId("paired-browsers-write-error")).toBeInTheDocument()
+    expect(screen.queryByTestId("paired-browsers-error")).not.toBeInTheDocument()
+  })
+
   it("says when the list cannot be read, and when it is empty", async () => {
     const { unmount } = render(
       <PairedBrowsersList
