@@ -63,13 +63,14 @@ function archiveOf(entries, { trailer = Buffer.alloc(0), end = true } = {}) {
 const REVISION = "a".repeat(40)
 const KIT = "b".repeat(64)
 const PROFILE = "c".repeat(64)
+const TREE = "e".repeat(64)
 
 /** A release whose set is a manifest plus one plain and one executable file. */
 function release({ manifest: override = {}, extra = [] } = {}) {
   const files = { "builtin-plugins/alpha/index.js": "module.exports = 1", "desktop-plugins/beta/run.sh": "#!/bin/sh\n" }
   const manifest = {
     schema: 2,
-    source: { revision: REVISION },
+    source: { revision: REVISION, sourceTreeSha256: TREE },
     authoring: { kitSha256: KIT },
     profile: { sha256: PROFILE },
     files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(Buffer.from(text))])),
@@ -87,6 +88,7 @@ function release({ manifest: override = {}, extra = [] } = {}) {
     repository: "cognia-labs/cognia-plugins",
     tag: "v0.2.0",
     revision: REVISION,
+    sourceTreeSha256: TREE,
     release: { sha256: "d".repeat(64) },
     archive: {
       name: "cognia-plugin-artifacts-v0.2.0.tar.gz",
@@ -266,6 +268,7 @@ test("an unpacked set must be the pinned one: manifest digest, revision, kit, pr
   for (const [label, edit, expected] of [
     ["manifest", (pin) => (pin.set.manifestSha256 = "0".repeat(64)), /plugin-artifacts\.json is not the pinned one/],
     ["revision", (pin) => (pin.revision = "f".repeat(40)), /its source revision a{40} is not the pinned f{40}/],
+    ["tree", (pin) => (pin.sourceTreeSha256 = "0".repeat(64)), /its source tree e{64} is not the pinned 0{64}/],
     ["kit", (pin) => (pin.authoring.kitSha256 = "0".repeat(64)), /its authoring kit b{64} is not the pinned 0{64}/],
     ["profile", (pin) => (pin.profile.sha256 = "0".repeat(64)), /its product profile c{64} is not the pinned 0{64}/],
   ]) {
@@ -314,6 +317,7 @@ test("the pin is validated before anything is fetched, and a mirror must be http
     ["repository", (p) => (p.repository = "not a repo")],
     ["tag", (p) => (p.tag = "latest")],
     ["revision", (p) => (p.revision = "main")],
+    ["sourceTreeSha256", (p) => (p.sourceTreeSha256 = undefined)],
     ["archive.sha256", (p) => (p.archive.sha256 = "short")],
     ["archive.name", (p) => (p.archive.name = "cognia-plugin-artifacts-v9.9.9.tar.gz")],
     ["archive.bytes", (p) => (p.archive.bytes = 0)],

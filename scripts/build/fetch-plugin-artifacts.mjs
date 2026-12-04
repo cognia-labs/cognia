@@ -15,9 +15,9 @@
 // 3. The archive is unpacked in process, beside the cache: regular files
 //    only, all under `plugin-artifacts/`, plain relative paths, mode 0644 or
 //    0755, no duplicates, within the pinned file count and unpacked size. The
-//    result must carry the pinned manifest digest, source revision, kit and
-//    profile, match its manifest's modes and pass the set reader; only then is
-//    it renamed into place.
+//    result must carry the pinned manifest digest, source revision and tree,
+//    kit and profile, match its manifest's modes and pass the set reader; only
+//    then is it renamed into place.
 // A failure leaves the previous cache as it was and never falls back to
 // another release or to plugin sources. `COGNIA_PLUGIN_ARTIFACTS_MIRROR`
 // replaces `https://github.com/<repository>/releases/download` with a base
@@ -66,6 +66,7 @@ export function validatePluginReleasePin(pin) {
   if (!/^v\d+\.\d+\.\d+$/.test(pin.tag ?? "")) invalid("tag")
   if (!/^[a-f0-9]{40}$/.test(pin.revision ?? "")) invalid("revision")
   for (const [field, value] of [
+    ["sourceTreeSha256", pin.sourceTreeSha256],
     ["release.sha256", pin.release?.sha256],
     ["archive.sha256", pin.archive?.sha256],
     ["set.manifestSha256", pin.set?.manifestSha256],
@@ -89,8 +90,13 @@ export function readPluginReleasePin(root = repoRoot) {
 
 /** The URL the pinned archive is downloaded from. */
 export function releaseArchiveUrl(pin, env = process.env) {
-  const base = (env[PLUGIN_ARTIFACTS_MIRROR_ENV] || `https://github.com/${pin.repository}/releases/download`).replace(/\/+$/, "")
-  const url = new URL(`${base}/${encodeURIComponent(pin.tag)}/${encodeURIComponent(pin.archive.name)}`)
+  return releaseAssetUrl(pin, pin.archive.name, env)
+}
+
+/** The URL of the asset `name` of the release `{ repository, tag }`. */
+export function releaseAssetUrl({ repository, tag }, name, env = process.env) {
+  const base = (env[PLUGIN_ARTIFACTS_MIRROR_ENV] || `https://github.com/${repository}/releases/download`).replace(/\/+$/, "")
+  const url = new URL(`${base}/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`)
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
     throw new Error(`${PLUGIN_ARTIFACTS_MIRROR_ENV} must be an https URL (or http on this machine): ${base}`)
@@ -238,6 +244,7 @@ async function verifyReleaseSet(dir, pin, verifySet, modes) {
   const manifest = JSON.parse(manifestBytes.toString())
   for (const [field, actual, expected] of [
     ["source revision", manifest.source?.revision, pin.revision],
+    ["source tree", manifest.source?.sourceTreeSha256, pin.sourceTreeSha256],
     ["authoring kit", manifest.authoring?.kitSha256, pin.authoring.kitSha256],
     ["product profile", manifest.profile?.sha256, pin.profile.sha256],
   ])

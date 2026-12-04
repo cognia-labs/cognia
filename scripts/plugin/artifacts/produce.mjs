@@ -36,6 +36,16 @@ import { readAuthoringKit, verifyInstalledAuthoringPackages } from "../bootstrap
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 
+/**
+ * The digest a set records as `source.sourceTreeSha256`: every tracked or
+ * untracked, not ignored file under `pluginsRoot` with its content digest and
+ * shipping mode. Cognia's `cognia-plugins:check` compares its own `plugins/`
+ * against the pinned release with it.
+ */
+export function pluginSourceTreeSha256(pluginsRoot) {
+  return sourceSnapshot(pluginsRoot)
+}
+
 function sourceSnapshot(pluginsRoot) {
   const names = execFileSync(
     "git",
