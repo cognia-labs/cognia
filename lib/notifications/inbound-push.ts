@@ -7,6 +7,7 @@
 // `subscribeToPushNotifications` returns a no-op disposer).
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
+import { pushDeviceMeta } from "@/lib/companion/push-host"
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import type { PushDelivery } from "@/lib/push/push-notifications"
 import { loggers } from "@cognia/logging"
@@ -75,12 +76,16 @@ export function pushToInput(delivery: PushDelivery, options: { fallbackTitle?: s
   // even `critical` inbound pushes never trigger duplicate toasts or OS banners (N03).
   const channels: NotificationChannel[] = ["center"]
   const href = appHref(delivery.data?.href)
+  // The record lands in whichever Host's center is open; the device id the
+  // push was addressed to lets opening it later go to the Host that sent it.
+  const meta = pushDeviceMeta(delivery.data)
   return {
     source,
     level,
     title,
     body: str(delivery.title) ? str(delivery.body) : undefined,
     href,
+    ...(meta ? { meta } : {}),
     channels,
     disallowChannels: ["toast", "os", "push", "im"] as const,
     ...(notificationId ? { operationKey: `push:${notificationId}` } : {}),

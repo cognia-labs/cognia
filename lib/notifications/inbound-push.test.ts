@@ -74,6 +74,13 @@ describe("pushToInput", () => {
     expect(input?.groupKey).toBe("tg:1")
   })
 
+  it("keeps the device id the push was addressed to, so its record opens on that Host", () => {
+    expect(
+      pushToInput(delivery({ data: { href: "/scheduler", deviceId: "dev-b" } }))?.meta
+    ).toEqual({ pushDeviceId: "dev-b" })
+    expect(pushToInput(delivery({ data: { href: "/scheduler" } }))).not.toHaveProperty("meta")
+  })
+
   it("restores metadata-only Notification Center pushes without private text", () => {
     const input = pushToInput(
       delivery({

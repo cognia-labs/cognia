@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { useNotifications } from "@/hooks/notifications/use-notifications"
 import { cn } from "@/lib/utils"
+import { openOnPushHost, recordedPushDeviceId } from "@/lib/companion/push-host"
 import { dispatchNotificationCommand } from "@/lib/notifications/action-registry"
 import { listNotifications } from "@/lib/db/notifications"
 import { bucketByRecency } from "@/lib/notifications/recency-buckets"
@@ -140,10 +141,14 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
   const open = useCallback(
     (record: NotificationRecord) => {
       void markRead(record.id)
-      if (record.href) {
-        router.push(record.href)
+      const href = record.href
+      if (!href) return
+      // A push's record opens on the Host that sent it, which may not be the
+      // Host whose center it landed in (`lib/companion/push-host.ts`).
+      openOnPushHost(recordedPushDeviceId(record.meta), () => {
+        router.push(href)
         onNavigate?.()
-      }
+      })
     },
     [markRead, router, onNavigate]
   )

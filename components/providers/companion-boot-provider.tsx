@@ -69,7 +69,13 @@ import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { adoptMobileCompanionHosts } from "@/lib/companion/mobile-host-adoption"
 import { activeAccountNamespace, companionCredentialBook } from "@/lib/companion/credential-book"
 import { switchCompanionHost } from "@/lib/companion/host-orchestration"
-import { pushDeviceIdOf, routePushTapToItsHost } from "@/lib/companion/push-host"
+import {
+  openOnPushHost,
+  pushDeviceIdOf,
+  registerPushTapRouter,
+  routePushTapToItsHost,
+  type PushTapRouter,
+} from "@/lib/companion/push-host"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
 import { activateAccountDatabase } from "@/lib/db/schema"
 import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
@@ -765,6 +771,53 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     // the end of this lifecycle aborts it.
     let pendingTap: AbortController | null = null
     addNativeCleanup(() => pendingTap?.abort())
+    // How a push tap, and a push's Notification Center record, opens on the
+    // Host that sent it (`lib/companion/push-host.ts`).
+    const routeOnPushHost: PushTapRouter = (deviceId, open) => {
+      pendingTap?.abort()
+      const tap = new AbortController()
+      pendingTap = tap
+      void routePushTapToItsHost(deviceId, {
+        localAccountId: () => mobileCompanionAccountId(useAccountStore.getState()),
+        subscribeAccount: (listener) => useAccountStore.subscribe(listener),
+        book: companionCredentialBook(),
+        bootSettled,
+        switchHost: ({ accountId, hostId }) =>
+          switchCompanionHost({ accountId, hostId, platform: "mobile" }),
+        signal: tap.signal,
+      }).then((outcome) => {
+        if (pendingTap === tap) pendingTap = null
+        if (tap.signal.aborted) return
+        switch (outcome.kind) {
+          case "open":
+            open()
+            return
+          case "switched":
+            toast.success(tRef.current("pushHostSwitched", { name: outcome.label }))
+            open()
+            return
+          case "unpaired":
+            toast.error(tRef.current("pushHostUnpaired"))
+            return
+          case "ambiguous":
+            toast.error(tRef.current("pushHostAmbiguous"))
+            return
+          case "failed":
+            log.warn("companion: could not open a push on its Host", {
+              error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+            })
+            toast.error(
+              outcome.label
+                ? tRef.current("pushHostSwitchFailed", { name: outcome.label })
+                : tRef.current("pushHostUnreadable")
+            )
+            return
+          case "dropped":
+            return
+        }
+      })
+    }
+    addNativeCleanup(registerPushTapRouter(routeOnPushHost))
 
     void (async () => {
       // FIRST: create the window.Capacitor.Plugins.* proxies. Capacitor Android
@@ -854,57 +907,12 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       const unsubPush = await installPushNotificationBridge((delivery) => {
         const open = tapTarget(delivery)
         if (!open) return
+        // A newer tap supersedes one still being routed to its Host.
         pendingTap?.abort()
         pendingTap = null
         // A push names the device id its Host issued this phone; open it on
         // that Host, never on whichever Host happens to be selected.
-        const deviceId = pushDeviceIdOf(delivery.data)
-        if (!deviceId) {
-          open()
-          return
-        }
-        const tap = new AbortController()
-        pendingTap = tap
-        void routePushTapToItsHost(deviceId, {
-          localAccountId: () => mobileCompanionAccountId(useAccountStore.getState()),
-          subscribeAccount: (listener) => useAccountStore.subscribe(listener),
-          book: companionCredentialBook(),
-          bootSettled,
-          switchHost: ({ accountId, hostId }) =>
-            switchCompanionHost({ accountId, hostId, platform: "mobile" }),
-          signal: tap.signal,
-        }).then((outcome) => {
-          if (pendingTap === tap) pendingTap = null
-          if (tap.signal.aborted) return
-          switch (outcome.kind) {
-            case "open":
-              open()
-              return
-            case "switched":
-              toast.success(tRef.current("pushHostSwitched", { name: outcome.label }))
-              open()
-              return
-            case "unpaired":
-              toast.error(tRef.current("pushHostUnpaired"))
-              return
-            case "ambiguous":
-              toast.error(tRef.current("pushHostAmbiguous"))
-              return
-            case "failed":
-              log.warn("companion: could not open a push on its Host", {
-                error:
-                  outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
-              })
-              toast.error(
-                outcome.label
-                  ? tRef.current("pushHostSwitchFailed", { name: outcome.label })
-                  : tRef.current("pushHostUnreadable")
-              )
-              return
-            case "dropped":
-              return
-          }
-        })
+        openOnPushHost(pushDeviceIdOf(delivery.data), open)
       })
       addNativeCleanup(unsubPush)
       if (cancelled) return

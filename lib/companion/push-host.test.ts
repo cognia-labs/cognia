@@ -1,8 +1,13 @@
 import type { CompanionHostRecord } from "./credential-book/types"
 import {
   PUSH_DEVICE_ID_KEY,
+  PUSH_DEVICE_META_KEY,
   matchPushHost,
+  openOnPushHost,
   pushDeviceIdOf,
+  pushDeviceMeta,
+  recordedPushDeviceId,
+  registerPushTapRouter,
   routePushTapToItsHost,
   type PushHostTapDeps,
 } from "./push-host"
@@ -193,5 +198,48 @@ describe("routePushTapToItsHost", () => {
       switching.controller.abort()
     })
     expect(await routePushTapToItsHost("dev-b", switching.deps)).toEqual({ kind: "dropped" })
+  })
+})
+
+describe("recorded pushes", () => {
+  it("keeps the device id in the record's meta and reads it back", () => {
+    expect(PUSH_DEVICE_META_KEY).toBe("pushDeviceId")
+    expect(pushDeviceMeta({ deviceId: "dev-b", href: "/x" })).toEqual({ pushDeviceId: "dev-b" })
+    expect(pushDeviceMeta({ href: "/x" })).toBeUndefined()
+    expect(pushDeviceMeta(undefined)).toBeUndefined()
+    expect(recordedPushDeviceId({ pushDeviceId: "dev-b", other: 1 })).toBe("dev-b")
+    expect(recordedPushDeviceId({ pushDeviceId: "" })).toBeNull()
+    expect(recordedPushDeviceId({ deviceId: "dev-b" })).toBeNull()
+    expect(recordedPushDeviceId(undefined)).toBeNull()
+  })
+})
+
+describe("openOnPushHost", () => {
+  it("opens at once without a device id or without a registered router", () => {
+    const open = jest.fn()
+    openOnPushHost(null, open)
+    openOnPushHost("dev-b", open)
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it("hands an addressed push to the registered router until it is uninstalled", () => {
+    const router = jest.fn()
+    const open = jest.fn()
+    const uninstall = registerPushTapRouter(router)
+    openOnPushHost("dev-b", open)
+    expect(router).toHaveBeenCalledWith("dev-b", open)
+    expect(open).not.toHaveBeenCalled()
+    openOnPushHost(null, open)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(router).toHaveBeenCalledTimes(1)
+
+    const newer = jest.fn()
+    const uninstallNewer = registerPushTapRouter(newer)
+    uninstall() // an older router's uninstall leaves the newer one in place
+    openOnPushHost("dev-b", open)
+    expect(newer).toHaveBeenCalledTimes(1)
+    uninstallNewer()
+    openOnPushHost("dev-b", open)
+    expect(open).toHaveBeenCalledTimes(2)
   })
 })

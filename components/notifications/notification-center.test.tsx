@@ -44,6 +44,7 @@ const hook = {
   refresh: jest.fn().mockResolvedValue(undefined),
 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => hook }))
+import { registerPushTapRouter } from "@/lib/companion/push-host"
 
 import { NotificationCenter } from "./notification-center"
 
@@ -334,6 +335,32 @@ it("wires per-row triage actions (mark read / archive / snooze / remove) to the 
   await openMenu()
   await user.click(await screen.findByText("notificationCenter.center.remove"))
   expect(hook.remove).toHaveBeenCalledWith("a")
+})
+
+it("opens a push's record on the Host that sent it, through the shell's tap routing", async () => {
+  hook.items = [
+    rec({ id: "a", title: "Alpha", href: "/inbox/c/x", meta: { pushDeviceId: "dev-b" } }),
+  ]
+  const onNavigate = jest.fn()
+  let pending: (() => void) | null = null
+  const router = jest.fn((_deviceId: string, open: () => void) => {
+    pending = open
+  })
+  const uninstall = registerPushTapRouter(router)
+  try {
+    render(<NotificationCenter onNavigate={onNavigate} />)
+    await userEvent.click(screen.getByText("Alpha"))
+    expect(hook.markRead).toHaveBeenCalledWith("a")
+    expect(router).toHaveBeenCalledWith("dev-b", expect.any(Function))
+    // Nothing opens until the routing says the right Host is selected.
+    expect(push).not.toHaveBeenCalled()
+    expect(onNavigate).not.toHaveBeenCalled()
+    pending!()
+    expect(push).toHaveBeenCalledWith("/inbox/c/x")
+    expect(onNavigate).toHaveBeenCalled()
+  } finally {
+    uninstall()
+  }
 })
 
 it("opening a notification without an href marks it read but does not navigate", async () => {

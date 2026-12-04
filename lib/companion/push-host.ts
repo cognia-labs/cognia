@@ -142,3 +142,54 @@ export async function routePushTapToItsHost(
   }
   return deps.signal.aborted ? { kind: "dropped" } : { kind: "switched", label: host.label }
 }
+
+/**
+ * Where a push's Notification Center record keeps the device id the push was
+ * addressed to (`NotificationRecord.meta`). The record lands in whichever
+ * Host's center is open when the push arrives, so opening it later goes
+ * through the same check as a tap.
+ */
+export const PUSH_DEVICE_META_KEY = "pushDeviceId"
+
+/** The `meta` a push's Notification Center record carries; undefined without a device id. */
+export function pushDeviceMeta(
+  data: Record<string, unknown> | undefined
+): { [PUSH_DEVICE_META_KEY]: string } | undefined {
+  const deviceId = pushDeviceIdOf(data)
+  return deviceId ? { [PUSH_DEVICE_META_KEY]: deviceId } : undefined
+}
+
+/** The device id a recorded push names, when it names one. */
+export function recordedPushDeviceId(meta: Record<string, unknown> | undefined): string | null {
+  const value = meta?.[PUSH_DEVICE_META_KEY]
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+/** Opens `open` on the Host that issued `deviceId` (or reports why it cannot). */
+export type PushTapRouter = (deviceId: string, open: () => void) => void
+
+let pushTapRouter: PushTapRouter | null = null
+
+/**
+ * Install the shell's tap routing; the phone's boot provider does, with the
+ * checks of {@link routePushTapToItsHost}. Returns the uninstall.
+ */
+export function registerPushTapRouter(router: PushTapRouter): () => void {
+  pushTapRouter = router
+  return () => {
+    if (pushTapRouter === router) pushTapRouter = null
+  }
+}
+
+/**
+ * Open what a push carried on the Host that sent it. Without a device id (an
+ * older Host), or where no shell routes taps (the desktop, a browser), it
+ * opens at once.
+ */
+export function openOnPushHost(deviceId: string | null, open: () => void): void {
+  if (!deviceId || !pushTapRouter) {
+    open()
+    return
+  }
+  pushTapRouter(deviceId, open)
+}

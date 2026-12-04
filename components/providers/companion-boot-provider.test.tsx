@@ -5,6 +5,7 @@
 import { act, render, waitFor } from "@testing-library/react"
 
 import { toast } from "sonner"
+import { openOnPushHost } from "@/lib/companion/push-host"
 
 import { CompanionBootProvider } from "./companion-boot-provider"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
@@ -1825,6 +1826,25 @@ describe("<CompanionBootProvider /> — push taps open on the Host that sent the
     await act(async () => {})
     expect(pushMock).toHaveBeenCalledTimes(1)
     expect(toastSuccess()).not.toHaveBeenCalled()
+  })
+
+  it("routes a push's Notification Center record the same way, and stops when unmounted", async () => {
+    const { view } = await mountWithObserver()
+    const open = jest.fn()
+    openOnPushHost("dev-b", open)
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    expect(switchHostMock).toHaveBeenCalledWith({
+      accountId: "local_acct_a",
+      hostId: "host-b",
+      platform: "mobile",
+    })
+    openOnPushHost("dev-removed", open)
+    await waitFor(() => expect(toastError()).toHaveBeenCalledTimes(1))
+    expect(open).toHaveBeenCalledTimes(1)
+    view.unmount()
+    // Without the phone shell's routing, an addressed record opens at once.
+    openOnPushHost("dev-b", open)
+    expect(open).toHaveBeenCalledTimes(2)
   })
 
   it("drops a tap still being routed when the provider unmounts", async () => {
