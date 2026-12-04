@@ -35,6 +35,18 @@ import { pluginRuntimeAccountAvailable } from "./account-runtime-gate"
  */
 export type PluginPermissionTier = "silent" | "confirm" | "forbid"
 
+/**
+ * A person's standing decisions for one plugin (persisted in the account's
+ * `pluginPermissions` table by `permission-decisions.ts`). Registration
+ * rebuilds grants and default tiers from the manifest; these are laid over
+ * them every time, so a revocation or a tier choice outlives reload,
+ * re-registration, unload and version updates.
+ */
+export interface DurablePermissionDecisions {
+  revoked: ReadonlySet<PluginPermission>
+  tiers: ReadonlyMap<PluginPermission, PluginPermissionTier>
+}
+
 export interface PermissionRequest {
   pluginId: string
   permission: PluginPermission
@@ -466,6 +478,8 @@ export class PermissionGuard {
   private tierListeners: Set<
     (pluginId: string, permission: PluginPermission, tier: PluginPermissionTier) => void
   > = new Set()
+  /** Standing decisions; survive register/unregister, cleared with the guard. */
+  private durable = new Map<string, DurablePermissionDecisions>()
 
   constructor(config: Partial<PermissionGuardConfig> = {}) {
     this.config = {
@@ -506,16 +520,90 @@ export class PermissionGuard {
 
     // Hardened posture (opt-in): force declared dangerous permissions to the
     // "confirm" tier so they prompt rather than being implicitly silent.
+    const tierRow = new Map<PluginPermission, PluginPermissionTier>()
     if (this.config.confirmDangerousByDefault) {
-      const tierRow = new Map<PluginPermission, PluginPermissionTier>()
       for (const permission of effective) {
         if (DANGEROUS_PERMISSIONS.includes(permission)) {
           tierRow.set(permission, "confirm")
         }
       }
-      if (tierRow.size > 0) this.tiers.set(pluginId, tierRow)
     }
+    // The person's standing decisions win over the manifest's defaults.
+    const durable = this.durable.get(pluginId)
+    if (durable) {
+      for (const [permission, tier] of durable.tiers) tierRow.set(permission, tier)
+      if (durable.revoked.size > 0) {
+        this.revokedPermissions.set(pluginId, new Set(durable.revoked))
+        for (const permission of durable.revoked) grantMap.delete(permission)
+      }
+    }
+    if (tierRow.size > 0) this.tiers.set(pluginId, tierRow)
+    else this.tiers.delete(pluginId)
     this.notifyPermissionChanges()
+  }
+
+  /**
+   * Install a plugin's standing decisions and apply them to its live state
+   * now: each revoked permission loses its grant, each chosen tier replaces
+   * the current one. A permission no longer revoked keeps whatever grant it
+   * has; granting it again is the caller's explicit act.
+   */
+  setDurableDecisions(pluginId: string, decisions: DurablePermissionDecisions): void {
+    this.durable.set(pluginId, {
+      revoked: new Set(decisions.revoked),
+      tiers: new Map(decisions.tiers),
+    })
+    if (decisions.revoked.size > 0) {
+      const revoked = this.revokedPermissions.get(pluginId) ?? new Set<PluginPermission>()
+      for (const permission of decisions.revoked) {
+        revoked.add(permission)
+        this.grants.get(pluginId)?.delete(permission)
+      }
+      this.revokedPermissions.set(pluginId, revoked)
+    }
+    for (const [permission, tier] of decisions.tiers) this.setTier(pluginId, permission, tier)
+    this.notifyPermissionChanges()
+  }
+
+  /** The standing decisions installed for a plugin, if any. */
+  getDurableDecisions(pluginId: string): DurablePermissionDecisions | undefined {
+    return this.durable.get(pluginId)
+  }
+
+  /** Drop a plugin's standing decisions (it was uninstalled). Live state is untouched. */
+  forgetDurableDecisions(pluginId: string): void {
+    this.durable.delete(pluginId)
+  }
+
+  /**
+   * The tier a declared permission registers at when nobody chose one:
+   * dangerous permissions confirm each call under the default posture,
+   * everything else is silent. Mirrors `registerPlugin`.
+   */
+  getDefaultTier(permission: PluginPermission): PluginPermissionTier {
+    return this.config.confirmDangerousByDefault && DANGEROUS_PERMISSIONS.includes(permission)
+      ? "confirm"
+      : "silent"
+  }
+
+  /**
+   * Update one permission in a plugin's standing decisions (in memory; the
+   * caller persists it). `revoked` and `tier` are each left alone when
+   * omitted; `tier: null` returns the permission to its default tier.
+   */
+  updateDurableDecision(
+    pluginId: string,
+    permission: PluginPermission,
+    change: { revoked?: boolean; tier?: PluginPermissionTier | null }
+  ): void {
+    const current = this.durable.get(pluginId)
+    const revoked = new Set(current?.revoked ?? [])
+    const tiers = new Map(current?.tiers ?? [])
+    if (change.revoked === true) revoked.add(permission)
+    if (change.revoked === false) revoked.delete(permission)
+    if (change.tier === null) tiers.delete(permission)
+    else if (change.tier) tiers.set(permission, change.tier)
+    this.durable.set(pluginId, { revoked, tiers })
   }
 
   unregisterPlugin(pluginId: string): void {
@@ -1006,6 +1094,7 @@ export class PermissionGuard {
   // ===========================================================================
 
   clear(): void {
+    this.durable.clear()
     this.revokedPermissions.clear()
     this.grants.clear()
     this.denials.clear()

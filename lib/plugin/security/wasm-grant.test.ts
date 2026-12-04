@@ -14,6 +14,8 @@ import {
   reconcileWasmGrantLedgerWithManifest,
 } from "./wasm-grant"
 import { listWasmGrantRecords } from "@/lib/db/wasm-grant-ledger"
+import { listPermissionDecisions } from "@/lib/db/plugin-permissions"
+import { loadPermissionDecisions } from "./permission-decisions"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   getPermissionGuard,
@@ -136,6 +138,49 @@ describe("applyWasmCapabilityGrant", () => {
     })
     expect(result.permissions).toEqual(["filesystem:read", "notification", "process:spawn"])
     expect(result.preopens).toEqual(["/a", "/b"])
+  })
+
+  it("saves the review so the next load keeps an unticked capability out and a ticked dangerous one allowed (A01)", async () => {
+    const declared = ["clipboard:read", "filesystem:read", "shell:execute"] as const
+    getPermissionGuard().registerPlugin("demo.wasm", [...declared])
+
+    await applyWasmCapabilityGrant(
+      {
+        pluginId: "demo.wasm",
+        grantedPermissions: ["filesystem:read", "shell:execute"],
+        grantedPreopens: [],
+      },
+      { offeredPermissions: [...declared] }
+    )
+
+    expect(await listPermissionDecisions("demo.wasm")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ permission: "clipboard:read", revoked: true }),
+        expect.objectContaining({ permission: "shell:execute", decision: "allow" }),
+      ])
+    )
+
+    // The next load rebuilds the guard from the manifest; the saved review
+    // still decides.
+    resetPermissionGuard()
+    await loadPermissionDecisions("demo.wasm")
+    const guard = getPermissionGuard()
+    guard.registerPlugin("demo.wasm", [...declared])
+    expect(guard.getPluginPermissions("demo.wasm").sort()).toEqual([
+      "filesystem:read",
+      "shell:execute",
+    ])
+    expect(guard.getTier("demo.wasm", "shell:execute")).toBe("silent")
+  })
+
+  it("leaves saved decisions alone when no offered set is given (snapshot restore)", async () => {
+    getPermissionGuard().registerPlugin("demo.wasm", ["clipboard:read"])
+    await applyWasmCapabilityGrant({
+      pluginId: "demo.wasm",
+      grantedPermissions: [],
+      grantedPreopens: [],
+    })
+    expect(await listPermissionDecisions("demo.wasm")).toEqual([])
   })
 })
 

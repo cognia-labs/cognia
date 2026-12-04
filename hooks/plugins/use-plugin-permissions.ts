@@ -4,6 +4,11 @@
 // past the singleton accessor. All grant/revoke calls go through the guard;
 // the audit log is read straight from the in-memory ring buffer.
 //
+// Every grant, revocation and tier choice made here is a person's decision:
+// it is saved (permission-decisions.ts) so it outlives the next load, which
+// rebuilds the guard from the manifest, and the native ledger is kept to what
+// the guard would allow without asking (native gates cannot prompt).
+//
 // Audit-log identity strategy: the guard returns a fresh array on every
 // `getAuditLog()` call. Re-deriving inside `useSyncExternalStore` would
 // produce a new snapshot each render and trigger React's "snapshot should
@@ -27,6 +32,7 @@ import {
   isPluginGatewayAvailable,
 } from "@/lib/plugin/core/transport"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
+import { recordRevocation, recordTierDecision } from "@/lib/plugin/security/permission-decisions"
 
 function applyPermissionChange(
   pluginId: string,
@@ -39,17 +45,38 @@ function applyPermissionChange(
   }
   void writeHost()
     .then(applyLocal)
-    .catch((error) =>
-      recordSilentFailure(
-        pluginId,
-        {
-          site: "permission.uiHostMutation",
-          message: "Failed to synchronize native plugin permissions",
-          expected: false,
-        },
-        error
-      )
+    .catch((error) => reportNativeSyncFailure(pluginId, error))
+}
+
+/**
+ * Save a decision after it took effect. A failed write keeps the live
+ * decision for this session and is reported: until it is saved, the next
+ * load would rebuild the manifest default.
+ */
+function saveDecision(pluginId: string, save: () => Promise<void>): void {
+  void save().catch((error) =>
+    recordSilentFailure(
+      pluginId,
+      {
+        site: "permission.saveDecision",
+        message: "Failed to save a plugin permission decision; it lasts until the plugin reloads.",
+        expected: false,
+      },
+      error
     )
+  )
+}
+
+function reportNativeSyncFailure(pluginId: string, error: unknown): void {
+  recordSilentFailure(
+    pluginId,
+    {
+      site: "permission.uiHostMutation",
+      message: "Failed to synchronize native plugin permissions",
+      expected: false,
+    },
+    error
+  )
 }
 
 export interface UsePluginPermissions {
@@ -127,6 +154,7 @@ export function usePluginPermissions(): UsePluginPermissions {
         () => {
           guard.grant(pluginId, permission, options)
           bump()
+          saveDecision(pluginId, () => recordRevocation(pluginId, [permission], false))
         }
       )
     },
@@ -140,6 +168,7 @@ export function usePluginPermissions(): UsePluginPermissions {
         () => {
           guard.revoke(pluginId, permission)
           bump()
+          saveDecision(pluginId, () => recordRevocation(pluginId, [permission], true))
         }
       )
     },
@@ -147,18 +176,21 @@ export function usePluginPermissions(): UsePluginPermissions {
   )
   const revokeAll = useCallback(
     (pluginId: string) => {
-      const local = guard.getPluginPermissions(pluginId)
+      const revoked = new Set<PluginPermission>(guard.getPluginPermissions(pluginId))
       applyPermissionChange(
         pluginId,
         async () => {
-          const permissions = new Set([...local, ...(await listPluginPermissions(pluginId))])
+          for (const permission of await listPluginPermissions(pluginId)) {
+            revoked.add(permission as PluginPermission)
+          }
           await Promise.all(
-            [...permissions].map((permission) => revokePluginPermission(pluginId, permission))
+            [...revoked].map((permission) => revokePluginPermission(pluginId, permission))
           )
         },
         () => {
           guard.revokeAll(pluginId)
           bump()
+          saveDecision(pluginId, () => recordRevocation(pluginId, [...revoked], true))
         }
       )
     },
@@ -173,15 +205,7 @@ export function usePluginPermissions(): UsePluginPermissions {
           await grantPluginPermission(pluginId, permission, "user")
         } catch (error) {
           guard.revoke(pluginId, permission)
-          recordSilentFailure(
-            pluginId,
-            {
-              site: "permission.uiHostMutation",
-              message: "Failed to synchronize native plugin permissions",
-              expected: false,
-            },
-            error
-          )
+          reportNativeSyncFailure(pluginId, error)
           bump()
           return false
         }
@@ -245,6 +269,19 @@ export function usePluginPermissions(): UsePluginPermissions {
       // bump() happens via subscribeTierChanges; explicit call avoids a
       // one-render lag for the caller that just wrote.
       bump()
+      saveDecision(pluginId, () => recordTierDecision(pluginId, permission, tier))
+      if (!isPluginGatewayAvailable()) return
+      // The native ledger holds a permission only at the silent tier: a gate
+      // there cannot ask, so "ask" and "forbid" withdraw it.
+      const holds =
+        tier === "silent" &&
+        !guard.isRevoked(pluginId, permission) &&
+        guard.getPluginPermissions(pluginId).includes(permission)
+      void (
+        holds
+          ? grantPluginPermission(pluginId, permission, "user")
+          : revokePluginPermission(pluginId, permission)
+      ).catch((error) => reportNativeSyncFailure(pluginId, error))
     },
     [guard, bump]
   )

@@ -237,7 +237,7 @@ import {
   failPluginActivationProgress,
 } from "@/stores/plugin-runtime/plugin-activation-progress-store"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import { grantPluginPermission, revokePluginPermission } from "./transport"
+import { grantPluginPermission, listPluginPermissions, revokePluginPermission } from "./transport"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
 import {
   applyWasmCapabilityGrant,
@@ -246,6 +246,13 @@ import {
   manifestWithGrantedPreopens,
   type WasmCapabilityGrantDecision,
 } from "@/lib/plugin/security/wasm-grant"
+import {
+  forgetPermissionDecisions,
+  loadPermissionDecisions,
+  restorePermissionDecisions,
+  snapshotPermissionDecisions,
+} from "@/lib/plugin/security/permission-decisions"
+import type { PluginPermissionRow } from "@/lib/db/plugin-types"
 import { canUseTauriInvoke, isTauri } from "@/lib/native/utils"
 import {
   installFromGit,
@@ -3754,6 +3761,9 @@ export class PluginManager {
     })
 
     try {
+      // A reinstall or update keeps what the person decided about the
+      // plugin's permissions; registration lays it over the manifest.
+      await loadPermissionDecisions(result.manifest.id)
       this.registerPluginPermissions(result.manifest.id, result.manifest.permissions || [])
       txn.stepsCompleted.permissionRegistration = true
     } catch (error) {
@@ -3765,7 +3775,10 @@ export class PluginManager {
       )
     }
 
-    if (grantDecision) await applyWasmCapabilityGrant(grantDecision)
+    if (grantDecision)
+      await applyWasmCapabilityGrant(grantDecision, {
+        offeredPermissions: result.manifest.permissions ?? [],
+      })
 
     if (result.manifest.type === "wasm") {
       txn.wasmPreloadGeneration = await this.preloadWasmComponent(result.manifest, result.path)
@@ -3881,6 +3894,19 @@ export class PluginManager {
         await clearWasmCapabilityGrant(pluginId)
       } catch (err) {
         loggers.manager.warn(`[plugin:${pluginId}] rollback: clear WASM grant failed`, err)
+      }
+    }
+
+    if (txn.stepsCompleted.permissionRegistration && pluginId) {
+      // The rolled-back install leaves the plugin uninstalled; its review
+      // decisions go with it, as on uninstall.
+      try {
+        await forgetPermissionDecisions(pluginId)
+      } catch (err) {
+        loggers.manager.warn(
+          `[plugin:${pluginId}] rollback: forget permission decisions failed`,
+          err
+        )
       }
     }
 
@@ -4151,6 +4177,7 @@ export class PluginManager {
     let previouslyRemoved = false
     let previousRow: PluginRow | undefined
     let priorGrants: WasmCapabilityGrantDecision | undefined
+    let priorDecisions: PluginPermissionRow[] | undefined
     let graphReservation: PluginGraphReservation | undefined
     let committed = false
     let grantsChanged = false
@@ -4200,6 +4227,7 @@ export class PluginManager {
         grantedPermissions: [...getPermissionGuard().getPluginPermissions(pluginId)],
         grantedPreopens: await getGrantedPreopens(pluginId),
       }
+      priorDecisions = await snapshotPermissionDecisions(pluginId)
       const wasActive = previous?.status === "enabled" || previous?.status === "suspended"
       // Every replacement entry point shares this gate, including reinstall
       // and a provider whose package is installed but whose service is draining.
@@ -4306,6 +4334,19 @@ export class PluginManager {
           } catch (rollbackError) {
             canRestore = false
             failures.push(`package rollback: ${String(rollbackError)}`)
+          }
+        }
+        if (
+          canRestore &&
+          priorDecisions &&
+          (committed || grantsChanged || txn.stepsCompleted.permissionRegistration)
+        ) {
+          // Before the store rollback re-registers the old manifest, so the
+          // registration lays the old decisions over it.
+          try {
+            await restorePermissionDecisions(pluginId, priorDecisions)
+          } catch (rollbackError) {
+            failures.push(`permission decision rollback: ${String(rollbackError)}`)
           }
         }
         if (canRestore && committed) {
@@ -4590,6 +4631,7 @@ export class PluginManager {
         throw new PluginFrontendTrustError(pluginId, plugin.source)
       }
 
+      await loadPermissionDecisions(pluginId)
       this.registerPluginPermissions(pluginId, plugin.manifest.permissions || [])
 
       // Native guests and frontend plugins can call host APIs from activate().
@@ -5675,6 +5717,8 @@ export class PluginManager {
         if (plugin.manifest.type === "wasm") {
           await clearWasmCapabilityGrant(pluginId)
         }
+        // Uninstall is terminal: a later install asks afresh.
+        await forgetPermissionDecisions(pluginId)
         getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
         this.registeredSlashCommandsByPlugin.delete(pluginId)
         this.activationInFlight.delete(pluginId)
@@ -6184,6 +6228,11 @@ export class PluginManager {
    * pre-granted host-side — they require interactive consent, which writes the
    * ledger with `grantedBy: "user"` on approval. Idempotent (the Rust command
    * de-dupes on re-enable). No-op in web mode.
+   *
+   * A permission the person revoked is never mirrored, and one they revoked,
+   * forbade or moved to "ask" is withdrawn from the ledger if an earlier
+   * generation or a consent left it granted: the native gates cannot ask, so
+   * they must hold exactly what the guard would allow without asking.
    */
   private async mirrorDeclaredPermissionsToLedger(
     pluginId: string,
@@ -6191,7 +6240,16 @@ export class PluginManager {
   ): Promise<void> {
     if (!this.canInvokeNativeHost()) return
     const guard = getPermissionGuard()
+    const durable = guard.getDurableDecisions(pluginId)
+    const withdrawn = permissions.filter(
+      (permission) =>
+        guard.isRevoked(pluginId, permission) ||
+        guard.getTier(pluginId, permission) === "forbid" ||
+        durable?.tiers.get(permission) === "confirm"
+    )
+    if (withdrawn.length > 0) await this.withdrawPermissionsFromLedger(pluginId, withdrawn)
     for (const permission of permissions) {
+      if (guard.isRevoked(pluginId, permission)) continue
       if (guard.getTier(pluginId, permission) !== "silent") continue
       try {
         if (this.config.nodeHostInvoker) {
@@ -6233,6 +6291,74 @@ export class PluginManager {
             site: "manager.registerPluginPermissions.mirror",
             message: `Could not mirror declared permission "${permission}" to the host ledger.`,
             expected: !this.canInvokeNativeHost(),
+          },
+          error
+        )
+      }
+    }
+  }
+
+  /**
+   * Revoke from the native ledger whichever of `permissions` it still holds.
+   * A failure leaves the stale grant for the next enable to retry and is
+   * reported like a failed mirror.
+   */
+  private async withdrawPermissionsFromLedger(
+    pluginId: string,
+    permissions: PluginPermission[]
+  ): Promise<void> {
+    const listHeld = (): Promise<Array<string | { permission?: unknown }>> =>
+      this.config.nodeHostInvoker
+        ? this.invokeNativeHost("plugin_permission_list", { pluginId })
+        : listPluginPermissions(pluginId)
+    const revokeHeld = (permission: PluginPermission): Promise<unknown> =>
+      this.config.nodeHostInvoker
+        ? this.invokeNativeHost("plugin_permission_revoke", { pluginId, permission })
+        : revokePluginPermission(pluginId, permission)
+    let held: Set<string>
+    try {
+      const listed = await listHeld()
+      held = new Set(
+        listed.flatMap((entry) =>
+          typeof entry === "string"
+            ? [entry]
+            : typeof entry?.permission === "string"
+              ? [entry.permission]
+              : []
+        )
+      )
+    } catch (error) {
+      // Unknown ledger state: revoke every withdrawn permission (idempotent).
+      recordSilentFailure(
+        pluginId,
+        {
+          site: "manager.withdrawPermissions.list",
+          message: "Could not list native permission grants; revoking every withdrawn permission.",
+          expected: false,
+        },
+        error
+      )
+      held = new Set(permissions)
+    }
+    for (const permission of permissions) {
+      if (!held.has(permission)) continue
+      try {
+        await revokeHeld(permission)
+      } catch (error) {
+        recordPluginPointDiagnostic(pluginId, {
+          // Same code as a failed mirror: the ledger is out of line with the guard.
+          code: "plugin.permission.mirror-failed",
+          severity: "warning",
+          pointKind: "runtime",
+          pointId: permission,
+          message: `Permission "${permission}" is still granted in the host ledger although it was revoked or set to ask; the next enable retries.`,
+        })
+        recordSilentFailure(
+          pluginId,
+          {
+            site: "manager.withdrawPermissions.revoke",
+            message: `Could not withdraw permission "${permission}" from the host ledger.`,
+            expected: false,
           },
           error
         )

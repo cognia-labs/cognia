@@ -46,17 +46,28 @@ export interface PluginMarketplaceSourceRow {
 }
 
 /**
- * One row per (plugin, permission) pair. Stores remembered grant/deny
- * decisions so the runtime doesn't re-prompt on every invocation.
+ * The tier a person chose for one plugin permission: `allow` runs without
+ * asking, `ask` confirms each call, `deny` forbids it even when declared.
+ * `default` leaves the host's tier (dangerous permissions ask, others allow).
+ */
+export type PluginPermissionDecision = "allow" | "ask" | "deny" | "default"
+
+/**
+ * One row per (plugin, permission) pair in this account: a person's standing
+ * decision about it. The permission guard is rebuilt from the manifest every
+ * time a plugin registers; these rows are what keeps a revocation or a tier
+ * choice through reloads, restarts and version updates. Uninstalling the
+ * plugin deletes them.
  */
 export interface PluginPermissionRow {
   pluginId: string
   permission: string
-  /** "allow" | "deny" | "ask" (defaults to ask if absent). */
-  decision: string
-  /** Optional millisecond expiry — `undefined` means "remember forever". */
-  expiresAt?: number
+  decision: PluginPermissionDecision
+  /** The person took the permission away; it stays ungranted until they grant it again. */
+  revoked?: boolean
+  /** Who recorded the decision ("user", or "system" for a host restore). */
   grantedBy?: string
+  /** When the decision was last recorded (ms). */
   grantedAt: number
 }
 

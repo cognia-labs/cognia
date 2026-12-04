@@ -13,6 +13,7 @@ import {
   listPluginPermissions,
 } from "@/lib/plugin/core/transport"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
+import { recordRevocation, recordTierDecision } from "@/lib/plugin/security/permission-decisions"
 
 jest.mock("@/lib/plugin/core/transport", () => ({
   ...jest.requireActual("@/lib/plugin/core/transport"),
@@ -25,6 +26,10 @@ jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({
   ...jest.requireActual("@/lib/plugin/contracts/diagnostics-store"),
   recordSilentFailure: jest.fn(),
 }))
+jest.mock("@/lib/plugin/security/permission-decisions", () => ({
+  recordRevocation: jest.fn().mockResolvedValue(undefined),
+  recordTierDecision: jest.fn().mockResolvedValue(undefined),
+}))
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -32,6 +37,8 @@ beforeEach(() => {
   jest.mocked(revokePluginPermission).mockReset().mockResolvedValue(undefined)
   jest.mocked(listPluginPermissions).mockReset().mockResolvedValue([])
   jest.mocked(isPluginGatewayAvailable).mockReturnValue(false)
+  jest.mocked(recordRevocation).mockReset().mockResolvedValue(undefined)
+  jest.mocked(recordTierDecision).mockReset().mockResolvedValue(undefined)
   resetPermissionGuard()
 })
 
@@ -235,5 +242,99 @@ describe("usePluginPermissions", () => {
         )
       ).toBe(true)
     )
+  })
+
+  describe("saved decisions (A12)", () => {
+    it("saves a revocation and a grant-back so the next load keeps them", async () => {
+      getPermissionGuard().registerPlugin("saved", ["clipboard:read"])
+      const { result } = renderHook(() => usePluginPermissions())
+      await act(async () => {
+        result.current.revoke("saved", "clipboard:read")
+      })
+      expect(recordRevocation).toHaveBeenLastCalledWith("saved", ["clipboard:read"], true)
+      await act(async () => {
+        result.current.grant("saved", "clipboard:read")
+      })
+      expect(recordRevocation).toHaveBeenLastCalledWith("saved", ["clipboard:read"], false)
+    })
+
+    it("does not save a revocation the native ledger refused", async () => {
+      jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+      jest.mocked(revokePluginPermission).mockRejectedValueOnce(new Error("disk write failed"))
+      getPermissionGuard().registerPlugin("saved", ["clipboard:read"])
+      const { result } = renderHook(() => usePluginPermissions())
+      await act(async () => {
+        result.current.revoke("saved", "clipboard:read")
+      })
+      expect(recordRevocation).not.toHaveBeenCalled()
+    })
+
+    it("saves revokeAll for every permission it took, including native-only ones", async () => {
+      jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+      jest.mocked(listPluginPermissions).mockResolvedValueOnce(["process:spawn"])
+      getPermissionGuard().registerPlugin("saved", ["clipboard:read"])
+      const { result } = renderHook(() => usePluginPermissions())
+      await act(async () => {
+        result.current.revokeAll("saved")
+      })
+      expect(recordRevocation).toHaveBeenCalledTimes(1)
+      const [pluginId, permissions, revoked] = jest.mocked(recordRevocation).mock.calls[0]
+      expect(pluginId).toBe("saved")
+      expect([...permissions].sort()).toEqual(["clipboard:read", "process:spawn"])
+      expect(revoked).toBe(true)
+    })
+
+    it("saves a tier choice and keeps the native ledger to the silent tier", async () => {
+      jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+      getPermissionGuard().registerPlugin("saved", ["shell:execute", "clipboard:read"])
+      const { result } = renderHook(() => usePluginPermissions())
+
+      await act(async () => {
+        result.current.setTier("saved", "shell:execute", "silent")
+      })
+      expect(recordTierDecision).toHaveBeenLastCalledWith("saved", "shell:execute", "silent")
+      expect(grantPluginPermission).toHaveBeenCalledWith("saved", "shell:execute", "user")
+
+      await act(async () => {
+        result.current.setTier("saved", "clipboard:read", "confirm")
+      })
+      expect(revokePluginPermission).toHaveBeenCalledWith("saved", "clipboard:read")
+
+      await act(async () => {
+        result.current.setTier("saved", "shell:execute", "forbid")
+      })
+      expect(revokePluginPermission).toHaveBeenCalledWith("saved", "shell:execute")
+      expect(result.current.getTier("saved", "shell:execute")).toBe("forbid")
+    })
+
+    it("never grants natively a silent tier on a permission the plugin does not hold", async () => {
+      jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+      getPermissionGuard().registerPlugin("saved", ["clipboard:read"])
+      getPermissionGuard().revoke("saved", "clipboard:read")
+      const { result } = renderHook(() => usePluginPermissions())
+      await act(async () => {
+        result.current.setTier("saved", "clipboard:read", "silent")
+      })
+      expect(grantPluginPermission).not.toHaveBeenCalled()
+      expect(revokePluginPermission).toHaveBeenCalledWith("saved", "clipboard:read")
+    })
+
+    it("reports a decision that could not be saved", async () => {
+      jest.mocked(recordTierDecision).mockRejectedValueOnce(new Error("quota"))
+      getPermissionGuard().registerPlugin("saved", ["clipboard:read"])
+      const { result } = renderHook(() => usePluginPermissions())
+      await act(async () => {
+        result.current.setTier("saved", "clipboard:read", "forbid")
+      })
+      await waitFor(() =>
+        expect(recordSilentFailure).toHaveBeenCalledWith(
+          "saved",
+          expect.objectContaining({ site: "permission.saveDecision" }),
+          expect.any(Error)
+        )
+      )
+      // The live choice still holds for this session.
+      expect(result.current.getTier("saved", "clipboard:read")).toBe("forbid")
+    })
   })
 })

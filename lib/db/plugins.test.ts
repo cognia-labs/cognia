@@ -25,14 +25,6 @@ import {
   deletePlugin,
 } from "./plugins"
 import {
-  getPermission,
-  listPermissionsForPlugin,
-  setPermission,
-  revokePermission,
-  revokeAllPermissionsForPlugin,
-  purgeExpiredPermissions,
-} from "./plugin-permissions"
-import {
   getAnalytic,
   listAnalyticsForPlugin,
   incrementAnalytic,
@@ -289,74 +281,6 @@ describe("plugins CRUD", () => {
     await updatePlugin("p1", { version: "2.0.0" })
     const row = await getPlugin("p1")
     expect(row?.version).toBe("2.0.0")
-  })
-})
-
-describe("plugin-permissions CRUD", () => {
-  it("setPermission upserts and stamps grantedAt", async () => {
-    const row = await setPermission({
-      pluginId: "p1",
-      permission: "shell:execute",
-      decision: "allow",
-    })
-    expect(row.grantedAt).toBeGreaterThan(0)
-    expect(await getPermission("p1", "shell:execute")).toMatchObject({ decision: "allow" })
-  })
-
-  it("preserves an explicit grantedAt when provided", async () => {
-    const t = 1000
-    const row = await setPermission({
-      pluginId: "p1",
-      permission: "fs:read",
-      decision: "deny",
-      grantedAt: t,
-    })
-    expect(row.grantedAt).toBe(t)
-  })
-
-  it("listPermissionsForPlugin returns only that plugin's rows", async () => {
-    await setPermission({ pluginId: "p1", permission: "a", decision: "allow" })
-    await setPermission({ pluginId: "p1", permission: "b", decision: "ask" })
-    await setPermission({ pluginId: "p2", permission: "a", decision: "deny" })
-    const rows = await listPermissionsForPlugin("p1")
-    expect(rows.map((r) => r.permission).sort()).toEqual(["a", "b"])
-  })
-
-  it("revokePermission drops a single row", async () => {
-    await setPermission({ pluginId: "p1", permission: "a", decision: "allow" })
-    await revokePermission("p1", "a")
-    expect(await getPermission("p1", "a")).toBeUndefined()
-  })
-
-  it("revokeAllPermissionsForPlugin returns count and clears rows", async () => {
-    await setPermission({ pluginId: "p1", permission: "a", decision: "allow" })
-    await setPermission({ pluginId: "p1", permission: "b", decision: "ask" })
-    await setPermission({ pluginId: "p2", permission: "a", decision: "deny" })
-    const removed = await revokeAllPermissionsForPlugin("p1")
-    expect(removed).toBe(2)
-    expect(await listPermissionsForPlugin("p1")).toEqual([])
-    expect(await listPermissionsForPlugin("p2")).toHaveLength(1)
-  })
-
-  it("purgeExpiredPermissions removes only rows past expiresAt", async () => {
-    await setPermission({
-      pluginId: "p1",
-      permission: "a",
-      decision: "allow",
-      expiresAt: 100,
-    })
-    await setPermission({ pluginId: "p1", permission: "b", decision: "allow" }) // no expiry
-    await setPermission({
-      pluginId: "p1",
-      permission: "c",
-      decision: "allow",
-      expiresAt: Number.MAX_SAFE_INTEGER,
-    })
-    const removed = await purgeExpiredPermissions(1000)
-    expect(removed).toBe(1)
-    expect(await getPermission("p1", "a")).toBeUndefined()
-    expect(await getPermission("p1", "b")).toBeDefined()
-    expect(await getPermission("p1", "c")).toBeDefined()
   })
 })
 

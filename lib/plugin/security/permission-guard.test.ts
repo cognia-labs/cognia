@@ -852,3 +852,74 @@ it("S2 capability proxy refuses marked callbacks and keeps clear dispatch and lo
   expect(api.local()).toBe("local")
   guard.unregisterPlugin(id)
 })
+
+describe("standing decisions (A12)", () => {
+  const id = "com.example.durable"
+  const declared: _PluginPermission[] = ["clipboard:read", "filesystem:read", "shell:execute"]
+
+  it("lay a revocation and a tier over every later registration", () => {
+    const guard = createPermissionGuard()
+    guard.setDurableDecisions(id, {
+      revoked: new Set<_PluginPermission>(["clipboard:read"]),
+      tiers: new Map([["filesystem:read", "forbid"]]),
+    })
+
+    guard.registerPlugin(id, declared)
+    expect(guard.check(id, "clipboard:read")).toBe(false)
+    expect(guard.getTier(id, "filesystem:read")).toBe("forbid")
+
+    // Unload + re-register (reload, update) rebuilds from the manifest and
+    // still applies the decisions.
+    guard.unregisterPlugin(id)
+    guard.registerPlugin(id, declared)
+    expect(guard.getPluginPermissions(id)).not.toContain("clipboard:read")
+    expect(guard.isRevoked(id, "clipboard:read")).toBe(true)
+    expect(guard.getTier(id, "filesystem:read")).toBe("forbid")
+    expect(guard.getTier(id, "shell:execute")).toBe("confirm")
+  })
+
+  it("apply immediately to a registered plugin", () => {
+    const guard = createPermissionGuard()
+    guard.registerPlugin(id, declared)
+    guard.setDurableDecisions(id, {
+      revoked: new Set<_PluginPermission>(["filesystem:read"]),
+      tiers: new Map([["shell:execute", "silent"]]),
+    })
+    expect(guard.getPluginPermissions(id)).not.toContain("filesystem:read")
+    expect(guard.getTier(id, "shell:execute")).toBe("silent")
+  })
+
+  it("drop a tier that is no longer chosen on the next registration", () => {
+    const guard = createPermissionGuard({ confirmDangerousByDefault: false })
+    guard.registerPlugin(id, declared)
+    guard.setTier(id, "clipboard:read", "forbid")
+    guard.updateDurableDecision(id, "clipboard:read", { tier: "forbid" })
+    guard.registerPlugin(id, declared)
+    expect(guard.getTier(id, "clipboard:read")).toBe("forbid")
+
+    guard.updateDurableDecision(id, "clipboard:read", { tier: null })
+    guard.registerPlugin(id, declared)
+    expect(guard.getTier(id, "clipboard:read")).toBe("silent")
+    expect(guard.getTiersForPlugin(id)).toEqual([])
+  })
+
+  it("are forgotten with the plugin and cleared with the guard", () => {
+    const guard = createPermissionGuard()
+    guard.updateDurableDecision(id, "clipboard:read", { revoked: true })
+    guard.forgetDurableDecisions(id)
+    guard.registerPlugin(id, declared)
+    expect(guard.getPluginPermissions(id)).toContain("clipboard:read")
+
+    guard.updateDurableDecision(id, "clipboard:read", { revoked: true })
+    guard.clear()
+    expect(guard.getDurableDecisions(id)).toBeUndefined()
+  })
+
+  it("report each permission's default tier", () => {
+    expect(createPermissionGuard().getDefaultTier("shell:execute")).toBe("confirm")
+    expect(createPermissionGuard().getDefaultTier("clipboard:read")).toBe("silent")
+    expect(
+      createPermissionGuard({ confirmDangerousByDefault: false }).getDefaultTier("shell:execute")
+    ).toBe("silent")
+  })
+})

@@ -104,7 +104,6 @@
     "lib/db/crm-types.ts",
     "lib/db/inbox-telemetry-types.ts",
     "lib/db/plugin-analytics.ts",
-    "lib/db/plugin-permissions.ts",
     "lib/db/plugin-reviews.ts",
     "lib/db/plugin-skill-usage.ts",
     "lib/db/tool-routes.ts",

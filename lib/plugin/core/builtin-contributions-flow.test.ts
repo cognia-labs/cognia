@@ -69,6 +69,14 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
   getPermissionGuard: jest.fn(),
   createGuardedAPI: jest.fn((_pluginId: string, api: unknown) => api),
 }))
+// Saved permission decisions live in the account database; the stubbed guard
+// has no durable layer, so the manager's reads and writes are stubbed too.
+jest.mock("@/lib/plugin/security/permission-decisions", () => ({
+  loadPermissionDecisions: jest.fn(async () => ({ revoked: new Set(), tiers: new Map() })),
+  snapshotPermissionDecisions: jest.fn(async () => []),
+  restorePermissionDecisions: jest.fn(async () => undefined),
+  forgetPermissionDecisions: jest.fn(async () => undefined),
+}))
 
 jest.mock("@/lib/native/utils", () => {
   const actual = jest.requireActual("@/lib/native/utils")

@@ -78,6 +78,12 @@ import { PluginServiceRegistry } from "./service-registry"
 import { PluginStartupHeldError } from "./startup-admission"
 import { evaluatePluginBundle } from "./evaluate-plugin-bundle"
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
+import {
+  forgetPermissionDecisions,
+  loadPermissionDecisions,
+  restorePermissionDecisions,
+  snapshotPermissionDecisions,
+} from "@/lib/plugin/security/permission-decisions"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { createAuthAPI } from "@/lib/plugin/api/auth-api"
 import {
@@ -181,6 +187,14 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
     .expandLegacyPermissions,
   getPermissionGuard: jest.fn(),
   createGuardedAPI: jest.fn((_pluginId, api) => api),
+}))
+// Saved permission decisions live in the account database; the stubbed guard
+// has no durable layer, so the manager's reads and writes are stubbed too.
+jest.mock("@/lib/plugin/security/permission-decisions", () => ({
+  loadPermissionDecisions: jest.fn(async () => ({ revoked: new Set(), tiers: new Map() })),
+  snapshotPermissionDecisions: jest.fn(async () => []),
+  restorePermissionDecisions: jest.fn(async () => undefined),
+  forgetPermissionDecisions: jest.fn(async () => undefined),
 }))
 
 // Inline-factory mock (avoids the outer-const TDZ trap): the broker singleton
@@ -352,12 +366,15 @@ describe("PluginManager", () => {
     unregisterPlugin: jest.fn(),
     revokeAll: jest.fn(),
     resetRevocations: jest.fn(),
-    isRevoked: jest.fn(() => false),
+    isRevoked: jest.fn((_id: string, _perm: string) => false),
     grant: jest.fn(),
     revoke: jest.fn(),
     getPluginPermissions: jest.fn(() => [] as string[]),
     // Used by the manifest→ledger mirror to decide silent vs confirm tier.
     getTier: jest.fn((_id: string, _perm: string) => "silent" as string),
+    getDurableDecisions: jest.fn(
+      (_id: string) => undefined as { revoked: Set<string>; tiers: Map<string, string> } | undefined
+    ),
   }
   const mockGetSlashCommand = getSlashCommand as jest.MockedFunction<typeof getSlashCommand>
   const mockRegisterSlashCommand = registerSlashCommand as jest.MockedFunction<
@@ -430,6 +447,8 @@ describe("PluginManager", () => {
     mockGuard.revokeAll.mockReset()
     mockGuard.getTier.mockReset()
     mockGuard.getTier.mockReturnValue("silent")
+    mockGuard.isRevoked.mockReset().mockReturnValue(false)
+    mockGuard.getDurableDecisions.mockReset().mockReturnValue(undefined)
     mockGetSlashCommand.mockReset()
     mockGetSlashCommand.mockReturnValue(undefined)
     mockRegisterSlashCommand.mockReset()
@@ -696,6 +715,54 @@ describe("PluginManager", () => {
         "plugin_permission_grant",
         expect.objectContaining({ permission: "filesystem:write" })
       )
+    })
+
+    it("never mirrors a revoked permission and withdraws what the person took away (A12)", async () => {
+      // clipboard:read revoked, filesystem:read forbidden, shell:execute moved
+      // to "ask" by the person, notification silent and untouched.
+      mockGuard.isRevoked.mockImplementation(
+        (_id: string, perm: string) => perm === "clipboard:read"
+      )
+      mockGuard.getTier.mockImplementation((_id: string, perm: string) =>
+        perm === "filesystem:read" ? "forbid" : perm === "shell:execute" ? "confirm" : "silent"
+      )
+      mockGuard.getDurableDecisions.mockReturnValue({
+        revoked: new Set(["clipboard:read"]),
+        tiers: new Map([
+          ["filesystem:read", "forbid"],
+          ["shell:execute", "confirm"],
+        ]),
+      })
+      mockCanUseTauriInvoke.mockReturnValue(true)
+      mockTransportCall.mockImplementation(async (command: string) =>
+        command === "plugin_permission_list"
+          ? [{ permission: "clipboard:read" }, "shell:execute", "notification"]
+          : undefined
+      )
+
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      await (
+        manager as unknown as {
+          mirrorDeclaredPermissionsToLedger: (id: string, perms: string[]) => Promise<void>
+        }
+      ).mirrorDeclaredPermissionsToLedger("perm-plugin", [
+        "clipboard:read",
+        "filesystem:read",
+        "shell:execute",
+        "notification",
+      ])
+
+      const calls = mockTransportCall.mock.calls.map(([command, args]) => [
+        command,
+        (args as { permission?: string }).permission,
+      ])
+      expect(calls).toContainEqual(["plugin_permission_revoke", "clipboard:read"])
+      expect(calls).toContainEqual(["plugin_permission_revoke", "shell:execute"])
+      // Not held natively: nothing to withdraw.
+      expect(calls).not.toContainEqual(["plugin_permission_revoke", "filesystem:read"])
+      expect(calls).toContainEqual(["plugin_permission_grant", "notification"])
+      expect(calls).not.toContainEqual(["plugin_permission_grant", "clipboard:read"])
+      expect(calls).not.toContainEqual(["plugin_permission_revoke", "notification"])
     })
 
     it("does not turn a failed ledger mirror into runtime dirt", async () => {
@@ -1510,16 +1577,26 @@ describe("PluginManager", () => {
           pluginPath: "/plugins/demo.wasm",
         })
       )
-      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith({
-        pluginId: "demo.wasm",
-        grantedPermissions: ["notification"],
-        grantedPreopens: [],
-      })
+      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith(
+        {
+          pluginId: "demo.wasm",
+          grantedPermissions: ["notification"],
+          grantedPreopens: [],
+        },
+        // The review's unticked capabilities are saved against the offered set.
+        { offeredPermissions: ["notification"] }
+      )
+      // The person's saved decisions are read before the guard registers.
+      expect(jest.mocked(loadPermissionDecisions)).toHaveBeenCalledWith("demo.wasm")
+      expect(jest.mocked(loadPermissionDecisions).mock.invocationCallOrder[0]).toBeLessThan(
+        mockGuard.registerPlugin.mock.invocationCallOrder[0]
+      )
       expect(mockReconcileWasmGrantLedgerWithManifest).toHaveBeenCalledWith("demo.wasm", [])
 
       await manager.uninstallPlugin("demo.wasm")
 
       expect(mockClearWasmCapabilityGrant).toHaveBeenCalledWith("demo.wasm")
+      expect(jest.mocked(forgetPermissionDecisions)).toHaveBeenCalledWith("demo.wasm")
     })
 
     it("installWasmPluginFromLocalFile rejects non-wasm bundles", async () => {
@@ -1673,7 +1750,9 @@ describe("PluginManager", () => {
         "plugin_wasm_install_from_git",
         expect.objectContaining({ deferCommit: true })
       )
-      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith(decision)
+      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith(decision, {
+        offeredPermissions: manifest.permissions,
+      })
       expect(mockInvoke).toHaveBeenLastCalledWith("plugin_finalize_staged_update", {
         pluginId: manifest.id,
         transactionId: result.transactionId,
@@ -2035,7 +2114,9 @@ describe("PluginManager", () => {
       expect(commands.indexOf("plugin_wasm_load")).toBeLessThan(
         commands.indexOf("plugin_finalize_staged_update")
       )
-      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith(decision)
+      expect(mockApplyWasmCapabilityGrant).toHaveBeenCalledWith(decision, {
+        offeredPermissions: manifest.permissions,
+      })
       expect(mockInvoke).not.toHaveBeenCalledWith("plugin_uninstall", expect.anything())
     })
 
@@ -2184,6 +2265,16 @@ describe("PluginManager", () => {
 
     it("restores previous grants after finalization fails", async () => {
       const { result, store, manager } = setup(true)
+      const snapshotRows = [
+        {
+          pluginId: manifest.id,
+          permission: "clipboard:read",
+          decision: "default" as const,
+          revoked: true,
+          grantedAt: 1,
+        },
+      ]
+      jest.mocked(snapshotPermissionDecisions).mockResolvedValueOnce(snapshotRows)
       mockInvoke.mockImplementation(async (command) => {
         if (command === "plugin_wasm_install_from_file") return result
         if (command === "plugin_wasm_load") return { generation: "preload-new" }
@@ -2207,6 +2298,11 @@ describe("PluginManager", () => {
         grantedPermissions: [],
         grantedPreopens: [],
       })
+      // The saved decisions taken before the replacement come back as they were.
+      expect(jest.mocked(restorePermissionDecisions)).toHaveBeenCalledWith(
+        manifest.id,
+        snapshotRows
+      )
     })
   })
 

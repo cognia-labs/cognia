@@ -13,6 +13,7 @@ import type { PluginPermission } from "@/types/plugin"
 import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
 import { expandLegacyPermissions, getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { requestPluginPermission } from "@/lib/plugin/security/permission-requests"
+import { recordRevocation } from "@/lib/plugin/security/permission-decisions"
 import {
   grantPluginPermission as grantHostPermission,
   isPluginGatewayAvailable,
@@ -323,6 +324,25 @@ export function createPermissionAPI(
           })
         }
         existing.add(permission)
+        if (
+          getPermissionGuard()
+            .getDurableDecisions(pluginId)
+            ?.revoked.has(permission as PluginPermission)
+        ) {
+          // Granting it in the dialog replaces the person's earlier revocation;
+          // otherwise the next load would take it away again.
+          void recordRevocation(pluginId, [permission as PluginPermission], false).catch((error) =>
+            recordSilentFailure(
+              pluginId,
+              {
+                site: "permission.saveDecision",
+                message: `Failed to save the grant of ${permission}; it lasts until the plugin reloads.`,
+                expected: false,
+              },
+              error
+            )
+          )
+        }
         contextPanelRegistry.refresh()
         if (!hostExecutionGrant) {
           persistToHost(

@@ -16,6 +16,7 @@ import {
   replaceWasmGrantRecords,
 } from "@/lib/db/wasm-grant-ledger"
 import { getPermissionGuard, WASM_UNIMPLEMENTED_PERMISSIONS } from "./permission-guard"
+import { recordCapabilityReview } from "./permission-decisions"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 
 const wasmGrantLogger = loggers.manager.child
@@ -55,6 +56,14 @@ export interface ApplyWasmGrantOptions {
    * grants from a backup snapshot.
    */
   grantedBy?: "manifest" | "user" | "system"
+  /**
+   * Every capability the review offered (the manifest's declared
+   * permissions). Ticked ones are saved as allowed, unticked ones as revoked,
+   * so the choice outlives the next load (which rebuilds grants from the
+   * manifest). Omit it when re-applying a snapshot whose saved decisions the
+   * caller restores itself.
+   */
+  offeredPermissions?: readonly PluginPermission[]
 }
 
 const PREOPEN_STORAGE_KEY = "cognia:wasm-plugin:preopens"
@@ -100,8 +109,9 @@ function writePreopenLedger(ledger: PreopenLedger): void {
 }
 
 /**
- * Apply a grant decision: write each permission into the permission guard
- * and persist the extra filesystem preopens for the install flow. Returns
+ * Apply a grant decision: write each permission into the permission guard,
+ * save the person's decision for every offered capability, and persist the
+ * extra filesystem preopens for the install flow. Returns
  * the snapshot the caller should hand to the Rust host's
  * `plugin_wasm_load` command so the WASI ctx is built with the right
  * preopens.
@@ -124,6 +134,14 @@ export async function applyWasmCapabilityGrant(
     if (!granted.has(stale)) {
       guard.revoke(decision.pluginId, stale)
     }
+  }
+  if (options.offeredPermissions) {
+    const unimplemented = new Set<PluginPermission>(WASM_UNIMPLEMENTED_PERMISSIONS)
+    await recordCapabilityReview(
+      decision.pluginId,
+      options.offeredPermissions.filter((permission) => !unimplemented.has(permission)),
+      granted
+    )
   }
 
   const sortedPreopens = Array.from(new Set(decision.grantedPreopens)).sort()

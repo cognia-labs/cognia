@@ -15,6 +15,7 @@ import {
 import type { PluginAPIPermission } from "@/types/plugin/plugin"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { requestPluginPermission } from "@/lib/plugin/security/permission-requests"
+import { recordRevocation } from "@/lib/plugin/security/permission-decisions"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import {
   activatePluginRuntimeAccount,
@@ -44,6 +45,9 @@ jest.mock("../contracts/diagnostics-store", () => ({
 }))
 jest.mock("@/lib/context-workbench/panel-registry", () => ({
   contextPanelRegistry: { refresh: jest.fn() },
+}))
+jest.mock("@/lib/plugin/security/permission-decisions", () => ({
+  recordRevocation: jest.fn().mockResolvedValue(undefined),
 }))
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transport = require("@/lib/plugin/core/transport") as {
@@ -272,6 +276,26 @@ describe("Permission API", () => {
       await expect(api.requestPermission("filesystem:read")).resolves.toBe(false)
       expect(guard.check(testPluginId, "filesystem:read")).toBe(false)
       expect(requestPluginPermission).toHaveBeenCalledTimes(2)
+    })
+
+    it("A12: a dialog grant replaces the person's saved revocation", async () => {
+      const guard = getPermissionGuard()
+      guard.setDurableDecisions(testPluginId, {
+        revoked: new Set(["filesystem:read"]),
+        tiers: new Map(),
+      })
+      guard.registerPlugin(testPluginId, [])
+      jest.mocked(recordRevocation).mockClear()
+      const api = createPermissionAPI(testPluginId, [], ["filesystem:read"])
+      ;(requestPluginPermission as jest.Mock).mockResolvedValue(true)
+      await expect(api.requestPermission("filesystem:read")).resolves.toBe(true)
+      expect(recordRevocation).toHaveBeenCalledWith(testPluginId, ["filesystem:read"], false)
+
+      // A grant that replaced no revocation saves nothing.
+      jest.mocked(recordRevocation).mockClear()
+      const other = createPermissionAPI("other-plugin", [], ["filesystem:read"])
+      await expect(other.requestPermission("filesystem:read")).resolves.toBe(true)
+      expect(recordRevocation).not.toHaveBeenCalled()
     })
 
     it("B05: optional aliases are requestable without being granted at initialization", async () => {
