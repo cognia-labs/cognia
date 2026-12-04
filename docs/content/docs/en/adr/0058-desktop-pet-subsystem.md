@@ -284,6 +284,41 @@ the duplication explicit.
 
 No `PetSettings`, `PetProfile`, Dexie or wire-shape change.
 
+### D17 — A care pause holds needs, the unwell timer and the streak (2026-12-04)
+
+Needs decayed over all wall-clock time, including days the app was closed: a
+full pet emptied its energy in about 25 hours, turned unwell after six hours
+low, and lost its daily streak on the first missed day. A person who goes away
+came back to a sick pet and a reset streak (pet audit F10/F39).
+
+**Decision**:
+
+- A person can pause care until a chosen time, at most 90 days ahead, from the
+  care block of Appearance & settings (presets 1 day, 3 days, 1 week, 2 weeks,
+  or through a picked date), and end it early there or from the console Home's
+  notice. Care resumes on its own when the pause ends.
+- While a pause covers time, needs do not decay, that time does not count
+  toward the unwell sustain, the pet never turns unwell, and every local
+  calendar day the pause touches is excused from the daily streak (the streak
+  survives the break and grows by the day care resumes alone). Care actions
+  during a pause still work normally.
+- The pause is recorded as windows on the profile row (`carePauses`), a
+  host-side field outside the plugin contract (`types/pet/host-profile.ts`), so
+  every reader computes the same values without a timer: `applyDecay`,
+  `deriveCareState` and `advanceStreak` subtract the covered span
+  (`lib/pet/care/pause.ts`), and `computePetView` / `applyPetEvent` pass the
+  profile's windows. Writes (`lib/pet/care/set-care-pause.ts`) are one
+  serialized, scope-fenced transaction that first settles needs and care to
+  now under the existing windows, then records the new set pruned to the
+  windows a reader can still need (needs, the unwell timer, the streak's last
+  day).
+- A paired device receives the windows with the mirrored profile and shows the
+  pause read-only: no `pet_*` RPC carries pause writes, so `care.pause` is
+  desktop-only in the console capability table and the notice shows a
+  "Desktop" badge instead of its Resume button (CLAUDE.md rule 7).
+
+No Dexie table or version, no plugin contract or wire command change.
+
 ## Consequences
 
 - The pet subsystem's real architecture is now discoverable without spelunking through two stale specs and the source tree.

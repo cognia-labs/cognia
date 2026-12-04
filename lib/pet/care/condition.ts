@@ -8,6 +8,8 @@
 
 import type { PetCareState, PetCondition, PetNeeds } from "@/types/pet"
 import { normalizeCareState } from "@/types/pet"
+import type { PetCarePauseWindow } from "@/types/pet/host-profile"
+import { activeCarePause, pausedOverlapMs } from "./pause"
 
 /** Energy/mood at or below this counts as "low". */
 export const UNWELL_NEED_THRESHOLD = 25
@@ -29,6 +31,11 @@ export interface DeriveCareInput {
   needs: PetNeeds
   prev?: PetCareState
   now: number
+  /**
+   * Care pauses (ADR-0058 D17): paused time never counts toward the unwell
+   * sustain, and the pet never turns unwell while a pause covers `now`.
+   */
+  pauses?: readonly PetCarePauseWindow[]
 }
 
 export interface DeriveCareResult {
@@ -64,7 +71,12 @@ export function deriveCareState(input: DeriveCareInput): DeriveCareResult {
 
   if (low) {
     if (lowSince == null) lowSince = now
-    if (condition === "well" && now - lowSince >= UNWELL_SUSTAIN_MS) {
+    const lowFor = now - lowSince - pausedOverlapMs(lowSince, now, input.pauses)
+    if (
+      condition === "well" &&
+      lowFor >= UNWELL_SUSTAIN_MS &&
+      activeCarePause(input.pauses, now) === null
+    ) {
       condition = "unwell"
       becameUnwell = true
       everUnwell = true

@@ -47,6 +47,7 @@ import type {
   PetProfile,
 } from "@/types/pet"
 
+import type { PetProfileHostFields } from "@/types/pet/host-profile"
 import { finalizeDelta, type UpdatedAtRow } from "@/lib/sync/delta"
 import { runSyncHandler } from "@/lib/sync/handlers/base"
 import type { SyncCursor, SyncDelta, SyncOutcome } from "@/lib/sync/types"
@@ -60,9 +61,10 @@ import type { SyncCursor, SyncDelta, SyncOutcome } from "@/lib/sync/types"
 export const PET_MIRROR_FINGERPRINT = "companion-mirror"
 
 /** The profile as it crosses the wire. */
-export type PetProfileSyncRow = Omit<PetProfile, "proactiveState" | "mirroredBones"> & {
-  mirroredBones: PetBones
-}
+export type PetProfileSyncRow = Omit<PetProfile, "proactiveState" | "mirroredBones"> &
+  PetProfileHostFields & {
+    mirroredBones: PetBones
+  }
 
 export type PetBindingSyncRow = PetCharacterBinding & { id: string }
 

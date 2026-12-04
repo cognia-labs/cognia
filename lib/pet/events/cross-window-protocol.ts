@@ -119,6 +119,13 @@ const profileSnapshotSchema: z.ZodType<PetBridgeProfileSnapshot> = z.object({
     evolutionFlavor: z.enum(["plain", "normal", "radiant"]).optional(),
     interactionGate: z.object({ lastAtByKind: z.record(z.string(), z.number()) }).optional(),
     lastBirthdayAwardDay: z.string().optional(),
+    // Host-side fields (`types/pet/host-profile.ts`): the overlay derives the
+    // same needs (care pauses, ADR-0058 D17) and presence (focus, D18).
+    carePauses: z
+      .array(z.object({ from: z.string(), until: z.string() }))
+      .max(64)
+      .optional(),
+    focusUntil: z.string().nullable().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   }),

@@ -53,6 +53,7 @@ import { PetRenderer } from "../pet-renderer"
 import { resolveEffectiveSkinSelection } from "../skins/resolve-effective-skin"
 import { PetAppearanceControls } from "./pet-appearance-controls"
 import { PetCareControls } from "./pet-care-controls"
+import { PetCarePauseControls } from "./pet-care-pause-controls"
 import { PetCosmeticControls } from "./pet-cosmetic-controls"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetDesktopControls } from "./pet-desktop-controls"
@@ -235,6 +236,7 @@ export function PetCustomizationWorkspace() {
           description={tc("care.description")}
         >
           <PetCareControls pet={pet} patch={patch} />
+          <PetCarePauseControls profile={profile} />
         </SettingsBlock>
 
         <SettingsBlock

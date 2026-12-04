@@ -53,6 +53,25 @@ describe("computePetView", () => {
   it("reads as well for a healthy pet", () => {
     expect(computePetView(profile(), null, 0).condition).toBe("well")
   })
+
+  it("holds needs through the profile's care pause on every reader (ADR-0058 D17)", () => {
+    const start = 1_000_000
+    const day = 86_400_000
+    const p = {
+      ...profile({
+        needs: { energy: 80, mood: 80, bond: 80, lastTickAt: new Date(start).toISOString() },
+      }),
+      carePauses: [
+        { from: new Date(start).toISOString(), until: new Date(start + 3 * day).toISOString() },
+      ],
+    }
+    const view = computePetView(p, null, start + 3 * day)
+    expect(view.needs).toMatchObject({ energy: 80, mood: 80, bond: 80 })
+    expect(view.condition).toBe("well")
+    // The same profile without the pause has drained over three days.
+    const { carePauses: _pause, ...unpaused } = p
+    expect(computePetView(unpaused, null, start + 3 * day).needs.energy).toBeLessThan(80)
+  })
 })
 
 describe("profileBones", () => {

@@ -35818,6 +35818,14 @@
         "title": "Your pet isn't feeling great"
       }
     },
+    "carePause": {
+      "active": "Care is paused until {until}. Needs, the unwell timer and the daily streak stand still.",
+      "desktopBadge": "Desktop",
+      "remote": "Care is paused until {until}. You can end the pause in the desktop app.",
+      "resume": "Resume care now",
+      "resumeFailed": "Couldn't resume care. Try again.",
+      "resumed": "Care resumed."
+    },
     "chat": {
       "degrade": {
         "disabled": "Pet chat is off right now.",
@@ -57970,6 +57978,26 @@
       "careAlerts": {
         "description": "Send a gentle notification when your pet becomes unwell from neglect.",
         "label": "Care alerts"
+      },
+      "carePause": {
+        "activeUntil": "Paused until {until}",
+        "change": "Change end",
+        "description": "Going away? Pause care so needs don't drop, your pet doesn't fall unwell and the daily streak survives. Care resumes on its own when the pause ends.",
+        "failed": "Couldn't change the care pause. Try again.",
+        "invalid": "Pick an end within the next 90 days.",
+        "label": "Care pause",
+        "noPet": "Your pet isn't here yet. Hatch it first.",
+        "presets": {
+          "day": "1 day",
+          "threeDays": "3 days",
+          "twoWeeks": "2 weeks",
+          "week": "1 week"
+        },
+        "resume": "Resume now",
+        "resumed": "Care resumed.",
+        "start": "Pause",
+        "started": "Care paused until {until}.",
+        "untilDate": "Pause through a date"
       },
       "customBubbles": {
         "add": "Add catchphrase",

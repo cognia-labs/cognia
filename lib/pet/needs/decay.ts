@@ -1,9 +1,12 @@
 // Pure needs math. Decay is applied lazily on read: given the last settled value
 // and the elapsed wall-clock time, compute the current value. Interactions first
 // settle decay to "now", then add their restore. Everything clamps to [0, 100].
+// Time a care pause covers does not count (ADR-0058 D17).
 
 import type { NeedDecayConfig, PetNeedKind, PetNeeds } from "@/types/pet"
+import type { PetCarePauseWindow } from "@/types/pet/host-profile"
 import { DEFAULT_NEED_DECAY } from "@/lib/pet/defaults"
+import { pausedOverlapMs } from "@/lib/pet/care/pause"
 
 const HOUR_MS = 3_600_000
 
@@ -32,13 +35,18 @@ export const INTERACTION_EFFECTS: Record<
   treated: { mood: 8, bond: 6, energy: -2 },
 }
 
-/** Apply time-based decay from `needs.lastTickAt` up to `now`. */
+/** Apply time-based decay from `needs.lastTickAt` up to `now`, skipping paused time. */
 export function applyDecay(
   needs: PetNeeds,
   now: number,
-  config: NeedDecayConfig = DEFAULT_NEED_DECAY
+  config: NeedDecayConfig = DEFAULT_NEED_DECAY,
+  pauses?: readonly PetCarePauseWindow[]
 ): PetNeeds {
-  const elapsedHours = Math.max(0, (now - new Date(needs.lastTickAt).getTime()) / HOUR_MS)
+  const lastTick = new Date(needs.lastTickAt).getTime()
+  const elapsedHours = Math.max(
+    0,
+    (now - lastTick - pausedOverlapMs(lastTick, now, pauses)) / HOUR_MS
+  )
   const decayed = (kind: PetNeedKind) =>
     clamp(Math.max(config[kind].floor, needs[kind] - config[kind].perHour * elapsedHours))
   return {
@@ -54,9 +62,10 @@ export function applyNeedEffect(
   needs: PetNeeds,
   effect: Partial<Record<PetNeedKind, number>>,
   now: number,
-  config: NeedDecayConfig = DEFAULT_NEED_DECAY
+  config: NeedDecayConfig = DEFAULT_NEED_DECAY,
+  pauses?: readonly PetCarePauseWindow[]
 ): PetNeeds {
-  const settled = applyDecay(needs, now, config)
+  const settled = applyDecay(needs, now, config, pauses)
   return {
     energy: clamp(settled.energy + (effect.energy ?? 0)),
     mood: clamp(settled.mood + (effect.mood ?? 0)),
@@ -70,7 +79,8 @@ export function applyInteraction(
   needs: PetNeeds,
   interaction: keyof typeof INTERACTION_EFFECTS,
   now: number,
-  config: NeedDecayConfig = DEFAULT_NEED_DECAY
+  config: NeedDecayConfig = DEFAULT_NEED_DECAY,
+  pauses?: readonly PetCarePauseWindow[]
 ): PetNeeds {
-  return applyNeedEffect(needs, INTERACTION_EFFECTS[interaction], now, config)
+  return applyNeedEffect(needs, INTERACTION_EFFECTS[interaction], now, config, pauses)
 }

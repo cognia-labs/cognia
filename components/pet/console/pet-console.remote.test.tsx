@@ -276,7 +276,8 @@ describe("PetConsole remote care", () => {
     await act(async () => {
       fireEvent.click(gridAction("fed"))
     })
-    expect(client.act).toHaveBeenCalledWith("fed", {})
+    // Every care intent carries the key a retry reuses (F44).
+    expect(client.act).toHaveBeenCalledWith("fed", { idempotencyKey: expect.any(String) })
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("+3 XP"))
   })
 
@@ -291,7 +292,7 @@ describe("PetConsole remote care", () => {
     await act(async () => {
       fireEvent.click(screen.getByLabelText(/^talk$/i))
     })
-    expect(client.act).toHaveBeenCalledWith("talked", {})
+    expect(client.act).toHaveBeenCalledWith("talked", { idempotencyKey: expect.any(String) })
     expect(screen.queryByTestId("pet-talk-composer")).toBeNull()
     // Words go through the chat tab, which records the turn.
     expect(screen.getByTestId("pet-home-open-chat")).toBeInTheDocument()
@@ -308,11 +309,16 @@ describe("PetConsole remote care", () => {
     await act(async () => {
       fireEvent.click(document.querySelector('[data-action="buy-berry"]') as Element)
     })
-    expect(client.purchase).toHaveBeenCalledWith("berry", 1)
+    expect(client.purchase).toHaveBeenCalledWith("berry", 1, {
+      idempotencyKey: expect.any(String),
+    })
     await act(async () => {
       fireEvent.click(document.querySelector('[data-action="use-berry"]') as Element)
     })
-    expect(client.act).toHaveBeenCalledWith("fed", { itemId: "berry" })
+    expect(client.act).toHaveBeenCalledWith("fed", {
+      itemId: "berry",
+      idempotencyKey: expect.any(String),
+    })
   })
 
   it("renames the desktop's pet", async () => {

@@ -103,6 +103,24 @@ describe("cross-window-protocol", () => {
     expect(message).toEqual({ v: 1, t: "profile", snapshot: profileSnapshot })
   })
 
+  it("keeps the host-side care pause and focus fields the overlay derives from (ADR-0058 D17, D18)", () => {
+    const profile = {
+      ...profileSnapshot.profile,
+      carePauses: [{ from: "2026-12-04T00:00:00.000Z", until: "2026-12-07T00:00:00.000Z" }],
+      focusUntil: "2026-12-04T13:00:00.000Z",
+    }
+    expect(
+      decodePetBridgeMessage({ v: 1, t: "profile", snapshot: { profile, binding: null } })
+    ).toEqual({ v: 1, t: "profile", snapshot: { profile, binding: null } })
+    expect(
+      decodePetBridgeMessage({
+        v: 1,
+        t: "profile",
+        snapshot: { profile: { ...profile, carePauses: [{ from: 1 }] }, binding: null },
+      })
+    ).toBeNull()
+  })
+
   it("round-trips every valid message (encode → decode)", () => {
     for (const msg of valid) {
       expect(decodePetBridgeMessage(encodePetBridgeMessage(msg))).toEqual(msg)

@@ -116,3 +116,28 @@ describe("computeStreakFromLedger", () => {
     expect(computeStreakFromLedger(rows, KINDS)).toEqual({ days: 1, lastDay: "2026-07-02" })
   })
 })
+
+describe("advanceStreak across a care pause (ADR-0058 D17)", () => {
+  const weekend = [
+    {
+      from: new Date("2026-07-03T18:00:00").toISOString(),
+      until: new Date("2026-07-06T09:00:00").toISOString(),
+    },
+  ]
+
+  it("keeps the streak through days a pause touches, adding only today", () => {
+    expect(
+      advanceStreak({ days: 4, lastDay: "2026-07-03" }, atNoon("2026-07-06"), weekend)
+    ).toEqual({ days: 5, lastDay: "2026-07-06" })
+  })
+
+  it("still resets after an unexcused day or without a pause", () => {
+    expect(
+      advanceStreak({ days: 4, lastDay: "2026-07-03" }, atNoon("2026-07-08"), weekend)
+    ).toEqual({ days: 1, lastDay: "2026-07-08" })
+    expect(advanceStreak({ days: 4, lastDay: "2026-07-03" }, atNoon("2026-07-06"))).toEqual({
+      days: 1,
+      lastDay: "2026-07-06",
+    })
+  })
+})

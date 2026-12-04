@@ -5,6 +5,8 @@
 // scan, deliberately index-free.
 
 import { normalizeStreak, type PetStreak } from "@/types/pet"
+import type { PetCarePauseWindow } from "@/types/pet/host-profile"
+import { streakGapExcused } from "@/lib/pet/care/pause"
 
 /** Local calendar day key (YYYY-MM-DD) for an epoch-ms timestamp. */
 export function localDayKey(ts: number): string {
@@ -25,12 +27,22 @@ function previousDayKey(ts: number): string {
 /**
  * Advance the streak for a counted interaction at `now`:
  * same day → unchanged · yesterday → +1 · gap (or first ever) → reset to 1.
+ * A gap whose every day a care pause touches counts as yesterday (ADR-0058
+ * D17): the streak survives a break and grows by today alone.
  */
-export function advanceStreak(prev: PetStreak | undefined, now: number): PetStreak {
+export function advanceStreak(
+  prev: PetStreak | undefined,
+  now: number,
+  pauses?: readonly PetCarePauseWindow[]
+): PetStreak {
   const cur = normalizeStreak(prev)
   const today = localDayKey(now)
   if (cur.lastDay === today) return cur
-  if (cur.lastDay === previousDayKey(now) && cur.days > 0) {
+  if (
+    cur.days > 0 &&
+    cur.lastDay !== null &&
+    (cur.lastDay === previousDayKey(now) || streakGapExcused(cur.lastDay, now, pauses))
+  ) {
     return { days: cur.days + 1, lastDay: today }
   }
   return { days: 1, lastDay: today }

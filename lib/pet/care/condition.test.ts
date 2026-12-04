@@ -115,3 +115,49 @@ describe("deriveCareState", () => {
     expect(r.care.careQuality).toBeGreaterThanOrEqual(0)
   })
 })
+
+describe("care pauses (ADR-0058 D17)", () => {
+  const lowSince = NOW - UNWELL_SUSTAIN_MS - 1_000
+
+  it("does not count paused time toward the unwell sustain", () => {
+    // Low for longer than the sustain, but most of it was paused.
+    const pauses = [
+      {
+        from: new Date(lowSince).toISOString(),
+        until: new Date(lowSince + 2 * 3_600_000).toISOString(),
+      },
+    ]
+    const r = deriveCareState({
+      needs: needs(10, 10),
+      prev: { ...DEFAULT_CARE_STATE, lowSince },
+      now: NOW,
+      pauses,
+    })
+    expect(r.care.condition).toBe("well")
+    expect(r.becameUnwell).toBe(false)
+  })
+
+  it("never turns unwell while a pause covers now", () => {
+    const pauses = [
+      {
+        from: new Date(NOW - 1_000).toISOString(),
+        until: new Date(NOW + 3_600_000).toISOString(),
+      },
+    ]
+    const r = deriveCareState({
+      needs: needs(10, 10),
+      prev: { ...DEFAULT_CARE_STATE, lowSince: NOW - 10 * UNWELL_SUSTAIN_MS },
+      now: NOW,
+      pauses,
+    })
+    expect(r.care.condition).toBe("well")
+    // Without the pause the same state does turn unwell.
+    expect(
+      deriveCareState({
+        needs: needs(10, 10),
+        prev: { ...DEFAULT_CARE_STATE, lowSince: NOW - 10 * UNWELL_SUSTAIN_MS },
+        now: NOW,
+      }).becameUnwell
+    ).toBe(true)
+  })
+})

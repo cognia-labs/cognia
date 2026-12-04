@@ -16,6 +16,7 @@ import { effectiveStats } from "@/types/pet"
 import { generateBones } from "@/lib/pet/bones/generate"
 import { applyDecay } from "@/lib/pet/needs/decay"
 import { deriveCareState } from "@/lib/pet/care/condition"
+import { carePausesOf } from "@/lib/pet/care/pause"
 import { applyCosmeticOverlay, resolveEffectiveBones } from "@/lib/pet/binding/resolve-bones"
 import { deriveMood } from "@/lib/pet/state/reducer"
 
@@ -49,8 +50,9 @@ export function computePetView(
   now: number
 ): PetView {
   const bones = profileBones(profile)
-  const needs = applyDecay(profile.needs, now)
-  const { care } = deriveCareState({ needs, prev: profile.care, now })
+  const pauses = carePausesOf(profile)
+  const needs = applyDecay(profile.needs, now, undefined, pauses)
+  const { care } = deriveCareState({ needs, prev: profile.care, now, pauses })
   return {
     bones,
     effectiveBones: applyCosmeticOverlay(resolveEffectiveBones(bones, binding), profile.cosmetic),

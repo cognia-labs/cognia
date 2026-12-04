@@ -18,6 +18,9 @@
 //   - Character binding edits, the customization reset, the "on the desktop"
 //     toggle and the skin retry/configure actions: each one writes desktop
 //     settings or desktop-only assets that no `pet_*` arm carries.
+//   - Starting, changing or ending a care pause (ADR-0058 D17): no `pet_*`
+//     arm carries it. The pause rides the mirrored profile, so a paired
+//     device still shows it and says to end it on the desktop.
 //
 // That is intentional dormancy, labelled on all three axes (CLAUDE.md rule 7):
 //
@@ -27,10 +30,13 @@
 //     "Desktop" badge (the plugins tab, the insights segment, the header's
 //     appearance entry) and render
 //     `components/pet/console/desktop-only-notice.tsx`, the binding section is
-//     read-only, and the desktop toggle becomes a status chip
-//     (`components/pet/console/pet-console.tsx`).
-//  3. **Test**: pinned by `lib/pet/console/action-capabilities.test.ts` and
-//     `components/pet/console/pet-console.remote.test.tsx`.
+//     read-only, the desktop toggle becomes a status chip
+//     (`components/pet/console/pet-console.tsx`), and the care-pause notice
+//     shows a "Desktop" badge instead of its Resume button
+//     (`components/pet/console/care-pause-notice.tsx`).
+//  3. **Test**: pinned by `lib/pet/console/action-capabilities.test.ts`,
+//     `components/pet/console/pet-console.remote.test.tsx` and
+//     `components/pet/console/care-pause-notice.test.tsx`.
 //
 // A desktop running the console locally has every capability; only `remote`
 // consults the table.
@@ -73,6 +79,8 @@ export const PET_CONSOLE_CAPABILITY_IDS = [
   "desktop.toggle",
   "skin.retry",
   "skin.configure",
+  /** Starting, changing or ending a care pause (ADR-0058 D17). */
+  "care.pause",
 ] as const
 
 export type PetConsoleCapabilityId = (typeof PET_CONSOLE_CAPABILITY_IDS)[number]
@@ -110,6 +118,7 @@ export const PET_CONSOLE_CAPABILITIES: Readonly<
   "desktop.toggle": "desktop-only",
   "skin.retry": "desktop-only",
   "skin.configure": "desktop-only",
+  "care.pause": "desktop-only",
 })
 
 export function petConsoleCapability(

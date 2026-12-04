@@ -44,6 +44,7 @@ import {
 import { usePet, type UsePetResult } from "@/hooks/pet/use-pet"
 import { useActiveCharacterId } from "@/hooks/pet/use-active-character-id"
 import { usePetConsoleMode } from "@/hooks/pet/use-pet-console-mode"
+import { PetCarePauseNotice } from "./care-pause-notice"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { claimConnectionNotice } from "@/lib/runtime/connection-notice-claim"
 import { usePetSettingsView } from "@/lib/pet/settings"
@@ -435,7 +436,12 @@ function PetConsoleBody({
             cooldownRemaining={actions.cooldownRemaining}
             talkMode={actions.mode === "remote" ? "direct" : "composer"}
             showPluginActions={actions.mode === "local"}
-            notice={skinNotice}
+            notice={
+              <>
+                {skinNotice}
+                <PetCarePauseNotice profile={profile} mode={actions.mode} />
+              </>
+            }
           />
         ) : (
           <HatchPanel

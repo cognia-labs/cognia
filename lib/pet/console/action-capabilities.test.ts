@@ -36,6 +36,7 @@ describe("pet console capabilities (ADR-0219)", () => {
       [
         "appearance.customize",
         "binding.edit",
+        "care.pause",
         "chat.enable",
         "desktop.toggle",
         "reset",

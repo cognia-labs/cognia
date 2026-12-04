@@ -214,6 +214,14 @@
       "title": "你的宠物不太舒服"
     }
   },
+  "carePause": {
+    "active": "照料已暂停至 {until}。期间需求、生病计时和连续照料天数都保持不变。",
+    "desktopBadge": "桌面端",
+    "remote": "照料已暂停至 {until}。可以在桌面端结束暂停。",
+    "resume": "立即恢复照料",
+    "resumeFailed": "恢复照料失败，请重试。",
+    "resumed": "已恢复照料。"
+  },
   "chat": {
     "degrade": {
       "disabled": "宠物聊天当前已关闭。",

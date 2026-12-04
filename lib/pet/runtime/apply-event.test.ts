@@ -364,3 +364,31 @@ describe("applyPetEvent", () => {
     })
   })
 })
+
+describe("care pauses (ADR-0058 D17)", () => {
+  const DAY = 86_400_000
+  const start = 10 * DAY
+
+  it("settles needs and keeps the streak across a paused break", () => {
+    const paused = {
+      ...profile({
+        needs: { energy: 70, mood: 70, bond: 70, lastTickAt: new Date(start).toISOString() },
+        streak: { days: 6, lastDay: localDay(start) },
+      }),
+      carePauses: [
+        { from: new Date(start).toISOString(), until: new Date(start + 3 * DAY).toISOString() },
+      ],
+    }
+    const res = applyPetEvent(paused, event("fed"), start + 3 * DAY)
+    // Fed on return: the restore lands on undecayed needs (clamped at 100).
+    expect(res.profile.needs.energy).toBe(95)
+    expect(res.profile.streak).toEqual({ days: 7, lastDay: localDay(start + 3 * DAY) })
+    // The pause windows ride along untouched.
+    expect((res.profile as typeof paused).carePauses).toEqual(paused.carePauses)
+  })
+})
+
+function localDay(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+}

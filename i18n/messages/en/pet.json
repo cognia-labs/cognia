@@ -221,6 +221,14 @@
       "title": "Your pet isn't feeling great"
     }
   },
+  "carePause": {
+    "active": "Care is paused until {until}. Needs, the unwell timer and the daily streak stand still.",
+    "desktopBadge": "Desktop",
+    "remote": "Care is paused until {until}. You can end the pause in the desktop app.",
+    "resume": "Resume care now",
+    "resumeFailed": "Couldn't resume care. Try again.",
+    "resumed": "Care resumed."
+  },
   "chat": {
     "degrade": {
       "disabled": "Pet chat is off right now.",

@@ -29,6 +29,7 @@ import { advanceStreak, coinMultiplier } from "@/lib/pet/economy/streak"
 import { statDeltaForEvent } from "@/lib/pet/stats/growth-table"
 import { applyStatGrowth, statsGrewKeys } from "@/lib/pet/stats/apply-growth"
 import { deriveCareState } from "@/lib/pet/care/condition"
+import { carePausesOf } from "@/lib/pet/care/pause"
 import { flavorForCareQuality } from "@/lib/pet/care/evolution-flavor"
 
 export const INTERACTION_KINDS: ReadonlySet<string> = new Set<string>([
@@ -117,16 +118,24 @@ export function applyPetEvent(
   const namedItem =
     typeof event.meta?.itemId === "string" ? getPetItem(event.meta.itemId) : undefined
   const item = namedItem?.interactionKind === event.kind ? namedItem : undefined
+  // Time a care pause covers never decays needs or counts toward unwell, and
+  // never breaks the streak (ADR-0058 D17).
+  const pauses = carePausesOf(profile)
   const needs = INTERACTION_KINDS.has(event.kind)
     ? item?.needsEffect
-      ? applyNeedEffect(profile.needs, item.needsEffect, now)
-      : applyInteraction(profile.needs, event.kind as PetInteractionKind, now)
-    : applyDecay(profile.needs, now)
+      ? applyNeedEffect(profile.needs, item.needsEffect, now, undefined, pauses)
+      : applyInteraction(profile.needs, event.kind as PetInteractionKind, now, undefined, pauses)
+    : applyDecay(profile.needs, now, undefined, pauses)
 
   // 1b) Care derives from the freshly-settled needs, BEFORE the stage step so
   // an evolution can read the up-to-date careQuality for its flavor. Depends
   // only on needs + prior care + time — independent of xp/stage/statProgress.
-  const { care, becameUnwell, recovered } = deriveCareState({ needs, prev: profile.care, now })
+  const { care, becameUnwell, recovered } = deriveCareState({
+    needs,
+    prev: profile.care,
+    now,
+    pauses,
+  })
 
   // 2) XP + derived level/stage.
   const xp = profile.xp + xpForEvent(event.kind, event.xp)
@@ -142,7 +151,7 @@ export function applyPetEvent(
   const prevStreak: PetStreak = normalizeStreak(profile.streak)
   const streak =
     INTERACTION_KINDS.has(event.kind) && event.source === "user"
-      ? advanceStreak(prevStreak, now)
+      ? advanceStreak(prevStreak, now, pauses)
       : prevStreak
   const streakAdvancedTo = streak.days > prevStreak.days ? streak.days : null
   // An explicit amount is a grant somebody already budgeted (a plugin or the

@@ -91,3 +91,36 @@ describe("applyNeedEffect", () => {
     expect(viaEffect).toEqual(viaInteraction)
   })
 })
+
+describe("care pauses (ADR-0058 D17)", () => {
+  const pause = [{ from: new Date(HOUR).toISOString(), until: new Date(5 * HOUR).toISOString() }]
+
+  it("decays only the unpaused part of the elapsed time", () => {
+    // 6 h elapsed, 4 of them paused: exactly the decay of 2 h.
+    expect(applyDecay(needs(), 6 * HOUR, undefined, pause)).toEqual({
+      ...applyDecay(needs(), 2 * HOUR),
+      lastTickAt: new Date(6 * HOUR).toISOString(),
+    })
+  })
+
+  it("holds needs entirely while a pause covers the whole span", () => {
+    const start = needs({
+      energy: 40,
+      mood: 30,
+      bond: 20,
+      lastTickAt: new Date(HOUR).toISOString(),
+    })
+    const out = applyDecay(start, 5 * HOUR, undefined, pause)
+    expect(out).toMatchObject({ energy: 40, mood: 30, bond: 20 })
+  })
+
+  it("settles an interaction against the paused span too", () => {
+    expect(applyInteraction(needs({ energy: 50 }), "fed", 6 * HOUR, undefined, pause)).toEqual(
+      applyNeedEffect(
+        applyDecay(needs({ energy: 50 }), 6 * HOUR, undefined, pause),
+        INTERACTION_EFFECTS.fed,
+        6 * HOUR
+      )
+    )
+  })
+})

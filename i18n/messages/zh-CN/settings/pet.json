@@ -3,6 +3,26 @@
     "description": "当宠物因疏于照顾而变得不适时，发送一条温和的通知。",
     "label": "照护提醒"
   },
+  "carePause": {
+    "activeUntil": "已暂停至 {until}",
+    "change": "修改结束时间",
+    "description": "要离开一段时间？暂停照料后需求不会下降、宠物不会生病，连续照料天数也不会中断。暂停结束后自动恢复照料。",
+    "failed": "修改照料暂停失败，请重试。",
+    "invalid": "请选择 90 天内的结束时间。",
+    "label": "照料暂停",
+    "noPet": "宠物还没出现，请先孵化。",
+    "presets": {
+      "day": "1 天",
+      "threeDays": "3 天",
+      "twoWeeks": "2 周",
+      "week": "1 周"
+    },
+    "resume": "立即恢复",
+    "resumed": "已恢复照料。",
+    "start": "暂停",
+    "started": "照料已暂停至 {until}。",
+    "untilDate": "暂停到某一天（含当天）"
+  },
   "customBubbles": {
     "add": "添加口头禅",
     "description": "添加你自己的短语，宠物会在反应时偶尔说出来。",
