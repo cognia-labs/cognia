@@ -2220,6 +2220,26 @@ describe("action.connector.delete", () => {
       )
     ).rejects.toThrow(/adapter_not_found/)
   })
+
+  it("treats non-retryable typed recall outcomes as non-retryable workflow failures (QQ-11)", async () => {
+    mockDeleteOutbound.mockResolvedValueOnce({
+      ok: false,
+      error: {
+        code: "already_withdrawn_by_other",
+        message: "QQ message was already withdrawn by another member (code 40064009)",
+        retryable: false,
+      },
+    })
+    await expect(
+      exec(
+        "action.connector.delete",
+        makeCtx("action.connector.delete", { adapterId: "qq-1", messageId: "group:G:m1" })
+      )
+    ).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringMatching(/already_withdrawn_by_other/),
+    })
+  })
 })
 
 describe("action.connector.waitReply", () => {

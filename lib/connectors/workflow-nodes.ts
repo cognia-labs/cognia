@@ -475,7 +475,10 @@ registerNodeExecutor({
     const result = await getBus().deleteOutbound(adapterId, messageId)
     if (!result.ok) {
       const err = result.error
-      if (err && (err.code === "adapter_not_found" || err.code === "unsupported")) {
+      if (
+        err &&
+        (err.retryable === false || err.code === "adapter_not_found" || err.code === "unsupported")
+      ) {
         throw nonRetryable(`action.connector.delete: ${err.code} — ${err.message}`)
       }
       throw new Error(err?.message ?? "delete failed")

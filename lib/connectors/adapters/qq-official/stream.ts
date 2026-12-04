@@ -59,6 +59,45 @@ class QQStreamEvidenceError extends Error {
   }
 }
 
+/**
+ * True when an error proves QQ rejected the stream frame before accepting it:
+ * HTTP 4xx (excluding 408) OR QQ's HTTP-200 business error envelope with a
+ * non-5xx platform error code (e.g., 22009, 304027, 40007, 40034005).
+ */
+function isDefinitivePlatformRejection(error: unknown): boolean {
+  if (error instanceof QQValidationError) return true
+  if (
+    error instanceof ConnectorDeliveryNotStartedError ||
+    error instanceof QQStreamReconciliationError ||
+    error instanceof QQStreamEvidenceError
+  ) {
+    return false
+  }
+  const candidate = error as {
+    status?: number
+    platformCode?: number
+    reconciliationRequired?: boolean
+  }
+  if (candidate?.reconciliationRequired === true) return false
+  const status = candidate?.status
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
+    return true
+  }
+  const code = candidate?.platformCode
+  if (
+    typeof status === "number" &&
+    status >= 200 &&
+    status < 300 &&
+    typeof code === "number" &&
+    code !== 0 &&
+    !(code >= 50000 && code < 60000) &&
+    !(code >= 50000000 && code < 60000000)
+  ) {
+    return true
+  }
+  return false
+}
+
 export function createQQStreamManager(options: {
   adapterId: string
   request: (
@@ -420,14 +459,7 @@ export function createQQStreamManager(options: {
             await rollbackPreSend()
             throw error
           }
-          const status = (error as { status?: number })?.status
-          const knownRejection =
-            error instanceof QQValidationError ||
-            (typeof status === "number" &&
-              status >= 400 &&
-              status < 500 &&
-              status !== 408 &&
-              (error as { reconciliationRequired?: boolean })?.reconciliationRequired !== true)
+          const knownRejection = isDefinitivePlatformRejection(error)
           await commitSending(e, sending, (current) => ({
             ...state,
             ...(current.cancelRequested ? { cancelRequested: true, finalizing: true } : {}),
@@ -715,16 +747,10 @@ export function createQQStreamManager(options: {
             }
             nativeSucceeded = true
           } catch (error) {
-            const status = (error as { status?: number })?.status
             const knownStreamReject =
               extendedPassiveClose &&
-              !(error instanceof ConnectorDeliveryNotStartedError) &&
-              !(error instanceof QQStreamReconciliationError) &&
-              !(error instanceof QQStreamEvidenceError) &&
-              typeof status === "number" &&
-              status >= 400 &&
-              status < 500 &&
-              status !== 408
+              !(error instanceof QQValidationError) &&
+              isDefinitivePlatformRejection(error)
             if (!knownStreamReject) throw error
             // Stream endpoint rejected closing past the 5-minute stream window;
             // fall back to ordinary C2C delivery while the 60-minute msg_id stays valid (QQ-A15).
@@ -757,16 +783,10 @@ export function createQQStreamManager(options: {
                 extendedPassiveClose
               )
             } catch (error) {
-              const status = (error as { status?: number })?.status
               const knownStreamReject =
                 extendedPassiveClose &&
-                !(error instanceof ConnectorDeliveryNotStartedError) &&
-                !(error instanceof QQStreamReconciliationError) &&
-                !(error instanceof QQStreamEvidenceError) &&
-                typeof status === "number" &&
-                status >= 400 &&
-                status < 500 &&
-                status !== 408
+                !(error instanceof QQValidationError) &&
+                isDefinitivePlatformRejection(error)
               if (!knownStreamReject) throw error
               const refreshed = await read(e)
               if (refreshed) current = refreshed

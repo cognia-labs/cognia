@@ -97,8 +97,12 @@ describe("QQ durable quote references", () => {
 
   it("persists and invalidates durable gateway sessions across intent changes and clear() (QQ-06)", async () => {
     const store = createQQGatewaySessionStore("bot-a", 12345)
-    await store.save({ sessionId: "sess-1", sequence: 42 })
-    await expect(store.load()).resolves.toEqual({ sessionId: "sess-1", sequence: 42 })
+    await store.save({ sessionId: "sess-1", sequence: 42, selfId: "bot-self-1" })
+    await expect(store.load()).resolves.toEqual({
+      sessionId: "sess-1",
+      sequence: 42,
+      selfId: "bot-self-1",
+    })
     // Changing intents invalidates the stored session so IDENTIFY runs with new intents.
     const changedIntents = createQQGatewaySessionStore("bot-a", 99999)
     await expect(changedIntents.load()).resolves.toBeNull()

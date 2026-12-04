@@ -949,7 +949,7 @@ describe("startQQGateway", () => {
       })
       await new Promise((r) => setTimeout(r, 15))
       expect(received).toEqual([9])
-      expect(saved).toEqual({ sessionId: "restored-session", sequence: 9 })
+      expect(saved).toMatchObject({ sessionId: "restored-session", sequence: 9 })
 
       // Close 4009 preserves session & does NOT evict auth.
       sessions.close(1, 4009)
@@ -979,6 +979,94 @@ describe("startQQGateway", () => {
       await sessions.waitForConnection(4)
       expect(Date.now() - before4008).toBeGreaterThanOrEqual(25)
     } finally {
+      ctrl.abort()
+      await collector
+    }
+  })
+
+  it("restores selfId across RESUME and refuses to let non-forwarded events skip unacked business seq (QQ-05/QQ-06)", async () => {
+    const sessions = createMultiWsSessions()
+    mockListen.mockImplementation(sessions.listenImpl)
+    const ctrl = new AbortController()
+    let saved: { sessionId: string; sequence: number | null; selfId?: string } | null = {
+      sessionId: "persisted-sess",
+      sequence: 8,
+      selfId: "bot-self-42",
+    }
+    const client = startQQGateway({
+      accessToken: async () => "tok",
+      gatewayUrl: async () => "wss://api.bot.qq.com/websocket",
+      signal: ctrl.signal,
+      deferSequenceAck: true,
+      sessionStore: {
+        load: async () => saved,
+        save: async (state) => {
+          saved = state
+        },
+        clear: async () => {
+          saved = null
+        },
+      },
+      _backoffBaseMs: 5,
+      _handshakeTimeoutMs: 5000,
+    })
+    let releaseFirst!: () => void
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstReceived!: () => void
+    const gotFirst = new Promise<void>((resolve) => {
+      firstReceived = resolve
+    })
+    const receivedSelfIds: string[] = []
+    const collector = (async () => {
+      for await (const d of client.dispatches) {
+        receivedSelfIds.push(client.selfId)
+        if (d.s === 9) {
+          firstReceived()
+          await firstHeld
+          client.ackSequence(9)
+        } else if (typeof d.s === "number") {
+          client.ackSequence(d.s)
+        }
+      }
+    })()
+    try {
+      await sessions.waitForConnection(1)
+      await new Promise((r) => setTimeout(r, 10))
+      sessions.push(1, { op: 10, d: { heartbeat_interval: 100000 } })
+      await new Promise((r) => setTimeout(r, 10))
+      sessions.push(1, { op: 0, t: "RESUMED" })
+      // s=9 is yielded and held; s=10 queues behind it; non-forwarded s=11 arrives while s=10 is unacked.
+      sessions.push(1, {
+        op: 0,
+        t: "C2C_MESSAGE_CREATE",
+        s: 9,
+        d: { id: "m9", content: "first", author: { user_openid: "u1" } },
+      })
+      await gotFirst
+      expect(receivedSelfIds).toEqual(["bot-self-42"])
+      sessions.push(1, {
+        op: 0,
+        t: "C2C_MESSAGE_CREATE",
+        s: 10,
+        d: { id: "m10", content: "queued", author: { user_openid: "u1" } },
+      })
+      sessions.push(1, { op: 0, t: "GUILD_MEMBER_UPDATE", s: 11, d: {} })
+      // Socket closes before s=10 is processed; releasing s=9 lets the generator reconnect.
+      sessions.close(1, 4009)
+      releaseFirst()
+      await sessions.waitForConnection(2)
+      await new Promise((r) => setTimeout(r, 10))
+      sessions.push(2, { op: 10, d: { heartbeat_interval: 100000 } })
+      await new Promise((r) => setTimeout(r, 10))
+      // RESUME MUST ask from seq 9 (last acked business event), NOT 11!
+      expect(JSON.parse(mockWsSend.mock.calls.at(-1)![1])).toMatchObject({
+        op: 6,
+        d: { session_id: "persisted-sess", seq: 9 },
+      })
+    } finally {
+      releaseFirst()
       ctrl.abort()
       await collector
     }

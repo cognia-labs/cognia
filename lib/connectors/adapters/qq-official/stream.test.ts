@@ -828,3 +828,28 @@ it("scopes stream checkpoint capacity per adapter so another bot's 1000 uncertai
     platformMessageId: "c2c:user:ordinary",
   })
 })
+
+it("falls back to ordinary C2C delivery when QQ rejects a 5:01 stream close with an HTTP 200 business error code (QQ-A15)", async () => {
+  const h = harness()
+  const ref = h.ref
+  h.clock.value = ref.receivedAt + 4 * 60_000 + 59_000
+  await h.manager.preview({ conversationRef: ref, streamKey: "turn-200-code", text: "Working..." })
+
+  h.clock.value = ref.receivedAt + 5 * 60_000 + 1_000
+  h.request.mockRejectedValueOnce(
+    Object.assign(new Error("msg limit exceed (code 22009)"), {
+      status: 200,
+      platformCode: 22009,
+    })
+  )
+  const outcome = await h.manager.finish(
+    {
+      conversationRef: ref,
+      segments: [{ type: "markdown", md: "Working... done!" }],
+      metadata: { idempotencyKey: "final-200-code", streamKey: "turn-200-code" },
+    },
+    h.normal
+  )
+  expect(outcome).toMatchObject({ ok: true, platformMessageId: "c2c:user:ordinary" })
+  expect(h.normal).toHaveBeenCalledTimes(1)
+})

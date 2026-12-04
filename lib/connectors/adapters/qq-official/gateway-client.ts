@@ -59,6 +59,7 @@ export const DEFAULT_QQ_INTENTS = (1 << 30) | (1 << 25) | (1 << 12) | (1 << 26) 
 export interface QQGatewaySessionState {
   sessionId: string
   sequence: number | null
+  selfId?: string
 }
 
 /** Optional durable store so Gateway RESUME can survive process restarts. */
@@ -145,22 +146,41 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
       /* Cache eviction is best effort. */
     }
   }
+  let hasQueuedBusiness: () => boolean = () => false
+  let inFlightBusinessSeq: number | null = null
+  let trailingNonBusinessSeq: number | null = null
   const persistSession = () => {
     if (!opts.sessionStore || !session.sessionId) return
     void opts.sessionStore
-      .save({ sessionId: session.sessionId, sequence: session.sequence })
+      .save({
+        sessionId: session.sessionId,
+        sequence: session.sequence,
+        ...(selfId ? { selfId } : {}),
+      })
       .catch(() => {})
   }
   const clearSession = () => {
     session.sessionId = null
     session.sequence = null
     heartbeatSeq = null
+    inFlightBusinessSeq = null
+    trailingNonBusinessSeq = null
     void opts.sessionStore?.clear().catch(() => {})
   }
   const ackSequence = (seq: number) => {
     if (!Number.isSafeInteger(seq)) return
-    if (session.sequence === null || seq > session.sequence) {
-      session.sequence = seq
+    let nextSeq = session.sequence === null || seq > session.sequence ? seq : session.sequence
+    if (inFlightBusinessSeq !== null && seq >= inFlightBusinessSeq) {
+      inFlightBusinessSeq = null
+    }
+    if (!hasQueuedBusiness() && inFlightBusinessSeq === null && trailingNonBusinessSeq !== null) {
+      if (nextSeq === null || trailingNonBusinessSeq > nextSeq) {
+        nextSeq = trailingNonBusinessSeq
+      }
+      trailingNonBusinessSeq = null
+    }
+    if (nextSeq !== session.sequence) {
+      session.sequence = nextSeq
       persistSession()
     }
   }
@@ -174,6 +194,7 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
           session.sessionId = saved.sessionId
           session.sequence = saved.sequence
           heartbeatSeq = saved.sequence
+          if (saved.selfId) selfId = saved.selfId
         }
       } catch {
         if (opts.signal.aborted) return
@@ -185,6 +206,9 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
       const signal = attempt.signal
       const handleId = crypto.randomUUID()
       const dispatchQueue: QQDispatch[] = []
+      hasQueuedBusiness = () => dispatchQueue.length > 0
+      inFlightBusinessSeq = null
+      trailingNonBusinessSeq = null
       const disposers: Array<() => void> = []
       let wake: (() => void) | undefined
       let disposed = false
@@ -269,7 +293,19 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
             msg.t === "INTERACTION_CREATE")
         if (msg.s !== undefined && msg.s !== null) {
           heartbeatSeq = msg.s
-          if (!isForwardedBusiness) session.sequence = msg.s
+          if (!isForwardedBusiness) {
+            // Never let a later non-forwarded dispatch advance RESUME seq past
+            // an unacknowledged business dispatch (QQ-05).
+            if (
+              !opts.deferSequenceAck ||
+              (dispatchQueue.length === 0 && inFlightBusinessSeq === null)
+            ) {
+              session.sequence = msg.s
+            } else {
+              trailingNonBusinessSeq =
+                trailingNonBusinessSeq === null ? msg.s : Math.max(trailingNonBusinessSeq, msg.s)
+            }
+          }
         }
         switch (msg.op) {
           case OP_HELLO: {
@@ -447,7 +483,9 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
             )
           while (dispatchQueue.length && active()) {
             const next = dispatchQueue.shift()!
-            if (!opts.deferSequenceAck && next.s !== undefined) {
+            if (opts.deferSequenceAck && typeof next.s === "number") {
+              inFlightBusinessSeq = next.s
+            } else if (!opts.deferSequenceAck && next.s !== undefined) {
               ackSequence(next.s)
             }
             yield next
@@ -456,6 +494,9 @@ export function startQQGateway(opts: QQGatewayOptions): QQGatewayClient {
       } catch {
         if (active()) fail(stage)
       } finally {
+        hasQueuedBusiness = () => false
+        inFlightBusinessSeq = null
+        trailingNonBusinessSeq = null
         attempt.abort()
         cleanup()
       }

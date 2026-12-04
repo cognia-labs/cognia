@@ -3629,8 +3629,29 @@ export class ConnectorBus {
         error: { code: "unsupported", message: "adapter cannot delete messages", retryable: false },
       }
     }
-    await a.delete(messageId)
-    return { ok: true }
+    try {
+      await a.delete(messageId)
+      return { ok: true }
+    } catch (err) {
+      const typed = err as { outcome?: unknown; retryable?: unknown; message?: unknown } | null
+      if (
+        typed &&
+        typeof typed === "object" &&
+        typeof typed.outcome === "string" &&
+        typeof typed.retryable === "boolean"
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: typed.outcome,
+            message:
+              typeof typed.message === "string" && typed.message ? typed.message : typed.outcome,
+            retryable: typed.retryable,
+          },
+        }
+      }
+      throw err
+    }
   }
 
   /** Delete a recipient-only card without falling back to ordinary message deletion. */

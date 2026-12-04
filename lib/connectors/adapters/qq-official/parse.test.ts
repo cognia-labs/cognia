@@ -1020,3 +1020,19 @@ it("normalizes messages without loading the media enrichment runtime", () => {
     jest.dontMock("../_shared/inbound-media")
   }
 })
+
+it("captures union_group_openid on group system lifecycle events (QQ-12)", () => {
+  const event = parseQQDispatch("qq-test", "bot", {
+    op: 0,
+    t: "GROUP_ADD_ROBOT",
+    id: "evt-join-1",
+    d: {
+      group_openid: "GO_JOIN_1",
+      union_group_openid: "UNION_JOIN_SHARED",
+      op_member_openid: "OP_1",
+      timestamp: 1_763_300_000,
+    } as never,
+  })
+  expect(event).not.toBeNull()
+  expect(event!.conversationRef.unionGroupOpenId).toBe("UNION_JOIN_SHARED")
+})

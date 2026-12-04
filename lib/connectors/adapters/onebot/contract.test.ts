@@ -17,6 +17,7 @@ import { getAdapterInstance } from "@/lib/db/adapter-instances"
 
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsOnebotSend: jest.fn(),
+  hasConnectorCommandInvoker: jest.fn(() => false),
 }))
 import { connectorsOnebotSend } from "@/lib/connectors/tauri/commands"
 

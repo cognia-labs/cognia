@@ -341,3 +341,23 @@ it("scopes receipt capacity per adapter so another adapter's backlog cannot bloc
   })
   expect(send).toHaveBeenCalledTimes(1)
 })
+
+it("keeps pre-send temporary_unavailable retryable without marking the receipt uncertain (QQ-A02)", async () => {
+  const { request, quotas } = context()
+  const send = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      error: { code: "temporary_unavailable", message: "upload HTTP 503", retryable: true },
+    })
+    .mockResolvedValueOnce({ ok: true, platformMessageId: "sent-after-upload-retry" })
+
+  const first = await deliverWithReceipt("a", request, quotas, send)
+  expect(first).toEqual({
+    ok: false,
+    error: { code: "temporary_unavailable", message: "upload HTTP 503", retryable: true },
+  })
+  const retry = await deliverWithReceipt("a", request, quotas, send)
+  expect(retry).toEqual({ ok: true, platformMessageId: "sent-after-upload-retry" })
+  expect(send).toHaveBeenCalledTimes(2)
+})

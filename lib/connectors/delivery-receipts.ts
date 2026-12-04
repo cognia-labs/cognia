@@ -232,6 +232,7 @@ export async function deliverWithReceipt(
   const knownRejection =
     !result.ok &&
     (notStarted ||
+      (!result.platformMessageId && result.error?.code === "temporary_unavailable") ||
       ["validation", "platform_4xx", "auth_failed", "rate_limited"].includes(
         result.error?.code ?? ""
       ))

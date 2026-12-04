@@ -89,9 +89,12 @@ async function resolveGroupConversationRef(
         (row) => row.sourceMessageId === sourceMessageId || row.event.messageId === sourceMessageId
       )
       .first()
-    if (job?.event.conversationRef) {
-      return { groupTarget, groupRef: job.event.conversationRef }
+    if (!job?.event.conversationRef) {
+      throw new Error(
+        `Source group message '${sourceMessageId}' was not found in captured messages for this group`
+      )
     }
+    return { groupTarget, groupRef: job.event.conversationRef }
   }
   return { groupTarget, groupRef: groupTarget.conversationRef }
 }

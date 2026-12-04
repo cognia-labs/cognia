@@ -338,15 +338,16 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       code: qqInteractionResultCode(decision),
     })
       .then(() => {
-        ackInFlight.delete(interactionId)
         if (!active()) return
+        ackInFlight.delete(interactionId)
         acknowledgedInteractions.add(interactionId)
         if (acknowledgedInteractions.size > 500)
           acknowledgedInteractions.delete(acknowledgedInteractions.values().next().value!)
       })
       .catch(() => {
+        if (!active()) return
         ackInFlight.delete(interactionId)
-        if (active()) healthReason = "QQ interaction acknowledgement failed"
+        healthReason = "QQ interaction acknowledgement failed"
       })
   }
 
@@ -523,6 +524,17 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
               if (error instanceof ConnectorDeliveryNotStartedError) throw error
               wireError = error
               const status = (error as { status?: number })?.status
+              const code = error instanceof QQApiError ? error.platformCode : undefined
+              const isHttp200BusinessReject =
+                error instanceof QQApiError &&
+                !error.reconciliationRequired &&
+                status !== undefined &&
+                status >= 200 &&
+                status < 300 &&
+                code !== undefined &&
+                code !== 0 &&
+                !(code >= 50000 && code < 60000) &&
+                !(code >= 50000000 && code < 60000000)
               return {
                 ok: false,
                 error: {
@@ -531,10 +543,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
                       ? "validation"
                       : error instanceof QQApiError && error.reconciliationRequired
                         ? "reconciliation_required"
-                        : typeof status === "number" &&
-                            status >= 400 &&
-                            status < 500 &&
-                            status !== 408
+                        : isHttp200BusinessReject ||
+                            (typeof status === "number" &&
+                              status >= 400 &&
+                              status < 500 &&
+                              status !== 408)
                           ? "platform_4xx"
                           : "network",
                   message: "QQ stream frame failed",
@@ -1048,14 +1061,28 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   let proactiveTail: Promise<void> = Promise.resolve()
   async function paceProactive() {
     const signal = abortController?.signal
-    if (!signal || signal.aborted) throw new QQValidationError("QQ adapter stopped")
+    if (!signal || signal.aborted) {
+      throw new ConnectorDeliveryNotStartedError("QQ adapter stopped", true)
+    }
     const work = proactiveTail
       .catch(() => undefined)
       .then(async () => {
         const delay = nextProactiveAt - Date.now()
-        if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay))
-        if (signal.aborted || signal !== abortController?.signal)
-          throw new QQValidationError("QQ adapter stopped")
+        if (delay > 0) {
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              clearTimeout(timer)
+              signal.removeEventListener("abort", finish)
+              resolve()
+            }
+            const timer = setTimeout(finish, delay)
+            signal.addEventListener("abort", finish, { once: true })
+            if (signal.aborted) finish()
+          })
+        }
+        if (signal.aborted || signal !== abortController?.signal) {
+          throw new ConnectorDeliveryNotStartedError("QQ adapter stopped", true)
+        }
         nextProactiveAt = Date.now() + 2100
       })
     proactiveTail = work
@@ -1122,12 +1149,23 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
    * `undefined` when the platform gives no boolean answer, so the recorded
    * C2C_MSG_RECEIVE / C2C_MSG_REJECT opt-in stays the deciding evidence.
    */
-  async function qqUserProactiveConsent(userOpenid: string): Promise<boolean | undefined> {
+  async function qqUserProactiveConsent(
+    userOpenid: string,
+    beforePost?: () => Promise<void> | void
+  ): Promise<boolean | undefined> {
     try {
-      const value = (await qqRequest("GET", `/v2/users/${encodeURIComponent(userOpenid)}/info`))
-        .body.data?.allow_proactive_msg
+      const value = (
+        await qqRequest(
+          "GET",
+          `/v2/users/${encodeURIComponent(userOpenid)}/info`,
+          undefined,
+          undefined,
+          beforePost
+        )
+      ).body.data?.allow_proactive_msg
       return typeof value === "boolean" ? value : undefined
     } catch (error) {
+      if (error instanceof ConnectorDeliveryNotStartedError) throw error
       if (error instanceof QQApiError && error.platformCode === QQ_NO_FRIEND_RELATIONSHIP_CODE)
         throw new QQValidationError("QQ user has no friend relationship with this bot")
       return undefined
@@ -1146,9 +1184,24 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       if (error instanceof QQKeyboardValidationError) throw new QQValidationError(error.message)
       throw error
     })
+    let elevatedGroupQuota = false
+    if (!explicitPush && ref.scene === "group") {
+      const refForQuota = ref as { msgId?: string; eventId?: string }
+      if (refForQuota.eventId || refForQuota.msgId) {
+        await loadQQPassiveReplies(
+          opts.id,
+          refForQuota.eventId ? `event:${refForQuota.eventId}` : refForQuota.msgId!
+        )
+      }
+      const groupOverride = await readForResolution(
+        buildConversationKey("qq-official", opts.id, ref.sceneId)
+      ).catch(() => undefined)
+      elevatedGroupQuota = groupOverride?.qqDeveloperAdminGroup === true
+    }
     const preview = serializeOutboundParts(prepared.request, false, {
       ...opts,
       adapterId: opts.id,
+      ...(elevatedGroupQuota ? { elevatedGroupQuota: true } : {}),
     })
     const cost = preview.length
     const now = Date.now(),
@@ -1386,12 +1439,22 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     if (ref.scene === "c2c" && ref.originScene === "group" && ref.sceneId) {
       // Group-to-C2C passive reply (QQ-03) requires an existing bot-friend relationship.
       try {
-        await qqUserProactiveConsent(ref.sceneId)
+        await qqUserProactiveConsent(ref.sceneId, beforePost)
       } catch (err) {
         if (err instanceof QQValidationError) {
           return {
             ok: false,
             error: { code: "validation", message: err.message, retryable: false },
+          }
+        }
+        if (err instanceof ConnectorDeliveryNotStartedError) {
+          return {
+            ok: false,
+            error: {
+              code: err.retryable ? "temporary_unavailable" : "validation",
+              message: err.message,
+              retryable: err.retryable,
+            },
           }
         }
         throw err

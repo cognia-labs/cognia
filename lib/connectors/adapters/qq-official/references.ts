@@ -104,10 +104,39 @@ export async function loadQQPassiveReplies(
 ): Promise<void> {
   if (!adapterId || !msgId) return
   try {
-    const row = await getDb().inboundLedger.get(`${adapterId}:${PASSIVE_NAMESPACE}:${msgId}`)
-    if (!row?.qqPassive) return
-    if (row.qqPassive.expiresAt <= now) return
-    hydrateQQPassiveReplies(adapterId, msgId, row.qqPassive.keys, row.qqPassive.expiresAt)
+    const db = getDb()
+    const row = await db.inboundLedger.get(`${adapterId}:${PASSIVE_NAMESPACE}:${msgId}`)
+    if (row?.qqPassive && row.qqPassive.expiresAt > now) {
+      hydrateQQPassiveReplies(adapterId, msgId, row.qqPassive.keys, row.qqPassive.expiresAt)
+    }
+    // Also recover any committed stream slot whose qq-stream checkpoint landed
+    // before qq-passive could flush (crash-safe continuity, QQ-A04).
+    const streamRows = await db.inboundLedger
+      .where("adapterId")
+      .equals(adapterId)
+      .filter((item) => {
+        if (item.namespace !== "qq-stream" || !item.qqStream) return false
+        const st = item.qqStream
+        if (st.mode || st.index <= 0) return false
+        const id = st.eventId ? `event:${st.eventId}` : st.msgId
+        return id === msgId
+      })
+      .toArray()
+    if (streamRows.length > 0) {
+      const keys: string[] = []
+      let maxExpiresAt = 0
+      for (const item of streamRows) {
+        const st = item.qqStream!
+        const expiresAt = st.receivedAt + (st.eventId ? 5 * 60_000 : 60 * 60_000)
+        if (expiresAt > now) {
+          keys.push(`qq-stream:${st.streamKey}`)
+          if (expiresAt > maxExpiresAt) maxExpiresAt = expiresAt
+        }
+      }
+      if (keys.length > 0) {
+        hydrateQQPassiveReplies(adapterId, msgId, keys, maxExpiresAt)
+      }
+    }
   } catch {
     // Best-effort hydration: in-memory accounting still protects the current run.
   }
@@ -205,7 +234,11 @@ export function createQQGatewaySessionStore(
         ) {
           return null
         }
-        return { sessionId: saved.sessionId, sequence: saved.sequence }
+        return {
+          sessionId: saved.sessionId,
+          sequence: saved.sequence,
+          ...(saved.selfId ? { selfId: saved.selfId } : {}),
+        }
       } catch {
         return null
       }
@@ -222,6 +255,7 @@ export function createQQGatewaySessionStore(
           qqGatewaySession: {
             sessionId: state.sessionId,
             sequence: state.sequence,
+            ...(state.selfId ? { selfId: state.selfId } : {}),
             intents,
             updatedAt: now,
           },

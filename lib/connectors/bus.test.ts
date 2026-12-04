@@ -548,6 +548,42 @@ describe("ConnectorBus — adapter-operation wrappers", () => {
     expect((await bus.deleteOutbound("a1", "m")).error?.code).toBe("unsupported")
   })
 
+  it("deleteOutbound maps typed recall outcomes without losing retryability semantics (QQ-11)", async () => {
+    const bus = getBus()
+    const a = makeAdapter("qq-recall") as PlatformAdapter & { delete: jest.Mock }
+    a.delete = jest
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("already withdrawn by another member"), {
+          outcome: "already_withdrawn_by_other",
+          retryable: false,
+        })
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error("temporary recall outage"), {
+          outcome: "transient_failure",
+          retryable: true,
+        })
+      )
+    bus.registerAdapter(a)
+    expect(await bus.deleteOutbound("qq-recall", "group:G:m1")).toEqual({
+      ok: false,
+      error: {
+        code: "already_withdrawn_by_other",
+        message: "already withdrawn by another member",
+        retryable: false,
+      },
+    })
+    expect(await bus.deleteOutbound("qq-recall", "group:G:m2")).toEqual({
+      ok: false,
+      error: {
+        code: "transient_failure",
+        message: "temporary recall outage",
+        retryable: true,
+      },
+    })
+  })
+
   it("addReactionOutbound delegates and reports ok:true", async () => {
     const bus = getBus()
     const a = makeAdapter("a1") as PlatformAdapter & { addReaction: jest.Mock }

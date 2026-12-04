@@ -4346,4 +4346,114 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
     expect(privOverflow.ok).toBe(false)
     expect(privOverflow.error?.code).toBe("validation")
   })
+
+  it("keeps proactive upload HTTP 503 retryable through deliverWithReceipt instead of uncertain (QQ-A02)", async () => {
+    const a = adapter({ id: "qq-proactive-503" })
+    await a.start({ emit: jest.fn(async () => undefined) })
+    let uploadCalls = 0
+    mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
+      const url = args?.req?.url ?? ""
+      if (url.endsWith("/bot_state")) {
+        return httpResp(200, { allow_proactive_msg: true, member_role: "admin" })
+      }
+      if (url.endsWith("/files")) {
+        uploadCalls += 1
+        return uploadCalls === 1
+          ? httpResp(503, { message: "upload backend busy" })
+          : httpResp(200, { file_info: "fi-ok" })
+      }
+      return httpResp(200, { id: "proactive-delivered" })
+    })
+    const req = sendReq({
+      conversationRef: {
+        platform: "qq-official",
+        adapterId: "qq-proactive-503",
+        scene: "group",
+        sceneId: "GO-P503",
+        receivedAt: Date.now(),
+      },
+      sendOptions: { mode: "proactive" },
+      segments: [{ type: "image", url: "https://cdn.example.com/pic.png" }],
+      metadata: { idempotencyKey: "proactive-upload-503" },
+    })
+    const first = await a.send(req)
+    expect(first).toMatchObject({
+      ok: false,
+      error: { code: "temporary_unavailable", retryable: true },
+    })
+    const second = await a.send(req)
+    expect(second).toMatchObject({
+      ok: true,
+      platformMessageId: "group:GO-P503:proactive-delivered",
+    })
+    await a.stop()
+  })
+
+  it("honors qqDeveloperAdminGroup 50-reply cap for passive @all group replies (QQ-02/QQ-A04)", async () => {
+    const { setQQDeveloperAdminGroup } = await import("@/lib/db/conversation-overrides")
+    await setQQDeveloperAdminGroup("qq-official:qq-all-50:GO-ALL", true, "ses-all-50")
+    const a = adapter({ id: "qq-all-50" })
+    await a.start({ emit: jest.fn(async () => undefined) })
+    mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
+      if (args?.req?.url?.endsWith("/bot_state")) {
+        return httpResp(200, { allow_proactive_msg: false, member_role: "admin" })
+      }
+      return httpResp(200, { id: "sent-all" })
+    })
+    const groupRef = {
+      platform: "qq-official" as const,
+      adapterId: "qq-all-50",
+      scene: "group" as const,
+      sceneId: "GO-ALL",
+      msgId: "msg-all-50",
+      receivedAt: Date.now(),
+    }
+    for (let i = 0; i < 5; i++) {
+      const ok = await a.send(
+        sendReq({ conversationRef: groupRef, metadata: { idempotencyKey: `pre-all-${i}` } })
+      )
+      expect(ok.ok).toBe(true)
+    }
+    const sixthAll = await a.send(
+      sendReq({
+        conversationRef: groupRef,
+        segments: [
+          { type: "mention", userId: "all", audience: "all" },
+          { type: "text", text: "Notice" },
+        ],
+        metadata: { idempotencyKey: "sixth-mention-all" },
+      })
+    )
+    expect(sixthAll.ok).toBe(true)
+    await a.stop()
+  })
+
+  it("returns retryable temporary_unavailable when stopped before proactive pacing (QQ-A05)", async () => {
+    const a = adapter({ id: "qq-stop-pace" })
+    await a.start({ emit: jest.fn(async () => undefined) })
+    await a.stop()
+    mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
+      if (args?.req?.url?.endsWith("/bot_state")) {
+        return httpResp(200, { allow_proactive_msg: true, member_role: "admin" })
+      }
+      return httpResp(200, { id: "should-not-send" })
+    })
+    const res = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-stop-pace",
+          scene: "group",
+          sceneId: "GO-STOP",
+          receivedAt: Date.now(),
+        },
+        sendOptions: { mode: "proactive" },
+        metadata: { idempotencyKey: "stop-during-pace" },
+      })
+    )
+    expect(res).toMatchObject({
+      ok: false,
+      error: { code: "temporary_unavailable", retryable: true },
+    })
+  })
 })

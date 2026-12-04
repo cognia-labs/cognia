@@ -191,6 +191,7 @@ export interface InboundLedgerRow {
   qqGatewaySession?: {
     sessionId: string
     sequence: number | null
+    selfId?: string
     intents: number
     updatedAt: number
   }

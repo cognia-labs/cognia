@@ -3,6 +3,20 @@ jest.mock("@/lib/db/connector-conversation-state", () => ({
   getConnectorConversationState: jest.fn(),
 }))
 jest.mock("@/lib/connectors/lifecycle", () => ({ getRunningAdapter: jest.fn() }))
+const mockInboundJobFirst = jest.fn(async () => undefined)
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    connectorInboundJobs: {
+      where: () => ({
+        equals: () => ({
+          filter: () => ({
+            first: mockInboundJobFirst,
+          }),
+        }),
+      }),
+    },
+  }),
+}))
 jest.mock("@/lib/connectors/delivery-gateway", () => ({
   enqueueAuthorized: jest.fn(async () => ({ kind: "queued" })),
 }))
@@ -197,5 +211,48 @@ describe("im.reply_privately", () => {
       conversationKey: "lark:l1:ou_alice",
       recipientUserId: "ou_alice",
     })
+  })
+
+  it("fails closed when an explicit sourceMessageId is not found instead of targeting the latest sender (QQ-03)", async () => {
+    const latestGroupTarget = {
+      address: {
+        conversationKey: "qq-official:qq-1:GO_1",
+        platform: "qq-official",
+        adapterId: "qq-1",
+        scopeKind: "group",
+        containerId: "GO_1",
+      },
+      conversationRef: {
+        platform: "qq-official",
+        adapterId: "qq-1",
+        scene: "group",
+        sceneId: "GO_1",
+        msgId: "msg-bob-latest",
+        authorMemberOpenId: "U_bob",
+        receivedAt: Date.now(),
+      },
+      sourceMessageId: "msg-bob-latest",
+      refreshedAt: Date.now(),
+    }
+    jest.mocked(getRunningAdapter).mockReturnValue({
+      adapter: {
+        id: "qq-1",
+        health: () => ({ state: "running" }),
+        buildGroupPrivateReplyTarget: jest.fn(),
+      },
+    } as never)
+    jest.mocked(getConnectorConversationState).mockResolvedValue({
+      deliveryTarget: latestGroupTarget,
+    } as never)
+    jest.mocked(findSessionByConversationKey).mockResolvedValue(undefined)
+
+    const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
+    await expect(
+      skill.preflight!({
+        groupConversationKey: "qq-official:qq-1:GO_1",
+        sourceMessageId: "msg-alice-missing",
+        message: "Secret for Alice only",
+      })
+    ).rejects.toThrow(/msg-alice-missing.*not found/i)
   })
 })

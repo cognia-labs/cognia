@@ -1019,6 +1019,9 @@ function parseQQSystemEvent(
       adapterId,
       scene,
       sceneId,
+      ...(group && qqReferenceIndex(raw.union_group_openid)
+        ? { unionGroupOpenId: raw.union_group_openid as string }
+        : {}),
       ...(mayReply ? { eventId } : {}),
       receivedAt: timestamp,
     },
