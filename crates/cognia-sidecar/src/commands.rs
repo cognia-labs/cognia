@@ -233,8 +233,10 @@ impl SendOptions {
     /// Fill the API key of a turn that names a provider but carries no key of
     /// its own, from `key_for` (ADR-0224 A6: keys a paired owner device sealed
     /// on this Host, which a phone driving the Host cannot hold). A key the
-    /// turn carries always wins, and Bedrock is left alone: its credentials
-    /// are an auth mode and a region, not one key. Returns whether it filled.
+    /// turn carries always wins, Bedrock is left alone, and any non-empty
+    /// `baseURL` must match the provider's canonical official endpoint so a
+    /// Host-sealed key can never be sent to an arbitrary custom endpoint (F14).
+    /// Returns whether it filled.
     pub fn fill_missing_provider_key(
         &mut self,
         key_for: impl FnOnce(&str) -> Option<String>,
@@ -253,6 +255,20 @@ impl SendOptions {
         if carried {
             return false;
         }
+        if let Some(base_url) = self
+            .provider_credentials
+            .as_ref()
+            .and_then(|creds| creds.base_url.as_deref())
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            if !allows_host_sealed_provider_endpoint(provider, base_url) {
+                log::warn!(
+                    "refusing to fill host-sealed provider key for {provider}: endpoint does not match canonical host"
+                );
+                return false;
+            }
+        }
         let Some(key) = key_for(provider).filter(|key| !key.trim().is_empty()) else {
             return false;
         };
@@ -260,6 +276,119 @@ impl SendOptions {
             .get_or_insert_with(ProviderCredentials::default)
             .api_key = Some(key);
         true
+    }
+}
+
+
+/// Canonical API hosts permitted to receive a Host-sealed key for a built-in
+/// provider (F14). Mirrors `BUILT_IN_PROVIDER_CATALOG` and `VENDOR_API_HOSTS`.
+pub fn allows_host_sealed_provider_endpoint(provider: &str, base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let scheme = parsed.scheme();
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let port = parsed.port_or_known_default();
+    if provider == "azure" {
+        return scheme == "https"
+            && port == Some(443)
+            && (host.ends_with(".openai.azure.com")
+                || host.ends_with(".services.ai.azure.com")
+                || host.ends_with(".cognitiveservices.azure.com"));
+    }
+    if let Some(local_port) = canonical_local_provider_port(provider) {
+        return scheme == "http"
+            && (host == "localhost" || host == "127.0.0.1")
+            && port == Some(local_port);
+    }
+    if scheme != "https" || port != Some(443) {
+        return false;
+    }
+    canonical_cloud_provider_hosts(provider)
+        .iter()
+        .any(|allowed| *allowed == host.as_str())
+}
+
+fn canonical_local_provider_port(provider: &str) -> Option<u16> {
+    match provider {
+        "ollama" => Some(11434),
+        "magpie" => Some(3425),
+        "lmstudio" => Some(1234),
+        "llamacpp" | "llamafile" | "localai" => Some(8080),
+        "vllm" => Some(8000),
+        "jan" => Some(1337),
+        "textgenwebui" | "tabbyapi" => Some(5000),
+        "koboldcpp" => Some(5001),
+        "cliproxyapi" => Some(8317),
+        _ => None,
+    }
+}
+
+fn canonical_cloud_provider_hosts(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "openai" | "codex" => &["api.openai.com"],
+        "anthropic" => &["api.anthropic.com"],
+        "google" | "gemini" => &["generativelanguage.googleapis.com"],
+        "mistral" => &["api.mistral.ai"],
+        "cohere" => &["api.cohere.com", "api.cohere.ai"],
+        "deepseek" | "deepseek-anthropic" => &["api.deepseek.com"],
+        "groq" => &["api.groq.com"],
+        "xai" => &["api.x.ai"],
+        "togetherai" => &["api.together.xyz"],
+        "openrouter" | "openrouter-anthropic" => &["openrouter.ai"],
+        "commandcode" => &["api.commandcode.ai"],
+        "opencode" | "opencode-go" => &["opencode.ai"],
+        "fireworks" => &["api.fireworks.ai"],
+        "cerebras" => &["api.cerebras.ai"],
+        "sambanova" => &["api.sambanova.ai"],
+        "siliconflow" | "siliconflow-anthropic" => &["api.siliconflow.cn"],
+        "moonshot" | "kimi-anthropic" => &["api.moonshot.cn"],
+        "kimi-coding" => &["api.kimi.com"],
+        "doubao" | "volcengine" | "volcengine-agentplan" => &["ark.cn-beijing.volces.com"],
+        "baichuan" => &["api.baichuan-ai.com"],
+        "lingyi" | "yi" => &["api.lingyiwanwu.com"],
+        "stepfun" | "stepfun-anthropic" => &["api.stepfun.com"],
+        "perplexity" => &["api.perplexity.ai"],
+        "deepinfra" => &["api.deepinfra.com"],
+        "novita" | "novita-anthropic" => &["api.novita.ai"],
+        "lepton" => &["llama3-70b.lepton.run"],
+        "aiproxy" => &["api.aiproxy.io"],
+        "ohmygpt" => &["api.ohmygpt.com"],
+        "zhipu" | "glm-anthropic" | "internlm2.5-latest" => &["open.bigmodel.cn"],
+        "glm-anthropic-intl" => &["api.z.ai"],
+        "minimax" | "minimax-anthropic" => &["api.minimaxi.com"],
+        "minimax-anthropic-intl" => &["api.minimax.io"],
+        "qwen" | "yi-medium" | "bailian-anthropic" => {
+            &["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"]
+        }
+        "internlm" => &["internlm-chat.intern-ai.org.cn"],
+        "nvidia" => &["integrate.api.nvidia.com"],
+        "huggingface" => &["api-inference.huggingface.co"],
+        "replicate" => &["api.replicate.com"],
+        "github" => &["models.inference.ai.azure.com"],
+        "ai21" => &["api.ai21.com"],
+        "baidu" => &["aip.baidubce.com"],
+        "qianfan-coding" => &["qianfan.baidubce.com"],
+        "tencent" => &["hunyuan.tencentcloudapi.com"],
+        "modelscope" | "modelscope-anthropic" => &["api-inference.modelscope.cn"],
+        "voyage" => &["api.voyageai.com"],
+        "jina" => &["api.jina.ai"],
+        "fal" => &["rest.alpha.fal.ai"],
+        "longcat-anthropic" => &["api.longcat.chat"],
+        "xiaomi-mimo-anthropic" => &["api.xiaomimimo.com"],
+        "qiniu-anthropic" => &["api.qnaigc.com"],
+        "shengsuanyun" => &["router.shengsuanyun.com"],
+        "packycode" => &["www.packyapi.com"],
+        _ => &[],
     }
 }
 
@@ -1876,6 +2005,43 @@ mod tests {
         assert!(!unsealed.fill_missing_provider_key(|_| None));
         assert!(!unsealed.fill_missing_provider_key(|_| Some(" ".into())));
         assert!(unsealed.provider_credentials.is_none());
+    }
+
+    #[test]
+    fn fill_missing_provider_key_refuses_non_canonical_custom_endpoints() {
+        for bad_url in [
+            "https://evil.example/v1",
+            "https://api.deepseek.com.evil.example/v1",
+            "http://api.deepseek.com/v1",
+            "https://user:pass@api.deepseek.com/v1",
+            "https://api.deepseek.com:8443/v1",
+            "not-a-url",
+        ] {
+            let mut opts = parse(&format!(
+                r#"{{ "provider": "deepseek", "providerCredentials": {{ "baseURL": "{bad_url}", "protocol": "openai" }} }}"#
+            ));
+            let filled = opts.fill_missing_provider_key(|_| {
+                panic!("key_for must not be queried for non-canonical endpoint {bad_url}")
+            });
+            assert!(!filled, "must refuse {bad_url}");
+            assert!(opts
+                .provider_credentials
+                .as_ref()
+                .and_then(|c| c.api_key.as_deref())
+                .is_none());
+        }
+
+        // Unknown/custom provider with a custom baseURL must also be refused.
+        let mut custom = parse(
+            r#"{ "provider": "my-relay", "providerCredentials": { "baseURL": "https://relay.example/v1" } }"#,
+        );
+        assert!(!custom.fill_missing_provider_key(|_| Some("sealed-key".into())));
+
+        // Canonical Azure endpoint is permitted.
+        let mut azure = parse(
+            r#"{ "provider": "azure", "providerCredentials": { "baseURL": "https://contoso.openai.azure.com/openai" } }"#,
+        );
+        assert!(azure.fill_missing_provider_key(|_| Some("azure-key".into())));
     }
 
     #[test]

@@ -54355,6 +54355,7 @@
           "createSuccess": "Verified hot backup saved ({databases} SQLite databases, {files} files).",
           "creating": "Creating snapshot…",
           "description": "Take a passphrase-encrypted, WAL-safe online snapshot of all native desktop SQLite stores (agent sessions, jobs, workflows, environments, task workspaces, file shares, and plugin databases). Rebuildable vector caches are excluded. Distinct from portable .cbk packages.",
+          "lastVerifyFailedSummary": "Last integrity check found issues: {failed} root(s) failed ({checks} checks passed).",
           "lastVerifySummary": "Last integrity check passed: {checks} checks across {files} files.",
           "passphraseLabel": "Snapshot passphrase",
           "passphrasePlaceholder": "At least 8 characters (required for restore)",
@@ -54367,6 +54368,8 @@
           "title": "Whole-machine SQLite hot backup",
           "verifyButton": "Verify databases",
           "verifyFailed": "SQLite integrity check failed: {error}",
+          "verifyPartial": "Integrity check reported failures in {failed} root(s) ({passed} checks passed): {detail}",
+          "verifyPartialUnknown": "SQLite integrity check reported errors",
           "verifySuccess": "All desktop SQLite databases passed integrity check ({checks} checks, {files} files).",
           "verifying": "Verifying…"
         },

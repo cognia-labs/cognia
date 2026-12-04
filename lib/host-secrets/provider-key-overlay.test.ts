@@ -13,7 +13,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 afterEach(() => replaceHostProviderKeys([]))
 
 function deps(answers: Array<Array<[string, string]> | Error>) {
-  let onChange: (() => void) | null = null
+  let onChange: ((reason?: "changed" | "revoked") => void) | null = null
   const unsubscribe = jest.fn()
   const log = jest.fn()
   const value: HostProviderKeyDeps = {
@@ -29,7 +29,12 @@ function deps(answers: Array<Array<[string, string]> | Error>) {
     },
     log,
   }
-  return { value, unsubscribe, log, change: () => onChange?.() }
+  return {
+    value,
+    unsubscribe,
+    log,
+    change: (reason?: "changed" | "revoked") => onChange?.(reason),
+  }
 }
 
 describe("host provider key overlay", () => {
@@ -90,5 +95,17 @@ describe("host provider key overlay", () => {
     // Teardown removes the gate with the keys.
     remoteActive = true
     expect(hostProviderKey("deepseek")).toBeUndefined()
+  })
+
+  it("clears cached sealed keys fail-closed if reload fails after a device revocation (F29)", async () => {
+    const harness = deps([[["deepseek", "sk-revoked-device"]], new Error("store unavailable")])
+    const { ready, stop } = installHostProviderKeys(harness.value)
+    await ready
+    expect(hostProviderKey("deepseek")).toBe("sk-revoked-device")
+
+    harness.change("revoked")
+    await flush()
+    expect(hostProviderKey("deepseek")).toBeUndefined()
+    stop()
   })
 })

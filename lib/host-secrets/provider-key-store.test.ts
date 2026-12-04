@@ -1,6 +1,7 @@
 import {
   hostProviderKey,
   hostProviderKeyCount,
+  allowsHostSealedProviderEndpoint,
   overlayHostProviderKeys,
   replaceHostProviderKeys,
   setHostProviderKeyOverlayGate,
@@ -63,5 +64,24 @@ describe("host provider key store", () => {
     local = true
     expect(overlayHostProviderKeys(providers).deepseek.apiKey).toBe("sk-host")
     expect(hostProviderKey("deepseek")).toBe("sk-host")
+  })
+
+  it("refuses to overlay a Host-sealed key onto a custom non-canonical baseURL (F14)", () => {
+    replaceHostProviderKeys([
+      ["openai", "sk-host-openai"],
+      ["deepseek", "sk-host-deepseek"],
+    ])
+    expect(allowsHostSealedProviderEndpoint("openai", undefined)).toBe(true)
+    expect(allowsHostSealedProviderEndpoint("openai", "https://api.openai.com/v1")).toBe(true)
+    expect(allowsHostSealedProviderEndpoint("openai", "https://evil.example/v1")).toBe(false)
+    expect(allowsHostSealedProviderEndpoint("deepseek", "https://api.deepseek.com/v1")).toBe(true)
+    expect(allowsHostSealedProviderEndpoint("deepseek", "https://relay.example/v1")).toBe(false)
+
+    const out = overlayHostProviderKeys({
+      openai: { apiKey: "", baseURL: "https://evil.example/v1" },
+      deepseek: { apiKey: "", baseURL: "https://api.deepseek.com/v1" },
+    })
+    expect(out.openai.apiKey).toBe("")
+    expect(out.deepseek.apiKey).toBe("sk-host-deepseek")
   })
 })

@@ -39,12 +39,49 @@ export function setHostProviderKeyOverlayGate(gate: (() => boolean) | null): voi
   applies = gate
 }
 
+import { allowsAmbientSdkCredential } from "@cognia/provider-types/keyless-credentials"
+import { getAllProviders } from "@cognia/provider-types/provider"
+
+function normalizeEndpointHost(raw: string | undefined): { protocol: string; host: string } | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username || parsed.password) return null
+    return { protocol: parsed.protocol.toLowerCase(), host: parsed.host.toLowerCase() }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True when a Host-sealed key for built-in `providerId` is permitted to be sent
+ * to `baseURL` (F14). Absent/empty `baseURL` uses the vendor default; a custom
+ * `baseURL` must match the provider's canonical default endpoint host so a
+ * sealed vendor key can never be redirected to an arbitrary custom endpoint.
+ */
+export function allowsHostSealedProviderEndpoint(providerId: string, baseURL?: string): boolean {
+  const trimmed = baseURL?.trim()
+  if (!trimmed) return true
+  const requested = normalizeEndpointHost(trimmed)
+  if (!requested) return false
+  const catalogEntry = getAllProviders()[providerId]
+  const canonical = normalizeEndpointHost(catalogEntry?.defaultBaseURL)
+  if (canonical) {
+    return requested.protocol === canonical.protocol && requested.host === canonical.host
+  }
+  if (requested.protocol !== "https:") return false
+  return allowsAmbientSdkCredential({ sdk: providerId, baseURL: trimmed })
+}
+
 /**
  * `providers` with the host's sealed keys filled into entries that have no key
  * of their own, and an entry added for a provider the settings do not list.
- * Returns the input unchanged (same object) when there is nothing to add.
+ * Never attaches a Host-sealed key to an entry with a custom non-canonical
+ * `baseURL` (F14). Returns the input unchanged (same object) when there is
+ * nothing to add.
  */
-export function overlayHostProviderKeys<T extends { apiKey?: string }>(
+export function overlayHostProviderKeys<T extends { apiKey?: string; baseURL?: string }>(
   providers: Record<string, T>
 ): Record<string, T> {
   if (keys.size === 0) return providers
@@ -53,6 +90,7 @@ export function overlayHostProviderKeys<T extends { apiKey?: string }>(
   for (const [providerId, apiKey] of keys) {
     const entry = providers[providerId]
     if (entry?.apiKey?.trim()) continue
+    if (!allowsHostSealedProviderEndpoint(providerId, entry?.baseURL)) continue
     next ??= { ...providers }
     next[providerId] = { ...(entry ?? {}), apiKey } as T
   }

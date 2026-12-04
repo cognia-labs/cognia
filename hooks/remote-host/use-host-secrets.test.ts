@@ -45,3 +45,29 @@ it("says why a read failed and keeps the newest host's answer", async () => {
   rerender({ id: "broken" })
   await waitFor(() => expect(result.current.error).toBe("no route"))
 })
+
+it("clears the previous host's entries immediately when switching hostId (F13)", async () => {
+  let resolveSecond: ((entries: HostSecretEntry[]) => void) | null = null
+  const load = jest
+    .fn<Promise<HostSecretEntry[]>, [string]>()
+    .mockResolvedValueOnce([{ kind: "provider", name: "openai" }])
+    .mockImplementationOnce(
+      () =>
+        new Promise<HostSecretEntry[]>((resolve) => {
+          resolveSecond = resolve
+        })
+    )
+  const { result, rerender } = renderHook(({ hostId }) => useHostSecrets(hostId, { load }), {
+    initialProps: { hostId: "host-a" as string | null },
+  })
+  await waitFor(() =>
+    expect(result.current.entries).toEqual([{ kind: "provider", name: "openai" }])
+  )
+
+  rerender({ hostId: "host-b" })
+  // Previous host's entries must clear immediately before host-b resolves.
+  expect(result.current.entries).toBeNull()
+
+  resolveSecond!([{ kind: "git", name: "github.com" }])
+  await waitFor(() => expect(result.current.entries).toEqual([{ kind: "git", name: "github.com" }]))
+})

@@ -19,11 +19,22 @@ export interface DesktopHotBackupRestoreResult {
   readOnlySmoke: boolean
 }
 
+export interface DesktopRootVerificationResult {
+  label: string
+  directory: string
+  ok: boolean
+  fileCount: number
+  sqliteIntegrity: boolean
+  checks: string[]
+  error?: string | null
+}
+
 export interface DesktopDataVerificationResult {
   dataDirectory: string
   fileCount: number
   sqliteIntegrity: boolean
   checks: string[]
+  rootResults?: DesktopRootVerificationResult[]
 }
 
 export const DESKTOP_HOT_BACKUP_EXTENSION = "cgdh"

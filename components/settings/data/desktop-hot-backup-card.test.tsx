@@ -120,4 +120,41 @@ describe("DesktopHotBackupCard", () => {
       expect(mockToastSuccess).toHaveBeenCalledWith(expect.stringContaining("restoreSuccess"))
     })
   })
+
+  it("reports partial or failed root integrity instead of success (F27)", async () => {
+    const user = userEvent.setup()
+    mockVerify.mockResolvedValueOnce({
+      dataDirectory: "/data",
+      fileCount: 4,
+      sqliteIntegrity: false,
+      checks: ["jobs.sqlite: SQLite header + integrity_check"],
+      rootResults: [
+        {
+          label: "primary",
+          directory: "/data",
+          ok: true,
+          fileCount: 4,
+          sqliteIntegrity: true,
+          checks: ["jobs.sqlite: SQLite header + integrity_check"],
+        },
+        {
+          label: "shared-cognia",
+          directory: "/shared/cognia",
+          ok: false,
+          fileCount: 0,
+          sqliteIntegrity: false,
+          checks: [],
+          error: "scheduler_metadata.sqlite: corrupt database",
+        },
+      ],
+    })
+
+    render(<DesktopHotBackupCard />)
+    await user.click(screen.getByRole("button", { name: /verifyButton/i }))
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining("verifyPartial"))
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+      expect(screen.getByText(/lastVerifyFailedSummary/)).toBeInTheDocument()
+    })
+  })
 })

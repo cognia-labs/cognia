@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import {
   makeWrappedEmit,
   envelopeEmitterParams,
+  providerCredentialsDigest,
   restartReason,
   createSessionSendQueue,
   routeSendIntoLiveLoop,
@@ -1044,4 +1045,43 @@ test("R2: forwarded hook content carries the Host owner's attempt", () => {
   )
   emit({ type: "event", sessionId: "s1", event: { type: "assistant" } })
   assert.equal(frames[0]!.attemptId, "attempt")
+})
+
+test("restartReason: rotating, changing, or clearing providerCredentials forces a restart (F28)", () => {
+  const existing = {
+    multiTurn: true,
+    q: { active: false },
+    sendOptions: {
+      provider: "openai",
+      providerCredentials: { apiKey: "sk-old", baseURL: "https://api.openai.com/v1" },
+    },
+  }
+  assert.equal(
+    restartReason(existing, {
+      provider: "openai",
+      providerCredentials: { apiKey: "sk-old", baseURL: "https://api.openai.com/v1" },
+    }),
+    null,
+    "identical credentials keep the retained session"
+  )
+  assert.equal(
+    restartReason(existing, {
+      provider: "openai",
+      providerCredentials: { apiKey: "sk-new", baseURL: "https://api.openai.com/v1" },
+    }),
+    "provider credentials changed",
+    "rotated API key forces a session respawn"
+  )
+  assert.equal(
+    restartReason(existing, { provider: "openai" }),
+    "provider credentials changed",
+    "deleted/absent credentials must not reuse previous turn credentials"
+  )
+  assert.equal(
+    providerCredentialsDigest({ providerCredentials: { apiKey: "sk-secret" } }).includes(
+      "sk-secret"
+    ),
+    false,
+    "digest must never contain raw secret values"
+  )
 })

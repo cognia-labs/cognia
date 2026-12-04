@@ -22,7 +22,7 @@
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { KeyRoundIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react"
 import { useFormatter, useTranslations } from "next-intl"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -137,9 +137,23 @@ export function HostSecretsSection({
   const [name, setName] = useState("")
   const [value, setValue] = useState("")
   const [busyKey, setBusyKey] = useState<string | null>(null)
-  /** The action waiting on a person at the host. */
-  const [awaiting, setAwaiting] = useState<{ run: () => Promise<void> } | null>(null)
+  /** The action waiting on a person at the host, bound to its target hostId. */
+  const [awaiting, setAwaiting] = useState<{ hostId: string; run: () => Promise<void> } | null>(
+    null
+  )
   const [confirming, setConfirming] = useState<HostSecretEntry | null>(null)
+  const activeHostIdRef = useRef<string | null>(hostId)
+
+  useEffect(() => {
+    activeHostIdRef.current = hostId
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear draft, confirmations and pending lease on host switch (F13)
+    setKind("provider")
+    setName("")
+    setValue("")
+    setBusyKey(null)
+    setAwaiting(null)
+    setConfirming(null)
+  }, [hostId])
 
   const labelOf = (entry: Pick<HostSecretEntry, "kind" | "name">) =>
     entry.kind === "provider"
@@ -158,30 +172,41 @@ export function HostSecretsSection({
     return when ? t("setByHost", { when, host }) : t("setByHostUndated", { host })
   }
 
-  const withLease = async (key: string, act: (adminLease: string) => Promise<void>) => {
+  const withLease = async (
+    targetHostId: string,
+    key: string,
+    act: (adminLease: string) => Promise<void>
+  ) => {
+    if (activeHostIdRef.current !== targetHostId) return
     setBusyKey(key)
     try {
       const token = await lease.acquire()
+      if (activeHostIdRef.current !== targetHostId) return
       if (!token) {
-        setAwaiting({ run: () => withLease(key, act) })
+        setAwaiting({ hostId: targetHostId, run: () => withLease(targetHostId, key, act) })
         return
       }
       setAwaiting(null)
       await act(token)
     } catch (cause) {
-      toast.error(message(cause))
+      if (activeHostIdRef.current === targetHostId) toast.error(message(cause))
     } finally {
-      setBusyKey(null)
-      await reload()
+      if (activeHostIdRef.current === targetHostId) {
+        setBusyKey(null)
+        await reload()
+      }
     }
   }
 
   const seal = () => {
     if (!hostId) return
+    const targetHostId = hostId
+    const targetHostName = host
     const write = { kind, name, value }
-    return withLease("seal", async (adminLease) => {
-      const saved = await set(hostId, write, adminLease)
-      toast.success(t("saved", { name: labelOf(saved), host }))
+    return withLease(targetHostId, "seal", async (adminLease) => {
+      const saved = await set(targetHostId, write, adminLease)
+      if (activeHostIdRef.current !== targetHostId) return
+      toast.success(t("saved", { name: labelOf(saved), host: targetHostName }))
       setValue("")
       setName("")
     })
@@ -190,9 +215,12 @@ export function HostSecretsSection({
   const removeNow = (entry: HostSecretEntry) => {
     setConfirming(null)
     if (!hostId) return
-    return withLease(`${entry.kind}:${entry.name}`, async (adminLease) => {
-      await remove(hostId, entry, adminLease)
-      toast.success(t("removed", { name: labelOf(entry), host }))
+    const targetHostId = hostId
+    const targetHostName = host
+    return withLease(targetHostId, `${entry.kind}:${entry.name}`, async (adminLease) => {
+      await remove(targetHostId, entry, adminLease)
+      if (activeHostIdRef.current !== targetHostId) return
+      toast.success(t("removed", { name: labelOf(entry), host: targetHostName }))
     })
   }
 
@@ -225,7 +253,7 @@ export function HostSecretsSection({
           </Alert>
         ) : null}
 
-        {awaiting ? (
+        {awaiting && awaiting.hostId === hostId ? (
           <Alert data-testid="host-secrets-consent">
             <ShieldAlertIcon className="size-4" />
             <AlertTitle>{tc("title", { host })}</AlertTitle>

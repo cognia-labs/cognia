@@ -71,6 +71,7 @@
       "createSuccess": "已完成校验并保存整机热备（{databases} 个 SQLite 数据库，{files} 个文件）。",
       "creating": "正在生成热备快照…",
       "description": "对桌面端全部原生 SQLite 强状态库（Agent 会话、后台任务、工作流镜像、运行环境、任务工作区、文件共享与插件数据库）执行 WAL 安全在线热快照并使用口令加密；自动排除可重建的向量缓存库。与便携 .cbk 备份包相互独立。",
+      "lastVerifyFailedSummary": "上次完整性校验发现异常：{failed} 个目录未通过（已通过 {checks} 项检查）。",
       "lastVerifySummary": "上次完整性校验通过：共 {checks} 项检查，覆盖 {files} 个文件。",
       "passphraseLabel": "快照加密口令",
       "passphrasePlaceholder": "至少 8 位字符（恢复时必须提供）",
@@ -83,6 +84,8 @@
       "title": "桌面整机 SQLite 热备与灾备迁移",
       "verifyButton": "校验本地数据库",
       "verifyFailed": "SQLite 完整性校验失败：{error}",
+      "verifyPartial": "完整性校验在 {failed} 个目录发现失败（已通过 {passed} 项检查）：{detail}",
+      "verifyPartialUnknown": "SQLite 完整性校验未通过",
       "verifySuccess": "全部桌面 SQLite 数据库通过完整性校验（{checks} 项检查，{files} 个文件）。",
       "verifying": "正在校验…"
     },

@@ -90,12 +90,29 @@ export function DesktopHotBackupCard() {
     try {
       const result = await verifyDesktopDataDirectory()
       setLastVerification(result)
-      toast.success(
-        t("verifySuccess", {
-          checks: result.checks.length,
-          files: result.fileCount,
-        })
-      )
+      const failedRoots = (result.rootResults ?? []).filter((root) => !root.ok)
+      if (!result.sqliteIntegrity || failedRoots.length > 0) {
+        const detail =
+          failedRoots.length > 0
+            ? failedRoots
+                .map((root) => (root.error ? `${root.label}: ${root.error}` : root.label))
+                .join("; ")
+            : t("verifyPartialUnknown")
+        toast.error(
+          t("verifyPartial", {
+            passed: result.checks.length,
+            failed: failedRoots.length || 1,
+            detail,
+          })
+        )
+      } else {
+        toast.success(
+          t("verifySuccess", {
+            checks: result.checks.length,
+            files: result.fileCount,
+          })
+        )
+      }
     } catch (error) {
       toast.error(
         t("verifyFailed", { error: error instanceof Error ? error.message : String(error) })
@@ -136,11 +153,24 @@ export function DesktopHotBackupCard() {
       </div>
 
       {lastVerification && (
-        <p className="text-xs text-muted-foreground">
-          {t("lastVerifySummary", {
-            checks: lastVerification.checks.length,
-            files: lastVerification.fileCount,
-          })}
+        <p
+          className={
+            !lastVerification.sqliteIntegrity ||
+            (lastVerification.rootResults ?? []).some((root) => !root.ok)
+              ? "text-xs text-destructive"
+              : "text-xs text-muted-foreground"
+          }
+        >
+          {!lastVerification.sqliteIntegrity ||
+          (lastVerification.rootResults ?? []).some((root) => !root.ok)
+            ? t("lastVerifyFailedSummary", {
+                checks: lastVerification.checks.length,
+                failed: (lastVerification.rootResults ?? []).filter((root) => !root.ok).length || 1,
+              })
+            : t("lastVerifySummary", {
+                checks: lastVerification.checks.length,
+                files: lastVerification.fileCount,
+              })}
         </p>
       )}
 

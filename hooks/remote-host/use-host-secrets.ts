@@ -12,11 +12,18 @@ export interface UseHostSecretsResult {
   reload: () => Promise<void>
 }
 
+interface HostSecretsState {
+  hostId: string | null
+  entries: HostSecretEntry[] | null
+  error: string | null
+}
+
 /**
  * The secrets one host keeps, by name (ADR-0224 A6). Read on mount, on host
  * change and after the panel writes; never polled, because the list only
  * changes when someone acts. `enabled: false` (a host too old to answer)
- * reads nothing.
+ * reads nothing. State is bound to `hostId` so switching hosts never renders
+ * the previous host's entries while the new host is still loading (F13).
  */
 export function useHostSecrets(
   hostId: string | null,
@@ -24,8 +31,11 @@ export function useHostSecrets(
 ): UseHostSecretsResult {
   const load = options.load ?? listHostSecrets
   const enabled = options.enabled ?? true
-  const [entries, setEntries] = useState<HostSecretEntry[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [state, setState] = useState<HostSecretsState>({
+    hostId,
+    entries: null,
+    error: null,
+  })
   // Only the newest read may land: a slow read for the previous host must not
   // overwrite the current one.
   const generation = useRef(0)
@@ -33,24 +43,31 @@ export function useHostSecrets(
   const reload = useCallback(async () => {
     const ticket = ++generation.current
     if (!hostId || !enabled) {
-      setEntries(null)
+      setState({ hostId, entries: null, error: null })
       return
     }
     try {
       const next = await load(hostId)
       if (ticket !== generation.current) return
-      setEntries(next)
-      setError(null)
+      setState({ hostId, entries: next, error: null })
     } catch (cause) {
       if (ticket !== generation.current) return
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setState((prev) => ({
+        hostId,
+        entries: prev.hostId === hostId ? prev.entries : null,
+        error: cause instanceof Error ? cause.message : String(cause),
+      }))
     }
   }, [enabled, hostId, load])
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the read on mount; its results land after the await
     void reload()
   }, [reload])
 
-  return { entries, error, reload }
+  const isCurrent = enabled && hostId !== null && state.hostId === hostId
+  return {
+    entries: isCurrent ? state.entries : null,
+    error: isCurrent ? state.error : null,
+    reload,
+  }
 }

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { requestMigrationLease } from "@/lib/remote-host/migration/service"
 import { HostConsentRequiredError, type HostAdminLease } from "@/lib/tauri/admin-lease"
@@ -41,29 +41,40 @@ export function useMigrationLease(
   const request = deps.request ?? requestMigrationLease
   const now = deps.now ?? Date.now
   const lease = useRef<{ hostId: string; value: HostAdminLease } | null>(null)
+  const activeHostRef = useRef<string | null>(hostId)
   const [awaitingConsent, setAwaitingConsent] = useState<{ code: string | null } | null>(null)
   const [requesting, setRequesting] = useState(false)
 
+  useEffect(() => {
+    activeHostRef.current = hostId
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- invalidate prior host consent prompt on host switch (F13)
+    setAwaitingConsent(null)
+    setRequesting(false)
+  }, [hostId])
+
   const acquire = useCallback(async (): Promise<string | null> => {
     if (!hostId) throw new Error("no remote host is selected")
+    const targetHostId = hostId
     const current = lease.current
-    if (current?.hostId === hostId && current.value.expiresAt - now() > LEASE_MARGIN_MS) {
+    if (current?.hostId === targetHostId && current.value.expiresAt - now() > LEASE_MARGIN_MS) {
       return current.value.token
     }
     setRequesting(true)
     try {
-      const value = await request(hostId)
-      lease.current = { hostId, value }
+      const value = await request(targetHostId)
+      if (activeHostRef.current !== targetHostId) return null
+      lease.current = { hostId: targetHostId, value }
       setAwaitingConsent(null)
       return value.token
     } catch (error) {
+      if (activeHostRef.current !== targetHostId) return null
       if (error instanceof HostConsentRequiredError) {
         setAwaitingConsent({ code: error.consentCode })
         return null
       }
       throw error
     } finally {
-      setRequesting(false)
+      if (activeHostRef.current === targetHostId) setRequesting(false)
     }
   }, [hostId, now, request])
 

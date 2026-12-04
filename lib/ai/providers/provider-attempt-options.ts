@@ -21,6 +21,7 @@ import {
 } from "@/lib/ai/model-options"
 import { getModelContextWindow } from "@/lib/usage/context-usage"
 import { DEFAULT_COMPRESSION_SETTINGS } from "@cognia/agent-config-types/compression"
+import { allowsHostSealedProviderEndpoint } from "@/lib/host-secrets/provider-key-store"
 import { hasOwnKey, isRemoteHostKeyedProvider } from "@/lib/host-secrets/remote-host-keys"
 import {
   EFFORT_TO_BUDGET,
@@ -395,9 +396,11 @@ export async function resolveProviderAttemptOptions(
   // and its endpoint; the Host fills the key (`fill_host_provider_key`), which
   // never comes here. The placeholder only lets the resolver answer with the
   // endpoint, and is removed below before anything is sent.
+  const localProviderConfig = appSettings.providerSettings?.[providerId]
   const hostKeyed =
     isRemoteHostKeyedProvider(providerId) &&
-    !hasOwnKey(appSettings.providerSettings?.[providerId]) &&
+    !hasOwnKey(localProviderConfig) &&
+    allowsHostSealedProviderEndpoint(providerId, localProviderConfig?.baseURL) &&
     !appSettings.customProviders?.some((provider) => provider.id === providerId) &&
     !preferSubscriptionAccount
   const resolvableProviderSettings = hostKeyed

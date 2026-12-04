@@ -3,6 +3,7 @@ import {
   runtimeSurfaceDigest,
 } from "@cognia/agent-contracts/session-operations"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { createHash } from "node:crypto"
 import { assertSafeModelHistory } from "@cognia/content-safety"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type { HostSession, Emit, Frame, Log, TurnRef } from "./types.ts"
@@ -242,6 +243,18 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
   // permission ruleset, etc.) requires a clean restart so the loop rebuilds its
   // static prefix and `toolsCache`. Volatile `dynamicSystemPrompt` and
   // `dynamicTurnContext` are excluded from the digest and delivered per turn.
+  // Credentials changed or removed (F28): a retained multi-turn loop captures
+  // `sendOptions.providerCredentials` at startup. Compare a value-free SHA-256
+  // digest of the credential material so rotating an API key, switching an
+  // account, changing auth headers/endpoint, or deleting a sealed key forces a
+  // clean respawn instead of silently sending a new turn with stale credentials.
+  if (
+    options &&
+    existing.multiTurn === true &&
+    providerCredentialsDigest(options) !== providerCredentialsDigest(existing.sendOptions)
+  ) {
+    return "provider credentials changed"
+  }
   if (
     options &&
     existing.multiTurn === true &&
@@ -264,6 +277,35 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
     return "stale single-turn session"
   }
   return null
+}
+
+/**
+ * Value-free digest of the turn's provider credential tuple (F28). Returns
+ * `"none"` when no credentials were supplied so dropping credentials (e.g.
+ * after key deletion or revocation) is distinguishable from retaining them.
+ */
+export function providerCredentialsDigest(options: SendOptions | undefined): string {
+  const creds = options?.providerCredentials
+  if (!creds) return "none"
+  const headers = creds.headers
+    ? Object.entries(creds.headers).sort(([a], [b]) => a.localeCompare(b))
+    : undefined
+  const canonical = JSON.stringify({
+    apiKey: creds.apiKey ?? null,
+    baseURL: creds.baseURL ?? null,
+    protocol: creds.protocol ?? null,
+    apiFlavor: creds.apiFlavor ?? null,
+    headers: headers ?? null,
+    bedrockAuthMode: creds.bedrockAuthMode ?? null,
+    region: creds.region ?? null,
+    accessKeyId: creds.accessKeyId ?? null,
+    secretAccessKey: creds.secretAccessKey ?? null,
+    sessionToken: creds.sessionToken ?? null,
+    profile: creds.profile ?? null,
+    roleArn: creds.roleArn ?? null,
+    roleSessionName: creds.roleSessionName ?? null,
+  })
+  return createHash("sha256").update(canonical).digest("hex")
 }
 
 /** The turn's tool presentation; an absent composition is `native`. */

@@ -338,7 +338,7 @@ fn converge_device_cleanup(
             log::warn!("revoked device {device_id}: signaling cleanup failed, retry owed: {error}");
             first_error.get_or_insert(error);
         }
-        forget_device_secrets(device_id);
+        forget_device_secrets_and_notify(context, device_id);
         forget_device_push_tokens(context, device_id);
     }
     if let Err(error) = super::signaling::refresh_installed_hub() {
@@ -493,7 +493,7 @@ pub fn forget(
     if let Err(error) = clear_signaling_registration(device_id) {
         log::warn!("forgotten device {device_id}: {error}");
     }
-    forget_device_secrets(device_id);
+    forget_device_secrets_and_notify(context, device_id);
     forget_device_push_tokens(context, device_id);
 
     // ── 3. Renderer mirror ──────────────────────────────────────────────────
@@ -589,6 +589,9 @@ pub const LIFECYCLE_EVENT: &str = "security://device-lifecycle";
 /// Renderer-facing mirror of the same transition.
 pub const RENDERER_LIFECYCLE_EVENT: &str = "companion://device-lifecycle";
 
+/// Host secret invalidation event emitted when revocation removes host secrets (F29).
+pub const SECRETS_CHANGED_EVENT: &str = "host://secrets-changed";
+
 /// Drop the device's signaling registration and its Host-side signing key.
 ///
 /// Lifted out of `api.rs` so both callers get it; the HTTP handler now goes
@@ -602,21 +605,58 @@ pub const RENDERER_LIFECYCLE_EVENT: &str = "companion://device-lifecycle";
 /// is logged, the undeleted entries stay indexed under the device, and the
 /// next revoke sweep (or "Secrets on this host") still finds them. Suspension
 /// keeps them, because resume brings the same device back.
-pub fn forget_device_secrets(device_id: &str) {
+fn forget_device_secrets_inner(
+    device_id: &str,
+) -> Vec<(cognia_secrets::host_secrets::HostSecretKind, String)> {
     match cognia_secrets::host_secrets::forget_device(device_id) {
-        Ok(removed) if removed.is_empty() => {}
-        Ok(removed) => log::info!(
-            "revoked device {device_id}: removed {} host secret(s): {}",
-            removed.len(),
+        Ok(removed) if removed.is_empty() => Vec::new(),
+        Ok(removed) => {
+            log::info!(
+                "revoked device {device_id}: removed {} host secret(s): {}",
+                removed.len(),
+                removed
+                    .iter()
+                    .map(|(kind, name)| format!("{}/{name}", kind.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             removed
-                .iter()
-                .map(|(kind, name)| format!("{}/{name}", kind.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Err(error) => log::error!(
-            "revoked device {device_id}: its host secrets could not all be removed: {error}"
-        ),
+        }
+        Err(error) => {
+            log::error!(
+                "revoked device {device_id}: its host secrets could not all be removed: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+pub fn forget_device_secrets(device_id: &str) {
+    let _ = forget_device_secrets_inner(device_id);
+}
+
+/// Remove a revoked/forgotten device's host secrets and notify listeners on
+/// `host://secrets-changed` so in-memory provider key overlays invalidate
+/// immediately (F29). Payload carries only metadata (kind/name), never values.
+fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str) {
+    let removed = forget_device_secrets_inner(device_id);
+    if removed.is_empty() {
+        return;
+    }
+    let entries: Vec<serde_json::Value> = removed
+        .iter()
+        .map(|(kind, name)| json!({ "kind": kind.as_str(), "name": name }))
+        .collect();
+    let payload = json!({
+        "action": "revoked",
+        "deviceId": device_id,
+        "removed": entries,
+    });
+    if let Some(bus) = context.event_bus.as_ref() {
+        bus.publish(SECRETS_CHANGED_EVENT.to_string(), payload.clone());
+    }
+    if let Some(renderer) = context.renderer.as_ref() {
+        renderer.emit(SECRETS_CHANGED_EVENT, payload);
     }
 }
 
@@ -1727,5 +1767,70 @@ mod tests {
         );
         assert_eq!(push_standing_of(&[DeviceLifecycleState::Revoked]), PushStanding::Gone);
         assert_eq!(push_standing_of(&[]), PushStanding::Gone);
+    }
+
+    #[test]
+    fn revoking_a_device_with_host_secrets_emits_secrets_changed_on_bus_and_renderer() {
+        use cognia_secrets::host_secrets::{self, HostSecretKind, SecretWriter};
+        let _scope = store_scope();
+        let _store = store_with_owners(&["owner-1", "phone-rev"]);
+
+        host_secrets::set(
+            HostSecretKind::Provider,
+            "deepseek-f29",
+            "sk-revoked-test",
+            Some(SecretWriter {
+                device_id: "phone-rev".into(),
+                label: Some("Phone".into()),
+            }),
+            1_000,
+        )
+        .expect("seal provider key");
+
+        let bus = EventBus::new();
+        let mut rx = match bus.subscribe(None, NOW.saturating_mul(1_000)) {
+            super::super::event_bus::SubscribeResult::Ok { receiver, .. } => receiver,
+            _ => panic!("a fresh bus must accept a subscriber"),
+        };
+        let renderer = Arc::new(RecordingRenderer::default());
+        let ctx = LifecycleContext {
+            deny_list: Some(Arc::new(DenyList::new())),
+            event_bus: Some(bus),
+            renderer: Some(renderer.clone()),
+            push_tokens: None,
+        };
+        apply(
+            &ctx,
+            &LifecycleActor::owner_device(TENANT, "owner-1"),
+            "phone-rev",
+            LifecycleAction::Revoke,
+        )
+        .expect("revoke phone");
+
+        assert!(
+            host_secrets::get(HostSecretKind::Provider, "deepseek-f29")
+                .expect("get after revoke")
+                .is_none()
+        );
+        let renderer_events = renderer.emitted.lock();
+        let secrets_event = renderer_events
+            .iter()
+            .find(|(event, _)| event == SECRETS_CHANGED_EVENT)
+            .expect("renderer must receive host://secrets-changed");
+        assert_eq!(secrets_event.1["action"], "revoked");
+        assert_eq!(secrets_event.1["deviceId"], "phone-rev");
+        assert!(!secrets_event.1.to_string().contains("sk-revoked-test"));
+
+        let mut saw_bus_secrets_changed = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.event_type == SECRETS_CHANGED_EVENT {
+                saw_bus_secrets_changed = true;
+                assert!(!frame.payload.to_string().contains("sk-revoked-test"));
+            }
+        }
+        assert!(
+            saw_bus_secrets_changed,
+            "event bus must receive host://secrets-changed"
+        );
     }
 }

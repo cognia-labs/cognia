@@ -92,12 +92,28 @@ pub struct RestoreResult {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RootVerificationResult {
+    pub label: String,
+    pub directory: PathBuf,
+    pub ok: bool,
+    pub file_count: usize,
+    pub sqlite_integrity: bool,
+    #[serde(default)]
+    pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerificationResult {
     pub data_directory: PathBuf,
     pub file_count: usize,
     pub sqlite_integrity: bool,
     #[serde(default)]
     pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_results: Vec<RootVerificationResult>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -807,6 +823,7 @@ fn verify_data_directory_with_verifier(
         file_count,
         sqlite_integrity: true,
         checks,
+        root_results: Vec::new(),
     })
 }
 
@@ -1223,7 +1240,7 @@ fn sqlite_integrity_smoke(root: &Path, mode: VerifyMode) -> Result<Vec<String>, 
             && !is_sqlite_sidecar(path)
             && !is_rebuildable_sqlite(path)
             && !is_brain_binary(root, path)
-            && is_sqlite_database(path)?
+            && (has_sqlite_extension(path) || is_sqlite_database(path)?)
         {
             databases.push(path.to_owned());
         }
@@ -1414,6 +1431,12 @@ fn is_sqlite_database(path: &Path) -> Result<bool, String> {
         .read(&mut header)
         .map_err(|error| format!("inspect file header: {error}"))?;
     Ok(read == header.len() && &header == b"SQLite format 3\0")
+}
+
+fn has_sqlite_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite") || ext.eq_ignore_ascii_case("sqlite3"))
 }
 
 fn is_sqlite_sidecar(path: &Path) -> bool {
@@ -1710,6 +1733,56 @@ fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
+/// Verify the primary desktop data root plus every extra shared root without
+/// silently dropping verification failures from extra roots (F27).
+pub async fn verify_desktop_roots(
+    primary: &Path,
+    extra: &[(&str, PathBuf)],
+) -> Result<VerificationResult, String> {
+    let mut combined = verify_desktop_data_directory(primary).await?;
+    let mut root_results = vec![RootVerificationResult {
+        label: "primary".to_string(),
+        directory: primary.to_path_buf(),
+        ok: combined.sqlite_integrity,
+        file_count: combined.file_count,
+        sqlite_integrity: combined.sqlite_integrity,
+        checks: combined.checks.clone(),
+        error: None,
+    }];
+    for (label, extra_root) in extra {
+        match verify_desktop_data_directory(extra_root).await {
+            Ok(extra_result) => {
+                combined.file_count = combined.file_count.saturating_add(extra_result.file_count);
+                combined.sqlite_integrity &= extra_result.sqlite_integrity;
+                combined.checks.extend(extra_result.checks.clone());
+                root_results.push(RootVerificationResult {
+                    label: (*label).to_string(),
+                    directory: extra_root.clone(),
+                    ok: extra_result.sqlite_integrity,
+                    file_count: extra_result.file_count,
+                    sqlite_integrity: extra_result.sqlite_integrity,
+                    checks: extra_result.checks,
+                    error: None,
+                });
+            }
+            Err(error) => {
+                combined.sqlite_integrity = false;
+                root_results.push(RootVerificationResult {
+                    label: (*label).to_string(),
+                    directory: extra_root.clone(),
+                    ok: false,
+                    file_count: 0,
+                    sqlite_integrity: false,
+                    checks: Vec::new(),
+                    error: Some(error),
+                });
+            }
+        }
+    }
+    combined.root_results = root_results;
+    Ok(combined)
+}
+
 #[cfg(feature = "tauri-host")]
 pub mod commands {
     //! Desktop `#[tauri::command]` surface for whole-machine SQLite hot
@@ -1778,15 +1851,7 @@ pub mod commands {
             return verify_desktop_data_directory(Path::new(&target)).await;
         }
         let (primary, extra) = desktop_roots(&app)?;
-        let mut combined = verify_desktop_data_directory(&primary).await?;
-        for (_, extra_root) in extra {
-            if let Ok(extra_result) = verify_desktop_data_directory(&extra_root).await {
-                combined.file_count = combined.file_count.saturating_add(extra_result.file_count);
-                combined.sqlite_integrity &= extra_result.sqlite_integrity;
-                combined.checks.extend(extra_result.checks);
-            }
-        }
-        Ok(combined)
+        verify_desktop_roots(&primary, &extra).await
     }
 }
 
@@ -2839,5 +2904,29 @@ mod tests {
         let verify = verify_desktop_data_directory(&restored_dir).await.unwrap();
         assert!(verify.sqlite_integrity);
         assert_eq!(verify.file_count, 8);
+    }
+
+    #[tokio::test]
+    async fn verify_desktop_roots_reports_corrupt_extra_shared_root_instead_of_ignoring_it() {
+        let primary = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(primary.path().join("companion_security.sqlite")).unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);").unwrap();
+        drop(conn);
+        // Corrupt sqlite file inside the extra shared directory (e.g. scheduler_metadata.sqlite)
+        fs::write(extra.path().join("scheduler_metadata.sqlite"), b"not a valid sqlite database").unwrap();
+
+        let report = verify_desktop_roots(
+            primary.path(),
+            &[("shared-cognia", extra.path().to_path_buf())],
+        )
+        .await
+        .unwrap();
+        assert!(!report.sqlite_integrity, "extra root corruption must fail overall integrity");
+        assert_eq!(report.root_results.len(), 2);
+        assert!(report.root_results[0].ok);
+        assert_eq!(report.root_results[1].label, "shared-cognia");
+        assert!(!report.root_results[1].ok);
+        assert!(report.root_results[1].error.as_deref().is_some_and(|e| !e.is_empty()));
     }
 }

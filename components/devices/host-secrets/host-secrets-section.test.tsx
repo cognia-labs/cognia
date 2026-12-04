@@ -193,4 +193,39 @@ describe("HostSecretsSection on the /pair Host this app is connected to", () => 
     // Written by this phone's pairing, so it reads as this device's.
     expect(screen.getByTestId("host-secret-provider:custom-x")).toHaveTextContent("by this device")
   })
+
+  it("resets draft inputs and pending consent when switching to another host (F13)", async () => {
+    const user = userEvent.setup()
+    useRemoteHostStore.setState({ hosts: [] } as never)
+    const hostA = {
+      ...paired,
+      ref: "companion:host-a",
+      label: "Host A",
+    } as unknown as DeviceRow
+    const hostB = {
+      ...paired,
+      ref: "companion:host-b",
+      label: "Host B",
+    } as unknown as DeviceRow
+
+    const load = jest.fn(async (id: string) =>
+      id === "companion:host-a" ? [{ kind: "git" as const, name: "github.com" }] : []
+    )
+    const set = jest.fn(async (_id: string, write: { kind: "provider" | "git"; name: string }) => ({
+      kind: write.kind,
+      name: write.name,
+    }))
+    const { rerender } = render(
+      <HostSecretsSection row={hostA} deps={{ requestLease: async () => lease, load, set }} />
+    )
+    await screen.findByTestId("host-secrets-list")
+    await user.type(screen.getByTestId("host-secret-value"), "sk-draft-for-host-a")
+    expect(screen.getByTestId("host-secret-value")).toHaveValue("sk-draft-for-host-a")
+
+    rerender(
+      <HostSecretsSection row={hostB} deps={{ requestLease: async () => lease, load, set }} />
+    )
+    await waitFor(() => expect(screen.getByTestId("host-secret-value")).toHaveValue(""))
+    expect(screen.queryByTestId("host-secret-git:github.com")).toBeNull()
+  })
 })

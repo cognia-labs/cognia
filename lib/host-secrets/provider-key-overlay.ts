@@ -35,8 +35,14 @@ export {
 
 /** The event the host publishes after any host secret changes. */
 export const HOST_SECRETS_CHANGED_EVENT = "host://secrets-changed"
+/** Bus event emitted when a paired device lifecycle state changes (F29). */
+export const DEVICE_LIFECYCLE_BUS_EVENT = "security://device-lifecycle"
+/** Tauri renderer event emitted when a paired device lifecycle state changes (F29). */
+export const DEVICE_LIFECYCLE_RENDERER_EVENT = "companion://device-lifecycle"
 /** The host's own command returning the sealed provider keys. */
 export const HOST_PROVIDER_KEYS_LOAD = "host_provider_credentials_load"
+
+export type HostSecretChangeReason = "changed" | "revoked"
 
 interface LoadedKeys {
   keys: Array<{ providerId: string; apiKey: string }>
@@ -44,13 +50,21 @@ interface LoadedKeys {
 
 export interface HostProviderKeyDeps {
   load: () => Promise<LoadedKeys>
-  subscribe: (onChange: () => void) => Promise<() => void> | (() => void)
+  subscribe: (
+    onChange: (reason?: HostSecretChangeReason) => void
+  ) => Promise<() => void> | (() => void)
   log?: (level: "warn" | "error", message: string) => void
   /**
    * Whether the overlay may fill keys for the current runtime target. Absent,
    * it always may (a headless brain only ever runs its own turns).
    */
   applies?: () => boolean
+}
+
+function isRevocationPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false
+  const record = payload as Record<string, unknown>
+  return record.action === "revoke" || record.action === "revoked" || record.state === "revoked"
 }
 
 /** Where this process's keys come from, or null where there is no host store. */
@@ -63,7 +77,20 @@ export function defaultHostProviderKeyDeps(): HostProviderKeyDeps | null {
       },
       subscribe: async (onChange) => {
         const { transport } = await import("@/lib/tauri")
-        return transport.subscribe<unknown>(HOST_SECRETS_CHANGED_EVENT, () => onChange())
+        const stopSecrets = await transport.subscribe<unknown>(
+          HOST_SECRETS_CHANGED_EVENT,
+          (payload) => onChange(isRevocationPayload(payload) ? "revoked" : "changed")
+        )
+        const stopLifecycle = await transport.subscribe<unknown>(
+          DEVICE_LIFECYCLE_BUS_EVENT,
+          (payload) => {
+            if (isRevocationPayload(payload)) onChange("revoked")
+          }
+        )
+        return () => {
+          stopSecrets()
+          stopLifecycle()
+        }
       },
     }
   }
@@ -78,7 +105,16 @@ export function defaultHostProviderKeyDeps(): HostProviderKeyDeps | null {
       },
       subscribe: async (onChange) => {
         const { listen } = await import("@tauri-apps/api/event")
-        return listen(HOST_SECRETS_CHANGED_EVENT, () => onChange())
+        const stopSecrets = await listen(HOST_SECRETS_CHANGED_EVENT, (event) =>
+          onChange(isRevocationPayload(event.payload) ? "revoked" : "changed")
+        )
+        const stopLifecycle = await listen(DEVICE_LIFECYCLE_RENDERER_EVENT, (event) => {
+          if (isRevocationPayload(event.payload)) onChange("revoked")
+        })
+        return () => {
+          stopSecrets()
+          stopLifecycle()
+        }
       },
       // While this desktop drives a paired remote Host, chat turns run there
       // and their credentials are sent to it. Keys sealed on this machine are
@@ -117,12 +153,16 @@ export function installHostProviderKeys(deps: HostProviderKeyDeps): InstalledHos
   let unsubscribe: (() => void) | null = null
   const log = deps.log ?? ((level, message) => console[level](message))
 
-  const reload = () => {
+  const reload = (reason: HostSecretChangeReason = "changed") => {
     pending = pending.then(async () => {
       if (stopped) return
       try {
         await loadHostProviderKeys(deps)
       } catch (error) {
+        // On an explicit device revocation (F29), fail closed: clear cached
+        // keys rather than letting a revoked device's sealed key survive a
+        // reload error. Transient errors on routine loads keep the prior set.
+        if (reason === "revoked") replaceHostProviderKeys([])
         log(
           "warn",
           `host provider keys could not be loaded: ${error instanceof Error ? error.message : String(error)}`
@@ -133,8 +173,8 @@ export function installHostProviderKeys(deps: HostProviderKeyDeps): InstalledHos
   }
 
   setHostProviderKeyOverlayGate(deps.applies ?? null)
-  const ready = reload()
-  void Promise.resolve(deps.subscribe(() => void reload()))
+  const ready = reload("changed")
+  void Promise.resolve(deps.subscribe((reason) => void reload(reason ?? "changed")))
     .then((stop) => {
       if (stopped) stop()
       else unsubscribe = stop
