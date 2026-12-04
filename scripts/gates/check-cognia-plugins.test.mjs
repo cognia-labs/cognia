@@ -11,7 +11,7 @@ import {
   valueSha256,
 } from "../build/plugin-artifact-contract.mjs"
 import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
-import { pluginPinProblems } from "./check-cognia-plugins.mjs"
+import { mirroredPaths, pluginPinProblems, syncPluginMirror } from "./check-cognia-plugins.mjs"
 
 const KIT = "b".repeat(64)
 const PROFILE = {
@@ -102,4 +102,126 @@ test("a release for another kit or profile, or a malformed pin, is reported", (t
   assert.deepEqual(pluginPinProblems(root), [
     "No plugin release pin: integrations/cognia-plugins.json does not exist",
   ])
+})
+
+const GIT_IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+
+/** A git repository at `root` holding `files` (value null: absent), committed. */
+function repository(root, files, modes = {}) {
+  fs.mkdirSync(root, { recursive: true })
+  execFileSync("git", ["init", "--quiet", root])
+  for (const [name, text] of Object.entries(files)) {
+    if (text === null) continue
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+    fs.writeFileSync(path.join(root, name), text, { mode: modes[name] ?? 0o644 })
+  }
+  execFileSync("git", ["-C", root, "add", "-A"])
+  execFileSync("git", ["-C", root, ...GIT_IDENTITY, "commit", "--quiet", "-m", "fixture"])
+  return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+}
+
+/** The plugins repository at the pinned release, and a Host checkout carrying an older copy. */
+function mirrorFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-mirror-"))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const checkout = path.join(base, "cognia-plugins")
+  const revision = repository(
+    checkout,
+    {
+      "host-sync-paths.txt": "# taken over\nplugins/\nscripts/plugin/artifacts/produce.mjs\n",
+      "plugins/alpha/plugin.json": '{"id":"alpha","version":"2.0.0"}',
+      "plugins/alpha/run.sh": "#!/bin/sh\n",
+      "plugins/beta/index.ts": "export {}",
+      "scripts/plugin/artifacts/produce.mjs": "// released producer",
+      "README.md": "plugins repository only",
+    },
+    { "plugins/alpha/run.sh": 0o755 }
+  )
+  const root = path.join(base, "host")
+  repository(root, {
+    "plugins/alpha/plugin.json": '{"id":"alpha","version":"1.0.0"}',
+    "plugins/alpha/run.sh": "#!/bin/sh\n",
+    "plugins/gone/index.ts": "export {}",
+    "scripts/plugin/artifacts/produce.mjs": "// older producer",
+    "scripts/plugin/test-authoring-kit.mjs": "// the Host's own",
+  })
+  const pin = {
+    repository: "cognia-labs/cognia-plugins",
+    tag: "v0.2.1",
+    revision,
+    sourceTreeSha256: pluginSourceTreeSha256(path.join(checkout, "plugins")),
+  }
+  return { checkout, root, pin }
+}
+
+test("the mirror makes the taken-over paths the pinned release's, and only those", (t) => {
+  const { checkout, root, pin } = mirrorFixture(t)
+  assert.deepEqual(mirroredPaths(checkout), ["plugins/", "scripts/plugin/artifacts/produce.mjs"])
+  const result = syncPluginMirror(root, checkout, pin)
+  assert.deepEqual(result, {
+    // run.sh only gains its executable bit.
+    written: [
+      "plugins/alpha/plugin.json",
+      "plugins/alpha/run.sh",
+      "plugins/beta/index.ts",
+      "scripts/plugin/artifacts/produce.mjs",
+    ],
+    removed: ["plugins/gone/index.ts"],
+  })
+  assert.equal(
+    fs.readFileSync(path.join(root, "plugins/alpha/plugin.json"), "utf8"),
+    '{"id":"alpha","version":"2.0.0"}'
+  )
+  assert.equal(fs.statSync(path.join(root, "plugins/alpha/run.sh")).mode & 0o777, 0o755)
+  assert.equal(fs.existsSync(path.join(root, "plugins/gone")), false)
+  assert.equal(
+    fs.readFileSync(path.join(root, "scripts/plugin/test-authoring-kit.mjs"), "utf8"),
+    "// the Host's own"
+  )
+  assert.equal(fs.existsSync(path.join(root, "README.md")), false)
+  assert.equal(pluginSourceTreeSha256(path.join(root, "plugins")), pin.sourceTreeSha256)
+  // A removed file is gone from the index too, as the release's digest counts it.
+  assert.equal(
+    execFileSync("git", ["-C", root, "ls-files", "plugins/gone"], { encoding: "utf8" }),
+    ""
+  )
+  // Committed, a second sync has nothing to do.
+  execFileSync("git", ["-C", root, "add", "-A"])
+  execFileSync("git", ["-C", root, ...GIT_IDENTITY, "commit", "--quiet", "-m", "mirror"])
+  assert.deepEqual(syncPluginMirror(root, checkout, pin), { written: [], removed: [] })
+})
+
+test("the mirror refuses local edits to the taken-over paths and a checkout of another revision", (t) => {
+  const { checkout, root, pin } = mirrorFixture(t)
+  fs.writeFileSync(path.join(root, "plugins/alpha/plugin.json"), "edited here")
+  fs.writeFileSync(path.join(root, "plugins/alpha/new.ts"), "export {}")
+  assert.throws(
+    () => syncPluginMirror(root, checkout, pin),
+    /the mirrored paths have local changes \(plugins\/alpha\/plugin\.json, plugins\/alpha\/new\.ts\): make them in cognia-labs\/cognia-plugins instead/
+  )
+  assert.equal(fs.readFileSync(path.join(root, "plugins/alpha/plugin.json"), "utf8"), "edited here")
+  execFileSync("git", ["-C", root, "checkout", "--quiet", "--", "plugins"])
+  fs.rmSync(path.join(root, "plugins/alpha/new.ts"))
+  assert.throws(
+    () => syncPluginMirror(root, checkout, { ...pin, revision: "f".repeat(40) }),
+    /is at [a-f0-9]{10}, not the pinned cognia-labs\/cognia-plugins@ffffffffff/
+  )
+  // An edit outside the taken-over paths does not matter.
+  fs.writeFileSync(
+    path.join(root, "scripts/plugin/test-authoring-kit.mjs"),
+    "// edited, Host-owned"
+  )
+  assert.equal(syncPluginMirror(root, checkout, pin).removed.length, 1)
+  // A release whose recorded tree its own sources do not have is not accepted.
+  execFileSync("git", ["-C", root, "add", "-A", "--", "plugins", "scripts/plugin/artifacts"])
+  execFileSync("git", ["-C", root, ...GIT_IDENTITY, "commit", "--quiet", "-m", "mirror"])
+  assert.throws(
+    () => syncPluginMirror(root, checkout, { ...pin, sourceTreeSha256: "0".repeat(64) }),
+    /after mirroring cognia-labs\/cognia-plugins@v0\.2\.1, plugins\/ has tree [a-f0-9]{12}, not the released 000000000000/
+  )
+  fs.writeFileSync(path.join(checkout, "host-sync-paths.txt"), "../escape/\n")
+  assert.throws(
+    () => mirroredPaths(checkout),
+    /lists \.\.\/escape\/, which is not a plain relative path/
+  )
 })

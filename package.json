@@ -280,6 +280,7 @@
     "audit:agent-host-image:test": "node --test scripts/gates/check-agent-host-image.test.mjs",
     "cognia-plugins:check": "node scripts/gates/check-cognia-plugins.mjs",
     "cognia-plugins:pin": "node scripts/build/pin-plugin-artifacts.mjs",
+    "cognia-plugins:sync-mirror": "node scripts/gates/check-cognia-plugins.mjs --sync-mirror",
     "cognia-services:check": "node scripts/gates/check-cognia-services.mjs",
     "cognia-services:fetch": "node scripts/gates/check-cognia-services.mjs --fetch",
     "cognia-services:test": "node --test scripts/gates/check-cognia-services.test.mjs scripts/ci/services-extraction.test.mjs",

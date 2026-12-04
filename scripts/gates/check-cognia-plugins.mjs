@@ -15,8 +15,18 @@
  *   a new release and pin, never as an edit here.
  *
  *   node scripts/gates/check-cognia-plugins.mjs
+ *   node scripts/gates/check-cognia-plugins.mjs --sync-mirror [<dir>]
+ *
+ * `--sync-mirror` checks the pinned revision out into <dir> (default
+ * .cache/cognia-plugins) and makes this checkout's copies of the paths the
+ * plugins repository took over (its `host-sync-paths.txt`: `plugins/`, the
+ * producer and the packager) equal to it. It refuses while any of them has
+ * local changes, removes files the release no longer has with `git rm`, and
+ * then requires plugins/ to have the pinned source tree. Commit the result
+ * with the pin.
  */
 
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -27,6 +37,12 @@ import {
 } from "../build/plugin-artifact-contract.mjs"
 import { PLUGIN_RELEASE_PIN, readPluginReleasePin } from "../build/fetch-plugin-artifacts.mjs"
 import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
+import { fetchPinned } from "./check-cognia-services.mjs"
+
+/** Where `--sync-mirror` checks the pinned revision out by default. */
+export const DEFAULT_PLUGINS_CHECKOUT = ".cache/cognia-plugins"
+/** The plugins repository's list of the paths it took over from this one. */
+export const MIRRORED_PATHS_FILE = "host-sync-paths.txt"
 
 /** Every inconsistency between the release pin and this checkout, as sentences. */
 export function pluginPinProblems(root) {
@@ -58,13 +74,115 @@ export function pluginPinProblems(root) {
     const tree = pluginSourceTreeSha256(plugins)
     if (tree !== pin.sourceTreeSha256)
       problems.push(
-        `plugins/ is not the source of ${release} (tree ${tree.slice(0, 12)}, released ${pin.sourceTreeSha256.slice(0, 12)}): plugin changes land in ${pin.repository}, then a new release is pinned in ${PLUGIN_RELEASE_PIN}`
+        `plugins/ is not the source of ${release} (tree ${tree.slice(0, 12)}, released ${pin.sourceTreeSha256.slice(0, 12)}): plugin changes land in ${pin.repository}, then a new release is pinned in ${PLUGIN_RELEASE_PIN} and \`pnpm cognia-plugins:sync-mirror\` copies its sources here`
       )
   }
   return problems
 }
 
+const git = (directory, args) =>
+  execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+const nulList = (output) => output.split("\0").filter(Boolean)
+const shippingMode = (file) => (fs.statSync(file).mode & 0o111 ? 0o755 : 0o644)
+
+/** The paths (`plugins/`, files) `checkout`'s `host-sync-paths.txt` lists. */
+export function mirroredPaths(checkout) {
+  const lines = fs
+    .readFileSync(path.join(checkout, MIRRORED_PATHS_FILE), "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+  for (const line of lines)
+    if (
+      path.isAbsolute(line) ||
+      line.split("/").some((segment) => segment === ".." || segment === ".")
+    )
+      throw new Error(`${MIRRORED_PATHS_FILE} lists ${line}, which is not a plain relative path`)
+  return lines
+}
+
+/**
+ * Make `root`'s copies of the mirrored paths equal to `checkout`, a checkout
+ * of `pin.revision`. Returns the files written and removed.
+ */
+export function syncPluginMirror(root, checkout, pin) {
+  const head = git(checkout, ["rev-parse", "HEAD"]).trim()
+  if (head !== pin.revision)
+    throw new Error(
+      `${checkout} is at ${head.slice(0, 10)}, not the pinned ${pin.repository}@${pin.revision.slice(0, 10)}`
+    )
+  const paths = mirroredPaths(checkout)
+  const dirty = nulList(
+    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...paths])
+  )
+  if (dirty.length)
+    throw new Error(
+      `the mirrored paths have local changes (${dirty
+        .slice(0, 10)
+        .map((entry) => entry.slice(3))
+        .join(", ")}${dirty.length > 10 ? ", …" : ""}): ` +
+        `make them in ${pin.repository} instead, and commit or discard them here before syncing`
+    )
+  const released = nulList(git(checkout, ["ls-files", "-z", "--", ...paths]))
+  const written = []
+  for (const name of released) {
+    const from = path.join(checkout, name)
+    if (fs.lstatSync(from).isSymbolicLink())
+      throw new Error(`${pin.repository} has a symbolic link at ${name}`)
+    const to = path.join(root, name)
+    const bytes = fs.readFileSync(from)
+    const mode = shippingMode(from)
+    if (
+      fs.existsSync(to) &&
+      !fs.lstatSync(to).isSymbolicLink() &&
+      shippingMode(to) === mode &&
+      fs.readFileSync(to).equals(bytes)
+    )
+      continue
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.rmSync(to, { force: true })
+    fs.writeFileSync(to, bytes, { mode })
+    fs.chmodSync(to, mode)
+    written.push(name)
+  }
+  const keep = new Set(released)
+  const removed = nulList(git(root, ["ls-files", "-z", "--", ...paths])).filter(
+    (name) => !keep.has(name)
+  )
+  // In batches, so a large removal stays within the argument limit.
+  for (let index = 0; index < removed.length; index += 200)
+    git(root, ["rm", "--quiet", "--", ...removed.slice(index, index + 200)])
+  const tree = pluginSourceTreeSha256(path.join(root, "plugins"))
+  if (tree !== pin.sourceTreeSha256)
+    throw new Error(
+      `after mirroring ${pin.repository}@${pin.tag}, plugins/ has tree ${tree.slice(0, 12)}, not the released ${pin.sourceTreeSha256.slice(0, 12)}`
+    )
+  return { written, removed }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const index = process.argv.indexOf("--sync-mirror")
+  if (index >= 0) {
+    try {
+      const root = process.cwd()
+      const pin = readPluginReleasePin(root)
+      const value = process.argv[index + 1]
+      const checkout = path.resolve(
+        root,
+        value && !value.startsWith("--") ? value : DEFAULT_PLUGINS_CHECKOUT
+      )
+      fetchPinned(pin.revision, checkout, `https://github.com/${pin.repository}.git`)
+      const { written, removed } = syncPluginMirror(root, checkout, pin)
+      console.log(
+        `mirrored ${pin.repository}@${pin.tag}: ${written.length} file(s) written, ${removed.length} removed` +
+          (written.length + removed.length ? "; commit them with the pin" : "")
+      )
+    } catch (error) {
+      console.error(`✗ ${error.message}`)
+      process.exit(1)
+    }
+    process.exit(0)
+  }
   const problems = pluginPinProblems(process.cwd())
   if (problems.length) {
     for (const problem of problems) console.error(`✗ ${problem}`)

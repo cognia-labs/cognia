@@ -139,12 +139,16 @@ export async function contractProblems(root, servicesRoot, head = servicesHead) 
   return problems
 }
 
-export function fetchPinned(revision, directory) {
+/**
+ * Check out `revision` of `url` (cognia-services by default) into `directory`
+ * with a shallow fetch, reusing an earlier checkout there.
+ */
+export function fetchPinned(revision, directory, url = `${GIT_URL}.git`) {
   mkdirSync(directory, { recursive: true })
   if (!existsSync(resolve(directory, ".git"))) {
     execFileSync("git", ["init", "--quiet", directory])
-    execFileSync("git", ["-C", directory, "remote", "add", "origin", `${GIT_URL}.git`])
-  }
+    execFileSync("git", ["-C", directory, "remote", "add", "origin", url])
+  } else execFileSync("git", ["-C", directory, "remote", "set-url", "origin", url])
   execFileSync("git", ["-C", directory, "fetch", "--quiet", "--depth=1", "origin", revision], {
     stdio: "inherit",
   })

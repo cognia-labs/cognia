@@ -137,9 +137,12 @@ From the repository root:
 pnpm plugin:packages:build                    # every frontend plugin
 pnpm plugin:packages:build cognia-pdf          # one plugin ID or directory
 pnpm plugin:packages:verify                   # rebuild, extract outside the repo, load every package
-pnpm plugin:artifacts:produce --out <dir>     # produce the plugin artifact set the app build consumes
-pnpm plugin:builtin:build                     # stage the artifact set into the host tree (predev/prebuild do this)
+pnpm plugin:artifacts:produce --out <dir>     # produce a plugin artifact set from plugins/
+pnpm plugin:artifacts:fetch                   # download and verify the pinned release's set
+pnpm plugin:builtin:build                     # stage the pinned set into the host tree (predev/prebuild do this)
 ```
+
+First-party plugins are maintained in [cognia-labs/cognia-plugins](https://github.com/cognia-labs/cognia-plugins), which builds, tests and releases them. This repository's `plugins/` is a frozen copy of the sources of the release it pins; `pnpm cognia-plugins:check` refuses an edit to it.
 
 The package builder writes `dist/plugins/<id>/` and `dist/plugins/<id>-<version>.zip`. It materializes the full exported manifest, compiles named contribution entries, includes styles and resources, and preserves executable file modes. The PDF package embeds its worker so it can run without the app's public assets. Importing source for metadata does not activate the plugin.
 
@@ -147,7 +150,7 @@ The package builder writes `dist/plugins/<id>/` and `dist/plugins/<id>-<version>
 
 ### How first-party plugins reach the app build
 
-The app build never reads plugin source. It consumes a **plugin artifact set**: a directory with a `plugin-artifacts.json` manifest (schema 1) that lists every file with its SHA-256. The format lives in `scripts/build/plugin-artifact-format.mjs`.
+The app build never reads plugin source. It consumes a **plugin artifact set**: a directory with a `plugin-artifacts.json` manifest (schema 2) that lists every file with its SHA-256 and shipping mode, and records the sources, authoring kit and product profile it was produced from. The format lives in `scripts/build/plugin-artifact-format.mjs`.
 
 | Set path | Staged into | Contents |
 | --- | --- | --- |
@@ -158,13 +161,15 @@ The app build never reads plugin source. It consumes a **plugin artifact set**: 
 | `builtin-preboot-manifests.json` | `lib/plugin/core/builtin-preboot-manifests.generated.json` | the `dexie` and `characterPacks` fields read before the plugin manager boots |
 | `bundled-plugins.json` | `lib/plugin/distribution/bundled-plugins.generated.json` | desktop seed catalog |
 
-`scripts/plugin/artifacts/produce.mjs` produces a set from plugin source; `scripts/build/stage-plugin-artifacts.mjs` verifies it and stages it (`predev`, `prebuild` and `mobile:prepare` run it; mobile passes `--mobile`, which skips `desktop-plugins/` and the built-ins whose mobile compatibility is `blocked`, as does a compiler wrapped for `NEXT_PUBLIC_PLATFORM=mobile`). The stager takes its set from, in order:
+`scripts/build/stage-plugin-artifacts.mjs` verifies a set and stages it (`predev`, `prebuild`, `mobile:prepare` and every CLI build run it; mobile passes `--mobile`, which skips `desktop-plugins/` and the built-ins whose mobile compatibility is `blocked`, as does a compiler wrapped for `NEXT_PUBLIC_PLATFORM=mobile`). The stager takes its set from, in order:
 
-1. `--from <dir>` or `COGNIA_PLUGIN_ARTIFACTS=<dir>`: a set produced elsewhere. `plugins/` is not read, so a checkout without plugin sources builds.
-2. `plugins/` in the checkout: a set is produced into `.cache/plugin-artifacts/` (incremental), then staged.
-3. Neither: the build stops and says how to provide a set.
+1. `--from <dir>` or `COGNIA_PLUGIN_ARTIFACTS=<dir>`: a set produced elsewhere, for example by `pnpm produce` in a cognia-plugins checkout to try a change before it is released.
+2. The source lane, only with `--source` or `COGNIA_PLUGIN_ARTIFACTS_SOURCE=1`: a set is produced from `plugins/` into `.cache/plugin-artifacts/` (incremental).
+3. Otherwise the release pinned in `integrations/cognia-plugins.json`. `scripts/build/fetch-plugin-artifacts.mjs` downloads its archive once into `.cache/plugin-artifact-releases/<archive sha256>/`, checks it against the pinned digests, sizes and identity, and later builds use that cache offline. `COGNIA_PLUGIN_ARTIFACTS_MIRROR` replaces the GitHub release download base; the pinned digests still decide what is used. `.cache/plugin-artifact-releases/current` links to the set fetched last, which the Docker Compose files use as their `plugin-artifacts` build context.
 
-Every file is checked against the manifest before anything is written, so a truncated or tampered set leaves the host tree unchanged. Host tests that drive a real first-party plugin load its staged chunk through `lib/plugin/core/builtin-artifact-fixture.ts`, never its source.
+None of these falls back to another: a set that cannot be had stops the build and says how to provide one. A JavaScript-only CLI build (`build-cli.mjs --js-only`) downloads nothing and needs the pinned set in the cache. Every file is checked against the manifest before anything is written, so a truncated or tampered set leaves the host tree unchanged.
+
+To ship a new plugin release, pin it (`pnpm cognia-plugins:pin <tag>`, which refuses a release built for another authoring kit or product profile), copy its sources into `plugins/` (`pnpm cognia-plugins:sync-mirror`), stage it, and commit the pin, the copy and any catalog the staging regenerated together. `pnpm plugin:artifacts:source-proof` produces a set from `plugins/` and compares it with the pinned release file by file. Host tests that drive a real first-party plugin load its staged chunk through `lib/plugin/core/builtin-artifact-fixture.ts`, never its source.
 
 Use Settings → Plugins to install the generated ZIP or its download URL. Frontend and WASM packages share the staged installation flow: preview, validate, register, save configuration, activate, then finalize. Failure rolls back the installation. WASM-specific permission grants apply only to WASM packages. A source checkout is not a release package; build it first.
 

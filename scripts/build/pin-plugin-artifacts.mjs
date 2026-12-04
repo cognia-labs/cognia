@@ -14,7 +14,9 @@
 //    records the archive's exact unpacked size and file count as the limits
 //    the pin allows.
 // 5. Writes integrations/cognia-plugins.json. Staging picks the set up from
-//    there; commit the pin with any catalog the staging regenerates.
+//    there. Then `pnpm cognia-plugins:sync-mirror` copies the release's
+//    sources into plugins/; commit the pin with that copy and any catalog the
+//    staging regenerates.
 
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -145,7 +147,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const pin = await pinPluginRelease({ root: repoRoot, tag })
     console.log(
-      `[plugin-artifacts] pinned ${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}, ${pin.archive.files} files) in ${PLUGIN_RELEASE_PIN}`
+      `[plugin-artifacts] pinned ${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}, ${pin.archive.files} files) in ${PLUGIN_RELEASE_PIN}; ` +
+        "next: `pnpm cognia-plugins:sync-mirror`, stage, then commit the pin, the mirrored sources and any regenerated catalog together"
     )
   } catch (error) {
     console.error(`[plugin-artifacts] ${error.message}`)

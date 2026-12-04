@@ -142,6 +142,10 @@ const REGISTRY = [
 
   // Repo-specific structural audits (see the ADRs each one cites).
   { script: "audit:slots", group: "audit" },
+  // The pinned plugin release agrees with the kit and the product profile,
+  // and plugins/ is still its frozen source (plugin changes land in
+  // cognia-labs/cognia-plugins).
+  { script: "cognia-plugins:check", group: "audit" },
   { script: "audit:plugin-surfaces", group: "audit" },
   { script: "audit:plugin-externals", group: "audit" },
   { script: "plugin:pi-latex-workbench:check", group: "audit" },
