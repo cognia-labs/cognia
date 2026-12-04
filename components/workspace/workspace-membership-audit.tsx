@@ -65,6 +65,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "session.ownership.succeeded",
   "session.ownership.vacated",
   "workspace.member.changed",
+  "workspace.member.left",
   "workspace.member.removed",
 ] as const
 

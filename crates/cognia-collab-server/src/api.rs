@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::auth::{authorize_org_role_mutation, authorize_workspace_role_mutation, authorize_workspace, caller_membership, readable_scope, verify_grant, AuthError, WorkspaceScope};
+use crate::auth::{authorize_org_role_mutation, authorize_workspace_role_mutation, authorize_workspace, caller_membership, grant_covers, readable_scope, verify_grant, AuthError, WorkspaceScope};
 use crate::canvas_api::CanvasHub;
 use crate::canvas_store::{CanvasStore, InMemoryCanvasStore};
 use crate::chat_api::ChatHub;
@@ -323,6 +323,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/orgs/{org_id}/members/{user_id}",
             patch(patch_org_member).delete(delete_org_member),
+        )
+        // Static `me` wins over `{user_id}` (matchit gives a static segment
+        // priority), so "leave" never reads as "remove the person named me".
+        .route(
+            "/v1/orgs/{org_id}/workspaces/{workspace_id}/members/me",
+            axum::routing::delete(leave_workspace),
         )
         .route(
             "/v1/orgs/{org_id}/workspaces/{workspace_id}/members/{user_id}",
@@ -739,6 +745,11 @@ impl IntoResponse for Failure {
             Self::Store(StoreError::OrgSuspended) | Self::Auth(AuthError::Store(StoreError::OrgSuspended)) => {
                 crate::standing::org_suspended_response()
             }
+            Self::Store(StoreError::Refused(reason)) | Self::Auth(AuthError::Store(StoreError::Refused(reason))) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": reason, "reason": reason })),
+            )
+                .into_response(),
             other => other.into_non_conflict_response(),
         }
     }
@@ -764,6 +775,7 @@ impl Failure {
                     unreachable!("conflicts are handled before this match")
                 }
                 StoreError::LastOwner => (StatusCode::CONFLICT, error.to_string()),
+                StoreError::Refused(_) => unreachable!("rule refusals are handled before this match"),
                 StoreError::OwnershipConflict => (StatusCode::CONFLICT, "ownership_conflict".into()),
                 StoreError::InvitationUnavailable => (StatusCode::GONE, error.to_string()),
                 StoreError::BootstrapCredentialConsumed => {
@@ -2357,6 +2369,57 @@ async fn delete_workspace_member(
         &org_id,
         crate::feed::FeedFrame::membership(&user_id, Some(&workspace_id)),
     );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LeaveWorkspaceParams {
+    /// The seated org member who takes the maintainer role when the caller
+    /// holds the last one (F29).
+    successor_user_id: Option<String>,
+}
+
+/// F29: give up one's own seat. Any seat may be left without a management
+/// right; the store refuses the last maintainer seat unless a successor is
+/// named, and recovery afterwards is a fresh invitation. The leaver's grant
+/// must reach this workspace, like every other caller-standing read.
+async fn leave_workspace(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<LeaveWorkspaceParams>,
+    headers: HeaderMap,
+) -> Result<StatusCode, Failure> {
+    let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+    if !grant_covers(&claims, Some(&workspace_id)) {
+        return Err(Failure::Auth(AuthError::Forbidden));
+    }
+    let successor = trimmed(&params.successor_user_id);
+    if let Some(successor) = &successor {
+        UserId::parse(successor).map_err(|_| Failure::BadRequest("successorUserId is not a user id".into()))?;
+    }
+    let user_id = claims.user_id.to_string();
+    let context = authorization_context(
+        &claims,
+        &headers,
+        header_reason(&headers, "left the workspace"),
+        (state.now)(),
+    );
+    let affected = state
+        .store
+        .leave_workspace(&org_id, &workspace_id, &user_id, successor.as_deref(), context)
+        .await?;
+    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id);
+    for session_id in affected {
+        state.chat_hub.revoke_user_tickets(&session_id, &user_id);
+    }
+    // The leaver's own frame resyncs their scope; the workspace frame tells
+    // the roster's other readers, including a successor whose seat changed.
+    crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(&user_id, None));
+    crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(&user_id, Some(&workspace_id)));
+    if let Some(successor) = &successor {
+        crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(successor, Some(&workspace_id)));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -6992,5 +7055,157 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::GONE);
         assert_eq!(logto.calls().len(), calls_before);
+    }
+
+    // ── F29: leaving a workspace ────────────────────────────────────────────
+
+    fn cat() -> UserId {
+        UserId::parse("usr_cccccccccccccccccccccccc").unwrap()
+    }
+
+    fn leave(token: &str, successor: Option<&UserId>) -> Request<Body> {
+        let query = successor.map(|user| format!("?successorUserId={}", user.as_str())).unwrap_or_default();
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/orgs/{ORG}/workspaces/proj-1/members/me{query}"))
+            .header("authorization", token)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    /// Ada maintains `proj-1`; Bob is a seated org member; Cat is an org
+    /// member without a seat.
+    fn maintained() -> InMemoryStore {
+        let store = InMemoryStore::new();
+        for (user, name) in [(ada(), "Ada"), (bob(), "Bob"), (cat(), "Cat")] {
+            store.add_user(user.as_str(), name);
+            store.add_org_member(ORG, user.as_str(), OrgRole::Member);
+        }
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member(ORG, "proj-1", ada().as_str(), WorkspaceRole::Maintainer);
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Member);
+        store
+    }
+
+    #[tokio::test]
+    async fn a_member_leaves_their_own_seat_without_a_management_right() {
+        let store = maintained();
+        let (status, body) = call(app(store.clone()), leave(&token_for(&bob()), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let standing = store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap();
+        assert_eq!(standing.workspace_role, None);
+        assert_eq!(standing.org_role, Some(OrgRole::Member), "leaving a workspace is not leaving the org");
+        let audit = store.list_authorization_audit(ORG, 10).await.unwrap();
+        let left = audit.iter().find(|event| event.action == "workspace.member.left").expect("audited");
+        assert_eq!(left.actor_user_id, bob().as_str());
+        assert_eq!(left.target_user_id.as_deref(), Some(bob().as_str()));
+        assert_eq!(left.workspace_id.as_deref(), Some("proj-1"));
+        assert_eq!(left.old_role.as_deref(), Some("member"));
+        // Leaving again finds no seat; recovery is a fresh invitation.
+        let (status, _) = call(app(store), leave(&token_for(&bob()), None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_last_maintainer_names_a_successor_who_takes_the_role_in_the_same_write() {
+        let store = maintained();
+        let (status, body) = call(app(store.clone()), leave(&token_for(&ada()), None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "last_maintainer");
+        assert_eq!(
+            store.membership(ORG, ada().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Maintainer),
+            "a refused leave changes nothing",
+        );
+
+        let (status, body) = call(app(store.clone()), leave(&token_for(&ada()), Some(&bob()))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(store.membership(ORG, ada().as_str(), Some("proj-1")).await.unwrap().workspace_role, None);
+        assert_eq!(
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Maintainer),
+        );
+        let audit = store.list_authorization_audit(ORG, 10).await.unwrap();
+        let handover = audit.iter().find(|event| event.action == "workspace.member.changed").expect("handover audited");
+        assert_eq!(handover.actor_user_id, ada().as_str());
+        assert_eq!(handover.target_user_id.as_deref(), Some(bob().as_str()));
+        assert_eq!((handover.old_role.as_deref(), handover.new_role.as_deref()), (Some("member"), Some("maintainer")));
+        assert_eq!(handover.source["handoverFrom"], ada().as_str());
+        assert!(audit.iter().any(|event| event.action == "workspace.member.left" && event.old_role.as_deref() == Some("maintainer")));
+    }
+
+    #[tokio::test]
+    async fn a_successor_must_be_a_seated_org_member_named_by_a_maintainer() {
+        let dan = UserId::parse("usr_dddddddddddddddddddddddd").unwrap();
+        let store = maintained();
+        store.add_user(dan.as_str(), "Dan");
+        // Dan is a guest: seated, but outside the org.
+        store.add_workspace_member(ORG, "proj-1", dan.as_str(), WorkspaceRole::Member);
+        for (leaver, successor) in [(ada(), cat()), (ada(), dan.clone()), (ada(), ada()), (bob(), cat())] {
+            let (status, body) = call(app(store.clone()), leave(&token_for(&leaver), Some(&successor))).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{leaver:?} -> {successor:?}");
+            assert_eq!(body["reason"], "successor_ineligible", "{leaver:?} -> {successor:?}");
+        }
+        assert_eq!(store.membership(ORG, cat().as_str(), Some("proj-1")).await.unwrap().workspace_role, None, "leaving never mints a seat");
+        let (status, _) = call(
+            app(store),
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/orgs/{ORG}/workspaces/proj-1/members/me?successorUserId=nobody"))
+                .header("authorization", token_for(&ada()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn only_another_org_member_maintainer_lets_a_maintainer_leave_without_a_successor() {
+        let dan = UserId::parse("usr_dddddddddddddddddddddddd").unwrap();
+        let store = maintained();
+        store.add_user(dan.as_str(), "Dan");
+        // A guest maintainer cannot manage the roster, so they do not count.
+        store.add_workspace_member(ORG, "proj-1", dan.as_str(), WorkspaceRole::Maintainer);
+        let (status, body) = call(app(store.clone()), leave(&token_for(&ada()), None)).await;
+        assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("last_maintainer")));
+
+        store.add_workspace_member(ORG, "proj-1", cat().as_str(), WorkspaceRole::Maintainer);
+        let (status, body) = call(app(store.clone()), leave(&token_for(&ada()), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        // The guest may leave whenever: they never held the roster.
+        let (status, body) = call(app(store), leave(&token_for(&dan), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_leave_needs_a_grant_that_reaches_the_workspace() {
+        let store = maintained();
+        let claims = GrantClaims::issue(
+            bob(),
+            OrgId::parse(ORG).unwrap(),
+            Some("proj-2".to_owned()),
+            Duration::from_secs(300),
+        )
+        .unwrap();
+        let scoped = format!("Bearer {}", signer().sign(&claims).unwrap());
+        let (status, _) = call(app(store.clone()), leave(&scoped, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Member),
+        );
+        // `me` is its own route: it never removes a person by that name.
+        let (status, _) = call(
+            app(store),
+            request_with_body(
+                "POST",
+                &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/me"),
+                &token_for(&ada()),
+                serde_json::json!({ "role": "viewer", "reason": "nope" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
 }

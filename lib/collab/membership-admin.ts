@@ -208,6 +208,30 @@ export async function offboardFromOrg(
   await refreshAfter(context, deps)
 }
 
+export interface LeaveWorkspaceInput {
+  workspaceId: string
+  /** Required by the server when the caller holds the last maintainer seat. */
+  successorUserId?: string
+  reason?: string
+}
+
+/**
+ * Give up one's own seat, then re-pull: the roster, the switcher and the
+ * caller's access all come from the mirror the refresh rewrites. Coming back
+ * takes a fresh invitation (F29).
+ */
+export async function leaveWorkspace(
+  context: CurrentCollabContext,
+  input: LeaveWorkspaceInput,
+  deps: MembershipAdminDeps = {}
+): Promise<void> {
+  await context.client.leaveWorkspace(context.orgId, input.workspaceId, {
+    ...(input.successorUserId ? { successorUserId: input.successorUserId } : {}),
+    ...(input.reason ? { reason: input.reason } : {}),
+  })
+  await refreshAfter(context, deps)
+}
+
 /** The client this module needs, for tests that build a bare stub. */
 export type MembershipAdminClient = Pick<
   CollabClient,
@@ -216,6 +240,7 @@ export type MembershipAdminClient = Pick<
   | "revokeInvitation"
   | "setWorkspaceMember"
   | "removeWorkspaceMember"
+  | "leaveWorkspace"
   | "setOrgMemberRole"
   | "transferOrgOwnership"
   | "offboardOrgMember"

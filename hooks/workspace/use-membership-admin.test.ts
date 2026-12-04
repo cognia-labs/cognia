@@ -38,6 +38,7 @@ function stubClient() {
     })),
     setWorkspaceMember: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
+    leaveWorkspace: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
@@ -335,6 +336,25 @@ describe("useMembershipAdmin", () => {
     await waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(before))
   })
 
+  it("leaves the workspace it was opened for, naming a successor when given", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    const { result } = render(WORKSPACE, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+      refresh,
+    })
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    await act(async () => {
+      await result.current.leaveWorkspace({ successorUserId: "usr_cleo", reason: "moving" })
+    })
+    expect(client.leaveWorkspace).toHaveBeenCalledWith(ORG, WORKSPACE, {
+      successorUserId: "usr_cleo",
+      reason: "moving",
+    })
+    expect(refresh).toHaveBeenCalledWith("acct_a")
+  })
+
   it("resolves the context again after the profile switches org", async () => {
     const client = stubClient()
     const resolveContext = jest.fn(async () => contextFor(client))
@@ -453,6 +473,22 @@ describe("membershipFailureMessage", () => {
       key: "errors.server",
       values: { message: "busy" },
     })
+    expect(
+      membershipFailureMessage({
+        kind: "refused",
+        status: 409,
+        message: "last_maintainer",
+        reason: "last_maintainer",
+      })
+    ).toEqual({ key: "errors.lastMaintainer" })
+    expect(
+      membershipFailureMessage({
+        kind: "refused",
+        status: 409,
+        message: "successor_ineligible",
+        reason: "successor_ineligible",
+      })
+    ).toEqual({ key: "errors.successorIneligible" })
     expect(membershipFailureMessage({ kind: "failed", message: "boom" })).toEqual({
       key: "errors.server",
       values: { message: "boom" },
@@ -464,6 +500,12 @@ describe("membershipFailureMessage", () => {
       kind: "refused",
       status: 403,
       message: "no",
+    })
+    expect(toMembershipAdminFailure(new CollabError(409, "x", "last_maintainer"))).toEqual({
+      kind: "refused",
+      status: 409,
+      message: "x",
+      reason: "last_maintainer",
     })
     expect(toMembershipAdminFailure(new MembershipAdminError({ kind: "no-workspace" }))).toEqual({
       kind: "no-workspace",

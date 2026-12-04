@@ -1099,6 +1099,29 @@ export class CollabClient {
   }
 
   /**
+   * Give up the caller's own seat in a workspace (F29). Needs no management
+   * right. Holding the last maintainer seat, the caller names a successor: a
+   * seated org member who becomes maintainer in the same server write. The
+   * server answers 409 with `reason` `last_maintainer` or
+   * `successor_ineligible` when the rule refuses. Coming back takes a fresh
+   * invitation.
+   */
+  async leaveWorkspace(
+    orgId: string,
+    workspaceId: string,
+    options: { successorUserId?: string; reason?: string } = {}
+  ): Promise<void> {
+    const query = options.successorUserId
+      ? `?successorUserId=${encodeURIComponent(options.successorUserId)}`
+      : ""
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/me${query}`,
+      { method: "DELETE", headers: reasonHeaders(options.reason) }
+    )
+  }
+
+  /**
    * Authorization audit events, newest first. Org management can read all org
    * events; a workspace Maintainer can pass `workspaceId` to inspect that
    * workspace's Team Files activity trail (F11a).

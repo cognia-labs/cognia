@@ -43,7 +43,14 @@
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
-import { CrownIcon, UserMinusIcon, UserPlusIcon, UserXIcon, UsersIcon } from "lucide-react"
+import {
+  CrownIcon,
+  LogOutIcon,
+  UserMinusIcon,
+  UserPlusIcon,
+  UserXIcon,
+  UsersIcon,
+} from "lucide-react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 
@@ -86,6 +93,7 @@ import {
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
 
+import { LeaveWorkspaceDialog } from "./leave-workspace-dialog"
 import { WorkspaceInviteDialog } from "./workspace-invite-dialog"
 import { WorkspaceInvitations } from "./workspace-invitations"
 import { WorkspaceMembershipAudit } from "./workspace-membership-audit"
@@ -135,6 +143,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
   const [transferTarget, setTransferTarget] = useState<{ userId: string; name: string } | null>(
     null
   )
+  const [leaveOpen, setLeaveOpen] = useState(false)
   const [roleFilter, setRoleFilter] = useState<string>("all")
   const [inviteOpen, setInviteOpen] = useState(false)
   /** Bumped after every server write, so the live sections below re-read. */
@@ -245,6 +254,16 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
       await admin.transferOwnership({ ...input, reason: t("reason.ownershipTransferred") })
       toast.success(t("toast.ownershipTransferred"))
       setTransferTarget(null)
+      wrote()
+    } catch (cause) {
+      toast.error(t("toast.failed"), { description: explain(cause) })
+    }
+  }
+  const leave = async (input: { successorUserId?: string }) => {
+    try {
+      await admin.leaveWorkspace({ ...input, reason: t("reason.left") })
+      toast.success(t("toast.left"))
+      setLeaveOpen(false)
       wrote()
     } catch (cause) {
       toast.error(t("toast.failed"), { description: explain(cause) })
@@ -489,6 +508,22 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                         <CrownIcon aria-hidden className="size-3.5" />
                       </Button>
                     ) : null}
+                    {/* Anyone may give up their own seat; the server decides
+                        whether a successor is owed (F29). */}
+                    {isSelf && admin.status === "ready" ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-6"
+                        disabled={admin.busy}
+                        title={t("leave.action")}
+                        aria-label={t("leave.action")}
+                        onClick={() => setLeaveOpen(true)}
+                        data-testid={`workspace-member-leave-${entry.membership.userId}`}
+                      >
+                        <LogOutIcon aria-hidden className="size-3.5" />
+                      </Button>
+                    ) : null}
                     {orgSeat.mayRemove ? (
                       <Button
                         size="icon-sm"
@@ -570,6 +605,14 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
         />
         <WorkspaceMembershipAudit admin={admin} reloadKey={writes} />
       </div>
+      <LeaveWorkspaceDialog
+        open={leaveOpen}
+        roster={roster}
+        selfUserIds={selfUserIds}
+        busy={admin.busy}
+        onCancel={() => setLeaveOpen(false)}
+        onConfirm={(input) => void leave(input)}
+      />
       <TransferOwnershipDialog
         target={transferTarget}
         busy={admin.busy}

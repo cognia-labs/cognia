@@ -433,7 +433,8 @@
       "roleChanged": "在工作区名册中更改角色",
       "orgRoleChanged": "在工作区成员列表中更改了组织角色",
       "invitationRevoked": "在工作区成员列表中撤销",
-      "ownershipTransferred": "从工作区成员列表转让所有权"
+      "ownershipTransferred": "从工作区成员列表转让所有权",
+      "left": "从工作区成员列表退出"
     },
     "toast": {
       "failed": "协作服务器拒绝了这次更改。",
@@ -442,7 +443,8 @@
       "roleChanged": "角色已更新。",
       "orgRoleChanged": "组织角色已更新。",
       "invitationRevoked": "邀请已撤销。",
-      "ownershipTransferred": "所有权已转让。"
+      "ownershipTransferred": "所有权已转让。",
+      "left": "你已退出该工作区。"
     },
     "inviteDialog": {
       "cancel": "取消",
@@ -482,7 +484,9 @@
       "noWorkspace": "没有选中的工作区。",
       "notAvailable": "此配置文件上没有可用的协作平面。",
       "notSignedIn": "请重新登录后再管理成员。",
-      "server": "协作服务器返回：{message}"
+      "server": "协作服务器返回：{message}",
+      "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
+      "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。"
     },
     "orgRoleAria": "组织角色",
     "orgRole": {
@@ -552,7 +556,8 @@
         "auditExported": "导出了审计",
         "orgOwnershipTransferred": "移交了组织所有权",
         "sessionBreakGlassRead": "以紧急访问读取了会话",
-        "sessionBreakGlassRevoked": "结束了紧急访问"
+        "sessionBreakGlassRevoked": "结束了紧急访问",
+        "workspaceMemberLeft": "退出了工作区"
       },
       "whereOrg": "组织",
       "whereThisWorkspace": "本工作区",
@@ -595,6 +600,16 @@
       "maintainer": "维护者",
       "member": "成员",
       "viewer": "只读者"
+    },
+    "leave": {
+      "action": "退出工作区",
+      "title": "退出这个工作区？",
+      "body": "你将在所有设备上失去它的共享对话、议题和文件的访问权限。本设备上的内容不会被删除。之后要回来需要新的邀请。",
+      "successorLabel": "由谁接任维护者",
+      "successorHint": "你持有最后一个维护者席位。你选择的人会在你退出时成为维护者。",
+      "successorPlaceholder": "选择一位成员",
+      "noCandidates": "你持有最后一个维护者席位，而这里没有其他组织成员。请先让另一位组织成员加入此工作区，或联系组织管理员，然后再退出。",
+      "confirm": "退出"
     }
   },
   "activity": {

@@ -433,7 +433,8 @@
       "roleChanged": "Role changed in the workspace roster",
       "orgRoleChanged": "Organization role changed in the workspace roster",
       "invitationRevoked": "Revoked from the workspace roster",
-      "ownershipTransferred": "Ownership transferred from the workspace roster"
+      "ownershipTransferred": "Ownership transferred from the workspace roster",
+      "left": "Left the workspace from the roster"
     },
     "toast": {
       "failed": "The collaboration server refused that change.",
@@ -442,7 +443,8 @@
       "roleChanged": "Role updated.",
       "orgRoleChanged": "Organization role updated.",
       "invitationRevoked": "Invitation revoked.",
-      "ownershipTransferred": "Ownership transferred."
+      "ownershipTransferred": "Ownership transferred.",
+      "left": "You left the workspace."
     },
     "inviteDialog": {
       "cancel": "Cancel",
@@ -482,7 +484,9 @@
       "noWorkspace": "No workspace is selected.",
       "notAvailable": "The collaboration plane is not available on this profile.",
       "notSignedIn": "Sign in again to manage members.",
-      "server": "The collaboration server answered: {message}"
+      "server": "The collaboration server answered: {message}",
+      "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
+      "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization."
     },
     "orgRoleAria": "Organization role",
     "orgRole": {
@@ -552,7 +556,8 @@
         "auditExported": "Audit exported",
         "orgOwnershipTransferred": "Organization ownership transferred",
         "sessionBreakGlassRead": "Conversation read with emergency access",
-        "sessionBreakGlassRevoked": "Emergency access ended"
+        "sessionBreakGlassRevoked": "Emergency access ended",
+        "workspaceMemberLeft": "Left workspace"
       },
       "whereOrg": "Organization",
       "whereThisWorkspace": "This workspace",
@@ -595,6 +600,16 @@
       "maintainer": "Maintainer",
       "member": "Member",
       "viewer": "Viewer"
+    },
+    "leave": {
+      "action": "Leave workspace",
+      "title": "Leave this workspace?",
+      "body": "You lose access to its shared conversations, issues and files on every device. Nothing on this device is deleted. Coming back takes a new invitation.",
+      "successorLabel": "Who maintains it after you",
+      "successorHint": "You hold the last maintainer seat. The person you pick becomes a maintainer when you leave.",
+      "successorPlaceholder": "Choose a member",
+      "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
+      "confirm": "Leave"
     }
   },
   "activity": {

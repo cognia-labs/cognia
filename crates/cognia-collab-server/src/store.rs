@@ -72,6 +72,11 @@ pub enum StoreError {
     /// ADR-0253 §4: the deployment operator suspended this organization.
     #[error("org_suspended")]
     OrgSuspended,
+    /// A membership rule refused the change as stated; the code names which
+    /// (`last_maintainer`, `successor_ineligible`). Answered as 409 with the
+    /// code in `reason`, so a client can say what to do next.
+    #[error("{0}")]
+    Refused(&'static str),
 }
 
 impl From<ActorError> for StoreError {
@@ -1152,6 +1157,20 @@ pub trait Store: Send + Sync {
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError>;
 
+    /// The caller gives up their own seat (F29). Needs no management right.
+    /// The last maintainer seat an org member holds is not given up empty
+    /// handed: the leaver names a successor, a seated org member who takes the
+    /// maintainer role in the same transaction ([`plan_workspace_leave`]).
+    /// Returns the shared sessions whose standing changed.
+    async fn leave_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        successor_user_id: Option<&str>,
+        context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError>;
+
     async fn append_authorization_audit(
         &self,
         event: AuthorizationAuditEvent,
@@ -1475,6 +1494,59 @@ async fn pg_authorize_workspace_mutation(
     let target_role = role(target)?;
     authorize_workspace_role_mutation(locked_org_role(&org_rows, actor)?, role(actor)?, target_role, requested)?;
     Ok(target_role)
+}
+
+/// One seat as a leave sees it: the holder's org role (None = guest) and
+/// workspace role (None = no seat).
+pub(crate) type SeatStanding = (Option<OrgRole>, Option<WorkspaceRole>);
+
+/// F29: may a person holding `seat` leave, and is the named successor fit?
+///
+/// A successor is honoured only from a maintainer, and only one already
+/// seated here who is an org member: a guest maintainer could not manage the
+/// roster (`workspace.members.manage` is not guest-allowed), and leaving
+/// must never mint a seat. The handover is one for one, so leaving never
+/// grows the maintainer count. Without a successor, a maintainer leaves only
+/// while another org member still holds a maintainer seat.
+pub(crate) fn plan_workspace_leave(
+    seat: WorkspaceRole,
+    other_managing_maintainers: usize,
+    successor: Option<SeatStanding>,
+) -> Result<(), StoreError> {
+    match successor {
+        Some((org_role, workspace_role)) => {
+            if seat != WorkspaceRole::Maintainer || org_role.is_none() || workspace_role.is_none() {
+                return Err(StoreError::Refused("successor_ineligible"));
+            }
+            Ok(())
+        }
+        None if seat == WorkspaceRole::Maintainer && other_managing_maintainers == 0 => {
+            Err(StoreError::Refused("last_maintainer"))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The successor's audit row for a leave's handover: same actor and request
+/// as the leave, with where the role came from in `source`.
+fn handover_audit_event(
+    org_id: &str,
+    workspace_id: &str,
+    successor: &str,
+    old: Option<WorkspaceRole>,
+    context: &AuthorizationContext,
+) -> AuthorizationAuditEvent {
+    let mut context = context.clone();
+    context.source["handoverFrom"] = serde_json::json!(context.actor_user_id);
+    membership_audit_event(
+        org_id,
+        Some(workspace_id.to_owned()),
+        successor,
+        "workspace.member.changed",
+        old.map(|role| role.as_str().to_owned()),
+        Some(WorkspaceRole::Maintainer.as_str().to_owned()),
+        context,
+    )
 }
 
 fn ensure_another_owner(
@@ -2439,6 +2511,50 @@ impl Store for InMemoryStore {
             user_id,
             "workspace.member.removed",
             Some(old.as_str().to_owned()),
+            None,
+            context,
+        ));
+        Ok(affected)
+    }
+
+    async fn leave_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        successor_user_id: Option<&str>,
+        context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut tables = self.tables.write();
+        let seat_key = |user: &str| (org_id.to_owned(), workspace_id.to_owned(), user.to_owned());
+        let seat = tables.workspace_memberships.get(&seat_key(user_id)).copied().ok_or(StoreError::NotFound)?;
+        let successor = match successor_user_id {
+            Some(successor) if successor == user_id => return Err(StoreError::Refused("successor_ineligible")),
+            Some(successor) => Some((
+                successor,
+                tables.org_memberships.get(&(org_id.to_owned(), successor.to_owned())).copied(),
+                tables.workspace_memberships.get(&seat_key(successor)).copied(),
+            )),
+            None => None,
+        };
+        let other_managing_maintainers = tables.workspace_memberships.iter().filter(|((org, workspace, holder), role)| {
+            org == org_id && workspace == workspace_id && holder != user_id && **role == WorkspaceRole::Maintainer
+                && tables.org_memberships.contains_key(&(org_id.to_owned(), holder.clone()))
+        }).count();
+        plan_workspace_leave(seat, other_managing_maintainers, successor.map(|(_, org, ws)| (org, ws)))?;
+        tables.workspace_memberships.remove(&seat_key(user_id));
+        tables.standing.record(org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now);
+        if let Some((successor, _, old)) = successor.filter(|(_, _, old)| *old != Some(WorkspaceRole::Maintainer)) {
+            tables.workspace_memberships.insert(seat_key(successor), WorkspaceRole::Maintainer);
+            tables.authorization_audit.push(handover_audit_event(org_id, workspace_id, successor, old, &context));
+        }
+        let affected = crate::chat_store::memory_cleanup_standing(&mut tables, org_id, Some(workspace_id), user_id, false, &context);
+        tables.authorization_audit.push(membership_audit_event(
+            org_id,
+            Some(workspace_id.to_owned()),
+            user_id,
+            "workspace.member.left",
+            Some(seat.as_str().to_owned()),
             None,
             context,
         ));
@@ -5202,6 +5318,81 @@ impl Store for PgStore {
             user_id,
             "workspace.member.removed",
             Some(row.get("role")),
+            None,
+            context,
+        );
+        insert_authorization_audit(&transaction, &event).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(affected)
+    }
+
+    async fn leave_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        successor_user_id: Option<&str>,
+        context: AuthorizationContext,
+    ) -> Result<Vec<String>, StoreError> {
+        if successor_user_id == Some(user_id) {
+            return Err(StoreError::Refused("successor_ineligible"));
+        }
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        // The membership lock order (barrier, sorted org rows, sorted seats),
+        // with every maintainer seat taken too: two maintainers leaving at
+        // once serialise here, so neither sees the other as the one who stays.
+        let participants: Vec<&str> = std::iter::once(user_id).chain(successor_user_id).collect();
+        let org_rows = pg_lock_org_memberships(&transaction, org_id, &participants).await?;
+        let seats = transaction.query(
+            "SELECT user_id, role FROM workspace_memberships \
+             WHERE org_id=$1 AND workspace_id=$2 AND (role='maintainer' OR user_id=ANY($3)) \
+             ORDER BY user_id FOR UPDATE",
+            &[&org_id, &workspace_id, &participants],
+        ).await.map_err(|error| StoreError::Database(error.to_string()))?;
+        let role_of = |user: &str| seats.iter().find(|row| row.get::<_, String>("user_id") == user)
+            .map(|row| WorkspaceRole::parse(&row.get::<_, String>("role")).map_err(|e| StoreError::Corrupt(e.to_string())))
+            .transpose();
+        let seat = role_of(user_id)?.ok_or(StoreError::NotFound)?;
+        let other_maintainers: Vec<String> = seats.iter()
+            .map(|row| (row.get::<_, String>("user_id"), row.get::<_, String>("role")))
+            .filter(|(holder, role)| holder != user_id && role == WorkspaceRole::Maintainer.as_str())
+            .map(|(holder, _)| holder)
+            .collect();
+        let other_managing_maintainers: i64 = if other_maintainers.is_empty() { 0 } else {
+            transaction.query_one(
+                "SELECT count(*) FROM org_memberships WHERE org_id=$1 AND user_id=ANY($2)",
+                &[&org_id, &other_maintainers],
+            ).await.map_err(|error| StoreError::Database(error.to_string()))?.get(0)
+        };
+        let successor = match successor_user_id {
+            Some(successor) => Some((successor, locked_org_role(&org_rows, successor)?, role_of(successor)?)),
+            None => None,
+        };
+        plan_workspace_leave(seat, other_managing_maintainers as usize, successor.map(|(_, org, ws)| (org, ws)))?;
+        transaction.execute(
+            "DELETE FROM workspace_memberships WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
+            &[&org_id, &workspace_id, &user_id],
+        ).await.map_err(|error| StoreError::Database(error.to_string()))?;
+        crate::standing::pg_record(&transaction, org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now).await?;
+        if let Some((successor, _, old)) = successor.filter(|(_, _, old)| *old != Some(WorkspaceRole::Maintainer)) {
+            transaction.execute(
+                "UPDATE workspace_memberships SET role='maintainer', updated_at=$4 \
+                 WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
+                &[&org_id, &workspace_id, &successor, &context.now],
+            ).await.map_err(|error| StoreError::Database(error.to_string()))?;
+            insert_authorization_audit(&transaction, &handover_audit_event(org_id, workspace_id, successor, old, &context)).await?;
+        }
+        let affected = crate::chat_store::pg_cleanup_standing(&transaction, org_id, Some(workspace_id), user_id, false, &context).await?;
+        let event = membership_audit_event(
+            org_id,
+            Some(workspace_id.to_owned()),
+            user_id,
+            "workspace.member.left",
+            Some(seat.as_str().to_owned()),
             None,
             context,
         );

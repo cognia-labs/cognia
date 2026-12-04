@@ -33,6 +33,7 @@ import {
   changeWorkspaceRole,
   inviteToOrg,
   inviteToWorkspace,
+  leaveWorkspace,
   listInvitations,
   offboardFromOrg,
   removeFromWorkspace,
@@ -42,6 +43,7 @@ import {
   type ChangeWorkspaceRoleInput,
   type InviteToOrgInput,
   type InviteToWorkspaceInput,
+  type LeaveWorkspaceInput,
   type MembershipAdminDeps,
   type OffboardFromOrgInput,
   type RemoveFromWorkspaceInput,
@@ -111,6 +113,8 @@ export interface MembershipAdminState {
   inviteToOrg: (input: InviteToOrgInput) => Promise<IssuedCollabInvitation>
   changeWorkspaceRole: (input: Omit<ChangeWorkspaceRoleInput, "workspaceId">) => Promise<void>
   removeFromWorkspace: (input: Omit<RemoveFromWorkspaceInput, "workspaceId">) => Promise<void>
+  /** Give up the signed-in person's own seat here (F29). */
+  leaveWorkspace: (input: Omit<LeaveWorkspaceInput, "workspaceId">) => Promise<void>
   changeOrgRole: (input: ChangeOrgRoleInput) => Promise<void>
   offboardFromOrg: (input: OffboardFromOrgInput) => Promise<void>
   transferOwnership: (input: TransferOrgOwnershipInput) => Promise<void>
@@ -141,7 +145,7 @@ export interface UseMembershipAdminDeps extends MembershipAdminDeps {
 export type MembershipAdminFailure =
   | { kind: "not-available" }
   | { kind: "no-workspace" }
-  | { kind: "refused"; status: number; message: string }
+  | { kind: "refused"; status: number; message: string; reason?: string }
   | { kind: "failed"; message: string }
 
 export class MembershipAdminError extends Error {
@@ -154,7 +158,12 @@ export class MembershipAdminError extends Error {
 export function toMembershipAdminFailure(error: unknown): MembershipAdminFailure {
   if (error instanceof MembershipAdminError) return error.failure
   if (error instanceof CollabError) {
-    return { kind: "refused", status: error.status, message: error.message }
+    return {
+      kind: "refused",
+      status: error.status,
+      message: error.message,
+      ...(error.reason ? { reason: error.reason } : {}),
+    }
   }
   return { kind: "failed", message: describeAdminError(error) }
 }
@@ -176,6 +185,13 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
     case "refused":
       if (failure.status === 401) return { key: "errors.notSignedIn" }
       if (failure.status === 403) return { key: "errors.forbidden" }
+      // A membership rule's refusal names what to do next (F29).
+      if (failure.status === 409 && failure.reason === "last_maintainer") {
+        return { key: "errors.lastMaintainer" }
+      }
+      if (failure.status === 409 && failure.reason === "successor_ineligible") {
+        return { key: "errors.successorIneligible" }
+      }
       return { key: "errors.server", values: { message: failure.message } }
     case "failed":
       return { key: "errors.server", values: { message: failure.message } }
@@ -367,6 +383,13 @@ export function useMembershipAdmin(
         run((ready) => {
           if (!workspaceId) throw new MembershipAdminError({ kind: "no-workspace" })
           return removeFromWorkspace(ready, { ...input, workspaceId }, adminDeps)
+        })
+      ),
+    leaveWorkspace: (input) =>
+      afterWrite(
+        run((ready) => {
+          if (!workspaceId) throw new MembershipAdminError({ kind: "no-workspace" })
+          return leaveWorkspace(ready, { ...input, workspaceId }, adminDeps)
         })
       ),
     changeOrgRole: (input) => afterWrite(run((ready) => changeOrgRole(ready, input, adminDeps))),

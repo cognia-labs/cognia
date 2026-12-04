@@ -24467,10 +24467,6 @@
         "desc": "Fires when CLAUDE.md / instructions are loaded.",
         "label": "Instructions loaded"
       },
-      "Interrupt": {
-        "desc": "Fires once when an interrupt ends the turn. It can only observe.",
-        "label": "Turn interrupted"
-      },
       "MessageDisplay": {
         "desc": "Fires when the runtime displays a message to the user.",
         "label": "Message displayed"
@@ -24514,10 +24510,6 @@
       "PreModelSwitch": {
         "desc": "Fires before a model change and can allow, deny, or ask for confirmation.",
         "label": "Before model switch"
-      },
-      "PreSkillShellCommand": {
-        "desc": "Fires before a shell command embedded in a skill runs. It can only block the command.",
-        "label": "Before skill shell command"
       },
       "PreToolUse": {
         "desc": "Fires before a tool runs; a hook can block or rewrite the call.",
@@ -77736,6 +77728,7 @@
           "sessionOwnershipSucceeded": "Conversation ownership passed on",
           "sessionOwnershipVacated": "Conversation left without an owner",
           "workspaceMemberChanged": "Workspace role set",
+          "workspaceMemberLeft": "Left workspace",
           "workspaceMemberRemoved": "Removed from workspace"
         },
         "actor": "by {who}",
@@ -77777,10 +77770,12 @@
       "empty": "Nobody else is in this workspace yet.",
       "errors": {
         "forbidden": "The collaboration server refused: your seat does not allow that change.",
+        "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
         "noWorkspace": "No workspace is selected.",
         "notAvailable": "The collaboration plane is not available on this profile.",
         "notSignedIn": "Sign in again to manage members.",
-        "server": "The collaboration server answered: {message}"
+        "server": "The collaboration server answered: {message}",
+        "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization."
       },
       "guest": "Guest",
       "invitations": {
@@ -77847,6 +77842,16 @@
           "viewer": "Viewer"
         }
       },
+      "leave": {
+        "action": "Leave workspace",
+        "body": "You lose access to its shared conversations, issues and files on every device. Nothing on this device is deleted. Coming back takes a new invitation.",
+        "confirm": "Leave",
+        "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
+        "successorHint": "You hold the last maintainer seat. The person you pick becomes a maintainer when you leave.",
+        "successorLabel": "Who maintains it after you",
+        "successorPlaceholder": "Choose a member",
+        "title": "Leave this workspace?"
+      },
       "loading": "Loading members",
       "noMatches": "No member has that role.",
       "offboard": "Remove from organization",
@@ -77873,6 +77878,7 @@
       },
       "reason": {
         "invitationRevoked": "Revoked from the workspace roster",
+        "left": "Left the workspace from the roster",
         "offboarded": "Removed from the organization in the workspace roster",
         "orgRoleChanged": "Organization role changed in the workspace roster",
         "ownershipTransferred": "Ownership transferred from the workspace roster",
@@ -77899,6 +77905,7 @@
       "toast": {
         "failed": "The collaboration server refused that change.",
         "invitationRevoked": "Invitation revoked.",
+        "left": "You left the workspace.",
         "offboarded": "Removed from the organization.",
         "orgRoleChanged": "Organization role updated.",
         "ownershipTransferred": "Ownership transferred.",

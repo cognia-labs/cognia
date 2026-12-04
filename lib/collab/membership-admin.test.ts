@@ -8,6 +8,7 @@ import {
   changeWorkspaceRole,
   inviteToOrg,
   inviteToWorkspace,
+  leaveWorkspace,
   listInvitations,
   offboardFromOrg,
   removeFromWorkspace,
@@ -35,6 +36,7 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     revokeInvitation: jest.fn(async () => ({ ...issued, revokedAt: 2 })),
     setWorkspaceMember: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
+    leaveWorkspace: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
@@ -104,6 +106,24 @@ describe("membership administration", () => {
     expect(client.offboardOrgMember).toHaveBeenCalledWith(ORG, "usr_cleo", "left")
     expect(refresh).toHaveBeenCalledTimes(4)
     expect(refresh).toHaveBeenCalledWith("acct_a")
+  })
+
+  it("leaves a workspace with or without a successor, then refreshes", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    const ctx = context(client)
+    await leaveWorkspace(ctx, { workspaceId: "proj_1" }, { refresh })
+    await leaveWorkspace(
+      ctx,
+      { workspaceId: "proj_1", successorUserId: "usr_cleo", reason: "moving teams" },
+      { refresh }
+    )
+    expect(client.leaveWorkspace).toHaveBeenNthCalledWith(1, ORG, "proj_1", {})
+    expect(client.leaveWorkspace).toHaveBeenNthCalledWith(2, ORG, "proj_1", {
+      successorUserId: "usr_cleo",
+      reason: "moving teams",
+    })
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 
   it("transfers ownership in one server call and then refreshes", async () => {

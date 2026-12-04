@@ -93,3 +93,12 @@ still unmount chat/Canvas routes when disabled (A05); rollout pause/kill do not.
 The new admission module keeps transport context and transactional enforcement out
 of the pure rollout evaluator. Migration 0017 adds the pinned columns; the named
 protocol constant supplies creation values and `/health`.
+
+## Membership lifecycle routes (ADR-0149, 2026-12-05)
+
+These are org-governance routes: no rollout gate, ordinary authorization only,
+each decided again inside the store's lock or transaction.
+
+| Route / method                              | Handler → store method              | Who                                     | Refusals                                                                                                      |
+| ------------------------------------------- | ----------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `DELETE W/members/me` (`?successorUserId=`) | `leave_workspace → leave_workspace` | any seat holder whose grant reaches `W` | 404 no seat; 409 `last_maintainer` (no other org-member maintainer, no successor); 409 `successor_ineligible` |

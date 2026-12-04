@@ -569,6 +569,83 @@ describe("WorkspaceMembers", () => {
     expect(await screen.findByTestId("workspace-members-role-filter")).toBeInTheDocument()
   })
 
+  /**
+   * Leaving is the reader's own path (F29): it sits on their row whatever
+   * their seat, and the last maintainer names who takes over before the
+   * server is asked.
+   */
+  it("lets the reader leave, asking the last maintainer for a successor", async () => {
+    const user = userEvent.setup()
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "member", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        { userId: "usr_gus", displayName: "Gus", role: "viewer", orgMember: false },
+      ],
+      now: 1,
+    })
+    const client = { leaveWorkspace: jest.fn(async () => undefined) }
+    const refresh = jest.fn(async () => null)
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client, refresh)} />)
+
+    expect(screen.queryByTestId("workspace-member-leave-usr_cleo")).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId("workspace-member-leave-usr_ada"))
+    expect(await screen.findByTestId("workspace-leave-dialog")).toHaveTextContent("title")
+    const confirm = screen.getByTestId("workspace-leave-confirm")
+    expect(confirm).toBeDisabled()
+
+    await user.click(screen.getByTestId("workspace-leave-successor"))
+    // The guest is not offered: a guest could not manage the roster.
+    expect(screen.queryByRole("option", { name: "Gus" })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole("option", { name: "Cleo" }))
+    await waitFor(() => expect(screen.getByTestId("workspace-leave-confirm")).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId("workspace-leave-confirm"))
+
+    await waitFor(() =>
+      expect(client.leaveWorkspace).toHaveBeenCalledWith(ORG, WORKSPACE, {
+        successorUserId: "usr_cleo",
+        reason: "reason.left",
+      })
+    )
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("toast.left"))
+    expect(refresh).toHaveBeenCalled()
+  })
+
+  it("explains the server's last-maintainer refusal", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "member", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "member", orgMember: true },
+        { userId: "usr_cleo", displayName: "Cleo", role: "maintainer", orgMember: true },
+      ],
+      now: 1,
+    })
+    const client = {
+      leaveWorkspace: jest.fn(async () => {
+        throw new CollabError(409, "last_maintainer", "last_maintainer")
+      }),
+    }
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client)} />)
+    fireEvent.click(await screen.findByTestId("workspace-member-leave-usr_ada"))
+    // A plain member owes no successor: the dialog asks for nothing more.
+    expect(await screen.findByTestId("workspace-leave-dialog")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-leave-successor")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("workspace-leave-confirm"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("toast.failed", {
+        description: "errors.lastMaintainer",
+      })
+    )
+    expect(client.leaveWorkspace).toHaveBeenCalledWith(ORG, WORKSPACE, { reason: "reason.left" })
+    // Still open: nothing happened, so the reader can cancel or retry.
+    expect(screen.getByTestId("workspace-leave-dialog")).toBeInTheDocument()
+  })
+
   it("does not show another workspace's members", async () => {
     await replaceWorkspaceRoster({
       workspaceId: "proj_other",

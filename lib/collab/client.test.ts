@@ -1418,6 +1418,36 @@ describe("membership administration (grant routes)", () => {
     )
   })
 
+  it("leaves a workspace through the members/me route, naming a successor in the query", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      seen.push({ url, init })
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g", userId: ADA, orgId: ORG, expiresAt: 1_000 })
+      }
+      if (url.includes("successorUserId=usr_none")) {
+        return jsonResponse({ error: "successor_ineligible", reason: "successor_ineligible" }, 409)
+      }
+      return new Response(null, { status: 204 })
+    }
+    const c = client(fetchImpl)
+    await c.leaveWorkspace(ORG, "proj 1")
+    await c.leaveWorkspace(ORG, "proj 1", { successorUserId: "usr_cleo", reason: "moving" })
+    const [, plain, handover] = seen
+    expect(plain!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj%201/members/me`)
+    expect(plain!.init?.method).toBe("DELETE")
+    expect(handover!.url).toBe(
+      `https://collab.test/v1/orgs/${ORG}/workspaces/proj%201/members/me?successorUserId=usr_cleo`
+    )
+    expect((handover!.init?.headers as Record<string, string>)["x-cognia-reason"]).toBe("moving")
+    const refused = await c
+      .leaveWorkspace(ORG, "proj 1", { successorUserId: "usr_none" })
+      .catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(CollabError)
+    expect((refused as CollabError).status).toBe(409)
+    expect((refused as CollabError).reason).toBe("successor_ineligible")
+  })
+
   it("asks for capabilities uncached, scoped to the workspace when one is named", async () => {
     const { calls, fetchImpl } = harness()
     const c = client(fetchImpl)

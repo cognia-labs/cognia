@@ -780,3 +780,25 @@ What changed:
   phone's native sign-in use as well.
 
 `~/.cognia/logto.json` is no longer read; existing installs sign in once more.
+
+## Implementation update — membership lifecycle (2026-12-05)
+
+Section 4 named who may change a seat; it said nothing about a person giving
+one up, an org reading its own roster, a seat that ends, or a shared workspace
+that ends. These close those gaps. Each refusal below is answered by the
+server under the same locks as the change, and recorded in the authorization
+audit.
+
+- **Leaving a workspace.** `DELETE /v1/orgs/{org}/workspaces/{ws}/members/me`
+  gives up the caller's own seat. It needs no management right, only a grant
+  that reaches the workspace. The last maintainer seat held by an org member
+  is not given up empty-handed: the leaver names a successor
+  (`?successorUserId=`), somebody already seated there who belongs to the org,
+  and the server moves the maintainer role in the same transaction. A guest
+  maintainer neither counts as the one who stays nor may be named, since a
+  guest cannot manage the roster; leaving never seats anyone new. Refusals are
+  409 with `reason` `last_maintainer` or `successor_ineligible`. The leave is
+  audited as `workspace.member.left`, a handover as `workspace.member.changed`
+  with `source.handoverFrom`, both publish membership frames, and coming back
+  takes a fresh invitation. The roster shows "Leave workspace" on the reader's
+  own row and asks the last maintainer for the successor.
