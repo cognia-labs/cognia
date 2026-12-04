@@ -129,7 +129,11 @@ import {
   PROVIDER_SECRETS_REF_FIELD,
   type ProviderSecretsRef,
 } from "@/lib/settings/provider-secret-store"
-import { mergeRestoredProviderSecrets } from "@/lib/db/settings"
+import {
+  commitRestoredProviderSecrets,
+  discardRestoredProviderSecrets,
+  stageRestoredProviderSecrets,
+} from "@/lib/db/settings"
 import type {
   RetrievalEncryptedContentRow,
   RetrievalProfileRow,
@@ -586,11 +590,20 @@ async function applyBackupPackageLocked(
   const restoredSettings = env.settings
     ? splitSettingsSecrets(withoutProviderSecretsRef(env.settings))
     : null
+  const restoreScope = {
+    db,
+    assertActive: () => extras.expectedScope?.assertActive(),
+  }
   let restoredSecretsRef: ProviderSecretsRef | undefined
   if (restoredSettings && opts.includeApiKey && !isEmptySecretSet(restoredSettings.secrets)) {
+    restoreScope.assertActive()
     const existingSettings = await db.settings.get("singleton")
+    restoreScope.assertActive()
     if (!(existingSettings && opts.mergeStrategy === "skip")) {
-      restoredSecretsRef = await mergeRestoredProviderSecrets(restoredSettings.secrets)
+      restoredSecretsRef = await stageRestoredProviderSecrets(
+        restoredSettings.secrets,
+        restoreScope
+      )
     }
   }
 
@@ -1839,11 +1852,21 @@ async function applyBackupPackageLocked(
     }
   )
 
-  if (env.agentTeams?.length || env.agentTeammates?.length || env.agentTeamTasks?.length) {
-    const { withAgentTeamDefinitionRestore } =
-      await import("@/stores/squads/agent-team-store/dexie-bridge")
-    await withAgentTeamDefinitionRestore(restoreTransaction)
-  } else await restoreTransaction()
+  try {
+    if (env.agentTeams?.length || env.agentTeammates?.length || env.agentTeamTasks?.length) {
+      const { withAgentTeamDefinitionRestore } =
+        await import("@/stores/squads/agent-team-store/dexie-bridge")
+      await withAgentTeamDefinitionRestore(restoreTransaction)
+    } else await restoreTransaction()
+  } catch (error) {
+    if (restoredSecretsRef) {
+      await discardRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
+    }
+    throw error
+  }
+  if (restoredSecretsRef) {
+    await commitRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
+  }
   await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
   // The pet's appearance files (ADR-0058 D20), after the commit: their bytes
   // are verified by hash, which cannot run inside the transaction, and the

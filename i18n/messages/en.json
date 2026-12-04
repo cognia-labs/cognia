@@ -54562,6 +54562,7 @@
         "willBeFreed": "will be freed"
       },
       "clearAllAppData": "AppData and generated files",
+      "clearAllProviderSecrets": "stored provider and search API keys",
       "clearAllBrowserPreview": "browser cookies and preferences",
       "clearAllPartial": "Database reset; {items} could not be removed. Reloading…",
       "clearAllSuccess": "All data cleared. Reloading…",

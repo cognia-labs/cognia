@@ -26,6 +26,7 @@ import {
   isMissingSecureStorageItem,
   ignoreMissingSecureStorageItem,
 } from "@/lib/capacitor/secure-storage"
+import { getActiveAccountId, subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
 
 export interface KeyringStore {
@@ -135,40 +136,88 @@ class CapacitorSecureStore implements KeyringStore {
 // Backend: web / dev fallback (in-memory)
 // ---------------------------------------------------------------------------
 
-class InMemoryStore implements KeyringStore {
-  private readonly store = new Map<string, string>()
-  private warned = false
-  private warn(): void {
-    if (this.warned) return
-    this.warned = true
-    console.warn(
-      "[keyring-store] No OS keyring available — secrets are kept in process memory only. " +
-        "This path is intended for local development; deploy to Tauri or Capacitor for real persistence."
-    )
-  }
-  async save(keyId: string, value: string): Promise<void> {
-    this.warn()
-    this.store.set(keyId, value)
-  }
-  async load(keyId: string): Promise<string | null> {
-    return this.store.has(keyId) ? this.store.get(keyId)! : null
-  }
-  async delete(keyId: string): Promise<void> {
-    this.store.delete(keyId)
-  }
-  isPersistent(): boolean {
-    return false
+type SessionFallbackEntry = { op: "set"; value: string } | { op: "delete" }
+
+/**
+ * Shared in-process fallback entries for Web mode while the active account's
+ * Browser Vault is locked, partitioned by `(namespace, accountId)` so:
+ *   1. Independent instances of the same namespace within one account session
+ *      see each other's writes instead of failing readback (F12).
+ *   2. Values written while locked are bound to the active account and can
+ *      never be read by or promoted into another account's Vault (F11).
+ *   3. Locked-state updates and deletions override stale Vault entries when
+ *      the same account unlocks its Vault (F1 sibling).
+ */
+const sharedSessionFallbacks = new Map<string, Map<string, SessionFallbackEntry>>()
+let sessionFallbackWarned = false
+let lastObservedAccountId: string | null = null
+
+function warnSessionFallbackOnce(): void {
+  if (sessionFallbackWarned) return
+  sessionFallbackWarned = true
+  console.warn(
+    "[keyring-store] No OS keyring available — secrets are kept in process memory only. " +
+      "This path is intended for local development; deploy to Tauri or Capacitor for real persistence."
+  )
+}
+
+function purgeOtherAccountFallbacks(activeAccountId: string): void {
+  for (const bucketKey of [...sharedSessionFallbacks.keys()]) {
+    const separator = bucketKey.lastIndexOf("\0")
+    const owner = separator === -1 ? "" : bucketKey.slice(separator + 1)
+    if (owner !== activeAccountId) sharedSessionFallbacks.delete(bucketKey)
   }
 }
 
+let accountScopeSubscribed = false
+
+function ensureAccountScopeSubscribed(): void {
+  if (accountScopeSubscribed) return
+  accountScopeSubscribed = true
+  subscribeAccountScopeChanged(() => {
+    const current = getActiveAccountId()
+    if (lastObservedAccountId !== null && lastObservedAccountId !== current) {
+      purgeOtherAccountFallbacks(current)
+    }
+    lastObservedAccountId = current
+  })
+}
+
+function currentAccountId(): string {
+  ensureAccountScopeSubscribed()
+  const id = getActiveAccountId()
+  lastObservedAccountId = id
+  return id
+}
+
+function fallbackBucket(
+  namespace: string,
+  accountId: string,
+  create: boolean
+): Map<string, SessionFallbackEntry> | undefined {
+  const bucketKey = `${namespace}\0${accountId}`
+  let bucket = sharedSessionFallbacks.get(bucketKey)
+  if (!bucket && create) {
+    bucket = new Map()
+    sharedSessionFallbacks.set(bucketKey, bucket)
+  }
+  return bucket
+}
+
+function resolveMatchingBrowserVault(accountId: string) {
+  const vault = getActiveBrowserVault()
+  if (!vault) return null
+  if (vault.localAccountId && vault.localAccountId !== accountId) return null
+  return vault
+}
+
 /**
- * Web adapter that upgrades transparently from session memory to the encrypted
- * account Browser Vault as soon as it is unlocked. The namespace remains part
- * of the stored name so independent domain modules cannot collide.
+ * Web adapter that upgrades transparently from account-bound session memory to
+ * the encrypted account Browser Vault as soon as that same account's vault is
+ * unlocked. The namespace remains part of the stored name so independent domain
+ * modules cannot collide.
  */
 class BrowserVaultStore implements KeyringStore {
-  private readonly fallback = new InMemoryStore()
-
   constructor(private readonly namespace: string) {}
 
   private name(keyId: string): string {
@@ -176,42 +225,65 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async save(keyId: string, value: string): Promise<void> {
-    const vault = getActiveBrowserVault()
+    const accountId = currentAccountId()
+    const vault = resolveMatchingBrowserVault(accountId)
     if (vault) {
       await vault.storeSecret(this.name(keyId), value)
-      await this.fallback.delete(keyId)
+      fallbackBucket(this.namespace, accountId, false)?.delete(keyId)
       return
     }
-    await this.fallback.save(keyId, value)
+    warnSessionFallbackOnce()
+    fallbackBucket(this.namespace, accountId, true)!.set(keyId, { op: "set", value })
   }
 
   async load(keyId: string): Promise<string | null> {
-    const vault = getActiveBrowserVault()
+    const accountId = currentAccountId()
+    const bucket = fallbackBucket(this.namespace, accountId, false)
+    const pending = bucket?.get(keyId)
+    const vault = resolveMatchingBrowserVault(accountId)
     if (vault) {
-      const persisted = await vault.loadSecret(this.name(keyId))
-      if (persisted !== null) return persisted
-      const sessionValue = await this.fallback.load(keyId)
-      if (sessionValue !== null) {
-        // A value may have been entered while the account vault was locked.
-        // Promote it before returning so the next browser session can recover
-        // it; deleting the fallback happens only after the durable write.
-        await vault.storeSecret(this.name(keyId), sessionValue)
-        await this.fallback.delete(keyId)
-        return sessionValue
+      if (pending) {
+        if (pending.op === "delete") {
+          await vault.deleteSecret(this.name(keyId))
+          bucket!.delete(keyId)
+          return null
+        }
+        // A value written while this account's vault was locked supersedes any
+        // older vault entry. Promote before returning so the next session can
+        // recover it; clear the session entry only after the durable write.
+        await vault.storeSecret(this.name(keyId), pending.value)
+        bucket!.delete(keyId)
+        return pending.value
       }
+      return vault.loadSecret(this.name(keyId))
     }
-    return this.fallback.load(keyId)
+    if (!pending || pending.op === "delete") return null
+    return pending.value
   }
 
   async delete(keyId: string): Promise<void> {
-    const vault = getActiveBrowserVault()
-    if (vault) await vault.deleteSecret(this.name(keyId))
-    await this.fallback.delete(keyId)
+    const accountId = currentAccountId()
+    const vault = resolveMatchingBrowserVault(accountId)
+    if (vault) {
+      await vault.deleteSecret(this.name(keyId))
+      fallbackBucket(this.namespace, accountId, false)?.delete(keyId)
+      return
+    }
+    // Record a session-level tombstone for this account so unlocking its vault
+    // later purges any older persisted copy rather than resurrecting it.
+    fallbackBucket(this.namespace, accountId, true)!.set(keyId, { op: "delete" })
   }
 
   isPersistent(): boolean {
-    return getActiveBrowserVault() !== null
+    return resolveMatchingBrowserVault(currentAccountId()) !== null
   }
+}
+
+/** Test hook: clear in-memory web session fallback entries across namespaces. */
+export function __resetKeyringStoreForTesting(): void {
+  sharedSessionFallbacks.clear()
+  sessionFallbackWarned = false
+  lastObservedAccountId = null
 }
 
 /**

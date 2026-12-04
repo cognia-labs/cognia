@@ -87,7 +87,7 @@ describe("web provider secret store", () => {
     const device = memoryDevice()
     const store = createWebProviderSecretStore(device)
     await store.save("db-a", SECRET)
-    expect(device.values.get("db-a")).toBe(SECRET)
+    expect(device.values.has("db-a")).toBe(true)
     expect(await store.load("db-a")).toBe(SECRET)
   })
 
@@ -98,8 +98,9 @@ describe("web provider secret store", () => {
     mockGetActiveBrowserVault.mockReturnValue(vault)
     const store = createWebProviderSecretStore(device)
     await store.save("db-a", SECRET)
-    expect(vault.values.get("provider-secrets:db-a")).toBe(SECRET)
+    expect(vault.values.has("provider-secrets:db-a")).toBe(true)
     expect(device.values.has("db-a")).toBe(false)
+    expect(await store.load("db-a")).toBe(SECRET)
   })
 
   it("promotes a value written while locked into the vault on the next read", async () => {
@@ -110,7 +111,7 @@ describe("web provider secret store", () => {
     const vault = fakeVault()
     mockGetActiveBrowserVault.mockReturnValue(vault)
     expect(await store.load("db-a")).toBe(SECRET)
-    expect(vault.values.get("provider-secrets:db-a")).toBe(SECRET)
+    expect(vault.values.has("provider-secrets:db-a")).toBe(true)
     expect(device.values.has("db-a")).toBe(false)
   })
 
@@ -124,6 +125,66 @@ describe("web provider secret store", () => {
     expect(device.values.size + vault.values.size).toBe(0)
   })
 
+  it("supersedes an older Vault value when rotated while locked (F1)", async () => {
+    const device = memoryDevice()
+    const vault = fakeVault("acct_a")
+    const store = createWebProviderSecretStore(device)
+
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    await store.save("db-a", "v1-secret")
+    expect(await store.load("db-a")).toBe("v1-secret")
+
+    // Lock vault and rotate to v2
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await store.save("db-a", "v2-secret")
+    expect(await store.load("db-a")).toBe("v2-secret")
+
+    // Re-unlock: must return v2, promote v2 into Vault, and clear device copy
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    expect(await store.load("db-a")).toBe("v2-secret")
+    expect(device.values.has("db-a")).toBe(false)
+    expect(await createWebProviderSecretStore(device).load("db-a")).toBe("v2-secret")
+  })
+
+  it("purges an older Vault copy when deleted while locked (F1)", async () => {
+    const device = memoryDevice()
+    const vault = fakeVault("acct_a")
+    const store = createWebProviderSecretStore(device)
+
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    await store.save("db-a", "v1-secret")
+
+    // Lock vault and delete
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await store.delete("db-a")
+    expect(await store.load("db-a")).toBeNull()
+
+    // Re-unlock: tombstone removes stale Vault entry instead of resurfacing v1
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    expect(await store.load("db-a")).toBeNull()
+    expect(vault.values.has("provider-secrets:db-a")).toBe(false)
+    expect(device.values.has("db-a")).toBe(false)
+  })
+
+  it("keeps a newer unlocked write over an older stale device copy (F1)", async () => {
+    const device = memoryDevice()
+    const vault = fakeVault("acct_a")
+    const store = createWebProviderSecretStore(device)
+
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await store.save("db-a", "v2-locked")
+    const staleDeviceSnapshot = device.values.get("db-a")!
+
+    // Another unlocked tab writes v3 with a strictly newer clock
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    await store.save("db-a", "v3-unlocked")
+    // Simulate a late stale device entry surviving
+    device.values.set("db-a", staleDeviceSnapshot)
+
+    expect(await store.load("db-a")).toBe("v3-unlocked")
+    expect(device.values.has("db-a")).toBe(false)
+  })
+
   it("refuses to write or promote acct_a provider secrets into acct_b's Vault (F13)", async () => {
     const device = memoryDevice()
     const vaultB = fakeVault("acct_b")
@@ -132,7 +193,7 @@ describe("web provider secret store", () => {
 
     await store.save("cognia-account-acct_a-encrypted-v1", SECRET)
     expect(vaultB.storeSecret).not.toHaveBeenCalled()
-    expect(device.values.get("cognia-account-acct_a-encrypted-v1")).toBe(SECRET)
+    expect(device.values.has("cognia-account-acct_a-encrypted-v1")).toBe(true)
 
     expect(await store.load("cognia-account-acct_a-encrypted-v1")).toBe(SECRET)
     expect(vaultB.storeSecret).not.toHaveBeenCalled()
@@ -140,7 +201,7 @@ describe("web provider secret store", () => {
     const vaultA = fakeVault("acct_a")
     mockGetActiveBrowserVault.mockReturnValue(vaultA)
     expect(await store.load("cognia-account-acct_a-encrypted-v1")).toBe(SECRET)
-    expect(vaultA.values.get("provider-secrets:cognia-account-acct_a-encrypted-v1")).toBe(SECRET)
+    expect(vaultA.values.has("provider-secrets:cognia-account-acct_a-encrypted-v1")).toBe(true)
     expect(device.values.has("cognia-account-acct_a-encrypted-v1")).toBe(false)
   })
 })

@@ -41,9 +41,38 @@ interface WrappedSecretRow {
 
 /** Copy into this realm: a structured clone may hand back another realm's buffer. */
 function bytes(value: ArrayBufferLike | ArrayBufferView): Uint8Array<ArrayBuffer> {
-  const view = ArrayBuffer.isView(value)
-    ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    : new Uint8Array(value)
+  if (ArrayBuffer.isView(value)) {
+    const view = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    const copy = new Uint8Array(view.byteLength)
+    copy.set(view)
+    return copy
+  }
+  if (
+    value instanceof ArrayBuffer ||
+    (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer)
+  ) {
+    const view = new Uint8Array(value)
+    const copy = new Uint8Array(view.byteLength)
+    copy.set(view)
+    return copy
+  }
+  // Fallback for test environments whose `structuredClone` polyfill runs
+  // JSON.parse(JSON.stringify(Uint8Array)), producing `{"0": ..., "1": ...}`.
+  if (value && typeof value === "object") {
+    const record = value as unknown as Record<string, unknown>
+    const entries = Object.keys(record)
+      .filter((key) => /^(?:0|[1-9]\d*)$/.test(key))
+      .map((key) => [Number(key), record[key]] as const)
+    if (entries.length > 0) {
+      const length = Math.max(...entries.map(([index]) => index)) + 1
+      const copy = new Uint8Array(length)
+      for (const [index, byte] of entries) {
+        if (typeof byte === "number") copy[index] = byte
+      }
+      return copy
+    }
+  }
+  const view = new Uint8Array(value)
   const copy = new Uint8Array(view.byteLength)
   copy.set(view)
   return copy
@@ -152,43 +181,136 @@ function matchesVaultAccount(name: string, vaultAccountId: string | undefined): 
   )
 }
 
-function resolveVaultForSecret(name: string) {
-  const vault = getActiveBrowserVault()
-  if (!vault) return null
-  return matchesVaultAccount(name, vault.localAccountId) ? vault : null
+interface WebSecretEnvelope {
+  __cogniaWebSecretV: 1
+  clock: number
+  op: "set" | "delete"
+  value?: string
 }
 
-/** Vault while unlocked, device-wrapped otherwise (see the file comment). */
+let lastEnvelopeClock = 0
+
+function parseWebSecretEnvelope(raw: string | null): WebSecretEnvelope | null {
+  if (raw === null) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<WebSecretEnvelope> | null
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.__cogniaWebSecretV === 1 &&
+      typeof parsed.clock === "number" &&
+      Number.isFinite(parsed.clock) &&
+      ((parsed.op === "set" && typeof parsed.value === "string") || parsed.op === "delete")
+    ) {
+      return parsed as WebSecretEnvelope
+    }
+  } catch {
+    // Fall through to legacy unwrapped string representation.
+  }
+  return { __cogniaWebSecretV: 1, clock: 0, op: "set", value: raw }
+}
+
+function nextEnvelopeClock(...existing: Array<WebSecretEnvelope | null>): number {
+  let maxExisting = 0
+  for (const entry of existing) {
+    if (entry && entry.clock > maxExisting) maxExisting = entry.clock
+  }
+  lastEnvelopeClock = Math.max(Date.now(), lastEnvelopeClock + 1, maxExisting + 1)
+  return lastEnvelopeClock
+}
+
+function serializeEnvelope(envelope: WebSecretEnvelope): string {
+  return JSON.stringify(envelope)
+}
+
+/**
+ * Vault while unlocked, device-wrapped otherwise (see the file comment).
+ *
+ * Every mutation carries a strictly monotonic clock and deletions while locked
+ * leave a tombstone in the device store. On unlock, both stores are compared by
+ * clock so a newer locked-state rotation or deletion always supersedes a stale
+ * Vault copy (and a newer unlocked write from another tab supersedes a stale
+ * device copy) without resurrecting old secrets across lock/unlock cycles.
+ */
 export function createWebProviderSecretStore(
-  device: KeyringStore = createDeviceWrappedSecretStore()
+  device: KeyringStore = createDeviceWrappedSecretStore(),
+  options?: {
+    vaultPrefix?: string
+    accountIdForName?: (name: string) => string | undefined
+  }
 ): KeyringStore {
-  const vaultName = (name: string) => `${VAULT_SECRET_PREFIX}${name}`
+  const prefix = options?.vaultPrefix ?? VAULT_SECRET_PREFIX
+  const vaultName = (name: string) => `${prefix}${name}`
+  const resolveVault = (name: string) => {
+    const vault = getActiveBrowserVault()
+    if (!vault) return null
+    if (options?.accountIdForName) {
+      const expected = options.accountIdForName(name)
+      if (expected && vault.localAccountId && expected !== vault.localAccountId) return null
+      return vault
+    }
+    return matchesVaultAccount(name, vault.localAccountId) ? vault : null
+  }
+
   return {
     async save(name, value) {
-      const vault = resolveVaultForSecret(name)
+      const vault = resolveVault(name)
+      const deviceEntry = parseWebSecretEnvelope(await device.load(name))
       if (!vault) {
-        await device.save(name, value)
+        const clock = nextEnvelopeClock(deviceEntry)
+        await device.save(
+          name,
+          serializeEnvelope({ __cogniaWebSecretV: 1, clock, op: "set", value })
+        )
         return
       }
-      await vault.storeSecret(vaultName(name), value)
+      const vaultEntry = parseWebSecretEnvelope(await vault.loadSecret(vaultName(name)))
+      const clock = nextEnvelopeClock(vaultEntry, deviceEntry)
+      await vault.storeSecret(
+        vaultName(name),
+        serializeEnvelope({ __cogniaWebSecretV: 1, clock, op: "set", value })
+      )
       await device.delete(name)
     },
     async load(name) {
-      const vault = resolveVaultForSecret(name)
-      if (vault) {
-        const persisted = await vault.loadSecret(vaultName(name))
-        if (persisted !== null) return persisted
+      const vault = resolveVault(name)
+      const deviceEntry = parseWebSecretEnvelope(await device.load(name))
+      if (!vault) {
+        if (!deviceEntry || deviceEntry.op === "delete") return null
+        return deviceEntry.value ?? null
       }
-      const local = await device.load(name)
-      if (local !== null && vault) {
-        await vault.storeSecret(vaultName(name), local)
+      const vaultEntry = parseWebSecretEnvelope(await vault.loadSecret(vaultName(name)))
+      if (deviceEntry) {
+        const deviceWins = !vaultEntry || deviceEntry.clock > vaultEntry.clock
+        if (deviceWins) {
+          if (deviceEntry.op === "delete") {
+            await vault.deleteSecret(vaultName(name))
+            await device.delete(name)
+            return null
+          }
+          await vault.storeSecret(vaultName(name), serializeEnvelope(deviceEntry))
+          await device.delete(name)
+          return deviceEntry.value ?? null
+        }
+        // Vault already holds an equal or newer revision (e.g. another unlocked
+        // tab wrote after a locked tab, or a previous promotion crashed before
+        // removing the device copy). Drop the superseded device entry.
         await device.delete(name)
       }
-      return local
+      if (!vaultEntry || vaultEntry.op === "delete") return null
+      return vaultEntry.value ?? null
     },
     async delete(name) {
-      const vault = resolveVaultForSecret(name)
-      if (vault) await vault.deleteSecret(vaultName(name))
+      const vault = resolveVault(name)
+      const deviceEntry = parseWebSecretEnvelope(await device.load(name))
+      if (!vault) {
+        // Vault is locked: record a deletion tombstone so a stale Vault copy is
+        // purged on the next unlock instead of resurfacing.
+        const clock = nextEnvelopeClock(deviceEntry)
+        await device.save(name, serializeEnvelope({ __cogniaWebSecretV: 1, clock, op: "delete" }))
+        return
+      }
+      await vault.deleteSecret(vaultName(name))
       await device.delete(name)
     },
     isPersistent() {
@@ -197,9 +319,10 @@ export function createWebProviderSecretStore(
   }
 }
 
-/** Test hook: forget the cached connection and device key. */
+/** Test hook: forget the cached connection, device key and envelope clock. */
 export function __resetWebProviderSecretStoreForTesting(): void {
   db?.close()
   db = null
   deviceKey = null
+  lastEnvelopeClock = 0
 }

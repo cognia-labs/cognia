@@ -45,11 +45,23 @@ export interface ProviderSecretsRef {
 /** Row field that carries {@link ProviderSecretsRef}. */
 export const PROVIDER_SECRETS_REF_FIELD = "providerSecretsRef"
 
+/** A pending revision staged ahead of a Dexie transaction commit. */
+export interface StagedProviderSecretBlob {
+  rev: string
+  secrets: SettingsSecretSet
+}
+
 export interface ProviderSecretBlob {
   v: 1
   db: string
   rev: string
   secrets: SettingsSecretSet
+  /**
+   * Uncommitted next revision written ahead of a Dexie commit (e.g. backup
+   * restore or settings save). Never returned unless the row's pointer names
+   * this exact `rev`, so a rolled-back transaction can never swap live keys.
+   */
+  staged?: StagedProviderSecretBlob
 }
 
 /** The secret store could not be read or written; nothing was persisted. */
@@ -112,6 +124,18 @@ function store(): KeyringStore {
 /** Blob per database name, as last read or written by this process. */
 const cache = new Map<string, ProviderSecretBlob | null>()
 
+function isStagedBlob(value: unknown): value is StagedProviderSecretBlob {
+  const staged = value as Partial<StagedProviderSecretBlob> | null
+  return (
+    !!staged &&
+    typeof staged === "object" &&
+    typeof staged.rev === "string" &&
+    staged.rev.length > 0 &&
+    !!staged.secrets &&
+    typeof staged.secrets === "object"
+  )
+}
+
 function isBlob(value: unknown): value is ProviderSecretBlob {
   const blob = value as Partial<ProviderSecretBlob> | null
   return (
@@ -120,26 +144,61 @@ function isBlob(value: unknown): value is ProviderSecretBlob {
     typeof blob.db === "string" &&
     typeof blob.rev === "string" &&
     !!blob.secrets &&
-    typeof blob.secrets === "object"
+    typeof blob.secrets === "object" &&
+    (blob.staged === undefined || isStagedBlob(blob.staged))
   )
+}
+
+function normalizeSecretSet(secrets: SettingsSecretSet | undefined): SettingsSecretSet {
+  return {
+    ...emptySecretSet(),
+    ...(secrets ?? {}),
+    providerSettings: { ...(secrets?.providerSettings ?? {}) },
+    customProviders: { ...(secrets?.customProviders ?? {}) },
+    searchProviders: { ...(secrets?.searchProviders ?? {}) },
+  }
 }
 
 function normalize(blob: ProviderSecretBlob): ProviderSecretBlob {
   return {
-    ...blob,
-    secrets: {
-      ...emptySecretSet(),
-      ...blob.secrets,
-      providerSettings: { ...(blob.secrets.providerSettings ?? {}) },
-      customProviders: { ...(blob.secrets.customProviders ?? {}) },
-    },
+    v: 1,
+    db: blob.db,
+    rev: blob.rev,
+    secrets: normalizeSecretSet(blob.secrets),
+    ...(blob.staged
+      ? {
+          staged: {
+            rev: blob.staged.rev,
+            secrets: normalizeSecretSet(blob.staged.secrets),
+          },
+        }
+      : {}),
   }
+}
+
+function committedView(blob: ProviderSecretBlob): ProviderSecretBlob | null {
+  if (!blob.rev) return null
+  return { v: 1, db: blob.db, rev: blob.rev, secrets: blob.secrets }
+}
+
+function matchRevision(blob: ProviderSecretBlob | null, rev: string): ProviderSecretBlob | null {
+  if (!blob || !rev) return null
+  if (blob.rev === rev) return committedView(blob)
+  if (blob.staged?.rev === rev) {
+    return { v: 1, db: blob.db, rev: blob.staged.rev, secrets: blob.staged.secrets }
+  }
+  return null
 }
 
 async function loadBlob(dbName: string, expectedRev?: string): Promise<ProviderSecretBlob | null> {
   if (cache.has(dbName)) {
     const cached = cache.get(dbName) ?? null
-    if (expectedRev === undefined || cached?.rev === expectedRev) return cached
+    if (
+      expectedRev === undefined ||
+      (cached !== null && (cached.rev === expectedRev || cached.staged?.rev === expectedRev))
+    ) {
+      return cached
+    }
   }
   const raw = await store().load(dbName)
   let blob: ProviderSecretBlob | null = null
@@ -155,9 +214,11 @@ async function loadBlob(dbName: string, expectedRev?: string): Promise<ProviderS
 /**
  * Find the blob a persisted row expects. A row without a pointer has none: a
  * blob left under the same name by a database that was deleted and created
- * again must not resurface. A blob under another name is used only when its
- * revision matches the pointer, so a row that arrived from another device can
- * never pick up an unrelated blob.
+ * again must not resurface. A staged revision is returned only when the row's
+ * pointer names that exact `rev`, so a failed transaction never switches live
+ * credentials. A blob under another name is used only when its revision matches
+ * the pointer, so a row that arrived from another device can never pick up an
+ * unrelated blob.
  */
 export async function resolveProviderSecrets(
   dbName: string,
@@ -166,14 +227,17 @@ export async function resolveProviderSecrets(
   if (!ref) return { status: "ok", blob: null }
   try {
     const own = await loadBlob(dbName, ref.rev)
-    if (own?.rev === ref.rev) return { status: "ok", blob: own }
+    const matchedOwn = matchRevision(own, ref.rev)
+    if (matchedOwn) return { status: "ok", blob: matchedOwn }
     if (ref.db !== dbName) {
       const source = await loadBlob(ref.db, ref.rev)
-      if (source?.rev === ref.rev) return { status: "ok", blob: source, adoptFrom: ref.db }
+      const matchedSource = matchRevision(source, ref.rev)
+      if (matchedSource) return { status: "ok", blob: matchedSource, adoptFrom: ref.db }
     }
-    // A crash between the blob write and the row put leaves the row one
-    // revision behind its own blob; the blob is still this database's.
-    return { status: "ok", blob: own }
+    // Never expose an uncommitted `staged` revision on a mismatch; only the
+    // committed revision of this database applies when the row's pointer does
+    // not match any known revision.
+    return { status: "ok", blob: own ? committedView(own) : null }
   } catch (error) {
     return { status: "unavailable", error }
   }
@@ -188,14 +252,19 @@ function newRevision(): string {
 }
 
 /**
- * Write `secrets` as this database's blob under a new revision. Throws
- * {@link ProviderSecretStoreUnavailableError} when the store refuses it.
+ * Write `secrets` as this database's committed blob under a new revision.
+ * Throws {@link ProviderSecretStoreUnavailableError} when the store refuses it.
  */
 export async function writeProviderSecrets(
   dbName: string,
   secrets: SettingsSecretSet
 ): Promise<ProviderSecretsRef> {
-  const blob: ProviderSecretBlob = { v: 1, db: dbName, rev: newRevision(), secrets }
+  const blob: ProviderSecretBlob = {
+    v: 1,
+    db: dbName,
+    rev: newRevision(),
+    secrets: normalizeSecretSet(secrets),
+  }
   try {
     await store().save(dbName, JSON.stringify(blob))
   } catch (error) {
@@ -204,6 +273,94 @@ export async function writeProviderSecrets(
   }
   cache.set(dbName, blob)
   return { db: dbName, rev: blob.rev }
+}
+
+/**
+ * Stage `secrets` under a new revision without disturbing this database's live
+ * committed credentials. Call {@link commitStagedProviderSecrets} after the
+ * Dexie transaction commits, or {@link discardStagedProviderSecrets} if it
+ * fails or aborts.
+ */
+export async function stageProviderSecrets(
+  dbName: string,
+  secrets: SettingsSecretSet
+): Promise<ProviderSecretsRef> {
+  let existing: ProviderSecretBlob | null
+  try {
+    cache.delete(dbName)
+    existing = await loadBlob(dbName)
+  } catch (error) {
+    cache.delete(dbName)
+    throw new ProviderSecretStoreUnavailableError(error)
+  }
+  const rev = newRevision()
+  const blob: ProviderSecretBlob = {
+    v: 1,
+    db: dbName,
+    rev: existing?.rev ?? "",
+    secrets: existing ? existing.secrets : emptySecretSet(),
+    staged: { rev, secrets: normalizeSecretSet(secrets) },
+  }
+  try {
+    await store().save(dbName, JSON.stringify(blob))
+  } catch (error) {
+    cache.delete(dbName)
+    throw new ProviderSecretStoreUnavailableError(error)
+  }
+  cache.set(dbName, blob)
+  return { db: dbName, rev }
+}
+
+/**
+ * Promote a previously staged revision to the live committed blob and drop the
+ * superseded secrets. A no-op when `rev` is no longer staged.
+ */
+export async function commitStagedProviderSecrets(dbName: string, rev: string): Promise<void> {
+  try {
+    cache.delete(dbName)
+    const existing = await loadBlob(dbName)
+    if (!existing?.staged || existing.staged.rev !== rev) return
+    const committed: ProviderSecretBlob = {
+      v: 1,
+      db: dbName,
+      rev: existing.staged.rev,
+      secrets: existing.staged.secrets,
+    }
+    await store().save(dbName, JSON.stringify(committed))
+    cache.set(dbName, committed)
+  } catch (error) {
+    cache.delete(dbName)
+    throw new ProviderSecretStoreUnavailableError(error)
+  }
+}
+
+/**
+ * Drop a staged revision after a failed or aborted transaction while preserving
+ * any live committed blob. If no committed blob existed, removes the store
+ * entry entirely.
+ */
+export async function discardStagedProviderSecrets(dbName: string, rev: string): Promise<void> {
+  try {
+    cache.delete(dbName)
+    const existing = await loadBlob(dbName)
+    if (!existing?.staged || existing.staged.rev !== rev) return
+    if (!existing.rev) {
+      await store().delete(dbName)
+      cache.set(dbName, null)
+      return
+    }
+    const restored: ProviderSecretBlob = {
+      v: 1,
+      db: existing.db,
+      rev: existing.rev,
+      secrets: existing.secrets,
+    }
+    await store().save(dbName, JSON.stringify(restored))
+    cache.set(dbName, restored)
+  } catch (error) {
+    cache.delete(dbName)
+    throw new ProviderSecretStoreUnavailableError(error)
+  }
 }
 
 /** Delete one database's blob. Throws {@link ProviderSecretStoreUnavailableError}. */
@@ -268,7 +425,8 @@ export async function releaseAdoptedProviderSecrets(sourceDb: string): Promise<v
 export async function readOwnProviderSecrets(dbName: string): Promise<SettingsSecretSet | null> {
   try {
     cache.delete(dbName)
-    return (await loadBlob(dbName))?.secrets ?? null
+    const own = await loadBlob(dbName)
+    return own && own.rev ? own.secrets : null
   } catch (error) {
     throw new ProviderSecretStoreUnavailableError(error)
   }

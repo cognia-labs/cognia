@@ -3,7 +3,8 @@
  *
  * Applies the provider-row split of `@cognia/provider-types/provider-secrets`
  * to the settings singleton: the built-in provider map, the custom provider
- * list and the legacy top-level `apiKey`. Pure: no storage, no platform.
+ * list, the search provider map (`apiKey` and `apiKeys`), and the legacy
+ * top-level `apiKey`. Pure: no storage, no platform.
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -14,6 +15,12 @@ import {
   type ProviderSecretEntry,
 } from "@cognia/provider-types/provider-secrets"
 
+/** Credentials carried by one `searchProviders[id]` entry. */
+export interface SearchProviderSecrets {
+  apiKey?: string
+  apiKeys?: string[]
+}
+
 /** Every credential of one settings row, keyed by provider. */
 export interface SettingsSecretSet {
   /** The legacy top-level `AppSettings.apiKey`. */
@@ -22,12 +29,17 @@ export interface SettingsSecretSet {
   providerSettings: Record<string, ProviderRowSecrets>
   /** Custom providers, keyed by their `id` (`#<index>` for a row without one). */
   customProviders: Record<string, ProviderRowSecrets>
+  /** Search providers, keyed like `AppSettings.searchProviders`. */
+  searchProviders?: Record<string, SearchProviderSecrets>
 }
 
-type ProviderFields = Pick<AppSettings, "apiKey" | "providerSettings" | "customProviders">
+type ProviderFields = Pick<
+  AppSettings,
+  "apiKey" | "providerSettings" | "customProviders" | "searchProviders"
+>
 
 export function emptySecretSet(): SettingsSecretSet {
-  return { providerSettings: {}, customProviders: {} }
+  return { providerSettings: {}, customProviders: {}, searchProviders: {} }
 }
 
 export function isEmptySecretSet(set: SettingsSecretSet | null | undefined): boolean {
@@ -35,13 +47,52 @@ export function isEmptySecretSet(set: SettingsSecretSet | null | undefined): boo
   return (
     set.apiKey === undefined &&
     Object.keys(set.providerSettings).length === 0 &&
-    Object.keys(set.customProviders).length === 0
+    Object.keys(set.customProviders).length === 0 &&
+    Object.keys(set.searchProviders ?? {}).length === 0
   )
 }
 
 function customProviderKey(row: unknown, index: number): string {
   const id = (row as { id?: unknown } | null)?.id
   return typeof id === "string" && id.length > 0 ? id : `#${index}`
+}
+
+function splitSearchProviderRow(row: unknown): {
+  publicRow: unknown
+  secrets: SearchProviderSecrets | null
+} {
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    return { publicRow: row, secrets: null }
+  }
+  const source = row as Record<string, unknown>
+  const out: Record<string, unknown> = { ...source }
+  const secrets: SearchProviderSecrets = {}
+  let found = false
+
+  if (typeof source.apiKey === "string" && source.apiKey.length > 0) {
+    secrets.apiKey = source.apiKey
+    out.apiKey = ""
+    found = true
+  }
+
+  if (Array.isArray(source.apiKeys)) {
+    const keys = source.apiKeys.filter((item): item is string => typeof item === "string")
+    if (keys.some((item) => item.length > 0)) {
+      secrets.apiKeys = [...keys]
+      delete out.apiKeys
+      found = true
+    }
+  }
+
+  return { publicRow: out, secrets: found ? secrets : null }
+}
+
+function joinSearchProviderRow(row: unknown, secrets: SearchProviderSecrets | undefined): unknown {
+  if (!secrets || !row || typeof row !== "object" || Array.isArray(row)) return row
+  const out: Record<string, unknown> = { ...(row as Record<string, unknown>) }
+  if (secrets.apiKey !== undefined) out.apiKey = secrets.apiKey
+  if (secrets.apiKeys !== undefined) out.apiKeys = [...secrets.apiKeys]
+  return out
 }
 
 /**
@@ -81,6 +132,19 @@ export function splitSettingsSecrets<T extends Partial<ProviderFields>>(
     })
   }
 
+  const searchProviders = row.searchProviders
+  if (searchProviders && typeof searchProviders === "object") {
+    const next: Record<string, unknown> = {}
+    const searchSecrets: Record<string, SearchProviderSecrets> = {}
+    for (const [id, providerRow] of Object.entries(searchProviders)) {
+      const split = splitSearchProviderRow(providerRow)
+      next[id] = split.publicRow
+      if (split.secrets) searchSecrets[id] = split.secrets
+    }
+    out.searchProviders = next
+    secrets.searchProviders = searchSecrets
+  }
+
   return { publicRow: out as T, secrets }
 }
 
@@ -117,6 +181,16 @@ export function joinSettingsSecrets<T extends Partial<ProviderFields>>(
     )
   }
 
+  const searchProviders = row.searchProviders
+  if (searchProviders && typeof searchProviders === "object") {
+    const searchSecrets = secrets.searchProviders ?? {}
+    const next: Record<string, unknown> = {}
+    for (const [id, providerRow] of Object.entries(searchProviders)) {
+      next[id] = joinSearchProviderRow(providerRow, searchSecrets[id])
+    }
+    out.searchProviders = next
+  }
+
   return out as T
 }
 
@@ -143,6 +217,28 @@ function overlayMap(
   return out
 }
 
+function overlaySearchMap(
+  base: Record<string, SearchProviderSecrets> | undefined,
+  override: Record<string, SearchProviderSecrets> | undefined
+): Record<string, SearchProviderSecrets> {
+  const out: Record<string, SearchProviderSecrets> = {}
+  for (const [id, entry] of Object.entries(base ?? {})) {
+    out[id] = {
+      ...(entry.apiKey !== undefined ? { apiKey: entry.apiKey } : {}),
+      ...(entry.apiKeys !== undefined ? { apiKeys: [...entry.apiKeys] } : {}),
+    }
+  }
+  for (const [id, entry] of Object.entries(override ?? {})) {
+    const existing = out[id] ?? {}
+    out[id] = {
+      ...existing,
+      ...(entry.apiKey !== undefined ? { apiKey: entry.apiKey } : {}),
+      ...(entry.apiKeys !== undefined ? { apiKeys: [...entry.apiKeys] } : {}),
+    }
+  }
+  return out
+}
+
 /**
  * Overlay `override` on `base`, field by field: a credential `override` holds
  * replaces the same credential in `base`; the rest of `base` is kept.
@@ -156,10 +252,23 @@ export function overlaySecretSets(
   const out: SettingsSecretSet = {
     providerSettings: overlayMap(b.providerSettings, override.providerSettings),
     customProviders: overlayMap(b.customProviders, override.customProviders),
+    searchProviders: overlaySearchMap(b.searchProviders, override.searchProviders),
   }
   const apiKey = override.apiKey ?? b.apiKey
   if (apiKey !== undefined) out.apiKey = apiKey
   return out
+}
+
+function normalizeSecretSetForCompare(
+  set: SettingsSecretSet | null | undefined
+): SettingsSecretSet {
+  const base = set ?? emptySecretSet()
+  return {
+    ...(base.apiKey !== undefined ? { apiKey: base.apiKey } : {}),
+    providerSettings: base.providerSettings ?? {},
+    customProviders: base.customProviders ?? {},
+    searchProviders: base.searchProviders ?? {},
+  }
 }
 
 function stableStringify(value: unknown): string {
@@ -178,5 +287,8 @@ export function secretSetsEqual(
   a: SettingsSecretSet | null | undefined,
   b: SettingsSecretSet | null | undefined
 ): boolean {
-  return stableStringify(a ?? emptySecretSet()) === stableStringify(b ?? emptySecretSet())
+  return (
+    stableStringify(normalizeSecretSetForCompare(a)) ===
+    stableStringify(normalizeSecretSetForCompare(b))
+  )
 }

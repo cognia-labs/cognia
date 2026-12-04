@@ -1,5 +1,9 @@
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
+import { isHeadlessHost } from "@/lib/platform/detect"
+import { createWebProviderSecretStore } from "@/lib/settings/web-provider-secret-store"
+import { isCapacitor, isTauri } from "@/lib/tauri"
 import type { McpSecretRef, McpServer } from "@cognia/agent-config-types"
 
 const MCP_CREDENTIAL_NAMESPACE = "mcp-credentials/v1"
@@ -32,8 +36,35 @@ function sensitiveArgumentValueIndexes(args: unknown[]): Set<number> {
   return indexes
 }
 
-export function createMcpCredentialStore(): KeyringStore {
+function createWebMcpCredentialStore(): KeyringStore {
+  if (typeof indexedDB !== "undefined" && Boolean(globalThis.crypto?.subtle)) {
+    const accountId = () => getActiveAccountId()
+    const scopedName = (keyId: string) => `mcp-account:${accountId()}:${keyId}`
+    const backing = createWebProviderSecretStore(undefined, {
+      vaultPrefix: `keyring:${MCP_CREDENTIAL_NAMESPACE}:`,
+      accountIdForName: (name) => {
+        const prefix = "mcp-account:"
+        if (!name.startsWith(prefix)) return undefined
+        const rest = name.slice(prefix.length)
+        const sep = rest.indexOf(":")
+        return sep === -1 ? undefined : rest.slice(0, sep)
+      },
+    })
+    return {
+      save: (keyId, value) => backing.save(scopedName(keyId), value),
+      load: (keyId) => backing.load(scopedName(keyId)),
+      delete: (keyId) => backing.delete(scopedName(keyId)),
+      isPersistent: () => true,
+    }
+  }
   return createKeyringStore(MCP_CREDENTIAL_NAMESPACE)
+}
+
+export function createMcpCredentialStore(): KeyringStore {
+  if (isTauri() || isHeadlessHost() || (typeof isCapacitor === "function" && isCapacitor())) {
+    return createKeyringStore(MCP_CREDENTIAL_NAMESPACE)
+  }
+  return createWebMcpCredentialStore()
 }
 
 export function isMcpSecretRef(value: unknown): value is McpSecretRef {
@@ -71,11 +102,12 @@ function ref(serverId: string, path: string): McpSecretRef {
 
 async function persistVerified(
   store: KeyringStore,
+  verifyStore: KeyringStore,
   target: McpSecretRef,
   value: string
 ): Promise<void> {
   await store.save(target.secretRef, value)
-  if ((await store.load(target.secretRef)) !== value) {
+  if ((await verifyStore.load(target.secretRef)) !== value) {
     throw new Error(`MCP credential verification failed for ${target.secretRef}`)
   }
 }
@@ -142,15 +174,19 @@ export function redactMcpServerForExport(server: McpServer): McpExportRedactionR
  */
 export async function externalizeMcpSecrets(
   server: McpServer,
-  store: KeyringStore = createMcpCredentialStore(),
+  store?: KeyringStore,
   options: { ignoredPaths?: ReadonlySet<string> } = {}
 ): Promise<McpSecretMigrationResult> {
+  const writerStore = store ?? createMcpCredentialStore()
+  // When using the default store, verify readback through an independent
+  // instance so a per-instance memory trap (F12) cannot pass verification.
+  const verifyStore = store ?? createMcpCredentialStore()
   const config = structuredClone(server.config) as Record<string, unknown>
   const references: string[] = []
 
   const move = async (path: string, value: string): Promise<McpSecretRef> => {
     const target = ref(server.id, path)
-    await persistVerified(store, target, value)
+    await persistVerified(writerStore, verifyStore, target, value)
     references.push(target.secretRef)
     return target
   }

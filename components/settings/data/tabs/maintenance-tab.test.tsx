@@ -122,6 +122,8 @@ beforeEach(() => {
 describe("<MaintenanceTab /> reset outcome", () => {
   it.each([
     ["en", ["browserPreview"], "browser cookies and preferences"],
+    ["en", ["providerSecrets"], "stored provider and search API keys"],
+    ["zh-CN", ["providerSecrets"], "已存储的模型和搜索 API 密钥"],
     ["en", ["appData"], "AppData and generated files"],
     [
       "en",

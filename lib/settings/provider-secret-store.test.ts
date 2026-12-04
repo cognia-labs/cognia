@@ -13,7 +13,10 @@ import {
   ProviderSecretStoreUnavailableError,
   readOwnProviderSecrets,
   releaseAdoptedProviderSecrets,
+  commitStagedProviderSecrets,
+  discardStagedProviderSecrets,
   resolveProviderSecrets,
+  stageProviderSecrets,
   writeProviderSecrets,
 } from "./provider-secret-store"
 
@@ -124,5 +127,56 @@ describe("provider secret store", () => {
     await writeProviderSecrets("db-a", secrets("k1"))
     expect(await readOwnProviderSecrets("db-a")).toMatchObject({ apiKey: "k1" })
     expect(await readOwnProviderSecrets("missing")).toBeNull()
+  })
+
+  it("stages a next revision without replacing the live committed revision until committed (F9)", async () => {
+    const liveRef = await writeProviderSecrets("db-a", secrets("live-key"))
+    const stagedRef = await stageProviderSecrets("db-a", secrets("backup-key"))
+    expect(stagedRef.rev).not.toBe(liveRef.rev)
+
+    // Pointer still on liveRef -> reads live-key, never backup-key
+    expect(await resolveProviderSecrets("db-a", liveRef)).toMatchObject({
+      status: "ok",
+      blob: { rev: liveRef.rev, secrets: { apiKey: "live-key" } },
+    })
+    // Unknown pointer -> reads committed live-key, never uncommitted staged backup-key
+    expect(await resolveProviderSecrets("db-a", { db: "db-a", rev: "unknown" })).toMatchObject({
+      status: "ok",
+      blob: { rev: liveRef.rev, secrets: { apiKey: "live-key" } },
+    })
+    // Pointer on stagedRef (e.g. crash right after Dexie commit) -> reads backup-key
+    expect(await resolveProviderSecrets("db-a", stagedRef)).toMatchObject({
+      status: "ok",
+      blob: { rev: stagedRef.rev, secrets: { apiKey: "backup-key" } },
+    })
+
+    // Discard drops staged while preserving live-key
+    await discardStagedProviderSecrets("db-a", stagedRef.rev)
+    expect(await resolveProviderSecrets("db-a", liveRef)).toMatchObject({
+      status: "ok",
+      blob: { rev: liveRef.rev, secrets: { apiKey: "live-key" } },
+    })
+    expect(backend.values.get("db-a")).not.toContain("backup-key")
+
+    // Re-stage and commit promotes backup-key and drops live-key
+    const stagedRef2 = await stageProviderSecrets("db-a", secrets("backup-key-2"))
+    await commitStagedProviderSecrets("db-a", stagedRef2.rev)
+    expect(await resolveProviderSecrets("db-a", stagedRef2)).toMatchObject({
+      status: "ok",
+      blob: { rev: stagedRef2.rev, secrets: { apiKey: "backup-key-2" } },
+    })
+    expect(backend.values.get("db-a")).not.toContain("live-key")
+  })
+
+  it("deletes the store entry when discarding a staged blob with no prior committed revision (F9)", async () => {
+    const stagedRef = await stageProviderSecrets("fresh-db", secrets("backup-only"))
+    expect(await resolveProviderSecrets("fresh-db", undefined)).toMatchObject({ blob: null })
+    expect(
+      await resolveProviderSecrets("fresh-db", { db: "fresh-db", rev: "other" })
+    ).toMatchObject({
+      blob: null,
+    })
+    await discardStagedProviderSecrets("fresh-db", stagedRef.rev)
+    expect(backend.values.has("fresh-db")).toBe(false)
   })
 })

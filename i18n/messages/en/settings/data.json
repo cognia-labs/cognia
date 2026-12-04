@@ -281,6 +281,7 @@
   "clearAllPartial": "Database reset; {items} could not be removed. Reloading…",
   "clearAllBrowserPreview": "browser cookies and preferences",
   "clearAllAppData": "AppData and generated files",
+  "clearAllProviderSecrets": "stored provider and search API keys",
   "clearButton": "Clear…",
   "clearConfirmAction": "Permanently delete",
   "clearConfirmBody": "This cannot be undone. To confirm, type DELETE below.",

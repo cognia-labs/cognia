@@ -186,4 +186,15 @@ describe("MCP credential externalization", () => {
       /unavailable/
     )
   })
+
+  it("resolves externalized secrets across independent default Web store instances (F12)", async () => {
+    const result = await externalizeMcpSecrets(
+      base({ command: "node", env: { GITHUB_TOKEN: "web-session-secret" } })
+    )
+    expect(result.migrated).toBe(1)
+    await expect(resolveMcpSecrets(result.server.config)).resolves.toEqual({
+      command: "node",
+      env: { GITHUB_TOKEN: "web-session-secret" },
+    })
+  })
 })

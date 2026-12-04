@@ -226,4 +226,31 @@ describe("provider credentials in the settings row (ADR-0256)", () => {
     __setProviderSecretBackendForTesting(backend)
     expect((await getSettings()).apiKey).toBe("mine")
   })
+
+  it("splits search provider apiKey and apiKeys out of the persisted settings row (F2)", async () => {
+    await saveSettings(
+      {
+        searchProviders: {
+          tavily: {
+            providerId: "tavily",
+            enabled: true,
+            priority: 1,
+            apiKey: `${SECRET}-search`,
+            apiKeys: [`${SECRET}-pool-1`, `${SECRET}-pool-2`],
+          },
+        } as unknown as AppSettings["searchProviders"],
+      },
+      { mirrorToHost: false }
+    )
+    const raw = await rawRow()
+    expect(JSON.stringify(raw)).not.toContain(SECRET)
+
+    __setProviderSecretBackendForTesting(backend)
+    const read = await getSettings()
+    expect(read.searchProviders?.tavily).toMatchObject({
+      apiKey: `${SECRET}-search`,
+      apiKeys: [`${SECRET}-pool-1`, `${SECRET}-pool-2`],
+      enabled: true,
+    })
+  })
 })

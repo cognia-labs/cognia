@@ -243,7 +243,7 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
  */
 export interface ClearAllResult {
   databaseReset: true
-  cleanupFailures: Array<"browserPreview" | "appData">
+  cleanupFailures: Array<"providerSecrets" | "browserPreview" | "appData">
 }
 
 export async function clearAll(): Promise<ClearAllResult> {
@@ -254,14 +254,27 @@ export async function clearAll(): Promise<ClearAllResult> {
   await db.delete()
   clearTemporarySessionAssets()
   await Dexie.delete(fusionName)
+  const cleanupFailures: ClearAllResult["cleanupFailures"] = []
   // ADR-0256: the provider credentials of the deleted settings row.
-  await forgetProviderSecretsForDatabases([mainName])
+  try {
+    const { failed } = await forgetProviderSecretsForDatabases([mainName])
+    if (failed.length > 0) {
+      cleanupFailures.push("providerSecrets")
+      loggers.store.warn("clear all: provider credentials could not all be removed", {
+        databases: failed,
+      })
+    }
+  } catch (error) {
+    cleanupFailures.push("providerSecrets")
+    loggers.store.warn("clear all: provider credentials could not be removed", {
+      error: String(error),
+    })
+  }
   for (const name of [mainName, fusionName]) {
     if (await Dexie.exists(name)) {
       throw new Error(`Clear all data could not verify the deletion of ${name}`)
     }
   }
-  const cleanupFailures: ClearAllResult["cleanupFailures"] = []
   try {
     await clearBrowserPreviewData()
   } catch (error) {

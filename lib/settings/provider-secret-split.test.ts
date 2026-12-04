@@ -30,6 +30,22 @@ function settingsWithKeys(): Partial<AppSettings> {
       { id: "relay", providerName: "Relay", apiKey: `${SECRET}-relay` },
       { providerName: "No id", apiKey: `${SECRET}-anon` },
     ] as unknown as AppSettings["customProviders"],
+    searchProviders: {
+      tavily: {
+        providerId: "tavily",
+        enabled: true,
+        priority: 1,
+        apiKey: `${SECRET}-search`,
+        apiKeys: [`${SECRET}-pool-1`, `${SECRET}-pool-2`],
+      },
+      searxng: {
+        providerId: "searxng",
+        enabled: false,
+        priority: 2,
+        apiKey: "",
+        baseUrl: "https://search.example",
+      },
+    } as unknown as AppSettings["searchProviders"],
   }
 }
 
@@ -40,6 +56,14 @@ describe("splitSettingsSecrets", () => {
     expect(secrets.apiKey).toBe(`${SECRET}-top`)
     expect(Object.keys(secrets.providerSettings)).toEqual(["openai"])
     expect(Object.keys(secrets.customProviders)).toEqual(["relay", "#1"])
+    expect(secrets.searchProviders).toEqual({
+      tavily: {
+        apiKey: `${SECRET}-search`,
+        apiKeys: [`${SECRET}-pool-1`, `${SECRET}-pool-2`],
+      },
+    })
+    expect(publicRow.searchProviders?.tavily?.apiKey).toBe("")
+    expect(publicRow.searchProviders?.tavily?.apiKeys).toBeUndefined()
     expect(publicRow.theme).toBe("dark")
   })
 

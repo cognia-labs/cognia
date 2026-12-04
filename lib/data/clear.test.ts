@@ -656,6 +656,33 @@ describe("clearAll", () => {
     }
   })
 
+  it("reports provider secret deletion failures in cleanupFailures (F5)", async () => {
+    const { __resetProviderSecretStoreForTesting, __setProviderSecretBackendForTesting } =
+      await import("@/lib/settings/provider-secret-store")
+    const mainName = getDb().name
+    __setProviderSecretBackendForTesting({
+      save: async () => undefined,
+      load: async () => null,
+      delete: async () => {
+        throw new Error("secret store locked")
+      },
+    })
+    const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
+    try {
+      await expect(clearAll()).resolves.toEqual({
+        databaseReset: true,
+        cleanupFailures: ["providerSecrets"],
+      })
+      expect(warn).toHaveBeenCalledWith(
+        "clear all: provider credentials could not all be removed",
+        { databases: [mainName] }
+      )
+    } finally {
+      __resetProviderSecretStoreForTesting()
+      warn.mockRestore()
+    }
+  })
+
   it("reports each ancillary failure after verifying both databases were deleted", async () => {
     const mainName = getDb().name
     clearPreview.mockRejectedValueOnce(new Error("cookies unavailable"))

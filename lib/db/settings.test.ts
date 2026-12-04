@@ -130,14 +130,15 @@ describe("getSettings", () => {
     await getDb().settings.put({
       ...DEFAULTS,
       searchProviders: {
-        tavily: { apiKey: "stored", enabled: true },
+        tavily: { apiKey: "raw-plaintext-ignored", enabled: true, priority: 4 },
       } as AppSettings["searchProviders"],
     })
     const providers = (await getSettings()).searchProviders!
     expect(providers.tavily).toMatchObject({
       providerId: "tavily",
-      apiKey: "stored",
+      apiKey: "",
       enabled: true,
+      priority: 4,
     })
     for (const id of ["deepseek", "tinyfish", "searxng"] as const) {
       expect(providers[id]).toMatchObject({ providerId: id, enabled: false })

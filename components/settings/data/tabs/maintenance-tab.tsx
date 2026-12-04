@@ -482,9 +482,11 @@ function ClearBlock() {
         log.warn("clear_all_completed")
         if (result.cleanupFailures.length > 0) {
           const items = result.cleanupFailures
-            .map((failure) =>
-              failure === "browserPreview" ? t("clearAllBrowserPreview") : t("clearAllAppData")
-            )
+            .map((failure) => {
+              if (failure === "providerSecrets") return t("clearAllProviderSecrets")
+              if (failure === "browserPreview") return t("clearAllBrowserPreview")
+              return t("clearAllAppData")
+            })
             .join(", ")
           toast.warning(t("clearAllPartial", { items }), { duration: 5000 })
         } else {

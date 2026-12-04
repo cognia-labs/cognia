@@ -529,6 +529,86 @@ describe("settings merge", () => {
       expect((await getSettings()).providerSettings?.openai?.apiKey).toBe("sk-local")
       expect([...values.values()].join()).not.toContain(SECRET)
     })
+
+    it("keeps live keys unchanged when the restore transaction fails mid-flight (F9)", async () => {
+      await saveSettings(
+        settingsWithProviderKey("sk-local-live") as unknown as Partial<Omit<AppSettings, "id">>,
+        { mirrorToHost: false }
+      )
+      const db = getDb()
+      const injectFailure = jest
+        .spyOn(db.characters, "bulkPut")
+        .mockRejectedValueOnce(new Error("injected character write failure"))
+      try {
+        await expect(
+          applyBackupPackage(
+            pkg({
+              settings: settingsWithProviderKey(SECRET),
+              characters: [
+                {
+                  id: "char-boom",
+                  name: "Boom",
+                  systemPrompt: "x",
+                  createdAt: 1,
+                  updatedAt: 1,
+                } as never,
+              ],
+            }),
+            {
+              mergeStrategy: "overwrite",
+              includeSessions: false,
+              includeApiKey: true,
+            }
+          )
+        ).rejects.toThrow("injected character write failure")
+      } finally {
+        injectFailure.mockRestore()
+      }
+
+      __setProviderSecretBackendForTesting({
+        save: async (k, v) => void values.set(k, v),
+        load: async (k) => values.get(k) ?? null,
+        delete: async (k) => void values.delete(k),
+      })
+      expect((await getSettings()).providerSettings?.openai?.apiKey).toBe("sk-local-live")
+      expect([...values.values()].join()).not.toContain(SECRET)
+    })
+
+    it("refuses to stage restored secrets when expectedScope becomes inactive (F10)", async () => {
+      await saveSettings(
+        settingsWithProviderKey("sk-local-live") as unknown as Partial<Omit<AppSettings, "id">>,
+        { mirrorToHost: false }
+      )
+      let active = true
+      const expectedScope = {
+        assertActive() {
+          if (!active) throw new Error("account switched during restore")
+        },
+      }
+      const db = getDb()
+      const origGet = db.settings.get.bind(db.settings)
+      const spy = jest.spyOn(db.settings, "get").mockImplementationOnce(async (key) => {
+        active = false
+        return origGet(key)
+      })
+      try {
+        await expect(
+          applyBackupPackage(
+            pkg({ settings: settingsWithProviderKey(SECRET) }),
+            {
+              mergeStrategy: "overwrite",
+              includeSessions: false,
+              includeApiKey: true,
+            },
+            { expectedScope }
+          )
+        ).rejects.toThrow("account switched during restore")
+      } finally {
+        spy.mockRestore()
+      }
+      expect([...values.values()].join()).not.toContain(SECRET)
+      expect((await getSettings()).providerSettings?.openai?.apiKey).toBe("sk-local-live")
+    })
   })
 
   it("counts as skipped when strategy=skip and a local settings row exists", async () => {

@@ -42,10 +42,12 @@ import {
 import {
   PROVIDER_SECRETS_REF_FIELD,
   ProviderSecretStoreUnavailableError,
+  commitStagedProviderSecrets,
   deleteProviderSecrets,
+  discardStagedProviderSecrets,
   releaseAdoptedProviderSecrets,
   resolveProviderSecrets,
-  writeProviderSecrets,
+  stageProviderSecrets,
   type ProviderSecretResolution,
   type ProviderSecretsRef,
 } from "@/lib/settings/provider-secret-store"
@@ -386,17 +388,18 @@ export async function adoptCopiedProviderSecrets(scope?: SettingsScope): Promise
 }
 
 /**
- * Restore (ADR-0256 §6): merge a backup's provider credentials into this
- * database's secret blob, the backup winning per credential, and return the
- * pointer the restored row must carry. Runs on the settings save queue so it
- * cannot interleave with a save's read-modify-write of the same blob. Throws
+ * Restore (ADR-0256 §6): stage a backup's merged credentials under a new
+ * revision without switching the live committed blob until the Dexie restore
+ * transaction commits. Runs on the settings save queue so it cannot interleave
+ * with a save's read-modify-write of the same blob. Throws
  * {@link ProviderSecretStoreUnavailableError} when the store refuses it.
  */
-export async function mergeRestoredProviderSecrets(
+export async function stageRestoredProviderSecrets(
   incoming: SettingsSecretSet,
   scope?: SettingsScope
 ): Promise<ProviderSecretsRef> {
   const next = saveQueue.then(async () => {
+    scope?.assertActive()
     const db = scope?.db ?? getDb()
     const persisted = (await db.settings.get(SINGLETON_ID)) as PersistedSettingsRow | undefined
     scope?.assertActive()
@@ -407,8 +410,23 @@ export async function mergeRestoredProviderSecrets(
     if (resolution.status === "unavailable") {
       throw new ProviderSecretStoreUnavailableError(resolution.error)
     }
-    return writeProviderSecrets(db.name, overlaySecretSets(resolution.blob?.secrets, incoming))
+    scope?.assertActive()
+    return stageProviderSecrets(db.name, overlaySecretSets(resolution.blob?.secrets, incoming))
   })
+  saveQueue = next.catch(() => undefined)
+  return next
+}
+
+/** Promote a staged restore revision once the restore transaction committed. */
+export async function commitRestoredProviderSecrets(ref: ProviderSecretsRef): Promise<void> {
+  const next = saveQueue.then(() => commitStagedProviderSecrets(ref.db, ref.rev))
+  saveQueue = next.catch(() => undefined)
+  return next
+}
+
+/** Drop a staged restore revision after the restore transaction failed or aborted. */
+export async function discardRestoredProviderSecrets(ref: ProviderSecretsRef): Promise<void> {
+  const next = saveQueue.then(() => discardStagedProviderSecrets(ref.db, ref.rev))
   saveQueue = next.catch(() => undefined)
   return next
 }
@@ -720,48 +738,63 @@ export async function saveSettings(
       const targetDb = options.scope?.db ?? getDb()
       const persisted = await persistableSettingsRow(targetDb.name, merged, secretState)
       const ours = withStoredLanguage(persisted.row, base, patch, locale.languageMode)
-      // The paired-client mirror is resolved before the transaction: a dynamic
-      // import inside it would let IndexedDB commit under the await.
-      const mirror =
-        options.mirrorToHost === false
-          ? null
-          : (await import("@/lib/settings/mirror-to-host")).prepareSettingsMirror(targetDb)
-      options.scope?.assertActive()
-      const stores = mirror
-        ? [targetDb.settings, targetDb.mobileOutboundQueue]
-        : [targetDb.settings]
-      const written = await targetDb.transaction("rw", stores, async () => {
+      let written: PersistedSettingsRow
+      try {
+        // The paired-client mirror is resolved before the transaction: a dynamic
+        // import inside it would let IndexedDB commit under the await.
+        const mirror =
+          options.mirrorToHost === false
+            ? null
+            : (await import("@/lib/settings/mirror-to-host")).prepareSettingsMirror(targetDb)
         options.scope?.assertActive()
-        // The row as it is now. The account sync applier, a paired Host pull
-        // or another window may have written it since `base` was read; their
-        // keys survive unless this save explicitly changed the same key.
-        const theirs = (await targetDb.settings.get(SINGLETON_ID)) as
-          PersistedSettingsRow | undefined
-        const row = mergeConcurrentSettingsRow<PersistedSettingsRow>({
-          base,
-          ours,
-          theirs,
-          explicit: explicitSettingsKeys(patch, base, ours),
-          oursOnly: new Set(["id", "updatedAt"]),
-        })
-        // Bump `updatedAt` on every write so the companion sync source can
-        // tell when the singleton changed and re-emit it to paired phones
-        // (`lib/sync/desktop-sync-source.ts:readSettingsDelta`). Never behind
-        // what is stored, so a cursor taken from it still moves forward.
-        row.updatedAt = Math.max(Date.now(), Number(theirs?.updatedAt ?? 0) + 1)
-        if (options.stampWebDavLastSyncAt) {
-          row.webdavSync = {
-            ...row.webdavSync,
-            lastSyncAt: new Date(row.updatedAt).toISOString(),
+        const stores = mirror
+          ? [targetDb.settings, targetDb.mobileOutboundQueue]
+          : [targetDb.settings]
+        written = await targetDb.transaction("rw", stores, async () => {
+          options.scope?.assertActive()
+          // The row as it is now. The account sync applier, a paired Host pull
+          // or another window may have written it since `base` was read; their
+          // keys survive unless this save explicitly changed the same key.
+          const theirs = (await targetDb.settings.get(SINGLETON_ID)) as
+            PersistedSettingsRow | undefined
+          const row = mergeConcurrentSettingsRow<PersistedSettingsRow>({
+            base,
+            ours,
+            theirs,
+            explicit: explicitSettingsKeys(patch, base, ours),
+            oursOnly: new Set(["id", "updatedAt"]),
+          })
+          // Bump `updatedAt` on every write so the companion sync source can
+          // tell when the singleton changed and re-emit it to paired phones
+          // (`lib/sync/desktop-sync-source.ts:readSettingsDelta`). Never behind
+          // what is stored, so a cursor taken from it still moves forward.
+          row.updatedAt = Math.max(Date.now(), Number(theirs?.updatedAt ?? 0) + 1)
+          if (options.stampWebDavLastSyncAt) {
+            row.webdavSync = {
+              ...row.webdavSync,
+              lastSyncAt: new Date(row.updatedAt).toISOString(),
+            }
           }
+          await targetDb.settings.put(row)
+          // In the same transaction: a paired client's edit either lands
+          // locally together with the job that carries it to its Host, or not
+          // at all. A local value the Host never hears of is a silent split.
+          if (mirror) await mirror.enqueue(patch)
+          return row
+        })
+      } catch (error) {
+        if (persisted.stagedRev) {
+          await discardStagedProviderSecrets(targetDb.name, persisted.stagedRev).catch(
+            () => undefined
+          )
         }
-        await targetDb.settings.put(row)
-        // In the same transaction: a paired client's edit either lands
-        // locally together with the job that carries it to its Host, or not
-        // at all. A local value the Host never hears of is a silent split.
-        if (mirror) await mirror.enqueue(patch)
-        return row
-      })
+        throw error
+      }
+      if (persisted.stagedRev) {
+        await commitStagedProviderSecrets(targetDb.name, persisted.stagedRev).catch(() => undefined)
+      } else if (persisted.deleteOnCommit) {
+        await deleteProviderSecrets(targetDb.name).catch(() => undefined)
+      }
       options.scope?.assertActive()
       const { [PROVIDER_SECRETS_REF_FIELD]: _ref, ...publicRow } = written
       const saved = normalizeSettingsRow(
@@ -860,7 +893,13 @@ async function persistableSettingsRow(
   dbName: string,
   merged: AppSettings,
   state: ProviderSecretState | null
-): Promise<{ row: PersistedSettingsRow; secrets: SettingsSecretSet; adoptedFrom?: string }> {
+): Promise<{
+  row: PersistedSettingsRow
+  secrets: SettingsSecretSet
+  adoptedFrom?: string
+  stagedRev?: string
+  deleteOnCommit?: boolean
+}> {
   const { publicRow, secrets } = splitSettingsSecrets(merged)
   const resolution: ProviderSecretResolution = state?.resolution ?? { status: "ok", blob: null }
   const stored = resolution.status === "ok" ? resolution.blob : null
@@ -888,8 +927,7 @@ async function persistableSettingsRow(
 
   try {
     if (isEmptySecretSet(secrets)) {
-      if (ownsStored) await deleteProviderSecrets(dbName)
-      return { row: publicRow, secrets, adoptedFrom }
+      return { row: publicRow, secrets, adoptedFrom, deleteOnCommit: ownsStored }
     }
 
     if (
@@ -901,8 +939,13 @@ async function persistableSettingsRow(
       return { row: { ...publicRow, [PROVIDER_SECRETS_REF_FIELD]: state.ref }, secrets }
     }
 
-    const ref = await writeProviderSecrets(dbName, secrets)
-    return { row: { ...publicRow, [PROVIDER_SECRETS_REF_FIELD]: ref }, secrets, adoptedFrom }
+    const ref = await stageProviderSecrets(dbName, secrets)
+    return {
+      row: { ...publicRow, [PROVIDER_SECRETS_REF_FIELD]: ref },
+      secrets,
+      adoptedFrom,
+      stagedRev: ref.rev,
+    }
   } catch (error) {
     if (!(error instanceof ProviderSecretStoreUnavailableError)) throw error
     return keepAsItWas(error)

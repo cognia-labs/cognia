@@ -18,7 +18,11 @@ jest.mock("@/lib/runtime/browser-vault", () => ({
   getActiveBrowserVault: jest.fn(() => null),
 }))
 
-import { createKeyringStore, createLocalKeyringStore } from "./keyring-store"
+import {
+  __resetKeyringStoreForTesting,
+  createKeyringStore,
+  createLocalKeyringStore,
+} from "./keyring-store"
 import { isCapacitor, isTauri, transport } from "@/lib/tauri"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { invoke } from "@tauri-apps/api/core"
@@ -32,6 +36,7 @@ const mockInvoke = invoke as jest.Mock
 const mockGetActiveBrowserVault = getActiveBrowserVault as jest.Mock
 
 beforeEach(() => {
+  __resetKeyringStoreForTesting()
   mockIsTauri.mockReturnValue(false)
   mockIsCapacitor.mockReturnValue(false)
   mockCall.mockReset()
@@ -71,8 +76,85 @@ describe("createKeyringStore — in-memory backend (web/dev fallback)", () => {
     const a = createKeyringStore("ns-a")
     const b = createKeyringStore("ns-b")
     await a.save("k1", "in-a")
-    // Distinct in-memory instances → b does not see a's value.
+    // Distinct namespaces stay isolated.
     expect(await b.load("k1")).toBeNull()
+  })
+
+  it("shares session fallback across instances of the same namespace within one account (F12)", async () => {
+    const writer = createKeyringStore("mcp-shared")
+    const reader = createKeyringStore("mcp-shared")
+    await writer.save("k1", "session-val")
+    expect(await reader.load("k1")).toBe("session-val")
+  })
+
+  it("never promotes account A's locked fallback secret into account B's Vault (F11)", async () => {
+    const prevEnv = process.env.COGNIA_LOCAL_ACCOUNT_ID
+    try {
+      process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct_a"
+      const store = createKeyringStore("tts")
+      await store.save("openai", "sk-account-a")
+
+      // Switch active account to acct_b and unlock acct_b's Vault
+      process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct_b"
+      const vaultB = {
+        localAccountId: "acct_b",
+        storeSecret: jest.fn(async () => undefined),
+        loadSecret: jest.fn(async () => null),
+        deleteSecret: jest.fn(async () => undefined),
+      }
+      mockGetActiveBrowserVault.mockReturnValue(vaultB)
+
+      expect(await store.load("openai")).toBeNull()
+      expect(vaultB.storeSecret).not.toHaveBeenCalled()
+
+      // Even if acct_a is active while acct_b's Vault is erroneously mounted, refuse promotion
+      process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct_a"
+      expect(await store.load("openai")).toBe("sk-account-a")
+      expect(vaultB.storeSecret).not.toHaveBeenCalled()
+
+      // Unlocking acct_a's own Vault promotes acct_a's secret cleanly
+      const secretsA = new Map<string, string>()
+      const vaultA = {
+        localAccountId: "acct_a",
+        storeSecret: jest.fn(async (k: string, v: string) => void secretsA.set(k, v)),
+        loadSecret: jest.fn(async (k: string) => secretsA.get(k) ?? null),
+        deleteSecret: jest.fn(async (k: string) => void secretsA.delete(k)),
+      }
+      mockGetActiveBrowserVault.mockReturnValue(vaultA)
+      expect(await store.load("openai")).toBe("sk-account-a")
+      expect(vaultA.storeSecret).toHaveBeenCalledWith("keyring:tts:openai", "sk-account-a")
+    } finally {
+      if (prevEnv === undefined) delete process.env.COGNIA_LOCAL_ACCOUNT_ID
+      else process.env.COGNIA_LOCAL_ACCOUNT_ID = prevEnv
+    }
+  })
+
+  it("lets a locked-state update or delete supersede a stale Vault entry on unlock (F1 sibling)", async () => {
+    const secrets = new Map<string, string>()
+    const vault = {
+      localAccountId: "local_acct_a",
+      storeSecret: jest.fn(async (k: string, v: string) => void secrets.set(k, v)),
+      loadSecret: jest.fn(async (k: string) => secrets.get(k) ?? null),
+      deleteSecret: jest.fn(async (k: string) => void secrets.delete(k)),
+    }
+    const store = createKeyringStore("tts")
+
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    await store.save("openai", "v1")
+
+    // Lock, update to v2, unlock -> must read v2 and overwrite Vault
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await store.save("openai", "v2")
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    expect(await store.load("openai")).toBe("v2")
+    expect(secrets.get("keyring:tts:openai")).toBe("v2")
+
+    // Lock, delete, unlock -> must return null and purge Vault
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await store.delete("openai")
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    expect(await store.load("openai")).toBeNull()
+    expect(secrets.has("keyring:tts:openai")).toBe(false)
   })
 })
 
