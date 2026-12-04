@@ -1001,6 +1001,33 @@ describe("project-scope helper", () => {
       await expect(deleteProjectCascade("A")).rejects.toThrow(/handoff/)
       expect(await db.messages.get("ml")).toBeDefined()
     }, 30000)
+
+    it("deletes the workspace's folders with tombstones and unfiles survivors (F33)", async () => {
+      const db = getDb()
+      await db.sessionFolders.bulkPut([
+        { id: "fa", projectId: "A", name: "A's", order: 0, createdAt: 1, updatedAt: 1 },
+        { id: "fb", projectId: "B", name: "B's", order: 0, createdAt: 1, updatedAt: 1 },
+      ] as never)
+      await db.sessions.bulkPut([
+        { id: "sa", title: "a", projectId: "A", folderId: "fa", createdAt: 1, updatedAt: 1 },
+        // A conversation of no workspace may be filed into a workspace folder.
+        { id: "loose", title: "l", folderId: "fa", createdAt: 1, updatedAt: 1, lastMessageAt: 1 },
+        { id: "sb", title: "b", projectId: "B", folderId: "fb", createdAt: 1, updatedAt: 1 },
+      ] as never)
+
+      await deleteProjectCascade("A")
+
+      expect(await db.sessionFolders.get("fa")).toBeUndefined()
+      expect(await db.sessionFolders.get("fb")).toBeDefined()
+      const tombstones = await db.syncTombstones.where("table").equals("sessionFolders").toArray()
+      expect(tombstones.map((row) => row.id)).toEqual(["fa"])
+      const loose = await db.sessions.get("loose")
+      expect(loose?.folderId).toBeUndefined()
+      // Stamped so a paired device's cursor sees the unfile, without moving it in the list.
+      expect(loose?.updatedAt).toBeGreaterThan(1)
+      expect(loose?.lastMessageAt).toBe(1)
+      expect((await db.sessions.get("sb"))?.folderId).toBe("fb")
+    }, 30000)
   })
 
   describe("restampSessionOwnedRows", () => {

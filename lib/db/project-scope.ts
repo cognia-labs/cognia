@@ -505,6 +505,7 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     ),
     ...jobExecutionTables(db),
     ...libraryProjectCascadeTables(db),
+    db.sessionFolders,
   ]
   const orphanCandidates = new Set<string>()
 
@@ -620,6 +621,23 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     // from a conversation that moved out follows that conversation instead.
     const library = await deleteLibraryItemsForProjectInTransaction(db, projectId, sessionIds)
     for (const hash of library.released) orphanCandidates.add(hash)
+    // The workspace's folders go too, as a folder delete does (F33): a
+    // conversation still filed in one (one of no workspace can be) is unfiled
+    // and stamped, and each folder leaves a tombstone for a paired device.
+    const deletedFolderIds = (await db.sessionFolders
+      .where("projectId")
+      .equals(projectId)
+      .primaryKeys()) as string[]
+    if (deletedFolderIds.length > 0) {
+      await db.sessions
+        .where("folderId")
+        .anyOf(deletedFolderIds)
+        .modify((session) => {
+          delete session.folderId
+          stampOrganizationalWrite(session, now)
+        })
+      await db.sessionFolders.bulkDelete(deletedFolderIds)
+    }
     // Keep deletion evidence on this captured database and fail the cascade if
     // it cannot be committed; a delayed draft must not resurrect deleted data.
     await db.syncTombstones.bulkPut([
@@ -629,6 +647,7 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
       ...deletedGoalIds.map((id) => ({ table: "goals" as const, id, deletedAt: now })),
       ...deletedPlanIds.map((id) => ({ table: "plans" as const, id, deletedAt: now })),
       ...deletedRunIds.map((id) => ({ table: "workflowRuns" as const, id, deletedAt: now })),
+      ...deletedFolderIds.map((id) => ({ table: "sessionFolders" as const, id, deletedAt: now })),
     ])
   })
 
