@@ -223,6 +223,7 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     "browserExtension",
     "postgres",
     "cogniaServices",
+    "cogniaPlugins",
   ])
     assert.equal(ui[key], false, key)
   const docs = classifyCiImpact(["docs/app/page.tsx"])
@@ -237,6 +238,25 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     "lib/plugin/character-pack/__fixtures__/jcs-vectors.json",
   ])
     assert.equal(classifyCiImpact([file]).cogniaServices, true, file)
+  for (const file of [
+    "integrations/cognia-plugins.json",
+    "scripts/gates/check-cognia-plugins.mjs",
+    "scripts/build/fetch-plugin-artifacts.mjs",
+    "scripts/build/stage-plugin-artifacts.test.mjs",
+    "scripts/build/plugin-artifact-contract.mjs",
+    "scripts/plugin/artifacts/produce.mjs",
+    "plugins/cognia-pdf/src/index.ts",
+    "packages/plugin-sdk/src/api/index.ts",
+    "types/plugin/plugin-manifest.ts",
+    "lib/plugin/distribution/product-profile.json",
+  ])
+    assert.equal(classifyCiImpact([file]).cogniaPlugins, true, file)
+  for (const file of [
+    "components/chat/message.tsx",
+    "lib/plugin/core/loader.ts",
+    "scripts/build/build-cli.mjs",
+  ])
+    assert.equal(classifyCiImpact([file]).cogniaPlugins, false, file)
   const pin = classifyCiImpact(["integrations/cognia-services.json"])
   for (const key of ["globalRust", "rust", "postgres", "frontend"])
     assert.equal(pin[key], false, key)

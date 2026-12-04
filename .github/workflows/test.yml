@@ -1767,3 +1767,51 @@ jobs:
         run: node --test scripts/build/build-status-site.test.mjs
       - name: Pin check tests
         run: node --test scripts/gates/check-cognia-services.test.mjs scripts/ci/services-extraction.test.mjs
+
+  # The pinned cognia-labs/cognia-plugins release
+  # (docs/plans/2026-12-04-plugins-p4-host-adoption.md §3.6): the pin agrees
+  # with the authoring kit and the product profile, plugins/ is still the
+  # release's frozen source, and those sources produce the released set file
+  # for file. Every other build stages the pinned set without producing.
+  cognia-plugins:
+    needs: jest-plan
+    # A planner failure conservatively selects this lane.
+    if: ${{ !cancelled() && (needs.jest-plan.result != 'success' || fromJSON(needs.jest-plan.outputs.impacts).cogniaPlugins) }}
+    name: Pinned cognia-plugins release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+      - name: Setup Node.js 26.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          cache: "pnpm"
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Verify the pin against the kit, the profile and plugins/
+        run: pnpm cognia-plugins:check
+      - name: Pin, fetch, staging and producer tests
+        run: pnpm plugin:artifacts:test
+      # The producer loads @cognia/plugin-sdk, plugin-ui and github-bot-kit
+      # through their package exports, which point at compiled dist/.
+      - name: Build workspace packages
+        run: pnpm build:packages
+      - name: Prove the plugin sources produce the pinned release
+        run: pnpm plugin:artifacts:source-proof

@@ -1029,16 +1029,17 @@ test("the fetch command downloads, verifies and prints the pinned set", async (t
   const server = await mirror(t)
   const pin = publish(server, writeSet(tempDir(t, "set-")), "v1.0.0")
   pinRelease(root, pin)
-  const run = () =>
+  const run = (...args) =>
     new Promise((resolve) => {
-      const child = spawn(process.execPath, [path.join(root, "scripts/build/fetch-plugin-artifacts.mjs")], {
+      const child = spawn(process.execPath, [path.join(root, "scripts/build/fetch-plugin-artifacts.mjs"), ...args], {
         cwd: root,
         env: { ...process.env, ...server.env },
       })
       let output = ""
+      let stderr = ""
       child.stdout.on("data", (chunk) => (output += chunk))
-      child.stderr.on("data", (chunk) => (output += chunk))
-      child.once("exit", (code) => resolve({ code, output }))
+      child.stderr.on("data", (chunk) => (stderr += chunk))
+      child.once("exit", (code) => resolve({ code, output: output + stderr, stdout: output }))
     })
   const dir = path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "plugin-artifacts")
   const done = (source) => `[plugin-artifacts] cognia-labs/cognia-plugins@v1.0.0 (${pin.archive.sha256.slice(0, 12)}) from ${source}: ${dir}\n`
@@ -1047,7 +1048,10 @@ test("the fetch command downloads, verifies and prints the pinned set", async (t
   const [downloading, ...rest] = downloaded.output.split(/(?<=\n)/)
   assert.match(downloading, /^\[plugin-artifacts\] downloading cognia-labs\/cognia-plugins@v1\.0\.0 \(0\.0 MB\) from http:\/\/127\.0\.0\.1:\d+\n$/)
   assert.deepEqual(rest, [done("download")])
-  assert.deepEqual(await run(), { code: 0, output: done("cache") })
+  const cached = await run()
+  assert.deepEqual(cached, { code: 0, output: done("cache"), stdout: done("cache") })
+  // For scripts: the directory alone on stdout.
+  assert.deepEqual(await run("--print-dir"), { code: 0, output: `${dir}\n`, stdout: `${dir}\n` })
   assert.equal(server.requests.length, 1)
 })
 

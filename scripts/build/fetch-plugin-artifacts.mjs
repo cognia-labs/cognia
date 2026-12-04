@@ -4,7 +4,13 @@
 // `.cache/plugin-artifact-releases/<archive sha256>/` and verified before use
 // (docs/plans/2026-12-04-plugins-p4-host-adoption.md §3.3).
 //
-//   node scripts/build/fetch-plugin-artifacts.mjs     prints the verified set directory
+//   node scripts/build/fetch-plugin-artifacts.mjs [--print-dir]
+//
+// prints the verified set directory (`--print-dir`: only the directory on
+// stdout, progress on stderr, for scripts). The directory is also reachable
+// as `.cache/plugin-artifact-releases/current`, a link to the set fetched
+// last, which the compose files default their `plugin-artifacts` build
+// context to.
 //
 // 1. A cached set whose manifest has the pinned digest and whose files all
 //    pass the set reader staging uses is returned as is, offline.
@@ -37,6 +43,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 export const PLUGIN_RELEASE_PIN = "integrations/cognia-plugins.json"
 export const PLUGIN_RELEASE_CACHE = path.join(".cache", "plugin-artifact-releases")
+/** A link to the set fetched last: a stable path for Docker build contexts. */
+export const PLUGIN_RELEASE_CURRENT = path.join(PLUGIN_RELEASE_CACHE, "current")
 export const PLUGIN_ARTIFACTS_MIRROR_ENV = "COGNIA_PLUGIN_ARTIFACTS_MIRROR"
 /** The directory every release archive holds the set under. */
 export const RELEASE_ARCHIVE_ROOT = "plugin-artifacts"
@@ -258,6 +266,33 @@ async function verifyReleaseSet(dir, pin, verifySet, modes) {
   await verifySet(dir)
 }
 
+/**
+ * Point PLUGIN_RELEASE_CURRENT at the set of `archiveSha256`. The new link is
+ * renamed over the old one, so a reader sees one set or the other, never no
+ * link; Windows cannot rename over a directory junction and swaps by removal.
+ */
+function pointCurrentAt(root, archiveSha256) {
+  const link = path.join(root, PLUGIN_RELEASE_CURRENT)
+  const target = path.join(archiveSha256, RELEASE_ARCHIVE_ROOT)
+  const resolved = path.join(path.dirname(link), target)
+  try {
+    if (path.resolve(path.dirname(link), fs.readlinkSync(link)) === resolved) return
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "EINVAL") throw error
+  }
+  const pending = `${link}.${process.pid}`
+  fs.rmSync(pending, { force: true })
+  if (process.platform === "win32") fs.symlinkSync(resolved, pending, "junction")
+  else fs.symlinkSync(target, pending)
+  try {
+    fs.renameSync(pending, link)
+  } catch (error) {
+    if (process.platform !== "win32") throw error
+    fs.rmSync(link, { force: true })
+    fs.renameSync(pending, link)
+  }
+}
+
 /** The cached archive's bytes if it is still the pinned one; removes it otherwise. */
 function cachedArchive(file, pin) {
   if (!fs.existsSync(file)) return undefined
@@ -288,7 +323,7 @@ export async function fetchPluginArtifacts({
   const setDir = path.join(cache, RELEASE_ARCHIVE_ROOT)
   const archiveFile = path.join(cache, "archive.tar.gz")
   const label = `${pin.repository}@${pin.tag}`
-  return withSqliteMutex(
+  const fetched = await withSqliteMutex(
     path.join(cache, "fetch.sqlite"),
     async () => {
       if (fs.existsSync(setDir)) {
@@ -345,13 +380,18 @@ export async function fetchPluginArtifacts({
       busyError: () => new Error(`Another process has been fetching ${label} for ${FETCH_WAIT_MS / 60_000} minutes`),
     }
   )
+  pointCurrentAt(root, pin.archive.sha256)
+  return fetched
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const printDir = process.argv.includes("--print-dir")
+  const log = (message) => (printDir ? console.error : console.log)(`[plugin-artifacts] ${message}`)
   try {
     const pin = readPluginReleasePin(repoRoot)
-    const { dir, source } = await fetchPluginArtifacts({ root: repoRoot, pin })
-    console.log(`[plugin-artifacts] ${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}) from ${source}: ${dir}`)
+    const { dir, source } = await fetchPluginArtifacts({ root: repoRoot, pin, log })
+    if (printDir) console.log(dir)
+    else log(`${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}) from ${source}: ${dir}`)
   } catch (error) {
     console.error(`[plugin-artifacts] ${error.message}`)
     process.exit(1)

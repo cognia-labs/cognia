@@ -269,6 +269,13 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     cogniaServices: any(
       /^(?:integrations\/cognia-services\.json|scripts\/gates\/check-cognia-services\.mjs|Cargo\.(?:toml|lock)|package\.json|pnpm-lock\.yaml|lib\/plugin\/character-pack\/__fixtures__\/jcs-vectors\.json)$|^(?:protocol\/cognia-services|lib\/diagnostic-service|crates\/cognia-tenant-auth)\//
     ),
+    // The pinned cognia-labs/cognia-plugins release: the pin, its check, the
+    // fetch and staging path, and what the source proof produces from
+    // (plugins/ until it leaves this repository, the producer, the authoring
+    // inputs and the curation).
+    cogniaPlugins: any(
+      /^(?:integrations\/cognia-plugins\.json|package\.json|pnpm-lock\.yaml)$|^(?:plugins|scripts\/plugin\/artifacts|packages\/plugin-(?:sdk|ui|contract)|types\/plugin|lib\/plugin\/distribution)\/|^scripts\/(?:gates\/check-cognia-plugins|build\/(?:fetch|pin|source-proof|stage)-plugin-artifacts|build\/plugin-(?:artifact-[a-z]+|release-fixture|compiler-contract))(?:\.test)?\.mjs$/
+    ),
     productionBuild:
       rust ||
       any(

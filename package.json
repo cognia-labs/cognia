@@ -158,7 +158,7 @@
     "plugin:extraction:inventory": "node scripts/plugin/extraction-inventory.mjs",
     "plugin:packages:build": "node scripts/plugin/build-frontend-plugins.mjs",
     "plugin:packages:verify": "jest --runInBand --runTestsByPath plugins/standalone-packages.test.ts",
-    "plugin:artifacts:test": "node --test scripts/plugin/artifacts/builtin-chunks.test.mjs scripts/plugin/artifacts/desktop-plugins.test.mjs scripts/plugin/artifacts/produce.test.mjs scripts/build/stage-plugin-artifacts.test.mjs scripts/build/plugin-artifact-format.test.mjs scripts/build/fetch-plugin-artifacts.test.mjs scripts/build/plugin-artifact-lease.test.mjs scripts/build/pin-plugin-artifacts.test.mjs scripts/build/source-proof-plugin-artifacts.test.mjs scripts/gates/check-cognia-plugins.test.mjs",
+    "plugin:artifacts:test": "node --test scripts/plugin/artifacts/builtin-chunks.test.mjs scripts/plugin/artifacts/desktop-plugins.test.mjs scripts/plugin/artifacts/produce.test.mjs scripts/build/stage-plugin-artifacts.test.mjs scripts/build/plugin-artifact-format.test.mjs scripts/build/fetch-plugin-artifacts.test.mjs scripts/build/plugin-artifact-lease.test.mjs scripts/build/pin-plugin-artifacts.test.mjs scripts/build/source-proof-plugin-artifacts.test.mjs scripts/build/lib/stage-builtin-plugin-assets.test.mjs scripts/gates/check-cognia-plugins.test.mjs",
     "plugin:api-matrix": "node scripts/gates/convergence/plugin-api-matrix.mjs",
     "plugin:api-matrix:check": "node scripts/gates/convergence/plugin-api-matrix.mjs --check",
     "plugin:api-matrix:test": "node --test scripts/gates/convergence/plugin-api-matrix.test.mjs",

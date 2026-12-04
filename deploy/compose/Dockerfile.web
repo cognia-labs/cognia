@@ -10,9 +10,9 @@
 ##
 ## Build (repo root is the context; .dockerignore keeps node_modules/out/target
 ## off the daemon):
-##   pnpm plugin:builtin:build    # produces the plugin set in .cache/plugin-artifacts
+##   pnpm plugin:artifacts:fetch  # the pinned plugin set, linked as .cache/plugin-artifact-releases/current
 ##   docker build -f deploy/compose/Dockerfile.web \
-##     --build-context plugin-artifacts=.cache/plugin-artifacts \
+##     --build-context plugin-artifacts=.cache/plugin-artifact-releases/current \
 ##     --build-arg NEXT_PUBLIC_GIT_COMMIT=$(git rev-parse HEAD) -t cognia-web .
 ## CI: published as ghcr.io/<owner>/cognia-web by the `cognia-web` matrix
 ## entry in images.yml.
@@ -21,12 +21,13 @@
 # First-party plugins reach the image only as a verified artifact set, never as
 # source (docs/plans/2026-10-30-plugins-repository-extraction.md §5 and §9):
 # .dockerignore keeps plugins/ out of the build context, and the caller passes
-# the set with `--build-context plugin-artifacts=<set dir>`. CI produces it
-# with .github/actions/plugin-artifact-set; locally, `pnpm plugin:builtin:build`
-# writes it to .cache/plugin-artifacts. A named context replaces this stage, so
+# the set with `--build-context plugin-artifacts=<set dir>`: the release
+# integrations/cognia-plugins.json pins, which CI fetches with
+# .github/actions/plugin-artifact-set and `pnpm plugin:artifacts:fetch` links as
+# .cache/plugin-artifact-releases/current. A named context replaces this stage, so
 # the stage only runs, and stops the build, when the caller passed none.
 FROM node:26-bookworm AS plugin-artifacts
-RUN echo "No plugin artifact set: pass --build-context plugin-artifacts=<set dir> (pnpm plugin:builtin:build writes .cache/plugin-artifacts)." >&2 \
+RUN echo "No plugin artifact set: pass --build-context plugin-artifacts=<set dir> (pnpm plugin:artifacts:fetch links the pinned set as .cache/plugin-artifact-releases/current)." >&2 \
     && exit 1
 
 FROM node:26-bookworm AS web-build

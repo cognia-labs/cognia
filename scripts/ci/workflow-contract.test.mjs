@@ -581,9 +581,10 @@ test("expensive PR lanes follow runtime impacts without skipping Windows prerequ
     "cargo-test-workspace": "rust",
     "postgres-rls": "postgres",
     "cognia-services": "cogniaServices",
+    "cognia-plugins": "cogniaPlugins",
   })) {
     assert.equal(jobs[name].needs, "jest-plan")
-    const condition = ["e2e-browser-extension", "cognia-services"].includes(name)
+    const condition = ["e2e-browser-extension", "cognia-services", "cognia-plugins"].includes(name)
       ? `\${{ !cancelled() && (needs.jest-plan.result != 'success' || fromJSON(needs.jest-plan.outputs.impacts).${impact}) }}`
       : `fromJSON(needs.jest-plan.outputs.impacts).${impact}`
     assert.equal(jobs[name].if, condition)

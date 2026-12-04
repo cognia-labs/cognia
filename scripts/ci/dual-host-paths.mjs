@@ -19,11 +19,13 @@ const prefixes = [
   "tests/real-e2e/",
   "deploy/compose/",
   ".github/actions/checkout-cognia-services/",
-  // The images consume the plugin artifact set this action produces.
+  // The images consume the plugin artifact set this action fetches.
   ".github/actions/plugin-artifact-set/",
 ]
 const exact = new Set([
   "deploy/docker/Dockerfile.cognia-server",
+  // The pinned plugin release the images take.
+  "integrations/cognia-plugins.json",
   ".dockerignore",
   ".github/workflows/dual-host.yml",
   "scripts/ci/dual-host-paths.mjs",

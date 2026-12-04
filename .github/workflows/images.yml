@@ -49,7 +49,9 @@ on:
       - "deploy/docker/Dockerfile.collab-server"
       - "deploy/docker/Dockerfile.docker-proxy"
       - ".dockerignore"
-      # Both app images take first-party plugins only as the set it produces.
+      # Both app images take first-party plugins only as the pinned release's
+      # set, which this action fetches.
+      - "integrations/cognia-plugins.json"
       - ".github/actions/plugin-artifact-set/**"
       - "deploy/runner/**"
       # The agent bundle: its Dockerfile, pins, npm lock and smoke script, the
@@ -193,9 +195,9 @@ jobs:
           sudo swapon /mnt/swapfile
           free -h
 
-      # The web export takes first-party plugins only as this verified set;
-      # the build context excludes plugins/.
-      - name: Produce the plugin artifact set
+      # The web export takes first-party plugins only as the pinned release's
+      # verified set; the build context excludes plugins/.
+      - name: Fetch the plugin artifact set
         id: plugins
         if: steps.ctx.outputs.present == 'true' && matrix.pluginArtifacts
         uses: ./.github/actions/plugin-artifact-set
@@ -654,9 +656,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The brain layout takes first-party plugins only as this verified set;
-      # the build context excludes plugins/.
-      - name: Produce the plugin artifact set
+      # The brain layout takes first-party plugins only as the pinned release's
+      # verified set; the build context excludes plugins/.
+      - name: Fetch the plugin artifact set
         id: plugins
         uses: ./.github/actions/plugin-artifact-set
 

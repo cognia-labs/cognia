@@ -8,6 +8,7 @@ import { test } from "node:test"
 import {
   PLUGIN_ARTIFACTS_MIRROR_ENV,
   PLUGIN_RELEASE_CACHE,
+  PLUGIN_RELEASE_CURRENT,
   PLUGIN_RELEASE_PIN,
   downloadReleaseArchive,
   extractReleaseArchive,
@@ -175,6 +176,31 @@ test("offline uses a cached set or a cached archive, and without either names th
   fs.rmSync(dir, { recursive: true })
   assert.equal((await fetchPluginArtifacts({ root, pin, env: {}, verifySet, fetchImpl: noNetwork, offline: true, log: quiet })).source, "cached archive")
   assert.equal(server.requests.length, 1)
+})
+
+test("the current link names the set fetched last, and a failed fetch leaves it as it was", async (t) => {
+  const root = tempDir(t, "fetch-current-")
+  const current = path.join(root, PLUGIN_RELEASE_CURRENT)
+  const first = release()
+  const second = release({ manifest: { toolchain: { nodeVersion: "26.12.1" } } })
+  const firstServer = await serve(t, first.archive)
+  const secondServer = await serve(t, second.archive)
+  const a = await fetchPluginArtifacts({ root, pin: first.pin, env: { [PLUGIN_ARTIFACTS_MIRROR_ENV]: firstServer.base }, verifySet, log: quiet })
+  assert.equal(fs.realpathSync(current), fs.realpathSync(a.dir))
+  assert.equal(fs.readlinkSync(current), path.join(first.pin.archive.sha256, "plugin-artifacts"), "relative, so the checkout can move")
+  const b = await fetchPluginArtifacts({ root, pin: second.pin, env: { [PLUGIN_ARTIFACTS_MIRROR_ENV]: secondServer.base }, verifySet, log: quiet })
+  assert.notEqual(b.dir, a.dir)
+  assert.equal(fs.realpathSync(current), fs.realpathSync(b.dir))
+  // Back to the first from the cache, then a release that cannot be had.
+  await fetchPluginArtifacts({ root, pin: first.pin, env: {}, verifySet, fetchImpl: () => assert.fail("fetched"), log: quiet })
+  assert.equal(fs.realpathSync(current), fs.realpathSync(a.dir))
+  const third = release({ manifest: { toolchain: { nodeVersion: "27.0.0" } } })
+  await assert.rejects(
+    fetchPluginArtifacts({ root, pin: third.pin, env: { [PLUGIN_ARTIFACTS_MIRROR_ENV]: firstServer.base }, verifySet, timeouts: FAST, log: quiet }),
+    /the download ended after \d+ of \d+ bytes/
+  )
+  assert.equal(fs.realpathSync(current), fs.realpathSync(a.dir))
+  assert.deepEqual(fs.readdirSync(path.join(root, PLUGIN_RELEASE_CACHE)).filter((name) => name.startsWith("current")), ["current"])
 })
 
 test("a stalled download is abandoned after the idle timeout and resumed with a Range request", async (t) => {

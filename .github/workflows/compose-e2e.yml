@@ -20,6 +20,8 @@ on:
       # The service images are built from the pinned cognia-services revision.
       - "integrations/cognia-services.json"
       - ".github/actions/checkout-cognia-services/**"
+      # The images take first-party plugins as the pinned release's set.
+      - "integrations/cognia-plugins.json"
       - ".github/actions/plugin-artifact-set/**"
       - ".github/workflows/compose-e2e.yml"
   # schedule/workflow_dispatch only fire from the default branch, where this
@@ -34,6 +36,8 @@ on:
       - "deploy/compose/**"
       - "scripts/smoke/**"
       - "scripts/ci/compose-pair.mjs"
+      # The images take first-party plugins as the pinned release's set.
+      - "integrations/cognia-plugins.json"
       - ".github/actions/plugin-artifact-set/**"
       - ".github/workflows/compose-e2e.yml"
   schedule:
@@ -148,10 +152,10 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
 
-      # Both images take first-party plugins only as this verified set (the
-      # build context excludes plugins/). Also installs the root dependencies
-      # the Web Headless lane below uses.
-      - name: Produce the plugin artifact set
+      # Both images take first-party plugins only as the pinned release's
+      # verified set (the build context excludes plugins/). Also installs the
+      # root dependencies the Web Headless lane below uses.
+      - name: Fetch the plugin artifact set
         id: plugins
         uses: ./.github/actions/plugin-artifact-set
 

@@ -1,6 +1,6 @@
 # 第一方插件拆仓 P4：Host 采用已发布的插件集合
 
-本文是 [拆仓总方案](./2026-10-30-plugins-repository-extraction.md) §12 中 P4 的实施方案。总方案 §5、§8、§9、§10、§11 已定下合同（pin、校验顺序、入口顺序、测试归属、回滚），这里只把它们落到当前代码上，并列出实施前需要拍板的决定。状态：**D1–D3 已于 2026-12-04 确认（§6），未开始实施**。
+本文是 [拆仓总方案](./2026-10-30-plugins-repository-extraction.md) §12 中 P4 的实施方案。总方案 §5、§8、§9、§10、§11 已定下合同（pin、校验顺序、入口顺序、测试归属、回滚），这里只把它们落到当前代码上，并列出实施前需要拍板的决定。状态：**D1–D3 已于 2026-12-04 确认（§6）；WP0–WP4 已完成（Host 固定 `v0.2.0`，默认构建与 CI 读取 pin），WP5 与验收未开始**。
 
 ## 1. 起点与目标
 
@@ -140,13 +140,13 @@ GitHub Release 资产经 `github.com/<repo>/releases/download/<tag>/<name>` 重�
 
 ### 3.8 入口接线
 
-| 入口                                                         | 改动                                                                                                                                         |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| predev/prebuild、`with-plugin-artifacts`、Tauri、mobile、E2E | 命令不变，默认路径变为 pin                                                                                                                   |
-| CLI（`build-cli*`、`build-profile`、`cli-bundle.mjs`）       | 同上；`--js-only` 见 §3.5                                                                                                                    |
-| `.github/actions/plugin-artifact-set`                        | 由“安装依赖、构建 workspace 包、运行 producer”改为运行 `fetch-plugin-artifacts.mjs` 并输出目录，不再需要安装依赖                             |
-| `release.yml`、`test.yml` 中的 stage                         | 默认即 pin；`test.yml` 增加一个 source-proof job（P5 前用本仓库 `plugins/`）                                                                 |
-| Docker / compose                                             | named context 指向获取到的 pin 目录；`docker-compose.yml` 默认 context 改为 `.cache/plugin-artifact-releases/current` 的稳定链接或由脚本传入 |
+| 入口                                                         | 改动                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| predev/prebuild、`with-plugin-artifacts`、Tauri、mobile、E2E | 命令不变，默认路径变为 pin                                                                                                                                                                                                              |
+| CLI（`build-cli*`、`build-profile`、`cli-bundle.mjs`）       | 同上；`--js-only` 见 §3.5                                                                                                                                                                                                               |
+| `.github/actions/plugin-artifact-set`                        | 不再构建 workspace 包或运行 producer，改为运行 `fetch-plugin-artifacts.mjs --print-dir` 并输出目录。仍安装依赖：准入用的集合读取器经插件合同加载 `jsonc-parser`，compose-e2e 与 dual-host 的后续步骤也复用这次安装                      |
+| `release.yml`、`test.yml` 中的 stage                         | 默认即 pin；`test.yml` 增加 `cognia-plugins` job（`cognia-plugins:check`、`plugin:artifacts:test`、source-proof，P5 前用本仓库 `plugins/`），由 `cogniaPlugins` impact 触发                                                             |
+| Docker / compose                                             | named context 指向获取到的 pin 目录；`docker-compose.yml` 默认 context 为 `.cache/plugin-artifact-releases/current`，即每次获取后指向该集合的相对链接（Windows 为 junction）。BuildKit 跟随该链接：2026-12-04 用 buildx 与 compose 实测 |
 
 按开发阶段约定，workflow 文件随入口一起修改，但不在本轮跟进远端 CI 结果。
 

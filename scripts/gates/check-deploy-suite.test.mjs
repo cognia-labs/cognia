@@ -46,7 +46,7 @@ services:
       context: ../../
       dockerfile: deploy/docker/Dockerfile.cognia-server
       additional_contexts:
-        plugin-artifacts: \${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifacts}
+        plugin-artifacts: \${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifact-releases/current}
     environment:
       COGNIA_DEPLOYMENT_ID: \${COGNIA_INSTANCE:-cognia}
     ports:
@@ -605,8 +605,8 @@ test("a plugin consumer needs a failing placeholder and must name the copied set
 test("a compose build of a plugin consumer must pass the named context", () => {
   assert.deepEqual(checkComposePluginContexts({ composeText: GOOD_BASE }), [])
   const listForm = GOOD_BASE.replace(
-    "        plugin-artifacts: ${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifacts}",
-    "        - plugin-artifacts=../../.cache/plugin-artifacts"
+    "        plugin-artifacts: ${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifact-releases/current}",
+    "        - plugin-artifacts=../../.cache/plugin-artifact-releases/current"
   )
   assert.deepEqual(checkComposePluginContexts({ composeText: listForm }), [])
   const missing = GOOD_BASE.replace(/      additional_contexts:\n.*\n/, "")

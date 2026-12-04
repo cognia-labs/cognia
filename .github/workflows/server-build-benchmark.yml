@@ -95,9 +95,10 @@ jobs:
           free -h > "$RUNNER_TEMP/server-benchmark/memory-before.txt"
           df -h > "$RUNNER_TEMP/server-benchmark/disk-before.txt"
 
-      # The current Dockerfile takes first-party plugins only as this verified
-      # set (the build context excludes plugins/); the baseline arm ignores it.
-      - name: Produce the plugin artifact set
+      # The current Dockerfile takes first-party plugins only as the pinned
+      # release's verified set (the build context excludes plugins/); the
+      # baseline arm ignores it.
+      - name: Fetch the plugin artifact set
         if: inputs.smoke_image_run == ''
         id: plugins
         uses: ./.github/actions/plugin-artifact-set
