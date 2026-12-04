@@ -6,7 +6,7 @@ import type {
 } from "@/types/plugin/plugin-node-runtime"
 import { normalizePluginRelativePath } from "../core/plugin-path"
 import { invokePluginApi, isPluginGatewayAvailable, PluginGatewayError } from "../core/transport"
-import { hasApiOrGuardPermission } from "./api-permission-gate"
+import { hasApiOrGuardPermission, requireApiPermissionWithConsent } from "./api-permission-gate"
 
 const WRITE_PERMISSIONS: readonly PluginAPIPermission[] = [
   "filesystem:read",
@@ -48,6 +48,15 @@ export function createNodeRuntimeAPI(
     for (const permission of permissions) {
       if (!hasApiOrGuardPermission(pluginId, permission)) {
         fail("PERMISSION_DENIED", `Node runtime ${method} requires ${permission}`)
+      }
+    }
+    // Every grant is present; a permission the user set to "Confirm each call"
+    // is asked about now, before the host does anything.
+    for (const permission of permissions) {
+      try {
+        await requireApiPermissionWithConsent(pluginId, permission, `Node runtime ${method}`)
+      } catch {
+        fail("PERMISSION_DENIED", `Node runtime ${method} was not confirmed for ${permission}`)
       }
     }
     return invokePluginApi<PluginNodeRuntimeStatus>(

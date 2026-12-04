@@ -261,24 +261,50 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
 
   // theme:read is a default grant (initializePluginPermissions), so read
   // methods keep working for undeclared plugins; mutations need theme:write.
-  return createApiGuardedAPI(pluginId, api, {
-    getTheme: "theme:read",
-    getMode: "theme:read",
-    getResolvedMode: "theme:read",
-    setMode: "theme:write",
-    getColorPreset: "theme:read",
-    setColorPreset: "theme:write",
-    getAvailablePresets: "theme:read",
-    getColors: "theme:read",
-    registerCustomTheme: "theme:write",
-    updateCustomTheme: "theme:write",
-    deleteCustomTheme: "theme:write",
-    getCustomThemes: "theme:read",
-    activateCustomTheme: "theme:write",
-    activateRegisteredTheme: "theme:write",
-    onThemeChange: "theme:read",
-    applyScopedColors: "theme:write",
-  })
+  return createApiGuardedAPI(
+    pluginId,
+    api,
+    {
+      getTheme: "theme:read",
+      getMode: "theme:read",
+      getResolvedMode: "theme:read",
+      setMode: "theme:write",
+      getColorPreset: "theme:read",
+      setColorPreset: "theme:write",
+      getAvailablePresets: "theme:read",
+      getColors: "theme:read",
+      registerCustomTheme: "theme:write",
+      updateCustomTheme: "theme:write",
+      deleteCustomTheme: "theme:write",
+      getCustomThemes: "theme:read",
+      activateCustomTheme: "theme:write",
+      activateRegisteredTheme: "theme:write",
+      onThemeChange: "theme:read",
+      applyScopedColors: "theme:write",
+    },
+    {
+      // Every theme method is synchronous: reads answer without a prompt,
+      // changes are refused while theme:write is set to confirm each call.
+      callKinds: {
+        getTheme: "read",
+        getMode: "read",
+        getResolvedMode: "read",
+        setMode: "effect",
+        getColorPreset: "read",
+        setColorPreset: "effect",
+        getAvailablePresets: "read",
+        getColors: "read",
+        registerCustomTheme: "effect",
+        updateCustomTheme: "effect",
+        deleteCustomTheme: "effect",
+        getCustomThemes: "read",
+        activateCustomTheme: "effect",
+        activateRegisteredTheme: "effect",
+        onThemeChange: "read",
+        applyScopedColors: "effect",
+      },
+    }
+  )
 }
 
 /**

@@ -92,7 +92,9 @@ export function widenedPaths(
  */
 export function listWidenedManifestScopes(current: ScopeManifest, next: ScopeManifest): string[] {
   const held = new Set(current.permissions ?? [])
-  const scopes = (next.permissions ?? []).filter((permission) => !held.has(permission)).sort()
+  const scopes: string[] = (next.permissions ?? [])
+    .filter((permission) => !held.has(permission))
+    .sort()
   if (hasNetworkAccessWidened(current.networkAccess, next.networkAccess)) {
     scopes.push("networkAccess")
   }

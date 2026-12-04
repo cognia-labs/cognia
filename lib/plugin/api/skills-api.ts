@@ -63,6 +63,6 @@ export function createSkillsAPI(
     pluginId,
     api,
     { listBuiltIns: "builtin-skills:invoke", invokeBuiltIn: "builtin-skills:invoke" },
-    { unguarded: [] }
+    { unguarded: [], callKinds: { listBuiltIns: "read" } }
   )
 }

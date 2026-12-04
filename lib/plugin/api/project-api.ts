@@ -380,32 +380,43 @@ export function createProjectAPI(
     },
   }
 
-  return createApiGuardedAPI(pluginId, api, {
-    getCurrentProject: "project:read",
-    getCurrentProjectId: "project:read",
-    getProject: "project:read",
-    createProject: "project:write",
-    updateProject: "project:write",
-    deleteProject: "project:delete",
-    setActiveProject: "project:write",
-    listProjects: "project:read",
-    archiveProject: "project:write",
-    unarchiveProject: "project:write",
-    addKnowledgeFile: "project:write",
-    removeKnowledgeFile: "project:write",
-    updateKnowledgeFile: "project:write",
-    getKnowledgeFiles: "project:read",
-    listKnowledgeDocuments: "project:read",
-    readKnowledgeOutline: "project:read",
-    readKnowledgeRange: "project:read",
-    locateKnowledgeDocument: "project:read",
-    linkSession: "project:write",
-    unlinkSession: "project:write",
-    getProjectSessions: "project:read",
-    onProjectChange: "project:read",
-    addTag: "project:write",
-    removeTag: "project:write",
-  })
+  return createApiGuardedAPI(
+    pluginId,
+    api,
+    {
+      getCurrentProject: "project:read",
+      getCurrentProjectId: "project:read",
+      getProject: "project:read",
+      createProject: "project:write",
+      updateProject: "project:write",
+      deleteProject: "project:delete",
+      setActiveProject: "project:write",
+      listProjects: "project:read",
+      archiveProject: "project:write",
+      unarchiveProject: "project:write",
+      addKnowledgeFile: "project:write",
+      removeKnowledgeFile: "project:write",
+      updateKnowledgeFile: "project:write",
+      getKnowledgeFiles: "project:read",
+      listKnowledgeDocuments: "project:read",
+      readKnowledgeOutline: "project:read",
+      readKnowledgeRange: "project:read",
+      locateKnowledgeDocument: "project:read",
+      linkSession: "project:write",
+      unlinkSession: "project:write",
+      getProjectSessions: "project:read",
+      onProjectChange: "project:read",
+      addTag: "project:write",
+      removeTag: "project:write",
+    },
+    {
+      callKinds: {
+        getCurrentProject: "read",
+        getCurrentProjectId: "read",
+        onProjectChange: "read",
+      },
+    }
+  )
 }
 
 /** Per-tool invocation context. Disposal closes retained APIs even with a valid grant. */

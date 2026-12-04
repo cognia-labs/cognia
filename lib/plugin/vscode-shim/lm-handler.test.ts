@@ -110,6 +110,7 @@ function setup(overrides: Partial<VscodeLmDependencies> = {}) {
     modelInfo: () => ({ name: "Claude Sonnet", maxInputTokens: 200_000 }),
     hasPermission: () => true,
     hasToolPermission: () => true,
+    confirmToolInvocation: async () => true,
     rateLimit: () => {},
     chat: () => (async function* () {})(),
     countTokens: (text) => text.split(" ").length,
@@ -652,6 +653,24 @@ it("refuses direct tool invocation without the caller's AI and agent permissions
       call("lm:invokeTool", { name: "search", input: {}, callId: "denied" })
     ).rejects.toThrow(/permission|require/i)
   }
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it("runs nothing when the user declines a confirm-each-call agent:control prompt (A03)", async () => {
+  const invoke = jest.fn()
+  const activate = jest.fn(async () => {})
+  const confirm = jest.fn(async () => false)
+  const { call } = setup({
+    invokeTool: invoke,
+    activateTool: activate,
+    confirmToolInvocation: confirm,
+  })
+  await call("lm:registerTool", { name: "search", token: "provider" })
+  await expect(
+    call("lm:invokeTool", { name: "search", input: {}, callId: "declined" })
+  ).rejects.toThrow(/not confirmed/)
+  expect(confirm).toHaveBeenCalledWith(EXT, "search")
+  expect(activate).not.toHaveBeenCalled()
   expect(invoke).not.toHaveBeenCalled()
 })
 

@@ -261,6 +261,8 @@ export function createExportAPI(pluginId: string): PluginExportAPI {
         "getCustomExporters",
         "generateFilename",
       ],
+      // Writes a file to the user's downloads.
+      callKinds: { download: "effect" },
     }
   )
 }

@@ -40,7 +40,10 @@ import { getModelConfig } from "@cognia/provider-types/provider"
 
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import { createAIProviderAPI } from "@/lib/plugin/api/ai-provider-api"
-import { hasApiOrGuardPermission } from "@/lib/plugin/api/api-permission-gate"
+import {
+  hasApiOrGuardPermission,
+  requireApiPermissionWithConsent,
+} from "@/lib/plugin/api/api-permission-gate"
 import {
   assertNoLeakingPii,
   assertNoLeakingPiiDeep,
@@ -115,6 +118,12 @@ export interface VscodeLmDependencies {
   /** Whether the extension holds `ai:chat`. */
   hasPermission(pluginId: string): boolean
   hasToolPermission(pluginId: string): boolean
+  /**
+   * The user's answer for this invocation when they set `agent:control` to
+   * "Confirm each call"; `true` without a prompt otherwise. Asked before the
+   * tool is activated or run.
+   */
+  confirmToolInvocation(pluginId: string, toolName: string): Promise<boolean>
   /** Take one `ai:chat` from the plugin rate limit; throws `RateLimitError` when spent. */
   rateLimit(pluginId: string): void
   /** `ctx.ai.chat` for the extension. */
@@ -163,6 +172,15 @@ export function createVscodeLmDependencies(input: {
       return (await invokePluginTool(pluginId, name, args, { signal })).result
     },
     hasToolPermission: (pluginId) => hasApiOrGuardPermission(pluginId, "agent:control"),
+    confirmToolInvocation: (pluginId, toolName) =>
+      requireApiPermissionWithConsent(
+        pluginId,
+        "agent:control",
+        `Language model tool: ${toolName}`
+      ).then(
+        () => true,
+        () => false
+      ),
     currentModel: (pluginId) => {
       const api = createAIProviderAPI(pluginId)
       const providerId = api.getDefaultProvider()
@@ -650,6 +668,13 @@ async function invokeLmTool(payload: unknown, context: RpcContext) {
       !(await runtime.toolDefinition(context.pluginId, name))
     )
       throw new Error(`Language model tool ${name} is not owned by ${context.pluginId}`)
+    invocation.controller.signal.throwIfAborted()
+    if (!(await runtime.confirmToolInvocation(context.pluginId, name)))
+      throw new PermissionError(
+        "Language model tool invocation was not confirmed (agent:control)",
+        context.pluginId,
+        "agent:control"
+      )
     invocation.controller.signal.throwIfAborted()
     await runtime.activateTool(name, context.pluginId)
     if (invocation.controller.signal.aborted)

@@ -280,6 +280,18 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       // Contribution registration: exposes the plugin's own renderer, reads no
       // user artifact data.
       unguarded: ["registerRenderer"],
+      callKinds: {
+        getActiveArtifact: "read",
+        getArtifact: "read",
+        updateArtifact: "effect",
+        deleteArtifact: "effect",
+        listVersions: "read",
+        restoreVersion: "effect",
+        listArtifacts: "read",
+        openArtifact: "read",
+        closeArtifact: "read",
+        onArtifactChange: "read",
+      },
     }
   )
 }

@@ -4,6 +4,13 @@ jest.mock("../core/transport", () => ({
   invokePluginApi: jest.fn(),
 }))
 
+// shell:execute, filesystem:write and network:fetch register at the
+// "confirm each call" tier by default, so every operation asks the broker.
+const consentRequest = jest.fn<Promise<boolean>, [unknown]>()
+jest.mock("@/lib/plugin/security/consent-broker", () => ({
+  getPluginConsentBroker: () => ({ request: (req: unknown) => consentRequest(req) }),
+}))
+
 import { createNodeRuntimeAPI } from "./node-runtime-api"
 import { initializePluginPermissions, revokePluginPermissions } from "./permission-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
@@ -37,6 +44,7 @@ function grantPermissions(grants: PluginPermission[]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  consentRequest.mockResolvedValue(true)
   jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
   jest.mocked(invokePluginApi).mockResolvedValue(prepared)
   grantPermissions(permissions)
@@ -101,6 +109,25 @@ it("requires network permission for preparation but not loading an installed pac
   const api = createNodeRuntimeAPI(pluginId, declaration)
   await expect(api.prepare()).rejects.toMatchObject({ code: "PERMISSION_DENIED" })
   await expect(api.probe()).resolves.toEqual(prepared)
+})
+
+it("asks before a confirm-each-call operation and runs nothing when declined (A03)", async () => {
+  consentRequest.mockImplementation(
+    async (req) => (req as { permission: string }).permission !== "shell:execute"
+  )
+  await expect(createNodeRuntimeAPI(pluginId, declaration).prepare()).rejects.toMatchObject({
+    code: "PERMISSION_DENIED",
+    message: expect.stringContaining("shell:execute"),
+  })
+  expect(consentRequest).toHaveBeenCalledWith(
+    expect.objectContaining({ pluginId, permission: "shell:execute" })
+  )
+  expect(invokePluginApi).not.toHaveBeenCalled()
+})
+
+it("does not prompt for a status read", async () => {
+  await createNodeRuntimeAPI(pluginId, declaration).status()
+  expect(consentRequest).not.toHaveBeenCalled()
 })
 
 it("honors revoked grants even if the API grant cache still contains them", async () => {

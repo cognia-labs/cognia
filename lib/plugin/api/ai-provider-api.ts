@@ -306,6 +306,8 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
         "getDefaultModel",
         "getDefaultProvider",
       ],
+      // The prompt is answered before the first chunk is requested.
+      callKinds: { chat: "stream" },
     }
   )
 }

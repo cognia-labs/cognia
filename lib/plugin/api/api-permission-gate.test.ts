@@ -2,9 +2,18 @@
  * Tests for the PluginAPIPermission-space guard proxy.
  */
 
-import { createApiGuardedAPI, hasApiOrGuardPermission } from "./api-permission-gate"
+import {
+  createApiGuardedAPI,
+  hasApiOrGuardPermission,
+  requireApiPermissionWithConsent,
+} from "./api-permission-gate"
 import { initializePluginPermissions, revokePluginPermissions } from "./permission-api"
 import { getPermissionGuard, PermissionError } from "@/lib/plugin/security/permission-guard"
+
+const consentRequest = jest.fn<Promise<boolean>, [unknown]>()
+jest.mock("@/lib/plugin/security/consent-broker", () => ({
+  getPluginConsentBroker: () => ({ request: (req: unknown) => consentRequest(req) }),
+}))
 
 jest.mock("@/lib/plugin/core/transport", () => ({
   grantPluginPermission: jest.fn().mockResolvedValue(undefined),
@@ -26,7 +35,7 @@ describe("createApiGuardedAPI", () => {
     pluginId,
     api,
     { read: "vector:read", write: "vector:write" },
-    { unguarded: ["helper"] }
+    { unguarded: ["helper"], callKinds: { read: "read", write: "effect" } }
   )
 
   afterEach(() => {
@@ -93,9 +102,121 @@ describe("createApiGuardedAPI", () => {
     const spy = jest.fn(function (this: unknown, a: number, b: number) {
       return a + b
     })
-    const g = createApiGuardedAPI(pluginId, { add: spy }, { add: "vector:write" })
+    const g = createApiGuardedAPI(
+      pluginId,
+      { add: spy },
+      { add: "vector:write" },
+      { callKinds: { add: "effect" } }
+    )
     expect(g.add(2, 3)).toBe(5)
     expect(spy).toHaveBeenCalledWith(2, 3)
+  })
+})
+
+describe("confirm each call (A03)", () => {
+  const pluginId = "gate-confirm"
+  const guard = () => getPermissionGuard()
+
+  beforeEach(() => {
+    consentRequest.mockReset()
+    initializePluginPermissions(pluginId, ["project:read", "project:delete", "ai:chat"])
+    guard().registerPlugin(pluginId, [])
+  })
+
+  afterEach(() => {
+    revokePluginPermissions(pluginId)
+    guard().unregisterPlugin(pluginId)
+  })
+
+  function projectApi() {
+    const deleteProject = jest.fn(async (_id: string) => undefined)
+    const getCurrentProjectId = jest.fn(() => "p1")
+    const chat = jest.fn(async function* () {
+      yield "chunk"
+    })
+    const api = createApiGuardedAPI(
+      pluginId,
+      { deleteProject, getCurrentProjectId, chat },
+      { deleteProject: "project:delete", getCurrentProjectId: "project:read", chat: "ai:chat" },
+      { callKinds: { getCurrentProjectId: "read", chat: "stream" } }
+    )
+    return { api, deleteProject, getCurrentProjectId, chat }
+  }
+
+  it("asks before deleting a project and runs nothing when declined", async () => {
+    guard().setTier(pluginId, "project:delete", "confirm")
+    const { api, deleteProject } = projectApi()
+    consentRequest.mockResolvedValueOnce(false)
+    await expect(api.deleteProject("p1")).rejects.toThrow(PermissionError)
+    expect(deleteProject).not.toHaveBeenCalled()
+    expect(consentRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId, permission: "project:delete" })
+    )
+
+    consentRequest.mockResolvedValueOnce(true)
+    await expect(api.deleteProject("p1")).resolves.toBeUndefined()
+    expect(deleteProject).toHaveBeenCalledWith("p1")
+  })
+
+  it("does not prompt at the silent tier", async () => {
+    const { api, deleteProject } = projectApi()
+    await api.deleteProject("p1")
+    expect(consentRequest).not.toHaveBeenCalled()
+    expect(deleteProject).toHaveBeenCalled()
+  })
+
+  it("refuses when the grant is revoked while the prompt is open", async () => {
+    guard().setTier(pluginId, "project:delete", "confirm")
+    const { api, deleteProject } = projectApi()
+    consentRequest.mockImplementationOnce(async () => {
+      guard().revoke(pluginId, "project:delete")
+      return true
+    })
+    await expect(api.deleteProject("p1")).rejects.toThrow(PermissionError)
+    expect(deleteProject).not.toHaveBeenCalled()
+  })
+
+  it("answers a synchronous read without a prompt", () => {
+    guard().setTier(pluginId, "project:read", "confirm")
+    const { api } = projectApi()
+    expect(api.getCurrentProjectId()).toBe("p1")
+    expect(consentRequest).not.toHaveBeenCalled()
+  })
+
+  it("refuses a synchronous change that cannot wait for the prompt", () => {
+    initializePluginPermissions(pluginId, ["theme:write"])
+    guard().setTier(pluginId, "theme:write", "confirm")
+    const setMode = jest.fn((): void => undefined)
+    const api = createApiGuardedAPI(
+      pluginId,
+      { setMode },
+      { setMode: "theme:write" },
+      { callKinds: { setMode: "effect" } }
+    )
+    expect(() => api.setMode()).toThrow(/confirm each call/)
+    expect(setMode).not.toHaveBeenCalled()
+  })
+
+  it("asks before the first chunk of a stream", async () => {
+    guard().setTier(pluginId, "ai:chat", "confirm")
+    const { api, chat } = projectApi()
+    consentRequest.mockResolvedValueOnce(false)
+    const declined = api.chat()
+    expect(chat).not.toHaveBeenCalled()
+    await expect(declined.next()).rejects.toThrow(PermissionError)
+    expect(chat).not.toHaveBeenCalled()
+
+    consentRequest.mockResolvedValueOnce(true)
+    const chunks: unknown[] = []
+    for await (const chunk of api.chat()) chunks.push(chunk)
+    expect(chunks).toEqual(["chunk"])
+  })
+
+  it("requireApiPermissionWithConsent rejects a missing grant without prompting", async () => {
+    await expect(requireApiPermissionWithConsent(pluginId, "vector:write", "test")).rejects.toThrow(
+      PermissionError
+    )
+    expect(consentRequest).not.toHaveBeenCalled()
   })
 })
 
