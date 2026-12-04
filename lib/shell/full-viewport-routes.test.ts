@@ -136,6 +136,13 @@ describe("needsFullViewport", () => {
     expect(needsFullViewport("/devices/other")).toBe(false)
   })
 
+  // The coverage sweep below reads one segment per page, so a nested
+  // feature-shell route like the shared workspace view (F30) is pinned here.
+  it("gives the shared workspace view a definite height", () => {
+    expect(needsFullViewport("/workspace/shared")).toBe(true)
+    expect(needsFullViewport("/workspace/other")).toBe(false)
+  })
+
   it("leaves an ordinary scrolling route alone", () => {
     expect(needsFullViewport("/settings")).toBe(false)
   })

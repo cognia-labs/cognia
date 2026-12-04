@@ -28,6 +28,7 @@
  */
 
 import { useEffect, useMemo, useState, type ReactElement } from "react"
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import {
   CheckIcon,
@@ -39,6 +40,7 @@ import {
   ShieldAlertIcon,
   SlidersHorizontalIcon,
   StarIcon,
+  UsersRoundIcon,
   XIcon,
 } from "lucide-react"
 
@@ -60,6 +62,8 @@ import { WorkspaceManageDialog } from "@/components/shell/workspace-manage-dialo
 import { NewWorkspaceDialog } from "@/components/workspace/new-workspace-dialog"
 import { AdoptWorkspacesDialog } from "@/components/workspace/adopt-workspaces-dialog"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
+import { useSharedWorkspaces } from "@/hooks/collab/use-shared-workspaces"
+import { sharedWorkspaceHref, type SharedWorkspaceEntry } from "@/lib/collab/shared-workspaces"
 import type { Project } from "@/types"
 
 // Above this count the flat list stops being scannable, so the search field and
@@ -67,6 +71,8 @@ import type { Project } from "@/types"
 // both would just be clutter. Which workspaces count as recent or pinned is
 // `lib/workspace/quick-access.ts`, shared with the expanded sidebar.
 const LARGE_THRESHOLD = 8
+
+const NO_SHARED: SharedWorkspaceEntry[] = []
 
 /**
  * What the footer can do. {@link useWorkspacePickerRequests} for a switcher,
@@ -220,6 +226,11 @@ export function WorkspacePickerList({
   const [query, setQuery] = useState("")
   // project id to "has any untrusted root".
   const [untrustedMap, setUntrustedMap] = useState<Record<string, boolean>>({})
+  // Workspaces somebody shared with this person that have no folder here
+  // (F30). Only the generic switcher lists them: a controlled list (the Lark
+  // workbench) shows exactly the rows its caller's authority supplied.
+  const sharedWorkspaces = useSharedWorkspaces()
+  const shared = selection ? NO_SHARED : sharedWorkspaces
 
   const visible = useMemo<PickerRow[]>(
     () =>
@@ -242,6 +253,10 @@ export function WorkspacePickerList({
         allRootPaths(p).some((path) => path.toLowerCase().includes(trimmed))
     )
   }, [visible, trimmed])
+  const sharedFiltered = useMemo(
+    () => (trimmed ? shared.filter((entry) => entry.name.toLowerCase().includes(trimmed)) : shared),
+    [shared, trimmed]
+  )
   // Pin the Recent group only when the list is large and unfiltered.
   const showRecent = !selection && isLarge && !trimmed && recent.length > 0
   const showPinned = !selection && !trimmed && pinned.length > 0
@@ -377,6 +392,49 @@ export function WorkspacePickerList({
     )
   }
 
+  const renderSharedRow = (entry: SharedWorkspaceEntry) => (
+    <Link
+      key={`shared-${entry.orgId}-${entry.id}`}
+      href={sharedWorkspaceHref(entry.orgId, entry.id)}
+      onClick={() => {
+        setQuery("")
+        onSwitched?.()
+      }}
+      data-testid={`workspace-shared-${entry.id}`}
+      className={cn(
+        "flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-transparent px-2 text-left text-sm outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/50",
+        roomy ? "py-2.5" : "py-2",
+        entry.state !== "active" && "text-muted-foreground"
+      )}
+    >
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-muted-foreground">
+        <UsersRoundIcon aria-hidden className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            title={entry.name}
+            className={cn("truncate font-medium", roomy ? "text-sm" : "text-[13px]")}
+          >
+            {entry.name}
+          </span>
+          {entry.state !== "active" ? (
+            <Badge
+              variant="outline"
+              className="shrink-0 px-1.5 py-0 text-[10px] font-normal"
+              data-testid={`workspace-shared-state-${entry.id}`}
+            >
+              {t(`sharedState.${entry.state}`)}
+            </Badge>
+          ) : null}
+        </span>
+        <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground/80">
+          {t("sharedHint")}
+        </span>
+      </span>
+    </Link>
+  )
+
   const footerButton = (
     key: string,
     icon: ReactElement,
@@ -449,11 +507,15 @@ export function WorkspacePickerList({
       >
         <div className="flex flex-col gap-0.5">
           {visible.length === 0 ? (
-            <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("empty")}</div>
+            shared.length === 0 ? (
+              <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("empty")}</div>
+            ) : null
           ) : trimmed && filtered.length === 0 ? (
-            <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-              {t("noMatches")}
-            </div>
+            sharedFiltered.length === 0 ? (
+              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+                {t("noMatches")}
+              </div>
+            ) : null
           ) : (
             <>
               {showPinned && (
@@ -478,6 +540,14 @@ export function WorkspacePickerList({
               {(trimmed ? filtered : visible).map((p) => renderRow(p))}
             </>
           )}
+          {sharedFiltered.length > 0 ? (
+            <div className="flex flex-col gap-0.5" data-testid="workspace-shared-group">
+              <div className="mt-1 px-2 pt-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                {t("sharedHeading")}
+              </div>
+              {sharedFiltered.map(renderSharedRow)}
+            </div>
+          ) : null}
         </div>
       </ScrollArea>
 

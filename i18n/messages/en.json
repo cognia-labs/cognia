@@ -77968,6 +77968,48 @@
       "shared": "All workspaces",
       "title": "Schedules"
     },
+    "shared": {
+      "back": "Back to workspaces",
+      "configure": "Set up collaboration",
+      "conversationOpenFailed": "The conversation could not be opened.",
+      "conversationStatus": {
+        "archived": "Archived",
+        "importing": "Importing"
+      },
+      "conversationsEmpty": "No shared conversations you can open.",
+      "conversationsFailed": "The shared conversations could not be loaded.",
+      "conversationsTitle": "Shared conversations",
+      "conversationsUnavailable": "Shared conversations are not offered to you here.",
+      "description": "A workspace shared with you. It has no folder on this device.",
+      "goneDescription": "It may have been removed, or your seat in it was taken away.",
+      "goneTitle": "This workspace is no longer shared with you",
+      "invalidDescription": "Open the workspace from the switcher's \"Shared with you\" list.",
+      "invalidTitle": "This link does not name a workspace",
+      "issuesDescription": "Newest first, as the server last reported them.",
+      "issuesEmpty": "No shared issues yet.",
+      "issuesMore": "{count, plural, one {# more issue} other {# more issues}}",
+      "issuesTitle": "Shared issues",
+      "localDescription": "You have a folder for this workspace, so it opens as your own.",
+      "localTitle": "{name} is on this device",
+      "noOrgDescription": "Sign in to your organization's collaboration server to see the workspaces shared with you.",
+      "noOrgTitle": "No collaboration server",
+      "openConversation": "Open",
+      "openLocal": "Open workspace",
+      "otherOrgDescription": "It is shared in {org}. Switch to that organization to open it.",
+      "otherOrgTitle": "This workspace belongs to another organization",
+      "readOnlyDescription": "You can see who has access, recent activity, shared issues and shared conversations. Files, the terminal and agents need a folder on this device.",
+      "readOnlyTitle": "Shared, read-only here",
+      "refresh": "Refresh",
+      "state": {
+        "archived": "Archived",
+        "retired": "Retired"
+      },
+      "stateNote": {
+        "archived": "This workspace is archived. What it holds stays readable.",
+        "retired": "This workspace is being retired. What is left here stays readable until it is removed."
+      },
+      "untitledConversation": "Untitled conversation"
+    },
     "switcher": {
       "active": "Active workspace: {name}",
       "adoptEntry": "Folders in use",
@@ -77986,6 +78028,12 @@
       "pinnedHeading": "Pinned",
       "recentHeading": "Recent",
       "searchPlaceholder": "Search workspaces…",
+      "sharedHeading": "Shared with you",
+      "sharedHint": "Shared workspace · no folder on this device",
+      "sharedState": {
+        "archived": "Archived",
+        "retired": "Retired"
+      },
       "sidebar": {
         "manage": "Workspace settings…",
         "switchTo": "Switch to {name}"

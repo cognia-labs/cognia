@@ -15,7 +15,7 @@
 
 import { useEffect, useRef, useState } from "react"
 
-import { readCurrentCollabOrgId } from "@/lib/collab/runtime-client"
+import { readCurrentCollabOrgId } from "@/lib/collab/current-org"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 
 export interface UseCurrentCollabOrgIdDeps {

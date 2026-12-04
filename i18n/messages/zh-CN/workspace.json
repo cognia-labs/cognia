@@ -336,6 +336,12 @@
     "sidebar": {
       "switchTo": "切换到 {name}",
       "manage": "工作区设置…"
+    },
+    "sharedHeading": "与你共享",
+    "sharedHint": "共享工作区 · 本设备上没有文件夹",
+    "sharedState": {
+      "archived": "已归档",
+      "retired": "已停用"
     }
   },
   "capabilities": {
@@ -725,5 +731,47 @@
       "hidden": "该工作区未与你共享。",
       "error": "无法检查权限：{message}"
     }
+  },
+  "shared": {
+    "back": "返回工作区",
+    "description": "与你共享的工作区。本设备上没有它的文件夹。",
+    "readOnlyTitle": "共享工作区，此处只读",
+    "readOnlyDescription": "你可以查看访问权限、近期动态、共享事项和共享对话。文件、终端和 Agent 需要本设备上的文件夹。",
+    "state": {
+      "archived": "已归档",
+      "retired": "已停用"
+    },
+    "stateNote": {
+      "archived": "该工作区已归档，其中的内容仍可查看。",
+      "retired": "该工作区正在停用，剩余内容在移除前仍可查看。"
+    },
+    "invalidTitle": "此链接未指向工作区",
+    "invalidDescription": "请从切换器的「与你共享」列表打开工作区。",
+    "noOrgTitle": "未连接协作服务器",
+    "noOrgDescription": "登录你所在组织的协作服务器后，即可查看与你共享的工作区。",
+    "configure": "设置协作",
+    "otherOrgTitle": "该工作区属于另一个组织",
+    "otherOrgDescription": "它共享在 {org} 中。切换到该组织后即可打开。",
+    "localTitle": "{name} 已在本设备上",
+    "localDescription": "你有这个工作区的文件夹，它会作为你自己的工作区打开。",
+    "openLocal": "打开工作区",
+    "goneTitle": "该工作区已不再与你共享",
+    "goneDescription": "它可能已被删除，或你在其中的席位已被移除。",
+    "issuesTitle": "共享事项",
+    "issuesDescription": "按最新排序，以服务器最近一次报告为准。",
+    "issuesEmpty": "暂无共享事项。",
+    "issuesMore": "{count, plural, other {还有 # 个事项}}",
+    "conversationsTitle": "共享对话",
+    "conversationsUnavailable": "此处未向你提供共享对话。",
+    "conversationsFailed": "无法加载共享对话。",
+    "conversationsEmpty": "没有你可以打开的共享对话。",
+    "conversationStatus": {
+      "importing": "导入中",
+      "archived": "已归档"
+    },
+    "untitledConversation": "未命名对话",
+    "openConversation": "打开",
+    "conversationOpenFailed": "无法打开该对话。",
+    "refresh": "刷新"
   }
 }

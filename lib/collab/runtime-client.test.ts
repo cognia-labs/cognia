@@ -11,7 +11,7 @@ jest.mock("@/lib/logto/app-session", () => ({
     mockReadActiveAccessToken(...args),
 }))
 
-import { readCurrentCollabOrgId, resolveCurrentCollabContext } from "./runtime-client"
+import { resolveCurrentCollabContext } from "./runtime-client"
 
 describe("resolveCurrentCollabContext", () => {
   beforeEach(() => {
@@ -81,52 +81,5 @@ describe("resolveCurrentCollabContext", () => {
       userId: "usr_e2e",
     })
     expect(mockConnections).not.toHaveBeenCalled()
-  })
-})
-
-describe("readCurrentCollabOrgId (F25)", () => {
-  beforeEach(() => {
-    mockConnections.mockReset()
-    mockReadActiveAccessToken.mockClear()
-  })
-
-  it("is null without a configured server, without a person, or without an org", async () => {
-    mockConnections.mockReturnValue(null)
-    expect(
-      await readCurrentCollabOrgId({
-        registry: { get: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }) },
-      })
-    ).toBeNull()
-
-    mockConnections.mockReturnValue({ baseUrl: "https://collab.test" })
-    expect(
-      await readCurrentCollabOrgId({ registry: { get: jest.fn().mockResolvedValue(null) } })
-    ).toBeNull()
-    expect(
-      await readCurrentCollabOrgId({
-        registry: { get: jest.fn().mockResolvedValue({ userId: "user_1" }) },
-      })
-    ).toBeNull()
-  })
-
-  it("names the bound org without building a client", async () => {
-    mockConnections.mockReturnValue({ baseUrl: "https://collab.test" })
-    const get = jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" })
-    expect(await readCurrentCollabOrgId({ registry: { get } })).toBe("org_1")
-    expect(get).toHaveBeenCalledWith("account_1")
-    expect(mockReadActiveAccessToken).not.toHaveBeenCalled()
-  })
-
-  it("uses the E2E context's org when one is present", async () => {
-    expect(
-      await readCurrentCollabOrgId({
-        e2eContext: {
-          orgId: "org_e2e",
-          userId: "usr_e2e",
-          baseUrl: "https://collab.test",
-          accessToken: "t",
-        },
-      })
-    ).toBe("org_e2e")
   })
 })

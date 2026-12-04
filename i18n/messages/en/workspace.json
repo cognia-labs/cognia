@@ -336,6 +336,12 @@
     "sidebar": {
       "switchTo": "Switch to {name}",
       "manage": "Workspace settings…"
+    },
+    "sharedHeading": "Shared with you",
+    "sharedHint": "Shared workspace · no folder on this device",
+    "sharedState": {
+      "archived": "Archived",
+      "retired": "Retired"
     }
   },
   "capabilities": {
@@ -725,5 +731,47 @@
       "hidden": "This workspace is not shared with you.",
       "error": "Access could not be checked: {message}"
     }
+  },
+  "shared": {
+    "back": "Back to workspaces",
+    "description": "A workspace shared with you. It has no folder on this device.",
+    "readOnlyTitle": "Shared, read-only here",
+    "readOnlyDescription": "You can see who has access, recent activity, shared issues and shared conversations. Files, the terminal and agents need a folder on this device.",
+    "state": {
+      "archived": "Archived",
+      "retired": "Retired"
+    },
+    "stateNote": {
+      "archived": "This workspace is archived. What it holds stays readable.",
+      "retired": "This workspace is being retired. What is left here stays readable until it is removed."
+    },
+    "invalidTitle": "This link does not name a workspace",
+    "invalidDescription": "Open the workspace from the switcher's \"Shared with you\" list.",
+    "noOrgTitle": "No collaboration server",
+    "noOrgDescription": "Sign in to your organization's collaboration server to see the workspaces shared with you.",
+    "configure": "Set up collaboration",
+    "otherOrgTitle": "This workspace belongs to another organization",
+    "otherOrgDescription": "It is shared in {org}. Switch to that organization to open it.",
+    "localTitle": "{name} is on this device",
+    "localDescription": "You have a folder for this workspace, so it opens as your own.",
+    "openLocal": "Open workspace",
+    "goneTitle": "This workspace is no longer shared with you",
+    "goneDescription": "It may have been removed, or your seat in it was taken away.",
+    "issuesTitle": "Shared issues",
+    "issuesDescription": "Newest first, as the server last reported them.",
+    "issuesEmpty": "No shared issues yet.",
+    "issuesMore": "{count, plural, one {# more issue} other {# more issues}}",
+    "conversationsTitle": "Shared conversations",
+    "conversationsUnavailable": "Shared conversations are not offered to you here.",
+    "conversationsFailed": "The shared conversations could not be loaded.",
+    "conversationsEmpty": "No shared conversations you can open.",
+    "conversationStatus": {
+      "importing": "Importing",
+      "archived": "Archived"
+    },
+    "untitledConversation": "Untitled conversation",
+    "openConversation": "Open",
+    "conversationOpenFailed": "The conversation could not be opened.",
+    "refresh": "Refresh"
   }
 }

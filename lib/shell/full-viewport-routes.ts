@@ -54,6 +54,9 @@ export const FULL_VIEWPORT_ROUTE_PATTERNS: readonly string[] = [
   "/servers",
   "/servers/",
   "/workspace",
+  // The shared workspace view (F30) is a `FeaturePageShell` too. Exact, not a
+  // `/workspace/` prefix: nothing else lives under it.
+  "/workspace/shared",
   // `/squads` is the same shape; its module declares it (`fullViewport` in
   // `lib/squads/module.ts`), see `fullViewportRoutePatterns`.
   "/agents",

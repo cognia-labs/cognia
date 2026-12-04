@@ -3,7 +3,7 @@
  */
 
 let mockCurrentOrgId: string | null = "org_acme00000000000000000"
-jest.mock("@/lib/collab/runtime-client", () => ({
+jest.mock("@/lib/collab/current-org", () => ({
   readCurrentCollabOrgId: async () => mockCurrentOrgId,
 }))
 

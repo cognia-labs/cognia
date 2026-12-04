@@ -1,0 +1,37 @@
+"use client"
+
+/**
+ * `/workspace/shared?org=…&id=…`: a shared workspace with no folder on this
+ * device, opened from the switcher's "Shared with you" group (F30).
+ *
+ * Query parameters, not a `[id]` segment: the app is a static export consumed
+ * by Tauri and Capacitor, so dynamic segments do not exist at runtime. The
+ * reader sits inside `<Suspense>` because `useSearchParams()` opts out of
+ * static rendering, the same idiom as `/workspace` next door.
+ */
+
+import { Suspense } from "react"
+import { useSearchParams } from "next/navigation"
+
+import { SharedWorkspaceView } from "@/components/workspace/shared-workspace-view"
+
+function SharedWorkspacePageInner() {
+  const params = useSearchParams()
+  return (
+    <SharedWorkspaceView
+      orgId={params?.get("org") ?? null}
+      workspaceId={params?.get("id") ?? null}
+    />
+  )
+}
+
+export default function SharedWorkspacePage() {
+  return (
+    // Opts the route into the wallpaper layer, like every peer console.
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col" data-bg-target="chat">
+      <Suspense fallback={null}>
+        <SharedWorkspacePageInner />
+      </Suspense>
+    </div>
+  )
+}

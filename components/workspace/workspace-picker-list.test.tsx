@@ -25,6 +25,10 @@ const gateMock = jest.fn(() => ({ available: true, reason: null as string | null
 jest.mock("@/hooks/workspace/use-workspace-command-gate", () => ({
   useWorkspaceCommandGate: () => gateMock,
 }))
+const sharedMock = jest.fn(() => [] as unknown[])
+jest.mock("@/hooks/collab/use-shared-workspaces", () => ({
+  useSharedWorkspaces: () => sharedMock(),
+}))
 jest.mock("@/components/shell/workspace-folder-picker", () => ({
   WorkspaceFolderPicker: (p: { open: boolean }) =>
     p.open ? <div data-testid="remote-folder-picker" /> : null,
@@ -95,6 +99,7 @@ beforeEach(() => {
   isTauriMock.mockReturnValue(true)
   gateMock.mockReturnValue({ available: true, reason: null })
   adoptionMock.mockReturnValue({ candidates: [] })
+  sharedMock.mockReturnValue([])
   act(() => {
     useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
   })
@@ -252,6 +257,76 @@ describe("WorkspacePickerList", () => {
     render(<Harness />)
 
     expect(screen.queryByTestId("workspace-switcher-open-folder")).not.toBeInTheDocument()
+  })
+})
+
+/** F30: an invitee holds a seat in a workspace with no folder on this device. */
+describe("WorkspacePickerList — shared with you", () => {
+  const shared = (id: string, name: string, state = "active") => ({
+    orgId: "org_a",
+    id,
+    name,
+    state,
+    updatedAt: 1,
+    fetchedAt: 1,
+  })
+
+  it("lists shared workspaces under their own heading, each opening the shared view", () => {
+    seed(1)
+    sharedMock.mockReturnValue([shared("ws-v", "Venus"), shared("ws-old", "Old", "archived")])
+    const onSwitched = jest.fn()
+    render(<Harness onSwitched={onSwitched} />)
+
+    const group = screen.getByTestId("workspace-shared-group")
+    expect(group).toHaveTextContent("sharedHeading")
+    const row = screen.getByTestId("workspace-shared-ws-v")
+    expect(row).toHaveAttribute("href", "/workspace/shared?org=org_a&id=ws-v")
+    expect(row).toHaveTextContent("sharedHint")
+    expect(screen.queryByTestId("workspace-shared-state-ws-v")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-shared-state-ws-old")).toHaveTextContent(
+      "sharedState.archived"
+    )
+
+    fireEvent.click(row)
+    expect(onSwitched).toHaveBeenCalled()
+    // Opening one changes no local workspace.
+    expect(useProjectStore.getState().activeProjectId).toBe("p0")
+  })
+
+  it("shows the shared group instead of the empty line when nothing is local", () => {
+    sharedMock.mockReturnValue([shared("ws-v", "Venus")])
+    render(<Harness />)
+    expect(screen.queryByText("empty")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-shared-ws-v")).toBeInTheDocument()
+  })
+
+  it("searches shared rows with the local ones, and says no match only when neither has one", () => {
+    seed(9)
+    sharedMock.mockReturnValue([shared("ws-v", "Venus")])
+    render(<Harness />)
+    const search = screen.getByTestId("workspace-switcher-search")
+
+    fireEvent.change(search, { target: { value: "venus" } })
+    expect(screen.getByTestId("workspace-shared-ws-v")).toBeInTheDocument()
+    expect(screen.queryByText("noMatches")).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: "nothing like it" } })
+    expect(screen.queryByTestId("workspace-shared-ws-v")).not.toBeInTheDocument()
+    expect(screen.getByText("noMatches")).toBeInTheDocument()
+  })
+
+  it("never adds shared rows to a list whose rows its caller supplied", () => {
+    sharedMock.mockReturnValue([shared("ws-v", "Venus")])
+    render(
+      <WorkspacePickerList
+        selection={{
+          items: [{ id: "team-one", name: "Team One" }],
+          activeId: null,
+          onSelect: jest.fn(),
+        }}
+      />
+    )
+    expect(screen.queryByTestId("workspace-shared-group")).not.toBeInTheDocument()
   })
 })
 

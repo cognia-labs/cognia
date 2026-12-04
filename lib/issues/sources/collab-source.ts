@@ -30,7 +30,7 @@ import { statusCategoryOf } from "@/types/issues"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 
-import { readCurrentCollabOrgId } from "@/lib/collab/runtime-client"
+import { readCurrentCollabOrgId } from "@/lib/collab/current-org"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import { narrowCollabActor, readCollabSelf, type CollabSelf } from "@/lib/issues/collab-actor"
 import { observeIssueList } from "./live"

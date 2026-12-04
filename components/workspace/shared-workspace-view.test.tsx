@@ -1,0 +1,188 @@
+/**
+ * @jest-environment jsdom
+ */
+
+jest.mock("next-intl", () => ({
+  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key}:${Object.values(vars).join(",")}` : key,
+}))
+const pushMock = jest.fn()
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock, replace: jest.fn() }),
+  usePathname: () => "/workspace/shared",
+}))
+let mockOrgId: string | null | undefined = "org_a"
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({
+  useCurrentCollabOrgId: () => mockOrgId,
+}))
+jest.mock("@/components/feature-shell/feature-page-shell", () => ({
+  FeaturePageShell: (props: { header: React.ReactNode; children: React.ReactNode }) => (
+    <div>
+      {props.header}
+      {props.children}
+    </div>
+  ),
+}))
+jest.mock("@/components/feature-shell/feature-page-header", () => ({
+  FeaturePageHeader: (props: {
+    title: React.ReactNode
+    context?: React.ReactNode
+    status?: { label: string; testId?: string }
+    back?: { href?: string }
+  }) => (
+    <header data-testid="shared-header" data-back={props.back?.href}>
+      <h1>{props.title}</h1>
+      {props.context ? <span data-testid="shared-header-context">{props.context}</span> : null}
+      {props.status ? <span data-testid={props.status.testId}>{props.status.label}</span> : null}
+    </header>
+  ),
+}))
+const sectionProps: Record<string, unknown[]> = {}
+function stub(name: string) {
+  function SectionStub(props: unknown) {
+    ;(sectionProps[name] ??= []).push(props)
+    return <section data-testid={`stub-${name}`} />
+  }
+  return SectionStub
+}
+jest.mock("./workspace-access-summary", () => ({ WorkspaceAccessSummary: stub("access") }))
+jest.mock("./workspace-members", () => ({ WorkspaceMembers: stub("members") }))
+jest.mock("./workspace-activity", () => ({ WorkspaceActivity: stub("activity") }))
+jest.mock("./shared-workspace-issues", () => ({ SharedWorkspaceIssues: stub("issues") }))
+jest.mock("./shared-workspace-conversations", () => ({
+  SharedWorkspaceConversations: stub("conversations"),
+}))
+jest.mock("@/lib/db/projects", () => ({
+  getAllProjects: jest.fn(async () => []),
+  loadActiveProjectId: jest.fn(async () => null),
+  putProject: jest.fn(async () => undefined),
+  deleteProjectRow: jest.fn(async () => undefined),
+  persistActiveProjectId: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
+  getPluginEventHooks: () => ({
+    dispatchProjectSwitch: jest.fn(),
+    dispatchProjectUpdate: jest.fn(async () => undefined),
+  }),
+}))
+
+import type React from "react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
+
+import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
+import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
+import { upsertOrg } from "@/lib/db/identity"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { useProjectStore } from "@/stores/project/project-store"
+
+import { SharedWorkspaceView } from "./shared-workspace-view"
+
+const dbFixture = createDbTestFixture()
+
+beforeAll(dbFixture.initialize)
+beforeEach(async () => {
+  await dbFixture.restore()
+  await getDb().collabOrgWorkspaces.clear()
+  mockOrgId = "org_a"
+  pushMock.mockReset()
+  for (const key of Object.keys(sectionProps)) delete sectionProps[key]
+  act(() => {
+    useProjectStore.setState({ projects: [], activeProjectId: "local-1", loaded: true })
+  })
+})
+afterAll(dbFixture.dispose)
+
+type WorkspaceRow = CollabWorkspaceMirrorRow & { state?: string }
+
+function row(overrides: Partial<WorkspaceRow> = {}): WorkspaceRow {
+  return {
+    id: "ws-1",
+    orgId: "org_a",
+    name: "Mercury",
+    createdAt: 1,
+    updatedAt: 2,
+    fetchedAt: 3,
+    ...overrides,
+  }
+}
+
+describe("SharedWorkspaceView (F30)", () => {
+  it("shows a shared workspace's access, roster, activity, issues and conversations", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    await upsertOrg({ id: "org_a", displayName: "Acme", createdAt: 1, updatedAt: 1 })
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+
+    expect(await screen.findByRole("heading", { name: "Mercury" })).toBeInTheDocument()
+    expect(screen.getByTestId("shared-header")).toHaveAttribute("data-back", "/workspace")
+    expect(await screen.findByTestId("shared-header-context")).toHaveTextContent("Acme")
+    expect(screen.getByTestId("shared-workspace-read-only")).toHaveTextContent(
+      "readOnlyDescription"
+    )
+    expect(screen.queryByTestId("shared-workspace-state")).not.toBeInTheDocument()
+    for (const name of ["access", "members", "activity"]) {
+      expect(sectionProps[name]?.at(-1)).toEqual({ workspaceId: "ws-1" })
+    }
+    for (const name of ["issues", "conversations"]) {
+      expect(sectionProps[name]?.at(-1)).toEqual({ orgId: "org_a", workspaceId: "ws-1" })
+    }
+    // Viewing it changes no local workspace.
+    expect(useProjectStore.getState().activeProjectId).toBe("local-1")
+  })
+
+  it.each(["archived", "retired"] as const)(
+    "says a %s workspace is %s, in the header and the notice",
+    async (state) => {
+      await replaceCollabWorkspaces("org_a", [row({ state })])
+      render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+      expect(await screen.findByTestId("shared-workspace-state")).toHaveTextContent(
+        `state.${state}`
+      )
+      expect(screen.getByTestId("shared-workspace-read-only")).toHaveTextContent(
+        `stateNote.${state}`
+      )
+    }
+  )
+
+  it("refuses a link without an org or a workspace", () => {
+    render(<SharedWorkspaceView orgId={null} workspaceId="ws-1" />)
+    expect(screen.getByTestId("shared-workspace-invalid")).toBeInTheDocument()
+  })
+
+  it("asks for a collaboration server when there is no org", async () => {
+    mockOrgId = null
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+    expect(await screen.findByTestId("shared-workspace-no-org")).toBeInTheDocument()
+  })
+
+  it("names the other org instead of showing this org's same-id workspace (F25)", async () => {
+    await replaceCollabWorkspaces("org_b", [row({ orgId: "org_b", name: "Not this one" })])
+    await upsertOrg({ id: "org_b", displayName: "Beta Corp", createdAt: 1, updatedAt: 1 })
+    render(<SharedWorkspaceView orgId="org_b" workspaceId="ws-1" />)
+    expect(await screen.findByTestId("shared-workspace-other-org")).toHaveTextContent(
+      "otherOrgDescription:Beta Corp"
+    )
+    expect(screen.queryByText("Not this one")).not.toBeInTheDocument()
+  })
+
+  it("opens a workspace a local row stands for as itself", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    act(() => {
+      useProjectStore.setState({
+        projects: [{ id: "ws-1", name: "My Mercury" }] as never,
+      })
+    })
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+    expect(await screen.findByTestId("shared-workspace-local")).toHaveTextContent(
+      "localTitle:My Mercury"
+    )
+    fireEvent.click(screen.getByTestId("shared-workspace-open-local"))
+    expect(useProjectStore.getState().activeProjectId).toBe("ws-1")
+    expect(pushMock).toHaveBeenCalledWith("/workspace")
+  })
+
+  it("says so when the workspace is no longer shared", async () => {
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-gone" />)
+    expect(await screen.findByTestId("shared-workspace-gone")).toBeInTheDocument()
+  })
+})
