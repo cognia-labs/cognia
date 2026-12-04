@@ -94,7 +94,11 @@ and S3-compatible object backup. Each production overlay names the images it
 runs to `cognia-server` (`COGNIA_DEPLOYMENT_IMAGE_<NAME>`) and sets
 `COGNIA_REQUIRE_PINNED_IMAGES=true`; the server refuses to start while any of
 them, or the runner, workspace runtime or agent bundle image it launches, is a
-tag such as `:latest` instead of `@sha256:<digest>`, and names each one.
+tag such as `:latest` instead of `@sha256:<digest>`, and names each one. With
+the sandbox pool on (`COGNIA_SANDBOX_POOL_ENABLED`), it also refuses to start
+without `COGNIA_AGENT_BUNDLE_IMAGE`, since no task container could start and
+dispatched runs would lose their built-in tools; set
+`COGNIA_SANDBOX_POOL_ENABLED=false` for a production stack without sandboxes.
 Secrets come from files, never from `.env`:
 `COGNIA_SECRET_ROOT` is a host directory mounted read-only at
 `/run/cognia-secrets`, holding

@@ -60,9 +60,11 @@ services:
       COGNIA_REQUIRE_OBJECT_BACKUP: "true"
       COGNIA_RUNNER_IMAGE: ${COGNIA_RUNNER_IMAGE:?set a digest-pinned COGNIA_RUNNER_IMAGE}
       COGNIA_WORKSPACE_RUNTIME_IMAGE: ${COGNIA_WORKSPACE_RUNTIME_IMAGE:?set a digest-pinned COGNIA_WORKSPACE_RUNTIME_IMAGE}
-      # The agent bundle (ADR-0183) is optional: blank means none, and the
-      # server reads it only while the sandbox pool is on. The deploy agent
-      # sets both from the release.
+      # The agent bundle (ADR-0183) is read only while the sandbox pool is on,
+      # and then it is required: without it no task container starts, so the
+      # server refuses to start (F06). Blank is fine with
+      # COGNIA_SANDBOX_POOL_ENABLED=false. The deploy agent sets both from the
+      # release.
       COGNIA_AGENT_BUNDLE_IMAGE: ${COGNIA_AGENT_BUNDLE_IMAGE:-}
       COGNIA_AGENT_BUNDLE_RETAINED_IMAGES: ${COGNIA_AGENT_BUNDLE_RETAINED_IMAGES:-}
       COGNIA_CONFIG_REVISION: ${COGNIA_CONFIG_REVISION:?set COGNIA_CONFIG_REVISION}
