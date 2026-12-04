@@ -26,16 +26,44 @@ const RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Bounded concurrency for presigned chunk PUTs + paced part-finish calls (QQ-09).
 const MAX_CONCURRENT_PARTS: usize = 3;
+const MAX_PART_TRANSIENT_RETRIES: usize = 2;
+const PART_RETRY_BASE_MS: u64 = 150;
 const FILE_INFO_CACHE_CAP: usize = 128;
 const FILE_INFO_MIN_MARGIN_SECS: u64 = 30;
 const FILE_INFO_MAX_TTL_SECS: u64 = 600;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct FileInfoCacheKey {
+    auth_fingerprint: String,
     endpoint: String,
     file_type: u8,
     file_name: String,
     sha256: String,
+}
+
+fn auth_fingerprint(req: &ConnectorMediaUploadRequest) -> Option<String> {
+    let headers = req.headers.as_ref()?;
+    let value = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty())?;
+    Some(hex::encode(Sha256::digest(value.as_bytes())))
+}
+
+fn is_retryable_storage_error(err: &str) -> bool {
+    err.contains("timed out")
+        || err.contains("storage read failed")
+        || err.contains("HTTP 408")
+        || err.contains("HTTP 429")
+        || err.contains("HTTP 500")
+        || err.contains("HTTP 502")
+        || err.contains("HTTP 503")
+        || err.contains("HTTP 504")
+}
+
+fn is_retryable_api_status(status: u16) -> bool {
+    status == 408 || status == 429 || status >= 500
 }
 
 struct CachedFileInfo {
@@ -401,23 +429,29 @@ where
     let file_type = media_type(options.file_type, bytes.len());
     let mut body =
         json!({"file_type":file_type,"file_name":options.file_name,"srv_send_msg":false});
+    let auth_fp = auth_fingerprint(req);
     if bytes.len() <= DIRECT_BYTES {
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        let cache_key = FileInfoCacheKey {
+        let cache_key = auth_fp.map(|auth_fingerprint| FileInfoCacheKey {
+            auth_fingerprint,
             endpoint: url.as_str().to_string(),
             file_type,
             file_name: options.file_name.clone(),
             sha256,
-        };
-        if let Some(cached) = lookup_file_info_cache(&cache_key) {
-            return Ok(cached);
+        });
+        if let Some(ref key) = cache_key {
+            if let Some(cached) = lookup_file_info_cache(key) {
+                return Ok(cached);
+            }
         }
         body["file_data"] = base64::engine::general_purpose::STANDARD
             .encode(&bytes)
             .into();
         let resp = api(req, &url, body).await?;
         let serialized = serde_json::to_string(&resp).map_err(|_| protocol())?;
-        store_file_info_cache(cache_key, &resp, &serialized);
+        if let Some(key) = cache_key {
+            store_file_info_cache(key, &resp, &serialized);
+        }
         return Ok(serialized);
     }
     let hash_bytes = bytes.clone();
@@ -433,14 +467,17 @@ where
     })
     .await
     .map_err(|_| "QQ upload hashing failed")?;
-    let cache_key = FileInfoCacheKey {
+    let cache_key = auth_fp.map(|auth_fingerprint| FileInfoCacheKey {
+        auth_fingerprint,
         endpoint: url.as_str().to_string(),
         file_type,
         file_name: options.file_name.clone(),
         sha256,
-    };
-    if let Some(cached) = lookup_file_info_cache(&cache_key) {
-        return Ok(cached);
+    });
+    if let Some(ref key) = cache_key {
+        if let Some(cached) = lookup_file_info_cache(key) {
+            return Ok(cached);
+        }
     }
     let mut stage = url.clone();
     let base_path = url.path().strip_suffix("/files").ok_or_else(protocol)?;
@@ -469,24 +506,64 @@ where
             let hash_bytes = chunk.clone();
             let md5 = tokio::task::spawn_blocking(move || hex::encode(Md5::digest(&hash_bytes)))
                 .await
-                .map_err(|_| "QQ upload hashing failed".to_string())?;
-            put(part_url, chunk).await?;
-            let finished = api(
-                req,
-                &stage,
-                json!({
-                    "upload_id": upload_id,
-                    "part_index": part_index,
-                    "block_size": part_len.to_string(),
-                    "md5": md5,
-                }),
-            )
-            .await?;
-            if !accepted(&finished, true) {
-                return Ok(PartOutcome::Rejected(
-                    serde_json::to_string(&finished).map_err(|_| protocol())?,
-                ));
+                .map_err(|_| format!("QQ upload part {part_index} hashing failed"))?;
+            let mut put_attempt = 0usize;
+            loop {
+                match put(part_url.clone(), chunk.clone()).await {
+                    Ok(()) => break,
+                    Err(err)
+                        if put_attempt < MAX_PART_TRANSIENT_RETRIES
+                            && is_retryable_storage_error(&err) =>
+                    {
+                        put_attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(
+                            PART_RETRY_BASE_MS * (1u64 << (put_attempt - 1)),
+                        ))
+                        .await;
+                    }
+                    Err(err) => {
+                        return Err(format!("QQ upload part {part_index} put failed: {err}"));
+                    }
+                }
             }
+            let finish_body = json!({
+                "upload_id": upload_id,
+                "part_index": part_index,
+                "block_size": part_len.to_string(),
+                "md5": md5,
+            });
+            let mut finish_attempt = 0usize;
+            let finished = loop {
+                match api(req, &stage, finish_body.clone()).await {
+                    Ok(resp) if accepted(&resp, true) => break resp,
+                    Ok(resp)
+                        if finish_attempt < MAX_PART_TRANSIENT_RETRIES
+                            && is_retryable_api_status(resp.status) =>
+                    {
+                        finish_attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(
+                            PART_RETRY_BASE_MS * (1u64 << (finish_attempt - 1)),
+                        ))
+                        .await;
+                    }
+                    Ok(resp) => {
+                        return Ok(PartOutcome::Rejected(
+                            serde_json::to_string(&resp).map_err(|_| protocol())?,
+                        ));
+                    }
+                    Err(_err) if finish_attempt < MAX_PART_TRANSIENT_RETRIES => {
+                        finish_attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(
+                            PART_RETRY_BASE_MS * (1u64 << (finish_attempt - 1)),
+                        ))
+                        .await;
+                    }
+                    Err(err) => {
+                        return Err(format!("QQ upload part {part_index} finish failed: {err}"));
+                    }
+                }
+            };
+            let _ = finished;
             Ok::<PartOutcome, String>(PartOutcome::Accepted)
         }
     };
@@ -515,7 +592,9 @@ where
     body["upload_id"] = upload_id.into();
     let merged = api(req, &url, body).await?;
     let serialized = serde_json::to_string(&merged).map_err(|_| protocol())?;
-    store_file_info_cache(cache_key, &merged, &serialized);
+    if let Some(key) = cache_key {
+        store_file_info_cache(key, &merged, &serialized);
+    }
     Ok(serialized)
 }
 
@@ -902,7 +981,11 @@ mod tests {
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"err_code":40093002,"message":"quota"})),
                 )
-                .expect(if storage_failed { 0..=0 } else { 1..=MAX_CONCURRENT_PARTS as u64 })
+                .expect(if storage_failed {
+                    0..=0
+                } else {
+                    1..=MAX_CONCURRENT_PARTS as u64
+                })
                 .mount(&server)
                 .await;
             let puts = std::sync::atomic::AtomicUsize::new(0);
@@ -1101,16 +1184,14 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(path("/v2/groups/group-a/files"))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"file_info":"INFO_A","ttl":300})),
+                ResponseTemplate::new(200).set_body_json(json!({"file_info":"INFO_A","ttl":300})),
             )
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(path("/v2/groups/group-b/files"))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"file_info":"INFO_B","ttl":300})),
+                ResponseTemplate::new(200).set_body_json(json!({"file_info":"INFO_B","ttl":300})),
             )
             .expect(1)
             .mount(&server)
@@ -1159,5 +1240,110 @@ mod tests {
             .await
             .unwrap();
         assert!(refreshed.contains("INFO_A_FRESH"));
+    }
+
+    #[tokio::test]
+    async fn file_info_cache_isolates_distinct_credentials_for_the_same_endpoint() {
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        clear_file_info_cache();
+        let server = MockServer::start().await;
+        Mock::given(path("/v2/groups/shared/files"))
+            .and(wiremock::matchers::header("authorization", "QQBot TOKEN_A"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"file_info":"INFO_BOT_A","ttl":300})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v2/groups/shared/files"))
+            .and(wiremock::matchers::header("authorization", "QQBot TOKEN_B"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"file_info":"INFO_BOT_B","ttl":300})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let payload = Bytes::from_static(b"same-bytes-two-bots");
+        let mut req_a = request(&server, "groups");
+        req_a.upload_url = format!("{}/v2/groups/shared/files", server.uri());
+        req_a
+            .headers
+            .as_mut()
+            .unwrap()
+            .insert("Authorization".into(), "QQBot TOKEN_A".into());
+
+        let mut req_b = request(&server, "groups");
+        req_b.upload_url = format!("{}/v2/groups/shared/files", server.uri());
+        req_b
+            .headers
+            .as_mut()
+            .unwrap()
+            .insert("Authorization".into(), "QQBot TOKEN_B".into());
+
+        let out_a = snapshot(&req_a, payload.clone(), |_, _| async { Ok(()) })
+            .await
+            .unwrap();
+        let out_b = snapshot(&req_b, payload, |_, _| async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(out_a.contains("INFO_BOT_A"));
+        assert!(out_b.contains("INFO_BOT_B"));
+    }
+
+    #[tokio::test]
+    async fn chunked_upload_retries_transient_part_put_and_finish_without_restarting_all_parts() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        clear_file_info_cache();
+        let server = MockServer::start().await;
+        let bytes = large_bytes();
+        Mock::given(path("/v2/groups/retry/upload_prepare"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(prepared(bytes.len())))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // First upload_part_finish call returns transient 503, then subsequent calls succeed.
+        Mock::given(path("/v2/groups/retry/upload_part_finish"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v2/groups/retry/upload_part_finish"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v2/groups/retry/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"file_info":"RETRY_OK"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let part1_attempts = Arc::new(AtomicUsize::new(0));
+        let mut req = request(&server, "groups");
+        req.upload_url = format!("{}/v2/groups/retry/files", server.uri());
+        let result = snapshot(&req, bytes, {
+            let part1_attempts = part1_attempts.clone();
+            move |url, _| {
+                let part1_attempts = part1_attempts.clone();
+                async move {
+                    if url.contains("/part/1") && part1_attempts.fetch_add(1, Ordering::SeqCst) == 0
+                    {
+                        return Err("QQ upload storage returned HTTP 503".into());
+                    }
+                    Ok(())
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(result.contains("RETRY_OK"));
+        assert_eq!(part1_attempts.load(Ordering::SeqCst), 2);
     }
 }
