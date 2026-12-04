@@ -110,9 +110,8 @@ it.each(["headless", "tauri"])(
       "remote_notification_publish",
       expect.anything()
     )
-    expect(mockTransportCall).not.toHaveBeenCalledWith(
-      "companion_push_notification",
-      expect.anything()
+    expect(mockTransportCall.mock.calls.map(([name]) => name)).not.toContain(
+      "companion_push_notification"
     )
     const row = await getDb().notifications.get(id)
     expect(row?.title).toBe("PRIVATE_FANOUT")

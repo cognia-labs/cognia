@@ -13,6 +13,8 @@ let mockStoredPrefs: Partial<NotificationPreferences> | undefined
 const mockPlatform = jest.fn<"tauri" | "mobile" | "web" | "headless", []>(() => "tauri")
 let mockPermissionGrantedHandler: (() => void) | null = null
 const mockTransportCall = jest.fn()
+const mockLocalTransportCall = jest.fn()
+let mockIsTauri = false
 
 jest.mock("sonner", () => ({
   toast: { info: jest.fn(), success: jest.fn(), warning: jest.fn(), error: jest.fn() },
@@ -24,12 +26,13 @@ jest.mock("@/lib/tauri/notification", () => ({
 }))
 jest.mock("@/lib/platform/detect", () => ({
   detectPlatform: () => mockPlatform(),
-  isTauri: () => false,
+  isTauri: () => mockIsTauri,
   isCapacitor: () => false,
   isHeadlessHost: () => false,
 }))
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockTransportCall(...args) },
+  localTransport: { call: (...args: unknown[]) => mockLocalTransportCall(...args) },
 }))
 jest.mock("@/lib/capacitor/local-notifications", () => ({
   DEFAULT_CHANNEL_ID: "cognia-default",
@@ -367,14 +370,40 @@ it("uses the existing companion dispatcher for the push channel on desktop", asy
     { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
   )
 
-  expect(mockTransportCall).toHaveBeenCalledWith("companion_push_notification", {
-    notificationId: id,
-    source: "scheduler",
-    level: "warning",
-    href: "/inbox",
-  })
+  // `callHostAdmin` passes its (absent) call options through.
+  expect(mockTransportCall).toHaveBeenCalledWith(
+    "companion_push_notification",
+    { notificationId: id, source: "scheduler", level: "warning", href: "/inbox" },
+    undefined
+  )
   expect(JSON.stringify(mockTransportCall.mock.calls)).not.toContain("Private task")
   expect(rows.get(id)?.deliveredVia).toContain("push")
+})
+
+// A04 cross-group fix: the push reaches this desktop's own paired phones over
+// its own IPC, not the routed transport that refuses host-admin commands while
+// a remote Host is selected.
+it("pushes to this desktop's own paired devices over its own IPC", async () => {
+  mockIsTauri = true
+  mockStoredPrefs = { globalDefaultChannels: ["center", "push"] }
+  mockLocalTransportCall.mockResolvedValueOnce({ sent: 1 })
+  try {
+    const id = await notify(
+      { source: "scheduler", level: "warning", title: "T", href: "/inbox" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    expect(mockLocalTransportCall).toHaveBeenCalledWith(
+      "companion_push_notification",
+      { notificationId: id, source: "scheduler", level: "warning", href: "/inbox" },
+      undefined
+    )
+    expect(mockTransportCall.mock.calls.map(([name]) => name)).not.toContain(
+      "companion_push_notification"
+    )
+    expect(rows.get(id)?.deliveredVia).toContain("push")
+  } finally {
+    mockIsTauri = false
+  }
 })
 
 it("does not mark push delivered when no offline companion accepted it", async () => {
@@ -417,9 +446,8 @@ it("collapses toast + push into one remote_notification_publish on the headless 
     href: "/scheduler",
     source: "scheduler",
   })
-  expect(mockTransportCall).not.toHaveBeenCalledWith(
-    "companion_push_notification",
-    expect.anything()
+  expect(mockTransportCall.mock.calls.map(([name]) => name)).not.toContain(
+    "companion_push_notification"
   )
   // No webview toast, no OS notification on the brain; the toast channel is
   // reported as delivered because it became the remote broadcast.

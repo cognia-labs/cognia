@@ -38,6 +38,7 @@ import {
 import { subscribeResume } from "@/lib/capacitor/app"
 import { detectPlatform } from "@/lib/platform/detect"
 import { transport } from "@/lib/tauri/transport-instance"
+import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 
 // OS permission is cached — `ensureNotificationPermission` is idempotent but we
 // avoid a round-trip per notification. The permission hook calls
@@ -134,12 +135,15 @@ async function pushToCompanions(record: NotificationRecord): Promise<void> {
     undefined,
     { sink: "companion-notification", channel: "push" }
   )
-  const result = (await transport.call("companion_push_notification", {
+  // This Host's own paired devices, whichever remote Host is selected for
+  // work: the routed transport refuses a host-admin command while one is, and
+  // the desktop's notifications then never reached its phones.
+  const result = await callHostAdmin<{ sent?: unknown }>("self", "companion_push_notification", {
     notificationId: record.id,
     source: record.source,
     level: record.level,
     href: record.href,
-  })) as { sent?: unknown }
+  })
   if (typeof result?.sent !== "number" || result.sent < 1) {
     throw new Error("no offline companion accepted the push notification")
   }
