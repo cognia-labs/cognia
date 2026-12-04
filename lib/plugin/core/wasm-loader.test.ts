@@ -300,6 +300,34 @@ describe("loadWasmDefinition", () => {
     expect(def.manifest.id).toBe("demo.wasm")
   })
 
+  it("hands the host only the preopens the user approved, on every load (A01)", async () => {
+    const { replaceWasmGrantRecords } = await import("@/lib/db/wasm-grant-ledger")
+    await replaceWasmGrantRecords("demo.wasm", ["/data/approved", "/data/dropped"], "user")
+    invokeMock.mockResolvedValueOnce({ pluginApiVersion: "0.2.0", generation: "wasm-gen-2" })
+    await loadWasmDefinition(
+      {
+        ...baseManifest,
+        // `/data/new` arrived with an update and was never approved;
+        // `/data/dropped` was approved for an older version that declared it.
+        wasm: { apiVersion: "0.2.0", fs: { preopens: ["/data/approved", "/data/new"] } },
+      },
+      "/plugins/demo"
+    )
+    const sent = JSON.parse(invokeMock.mock.calls[0][1].manifestJson)
+    expect(sent.wasm.fs.preopens).toEqual(["/data/approved"])
+    await replaceWasmGrantRecords("demo.wasm", [], "user")
+  })
+
+  it("mounts no declared preopen the user never approved", async () => {
+    invokeMock.mockResolvedValueOnce({ pluginApiVersion: "0.2.0", generation: "wasm-gen-3" })
+    await loadWasmDefinition(
+      { ...baseManifest, wasm: { apiVersion: "0.2.0", fs: { preopens: ["/home/me"] } } },
+      "/plugins/demo"
+    )
+    const sent = JSON.parse(invokeMock.mock.calls[0][1].manifestJson)
+    expect(sent.wasm.fs.preopens).toEqual([])
+  })
+
   it("listens for guest log lines before the first load, so init cannot log unheard", async () => {
     const order: string[] = []
     installWasmLogSourceMock.mockImplementationOnce(async () => {

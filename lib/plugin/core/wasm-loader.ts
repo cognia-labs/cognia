@@ -14,6 +14,7 @@ import { loggers } from "@cognia/logging"
 import type { PluginDefinition, PluginManifest, PluginTool } from "@/types/plugin"
 import type { PluginNodeDef } from "@/types/plugin/plugin-workflow"
 import { persistRuntimeStubWarning, RUNTIME_STUB_WARNINGS } from "./runtime-stub-warning"
+import { manifestWithGrantedPreopens } from "../security/wasm-grant"
 import {
   pluginDispatchContext,
   pluginExecutionContext,
@@ -153,9 +154,12 @@ export async function loadWasmDefinition(
     }
   }
 
+  // The host mounts exactly the preopens in the manifest it loads, for the
+  // life of this generation; hand it only the ones the user approved.
+  const { manifest: grantedManifest } = await manifestWithGrantedPreopens(manifest)
   const args: WasmInvokeArgs = {
     pluginId: manifest.id,
-    manifestJson: JSON.stringify(manifest),
+    manifestJson: JSON.stringify(grantedManifest),
     pluginPath,
   }
 

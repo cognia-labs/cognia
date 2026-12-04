@@ -243,7 +243,7 @@ import {
   applyWasmCapabilityGrant,
   clearWasmCapabilityGrant,
   getGrantedPreopens,
-  reconcileWasmGrantLedgerWithManifest,
+  manifestWithGrantedPreopens,
   type WasmCapabilityGrantDecision,
 } from "@/lib/plugin/security/wasm-grant"
 import { canUseTauriInvoke, isTauri } from "@/lib/native/utils"
@@ -4415,22 +4415,7 @@ export class PluginManager {
   ): Promise<string | undefined> {
     if (!canUseTauriInvoke()) return
     try {
-      const grantReconciliation = await reconcileWasmGrantLedgerWithManifest(
-        manifest.id,
-        manifest.wasm?.fs?.preopens ?? []
-      )
-      const manifestForLoad: PluginManifest = {
-        ...manifest,
-        wasm: manifest.wasm
-          ? {
-              ...manifest.wasm,
-              fs: {
-                ...(manifest.wasm.fs ?? {}),
-                preopens: grantReconciliation.allowedPreopens,
-              },
-            }
-          : manifest.wasm,
-      }
+      const { manifest: manifestForLoad } = await manifestWithGrantedPreopens(manifest)
       const loaded = await invoke<{ generation: string }>("plugin_wasm_load", {
         pluginId: manifest.id,
         manifestJson: JSON.stringify(manifestForLoad),

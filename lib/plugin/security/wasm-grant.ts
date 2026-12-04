@@ -16,7 +16,7 @@ import {
   replaceWasmGrantRecords,
 } from "@/lib/db/wasm-grant-ledger"
 import { getPermissionGuard, WASM_UNIMPLEMENTED_PERMISSIONS } from "./permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@/types/plugin"
 
 const wasmGrantLogger = loggers.manager.child
   ? loggers.manager.child("wasm-grant")
@@ -203,5 +203,34 @@ export async function reconcileWasmGrantLedgerWithManifest(
     deniedLedgerPreopens,
     ungrantedManifestPreopens,
     warning: drifted ? WASM_GRANT_DRIFT_WARNING : undefined,
+  }
+}
+
+/**
+ * The manifest exactly as the native WASM host may load it: the declared
+ * preopens narrowed to the ones the user approved for this plugin (and still
+ * declared by this version). The host builds every WASI store from the
+ * manifest it was loaded with, so every load path — install preload, normal
+ * activation, restart, update restore — goes through this one projection;
+ * otherwise a path the user deselected, or one a new version added, would be
+ * mounted unasked.
+ */
+export async function manifestWithGrantedPreopens(
+  manifest: PluginManifest
+): Promise<{ manifest: PluginManifest; reconciliation: WasmGrantReconciliation }> {
+  const reconciliation = await reconcileWasmGrantLedgerWithManifest(
+    manifest.id,
+    manifest.wasm?.fs?.preopens ?? []
+  )
+  if (!manifest.wasm) return { manifest, reconciliation }
+  return {
+    manifest: {
+      ...manifest,
+      wasm: {
+        ...manifest.wasm,
+        fs: { ...(manifest.wasm.fs ?? {}), preopens: reconciliation.allowedPreopens },
+      },
+    },
+    reconciliation,
   }
 }

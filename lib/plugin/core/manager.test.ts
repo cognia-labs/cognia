@@ -265,21 +265,46 @@ const mockProxies = {
   activateTemporaryManagedIdeProxy: jest.fn(async () => null),
 }
 jest.mock("@/lib/plugin/ide/proxy-manager", () => mockProxies)
-jest.mock("@/lib/plugin/security/wasm-grant", () => ({
-  applyWasmCapabilityGrant: jest.fn(
-    async (decision: { grantedPermissions?: string[]; grantedPreopens?: string[] }) => ({
-      permissions: decision.grantedPermissions ?? [],
-      preopens: decision.grantedPreopens ?? [],
+jest.mock("@/lib/plugin/security/wasm-grant", () => {
+  const reconcileWasmGrantLedgerWithManifest = jest.fn(
+    async (_pluginId: string, preopens: string[]) => ({
+      allowedPreopens: [...preopens],
+      deniedLedgerPreopens: [],
+      ungrantedManifestPreopens: [],
     })
-  ),
-  clearWasmCapabilityGrant: jest.fn(async () => undefined),
-  getGrantedPreopens: jest.fn(async () => []),
-  reconcileWasmGrantLedgerWithManifest: jest.fn(async (_pluginId: string, preopens: string[]) => ({
-    allowedPreopens: [...preopens],
-    deniedLedgerPreopens: [],
-    ungrantedManifestPreopens: [],
-  })),
-}))
+  )
+  return {
+    applyWasmCapabilityGrant: jest.fn(
+      async (decision: { grantedPermissions?: string[]; grantedPreopens?: string[] }) => ({
+        permissions: decision.grantedPermissions ?? [],
+        preopens: decision.grantedPreopens ?? [],
+      })
+    ),
+    clearWasmCapabilityGrant: jest.fn(async () => undefined),
+    getGrantedPreopens: jest.fn(async () => []),
+    reconcileWasmGrantLedgerWithManifest,
+    manifestWithGrantedPreopens: jest.fn(
+      async (manifest: { id: string; wasm?: { fs?: { preopens?: string[] } } }) => {
+        const reconciliation = await reconcileWasmGrantLedgerWithManifest(
+          manifest.id,
+          manifest.wasm?.fs?.preopens ?? []
+        )
+        return {
+          manifest: manifest.wasm
+            ? {
+                ...manifest,
+                wasm: {
+                  ...manifest.wasm,
+                  fs: { ...manifest.wasm.fs, preopens: reconciliation.allowedPreopens },
+                },
+              }
+            : manifest,
+          reconciliation,
+        }
+      }
+    ),
+  }
+})
 
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
