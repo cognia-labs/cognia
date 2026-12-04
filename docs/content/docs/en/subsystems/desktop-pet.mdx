@@ -147,7 +147,9 @@ before persistence. The official Hiyori and Haru corpus is revision- and SHA-256
 `lib/pet/sprite-v2/import.ts` validates the Codex atlas contract: 8 columns of 192×208 cells, nine state
 rows (1536×1872) for a v1 pet and two more rows of look directions (1536×2288) for a v2 pet, the version
 matching the atlas size. A bare 1536×1872 sheet without `pet.json` (as ChatGPT exports it) imports as a v1
-pet named after its file. `lib/pet/sprite-v2/asset-bridge.ts` `lib/pet/sprite-v2/asset-bridge.ts`
+pet named after its file. `lib/pet/sprite-v2/install.ts` is the one install path, shared by the appearance
+settings and the hatch conversation's one-click import (ADR-0058 D21), which reads the `pet.json` and sheet the
+`$hatch-pet` agent reports. `lib/pet/sprite-v2/asset-bridge.ts` `lib/pet/sprite-v2/asset-bridge.ts`
 projects the active pack from `main` to `overlay`/`popup` windows. A v2 atlas's final two rows provide 16 clockwise
 gaze directions in 22.5° buckets with a dead zone, hysteresis, and stale-input return to idle.
 

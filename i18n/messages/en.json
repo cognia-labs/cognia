@@ -36136,6 +36136,16 @@
       "speciesTitle": "Built-in species",
       "useMascot": "Use built-in mascot"
     },
+    "hatchImport": {
+      "detail": "Its files are in {dir}",
+      "import": "Import to pet",
+      "importing": "Importing…",
+      "installed": "{name} is now the pet's look.",
+      "manual": "Import in Pet appearance",
+      "openAppearance": "Open Pet appearance",
+      "title": "The agent hatched a pet",
+      "unreadable": "Couldn't read the files on this device. If the agent ran on another machine, copy them here and import them in Pet appearance."
+    },
     "insight": {
       "fallback": [
         "Your new Attention Radar report is ready!",

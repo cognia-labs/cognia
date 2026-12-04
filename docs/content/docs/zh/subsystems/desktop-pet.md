@@ -99,7 +99,7 @@ lib/pet/
 
 `lib/pet/live2d/` 负责 Cubism 模型发现、manifest 解析、导入校验、插件注册、参数/情绪/视线映射、口型同步和 URL 替换。兼容性分为 `ready`、`degraded`、`invalid`：settings、moc 或必要纹理不可用时阻止激活；缺失可选 motion、expression、sound、physics 或 pose 时，删除对应引用并明确报告。路径穿越、归一化重复、大小写不明确、损坏图片、Cubism 2 和超限资源都会在持久化前被拒绝。官方 Hiyori/Haru 语料在 `test-fixtures/pet/live2d-public-corpus.json` 中固定 revision 和 SHA-256；模型二进制下载到 `.cache`，不进入仓库。
 
-`lib/pet/sprite-v2/import.ts` 校验 Codex 图集契约：8 列 192×208 的单元格，v1 宠物为九行状态（1536×1872），v2 宠物再加两行视线方向（1536×2288），版本须与图集尺寸一致。没有 `pet.json` 的单张 1536×1872 图集（ChatGPT 导出的形式）按 v1 宠物导入，以文件名命名。`lib/pet/sprite-v2/asset-bridge.ts` 将主窗口中选中的精灵包实时投影到悬浮窗与弹出窗口。v2 图集最后两行提供顺时针 16 个视线方向，按 22.5° 量化，并包含中心死区、迟滞和陈旧输入回到 idle。
+`lib/pet/sprite-v2/import.ts` 校验 Codex 图集契约：8 列 192×208 的单元格，v1 宠物为九行状态（1536×1872），v2 宠物再加两行视线方向（1536×2288），版本须与图集尺寸一致。没有 `pet.json` 的单张 1536×1872 图集（ChatGPT 导出的形式）按 v1 宠物导入，以文件名命名。`lib/pet/sprite-v2/install.ts` 是唯一的安装路径，外观设置和孵化对话里的一键导入（ADR-0058 D21）共用它，后者读取 `$hatch-pet` Agent 报告的 `pet.json` 和图集。`lib/pet/sprite-v2/asset-bridge.ts` 将主窗口中选中的精灵包实时投影到悬浮窗与弹出窗口。v2 图集最后两行提供顺时针 16 个视线方向，按 22.5° 量化，并包含中心死区、迟滞和陈旧输入回到 idle。
 
 `lib/pet/media-packs/` 负责校验并预处理 DSH 视频包（`config.jsonc` + WebM 片段）与帧动画包（`pet-manifest.json` + WebP/PNG 帧），并通过 `lib/pet/media-packs/asset-bridge.ts` 将选中的动画包投影至次级浮层窗口。
 

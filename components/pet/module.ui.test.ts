@@ -43,6 +43,12 @@ describe("pet UI manifest", () => {
     }
   })
 
+  it("offers the hatched pet's import under a conversation (ADR-0058 D21)", async () => {
+    expect(Object.keys(petUi.slots ?? {})).toEqual(["chat.footer"])
+    const loaded = await petUi.slots!["chat.footer"]!()
+    expect(typeof loaded.default).toBe("function")
+  })
+
   it("loads the settings section lazily, as a default export", async () => {
     const loaded = await petUi.settingsSections[0].load()
     expect(typeof loaded.default).toBe("function")

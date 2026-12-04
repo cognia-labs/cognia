@@ -138,6 +138,13 @@ jest.mock("@/components/router-fusion/router-fusion-progress-card", () => ({
     <div data-testid="router-fusion-progress-card" data-session={sessionId ?? ""} />
   ),
 }))
+const extensionSlotProps: Array<{ point: string; context?: Readonly<Record<string, unknown>> }> = []
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: (props: { point: string; context?: Readonly<Record<string, unknown>> }) => {
+    extensionSlotProps.push(props)
+    return null
+  },
+}))
 jest.mock("@/components/agent/external-agent/session-panel", () => ({
   ExternalAgentSessionPanel: ({
     sessionId,
@@ -380,6 +387,13 @@ describe("ChatPane shared blocking capabilities", () => {
       expect(props.onSend).toHaveBeenCalledWith("/review", undefined, undefined, undefined)
     )
   })
+  it("tells chat.footer contributions which conversation the pane shows", () => {
+    extensionSlotProps.length = 0
+    render(<ChatPane {...makeProps()} />)
+    const footer = extensionSlotProps.filter((props) => props.point === "chat.footer").at(-1)
+    expect(footer?.context).toEqual({ sessionId: "s1" })
+  })
+
   it("mounts the project pause banner only in a project coordinator or thread", () => {
     const { rerender } = render(<ChatPane {...makeProps()} />)
     expect(screen.queryByTestId("project-paused-banner-stub")).not.toBeInTheDocument()

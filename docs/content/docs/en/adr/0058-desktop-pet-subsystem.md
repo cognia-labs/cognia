@@ -449,6 +449,38 @@ saying why (pet audit F8/F37).
 
 No Dexie table or version, no plugin contract or wire command change.
 
+### D21 — A hatched pet imports from its conversation in one click (2026-12-04)
+
+"Create with an agent" seeds a chat with the `$hatch-pet` task (D6), and the
+agent ends by reporting where it kept `pet.json` and the sprite sheet. The
+person then had to go back to Pet appearance and pick those two files by hand
+(pet audit F12/F37).
+
+**Decision**:
+
+- The conversation the launcher opened offers the import itself: once the
+  agent is idle and its last reply names a `pet.json` and a
+  `spritesheet.webp`/`.png` in one directory, a card above the composer
+  shows the directory and an "Import to pet" button. The pet module fills
+  `chat.footer` (its UI manifest's `slots`); the chat pane passes the
+  conversation as `context.sessionId`.
+- Only a conversation the launcher opened makes the offer. The launcher
+  records it per device (`lib/pet/hatch/hatch-sessions.ts`, `localStorage`,
+  the 20 most recent, for 30 days): the launcher and the pet are
+  desktop-only, and without the record the manual import still works. A
+  session's `programmaticCreator` is not used, because it would demote the
+  person's own chat out of the `local-session` lane.
+- The click reads exactly those two files through the root-confined workspace
+  read (`fs_read_workspace_file_base64`, the reported directory as the root
+  and each file name inside it), installs them through the importer the
+  appearance settings use (`lib/pet/sprite-v2/install.ts`), and makes the
+  pack the pet's look. A failure says why (unreadable on this device, as
+  when the agent ran on another machine, or the importer's reason) and links
+  to Pet appearance. Files this conversation already imported show as
+  installed; a later reply naming other files offers again.
+
+No Dexie table or version, no plugin contract or wire command change.
+
 ## Consequences
 
 - The pet subsystem's real architecture is now discoverable without spelunking through two stale specs and the source tree.

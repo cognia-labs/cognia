@@ -6,6 +6,7 @@ const deletePetSpritePack = jest.fn()
 const listSkills = jest.fn()
 const validateSpriteV2Import = jest.fn()
 const seedMainChat = jest.fn()
+const rememberHatchSession = jest.fn()
 const push = jest.fn()
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => listPetSpritePacks() }))
@@ -23,6 +24,9 @@ jest.mock("@/lib/pet/sprite-v2/import", () => ({
 }))
 jest.mock("@/lib/pet/chat/seed-main-chat", () => ({
   seedMainChat: (...args: unknown[]) => seedMainChat(...args),
+}))
+jest.mock("@/lib/pet/hatch/hatch-sessions", () => ({
+  rememberHatchSession: (...args: unknown[]) => rememberHatchSession(...args),
 }))
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: { concept?: string }) => {
@@ -48,6 +52,7 @@ describe("PetSpritePackManager", () => {
     listSkills.mockReset().mockResolvedValue([])
     validateSpriteV2Import.mockReset()
     seedMainChat.mockReset().mockResolvedValue("session-1")
+    rememberHatchSession.mockReset()
     push.mockReset()
     mockIsTauri.mockReset().mockReturnValue(true)
     Object.defineProperty(globalThis, "createImageBitmap", {
@@ -97,6 +102,8 @@ describe("PetSpritePackManager", () => {
     await waitFor(() => expect(seedMainChat).toHaveBeenCalledTimes(1))
     expect(seedMainChat.mock.calls[0][0]).toContain("$hatch-pet")
     expect(seedMainChat.mock.calls[0][0]).toContain("a paperclip dragon")
+    // The chat it opens offers to import what the agent hatches (ADR-0058 D21).
+    expect(rememberHatchSession).toHaveBeenCalledWith("session-1")
     expect(push).toHaveBeenCalledWith("/")
   })
 

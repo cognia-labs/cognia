@@ -28,19 +28,15 @@ import {
 } from "@/components/ui/item"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  addPetSpritePack,
   deletePetSpritePack,
   getPetSpritePackStorageUsage,
   listPetSpritePacks,
 } from "@/lib/db/pet-sprite-packs"
 import { listSkills } from "@/lib/db/skills"
-import {
-  bareSpritesheetManifest,
-  validateSpriteV2Import,
-  SpriteV2ImportError,
-  type SpriteV2ImportErrorCode,
-} from "@/lib/pet/sprite-v2/import"
+import { SpriteV2ImportError, type SpriteV2ImportErrorCode } from "@/lib/pet/sprite-v2/import"
+import { installSpritePack } from "@/lib/pet/sprite-v2/install"
 import { seedMainChat } from "@/lib/pet/chat/seed-main-chat"
+import { rememberHatchSession } from "@/lib/pet/hatch/hatch-sessions"
 import { buildHatchPetPrompt } from "@/lib/pet/hatch-prompt"
 import { isTauri } from "@/lib/platform/detect"
 import type { PetSettings } from "@/types/pet"
@@ -48,15 +44,6 @@ import type { PetSettings } from "@/types/pet"
 export interface PetSpritePackManagerProps {
   settings: PetSettings
   onPatch: (patch: Partial<PetSettings>) => void
-}
-
-async function readImageDimensions(image: Blob): Promise<{ width: number; height: number }> {
-  const bitmap = await createImageBitmap(image)
-  try {
-    return { width: bitmap.width, height: bitmap.height }
-  } finally {
-    bitmap.close()
-  }
 }
 
 type SpriteImportStatus = "idle" | "installed" | "incomplete" | "invalid" | SpriteV2ImportErrorCode
@@ -134,23 +121,12 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
     setStatus("idle")
     setImportedSheetOnly(sheetOnly)
     try {
-      const existingIds = packs.map((pack) => pack.id)
-      const manifest = manifestFile
-        ? (JSON.parse(await manifestFile.text()) as unknown)
-        : bareSpritesheetManifest({
-            fileName: spritesheet.name,
-            mimeType: spritesheet.type,
-            existingIds,
-            fallbackName: t("sheetFallbackName"),
-            description: t("sheetDescription"),
-          })
-      const payload = await validateSpriteV2Import({
-        manifest,
+      const installed = await installSpritePack({
+        ...(manifestFile ? { manifestText: await manifestFile.text() } : {}),
         spritesheet,
-        readImageDimensions,
-        existingIds,
+        sheetLabels: { fallbackName: t("sheetFallbackName"), description: t("sheetDescription") },
+        existingIds: packs.map((pack) => pack.id),
       })
-      const installed = await addPetSpritePack(payload)
       onPatch({ skinId: "sprite-v2", activeSpritePackId: installed.id })
       setStatus("installed")
     } catch (error) {
@@ -175,7 +151,7 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
   async function openAgentTask() {
     setBusy(true)
     try {
-      await seedMainChat(
+      const sessionId = await seedMainChat(
         await buildHatchPetPrompt(concept, {
           defaultConcept: t("agentPrompt.defaultConcept"),
           instruction: t("agentPrompt.instruction"),
@@ -185,6 +161,8 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
           scope: t("agentPrompt.scope"),
         })
       )
+      // The chat offers to import what the agent hatches (ADR-0058 D21).
+      rememberHatchSession(sessionId)
       router.push("/")
     } finally {
       setBusy(false)

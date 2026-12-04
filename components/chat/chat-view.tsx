@@ -519,6 +519,8 @@ function ChatPaneContent({
   // The pane is bound to its own session slice (defaulting to the focused
   // session) so a background pane reads + streams its own state independently.
   const boundId = sessionId ?? activeSession?.id ?? null
+  // `chat.footer` contributions read which conversation the pane shows.
+  const footerSlotContext = useMemo(() => ({ sessionId: boundId }), [boundId])
   const { runtime, ownsDecisions, resumePlan } = useChatPaneRuntime(boundId)
   const directSession = activeSession?.kind !== "team"
   const resumeAfterPlanApproval = onResumeAfterPlanApproval ?? resumePlan
@@ -1196,6 +1198,7 @@ function ChatPaneContent({
         <PluginExtensionSlot
           point="chat.footer"
           className="flex items-center justify-center gap-2 empty:hidden"
+          context={footerSlotContext}
         />
       </ChatColumn>
     </>

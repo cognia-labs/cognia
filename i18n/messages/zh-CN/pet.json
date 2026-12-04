@@ -532,6 +532,16 @@
   "insight": {
     "fallback": ["新的注意力雷达报告出炉啦！", "有新洞察了，来看看？"]
   },
+  "hatchImport": {
+    "title": "Agent 孵化好了一只宠物",
+    "detail": "文件位于 {dir}",
+    "import": "导入到宠物",
+    "importing": "正在导入…",
+    "installed": "「{name}」已设为宠物外观。",
+    "openAppearance": "打开宠物外观",
+    "unreadable": "无法在本机读取这些文件。如果 Agent 在别的机器上运行，请把文件复制到本机，再到「宠物外观」中导入。",
+    "manual": "到「宠物外观」中导入"
+  },
   "inventory": {
     "title": "道具"
   },

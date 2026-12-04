@@ -3,6 +3,12 @@ import { defineUiModule } from "@/lib/modules/define"
 // The pet's UI layer (ADR-0250 §14). Its host layer is `lib/pet/module.ts`.
 export default defineUiModule({
   id: "pet",
+  // Under a conversation "Create with an agent" opened, the offer to import
+  // the pet the agent hatched (ADR-0058 D21); `chat.footer` passes the
+  // conversation as `context.sessionId`.
+  slots: {
+    "chat.footer": () => import("./hatch-import-offer"),
+  },
   settingsSections: [
     {
       id: "pet",
