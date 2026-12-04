@@ -18,7 +18,11 @@ import { notify as notifyCore, type NotifyDeps, type NotifyHostOptions } from ".
 import { createImDeliver } from "./im-deliver"
 import { resolveScheduledNoticeI18n } from "@/lib/connectors/scheduled-notice-i18n"
 import { resolvePreferences } from "./preferences"
-import { dispatchNotificationCommand } from "./action-registry"
+import {
+  dispatchNotificationCommand,
+  notificationActionFailureMessageKey,
+  type NotificationActionContext,
+} from "./action-registry"
 import { FunctionalToastCard } from "./functional-toast/card"
 import { resolveFunctionalToastFactory } from "./functional-toast/registry"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
@@ -256,6 +260,21 @@ function playNotificationChime(): void {
   }
 }
 
+/**
+ * Run a toast's action and say when it took no effect, the way the center
+ * does: a click that met an approval already decided elsewhere, or one past
+ * its deadline, must not vanish as if it had decided anything.
+ */
+async function dispatchToastAction(ctx: NotificationActionContext): Promise<void> {
+  const result = await dispatchNotificationCommand(ctx)
+  if (result.ok) return
+  const key = notificationActionFailureMessageKey(result)
+  const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
+  const t = await getRuntimeTranslator("notificationCenter.center")
+  if (key === "actionFailed") toast.error(t(key))
+  else toast.info(t(key))
+}
+
 /** Map a record to a sonner toast, wiring its first action button. */
 function showToast(rec: NotificationRecord): void {
   playNotificationChime()
@@ -268,7 +287,7 @@ function showToast(rec: NotificationRecord): void {
           rec,
           onAction: (action) => {
             if (action.notificationAction) {
-              void dispatchNotificationCommand({
+              void dispatchToastAction({
                 notificationId: rec.id,
                 command: action.notificationAction.command,
                 args: action.notificationAction.args,
@@ -297,7 +316,7 @@ function showToast(rec: NotificationRecord): void {
       ? {
           label: first.label,
           onClick: () =>
-            void dispatchNotificationCommand({
+            void dispatchToastAction({
               notificationId: rec.id,
               command: first.command,
               args: first.args,

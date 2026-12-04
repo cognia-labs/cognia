@@ -15,8 +15,12 @@ const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
 const toastError = jest.fn()
+const toastInfo = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { error: (...a: unknown[]) => toastError(...a) },
+  toast: {
+    error: (...a: unknown[]) => toastError(...a),
+    info: (...a: unknown[]) => toastInfo(...a),
+  },
 }))
 
 const listDone = jest.fn().mockResolvedValue([])
@@ -27,6 +31,8 @@ jest.mock("@/lib/db/notifications", () => ({
 const dispatchCmd = jest.fn()
 jest.mock("@/lib/notifications/action-registry", () => ({
   dispatchNotificationCommand: (...a: unknown[]) => dispatchCmd(...a),
+  notificationActionFailureMessageKey: jest.requireActual("@/lib/notifications/action-registry")
+    .notificationActionFailureMessageKey,
 }))
 
 const hook = {
@@ -144,6 +150,12 @@ it("marks visible unseen items seen, filters by source, and restores archived it
   await user.click(screen.getByRole("button", { name: "Run" }))
   expect(hook.markRead).not.toHaveBeenCalled()
   expect(toastError).toHaveBeenCalledWith("notificationCenter.center.actionFailed")
+
+  // A refusal that names its reason says so, and still leaves the row unread (B03):
+  dispatchCmd.mockResolvedValueOnce({ ok: false, reason: "already-handled", error: "x" })
+  await user.click(screen.getByRole("button", { name: "Run" }))
+  expect(toastInfo).toHaveBeenCalledWith("notificationCenter.center.actionAlreadyHandled")
+  expect(hook.markRead).not.toHaveBeenCalled()
 
   // Source filter dropdown (F22):
   await user.click(screen.getByRole("button", { name: "notificationCenter.center.filterAll" }))

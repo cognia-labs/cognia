@@ -14,13 +14,19 @@ const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
 const toastError = jest.fn()
+const toastInfo = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { error: (...a: unknown[]) => toastError(...a) },
+  toast: {
+    error: (...a: unknown[]) => toastError(...a),
+    info: (...a: unknown[]) => toastInfo(...a),
+  },
 }))
 
 const dispatchCmd = jest.fn()
 jest.mock("@/lib/notifications/action-registry", () => ({
   dispatchNotificationCommand: (...a: unknown[]) => dispatchCmd(...a),
+  notificationActionFailureMessageKey: jest.requireActual("@/lib/notifications/action-registry")
+    .notificationActionFailureMessageKey,
 }))
 
 const listDone = jest.fn().mockResolvedValue([])
@@ -152,6 +158,23 @@ it("inline action dispatches the command and marks read on success, but preserve
 
   await userEvent.click(screen.getByRole("button", { name: "Approve" }))
   expect(hook.markRead).toHaveBeenCalledWith("a")
+})
+
+it("says an approval was already handled elsewhere, without marking the row read (B03)", async () => {
+  hook.items = [
+    rec({ id: "a", title: "Alpha", actions: [{ id: "x", label: "Approve", command: "approve" }] }),
+  ]
+  dispatchCmd
+    .mockResolvedValueOnce({ ok: false, reason: "already-handled", error: "no effect" })
+    .mockResolvedValueOnce({ ok: false, reason: "expired", error: "no effect" })
+  render(<NotificationCenter />)
+
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }))
+  expect(toastInfo).toHaveBeenCalledWith("notificationCenter.center.actionAlreadyHandled")
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }))
+  expect(toastInfo).toHaveBeenCalledWith("notificationCenter.center.actionExpired")
+  expect(toastError).not.toHaveBeenCalled()
+  expect(hook.markRead).not.toHaveBeenCalled()
 })
 
 it("settings button navigates to the notifications settings section", async () => {

@@ -2,6 +2,7 @@ import {
   registerNotificationCommand,
   hasNotificationCommand,
   dispatchNotificationCommand,
+  notificationActionFailureMessageKey,
   __resetNotificationCommandsForTesting,
 } from "./action-registry"
 
@@ -78,5 +79,27 @@ describe("dispatchNotificationCommand", () => {
       ok: false,
       error: expect.any(String),
     })
+  })
+})
+
+describe("a refusal that names its reason (B03)", () => {
+  it("is not a success, and carries the reason to the surface", async () => {
+    registerNotificationCommand("decide", () => ({ ok: false, reason: "already-handled" }))
+    await expect(
+      dispatchNotificationCommand({ notificationId: "n", command: "decide" })
+    ).resolves.toEqual({
+      ok: false,
+      reason: "already-handled",
+      error: expect.stringContaining("already-handled"),
+    })
+  })
+
+  it("maps each reason to its own message and anything else to the generic failure", () => {
+    expect(notificationActionFailureMessageKey({ reason: "already-handled" })).toBe(
+      "actionAlreadyHandled"
+    )
+    expect(notificationActionFailureMessageKey({ reason: "expired" })).toBe("actionExpired")
+    expect(notificationActionFailureMessageKey({ reason: "gone" })).toBe("actionGone")
+    expect(notificationActionFailureMessageKey({})).toBe("actionFailed")
   })
 })

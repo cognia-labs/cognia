@@ -13,9 +13,27 @@ export interface NotificationActionContext {
   args?: Record<string, unknown>
 }
 
+/**
+ * Why a command took no effect, when the command knows. A handler answers with
+ * a refusal instead of returning quietly, so a surface never shows success
+ * (and marks the notification read) for a click that changed nothing:
+ *
+ *   - `already-handled` — someone decided it first (another device, the cockpit);
+ *   - `expired` — the question timed out before the click arrived;
+ *   - `gone` — what the notification points at no longer exists.
+ */
+export type NotificationCommandRefusalReason = "already-handled" | "expired" | "gone"
+
+export interface NotificationCommandRefusal {
+  ok: false
+  reason: NotificationCommandRefusalReason
+}
+
+type NotificationCommandOutcome = void | boolean | NotificationCommandRefusal
+
 export type NotificationCommandHandler = (
   ctx: NotificationActionContext
-) => void | boolean | Promise<void | boolean>
+) => NotificationCommandOutcome | Promise<NotificationCommandOutcome>
 
 const handlers = new Map<string, NotificationCommandHandler>()
 
@@ -37,6 +55,28 @@ export function hasNotificationCommand(command: string): boolean {
 export interface NotificationCommandDispatchResult {
   ok: boolean
   error?: string
+  /** Set when the handler said why the command took no effect. */
+  reason?: NotificationCommandRefusalReason
+}
+
+/**
+ * The `notificationCenter.center` message a surface shows for a dispatch that
+ * did not succeed: the handler's own reason when it gave one, otherwise the
+ * generic failure.
+ */
+export function notificationActionFailureMessageKey(
+  result: Pick<NotificationCommandDispatchResult, "reason">
+): "actionAlreadyHandled" | "actionExpired" | "actionGone" | "actionFailed" {
+  switch (result.reason) {
+    case "already-handled":
+      return "actionAlreadyHandled"
+    case "expired":
+      return "actionExpired"
+    case "gone":
+      return "actionGone"
+    default:
+      return "actionFailed"
+  }
 }
 
 /**
@@ -55,6 +95,13 @@ export async function dispatchNotificationCommand(
     const out = await handler(ctx)
     if (out === false) {
       return { ok: false, error: `Command "${ctx.command}" returned false` }
+    }
+    if (typeof out === "object" && out !== null && out.ok === false) {
+      return {
+        ok: false,
+        reason: out.reason,
+        error: `Command "${ctx.command}" took no effect: ${out.reason}`,
+      }
     }
     return { ok: true }
   } catch (err) {

@@ -33233,7 +33233,10 @@
       "yesterday": "昨天"
     },
     "center": {
+      "actionAlreadyHandled": "已在其他地方处理，你的选择未生效。",
+      "actionExpired": "该请求在你的选择送达前已过期。",
       "actionFailed": "操作未能完成，请重试。",
+      "actionGone": "该项目已不存在。",
       "active": "收件箱",
       "archiveAll": "全部归档",
       "archived": "已归档",

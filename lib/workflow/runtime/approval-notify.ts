@@ -120,10 +120,20 @@ export async function notifyApprovalRequested(
   }
 }
 
-/** Announce a resolution so foreground devices drop it from their list. */
+/**
+ * How an approval stopped waiting: a person's decision, or the wait itself
+ * ending (its deadline, or the run being cancelled).
+ */
+export type ApprovalSettlement = ApprovalDecision | "timed_out" | "cancelled"
+
+/**
+ * Announce that an approval stopped waiting so foreground devices drop it
+ * from their list. Sent for a timeout and a cancellation too: a device that
+ * only heard about decisions kept offering buttons the run would refuse.
+ */
 export async function notifyApprovalResolved(
   entry: Pick<PendingApproval, "approvalId" | "runId" | "workflowId">,
-  decision: ApprovalDecision,
+  decision: ApprovalSettlement,
   deps: ApprovalNotifyDeps = {}
 ): Promise<void> {
   try {
@@ -146,8 +156,20 @@ export function installApprovalNotificationActions(): () => void {
   return registerNotificationCommand(APPROVAL_RESPOND_COMMAND, async (ctx) => {
     const approvalIdArg = ctx.args?.approvalId
     const decision = ctx.args?.decision
-    if (typeof approvalIdArg !== "string") return
-    if (decision !== "approved" && decision !== "rejected") return
-    await respondToApproval(approvalIdArg, { decision, respondedBy: "desktop" })
+    if (typeof approvalIdArg !== "string") return false
+    if (decision !== "approved" && decision !== "rejected") return false
+    const result = await respondToApproval(approvalIdArg, { decision, respondedBy: "desktop" })
+    if (result.ok) return
+    // The first decision stands (another device, the cockpit), or the wait is
+    // over; say which, so the click is not reported as the decision.
+    return {
+      ok: false,
+      reason:
+        result.reason === "already-decided"
+          ? "already-handled"
+          : result.reason === "expired"
+            ? "expired"
+            : "gone",
+    }
   })
 }

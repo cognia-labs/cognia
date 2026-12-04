@@ -142,13 +142,37 @@ describe("installApprovalNotificationActions", () => {
     off()
   })
 
-  it("ignores malformed action args", async () => {
+  it("refuses malformed action args instead of reporting success", async () => {
     const off = installApprovalNotificationActions()
-    await dispatchNotificationCommand({
-      notificationId: "n1",
-      command: APPROVAL_RESPOND_COMMAND,
-      args: { approvalId: 42, decision: "maybe" },
+    await expect(
+      dispatchNotificationCommand({
+        notificationId: "n1",
+        command: APPROVAL_RESPOND_COMMAND,
+        args: { approvalId: 42, decision: "maybe" },
+      })
+    ).resolves.toMatchObject({ ok: false })
+    off()
+  })
+
+  it("reports a click that met a decision made elsewhere, a deadline or nothing (B03)", async () => {
+    const off = installApprovalNotificationActions()
+    const click = (approvalId: string) =>
+      dispatchNotificationCommand({
+        notificationId: "n1",
+        command: APPROVAL_RESPOND_COMMAND,
+        args: { approvalId, decision: "approved" },
+      })
+    await registerPendingApproval({ ...entry, timeoutAt: Date.now() + 60_000 })
+    await expect(click(entry.approvalId)).resolves.toEqual({ ok: true })
+    // Another device answered first: the second click changed nothing.
+    await expect(click(entry.approvalId)).resolves.toMatchObject({
+      ok: false,
+      reason: "already-handled",
     })
+    // Past its deadline (still `pending` because no waiter woke to expire it).
+    await registerPendingApproval({ ...entry, approvalId: "apr_late", timeoutAt: 1 })
+    await expect(click("apr_late")).resolves.toMatchObject({ ok: false, reason: "expired" })
+    await expect(click("apr_missing")).resolves.toMatchObject({ ok: false, reason: "gone" })
     off()
   })
 })

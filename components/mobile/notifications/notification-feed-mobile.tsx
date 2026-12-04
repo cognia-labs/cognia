@@ -26,7 +26,11 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useNotifications } from "@/hooks/notifications/use-notifications"
 import { listNotifications } from "@/lib/db/notifications"
-import { dispatchNotificationCommand } from "@/lib/notifications/action-registry"
+import {
+  dispatchNotificationCommand,
+  notificationActionFailureMessageKey,
+  type NotificationCommandDispatchResult,
+} from "@/lib/notifications/action-registry"
 import { cn } from "@/lib/utils"
 import {
   NOTIFICATION_SOURCES,
@@ -102,6 +106,14 @@ export function NotificationFeedMobile() {
     if (record.href) router.push(record.href)
   }
 
+  // Same rule as the desktop center: a named refusal is information, and the
+  // record stays unread because the click changed nothing.
+  const reportActionFailure = (result: NotificationCommandDispatchResult) => {
+    const key = notificationActionFailureMessageKey(result)
+    if (key === "actionFailed") toast.error(t("center.actionFailed"))
+    else toast.info(t(`center.${key}`))
+  }
+
   const runAction = async (
     record: NotificationRecord,
     command: string,
@@ -114,7 +126,7 @@ export function NotificationFeedMobile() {
         args,
       })
       if (res && res.ok === false) {
-        toast.error(t("center.actionFailed"))
+        reportActionFailure(res)
         return false
       }
       await markRead(record.id)

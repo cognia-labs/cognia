@@ -46,7 +46,11 @@ import {
 import { useNotifications } from "@/hooks/notifications/use-notifications"
 import { cn } from "@/lib/utils"
 import { openOnPushHost, recordedPushDeviceId } from "@/lib/companion/push-host"
-import { dispatchNotificationCommand } from "@/lib/notifications/action-registry"
+import {
+  dispatchNotificationCommand,
+  notificationActionFailureMessageKey,
+  type NotificationCommandDispatchResult,
+} from "@/lib/notifications/action-registry"
 import { listNotifications } from "@/lib/db/notifications"
 import { bucketByRecency } from "@/lib/notifications/recency-buckets"
 import {
@@ -153,6 +157,18 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
     [markRead, router, onNavigate]
   )
 
+  // A refusal that names its reason is information, not an error: the first
+  // decision stands elsewhere, or the question timed out. Either way the click
+  // changed nothing, so the record stays unread.
+  const reportActionFailure = useCallback(
+    (result: NotificationCommandDispatchResult) => {
+      const key = notificationActionFailureMessageKey(result)
+      if (key === "actionFailed") toast.error(t("center.actionFailed"))
+      else toast.info(t(`center.${key}`))
+    },
+    [t]
+  )
+
   const runAction = useCallback(
     async (
       record: NotificationRecord,
@@ -166,7 +182,7 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
           args,
         })
         if (res && res.ok === false) {
-          toast.error(t("center.actionFailed"))
+          reportActionFailure(res)
           return false
         }
         await markRead(record.id)
@@ -176,7 +192,7 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
         return false
       }
     },
-    [markRead, t]
+    [markRead, reportActionFailure, t]
   )
 
   const handleArchiveAll = useCallback(() => {
