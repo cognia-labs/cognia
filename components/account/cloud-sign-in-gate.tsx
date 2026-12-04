@@ -90,6 +90,7 @@ import {
   signInWithDeployment,
   type CloudSignInMethod,
 } from "@/lib/identity/cloud-sign-in-flow"
+import { readPendingInvitation } from "@/lib/identity/pending-invitation"
 import { isShareImportRoute } from "@/lib/share/viewer-context"
 import { useAccountStore } from "@/stores/account/account-store"
 import { captureAccountScope } from "@/lib/accounts/active-account-id"
@@ -261,7 +262,17 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   )
 
   const settle = useCallback(
-    async (session: LogtoSession, capturedScope?: () => void) => {
+    /**
+     * `onFailure` says where a failed settle leaves the person: a fresh
+     * sign-in goes back to the sign-in screen; someone already in an
+     * organization who opened an invitation keeps that organization and is
+     * offered a retry (F18).
+     */
+    async (
+      session: LogtoSession,
+      capturedScope?: () => void,
+      onFailure: "sign-in" | "keep-current" = "sign-in"
+    ) => {
       const deployment = deploymentRef.current
       if (!deployment) return
       sessionRef.current = session
@@ -303,7 +314,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         }
       } catch (cause) {
         setError(explain(cause))
-        setView({ kind: "sign-in", deployment, canContinueOffline: true })
+        setView(
+          onFailure === "keep-current"
+            ? { kind: "invitation-failed" }
+            : { kind: "sign-in", deployment, canContinueOffline: true }
+        )
       }
     },
     [explain, localAccountId]
@@ -507,7 +522,14 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
               state.identity.displayName ?? state.identity.email ?? state.identity.userId
             )
             if (state.identity.orgId) {
-              setPhase("pass")
+              // Already in an organization. An invitation opened in this tab
+              // (`/invite`) is what the person came to do, so it is redeemed
+              // rather than skipped; without one there is nothing to settle.
+              if (!readPendingInvitation()) {
+                setPhase("pass")
+                return
+              }
+              await settleRef.current(state.session, undefined, "keep-current")
               return
             }
             await settleRef.current(state.session)
@@ -785,6 +807,16 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           )
         )
       }
+      onRetryInvitation={() => {
+        const session = sessionRef.current
+        if (!session) return
+        setError(null)
+        void settle(session, undefined, "keep-current")
+      }}
+      onContinueCurrent={() => {
+        setError(null)
+        setPhase("pass")
+      }}
       onRedeem={(token) =>
         void withSession((deployment, session, scope) =>
           (deps.redeem ?? redeemInvitation)(deployment, session, token, scope)

@@ -27,7 +27,14 @@
  */
 
 import { completeSignIn, type CompleteSignInDeps } from "./complete-sign-in"
-import { clearPendingInvitation, readPendingInvitation } from "./pending-invitation"
+import { readLogtoIdentity } from "./logto-claims"
+import {
+  clearPendingInvitation,
+  readPendingInvitation,
+  redemptionOperationFor,
+  rememberPendingInvitation,
+  type PendingInvitationStore,
+} from "./pending-invitation"
 import { reconcileUserId } from "./reconcile-user-id"
 import {
   linkSignedInIdentities,
@@ -40,6 +47,7 @@ import { assertSignedInIdentityOwner } from "./sign-in"
 
 import {
   CollabClient,
+  CollabError,
   type CollabAccountMembership,
   type CollabExternalIdentity,
 } from "@/lib/collab/client"
@@ -120,6 +128,8 @@ export interface CloudSignInDeps {
   attachPrincipals?: typeof attachSignInToPrincipals
   refreshPlane?: (localAccountId: string) => Promise<unknown>
   operationId?: () => string
+  /** Where the invitation under redemption is kept; sessionStorage by default. */
+  pendingInvitations?: PendingInvitationStore
   now?: () => number
 }
 
@@ -485,7 +495,28 @@ export async function claimDeployment(
   )
 }
 
-/** Redeem an invitation token, then adopt the org it named. */
+/**
+ * Whether the server refused the invitation for good (spent, revoked, expired,
+ * not this person's, the organization suspended): a retry cannot succeed, so
+ * the kept token goes. A network failure, a 5xx (the identity-provider leg
+ * answers 502 and asks for a retry with the same operation), a 401 or a rate
+ * limit leaves it, and the next attempt resumes the same operation.
+ */
+export function isFinalInvitationRefusal(cause: unknown): boolean {
+  if (!(cause instanceof CollabError)) return false
+  if (cause.status === 401 || cause.status === 408 || cause.status === 429) return false
+  return cause.status >= 400 && cause.status < 500
+}
+
+/**
+ * Redeem an invitation token, then adopt the org it named.
+ *
+ * The attempt is recorded with the token before the request goes out, under
+ * an operation id fixed per account, and cleared only once the organization
+ * has been adopted or the server refused the invitation for good. A response
+ * lost after the server committed, or an adoption that failed, is resumed by
+ * the next attempt rather than read as a second redemption.
+ */
 export async function redeemInvitation(
   deployment: ReadyDeployment,
   session: LogtoSession,
@@ -498,15 +529,30 @@ export async function redeemInvitation(
       "the deployment announces no collaboration service"
     )
   }
+  const trimmed = token.trim()
+  const kept = deps.pendingInvitations
+  rememberPendingInvitation(trimmed, kept)
+  const subject = readLogtoIdentity(session)?.access.subject ?? null
+  const operationId = redemptionOperationFor(
+    trimmed,
+    subject,
+    deps.operationId ?? newOperationId,
+    kept
+  )
   const client = clientFor(deps, deployment.collaborationServiceUrl, session.accessToken)
-  const accepted = await client.acceptInvitationByToken({
-    operationId: (deps.operationId ?? newOperationId)(),
-    token: token.trim(),
-    ...(deps.displayName ? { displayName: deps.displayName } : {}),
-  })
+  let accepted: Awaited<ReturnType<typeof client.acceptInvitationByToken>>
+  try {
+    accepted = await client.acceptInvitationByToken({
+      operationId,
+      token: trimmed,
+      ...(deps.displayName ? { displayName: deps.displayName } : {}),
+    })
+  } catch (cause) {
+    if (isFinalInvitationRefusal(cause)) clearPendingInvitation(kept)
+    throw cause
+  }
   deps.assertCurrent?.()
-  clearPendingInvitation()
-  return adoptOrganization(
+  const adopted = await adoptOrganization(
     deployment,
     session,
     {
@@ -516,6 +562,8 @@ export async function redeemInvitation(
     },
     deps
   )
+  clearPendingInvitation(kept)
+  return adopted
 }
 
 /**
@@ -536,11 +584,11 @@ export async function settleAfterSignIn(
     }
   | { outcome: "unaffiliated" }
 > {
-  const pending = readPendingInvitation()
+  const pending = readPendingInvitation(deps.pendingInvitations)
   if (pending) {
     return {
       outcome: "adopted",
-      adopted: await redeemInvitation(deployment, session, pending, deps),
+      adopted: await redeemInvitation(deployment, session, pending.token, deps),
     }
   }
   const standing = await resolveStanding(deployment, session, deps)

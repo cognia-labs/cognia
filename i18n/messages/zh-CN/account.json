@@ -396,7 +396,11 @@
       "tokenLabel": "邀请令牌",
       "tokenPlaceholder": "粘贴令牌",
       "submit": "加入",
-      "invalid": "这看起来不像邀请令牌。"
+      "invalid": "这看起来不像邀请令牌。",
+      "failedTitle": "邀请未能接受",
+      "failedBody": "你仍登录在当前组织中。可以再次尝试接受邀请，或继续使用当前组织。",
+      "retry": "重试",
+      "continueCurrent": "继续使用当前组织"
     },
     "claim": {
       "title": "认领此部署",

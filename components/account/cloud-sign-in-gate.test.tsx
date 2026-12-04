@@ -85,6 +85,7 @@ import {
   recordOfficialPromptDecision,
 } from "@/lib/identity/official-sign-in-prompt"
 import { requestCloudSignIn } from "@/lib/identity/sign-in-request"
+import { rememberPendingInvitation } from "@/lib/identity/pending-invitation"
 import type { LogtoSession } from "@/lib/logto/client"
 
 const deployment: ReadyDeployment = {
@@ -320,6 +321,53 @@ describe("CloudSignInGate", () => {
       })
     )
     expect(await screen.findByTestId("app")).toBeInTheDocument()
+  })
+
+  describe("an invitation opened by someone already in an organization (F18)", () => {
+    const withOrg = () =>
+      jest.fn(async () => ({
+        status: "active" as const,
+        session,
+        identity: { userId: "usr_1", logtoSubject: "s", orgId: "org_1" },
+      }))
+
+    it("redeems the kept invitation instead of passing straight through", async () => {
+      rememberPendingInvitation("Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg")
+      const d = deps({ readState: withOrg() })
+      renderGate(d)
+      expect(await screen.findByTestId("app")).toBeInTheDocument()
+      expect(d.settle).toHaveBeenCalledTimes(1)
+      expect((d.settle as jest.Mock).mock.calls[0]![1]).toBe(session)
+    })
+
+    it("keeps the current organization when redemption fails, with a retry and a way on", async () => {
+      rememberPendingInvitation("Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg")
+      const settle = jest
+        .fn()
+        .mockRejectedValueOnce(new CollabError(410, "invitation is no longer available"))
+        .mockResolvedValueOnce({ outcome: "adopted" as const, adopted: {} as never })
+      const d = deps({ readState: withOrg(), settle })
+      renderGate(d)
+      expect(await screen.findByTestId("cloud-sign-in-invitation-failed")).toBeInTheDocument()
+      expect(screen.getByTestId("cloud-sign-in-error")).toHaveTextContent("error.generic")
+      expect(screen.queryByTestId("cloud-sign-in-offline")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("cloud-sign-in-invitation-retry"))
+      expect(await screen.findByTestId("app")).toBeInTheDocument()
+      expect(settle).toHaveBeenCalledTimes(2)
+    })
+
+    it("lets the person continue into the organization they already have", async () => {
+      rememberPendingInvitation("Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg")
+      const d = deps({
+        readState: withOrg(),
+        settle: jest.fn(async () => {
+          throw new CollabError(502, "identity provider")
+        }),
+      })
+      renderGate(d)
+      fireEvent.click(await screen.findByTestId("cloud-sign-in-invitation-continue"))
+      expect(await screen.findByTestId("app")).toBeInTheDocument()
+    })
   })
 
   it("shows the sign-in screen when signed out, and signs in with the chosen social method", async () => {

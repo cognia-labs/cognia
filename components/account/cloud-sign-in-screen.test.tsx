@@ -390,4 +390,30 @@ describe("CloudSignInScreen", () => {
       "official.noProviders"
     )
   })
+
+  /** F18: a person already in an org whose invitation failed keeps their org. */
+  it("offers a retry and the current organization when a kept invitation failed", () => {
+    const onRetryInvitation = jest.fn()
+    const onContinueCurrent = jest.fn()
+    render(
+      <CloudSignInScreen
+        view={{ kind: "invitation-failed" }}
+        error="invitation unavailable"
+        busy={false}
+        personName="Ada"
+        {...handlers()}
+        onRetryInvitation={onRetryInvitation}
+        onContinueCurrent={onContinueCurrent}
+      />
+    )
+    expect(screen.getByTestId("cloud-sign-in-invitation-failed")).toHaveTextContent(
+      "invitation.failedTitle"
+    )
+    fireEvent.click(screen.getByTestId("cloud-sign-in-invitation-retry"))
+    expect(onRetryInvitation).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-invitation-continue"))
+    expect(onContinueCurrent).toHaveBeenCalled()
+    // Offline is not the way out: they are signed in with an org to go to.
+    expect(screen.queryByTestId("cloud-sign-in-offline")).not.toBeInTheDocument()
+  })
 })

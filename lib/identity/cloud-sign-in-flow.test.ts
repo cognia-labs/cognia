@@ -1,5 +1,5 @@
 import type { LogtoSession } from "@/lib/logto/client"
-import type { CollabAccountMembership } from "@/lib/collab/client"
+import { CollabError, type CollabAccountMembership } from "@/lib/collab/client"
 
 import type { ReadyDeployment } from "./deployment-discovery"
 import {
@@ -8,12 +8,14 @@ import {
   adoptOrganization,
   claimDeployment,
   logtoConfigFor,
+  isFinalInvitationRefusal,
   redeemInvitation,
   resolveStanding,
   settleAfterSignIn,
   signInWithDeployment,
 } from "./cloud-sign-in-flow"
 import type { LinkSignedInIdentitiesReport } from "./link-signed-in-identities"
+import { PENDING_INVITATION_KEY, readPendingInvitation } from "./pending-invitation"
 
 const deployment: ReadyDeployment = {
   status: "ready",
@@ -486,6 +488,126 @@ describe("claimDeployment and redeemInvitation", () => {
       token: "TOKEN",
     })
     expect(adopted.orgId).toBe("org_inv00000000000000000000")
+  })
+})
+
+/** An access token whose payload names `sub`, the way Logto mints them. */
+function sessionFor(subject: string): LogtoSession {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url")
+  return { ...session, accessToken: `${encode({ alg: "none" })}.${encode({ sub: subject })}.sig` }
+}
+
+function memoryStore() {
+  const map = new Map<string, string>()
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => void map.set(key, value),
+    removeItem: (key: string) => void map.delete(key),
+    map,
+  }
+}
+
+const INVITE = "Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg"
+
+describe("invitation redemption is one resumable operation (F19)", () => {
+  it("reuses the recorded operation after a lost response and drops the token only once adopted", async () => {
+    const pendingInvitations = memoryStore()
+    const { client, deps } = harness([])
+    const ada = sessionFor("logto-ada")
+    let minted = 0
+    const run = {
+      ...deps,
+      load: jest.fn(async () => ada),
+      pendingInvitations,
+      operationId: () => `op_attempt_${++minted}`,
+    }
+    client.acceptInvitationByToken.mockRejectedValueOnce(new TypeError("network down"))
+    await expect(redeemInvitation(deployment, ada, INVITE, run)).rejects.toThrow("network down")
+    expect(readPendingInvitation(pendingInvitations)).toEqual({
+      token: INVITE,
+      operationId: "op_attempt_1",
+      subject: "logto-ada",
+    })
+
+    await redeemInvitation(deployment, ada, INVITE, run)
+    expect(client.acceptInvitationByToken).toHaveBeenLastCalledWith({
+      operationId: "op_attempt_1",
+      token: INVITE,
+    })
+    expect(minted).toBe(1)
+    expect(pendingInvitations.map.has(PENDING_INVITATION_KEY)).toBe(false)
+  })
+
+  it("keeps the attempt when adoption fails after the server committed", async () => {
+    const pendingInvitations = memoryStore()
+    const { deps } = harness([])
+    const ada = sessionFor("logto-ada")
+    const run = {
+      ...deps,
+      load: jest.fn(async () => ada),
+      pendingInvitations,
+      operationId: () => "op_kept_1",
+      refresh: jest.fn(async () => {
+        throw new Error("issuer unreachable")
+      }),
+    }
+    await expect(redeemInvitation(deployment, ada, INVITE, run)).rejects.toThrow(
+      "issuer unreachable"
+    )
+    expect(readPendingInvitation(pendingInvitations)?.operationId).toBe("op_kept_1")
+  })
+
+  it("starts a new operation for another account and forgets a token the server refused for good", async () => {
+    const pendingInvitations = memoryStore()
+    const { client, deps } = harness([])
+    let minted = 0
+    const run = { ...deps, pendingInvitations, operationId: () => `op_${++minted}_aaaaaaaa` }
+    client.acceptInvitationByToken.mockRejectedValueOnce(new CollabError(502, "idp"))
+    await expect(
+      redeemInvitation(deployment, sessionFor("logto-ada"), INVITE, run)
+    ).rejects.toThrow()
+    expect(readPendingInvitation(pendingInvitations)?.subject).toBe("logto-ada")
+
+    // Bob signs in on the same tab: Ada's operation is not his to resume.
+    client.acceptInvitationByToken.mockRejectedValueOnce(new CollabError(410, "gone"))
+    await expect(
+      redeemInvitation(deployment, sessionFor("logto-bob"), INVITE, run)
+    ).rejects.toThrow()
+    expect(client.acceptInvitationByToken).toHaveBeenLastCalledWith({
+      operationId: "op_2_aaaaaaaa",
+      token: INVITE,
+    })
+    expect(pendingInvitations.map.has(PENDING_INVITATION_KEY)).toBe(false)
+  })
+
+  it("separates final refusals from failures a retry can fix", () => {
+    for (const status of [400, 403, 404, 409, 410]) {
+      expect(isFinalInvitationRefusal(new CollabError(status, "no"))).toBe(true)
+    }
+    for (const status of [401, 408, 429, 500, 502, 503]) {
+      expect(isFinalInvitationRefusal(new CollabError(status, "retry"))).toBe(false)
+    }
+    expect(isFinalInvitationRefusal(new TypeError("offline"))).toBe(false)
+  })
+
+  it("settles a kept invitation before looking at memberships", async () => {
+    const pendingInvitations = memoryStore()
+    pendingInvitations.setItem(
+      PENDING_INVITATION_KEY,
+      JSON.stringify({ token: INVITE, operationId: null, subject: null })
+    )
+    const { client, deps } = harness([membership()])
+    const ada = sessionFor("logto-ada")
+    const result = await settleAfterSignIn(deployment, ada, {
+      ...deps,
+      load: jest.fn(async () => ada),
+      pendingInvitations,
+    })
+    expect(result).toMatchObject({
+      outcome: "adopted",
+      adopted: { orgId: "org_inv00000000000000000000" },
+    })
+    expect(client.accountMemberships).not.toHaveBeenCalled()
   })
 })
 

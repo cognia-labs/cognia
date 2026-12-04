@@ -396,7 +396,11 @@
       "tokenLabel": "Invitation token",
       "tokenPlaceholder": "Paste the token",
       "submit": "Join",
-      "invalid": "That does not look like an invitation token."
+      "invalid": "That does not look like an invitation token.",
+      "failedTitle": "The invitation was not accepted",
+      "failedBody": "You are still signed in to your current organization. Try the invitation again, or continue where you were.",
+      "retry": "Try again",
+      "continueCurrent": "Continue to my current organization"
     },
     "claim": {
       "title": "Claim this deployment",

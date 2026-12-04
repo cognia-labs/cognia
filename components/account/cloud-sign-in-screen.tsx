@@ -8,7 +8,14 @@
 
 import { useId, useState, type FormEvent, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { CloudIcon, LogInIcon, LogOutIcon, UserRoundIcon, WifiOffIcon } from "lucide-react"
+import {
+  CloudIcon,
+  LogInIcon,
+  LogOutIcon,
+  MailWarningIcon,
+  UserRoundIcon,
+  WifiOffIcon,
+} from "lucide-react"
 
 import { BrandIcon, hasBrandIcon } from "@/components/icons/brand-icon"
 import { Button } from "@/components/ui/button"
@@ -56,6 +63,11 @@ export type CloudSignInView =
       identities?: CollabExternalIdentity[]
     }
   | { kind: "unaffiliated"; deployment: ReadyDeployment; allowClaim: boolean }
+  /**
+   * A person already in an organization opened an invitation and redeeming
+   * it failed. They keep their current organization: retry, or continue.
+   */
+  | { kind: "invitation-failed" }
   | { kind: "unavailable"; baseUrl: string | null; message: string; canContinueOffline: boolean }
 
 export interface CloudSignInScreenProps {
@@ -75,6 +87,10 @@ export interface CloudSignInScreenProps {
   onContinueOffline: () => void
   onChoose: (membership: CollabAccountMembership) => void
   onRedeem: (token: string) => void
+  /** Redeem the kept invitation again (`invitation-failed`). */
+  onRetryInvitation?: () => void
+  /** Leave the failed invitation and enter the current organization. */
+  onContinueCurrent?: () => void
   onClaim: (input: { credential: string; orgName: string }) => void
   onSignOut: () => void
 }
@@ -144,6 +160,37 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
           />
         ) : null}
 
+        {view.kind === "invitation-failed" ? (
+          <div className="flex flex-col gap-3" data-testid="cloud-sign-in-invitation-failed">
+            <Heading icon={<MailWarningIcon className="size-5" aria-hidden />}>
+              {t("invitation.failedTitle")}
+            </Heading>
+            <p className="text-sm text-muted-foreground">{t("invitation.failedBody")}</p>
+            {props.onRetryInvitation ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={props.onRetryInvitation}
+                data-testid="cloud-sign-in-invitation-retry"
+              >
+                {t("invitation.retry")}
+              </Button>
+            ) : null}
+            {props.onContinueCurrent ? (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={props.onContinueCurrent}
+                data-testid="cloud-sign-in-invitation-continue"
+              >
+                {t("invitation.continueCurrent")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
         {view.kind === "unavailable" ? (
           <div className="flex flex-col gap-3" data-testid="cloud-sign-in-unavailable">
             <Heading icon={<WifiOffIcon className="size-5" aria-hidden />}>
@@ -180,9 +227,13 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
           </Surface>
         ) : null}
 
-        {view.kind === "choose" || view.kind === "unaffiliated" ? (
+        {view.kind === "choose" ||
+        view.kind === "unaffiliated" ||
+        view.kind === "invitation-failed" ? (
           <div className="flex flex-col gap-3">
-            <OfflineButton onClick={props.onContinueOffline} />
+            {view.kind === "invitation-failed" ? null : (
+              <OfflineButton onClick={props.onContinueOffline} />
+            )}
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span data-testid="cloud-sign-in-person">
                 {props.personName

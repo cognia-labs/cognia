@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Invitations: redeeming one now gives the seat first and touches the identity provider second, so a failure never leaves an identity-provider membership for an invitation that was refused, and a retry finishes the same redemption; a suspended organization admits nobody through an invitation; issuing or withdrawing one is re-checked against the issuer's standing at write time; re-inviting someone keeps the seat they hold and the audit records what was kept; the creation audit keeps the reason you typed. A signed-in person who already has an organization and opens an invitation link is taken through redemption, with retry or "continue to my organization" if it fails, and a retry reuses the same redemption instead of starting a second one. The invitation list filters by state, workspace and issuer on the server, pages to older invitations, names each invitation's target, refreshes when the window returns, and never shows another organization's or person's answer after a switch.

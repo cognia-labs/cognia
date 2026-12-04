@@ -16,7 +16,7 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(search),
 }))
 
-import { PENDING_INVITATION_KEY } from "@/lib/identity/pending-invitation"
+import { PENDING_INVITATION_KEY, readPendingInvitation } from "@/lib/identity/pending-invitation"
 
 import InvitePage from "./page"
 
@@ -45,7 +45,7 @@ describe("/invite", () => {
     await waitFor(() =>
       expect(screen.getByTestId("invite-page")).toHaveAttribute("data-state", "kept")
     )
-    expect(sessionStorage.getItem(PENDING_INVITATION_KEY)).toBe(TOKEN)
+    expect(readPendingInvitation()?.token).toBe(TOKEN)
     fireEvent.click(screen.getByTestId("invite-continue"))
     expect(replace).toHaveBeenCalledWith("/")
   })
