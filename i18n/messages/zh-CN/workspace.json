@@ -309,7 +309,9 @@
     },
     "archiveQuestion": "确定归档吗？在恢复之前，其定时任务、机器人和自动回复都不会再开始新的运行。对话会保留。",
     "confirmArchive": "归档",
-    "cancelArchive": "取消"
+    "cancelArchive": "取消",
+    "sentToHost": "已发送到主机。主机完成更改后会在这里显示。",
+    "hostNotOffered": "此设备配对的主机暂不支持从这里更改工作区。请更新主机，或直接在主机上更改。"
   },
   "switcher": {
     "active": "当前工作区：{name}",

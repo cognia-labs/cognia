@@ -71,6 +71,12 @@ import {
   type ProjectRemovalMarker,
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
+import {
+  removeWorkspace as removeWorkspaceRow,
+  saveWorkspaceChanges,
+  setWorkspaceArchived,
+} from "@/lib/workspace/project-writes"
+import { HostStateActionNotOfferedError } from "@/lib/sync/host-state-offered-actions"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { revokeWorkspaceRoot, trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
@@ -197,8 +203,6 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const projects = useProjectStore((s) => s.projects)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const createProjectDurably = useProjectStore((s) => s.createProjectDurably)
-  const updateProjectDurably = useProjectStore((s) => s.updateProjectDurably)
-  const deleteProject = useProjectStore((s) => s.deleteProject)
   const setActiveProject = useProjectStore((s) => s.setActiveProject)
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -472,10 +476,16 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
         return
       }
       if (!editing) return
-      await updateProjectDurably(editing.id, fields)
-      toast.success(t("saved"))
+      // A paired client sends the edit to its Host (F13); it shows here once
+      // the Host has made it.
+      const outcome = await saveWorkspaceChanges(editing.id, fields)
+      toast.success(t(outcome.kind === "sent-to-host" ? "sentToHost" : "saved"))
     } catch (error) {
       log.error("workspace.saveFailed", error)
+      if (error instanceof HostStateActionNotOfferedError) {
+        toast.error(t("hostNotOffered"))
+        return
+      }
       toast.error(t(creating ? "createFailed" : "saveFailed"))
     } finally {
       setWriting(false)
@@ -494,21 +504,30 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     setWriting(true)
     try {
       if (editing.isArchived) {
-        await updateProjectDurably(editing.id, { isArchived: false })
-        toast.success(t("unarchived"))
+        const outcome = await setWorkspaceArchived(editing.id, false)
+        toast.success(t(outcome.kind === "sent-to-host" ? "sentToHost" : "unarchived"))
         return
       }
       // An archived workspace is out of every picker, so it cannot stay the
       // one the app is working in. The pointer moves to the most recently used
-      // one once the archive is written, never before.
+      // one once the archive is written, never before. Sent to a Host, it
+      // moves when the archived row comes back (the store repairs it then).
       if (isActive && !archiveFallback) return
-      await updateProjectDurably(editing.id, { isArchived: true })
+      const outcome = await setWorkspaceArchived(editing.id, true)
+      if (outcome.kind === "sent-to-host") {
+        toast.success(t("sentToHost"))
+        return
+      }
       if (isActive && archiveFallback) setActiveProject(archiveFallback.id)
       toast.success(
         isActive ? t("archivedSwitched", { name: archiveFallback?.name ?? "" }) : t("archived")
       )
     } catch (error) {
       log.error("workspace.archiveFailed", error)
+      if (error instanceof HostStateActionNotOfferedError) {
+        toast.error(t("hostNotOffered"))
+        return
+      }
       toast.error(t(editing.isArchived ? "unarchiveFailed" : "archiveFailed"))
     } finally {
       setWriting(false)
@@ -576,10 +595,16 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       // Deleting the data deletes the workspace's artifacts; the apps that
       // run them are uninstalled first, as the confirm said (ADR-0261 §7).
       if (mode === "delete-data") await uninstallAppsBeforeDeletion(installedAppsAffected)
-      const summary = await deleteProject(id, mode)
-      setSelectedId((current) => (current === id ? null : current))
+      const outcome = await removeWorkspaceRow(id, mode)
       setConfirmingDelete(false)
-      const results = summary?.schedules ?? []
+      // Sent to a Host, the workspace leaves this list when the Host has
+      // removed it and table sync says so (F13).
+      if (outcome.kind === "sent-to-host") {
+        toast.success(t("sentToHost"))
+        return
+      }
+      setSelectedId((current) => (current === id ? null : current))
+      const results = outcome.summary?.schedules ?? []
       const remote = results.filter((r) => r.outcome === "remote").length
       const missing = results.filter((r) => r.outcome === "missing").length
       const notes = [
@@ -600,6 +625,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       }
       if (err instanceof WorkspaceRemovalInProgressError) {
         toast.error(t("deleteInProgress"))
+        return
+      }
+      if (err instanceof HostStateActionNotOfferedError) {
+        toast.error(t("hostNotOffered"))
         return
       }
       log.error("workspace.deleteFailed", err)

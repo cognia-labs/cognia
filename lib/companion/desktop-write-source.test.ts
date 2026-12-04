@@ -1702,6 +1702,8 @@ describe("dispatchCommand: session_attach / session_detach", () => {
       "folder.rename",
       "folder.reorder",
       "folder.delete",
+      "project.update",
+      "project.archive",
       "draft.replace",
       "message.enqueue",
       "turn.steer",
@@ -1716,6 +1718,8 @@ describe("dispatchCommand: session_attach / session_detach", () => {
     expect(controller.supportedActions).not.toContain("transcript.truncate")
     // Deleting a conversation is owner-only; Remote Control may only organize it.
     expect(controller.supportedActions).not.toContain("session.delete")
+    // So is removing a workspace; Remote Control may edit and archive it.
+    expect(controller.supportedActions).not.toContain("project.remove")
 
     const observer = (await dispatchCommand("session_attach", {
       sessionId: "s-actions",

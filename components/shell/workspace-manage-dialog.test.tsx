@@ -135,6 +135,13 @@ jest.mock("@/lib/db/project-scope", () => ({
 }))
 const planSchedulesMock = jest.fn(async (..._a: unknown[]): Promise<unknown[]> => [])
 const applySchedulesMock = jest.fn(async (..._a: unknown[]): Promise<unknown[]> => [])
+// A paired client queues the manager's writes for its Host (F13); `null` is
+// "this device is its own Host".
+const enqueueHostIntentMock = jest.fn(async (_input: unknown): Promise<unknown> => null)
+jest.mock("@/lib/db/mobile-outbound-queue", () => ({
+  enqueueHostStateIntentIfAvailable: (input: unknown) => enqueueHostIntentMock(input),
+}))
+
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
   planWorkspaceScheduleRebind: (...a: unknown[]) => planSchedulesMock(...a),
   applyWorkspaceScheduleRebind: (...a: unknown[]) => applySchedulesMock(...a),
@@ -238,6 +245,7 @@ beforeEach(() => {
   planSchedulesMock.mockReset().mockResolvedValue([])
   applySchedulesMock.mockReset().mockResolvedValue([])
   putProjectMock.mockReset().mockResolvedValue(undefined)
+  enqueueHostIntentMock.mockReset().mockResolvedValue(null)
   act(() => {
     // Loaded, as the app's boot initializer leaves it: saves report success
     // only once the (mocked) row write answers.
@@ -932,6 +940,58 @@ describe("WorkspaceManageDialog archive", () => {
     act(() => useProjectStore.getState().setActiveProject(only))
     renderDialog()
     expect(screen.getByTestId("workspace-archive")).toBeDisabled()
+  })
+})
+
+describe("WorkspaceManageDialog on a paired client (F13)", () => {
+  beforeEach(() => {
+    enqueueHostIntentMock.mockResolvedValue({ id: "job-1" })
+  })
+
+  it("sends a rename to the Host and leaves the row to table sync", async () => {
+    const { id } = renderEditing("Stored")
+    putProjectMock.mockClear()
+    fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Renamed" } })
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
+
+    expect(enqueueHostIntentMock).toHaveBeenCalledWith({
+      action: { kind: "project.update", projectId: id, changes: { name: "Renamed" } },
+    })
+    expect(toastSuccess).toHaveBeenCalledWith("sentToHost")
+    expect(putProjectMock).not.toHaveBeenCalled()
+    expect(useProjectStore.getState().projects.find((p) => p.id === id)?.name).toBe("Stored")
+  })
+
+  it("sends archive and removal, and keeps the row until the Host has acted", async () => {
+    const [keep, shelve] = seed("Keep", "Shelve")
+    act(() => useProjectStore.getState().setActiveProject(keep))
+    renderDialog({ initialId: shelve })
+
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive-confirm-button")))
+    expect(enqueueHostIntentMock).toHaveBeenLastCalledWith({
+      action: { kind: "project.archive", projectId: shelve, archived: true },
+    })
+    expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
+
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    expect(enqueueHostIntentMock).toHaveBeenLastCalledWith({
+      action: { kind: "project.remove", projectId: shelve, mode: "detach" },
+    })
+    expect(useProjectStore.getState().projects.some((p) => p.id === shelve)).toBe(true)
+    expect(toastSuccess).toHaveBeenCalledWith("sentToHost")
+  })
+
+  it("says when the Host is too old to take workspace changes", async () => {
+    const { HostStateActionNotOfferedError } = await import("@/lib/sync/host-state-offered-actions")
+    enqueueHostIntentMock.mockRejectedValueOnce(
+      new HostStateActionNotOfferedError("project.update")
+    )
+    renderEditing("Stored")
+    fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Renamed" } })
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
+    expect(toastError).toHaveBeenCalledWith("hostNotOffered")
   })
 })
 

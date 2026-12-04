@@ -91,6 +91,11 @@ import { subscribeRemoteChanges } from "@/lib/account-sync/data/remote-changes"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
+import {
+  hostProjectIntentRejection,
+  isHostProjectIntent,
+  type HostProjectIntent,
+} from "./host-state-project-writes"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-title"
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
@@ -973,6 +978,13 @@ export interface HostStateServiceOptions {
    * sidecar and store side effects.
    */
   deleteSessions?: (sessionIds: readonly string[]) => Promise<void>
+  /**
+   * Carries out an accepted `project.update` / `project.archive` /
+   * `project.remove` on this Host (F13). Defaults to `applyHostProjectIntent`
+   * — the project-store writes this Host's own workspace manager makes.
+   * Injectable so the ledger ordering can be tested without the store.
+   */
+  applyProjectIntent?: (intent: HostProjectIntent) => Promise<void>
   /**
    * Relinks both workspace rosters after an applied `session.workspace` move.
    * Defaults to `relinkMovedSessionRoster` — the project-store writes a desktop
@@ -2103,6 +2115,9 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         if (action.action.kind === "session.delete" && decision.mutation) {
           decision = await carryOutSessionDelete(action, snapshot.revision, decision)
         }
+        if (isHostProjectIntent(action.action) && !decision.rejection) {
+          decision = await carryOutProjectIntent(action, snapshot.revision, decision)
+        }
         const sessionSeed =
           action.action.kind === "session.create" && decision.mutation
             ? await ownedSessionSeed(action.action.seed, {
@@ -2451,6 +2466,46 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
           currentRevision,
         },
       }
+    }
+  }
+
+  /**
+   * Carry a workspace intent out before its ledger row is committed, as a
+   * delete is: the write goes through the project store (and a removal through
+   * its stages), none of which a ledger transaction can hold. A refusal from
+   * the store (a running or locked conversation, a removal already under way,
+   * one that stopped part way) becomes the receipt's rejection, so the client
+   * hears why; the row is left as the store left it. A replay of an action the
+   * ledger already holds is answered from the ledger, not carried out again.
+   */
+  async function carryOutProjectIntent(
+    action: HostStateAction,
+    currentRevision: number,
+    accepted: ReturnType<typeof mutationForAction>
+  ): Promise<ReturnType<typeof mutationForAction>> {
+    if (await getHostStateAction(action.hostGeneration, action.actionId)) return accepted
+    if (!isHostProjectIntent(action.action)) return accepted
+    const apply =
+      options.applyProjectIntent ??
+      (async (intent: HostProjectIntent) => {
+        const { applyHostProjectIntent } = await import("./host-state-project-writes")
+        await applyHostProjectIntent(intent)
+      })
+    try {
+      await apply(action.action)
+      return accepted
+    } catch (error) {
+      const rejection = hostProjectIntentRejection(error) ?? {
+        code: "host_state_project_write_failed",
+        message: "The Host could not change the workspace.",
+      }
+      loggers.sync.warn("[host-state] workspace intent refused", {
+        kind: action.action.kind,
+        projectId: action.action.projectId,
+        code: rejection.code,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return { rejection: { ...rejection, currentRevision } }
     }
   }
 
@@ -3747,12 +3802,16 @@ function mutationForAction(
     case "session.workspace":
     case "session.model":
       return {}
-    // Folder intents address the session index, which returns above before
-    // this switch; listed so a new intent cannot fall through unpriced.
+    // Folder and workspace intents address the session index, which returns
+    // above before this switch; listed so a new intent cannot fall through
+    // unpriced.
     case "folder.create":
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
       return {}
     case "session.delete":
       return {

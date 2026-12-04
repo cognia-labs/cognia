@@ -2867,6 +2867,154 @@ describe("HostStateService", () => {
       expect(broadcast.every((event) => event.mutation === undefined)).toBe(true)
     })
 
+    describe("workspace intents (F13)", () => {
+      const onIndex = () => ({
+        channel: sessionIndexChannel(scope.runtimeTargetId),
+        sessionId: undefined,
+        baseRevision: undefined,
+      })
+
+      function projectService(applyProjectIntent: (intent: unknown) => Promise<void>) {
+        const publish = jest.fn(async (_topic: string, _event: HostStateAppliedAction) => undefined)
+        const service = createHostStateService({
+          ...scope,
+          hostId,
+          ownerId: "brain-a",
+          now: () => 100,
+          publish,
+          applyProjectIntent,
+        })
+        return { service, publish }
+      }
+
+      beforeEach(async () => {
+        for (const [id, name] of [
+          ["project-docs", "Docs"],
+          ["project-default", "Default"],
+        ]) {
+          await getDb().projects.put({
+            id,
+            name,
+            roots: [],
+            createdAt: 1,
+            updatedAt: 1,
+            lastAccessedAt: 1,
+          } as never)
+        }
+      })
+
+      it("carries a rename and an archive out on the Host, then commits them", async () => {
+        const apply = jest.fn(async (_intent: unknown) => undefined)
+        const { service, publish } = projectService(apply)
+        await service.start({ now: 0, heartbeat: false })
+        const update = {
+          kind: "project.update",
+          projectId: "project-docs",
+          changes: { name: "Handbook" },
+        } as const
+        const archive = {
+          kind: "project.archive",
+          projectId: "project-docs",
+          archived: true,
+        } as const
+
+        const response = await service.submit(
+          {
+            ...scope,
+            actions: [
+              action(update, { ...onIndex(), actionId: "rename", clientSeq: 1 }),
+              action(archive, { ...onIndex(), actionId: "archive", clientSeq: 2 }),
+            ],
+          },
+          controller
+        )
+
+        expect(response.results.map((result) => [result.actionId, result.outcome])).toEqual([
+          ["rename", "applied"],
+          ["archive", "applied"],
+        ])
+        expect(apply.mock.calls.map(([intent]) => intent)).toEqual([update, archive])
+        const broadcast = publish.mock.calls.map(([, event]) => event)
+        expect(broadcast.every((event) => event.mutation === undefined)).toBe(true)
+
+        // A replay is answered from the ledger, never carried out twice.
+        const replay = await service.submit(
+          {
+            ...scope,
+            actions: [action(archive, { ...onIndex(), actionId: "archive", clientSeq: 2 })],
+          },
+          controller
+        )
+        expect(replay.results).toEqual([expect.objectContaining({ outcome: "duplicate" })])
+        expect(apply).toHaveBeenCalledTimes(2)
+      })
+
+      it("rejects with the store's reason when the Host refuses the removal", async () => {
+        const { WorkspaceBusyError } = await import("@/lib/workspace/workspace-removal")
+        const apply = jest.fn(async () => {
+          throw new WorkspaceBusyError("project-docs", "session-running")
+        })
+        const { service } = projectService(apply)
+        await service.start({ now: 0, heartbeat: false })
+
+        const response = await service.submit(
+          {
+            ...scope,
+            actions: [
+              action(
+                { kind: "project.remove", projectId: "project-docs", mode: "detach" },
+                { ...onIndex(), actionId: "remove", clientSeq: 1 }
+              ),
+            ],
+          },
+          owner
+        )
+
+        expect(response.results).toEqual([
+          expect.objectContaining({
+            outcome: "rejected",
+            rejection: expect.objectContaining({ code: "workspace_busy_session_running" }),
+          }),
+        ])
+      })
+
+      it("keeps removal owner-only and refuses an unknown workspace or Default", async () => {
+        const apply = jest.fn(async (_intent: unknown) => undefined)
+        const { service } = projectService(apply)
+        await service.start({ now: 0, heartbeat: false })
+
+        const response = await service.submit(
+          {
+            ...scope,
+            actions: [
+              action(
+                { kind: "project.remove", projectId: "project-docs", mode: "delete-data" },
+                { ...onIndex(), actionId: "remote-remove", clientSeq: 1 }
+              ),
+              action(
+                { kind: "project.archive", projectId: "project-gone", archived: true },
+                { ...onIndex(), actionId: "gone", clientSeq: 2 }
+              ),
+              action(
+                { kind: "project.archive", projectId: "project-default", archived: true },
+                { ...onIndex(), actionId: "default", clientSeq: 3 }
+              ),
+            ],
+          },
+          controller
+        )
+
+        expect(response.results.map((result) => [result.actionId, result.rejection?.code])).toEqual(
+          [
+            ["remote-remove", "host_state_forbidden"],
+            ["gone", "host_state_project_not_found"],
+            ["default", "host_state_project_default"],
+          ]
+        )
+        expect(apply).not.toHaveBeenCalled()
+      })
+    })
+
     it("deletes a folder and unfiles its members in the Host's transaction", async () => {
       await getDb().sessionFolders.put({
         id: "f1",

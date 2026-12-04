@@ -172,6 +172,48 @@ export interface HostStateSessionSeed {
 /** Longest seed id/pick the wire accepts. */
 export const MAX_SESSION_SEED_VALUE_LENGTH = 200
 
+/** One folder of a workspace, as `project.update` carries it. */
+export interface HostStateProjectRoot {
+  /** A path on the HOST's filesystem. Workspace Trust gates it there. */
+  path: string
+  label?: string
+  isPrimary?: boolean
+}
+
+/**
+ * The workspace fields a paired client may change on the Host: what the
+ * workspace manager edits. A field that is absent stays as it is; `null`
+ * clears it. At least one field is present. Nothing here is a credential or a
+ * secret; the Host applies the same normalization its own manager does.
+ */
+export interface HostStateProjectChanges {
+  name?: string
+  description?: string | null
+  customInstructions?: string | null
+  tags?: string[] | null
+  /** The agent a new conversation in the workspace starts as. */
+  defaultCharacterId?: string | null
+  /** Every folder of the workspace, replacing the current list. */
+  roots?: HostStateProjectRoot[]
+}
+
+/** `detach` hands the workspace's contents to Default; `delete-data` destroys them. */
+export type HostStateProjectRemovalMode = "detach" | "delete-data"
+
+/** Longest workspace name the wire accepts, after trimming. */
+export const MAX_PROJECT_NAME_LENGTH = 200
+/** Longest workspace description the wire accepts. */
+export const MAX_PROJECT_DESCRIPTION_LENGTH = 4_000
+/** Longest workspace instructions the wire accepts (the manager's own limit). */
+export const MAX_PROJECT_INSTRUCTIONS_LENGTH = 8_000
+/** Most tags, and longest tag, the wire accepts. */
+export const MAX_PROJECT_TAGS = 64
+export const MAX_PROJECT_TAG_LENGTH = 100
+/** Most folders, and longest folder path and label, the wire accepts. */
+export const MAX_PROJECT_ROOTS = 32
+export const MAX_PROJECT_ROOT_PATH_LENGTH = 4_096
+export const MAX_PROJECT_ROOT_LABEL_LENGTH = 200
+
 export type AllowedHostStateIntent =
   | { kind: "session.create"; title?: string; seed?: HostStateSessionSeed }
   | { kind: "session.rename"; title: string }
@@ -247,6 +289,24 @@ export type AllowedHostStateIntent =
    * transaction and are never deleted.
    */
   | { kind: "folder.delete"; folderId: string }
+  /**
+   * Workspace settings, written on the Host the way its own workspace manager
+   * writes them (F13). Like the folder intents these name no conversation and
+   * travel on the session index; they commit with no channel mutation, and
+   * every replica learns the result through `projects` table sync. Each names
+   * one workspace the Host holds.
+   *
+   * `project.update` changes only the fields {@link HostStateProjectChanges}
+   * names. `project.archive` archives or restores (an archived workspace starts
+   * no new background runs). `project.remove` removes the workspace in the
+   * mode the person picked, through the Host's staged removal: it is refused
+   * while a conversation of the workspace runs or is held for a handoff, and a
+   * removal that stops part way leaves its record on the row, which syncs, so
+   * the client can send it again to finish.
+   */
+  | { kind: "project.update"; projectId: string; changes: HostStateProjectChanges }
+  | { kind: "project.archive"; projectId: string; archived: boolean }
+  | { kind: "project.remove"; projectId: string; mode: HostStateProjectRemovalMode }
   | { kind: "draft.replace"; text: string; attachments: HostStateAttachmentRef[] }
   | {
       kind: "message.enqueue"
@@ -356,6 +416,9 @@ const INTENT_KINDS: readonly HostStateIntentKind[] = [
   "folder.rename",
   "folder.reorder",
   "folder.delete",
+  "project.update",
+  "project.archive",
+  "project.remove",
   "draft.replace",
   "message.enqueue",
   "turn.steer",
@@ -399,6 +462,9 @@ export function intentRequiresRuntimeDispatch(kind: HostStateIntentKind): boolea
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
     case "draft.replace":
     case "transcript.edit":
     case "transcript.truncate":
@@ -415,9 +481,10 @@ export function intentRequiresRuntimeDispatch(kind: HostStateIntentKind): boolea
  * Whether an intent is addressed to the session-index channel rather than to
  * one session's channel.
  *
- * The folder intents name no conversation: a folder is a list-level object, so
- * they travel on `cognia://target/{t}/sessions` with no `sessionId`, and every
- * other intent names exactly one session. Exported so the client that addresses
+ * The folder and workspace intents name no conversation: a folder or a
+ * workspace is a list-level object, so they travel on
+ * `cognia://target/{t}/sessions` with no `sessionId`, and every other intent
+ * names exactly one session. Exported so the client that addresses
  * an action and the Host that validates it read the same table — an action on
  * the wrong channel is refused rather than applied to the wrong state.
  */
@@ -427,6 +494,9 @@ export function hostStateIntentTargetsSessionIndex(kind: HostStateIntentKind): b
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
       return true
     case "session.create":
     case "session.rename":
@@ -529,6 +599,12 @@ export function hostStateIntentKindCapability(
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    // Workspace settings and archiving are the same class one level up again:
+    // nothing is lost and the owner can undo either. A changed folder list is
+    // gated by Workspace Trust on the Host, so a new folder runs restricted
+    // until the owner trusts it there.
+    case "project.update":
+    case "project.archive":
     case "draft.replace":
     case "message.enqueue":
     case "turn.steer":
@@ -553,6 +629,9 @@ export function hostStateIntentKindCapability(
     case "transcript.truncate":
     case "session.import":
     case "session.delete":
+    // Removing a workspace drops its settings, folders and knowledge in either
+    // mode, and `delete-data` its conversations too, with no undo: owner only.
+    case "project.remove":
       return "host.admin"
     default: {
       const exhaustive: never = kind
@@ -620,7 +699,11 @@ export function personPartitionIntentDecision(
     case "approval.respond":
     case "elicitation.respond":
       return { allowed: false, code: "execution_isolation_unavailable" }
+    // A member's partition holds no Host workspace to manage.
     case "session.workspace":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
       return { allowed: false, code: "workspace_unavailable" }
     default: {
       const exhaustive: never = kind
@@ -668,6 +751,9 @@ export function hostStateIntentRequiresLiveControl(kind: HostStateIntentKind): b
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
     case "draft.replace":
     case "message.enqueue":
     case "turn.followup":
@@ -1666,12 +1752,16 @@ export function reduceHostStateIntent<TState extends HostStateChannelState>(
     case "session.workspace":
     case "session.model":
     case "session.delete":
-    // Folder intents address the session index, which this reducer leaves to
-    // the Host (see the early return above); listed for exhaustiveness.
+    // Folder and workspace intents address the session index, which this
+    // reducer leaves to the Host (see the early return above); listed for
+    // exhaustiveness.
     case "folder.create":
     case "folder.rename":
     case "folder.reorder":
     case "folder.delete":
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
       return state
   }
 }
@@ -2137,6 +2227,27 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
       )
     case "folder.delete":
       return hasOnlyKeys(value, ["kind", "folderId"]) && nonEmptyString(value.folderId)
+    case "project.update":
+      return (
+        hasOnlyKeys(value, ["kind", "projectId", "changes"]) &&
+        isSeedValue(value.projectId) &&
+        value.projectId !== undefined &&
+        isProjectChanges(value.changes)
+      )
+    case "project.archive":
+      return (
+        hasOnlyKeys(value, ["kind", "projectId", "archived"]) &&
+        isSeedValue(value.projectId) &&
+        value.projectId !== undefined &&
+        typeof value.archived === "boolean"
+      )
+    case "project.remove":
+      return (
+        hasOnlyKeys(value, ["kind", "projectId", "mode"]) &&
+        isSeedValue(value.projectId) &&
+        value.projectId !== undefined &&
+        (value.mode === "detach" || value.mode === "delete-data")
+      )
     case "draft.replace":
       return (
         hasOnlyKeys(value, ["kind", "text", "attachments"]) &&
@@ -2483,6 +2594,62 @@ function isFolderName(value: unknown): value is string {
   if (typeof value !== "string") return false
   const trimmed = value.trim()
   return trimmed.length > 0 && trimmed.length <= MAX_FOLDER_NAME_LENGTH
+}
+
+function boundedString(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length <= max
+}
+
+/** A trimmed, non-empty string within `max`, or `null` where `nullable`. */
+function isProjectText(value: unknown, max: number, nullable: boolean): boolean {
+  if (value === null) return nullable
+  return boundedString(value, max) && value.trim().length > 0
+}
+
+function isProjectRoot(value: unknown): value is HostStateProjectRoot {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["path", "label", "isPrimary"]) &&
+    isProjectText(value.path, MAX_PROJECT_ROOT_PATH_LENGTH, false) &&
+    (value.label === undefined || boundedString(value.label, MAX_PROJECT_ROOT_LABEL_LENGTH)) &&
+    (value.isPrimary === undefined || typeof value.isPrimary === "boolean")
+  )
+}
+
+/** An empty change set is refused: a client with nothing to change sends nothing. */
+function isProjectChanges(value: unknown): value is HostStateProjectChanges {
+  if (!isRecord(value) || Object.keys(value).length === 0) return false
+  if (
+    !hasOnlyKeys(value, [
+      "name",
+      "description",
+      "customInstructions",
+      "tags",
+      "defaultCharacterId",
+      "roots",
+    ])
+  ) {
+    return false
+  }
+  return (
+    (value.name === undefined || isProjectText(value.name, MAX_PROJECT_NAME_LENGTH, false)) &&
+    (value.description === undefined ||
+      isProjectText(value.description, MAX_PROJECT_DESCRIPTION_LENGTH, true)) &&
+    (value.customInstructions === undefined ||
+      isProjectText(value.customInstructions, MAX_PROJECT_INSTRUCTIONS_LENGTH, true)) &&
+    (value.tags === undefined ||
+      value.tags === null ||
+      (Array.isArray(value.tags) &&
+        value.tags.length <= MAX_PROJECT_TAGS &&
+        value.tags.every((tag) => isProjectText(tag, MAX_PROJECT_TAG_LENGTH, false)))) &&
+    (value.defaultCharacterId === undefined ||
+      value.defaultCharacterId === null ||
+      (isSeedValue(value.defaultCharacterId) && typeof value.defaultCharacterId === "string")) &&
+    (value.roots === undefined ||
+      (Array.isArray(value.roots) &&
+        value.roots.length <= MAX_PROJECT_ROOTS &&
+        value.roots.every(isProjectRoot)))
+  )
 }
 
 function isSeedValue(value: unknown): boolean {

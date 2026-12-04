@@ -1851,8 +1851,6 @@
     "invite": {
       "continue": "继续",
       "invalid": "该链接没有携带有效的邀请令牌。",
-      "openInApp": "在 Cognia 应用中打开",
-      "openInAppHint": "如果本设备已安装应用，将在应用中打开；否则请在此继续。",
       "received": "已收到邀请。登录后即可加入。",
       "title": "邀请"
     },
@@ -31684,17 +31682,6 @@
       "instructionsRow": "项目指令",
       "issueProjectsRow": "交付项目",
       "issuesRow": "问题",
-      "joinInvitation": {
-        "description": "粘贴别人发给你的邀请链接或邀请码，即可加入对方的组织或工作区。",
-        "invalid": "这不是有效的邀请链接或邀请码，请确认已完整复制。",
-        "label": "邀请链接或邀请码",
-        "paste": "粘贴",
-        "pasteFailed": "无法读取剪贴板，请直接粘贴到输入框中。",
-        "placeholder": "https://…/invite?token=… 或邀请码",
-        "signInNote": "如果你尚未登录，加入前会先要求你登录。",
-        "submit": "继续"
-      },
-      "joinInvitationRow": "使用邀请加入",
       "logsRow": "日志",
       "mcpRow": "MCP 服务器",
       "memoryRow": "记忆",
@@ -77622,6 +77609,7 @@
       "discardDescription": "你对此工作区的修改还没有保存。现在切换会丢弃这些修改。",
       "discardTitle": "放弃未保存的修改？",
       "empty": "暂无工作区",
+      "hostNotOffered": "此设备配对的主机暂不支持从这里更改工作区。请更新主机，或直接在主机上更改。",
       "instructionsCount": "{count}/{max}",
       "instructionsHint": "随本工作区的每个对话一起发送，位于仓库自身的 CLAUDE.md 或 AGENTS.md 之后。",
       "instructionsLabel": "工作区指令",
@@ -77747,6 +77735,7 @@
       "saved": "工作区已保存",
       "searchPlaceholder": "搜索工作区…",
       "selectHint": "选择一个工作区进行编辑，或新建一个。",
+      "sentToHost": "已发送到主机。主机完成更改后会在这里显示。",
       "setActive": "设为活动",
       "setPrimary": "设为主文件夹",
       "tagsLabel": "标签",

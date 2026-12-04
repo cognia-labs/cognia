@@ -13,6 +13,9 @@ import {
   hostStateIntentRequiresLiveControl,
   hostStateIntentTargetsSessionIndex,
   MAX_FOLDER_NAME_LENGTH,
+  MAX_PROJECT_NAME_LENGTH,
+  MAX_PROJECT_ROOTS,
+  MAX_PROJECT_TAGS,
   MAX_SESSION_SEED_VALUE_LENGTH,
   MAX_FOLDER_REORDER_IDS,
   intentRequiresRuntimeDispatch,
@@ -68,7 +71,8 @@ describe("P5d person partition intent policy", () => {
       "approval.respond",
       "elicitation.respond",
     ]
-    expect(new Set([...allowed, ...execution, "session.workspace"])).toEqual(
+    const workspace = ["session.workspace", "project.update", "project.archive", "project.remove"]
+    expect(new Set([...allowed, ...execution, ...workspace])).toEqual(
       new Set(HOST_STATE_INTENT_KINDS)
     )
     for (const kind of HOST_STATE_INTENT_KINDS) {
@@ -77,10 +81,9 @@ describe("P5d person partition intent policy", () => {
           ? { allowed: true }
           : {
               allowed: false,
-              code:
-                kind === "session.workspace"
-                  ? "workspace_unavailable"
-                  : "execution_isolation_unavailable",
+              code: workspace.includes(kind)
+                ? "workspace_unavailable"
+                : "execution_isolation_unavailable",
             }
       )
     }
@@ -234,6 +237,9 @@ describe("an intent may ask, never assert", () => {
       { kind: "folder.rename", folderId: "f1", name: "Home" },
       { kind: "folder.reorder", projectId: "p1", orderedIds: ["f1"] },
       { kind: "folder.delete", folderId: "f1" },
+      { kind: "project.update", projectId: "p1", changes: { name: "Renamed" } },
+      { kind: "project.archive", projectId: "p1", archived: true },
+      { kind: "project.remove", projectId: "p1", mode: "detach" },
     ] satisfies AllowedHostStateIntent[]) {
       expect(reduceHostStateIntent(running, action(intent))).toBe(running)
     }
@@ -304,6 +310,9 @@ describe("operations", () => {
       "folder.rename",
       "folder.reorder",
       "folder.delete",
+      "project.update",
+      "project.archive",
+      "project.remove",
       "draft.replace",
       "transcript.edit",
       "transcript.truncate",
@@ -968,6 +977,21 @@ describe("wire guards", () => {
     { kind: "folder.reorder", projectId: "p1", orderedIds: [] },
     { kind: "folder.reorder", projectId: "p1", orderedIds: ["f2", "f1"] },
     { kind: "folder.delete", folderId: "f1" },
+    {
+      kind: "project.update",
+      projectId: "p1",
+      changes: {
+        name: "Docs",
+        description: null,
+        customInstructions: "Be brief.",
+        tags: ["a", "b"],
+        defaultCharacterId: null,
+        roots: [{ path: "/srv/docs", label: "docs", isPrimary: true }, { path: "/srv/extra" }],
+      },
+    },
+    { kind: "project.update", projectId: "p1", changes: { tags: null } },
+    { kind: "project.archive", projectId: "p1", archived: false },
+    { kind: "project.remove", projectId: "p1", mode: "delete-data" },
     { kind: "draft.replace", text: "t", attachments: [] },
     { kind: "message.enqueue", messageId: "m", text: "t", attachments: [] },
     {
@@ -1146,6 +1170,37 @@ describe("wire guards", () => {
       },
       { kind: "folder.delete" },
       { kind: "folder.delete", folderId: "f", sessionId: "s" },
+      { kind: "project.update", projectId: "p", changes: {} },
+      { kind: "project.update", projectId: "", changes: { name: "n" } },
+      { kind: "project.update", projectId: "p", changes: { name: "   " } },
+      { kind: "project.update", projectId: "p", changes: { name: null } },
+      {
+        kind: "project.update",
+        projectId: "p",
+        changes: { name: "x".repeat(MAX_PROJECT_NAME_LENGTH + 1) },
+      },
+      { kind: "project.update", projectId: "p", changes: { isArchived: true } },
+      { kind: "project.update", projectId: "p", changes: { terminalConfig: { shell: "sh" } } },
+      { kind: "project.update", projectId: "p", changes: { roots: [{ path: "" }] } },
+      { kind: "project.update", projectId: "p", changes: { roots: [{ path: "/a", env: {} }] } },
+      {
+        kind: "project.update",
+        projectId: "p",
+        changes: {
+          roots: Array.from({ length: MAX_PROJECT_ROOTS + 1 }, (_, i) => ({ path: `/r${i}` })),
+        },
+      },
+      {
+        kind: "project.update",
+        projectId: "p",
+        changes: { tags: Array.from({ length: MAX_PROJECT_TAGS + 1 }, (_, i) => `t${i}`) },
+      },
+      { kind: "project.update", projectId: "p", changes: { tags: [""] } },
+      { kind: "project.update", projectId: "p", changes: { name: "n" }, extra: 1 },
+      { kind: "project.archive", projectId: "p" },
+      { kind: "project.archive", projectId: "p", archived: "yes" },
+      { kind: "project.remove", projectId: "p" },
+      { kind: "project.remove", projectId: "p", mode: "wipe" },
       { kind: "draft.replace", text: "t", attachments: [{ name: "n" }] },
       { kind: "message.enqueue", messageId: "", text: "t", attachments: [] },
       { kind: "turn.steer", text: 1 },
@@ -1600,6 +1655,9 @@ describe("hostStateIntentCapability", () => {
     "folder.rename": "workspace.write",
     "folder.reorder": "workspace.write",
     "folder.delete": "workspace.write",
+    "project.update": "workspace.write",
+    "project.archive": "workspace.write",
+    "project.remove": "host.admin",
     "draft.replace": "workspace.write",
     "message.enqueue": "workspace.write",
     "turn.steer": "workspace.write",
@@ -1626,6 +1684,9 @@ describe("hostStateIntentCapability", () => {
     { kind: "folder.rename", folderId: "f1", name: "Home" },
     { kind: "folder.reorder", projectId: "p1", orderedIds: ["f1"] },
     { kind: "folder.delete", folderId: "f1" },
+    { kind: "project.update", projectId: "p1", changes: { name: "Docs" } },
+    { kind: "project.archive", projectId: "p1", archived: true },
+    { kind: "project.remove", projectId: "p1", mode: "detach" },
     { kind: "draft.replace", text: "t", attachments: [] },
     { kind: "message.enqueue", messageId: "m", text: "t", attachments: [] },
     { kind: "turn.steer", text: "t" },
@@ -1681,6 +1742,8 @@ describe("hostStateIntentCapability", () => {
         "folder.rename",
         "folder.reorder",
         "message.enqueue",
+        "project.archive",
+        "project.update",
         "session.archive",
         "session.folder",
         "session.order",
@@ -1693,6 +1756,21 @@ describe("hostStateIntentCapability", () => {
         "turn.steer",
       ].sort()
     )
+  })
+
+  it("keeps removing a workspace owner-only, while Remote Control may edit or archive it (F13)", () => {
+    const controller = { deviceId: "device-control", grants: ["host.observe", "workspace.write"] }
+    const owner = { deviceId: "device-owner", grants: ["workspace.write", "host.admin"] }
+    const remove = { kind: "project.remove", projectId: "p1", mode: "detach" } as const
+    expect(callerMaySubmitHostStateIntent(controller, remove)).toBe(false)
+    expect(callerMaySubmitHostStateIntent(owner, remove)).toBe(true)
+    expect(
+      callerMaySubmitHostStateIntent(controller, {
+        kind: "project.archive",
+        projectId: "p1",
+        archived: true,
+      })
+    ).toBe(true)
   })
 
   it("keeps deleting a conversation owner-only, while Remote Control may organize it", () => {
@@ -1774,13 +1852,24 @@ describe("hostStateIntentCapability", () => {
 })
 
 describe("hostStateIntentTargetsSessionIndex", () => {
-  it("sends exactly the folder intents to the session index", () => {
+  it("sends exactly the folder and workspace intents to the session index", () => {
     expect(HOST_STATE_INTENT_KINDS.filter(hostStateIntentTargetsSessionIndex)).toEqual([
       "folder.create",
       "folder.rename",
       "folder.reorder",
       "folder.delete",
+      "project.update",
+      "project.archive",
+      "project.remove",
     ])
+  })
+
+  it("refuses a workspace intent that names a session, and accepts it on the index (F13)", () => {
+    const archive = { kind: "project.archive", projectId: "p1", archived: true } as const
+    expect(isHostStateAction(action(archive))).toBe(false)
+    expect(isHostStateAction(action(archive, { channel: INDEX, sessionId: undefined }))).toBe(true)
+    expect(intentRequiresRuntimeDispatch("project.remove")).toBe(false)
+    expect(hostStateIntentRequiresLiveControl("project.remove")).toBe(false)
   })
 
   it("refuses a folder intent that names a session, and accepts it on the index", () => {

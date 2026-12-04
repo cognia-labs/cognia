@@ -52,6 +52,7 @@ import {
   type SessionWriteOperation,
 } from "@/lib/chat/session-write-guard"
 import { hostSessionMoveRejection, planHostSessionMove } from "./host-state-session-move"
+import { validateHostProjectIntent } from "./host-state-project-writes"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
   hostStateBranchRejection,
@@ -1222,7 +1223,8 @@ async function validateBranchEnqueue(
 }
 
 /**
- * Preconditions of the folder intents, which name no session.
+ * Preconditions of the session-index intents (folders and workspaces), which
+ * name no session.
  *
  * A `folder.create` must mint a new id (a second create under the same id is a
  * different folder colliding, not a retry — a retry is the same action id and
@@ -1276,6 +1278,12 @@ async function validateFolderAction(
       }
       return undefined
     }
+    // The workspace intents read the Host's `projects` rows; a busy or locked
+    // conversation is the store's admission when the service carries one out.
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
+      return validateHostProjectIntent(intent)
     default:
       return undefined
   }
@@ -1473,6 +1481,13 @@ async function persistFolderProjection(action: HostStateAction, now: number): Pr
       return
     case "folder.delete":
       await writeFolderDelete(intent.folderId, now)
+      return
+    // Carried out through the project store BEFORE the ledger commit (see
+    // `carryOutProjectIntent` in `host-state-service.ts`); nothing is left
+    // for the ledger transaction to write.
+    case "project.update":
+    case "project.archive":
+    case "project.remove":
       return
     default:
       return

@@ -114,6 +114,28 @@ describe("a Host that understood and refused", () => {
     expect(dispatchDiagnostic).not.toHaveBeenCalled()
   })
 
+  it("says so for a refused workspace write, writing nothing locally (F13)", async () => {
+    for (const intent of [
+      { kind: "project.update", projectId: "p1", changes: { name: "Docs" } },
+      { kind: "project.archive", projectId: "p1", archived: true },
+      { kind: "project.remove", projectId: "p1", mode: "detach" },
+    ] satisfies AllowedHostStateIntent[]) {
+      await settleRejectedHostStateIntent(action(intent), "workspace_busy_session_running")
+    }
+    expect(dispatchDiagnostic).toHaveBeenCalledTimes(3)
+    expect(dispatchDiagnostic.mock.calls.map((call) => call[0].meta.extra.kind)).toEqual([
+      "project.update",
+      "project.archive",
+      "project.remove",
+    ])
+    expect(dispatchDiagnostic.mock.calls[2][0]).toMatchObject({
+      message: "workspace_busy_session_running",
+    })
+    for (const mock of [...Object.values(folders), ...Object.values(sessions)]) {
+      expect(mock).not.toHaveBeenCalled()
+    }
+  })
+
   it("discards the optimistic row of a refused folder create", async () => {
     await settleRejectedHostStateIntent(
       action({ kind: "folder.create", folderId: "f1", projectId: "p1", name: "Work" }),

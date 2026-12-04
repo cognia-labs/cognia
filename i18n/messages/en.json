@@ -1851,8 +1851,6 @@
     "invite": {
       "continue": "Continue",
       "invalid": "That link does not carry a valid invitation token.",
-      "openInApp": "Open in the Cognia app",
-      "openInAppHint": "Opens the app if it is installed on this device. Otherwise, continue here.",
       "received": "Invitation received. Sign in to join.",
       "title": "Invitation"
     },
@@ -31684,17 +31682,6 @@
       "instructionsRow": "Project instructions",
       "issueProjectsRow": "Delivery projects",
       "issuesRow": "Issues",
-      "joinInvitation": {
-        "description": "Paste the invitation link or code someone sent you to join their organization or workspace.",
-        "invalid": "That is not an invitation link or code. Check you copied all of it.",
-        "label": "Invitation link or code",
-        "paste": "Paste",
-        "pasteFailed": "The clipboard could not be read. Paste into the field instead.",
-        "placeholder": "https://…/invite?token=… or the code",
-        "signInNote": "If you are not signed in yet, you will be asked to sign in before you join.",
-        "submit": "Continue"
-      },
-      "joinInvitationRow": "Join with an invitation",
       "logsRow": "Logs",
       "mcpRow": "MCP servers",
       "memoryRow": "Memory",
@@ -77622,6 +77609,7 @@
       "discardDescription": "Your edits to this workspace have not been saved. Switching now throws them away.",
       "discardTitle": "Discard unsaved changes?",
       "empty": "No workspaces yet",
+      "hostNotOffered": "The Host this device is paired with can't change workspaces from here yet. Update it, or make the change on the Host.",
       "instructionsCount": "{count}/{max}",
       "instructionsHint": "Sent with every conversation in this workspace, after the repository's own CLAUDE.md or AGENTS.md.",
       "instructionsLabel": "Workspace instructions",
@@ -77747,6 +77735,7 @@
       "saved": "Workspace saved",
       "searchPlaceholder": "Search workspaces…",
       "selectHint": "Select a workspace to edit, or create a new one.",
+      "sentToHost": "Sent to the Host. It shows here once the Host has made the change.",
       "setActive": "Set active",
       "setPrimary": "Set as primary",
       "tagsLabel": "Tags",

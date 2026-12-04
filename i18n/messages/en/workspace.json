@@ -309,7 +309,9 @@
     },
     "archiveQuestion": "Archive it? Its scheduled tasks, bots and auto-replies stop starting new runs until you restore it. Its conversations are kept.",
     "confirmArchive": "Archive",
-    "cancelArchive": "Cancel"
+    "cancelArchive": "Cancel",
+    "sentToHost": "Sent to the Host. It shows here once the Host has made the change.",
+    "hostNotOffered": "The Host this device is paired with can't change workspaces from here yet. Update it, or make the change on the Host."
   },
   "switcher": {
     "active": "Active workspace: {name}",

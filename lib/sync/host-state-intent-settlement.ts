@@ -11,9 +11,10 @@ import type { HostStateAction } from "@cognia/agent-config-types/host-state"
  * What a paired client does when the Host refuses one of its list intents.
  *
  * The conversation-list intents (`session.pin` / `folder` / `order` /
- * `workspace` / `delete` and the four `folder.*` ones) and a model pick
- * (`session.model`) are routed to the Host instead of being written locally,
- * and every Host of this release knows them. A refusal is the Host's answer:
+ * `workspace` / `delete` and the four `folder.*` ones), a model pick
+ * (`session.model`) and the workspace manager's writes (`project.update` /
+ * `archive` / `remove`) are routed to the Host instead of being written
+ * locally, and every Host of this release knows them. A refusal is the Host's answer:
  * nothing is applied locally, the person is told (a conflict is a race the
  * resync settles, not an answer to report), and the one optimistic write the
  * client made, the row of a `folder.create`, is discarded again so it does
@@ -68,6 +69,11 @@ const ANNOUNCED_REFUSALS: ReadonlySet<HostStateAction["action"]["kind"]> = new S
   "folder.rename",
   "folder.reorder",
   "folder.delete",
+  // The workspace manager's writes make no optimistic row: the Host's answer
+  // reaches the list through `projects` table sync, or is this refusal.
+  "project.update",
+  "project.archive",
+  "project.remove",
 ])
 
 function announceRefusal(action: HostStateAction, rejectionCode: string | undefined): void {
