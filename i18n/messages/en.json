@@ -33228,7 +33228,10 @@
       "yesterday": "Yesterday"
     },
     "center": {
+      "actionAlreadyHandled": "Already handled elsewhere — your choice was not applied.",
+      "actionExpired": "This request expired before your choice arrived.",
       "actionFailed": "Action could not be completed. Try again.",
+      "actionGone": "This item no longer exists.",
       "active": "Inbox",
       "archiveAll": "Archive all",
       "archived": "Archived",
