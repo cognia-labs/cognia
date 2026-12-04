@@ -5,6 +5,12 @@ import { listByStatus } from "@/lib/db/mobile-outbound-queue"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { CROSS_PLATFORM_SETTING_KEYS } from "@cognia/agent-config-types/settings-sync"
+import {
+  deleteTurnCredential,
+  keyIdOfSentinel,
+  sealSyncedTurnServers,
+  type TurnServerWithExpiry,
+} from "@/lib/credentials/turn-credentials"
 import { resolveLocalePreference } from "@/lib/i18n/locale-preference"
 
 import type { SyncCursor, SyncOutcome } from "../types"
@@ -93,34 +99,91 @@ async function applySettingsRows(
   const incoming = rows[0] as unknown as Record<string, unknown> | undefined
   if (!incoming) return
   const db = getDb()
-  // Read and write in one transaction: a local save landing between them used
-  // to be overwritten with the values read before it.
-  const masked = await db.transaction("rw", [db.settings, db.mobileOutboundQueue], async () => {
-    const [current, inFlight] = await Promise.all([
-      db.settings.get("singleton"),
-      inFlightSettingKeys(),
-    ])
-    const merged: Record<string, unknown> = {
-      ...(current ?? { id: "singleton" as const }),
-      id: "singleton",
-      // An incoming host locale is not a manual choice on a fresh phone.
-      languageMode: resolveLocalePreference(current).languageMode,
-    }
-    let held = false
-    for (const key of CROSS_PLATFORM_SETTING_KEYS) {
-      if (!Object.hasOwn(incoming, key)) continue
-      const value = incoming[key]
-      if (inFlight.has(key)) {
-        held = true
-        continue
-      }
-      if (value === null || value === undefined) delete merged[key]
-      else merged[key] = value
-    }
+
+  // F31: seal synced TURN credentials into this device's secure storage BEFORE
+  // opening the Dexie transaction (native keyring IPC must not run inside an
+  // IndexedDB transaction). Dexie stores only `"kr:<keyId>"` sentinels, never
+  // plaintext TURN usernames or passwords.
+  const hasIncomingTurn = Object.hasOwn(incoming, "turnServers")
+  let sealedTurn: {
+    sealed: TurnServerWithExpiry[]
+    mintedKeyIds: string[]
+    obsoleteKeyIds: string[]
+  } | null = null
+  let clearedTurnObsoleteKeys: string[] = []
+  if (hasIncomingTurn) {
+    const currentBefore = await db.settings.get("singleton")
     assertCurrent()
-    await db.settings.put(merged as unknown as AppSettings)
-    return held
-  })
+    const previousTurn = (currentBefore?.turnServers ?? []) as TurnServerWithExpiry[]
+    const rawIncomingTurn = incoming.turnServers
+    if (Array.isArray(rawIncomingTurn) && rawIncomingTurn.length > 0) {
+      sealedTurn = await sealSyncedTurnServers(
+        rawIncomingTurn as TurnServerWithExpiry[],
+        previousTurn
+      )
+      assertCurrent()
+    } else {
+      clearedTurnObsoleteKeys = previousTurn
+        .map((entry) =>
+          keyIdOfSentinel(typeof entry.credential === "string" ? entry.credential : null)
+        )
+        .filter((id): id is string => id !== null)
+    }
+  }
+
+  let masked = false
+  let turnApplied = false
+  try {
+    // Read and write in one transaction: a local save landing between them used
+    // to be overwritten with the values read before it.
+    masked = await db.transaction("rw", [db.settings, db.mobileOutboundQueue], async () => {
+      const [current, inFlight] = await Promise.all([
+        db.settings.get("singleton"),
+        inFlightSettingKeys(),
+      ])
+      const merged: Record<string, unknown> = {
+        ...(current ?? { id: "singleton" as const }),
+        id: "singleton",
+        // An incoming host locale is not a manual choice on a fresh phone.
+        languageMode: resolveLocalePreference(current).languageMode,
+      }
+      let held = false
+      for (const key of CROSS_PLATFORM_SETTING_KEYS) {
+        if (!Object.hasOwn(incoming, key)) continue
+        const value =
+          key === "turnServers" && sealedTurn !== null ? sealedTurn.sealed : incoming[key]
+        if (inFlight.has(key)) {
+          held = true
+          continue
+        }
+        if (key === "turnServers") turnApplied = true
+        if (value === null || value === undefined) delete merged[key]
+        else merged[key] = value
+      }
+      assertCurrent()
+      await db.settings.put(merged as unknown as AppSettings)
+      return held
+    })
+  } catch (err) {
+    if (sealedTurn) {
+      await Promise.all(
+        sealedTurn.mintedKeyIds.map((id) => deleteTurnCredential(id).catch(() => undefined))
+      )
+    }
+    throw err
+  }
+
+  if (turnApplied) {
+    const obsolete = sealedTurn ? sealedTurn.obsoleteKeyIds : clearedTurnObsoleteKeys
+    await Promise.all(obsolete.map((id) => deleteTurnCredential(id).catch(() => undefined)))
+  } else if (sealedTurn) {
+    // `turnServers` was deferred due to an in-flight outbound edit; clean up
+    // freshly minted keys so they don't leak in secure storage.
+    await Promise.all(
+      sealedTurn.mintedKeyIds.map((id) => deleteTurnCredential(id).catch(() => undefined))
+    )
+  }
+
   const at = Number(incoming.updatedAt)
   if (masked && Number.isSafeInteger(at) && at > 0) return { deferred: 1, deferredFrom: at }
 }

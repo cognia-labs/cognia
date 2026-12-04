@@ -244,9 +244,14 @@ export function installDesktopSignalingController(
     if (key && tp) {
       provisioner = startProvisioner({
         provider: tp,
-        onRefresh: (iceServers) => {
+        onRefresh: (iceServers, meta) => {
           if (generation !== providerGeneration || !lastSettings) return
-          publishProvisionedTurnServers(iceServers)
+          publishProvisionedTurnServers(
+            iceServers,
+            Date.now(),
+            meta?.expiresAt ?? null,
+            meta?.expired === true
+          )
           const configureGeneration = ++configurationGeneration
           void pushConfigure(lastSettings, iceServers, configureGeneration).catch((err) => {
             console.warn("desktop-signaling-controller: provisioner re-push failed", err)
@@ -254,7 +259,9 @@ export function installDesktopSignalingController(
         },
       })
       const current = provisioner.current()
-      if (current.length > 0) publishProvisionedTurnServers(current)
+      if (current.length > 0) {
+        publishProvisionedTurnServers(current, Date.now(), provisioner.expiresAt?.() ?? null)
+      }
     }
   }
 

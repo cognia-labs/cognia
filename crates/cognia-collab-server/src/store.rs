@@ -106,6 +106,283 @@ pub struct Workspace {
     pub name: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// F01: `active`, `archived` (read-only) or `retired` (read-only until
+    /// `purge_after`, then purged).
+    pub state: WorkspaceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purge_after: Option<i64>,
+}
+
+/// Where a shared workspace stands (F01). Anything but `active` refuses
+/// writes to its content; its seats can still be removed or left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceState {
+    Active,
+    Archived,
+    Retired,
+}
+
+impl WorkspaceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::Retired => "retired",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw {
+            "active" => Ok(Self::Active),
+            "archived" => Ok(Self::Archived),
+            "retired" => Ok(Self::Retired),
+            other => Err(StoreError::Corrupt(format!("workspace state {other:?}"))),
+        }
+    }
+
+    /// The refusal a write to a workspace in this state gets, if any.
+    pub fn write_refusal(self) -> Option<StoreError> {
+        match self {
+            Self::Active => None,
+            Self::Archived => Some(StoreError::Refused("workspace_archived")),
+            Self::Retired => Some(StoreError::Refused("workspace_retired")),
+        }
+    }
+}
+
+/// How long a retired workspace stays readable before its content is purged.
+pub const RETIRE_GRACE_MS: i64 = 30 * 86_400_000;
+
+/// A rename and/or a state change asked of a workspace (F01).
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceChange {
+    pub name: Option<String>,
+    pub state: Option<WorkspaceState>,
+}
+
+/// F01: apply a change, returning the workspace as it would be and the
+/// audit actions it is. Archive from active; retire from active or archived
+/// (`purge_after` = now + [`RETIRE_GRACE_MS`]); restore from either before
+/// the purge. A rename needs the workspace to end up active: an archived or
+/// retired one is read-only, its name included. An unchanged request is no
+/// action at all.
+pub fn apply_workspace_change(
+    current: &Workspace,
+    change: &WorkspaceChange,
+    now: i64,
+) -> Result<(Workspace, Vec<&'static str>), StoreError> {
+    let mut next = current.clone();
+    let mut actions = Vec::new();
+    if let Some(state) = change.state.filter(|state| *state != current.state) {
+        match (current.state, state) {
+            (WorkspaceState::Active, WorkspaceState::Archived) => {
+                next.archived_at = Some(now);
+                actions.push("workspace.archived");
+            }
+            (WorkspaceState::Active | WorkspaceState::Archived, WorkspaceState::Retired) => {
+                next.retired_at = Some(now);
+                next.purge_after = Some(now + RETIRE_GRACE_MS);
+                actions.push("workspace.retired");
+            }
+            (WorkspaceState::Archived | WorkspaceState::Retired, WorkspaceState::Active) => {
+                next.archived_at = None;
+                next.retired_at = None;
+                next.purge_after = None;
+                actions.push("workspace.restored");
+            }
+            _ => return Err(StoreError::Refused("invalid_transition")),
+        }
+        next.state = state;
+    }
+    if let Some(name) = change.name.as_deref().filter(|name| *name != current.name) {
+        if let Some(refusal) = next.state.write_refusal() {
+            return Err(refusal);
+        }
+        next.name = name.to_owned();
+        actions.push("workspace.renamed");
+    }
+    if !actions.is_empty() {
+        next.updated_at = now;
+    }
+    Ok((next, actions))
+}
+
+/// One audit row for a workspace lifecycle action, filed under the workspace.
+fn workspace_audit_event(
+    previous: Option<&Workspace>,
+    next: &Workspace,
+    action: &str,
+    context: &AuthorizationContext,
+) -> AuthorizationAuditEvent {
+    let mut source = if context.source.is_object() { context.source.clone() } else { serde_json::json!({}) };
+    source["resourceType"] = serde_json::json!("workspace");
+    source["resourceId"] = serde_json::json!(next.id);
+    source["name"] = serde_json::json!(next.name);
+    source["state"] = serde_json::json!(next.state.as_str());
+    if let Some(previous) = previous {
+        source["previousName"] = serde_json::json!(previous.name);
+        source["previousState"] = serde_json::json!(previous.state.as_str());
+    }
+    if let Some(purge_after) = next.purge_after {
+        source["purgeAfter"] = serde_json::json!(purge_after);
+    }
+    AuthorizationAuditEvent {
+        id: format!("aud_{}", uuid::Uuid::new_v4().simple()),
+        org_id: next.org_id.clone(),
+        workspace_id: Some(next.id.clone()),
+        actor_user_id: context.actor_user_id.clone(),
+        target_user_id: None,
+        invitation_id: None,
+        action: action.to_owned(),
+        old_role: None,
+        new_role: None,
+        reason: context.reason.clone(),
+        request_id: context.request_id.clone(),
+        grant_id: context.grant_id.clone(),
+        source,
+        created_at: context.now,
+    }
+}
+
+/// The org owners and admins administer shared workspaces (F01), decided
+/// again on the locked standing.
+fn authorize_workspace_lifecycle(actor_org_role: Option<OrgRole>) -> Result<(), StoreError> {
+    if actor_org_role.is_some_and(OrgRole::can_traverse_workspaces) {
+        Ok(())
+    } else {
+        Err(StoreError::Forbidden)
+    }
+}
+
+/// F01: refuse a write to a workspace that is not active. A workspace the
+/// table does not hold is left to the caller's own lookup.
+fn workspace_refusal(
+    workspaces: &HashMap<(String, String), Workspace>,
+    org_id: &str,
+    workspace_id: &str,
+) -> Result<(), StoreError> {
+    match workspaces
+        .get(&(org_id.to_owned(), workspace_id.to_owned()))
+        .and_then(|workspace| workspace.state.write_refusal())
+    {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
+/// F01: [`workspace_refusal`] for the in-memory tables (the admission
+/// chokepoint of shared chat, canvases and team files uses it).
+pub(crate) fn memory_workspace_writable(
+    tables: &Tables,
+    org_id: &str,
+    workspace_id: &str,
+) -> Result<(), StoreError> {
+    workspace_refusal(&tables.workspaces, org_id, workspace_id)
+}
+
+/// F01: the same in Postgres, under a share lock on the workspace row: a
+/// lifecycle change takes the row for update, so it waits for the writes in
+/// flight, and a write that starts after it commits sees the new state.
+pub(crate) async fn pg_workspace_writable(
+    transaction: &tokio_postgres::Transaction<'_>,
+    org_id: &str,
+    workspace_id: &str,
+) -> Result<(), StoreError> {
+    let Some(row) = transaction
+        .query_opt(
+            "SELECT state FROM workspaces WHERE org_id = $1 AND id = $2 FOR SHARE",
+            &[&org_id, &workspace_id],
+        )
+        .await
+        .map_err(|error| StoreError::Database(error.to_string()))?
+    else {
+        return Ok(());
+    };
+    match WorkspaceState::parse(row.get::<_, &str>("state"))?.write_refusal() {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
+/// The audit context of the purge sweeper: nobody acted, the grace ran out.
+fn workspace_purge_context(now: i64) -> AuthorizationContext {
+    AuthorizationContext {
+        actor_user_id: "system".to_owned(),
+        reason: Some("retirement grace period ended".to_owned()),
+        request_id: None,
+        grant_id: None,
+        source: serde_json::json!({"kind": "workspace_purge"}),
+        now,
+    }
+}
+
+/// F01: what the Postgres cascade from a purged workspace does, for the
+/// in-memory tables. Returns the users whose seat went.
+fn memory_purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str, now: i64) -> Vec<String> {
+    let in_workspace = |org: &str, workspace: &str| org == org_id && workspace == workspace_id;
+    let sessions: Vec<String> = tables
+        .chat
+        .sessions
+        .values()
+        .filter(|session| in_workspace(&session.org_id, &session.workspace_id))
+        .map(|session| session.id.clone())
+        .collect();
+    for session in sessions {
+        crate::chat_store::memory_drop_session(tables, &session, now);
+    }
+    tables
+        .canvas
+        .retain(|_, document| !in_workspace(&document.record.org_id, &document.record.workspace_id));
+    crate::team_files_store::purge_workspace(tables, org_id, workspace_id, now);
+    crate::object_layer::memory::purge_workspace(tables, org_id, workspace_id, now);
+    let issues: Vec<String> = tables
+        .issues
+        .values()
+        .filter(|issue| in_workspace(&issue.org_id, &issue.workspace_id))
+        .map(|issue| issue.id.clone())
+        .collect();
+    for issue in &issues {
+        tables.issues.remove(issue);
+        tables.issue_field_revisions.remove(issue);
+    }
+    tables
+        .events
+        .retain(|(org, event)| !(org == org_id && issues.contains(&event.issue_id)));
+    let plans: Vec<String> = tables
+        .plans
+        .values()
+        .filter(|plan| in_workspace(&plan.org_id, &plan.workspace_id))
+        .map(|plan| plan.id.clone())
+        .collect();
+    for plan in &plans {
+        tables.plans.remove(plan);
+        tables.plan_field_revisions.remove(plan);
+    }
+    tables.runs.retain(|_, run| {
+        !(in_workspace(&run.org_id, &run.workspace_id)
+            || (run.org_id == org_id && run.plan_id.as_ref().is_some_and(|plan| plans.contains(plan))))
+    });
+    tables.invitations.retain(|_, (_, invitation)| {
+        !(invitation.org_id == org_id && invitation.workspace_id.as_deref() == Some(workspace_id))
+    });
+    let mut seats: Vec<String> = tables
+        .workspace_memberships
+        .keys()
+        .filter(|(org, workspace, _)| in_workspace(org, workspace))
+        .map(|(_, _, user)| user.clone())
+        .collect();
+    seats.sort();
+    tables
+        .workspace_memberships
+        .retain(|(org, workspace, _), _| !in_workspace(org, workspace));
+    tables.seat_expiry.retain(|(org, workspace, _), _| !in_workspace(org, workspace));
+    tables.workspaces.remove(&(org_id.to_owned(), workspace_id.to_owned()));
+    seats
 }
 
 /// One person's seat in a workspace, as the roster reports it.
@@ -1205,6 +1482,39 @@ pub trait Store: Send + Sync {
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError>;
 
+    /// F01: create a shared workspace. The org's owners and admins only;
+    /// `Conflict` when the id is taken.
+    async fn create_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        name: &str,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError>;
+
+    /// F01: rename, archive, restore or retire ([`apply_workspace_change`]).
+    /// The org's owners and admins only.
+    async fn change_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        change: WorkspaceChange,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError>;
+
+    /// F01: the workspace's state, `None` when it does not exist.
+    async fn workspace_state(&self, org_id: &str, workspace_id: &str) -> Result<Option<WorkspaceState>, StoreError>;
+
+    /// F01: retired workspaces whose grace has passed, across orgs.
+    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError>;
+
+    /// F01: purge a retired workspace whose grace has passed: its shared
+    /// conversations, canvases, team files (bytes queued for reclaim),
+    /// issues, plans, runs, invitations and seats, with a standing change
+    /// per seat and a `workspace.purged` audit row. Returns the users whose
+    /// seat went; `None` when it was restored meanwhile or is not due.
+    async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError>;
+
     /// F06: give a seat an end, move it, or clear it (`None`). Judged like
     /// any change to that seat: `workspace.members.manage`, and only org
     /// managers touch a maintainer's seat.
@@ -1532,6 +1842,10 @@ impl InMemoryStore {
                 name: name.to_owned(),
                 created_at: 0,
                 updated_at: 0,
+                state: WorkspaceState::Active,
+                archived_at: None,
+                retired_at: None,
+                purge_after: None,
             },
         );
     }
@@ -2692,6 +3006,121 @@ impl Store for InMemoryStore {
         Ok(affected)
     }
 
+    async fn create_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        name: &str,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError> {
+        let mut tables = self.tables.write();
+        let actor = tables
+            .org_memberships
+            .get(&(org_id.to_owned(), context.actor_user_id.clone()))
+            .copied();
+        authorize_workspace_lifecycle(actor)?;
+        let key = (org_id.to_owned(), workspace_id.to_owned());
+        if tables.workspaces.contains_key(&key) {
+            return Err(StoreError::Refused("workspace_exists"));
+        }
+        let workspace = Workspace {
+            id: workspace_id.to_owned(),
+            org_id: org_id.to_owned(),
+            name: name.to_owned(),
+            created_at: context.now,
+            updated_at: context.now,
+            state: WorkspaceState::Active,
+            archived_at: None,
+            retired_at: None,
+            purge_after: None,
+        };
+        tables.workspaces.insert(key, workspace.clone());
+        tables
+            .authorization_audit
+            .push(workspace_audit_event(None, &workspace, "workspace.created", &context));
+        Ok(workspace)
+    }
+
+    async fn change_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        change: WorkspaceChange,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError> {
+        let mut tables = self.tables.write();
+        let actor = tables
+            .org_memberships
+            .get(&(org_id.to_owned(), context.actor_user_id.clone()))
+            .copied();
+        authorize_workspace_lifecycle(actor)?;
+        let key = (org_id.to_owned(), workspace_id.to_owned());
+        let current = tables.workspaces.get(&key).cloned().ok_or(StoreError::NotFound)?;
+        let (next, actions) = apply_workspace_change(&current, &change, context.now)?;
+        if actions.is_empty() {
+            return Ok(current);
+        }
+        tables.workspaces.insert(key, next.clone());
+        for action in actions {
+            tables
+                .authorization_audit
+                .push(workspace_audit_event(Some(&current), &next, action, &context));
+        }
+        Ok(next)
+    }
+
+    async fn workspace_state(&self, org_id: &str, workspace_id: &str) -> Result<Option<WorkspaceState>, StoreError> {
+        Ok(self
+            .tables
+            .read()
+            .workspaces
+            .get(&(org_id.to_owned(), workspace_id.to_owned()))
+            .map(|workspace| workspace.state))
+    }
+
+    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError> {
+        let tables = self.tables.read();
+        let mut due: Vec<(i64, String, String)> = tables
+            .workspaces
+            .values()
+            .filter(|workspace| workspace.state == WorkspaceState::Retired)
+            .filter_map(|workspace| {
+                workspace
+                    .purge_after
+                    .filter(|at| *at <= now)
+                    .map(|at| (at, workspace.org_id.clone(), workspace.id.clone()))
+            })
+            .collect();
+        due.sort();
+        Ok(due.into_iter().take(limit).map(|(_, org, id)| (org, id)).collect())
+    }
+
+    async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError> {
+        let mut tables = self.tables.write();
+        let tables = &mut *tables;
+        let Some(workspace) = tables
+            .workspaces
+            .get(&(org_id.to_owned(), workspace_id.to_owned()))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if workspace.state != WorkspaceState::Retired || workspace.purge_after.is_none_or(|at| at > now) {
+            return Ok(None);
+        }
+        let seats = memory_purge_workspace(tables, org_id, workspace_id, now);
+        for user in &seats {
+            tables.standing.record(org_id, Some(user), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, now);
+        }
+        tables.authorization_audit.push(workspace_audit_event(
+            Some(&workspace),
+            &workspace,
+            "workspace.purged",
+            &workspace_purge_context(now),
+        ));
+        Ok(Some(seats))
+    }
+
     async fn set_workspace_seat_expiry(
         &self,
         org_id: &str,
@@ -3611,6 +4040,11 @@ impl PgStore {
                 "../migrations/0027_targeted_invitations_and_seat_expiry.sql"
             ))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0028_shared_workspace_lifecycle.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -4146,6 +4580,23 @@ async fn replace_run_artifacts(
     Ok(())
 }
 
+const WORKSPACE_COLUMNS: &str =
+    "id, org_id, name, created_at, updated_at, state, archived_at, retired_at, purge_after";
+
+fn workspace_from_row(row: &tokio_postgres::Row) -> Result<Workspace, StoreError> {
+    Ok(Workspace {
+        id: row.get("id"),
+        org_id: row.get("org_id"),
+        name: row.get("name"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        state: WorkspaceState::parse(row.get::<_, &str>("state"))?,
+        archived_at: row.get("archived_at"),
+        retired_at: row.get("retired_at"),
+        purge_after: row.get("purge_after"),
+    })
+}
+
 const INVITATION_COLUMNS: &str = "id, org_id, workspace_id, org_role, workspace_role, \
     created_by, expires_at, redeemed_at, redeemed_by, revoked_at, created_at, \
     recipient_email, seat_expires_at";
@@ -4575,23 +5026,16 @@ impl Store for PgStore {
         // traversing caller and the one narrowed to their own workspaces.
         let rows = transaction
             .query(
-                "SELECT id, org_id, name, created_at, updated_at FROM workspaces \
-                 WHERE org_id = $1 AND ($2::text[] IS NULL OR id = ANY($2)) \
-                 ORDER BY name, id",
+                &format!(
+                    "SELECT {WORKSPACE_COLUMNS} FROM workspaces \
+                     WHERE org_id = $1 AND ($2::text[] IS NULL OR id = ANY($2)) \
+                     ORDER BY name, id"
+                ),
                 &[&org_id, &visible],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        Ok(rows
-            .iter()
-            .map(|row| Workspace {
-                id: row.get("id"),
-                org_id: row.get("org_id"),
-                name: row.get("name"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
-            })
-            .collect())
+        rows.iter().map(workspace_from_row).collect()
     }
 
     async fn list_workspace_members(
@@ -5619,6 +6063,211 @@ impl Store for PgStore {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         Ok(affected)
+    }
+
+    async fn create_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        name: &str,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let actor = context.actor_user_id.as_str();
+        let org_rows = pg_lock_org_memberships(&transaction, org_id, &[actor]).await?;
+        authorize_workspace_lifecycle(locked_org_role(&org_rows, actor)?)?;
+        let Some(row) = transaction
+            .query_opt(
+                &format!(
+                    "INSERT INTO workspaces (id, org_id, name, created_at, updated_at, state) \
+                     VALUES ($1, $2, $3, $4, $4, 'active') \
+                     ON CONFLICT (org_id, id) DO NOTHING \
+                     RETURNING {WORKSPACE_COLUMNS}"
+                ),
+                &[&workspace_id, &org_id, &name, &context.now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+        else {
+            return Err(StoreError::Refused("workspace_exists"));
+        };
+        let workspace = workspace_from_row(&row)?;
+        insert_authorization_audit(
+            &transaction,
+            &workspace_audit_event(None, &workspace, "workspace.created", &context),
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(workspace)
+    }
+
+    async fn change_workspace(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        change: WorkspaceChange,
+        context: AuthorizationContext,
+    ) -> Result<Workspace, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let actor = context.actor_user_id.as_str();
+        let org_rows = pg_lock_org_memberships(&transaction, org_id, &[actor]).await?;
+        authorize_workspace_lifecycle(locked_org_role(&org_rows, actor)?)?;
+        // FOR UPDATE waits for every write holding the row FOR SHARE
+        // (`pg_workspace_writable`): an archive commits after them, never
+        // between a write's check and its commit.
+        let current = transaction
+            .query_opt(
+                &format!(
+                    "SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE org_id = $1 AND id = $2 FOR UPDATE"
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .ok_or(StoreError::NotFound)?;
+        let current = workspace_from_row(&current)?;
+        let (next, actions) = apply_workspace_change(&current, &change, context.now)?;
+        if actions.is_empty() {
+            return Ok(current);
+        }
+        transaction
+            .execute(
+                "UPDATE workspaces SET name = $3, state = $4, archived_at = $5, retired_at = $6, \
+                   purge_after = $7, updated_at = $8 \
+                 WHERE org_id = $1 AND id = $2",
+                &[
+                    &org_id,
+                    &workspace_id,
+                    &next.name,
+                    &next.state.as_str(),
+                    &next.archived_at,
+                    &next.retired_at,
+                    &next.purge_after,
+                    &next.updated_at,
+                ],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        for action in actions {
+            insert_authorization_audit(
+                &transaction,
+                &workspace_audit_event(Some(&current), &next, action, &context),
+            )
+            .await?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(next)
+    }
+
+    async fn workspace_state(&self, org_id: &str, workspace_id: &str) -> Result<Option<WorkspaceState>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let row = transaction
+            .query_opt(
+                "SELECT state FROM workspaces WHERE org_id = $1 AND id = $2",
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        row.map(|row| WorkspaceState::parse(row.get::<_, &str>("state"))).transpose()
+    }
+
+    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError> {
+        let mut client = self.client().await?;
+        // The read-only finder policy of migration 0028: retired workspaces
+        // across orgs. Each purge is a tenant-scoped transaction.
+        let transaction = self
+            .settings_scoped(&mut client, &[("app.workspace_purge_sweep", "find")])
+            .await?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = transaction
+            .query(
+                "SELECT org_id, id FROM workspaces \
+                 WHERE state = 'retired' AND purge_after <= $1 \
+                 ORDER BY purge_after, org_id, id LIMIT $2",
+                &[&now, &limit],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(rows.iter().map(|row| (row.get("org_id"), row.get("id"))).collect())
+    }
+
+    async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        // The membership lock order first: the cascade deletes seats.
+        pg_lock_org_memberships(&transaction, org_id, &[]).await?;
+        let Some(row) = transaction
+            .query_opt(
+                &format!(
+                    "SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE org_id = $1 AND id = $2 FOR UPDATE"
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let workspace = workspace_from_row(&row)?;
+        // Still retired and due under the lock: a restore that won keeps it.
+        if workspace.state != WorkspaceState::Retired || workspace.purge_after.is_none_or(|at| at > now) {
+            return Ok(None);
+        }
+        let seats: Vec<String> = transaction
+            .query(
+                "SELECT user_id FROM workspace_memberships \
+                 WHERE org_id = $1 AND workspace_id = $2 ORDER BY user_id FOR UPDATE",
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .iter()
+            .map(|row| row.get("user_id"))
+            .collect();
+        // Canvases and notifications name the workspace without a foreign
+        // key; everything else (seats, invitations, issues, plans, runs,
+        // shared conversations, team files, objects) goes with the row, and
+        // migration 0021's triggers queue the bytes for reclaim.
+        for statement in [
+            "DELETE FROM canvas_documents WHERE org_id = $1 AND workspace_id = $2",
+            "DELETE FROM collab_notifications WHERE org_id = $1 AND workspace_id = $2",
+            "DELETE FROM workspaces WHERE org_id = $1 AND id = $2",
+        ] {
+            transaction
+                .execute(statement, &[&org_id, &workspace_id])
+                .await
+                .map_err(|error| StoreError::Database(error.to_string()))?;
+        }
+        for user in &seats {
+            crate::standing::pg_record(&transaction, org_id, Some(user), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, now).await?;
+        }
+        insert_authorization_audit(
+            &transaction,
+            &workspace_audit_event(Some(&workspace), &workspace, "workspace.purged", &workspace_purge_context(now)),
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(Some(seats))
     }
 
     async fn set_workspace_seat_expiry(

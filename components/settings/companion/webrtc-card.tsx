@@ -144,6 +144,10 @@ export function WebRtcCard() {
   // credentials, so a save reuses the keyring entry of an unchanged line
   // instead of minting a new one each time.
   const [storedTurn, setStoredTurn] = useState<StoredTurnCredential[]>([])
+  const [savedProviderRef, setSavedProviderRef] = useState<{
+    kind: TurnProviderKind
+    ref: string
+  }>({ kind: "none", ref: "" })
 
   // Hydrate from Dexie on mount.
   useEffect(() => {
@@ -161,6 +165,7 @@ export function WebRtcCard() {
         if (cancelled) return
         setStoredTurn(storedTurnCredentials(s.turnServers ?? [], displayTurn))
         const tp = s.turnProvider ?? DEFAULT_TURN_PROVIDER
+        setSavedProviderRef({ kind: tp.kind, ref: tp.secretRef ?? "" })
         setForm({
           enabled: s.webrtcEnabled ?? true,
           signalingUrl: s.signalingUrl ?? DEFAULT_SIGNALING_URL,
@@ -245,6 +250,11 @@ export function WebRtcCard() {
             : t("invalidTurnServer", { value: bad.value })
         )
       }
+      // F32: never silently drop malformed lines and delete their stored
+      // keyring entries; block the save until invalid lines are fixed/removed.
+      if (invalidIce.length > 0 || invalidTurn.length > 0) {
+        return
+      }
 
       // The keyring entries the stored config references right now. A save
       // writes its new secrets first and commits settings second; only once
@@ -296,6 +306,10 @@ export function WebRtcCard() {
       setStoredTurn(committed.stored)
       // Clear the just-saved token from form state and reflect the stored
       // sentinel so the input shows the "token stored" placeholder.
+      setSavedProviderRef({
+        kind: committed.turnProvider.kind,
+        ref: committed.nextSecretRef,
+      })
       setForm((prev) => ({
         ...prev,
         turnProviderToken: "",
@@ -420,12 +434,21 @@ export function WebRtcCard() {
         <NativeSelect
           id="webrtc-turn-provider"
           value={form.turnProviderKind}
-          onChange={(e) =>
+          onChange={(e) => {
+            const nextKind = e.target.value as TurnProviderKind
             setForm((prev) => ({
               ...prev,
-              turnProviderKind: e.target.value as TurnProviderKind,
+              turnProviderKind: nextKind,
+              // F25: never carry a previous vendor's secret ref or typed token
+              // across a provider switch; restore the saved ref only if the
+              // user returns to the already-saved vendor before saving.
+              turnProviderToken: "",
+              turnProviderSecretRef:
+                nextKind !== "none" && nextKind === savedProviderRef.kind
+                  ? savedProviderRef.ref
+                  : "",
             }))
-          }
+          }}
           disabled={busy || hydrating}
           className="text-xs"
           wrapperClassName="w-full"

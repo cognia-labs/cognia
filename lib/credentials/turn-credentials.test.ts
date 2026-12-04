@@ -11,6 +11,7 @@ import {
   loadTurnCredential,
   resolveTurnServerCredentials,
   saveTurnCredential,
+  sealSyncedTurnServers,
   deleteTurnCredential,
 } from "./turn-credentials"
 
@@ -258,5 +259,43 @@ describe("CapacitorSecureStore package name", () => {
       else (window as { Capacitor?: unknown }).Capacitor = realCap
       __setTurnCredentialBackend(null)
     }
+  })
+})
+
+describe("F26/F31: sealing synced TURN credentials and enforcing expiry", () => {
+  it("seals plaintext synced credentials into secure storage and replaces them with kr: sentinels (F31)", async () => {
+    const { sealed, obsoleteKeyIds } = await sealSyncedTurnServers([
+      { urls: "turn:relay.example:3478", username: "sync-u", credential: "sync-pass" },
+    ])
+    expect(obsoleteKeyIds).toEqual([])
+    expect(sealed).toHaveLength(1)
+    expect(sealed[0].username).toBeUndefined()
+    expect(isKeyringSentinel(String(sealed[0].credential))).toBe(true)
+    expect(JSON.stringify(sealed)).not.toContain("sync-pass")
+    expect(JSON.stringify(sealed)).not.toContain("sync-u")
+
+    const resolved = await resolveTurnServerCredentials(sealed)
+    expect(resolved).toEqual([
+      { urls: "turn:relay.example:3478", username: "sync-u", credential: "sync-pass" },
+    ])
+  })
+
+  it("drops ephemeral TURN entries whose expiresAt has passed (F26)", async () => {
+    const { sealed } = await sealSyncedTurnServers([
+      {
+        urls: "turn:expired.example:3478",
+        username: "u1",
+        credential: "p1",
+        expiresAt: 5_000,
+      },
+      {
+        urls: "turn:live.example:3478",
+        username: "u2",
+        credential: "p2",
+        expiresAt: 15_000,
+      },
+    ])
+    const resolved = await resolveTurnServerCredentials(sealed, 10_000)
+    expect(resolved).toEqual([{ urls: "turn:live.example:3478", username: "u2", credential: "p2" }])
   })
 })

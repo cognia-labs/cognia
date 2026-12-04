@@ -1728,8 +1728,15 @@ async function readSettingsDelta(since: number): Promise<SyncDelta<unknown>> {
     provisionedTurn.updatedAt
   )
   if (since === 0 || updatedAt > since) {
+    const stampedProvisioned =
+      provisionedTurn.expiresAt !== null
+        ? provisionedTurn.servers.map((server) => ({
+            ...server,
+            expiresAt: provisionedTurn.expiresAt,
+          }))
+        : provisionedTurn.servers
     return {
-      rows: [await projectMirroredSettings(row, provisionedTurn.servers, updatedAt)],
+      rows: [await projectMirroredSettings(row, stampedProvisioned, updatedAt)],
       deleted_ids: [],
       next_since: updatedAt > 0 ? updatedAt : Date.now(),
     }

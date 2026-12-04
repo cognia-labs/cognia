@@ -315,3 +315,53 @@ it("rejects cancellation after asynchronous merge preparation", async () => {
     write.mockRestore()
   }
 })
+
+it("seals synced TURN credentials into secure storage instead of writing plaintext into Dexie (F31)", async () => {
+  const { __setTurnCredentialBackend, isKeyringSentinel, resolveTurnServerCredentials } =
+    await import("@/lib/credentials/turn-credentials")
+  const stored = new Map<string, { username: string; credential: string }>()
+  __setTurnCredentialBackend({
+    save: async (k, v) => void stored.set(k, { ...v }),
+    load: async (k) => (stored.has(k) ? { ...stored.get(k)! } : null),
+    delete: async (k) => void stored.delete(k),
+  })
+  try {
+    const outcome = await syncAppSettings(
+      makeTransport({
+        rows: [
+          {
+            id: "singleton",
+            updatedAt: 42,
+            turnServers: [
+              {
+                urls: "turn:relay.example:3478",
+                username: "desktop-user",
+                credential: "desktop-secret-turn-pass",
+              },
+            ],
+          } as never,
+        ],
+        deleted_ids: [],
+        next_since: 42,
+      }),
+      { since: 0 }
+    )
+    expect(outcome.ok).toBe(true)
+    const rawRow = await getDb().settings.get("singleton")
+    expect(JSON.stringify(rawRow)).not.toContain("desktop-secret-turn-pass")
+    expect(JSON.stringify(rawRow)).not.toContain("desktop-user")
+    expect(rawRow?.turnServers).toHaveLength(1)
+    expect(isKeyringSentinel(String(rawRow?.turnServers?.[0]?.credential))).toBe(true)
+
+    const resolved = await resolveTurnServerCredentials(rawRow!.turnServers!)
+    expect(resolved).toEqual([
+      {
+        urls: "turn:relay.example:3478",
+        username: "desktop-user",
+        credential: "desktop-secret-turn-pass",
+      },
+    ])
+  } finally {
+    __setTurnCredentialBackend(null)
+  }
+})

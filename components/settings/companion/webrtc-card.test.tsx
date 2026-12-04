@@ -50,7 +50,13 @@ import { saveSettings, getSettings } from "@/lib/db/settings"
 // make one save fail after the card has written its keyring entries.
 jest.mock("@/lib/db/settings", () => {
   const actual = jest.requireActual("@/lib/db/settings")
-  return { ...actual, saveSettings: jest.fn(actual.saveSettings) }
+  const saveSettingsMock = jest.fn((...args: unknown[]) => actual.saveSettings(...args))
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === "saveSettings") return saveSettingsMock
+      return Reflect.get(target, prop, receiver)
+    },
+  })
 })
 
 jest.mock("sonner", () => ({
@@ -663,7 +669,7 @@ describe("WebRtcCard — TURN credential keyring", () => {
     ])
   })
 
-  it("keeps a TURN line typed in the STUN field out of Dexie and out of the toast", async () => {
+  it("refuses to save when a TURN line is typed in the STUN field and keeps credentials out of Dexie and toast (F32)", async () => {
     const { toast } = await import("sonner")
     renderCard()
     const ice = await screen.findByLabelText(/STUN servers/i)
@@ -671,10 +677,10 @@ describe("WebRtcCard — TURN credential keyring", () => {
     await userEvent.clear(ice)
     await userEvent.type(ice, "stun:a.example:3478\nturn:turn.example.com:3478|alice|s3cret")
     await userEvent.click(screen.getByTestId("webrtc-save"))
-    await waitFor(() => expect(toast.success).toHaveBeenCalled())
+    await waitFor(() => expect(toast.warning).toHaveBeenCalled())
+    expect(toast.success).not.toHaveBeenCalled()
 
     const stored = await getSettings()
-    expect(stored.iceServers).toEqual([{ urls: "stun:a.example:3478" }])
     expect(JSON.stringify(stored)).not.toContain("s3cret")
     const warnings = (toast.warning as jest.Mock).mock.calls.map((c) => String(c[0]))
     expect(warnings).toEqual([
@@ -682,9 +688,14 @@ describe("WebRtcCard — TURN credential keyring", () => {
     ])
   })
 
-  // Regression (R6): the invalid-line toast echoed the raw line.
-  it("never echoes a credential from an invalid line", async () => {
+  // Regression (R6 + F32): invalid lines block saving so working TURN config
+  // and its keyring secret are never deleted, and credentials are never echoed.
+  it("never echoes a credential from an invalid line and preserves existing TURN config and keyring (F32)", async () => {
     const { toast } = await import("sonner")
+    await turnStore.save("existing-key", { username: "alice", credential: "live-secret" })
+    await saveSettings({
+      turnServers: [{ urls: "turn:turn.example.com:3478", credential: "kr:existing-key" }],
+    })
     renderCard()
     const ta = await screen.findByLabelText(/TURN servers/i)
     await waitFor(() => expect(ta).toBeEnabled())
@@ -692,10 +703,53 @@ describe("WebRtcCard — TURN credential keyring", () => {
     await userEvent.type(ta, "turn:turn.example.com:70000|alice|s3cret")
     await userEvent.click(screen.getByTestId("webrtc-save"))
     await waitFor(() => expect(toast.warning).toHaveBeenCalled())
+    expect(toast.success).not.toHaveBeenCalled()
     const text = (toast.warning as jest.Mock).mock.calls.map((c) => String(c[0])).join("\n")
     expect(text).toContain("turn:turn.example.com:70000|•••")
     expect(text).not.toContain("alice")
     expect(text).not.toContain("s3cret")
+    // Existing stored TURN config and keyring entry must remain intact.
+    expect((await getSettings()).turnServers).toEqual([
+      { urls: "turn:turn.example.com:3478", credential: "kr:existing-key" },
+    ])
+    expect(turnStore.map.get("existing-key")).toEqual({
+      username: "alice",
+      credential: "live-secret",
+    })
+  })
+
+  it("clears the previous vendor's secretRef and pending token when switching TURN provider kind (F25)", async () => {
+    await saveSettings({
+      turnProvider: {
+        kind: "cloudflare-calls",
+        cloudflareKeyId: "cf-key-id",
+        secretRef: "kr:cf-secret-ref",
+      },
+    })
+    renderCard()
+    const select = await screen.findByTestId("webrtc-turn-provider-kind")
+    await waitFor(() => expect(select).toBeEnabled())
+    expect(screen.getByTestId("webrtc-turn-token")).toHaveAttribute(
+      "placeholder",
+      expect.stringMatching(/stored/i)
+    )
+
+    // Type a pending token for Cloudflare, then switch to Twilio: both the
+    // typed token and Cloudflare's stored secretRef must clear immediately.
+    await userEvent.type(screen.getByTestId("webrtc-turn-token"), "cf-draft-token")
+    await userEvent.click(select)
+    await userEvent.click(await screen.findByRole("option", { name: /Twilio/i }))
+    expect(screen.getByTestId("webrtc-turn-token")).toHaveValue("")
+    expect(screen.getByTestId("webrtc-turn-token")).not.toHaveAttribute(
+      "placeholder",
+      expect.stringMatching(/stored/i)
+    )
+    await userEvent.click(screen.getByTestId("webrtc-save"))
+    await waitFor(async () => {
+      const stored = await getSettings()
+      expect(stored.turnProvider?.kind).toBe("twilio")
+      expect(stored.turnProvider?.secretRef).toBeUndefined()
+    })
   })
 })
 

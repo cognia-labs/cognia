@@ -158,26 +158,39 @@ class CapacitorSecureStore implements TurnCredentialStore {
 // Backend: web / dev fallback (in-memory)
 // ---------------------------------------------------------------------------
 
-class InMemoryStore implements TurnCredentialStore {
-  private readonly store = new Map<string, TurnCredentialValue>()
-  private warned = false
-  private warn(): void {
-    if (this.warned) return
-    this.warned = true
-    console.warn(
-      "[turn-credentials] No OS keyring available — TURN credentials are kept in process memory only. " +
-        "This path is intended for local development; deploy to Tauri or Capacitor for real persistence."
+class WebKeyringTurnStore implements TurnCredentialStore {
+  private storePromise: Promise<import("@/lib/credentials/keyring-store").KeyringStore> | null =
+    null
+  private getStore() {
+    this.storePromise ??= import("@/lib/credentials/keyring-store").then((m) =>
+      m.createKeyringStore(KEYRING_NAMESPACE)
     )
+    return this.storePromise
   }
   async save(keyId: string, value: TurnCredentialValue): Promise<void> {
-    this.warn()
-    this.store.set(keyId, { ...value })
+    const store = await this.getStore()
+    await store.save(
+      keyId,
+      JSON.stringify({ username: value.username, credential: value.credential })
+    )
   }
   async load(keyId: string): Promise<TurnCredentialValue | null> {
-    return this.store.get(keyId) ? { ...this.store.get(keyId)! } : null
+    const store = await this.getStore()
+    const raw = await store.load(keyId)
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw) as Partial<TurnCredentialValue>
+      if (typeof parsed.username === "string" && typeof parsed.credential === "string") {
+        return { username: parsed.username, credential: parsed.credential }
+      }
+    } catch {
+      // Malformed payload
+    }
+    return null
   }
   async delete(keyId: string): Promise<void> {
-    this.store.delete(keyId)
+    const store = await this.getStore()
+    await store.delete(keyId)
   }
 }
 
@@ -194,7 +207,7 @@ function pickBackend(): TurnCredentialStore {
   } else if (isCapacitor()) {
     backend = new CapacitorSecureStore()
   } else {
-    backend = new InMemoryStore()
+    backend = new WebKeyringTurnStore()
   }
   return backend
 }
@@ -256,14 +269,99 @@ export function keyIdOfSentinel(credential: string | undefined | null): string |
  *  entry has its credential resolved to the real value. Used by the
  *  desktop / mobile controllers right before they hand the patch to
  *  the Rust side or assign to `RTCConfiguration`. */
+/** TURN server entry optionally carrying an ephemeral expiry timestamp (F26). */
+export type TurnServerWithExpiry = RTCIceServer & { expiresAt?: number }
+
+/**
+ * Seal incoming synced TURN credentials into this device's secure storage
+ * before persisting `settings.turnServers` into Dexie (F31).
+ *
+ * Plaintext `username` + `credential` pairs are written to the local secure
+ * backend (Keychain/Keystore on Capacitor, OS keyring on Tauri, account-bound
+ * BrowserVaultStore on Web) and replaced in Dexie by `"kr:<keyId>"` sentinels.
+ * Returns the Dexie-safe list plus `mintedKeyIds` (to roll back if Dexie write
+ * fails) and `obsoleteKeyIds` (previous synced keys to delete after commit).
+ */
+export async function sealSyncedTurnServers(
+  incoming: readonly TurnServerWithExpiry[],
+  previous?: readonly TurnServerWithExpiry[]
+): Promise<{
+  sealed: TurnServerWithExpiry[]
+  mintedKeyIds: string[]
+  obsoleteKeyIds: string[]
+}> {
+  const prevKeys = new Set<string>()
+  for (const entry of previous ?? []) {
+    const keyId = keyIdOfSentinel(typeof entry.credential === "string" ? entry.credential : null)
+    if (keyId) prevKeys.add(keyId)
+  }
+
+  const sealed: TurnServerWithExpiry[] = []
+  const mintedKeyIds: string[] = []
+  const keptKeys = new Set<string>()
+  try {
+    for (const server of incoming) {
+      const expiresAt =
+        typeof server.expiresAt === "number" && Number.isFinite(server.expiresAt)
+          ? server.expiresAt
+          : undefined
+      const credRaw = typeof server.credential === "string" ? server.credential : undefined
+      if (!credRaw) {
+        sealed.push({
+          urls: server.urls,
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        })
+        continue
+      }
+      const existingKeyId = keyIdOfSentinel(credRaw)
+      if (existingKeyId) {
+        keptKeys.add(existingKeyId)
+        sealed.push({
+          urls: server.urls,
+          credential: credRaw,
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        })
+        continue
+      }
+      const keyId = freshCredentialKeyId()
+      await saveTurnCredential(keyId, {
+        username: typeof server.username === "string" ? server.username : "",
+        credential: credRaw,
+      })
+      mintedKeyIds.push(keyId)
+      keptKeys.add(keyId)
+      sealed.push({
+        urls: server.urls,
+        credential: `${KEYRING_CREDENTIAL_PREFIX}${keyId}`,
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+      })
+    }
+  } catch (err) {
+    await Promise.all(mintedKeyIds.map((id) => deleteTurnCredential(id).catch(() => undefined)))
+    throw err
+  }
+  const obsoleteKeyIds = [...prevKeys].filter((id) => !keptKeys.has(id))
+  return { sealed, mintedKeyIds, obsoleteKeyIds }
+}
+
+/** Take an array of `RTCIceServer` entries (possibly with keyring
+ *  sentinels in `credential` and optional `expiresAt`) and return a fresh
+ *  array where expired ephemeral entries are dropped (F26) and every sentinel
+ *  is resolved to the real credential. */
 export async function resolveTurnServerCredentials(
-  servers: RTCIceServer[]
+  servers: TurnServerWithExpiry[],
+  now = Date.now()
 ): Promise<RTCIceServer[]> {
   const out: RTCIceServer[] = []
   for (const server of servers) {
+    // F26: never hand an expired ephemeral TURN credential to WebRTC.
+    if (typeof server.expiresAt === "number" && now >= server.expiresAt) {
+      continue
+    }
     const credentialRaw = typeof server.credential === "string" ? server.credential : undefined
     if (!isKeyringSentinel(credentialRaw)) {
-      out.push(server)
+      const { expiresAt: _expiresAt, ...clean } = server
+      out.push(clean)
       continue
     }
     const keyId = keyIdOfSentinel(credentialRaw)!

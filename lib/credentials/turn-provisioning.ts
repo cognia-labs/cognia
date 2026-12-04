@@ -245,7 +245,11 @@ async function provisionViaTauri(
     const secret = await opts.loadSecret("__inline__")
     if (secret) {
       inlineToken =
-        (secret as { apiToken?: string }).apiToken ?? (secret as { authToken?: string }).authToken
+        provider.kind === "cloudflare-calls"
+          ? (secret as { apiToken?: string }).apiToken
+          : provider.kind === "twilio"
+            ? (secret as { authToken?: string }).authToken
+            : undefined
     }
   }
   if (!keyId && !inlineToken) throw new TurnProvisionError("missing-secret")

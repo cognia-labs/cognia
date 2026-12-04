@@ -26,7 +26,6 @@ import {
   isMissingSecureStorageItem,
   ignoreMissingSecureStorageItem,
 } from "@/lib/capacitor/secure-storage"
-import { getActiveAccountId, subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
 
 export interface KeyringStore {
@@ -169,23 +168,46 @@ function purgeOtherAccountFallbacks(activeAccountId: string): void {
   }
 }
 
-let accountScopeSubscribed = false
-
-function ensureAccountScopeSubscribed(): void {
-  if (accountScopeSubscribed) return
-  accountScopeSubscribed = true
-  subscribeAccountScopeChanged(() => {
-    const current = getActiveAccountId()
-    if (lastObservedAccountId !== null && lastObservedAccountId !== current) {
-      purgeOtherAccountFallbacks(current)
-    }
-    lastObservedAccountId = current
-  })
+interface ActiveAccountModule {
+  getActiveAccountId: () => string
+  subscribeAccountScopeChanged: (listener: () => void) => () => void
 }
 
-function currentAccountId(): string {
-  ensureAccountScopeSubscribed()
-  const id = getActiveAccountId()
+let activeAccountMod: ActiveAccountModule | null = null
+let activeAccountModPromise: Promise<ActiveAccountModule | null> | null = null
+let accountScopeSubscribed = false
+
+function loadActiveAccountModule(): Promise<ActiveAccountModule | null> {
+  if (activeAccountMod) return Promise.resolve(activeAccountMod)
+  activeAccountModPromise ??= import("@/lib/accounts/active-account-id")
+    .then((mod) => {
+      activeAccountMod = mod
+      if (!accountScopeSubscribed) {
+        accountScopeSubscribed = true
+        mod.subscribeAccountScopeChanged(() => {
+          const current = mod.getActiveAccountId()
+          if (lastObservedAccountId !== null && lastObservedAccountId !== current) {
+            purgeOtherAccountFallbacks(current)
+          }
+          lastObservedAccountId = current
+        })
+      }
+      return mod
+    })
+    .catch(() => null)
+  return activeAccountModPromise
+}
+
+async function currentAccountId(): Promise<string> {
+  const mod = await loadActiveAccountModule()
+  const id = mod?.getActiveAccountId() ?? process.env.COGNIA_LOCAL_ACCOUNT_ID ?? "local_acct_a"
+  lastObservedAccountId = id
+  return id
+}
+
+function currentAccountIdSync(): string {
+  const id =
+    activeAccountMod?.getActiveAccountId() ?? process.env.COGNIA_LOCAL_ACCOUNT_ID ?? "local_acct_a"
   lastObservedAccountId = id
   return id
 }
@@ -225,7 +247,7 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async save(keyId: string, value: string): Promise<void> {
-    const accountId = currentAccountId()
+    const accountId = await currentAccountId()
     const vault = resolveMatchingBrowserVault(accountId)
     if (vault) {
       await vault.storeSecret(this.name(keyId), value)
@@ -237,7 +259,7 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async load(keyId: string): Promise<string | null> {
-    const accountId = currentAccountId()
+    const accountId = await currentAccountId()
     const bucket = fallbackBucket(this.namespace, accountId, false)
     const pending = bucket?.get(keyId)
     const vault = resolveMatchingBrowserVault(accountId)
@@ -262,7 +284,7 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async delete(keyId: string): Promise<void> {
-    const accountId = currentAccountId()
+    const accountId = await currentAccountId()
     const vault = resolveMatchingBrowserVault(accountId)
     if (vault) {
       await vault.deleteSecret(this.name(keyId))
@@ -275,7 +297,7 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   isPersistent(): boolean {
-    return resolveMatchingBrowserVault(currentAccountId()) !== null
+    return resolveMatchingBrowserVault(currentAccountIdSync()) !== null
   }
 }
 

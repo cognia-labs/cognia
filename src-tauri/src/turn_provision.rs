@@ -98,10 +98,17 @@ where
         .ok_or_else(|| "turn provisioning failed: missing-secret".to_string())?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| "turn provisioning failed: missing-secret".to_string())?;
+    // F25: require the stored credential field to match the active provider kind
+    // so a Cloudflare apiToken can never be submitted to Twilio (or vice versa).
+    let expected_field = match input.kind.as_str() {
+        "cloudflare-calls" => "apiToken",
+        "twilio" => "authToken",
+        _ => return Err("turn provisioning failed: unsupported-provider".to_string()),
+    };
     parsed
-        .get("apiToken")
-        .or_else(|| parsed.get("authToken"))
+        .get(expected_field)
         .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .ok_or_else(|| "turn provisioning failed: missing-secret".to_string())
 }
@@ -511,5 +518,38 @@ mod tests {
         .unwrap();
         assert_eq!(value["expiresAtMs"], 123);
         assert_eq!(value["iceServers"][0]["urls"], "turn:example");
+    }
+
+    #[tokio::test]
+    async fn resolve_token_rejects_mismatched_provider_secret_field() {
+        let twilio_input = TurnProvisionInput {
+            kind: "twilio".into(),
+            cloudflare_key_id: None,
+            twilio_account_sid: Some("AC123".into()),
+            ttl_seconds: Some(3600),
+            secret_key_id: Some("k-cf".into()),
+            inline_token: None,
+        };
+        let err = resolve_token_with(&twilio_input, |_| {
+            Ok(Some(r#"{"apiToken":"cf-secret-token"}"#.into()))
+        })
+        .await
+        .expect_err("twilio must reject cloudflare apiToken");
+        assert!(err.contains("missing-secret"), "{err}");
+
+        let cf_input = TurnProvisionInput {
+            kind: "cloudflare-calls".into(),
+            cloudflare_key_id: Some("cf-id".into()),
+            twilio_account_sid: None,
+            ttl_seconds: Some(3600),
+            secret_key_id: Some("k-tw".into()),
+            inline_token: None,
+        };
+        let err = resolve_token_with(&cf_input, |_| {
+            Ok(Some(r#"{"authToken":"twilio-auth-token"}"#.into()))
+        })
+        .await
+        .expect_err("cloudflare must reject twilio authToken");
+        assert!(err.contains("missing-secret"), "{err}");
     }
 }

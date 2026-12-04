@@ -155,4 +155,42 @@ describe("startTurnProvisioner", () => {
     expect(refreshed).toEqual([])
     expect(handle.current()).toEqual([])
   })
+
+  it("evicts expired credentials and notifies onRefresh([]) when renewal fails past expiresAt (F26)", async () => {
+    const sched = scheduler()
+    let clock = 0
+    const events: Array<{ servers: RTCIceServer[]; expired?: boolean }> = []
+    let calls = 0
+    const handle = startTurnProvisioner({
+      provider: PROVIDER,
+      onRefresh: (servers, meta) => events.push({ servers, expired: meta?.expired }),
+      nowMs: () => clock,
+      setTimeoutImpl: sched.setTimeoutImpl,
+      clearTimeoutImpl: sched.clearTimeoutImpl,
+      minBackoffMs: 5_000,
+      provisionImpl: async () => {
+        calls += 1
+        if (calls === 1) {
+          return { iceServers: [{ urls: "turn:fresh.example:3478" }], expiresAt: 10_000 }
+        }
+        throw new Error("provider outage")
+      },
+    })
+    await flush()
+    expect(handle.current()).toEqual([{ urls: "turn:fresh.example:3478" }])
+    expect(handle.expiresAt()).toBe(10_000)
+
+    // Advance past expiresAt and fire the pending refresh timer (which fails)
+    clock = 10_001
+    expect(handle.current()).toEqual([])
+    expect(handle.expiresAt()).toBeNull()
+    const pending = sched.tasks.filter((t) => !t.cleared)
+    for (const task of pending) {
+      task.cleared = true
+      task.fn()
+    }
+    await flush()
+    expect(events.at(-1)).toEqual({ servers: [], expired: true })
+    handle.stop()
+  })
 })

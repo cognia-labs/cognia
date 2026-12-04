@@ -3,8 +3,110 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-11-18
-- Updated: 2026-11-21
+- Updated: 2026-12-02
 - Related: ADR-0011、ADR-0017、ADR-0061、ADR-0081、ADR-0136、ADR-0239、ADR-0250、ADR-0254
+
+## 2026-12-02 工作流功能、UI/UX 与性能复查
+
+基线为 `c9157b4f8e3c5dfb87f496062db279d192a9a889`。本轮聚焦 Visual Workflows 的建图、预览、发布、投递、运行诊断和历史管理。下面的发现是当前基线的增量。旧审查的 26 项已有修复记录，按真实进程、配对和外部投递验收追踪其剩余风险。 完成时复核到 `5b8abe129c`。期间的并行提交包含 Chat Composer 工作流会话工具栏调整，审查的 Visual Workflows 编辑器、准入、运行历史和存储源文件没有版本变动。
+
+### 已有能力
+
+| 用户阶段   | 当前能力                                                                                            |
+| ---------- | --------------------------------------------------------------------------------------------------- |
+| 搭建与试跑 | 画布、模板、分组、快捷键、问题定位、Copilot 提案、单步和局部试跑、输入输出与 pin 数据               |
+| 发布与复用 | 不可变版本、生产部署指针、版本历史与回滚、类型化接口、子流程依赖锁、Skill/Playbook 联动             |
+| 触发与运行 | 本机和配对 Host 放置、Cron/事件/Webhook、幂等准入、人机等待、重试、取消协议、运行回放、Workflow App |
+| 诊断与治理 | Run 图、步骤重试/循环轨迹、Token 和费用、死信、交接、Workflow App 发布质量门、Eval 工作流目标       |
+
+当前源码确认启动恢复按持久行重建触发和发布绑定，草稿预览不向正式完成订阅扇出。后续 Scheduler 提交补了注册健康、补跑结果和 missed-run 策略（`1ff7b95842`、`91345118cc`）。当前 editor 已有按帧订阅隔离、非受控相机、拖动历史合并、按图规模调整渲染。依据见 `lib/workflow/runtime/resume-controller.ts`、`lib/workflow/runtime/orchestrator.ts:160`、`components/workflow/editor/flow-canvas.tsx:154` 和 `lib/workflow/editor/performance-tier.ts`。
+
+### 缺陷与 UI/UX
+
+P1 表示可能丢失工作或运行态。P2 表示错误反馈、入口歧义、联动或规模化体验问题。组件探针使用合成数据。
+
+| ID     | 优先级与证据           | 发现与验收                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R02-01 | P1，组件与 DB 探针复现 | **清空历史可删除运行中的记录和事件，立即释放并发槽。** 限额 1 时，运行中的合成记录本来阻止准入，用户确认 Clear History 后记录与事件消失，容量检查成功。单删、批量和清空均无终态保护。启动恢复要求原运行行和事件，因而如果删除后仍无运行行，启动扫描会跳过。实际运行重叠和原生恢复仍需惰性执行器与真实进程验收。修复验收覆盖 running、pending、waiting、paused，取消结束后方可清除。见 `components/workflow/runs/run-list.tsx:164`、`lib/db/workflows.ts:575`、`lib/workflow/runtime/run-admission.ts:22`、`lib/workflow/runtime/resume-controller.ts:197`。                                                 |
+| R02-02 | P1，组件探针复现       | **自动排版结果可覆盖期间的编辑。** 桌面操作捕获整个节点/边快照，异步布局完成后，用旧节点数组调用 `setNodes`。用可控布局 Promise 暂停排版，复现新加节点在结果返回时消失。改参数、删节点和连边是同一旧快照写入的源码推导。移动端目前对最新节点集合应用坐标，仍需验证过期坐标。见 `components/workflow/editor/canvas.tsx:810` 和 `components/mobile/workflow/editor/mobile-editor-topbar.tsx:171`。                                                                                                                                                                                                            |
+| R02-03 | P2，组件探针复现       | **等待审批被报成失败，重试后没有跳转到新运行。** Run Detail 的重试只给 succeeded 走成功分支，其余统一失败。注入 `waiting` 复现错误提示及无跳转。历史列表和桌面画布有同型分支，属于源码证据。应从准入开始展示 runId，按排队、正在运行、审批/输入等待、取消和终态给消息与定位。见 `components/workflow/runs/run-detail.tsx:204`、`components/workflow/runs/run-list.tsx:167`、`components/workflow/editor/canvas.tsx:579`、`lib/workflow/runtime/orchestrator.ts:1312`。                                                                                                                                      |
+| R02-04 | P2，DB 探针复现        | **批量删除漏写同步墓碑。** 同一库中单删产生 `workflowRuns` 墓碑，批删没有，清空也有墓碑。配对端旧行能否长期残留需按真实同步周期验证。验收覆盖单删、批删、清空及离线重连。见 `lib/db/workflows.ts:575` 和 `lib/data-governance/table-catalog.ts:1000`。                                                                                                                                                                                                                                                                                                                                                      |
+| R02-05 | P2，源码确认           | **同一个 Run 字样在不同入口执行的东西不同。** 桌面编辑器工具栏展示 Saved/Unsaved 和 Run，实际运行草稿并使用 pin。工作流库有发布指针时走部署和 Host 放置，否则走本机草稿。库的成功提示会合并启动与交接，未提供同移动端 started 状态一样的 runId 链接。建议明确标注草稿预览和运行已发布版本，显示 Host、版本和凭据预检结果，并让受理结果可点开。验收用发布 v1、编辑 v2 的同一流程从不同入口发起。见 `components/workflow/editor/toolbar.tsx:162`、`components/workflow/editor/canvas.tsx:579`、`components/workflow/library/workflow-run-dialog.tsx:89`、`components/mobile/workflow/use-library-run.ts:33`。 |
+
+### 性能
+
+| ID     | 证据                            | 发现与验收                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------ | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R02-06 | Chromium 隔离微基准             | **运行列表只在渲染时截取 50 条。** `toArray` 先读取全部运行行及其快照，随后做筛选和统计。10,000 条样本的全读及默认统计为 198.4 ms，直接读取同索引首 50 条为 1.7 ms。建议用索引分页和轻量列表数据，保持筛选、统计、导出覆盖实际匹配集。见 `components/workflow/runs/run-list.tsx:102`、`:127`。                                                                                                                             |
+| R02-07 | Chromium 隔离微基准             | **准入在写事务里遍历该流程的所有历史运行。** 当前按 workflowId 找行后 JS 过滤活跃状态。10,000 条样本耗时 223.7 ms，用现有 `[workflowId+status]` 对四个活跃状态计数的对照为 0.4 ms。两个查询在数据中都返回 1。验收需保留同一事务的并发原子性，验证正式运行、预览、同一运行恢复和旧数据。见 `lib/workflow/runtime/run-admission.ts:17`、`lib/workflow/runtime/execution-authority.ts:502`、`lib/db/schema.ts:522`。          |
+| R02-08 | 源码确认，耗时未测              | **详情页对子运行的查询跨全库，长日志仍会线性增长。** 每次详情页读整个 `workflowRuns` 再按 parentRunId 查子运行。单次运行在本地读全部事件，配对读取分页但持续累积到前端。建议为 lineage、摘要和事件分页分别定读取范围，三者分别做基准。现有事件尾部合并写入和配对分页可复用。见 `components/workflow/runs/run-detail.tsx:67`、`:190`、`hooks/workflow/use-host-run-events.ts:86`、`lib/workflow/runtime/event-log.ts:102`。 |
+| R02-09 | Chromium 隔离微基准，反证有范围 | **稀疏图未显示自动排版是首要性能瓶颈。** 100/300/500 节点的已预热 ELK 中位数分别为 13.5/25.8/40.8 ms，未观测到至少 50 ms 的主线程 Long Task。当前使用 `elk.bundled.js` 默认实例。先修排版与编辑的竞态，另用密集图、慢设备和真实画布测拖动帧、提交耗时和布局阻塞，再决定 Worker 投入。见 `lib/workflow/editor/auto-layout.ts:56`。                                                                                          |
+
+微基准为 Apple M4 Pro 与 Playwright Chromium `158.0.8127.18`，隔离 origin、真实 IndexedDB/Dexie，人工构造运行行每条约 4 KiB 字符串快照，1 次预热、6 次采样取中位数，交替对照执行顺序。布局是 10 条互不相交的分层链，每档 1 次预热加 4 次采样，使用仓库 `autoLayout`。不包含整页渲染、首开、真实 provider、真实 Host I/O、Tauri/移动端、真实产品流量分布。建议在真实生命周期分开量 trigger→admission、admission→first step、步骤执行与持久化。运行列表对照仅测首屏读取，完整筛选和统计功能需要另做查询和验收。
+
+| 单流程运行记录 | 全读与统计 | 首 50 行读取 | 当前容量查询 | 活跃状态索引对照 |
+| -------------- | ---------: | -----------: | -----------: | ---------------: |
+| 1,000          |    27.0 ms |       1.6 ms |      27.6 ms |           0.6 ms |
+| 5,000          |   112.8 ms |       1.5 ms |     125.3 ms |           0.6 ms |
+| 10,000         |   198.4 ms |       1.7 ms |     223.7 ms |           0.4 ms |
+
+### 功能缺口与业内对照
+
+| 建议能力                   | Cognia 已有与缺口                                                                                                                                                                                                                 | 可借鉴实践                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 从失败运行进入编辑并复现   | 已有 Run Trace、Last Run、pin、局部运行和正式重跑。缺从某条历史用例直接选取输入、确认脱敏并打开隔离预览的连接，建议复用现有 pin，并展示源运行、原版本及当前草稿的区别。                                                           | n8n 从历史执行复制测试数据并 pin，Dify 能改变量后只跑下游。[n8n Debug executions](https://docs.n8n.io/build/understand-workflows/understand-executions/debug-executions.md) · [Dify Variable Inspector](https://docs.dify.ai/en/cloud/use-dify/debug/variable-inspect)                                                                                                    |
+| 工作流发布前验证与环境晋升 | 通用发布已有图校验、版本、依赖锁、回滚，Workflow App 已有版本级质量门，Eval 可指定工作流版本。通用发布仍直设 production，缺工作流级 staging、环境绑定和生产晋升入口。先把候选版本、目标 Host 凭据与样例测试结果展示在发布决策中。 | GitHub Actions 将环境审批、分支、变量/密钥与发布绑定。n8n 用样例和期望输出衡量模型或提示词变更。[GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) · [n8n workflow evaluations](https://docs.n8n.io/build/integrate-ai/test-and-improve-ai-workflows/understand-why-to-test.md)            |
+| 过载决策和运行收据         | 已有持久准入、工作流限额、远端移交队列与 Scheduler 补跑策略。当前本地准入满载返回拒绝，常规发布设置缺显式的按工作流排队或拒绝策略。建议统一可见的 admission/queue/host/terminal 信息，按需提供有界队列与出队取消。                | Prefect 在部署层明确 `ENQUEUE` / `CANCEL_NEW`，等待并发槽是可见状态。[Prefect deployments](https://www.prefect.io/docs/v3/concepts/deployments#concurrency-limiting)                                                                                                                                                                                                      |
+| 可恢复历史与生命周期策略   | 已有 60 天过期的已完成步骤事件清理、手动清除、运行快照和导出。新鲜/已裁剪的日志需给可识别的状态，保留策略应避免误删活动运行、等待审批和用于恢复的数据。可提供按成功/失败、元数据/详细输入输出分层的工作流策略。                   | n8n 允许分别选择成功、失败、手动日志留存和 pruning。Temporal 从事件历史重建运行状态，外部 Activity 重试使用稳定操作身份做幂等。[n8n execution data](https://docs.n8n.io/deploy/host-n8n/configure-n8n/scaling/manage-execution-data.md) · [Temporal Tasks](https://docs.temporal.io/tasks) · [Temporal Activity Definition](https://docs.temporal.io/activity-definition) |
+| 画布的性能回归基准         | 已有视口裁剪、相机与订阅隔离。补以稀疏/密集图、打开 Inspector、选中、拖动、缩放、布局的 Chromium/WebView 采样。                                                                                                                   | React Flow 建议窄订阅、稳定 props，并说明可见元素渲染本身有开销，适合结合规模测量。[React Flow Performance](https://reactflow.dev/learn/advanced-use/performance) · [React Flow API](https://reactflow.dev/api-reference/react-flow#onlyrendervisibleelements)                                                                                                            |
+
+### 排期与验证边界
+
+1. **先保住运行态和编辑态。** 保护活动记录，统一删除、取消和墓碑语义。排版应用前比对编辑版本或只对当前匹配节点合并坐标。用取消/审批/重启、排版期间连续编辑的反例验收。
+2. **统一运行入口与反馈。** 区分预览和发布，受理时展示 runId、版本、Host；将“等待人处理”接到已有待办与运行详情。用 v1/v2 和 approval/wait/cancel 矩阵验证。
+3. **把历史读取和准入成本从已结束运行数中拆开。** 先使用既有容量索引，并为 Runs 首页和详情页做有界查询。采集 1,000/5,000/10,000 记录下的 p50、p95 和结果等价性。
+4. **扩展可复现调试与发布。** 先打通历史样例到编辑器及候选版本 Eval，再按团队发布需求加入 staging 和过载队列策略。使用账户隔离和模拟副作用的端到端样例验收。
+
+- Jest 定向回归通过，8 套件、336 项。4 项组件/DB 反例通过，断言的是当前问题可触发。探针与基准脚本在本地 `.cache/workflow-audit/`。
+- 标准 Chromium E2E 的 dev preflight 因 `Plugin artifact contract: Host authoring kit ABI; regenerate and validate the kit before updating its pin mismatch` 停止。以直接 Next dev 诊断，首个用例在进入首页的 beforeEach 超时（1 失败、4 未运行），后续单独请求才返回 HTTP 200。没有取得可用的完整编辑器浏览器验收。
+- 仍需真实 Tauri 强杀恢复、双 Host 配对同步、移动设备、真实负载分布、密图渲染以及外部投递。本轮依据是现有定向测试、隔离探针、当前源码和主来源，未改变产品代码。
+
+## 2026-12-02 工作流对抗性审查
+
+本轮新增 13 项，其中 11 项有隔离反例或测量、2 项有源码证据。验证基线为 `5b8abe129c`。审查期间更新到 `ba57c46458`，对应提交属于 Team Files，所查工作流实现没有变动。复查从此前的 26 项和 R02-01 至 R02-09 中去重。对同一问题保留用户可观察的不同结果，例如已发生租约转移时，旧执行器既可能写错运行终态，也可能持久取消新执行器仍需使用的审批。
+
+### 运行、调度与发布
+
+| ID     | 优先级与证据                   | 反例、边界与回归验收                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| ADV-01 | P1，运行器与存储探针           | **租约已经转移，旧执行器仍能提交终态并抹掉新租约。** 用惰性步骤暂停旧执行器，调用真实 `claimRunLease`，以过期后的时刻让另一个 owner 接管。在旧执行器收到下一次心跳前放行，旧进程返回 succeeded，新 lease 消失。既有回归主动触发失租回调，覆盖的是较晚的窗口。验收要在同一事务中核对当前 owner/代次，避免旧执行器提交状态和发布完成事件。真实并行进程未验。见 `lib/workflow/runtime/orchestrator.ts:424`、`:1280`、`lib/workflow/runtime/run-lease.ts:51`。                     |
+| ADV-02 | P1，运行器与审批存储探针       | **租约移交会把仍待处理的审批取消。** 通过真实运行器建立审批，给新 owner 接管并触发旧 owner 的失租回调。运行行仍是 running、无取消标记，审批变为 cancelled，随后批准返回 `already-decided`。等待层把任何本地 abort 都持久化为用户取消。验收让旧 owner 退出等待，保持同一审批可由新 owner 继续。见 `lib/workflow/runtime/orchestrator.ts:519`、`lib/workflow/nodes/actions/approval.ts:122`、`lib/workflow/runtime/waitpoint-repository.ts:98`。                                 |
+| ADV-03 | P1，Cron 和存储探针            | **Cron 补跑先推进游标，暂时准入失败会吞掉后续时隙。** 在 `bounded-all` 的 3 个补跑时隙中，让第一个 dispatch 抛错。已持久化的补跑摘要含全部 3 个时隙，读取新记录再跑对账时实际尝试 0 次。实时触发桥接路径同样先更新游标再串行派发，属于源码证据。验收用准入失败、进程退出、取消补跑和恢复后再次对账检查逐时隙受理。见 `lib/workflow/runtime/cron-catchup.ts:389`、`:539`、`lib/workflow/runtime/trigger-bridge.ts:102`。                                                        |
+| ADV-04 | P1，真实应用发布与版本存储探针 | **版本管理允许删除仍被线上 Workflow App 锁定的子流程版本。** 真正发布父 App 并将子流程从 v1 发布到 v2，父 release 保持 v1 锁。子流程版本页判定 v1 可删，删除后原本可解析的锁抛出 `points to an invalid version`。版本详情只检索当前子流程的 App release，漏掉其他工作流的锁。验收覆盖直接、嵌套锁和并发发布/删除。实际外部 App 请求未发出。见 `lib/workflow/versioning/version-workbench.ts:74`、`:158`、`lib/db/workflow-apps.ts:514`、`lib/db/workflow-deployments.ts:110`。 |
+| ADV-05 | P1，源码确认                   | **取消得到确认后，忽略信号的节点仍可能写入。** 取消先落终态，步骤包装层收到 abort 后立即结束，底层 Promise 可继续。内置 Twin 粘贴导入在哈希、建 source、建 job 之间无取消检查。只验证了该调用链，还需在 hash 或仓储边界阻塞后调用真实取消，再释放，检查是否仍建 source/job。见 `lib/workflow/runtime/cancel-run.ts:37`、`lib/workflow/runtime/step-executor.ts:479`、`:592`、`lib/workflow/nodes/integrations/index.ts:157`。                                                  |
+
+### 编辑、运行历史与性能
+
+| ID     | 优先级与证据                    | 反例、边界与回归验收                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ADV-06 | P1，两个编辑器 store 与 DB 探针 | **并行编辑会互相覆盖，两边仍显示已保存。** 两个 store 从同版打开，A 改标题并保存，B 仅增节点后保存。最终保留节点，标题回到最初值，两边的 dirty 均为 false。原先的 editRevision 仅防止同一个 store 在保存期间继续编辑。验收应对数据库版本做条件写入或冲突合并。见 `lib/workflow/editor/persist-workflow.ts:49`、`lib/workflow/publish/publication-lifecycle.ts:414`。                                                                                                                                                                                                      |
+| ADV-07 | P2，真实保存与历史 store 探针   | **保存后撤销，画布变了却还是 Saved，Save 按钮禁用。** 保存新增节点，再调用和桌面/移动端相同的 zundo 接口。画布节点消失，数据库仍有节点，dirty 保持 false。验收覆盖保存→撤销/重做→保存/重开，并验证发布使用所见快照。见 `lib/workflow/editor/store.ts:1962`、`components/workflow/editor/canvas.tsx:728`、`components/workflow/editor/toolbar.tsx:261`。                                                                                                                                                                                                                   |
+| ADV-08 | P1，桌面组件与实际删除探针      | **清空确认框在切换工作流后，可以清空另一个工作流。** 对 A 打开确认框，保持组件实例，把 route prop 切到 B 后确认。B 的记录被删除，A 保留。路由未按 workflowId 重挂载，确认时取当前 prop。移动端同型分支为源码证据。验收应绑定确认目标或随路由变更撤销确认，并清理跨流程选择状态。见 `app/workflows/runs/page.tsx:16`、`components/workflow/runs/run-list.tsx:191`、`components/mobile/workflow/mobile-runs-list.tsx:99`。                                                                                                                                                  |
+| ADV-09 | P1，库导入组件与存储探针        | **导入父子流程包后，新父流程仍指向原子流程 ID。** 实际库导入显示创建两条新记录，依赖清单仍指向原 ID。隔离账户中该 ID 不存在。源账户中如果原流程仍在，新流程存在调用原对象的风险。验收分别在有/无原流程环境导入，处理包内 ID 重映射和包外引用。见 `components/workflow/library/workflow-library.tsx:162`、`lib/db/workflows.ts:124`、`lib/workflow/versioning/version-snapshot.ts:53`。                                                                                                                                                                                    |
+| ADV-10 | P2，事件交错探针                | **并发运行的 Last Run 会串错误和耗时。** 两个 run 执行同一个节点，A 失败后 B 成功。B 单独回放显示 90 ms、无错误，交错后 B 显示 0 ms，并把 A 的错误标成 B 已处理。起点和错误缓存在 stepId 下共用。验收按 run、节点、attempt/iteration 隔离。见 `lib/workflow/runtime/last-run-summary.ts:68`。                                                                                                                                                                                                                                                                             |
+| ADV-11 | P2，配对详情组件和模拟 RPC 探针 | **Host 明确返回找不到，详情仍显示本地缓存成功，并导出空日志。** 在真实组件注入已成功的本地镜像和 Host `run:null`；组件显示缓存结果，导出函数收到空事件。断连、分页未读完的动作也缺完整性提示，属源码证据。应区分 authoritative missing、离线快照和部分日志，导出带完整性标记或等完整。见 `components/workflow/runs/run-detail.tsx:77`、`:271`、`hooks/workflow/use-host-run-events.ts:86`。                                                                                                                                                                               |
+| ADV-12 | P2，查询计数与源码              | **打开画布就有按运行数增长的串行历史查询。** 查询探针用 12 次运行观测到 13 次 `toArray`。Last Run 每次 live query 拉完整运行行，对每个 run 单独 await 查询事件，再全量排序。用量聚合还会按摘要所指的不同 run 重复遍历全量事件。这条路径在编辑器挂载时开启，和先前测量的 Runs 列表是两条入口。移动 Runs 同时存在全账户读后按工作流筛的独立放大。验收测编辑器首开和新事件追加的 DB 调用数、读行数和 p50/p95。见 `components/workflow/editor/canvas.tsx:169`、`lib/workflow/runtime/last-run-summary.ts:129`、`:183`、`components/mobile/workflow/mobile-runs-list.tsx:53`。 |
+| ADV-13 | P2，源码确认                    | **Restore to draft 直接覆盖草稿，且清空画布撤销栈。** 版本行的按钮没有按 dirty 提示或确认，恢复先写数据库，再让编辑器 load，并清历史。当前发布指针显式保留。验收覆盖已保存草稿、未保存编辑、恢复写入期间新编辑、撤销或旧草稿恢复。见 `components/workflow/editor/right-sidebar/settings/workflow-publish-section.tsx:147`、`:330`、`components/workflow/editor/right-sidebar/settings-tab.tsx:443`、`lib/workflow/editor/store.ts:1437`。                                                                                                                                 |
+
+### 优先级与反证
+
+1. **先保护运行事实与破坏性操作。** 租约代次要约束事件/终态写入，失租、取消和暂停审批的语义要分明。Cron 每个应补时隙在游标推进前要有可恢复记录。版本删除检查入站依赖。清空确认绑定打开时的工作流。
+2. **其次保护草稿与可移植性。** 优先处理独立编辑器写冲突、Undo 与持久化基线不一致、导入依赖重映射。恢复历史版本应显式处理当前草稿。
+3. **最后补诊断正确性与有界读取。** Last Run 的事件和费用先按运行维度绑定，配对详情公开来源、时间和日志完整性，再做增量索引和分页。
+
+现有的心跳失租测试、直接 App release 版本保护、无本地镜像时的 Host not found 测试均通过。新反例分别覆盖它们之外的时序、引用方向和数据分支。独立审查贡献了 Cron 丢时隙、历史确认错目标、缓存显示、失租和取消时序线索。Jest 合并运行 14 套件、81 项通过，含 71 项已有回归和 10 项反例。随后的查询计数探针新增 1 项通过。探针使用假 IndexedDB、受控时序、组件与模拟 RPC。验证未覆盖真实两执行进程、真实配对、生产 Cron 和外部动作取消。无新增 Chromium 产品 E2E，上一轮的 ABI 启动问题仍列为 X10。
+
+重跑脚本位于本机 `.cache/workflow-audit/adversarial/`。将对应探针临时复制到其被测源码所在目录并使用 `pnpm test --runInBand --runTestsByPath <其路径>`。断言是当前反例，未来修复时应将对应产品期望反向写入正式回归。
 
 ## Original request
 
@@ -196,12 +298,24 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | G1  | 明确功能、缺口、缺陷、跨模块断点和业界对标                                            | Agreed      | 用户委托                                                                 | -          |
 | C1  | 验证使用合成数据与本地主机，外部真实账户和动作保持原状                                | Observed    | 本次审查条件，2026-11-18                                                 | G1         |
 | O6  | 26 项修复与 8 个同类问题已提交到 dev                                                  | Observed    | 2026-11-21，`8ce8648bbb`、`3374d020a1`、`c87f0de0b4`、`bd512e3355`       | O1         |
+| O7  | 当前基线为 c9157b4f8e，复查聚焦 Visual Workflows                                      | Observed    | 2026-12-02 Git、拥有模块和组件入口                                       | -          |
+| O8  | 活动态可被清空，历史批删缺墓碑                                                        | Verified    | 2026-12-02 R02-01/04，组件与 fake-indexeddb 探针                         | O7         |
+| O9  | 桌面布局可丢新增节点，重试等待被报失败                                                | Verified    | 2026-12-02 R02-02/03，受控 Promise 与组件探针                            | O7         |
+| O10 | 历史和准入读放大，稀疏图布局未见 Long Task                                            | Verified    | 2026-12-02 R02-06/07/09，合成 Chromium 微基准                            | O7         |
+| O11 | 通用发布仍以 production 为目标                                                        | Observed    | 2026-12-02，publication-lifecycle.ts 与 Workflow App gate                | O7         |
+| C2  | 本轮评估使用隔离数据与只读审查                                                        | Observed    | 2026-12-02 原请求、探针与 Git diff                                       | -          |
+| O12 | 旧 owner 可覆写新租约并持久取消待审批                                                 | Verified    | 2026-12-02，ADV-01/02 受控 lease 与真实运行器                            | O7         |
+| O13 | 补跑游标和版本删除可丢已计划/被引用资源                                               | Verified    | 2026-12-02，ADV-03/04 Dexie 与真实 App 发布                              | O7         |
+| O14 | 编辑、确认、导入和 Last Run 在边界上失配                                              | Verified    | 2026-12-02，ADV-06 至 ADV-11 的组件/存储/事件反例                        | O7         |
+| O15 | 取消后的底层写入、移动详情读放大及草稿恢复覆盖                                        | Observed    | 2026-12-02，ADV-05/12 移动端/13 源码路径                                 | O7         |
 
 ## Problem frame
 
 从编辑、发布、触发、执行、人工等待到恢复和运营，以预期的版本、结果与后续动作是否一致为判断标准。审查产出可供排期的静态和动态证据（G1、C1）。
 
 ## Complexity profile
+
+2026-12-02 更新。审查是文档与隔离验证，后续实现的 scale 为中、technical 为中、coupling 为高、requirement 为中、verification 为高、risk 为高。单机索引已有。跨 Shell 取消、墓碑和恢复要用真实设备验证，团队环境晋升和队列的产品选择还需确定。
 
 | Dimension    | Rating | Why / what would resolve it                                       |
 | ------------ | ------ | ----------------------------------------------------------------- |
@@ -214,13 +328,19 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 
 ## Risks
 
-| ID  | Risk (impact)                             | Severity | Source                                        | Claim                                  | Refuted by                               |
-| --- | ----------------------------------------- | -------- | --------------------------------------------- | -------------------------------------- | ---------------------------------------- |
-| R1  | 恢复后运行身份、上下文或判路丢失          | high     | ADR-0061、故障注入                            | 同一 run 恢复时保留正式触发和路线      | 恢复走错根或执行原未选分支               |
-| R2  | 草稿影响生产和下游                        | high     | ADR-0081、ADR-0239                            | 生产路由锁在发布版本，预览信号隔离     | 草稿改变生产匹配或测试产生生产事件       |
-| R3  | 调度、Webhook 或异步调用虚报受理          | high     | ADR-0011、投递故障模型                        | 投递、准入、终态各有可追踪记录         | 成功响应无运行或持久待办                 |
-| R4  | Mobile、Scheduler、Agent 与工作流发生错版 | high     | ADR-0034、跨入口独立复核                      | 用户操作、执行版本和 Host 一致且可见   | Saved/Delivered 时实际图或受理不一致     |
-| R5  | 外部副作用复发或审批结果被更改            | high     | Temporal Activity、Camunda Incident、故障注入 | 已完成的决定和已持久化副作用有恢复凭据 | 第二次动作与第一次重叠，或批准被恢复改写 |
+| ID  | Risk (impact)                             | Severity | Source                                        | Claim                                    | Refuted by                               |
+| --- | ----------------------------------------- | -------- | --------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| R1  | 恢复后运行身份、上下文或判路丢失          | high     | ADR-0061、故障注入                            | 同一 run 恢复时保留正式触发和路线        | 恢复走错根或执行原未选分支               |
+| R2  | 草稿影响生产和下游                        | high     | ADR-0081、ADR-0239                            | 生产路由锁在发布版本，预览信号隔离       | 草稿改变生产匹配或测试产生生产事件       |
+| R3  | 调度、Webhook 或异步调用虚报受理          | high     | ADR-0011、投递故障模型                        | 投递、准入、终态各有可追踪记录           | 成功响应无运行或持久待办                 |
+| R4  | Mobile、Scheduler、Agent 与工作流发生错版 | high     | ADR-0034、跨入口独立复核                      | 用户操作、执行版本和 Host 一致且可见     | Saved/Delivered 时实际图或受理不一致     |
+| R5  | 外部副作用复发或审批结果被更改            | high     | Temporal Activity、Camunda Incident、故障注入 | 已完成的决定和已持久化副作用有恢复凭据   | 第二次动作与第一次重叠，或批准被恢复改写 |
+| R6  | 清除活动运行或覆盖编辑                    | high     | R02-01/02 回放、ADR-0011                      | 活动态与布局期间的编辑都保留             | 删除容量凭据或丢节点                     |
+| R7  | 历史导致准入与界面随积累变慢              | high     | R02-06/07，Chromium 测量                      | 首页与容量读取受业务范围约束             | 拿 10,000 条已结束运行复测               |
+| R8  | 用户对版本、Host 与等待状态误判           | medium   | R02-03/05、ADR-0061                           | 一次运行的受理与状态可追踪               | 等审批报失败、启动无定位                 |
+| R9  | 租约转移后终态、审批或外部动作失真        | high     | ADV-01/02/05，ADR-0061                        | 恢复 owner、审批和运行终态一致           | 转移后原 owner 写终态或作废审批          |
+| R10 | 调度、版本治理丢失活跃引用或事件          | high     | ADV-03/04，ADR-0081                           | 每个应补时隙有受理记录，运行依赖均可解析 | 暂态失败跨过时隙，线上 release 锁悬空    |
+| R11 | 破坏性操作跨目标，草稿或诊断数据被替换    | high     | ADV-06 至 ADV-13                              | 确认、版本和来源绑定实际对象             | 确认 A 删 B 或 B 带 A 的错误             |
 
 ## Verification obligations
 
@@ -234,17 +354,32 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | V6  | R1,R2,R3,R4,R5 | 修复后的回归 Jest 与类型检查             | tool           | 三个提交涉及的 126 个测试套件中 3359 项通过，6 项失败均为既有问题；`pnpm typecheck` 中本次文件零错误  | TS、fake-indexeddb、模拟 IPC 与 transport             | passed  |
 | V7  | R1,R3,R5       | Rust crate 测试                          | tool           | cognia-scheduling、cognia-companion-bus 全通过；cognia-companion-rpc 511 通过，1 项为既有失败         | 不含 cognia-companion crate 与 src-tauri 编译         | passed  |
 | V8  | R3,R4          | cognia-companion 测试与 src-tauri 编译   | tool           | 磁盘不足 3 GB，未运行                                                                                 | ws_bridge 主题列表与 output_registry                  | blocked |
+| V9  | R6,R8          | 组件反例与运行存储 round trip            | tool           | 4 个反例复现，8 套件 336 个定向回归通过                                                               | jsdom、fake-indexeddb，部分运行状态注入               | failed  |
+| V10 | R7             | 隔离 Chromium 规模趋势                   | tool           | 历史读取和容量扫描随样本数上升，稀疏布局样本无 Long Task                                              | 1,000 至 10,000 行，100 至 500 节点                   | failed  |
+| V11 | R6,R8          | 当前 Chromium 编辑与运行主路径           | tool           | 标准 preflight ABI pin 不匹配，直接 Next dev 首例 beforeEach 超时                                     | Chromium dev，静态导出未验                            | blocked |
+| V12 | R1,R6,R7,R8    | 真实进程和产品负载验证                   | real-env       | 本轮仅有隔离数据、源码、组件探针                                                                      | 原生、配对、慢设备、密图和线上负载                    | blocked |
+| V13 | R3,R4,R8       | 入口、部署和参考实践交叉检查             | self           | 查到版本分歧、落地路径与当前主来源                                                                    | 预览、library、生产发布、容量及运营                   | passed  |
+| V14 | R9,R10,R11     | 独立源码审查和受控反例                   | fresh-reviewer | 三个方向发现候选，父会话复核断言与范围                                                                | 运行/Ingress/历史，不接入外部系统                     | passed  |
+| V15 | R9,R10,R11     | 合并运行现有回归及合成反例               | tool           | 14 套件 81 项通过，10 项异常行为可复现                                                                | Jest、Dexie、模拟时钟/owner 与 RPC                    | failed  |
+| V16 | R9,R11         | 取消与草稿恢复路径源码复核               | self           | ADV-05/13 命中实现分支                                                                                | 源码，保留实测边界                                    | passed  |
+| V17 | R7,R9,R10,R11  | 真环境、正式 Browser E2E 和新性能基准    | real-env       | 本轮未执行双进程/配对/正式 E2E，画布 p95 未测                                                         | 原生、真实 Cron、设备和外部动作                       | blocked |
+| V18 | R7             | 画布 Last Run 查询数量测量               | tool           | 12 次运行，13 次 toArray，ADV-12                                                                      | Jest、Dexie 查询计数，未测耗时                        | passed  |
 
 ## Decisions
 
-| ID  | Date       | Decision                                                                               | Action    | Based on | Reversal trigger                             |
-| --- | ---------- | -------------------------------------------------------------------------------------- | --------- | -------- | -------------------------------------------- |
-| D1  | 2026-11-18 | 通过源码与无外部动作的样例解释跨层失配并提出优先级                                     | diagnose  | G1,C1    | 需要针对实际账户和设备复核或进入实施         |
-| D2  | 2026-11-18 | 建议交付顺序先保留运行语义，再统一发布和入口状态，最后补运营能力                       | diagnose  | O2,O3,O4 | 新证据推翻反例，或实际业务影响要求调整优先级 |
-| D3  | 2026-11-18 | WF-18 升至 P1，新增 WF-19 至 WF-26，按证据收窄 Webhook、Scheduler 与 Plan 外推         | diagnose  | O5       | 源码契约或复测结果变化                       |
-| D4  | 2026-11-20 | 用户决定：手机为 Host 草稿预览、Plan 锁定已发布版本、Plan 独立导出、动态应答留在接收端 | implement | O6       | 产品要求改变                                 |
-| D5  | 2026-11-20 | 用户选择根治 WF-13：App 异步运行跨 Host 放置，服务端 Host 保留鉴权、配额和幂等         | implement | O6       | 双 Host 验收失败                             |
-| D6  | 2026-11-20 | 删除无人读写的 `workflowTriggers` 表（Dexie v260）                                     | implement | O6       | 发现仍有读取方                               |
+| ID  | Date       | Decision                                                                               | Action    | Based on    | Reversal trigger                             |
+| --- | ---------- | -------------------------------------------------------------------------------------- | --------- | ----------- | -------------------------------------------- |
+| D1  | 2026-11-18 | 通过源码与无外部动作的样例解释跨层失配并提出优先级                                     | diagnose  | G1,C1       | 需要针对实际账户和设备复核或进入实施         |
+| D2  | 2026-11-18 | 建议交付顺序先保留运行语义，再统一发布和入口状态，最后补运营能力                       | diagnose  | O2,O3,O4    | 新证据推翻反例，或实际业务影响要求调整优先级 |
+| D3  | 2026-11-18 | WF-18 升至 P1，新增 WF-19 至 WF-26，按证据收窄 Webhook、Scheduler 与 Plan 外推         | diagnose  | O5          | 源码契约或复测结果变化                       |
+| D4  | 2026-11-20 | 用户决定：手机为 Host 草稿预览、Plan 锁定已发布版本、Plan 独立导出、动态应答留在接收端 | implement | O6          | 产品要求改变                                 |
+| D5  | 2026-11-20 | 用户选择根治 WF-13：App 异步运行跨 Host 放置，服务端 Host 保留鉴权、配额和幂等         | implement | O6          | 双 Host 验收失败                             |
+| D6  | 2026-11-20 | 删除无人读写的 `workflowTriggers` 表（Dexie v260）                                     | implement | O6          | 发现仍有读取方                               |
+| D7  | 2026-12-02 | 先保护活动运行和编辑，再统一准入反馈与有界历史读取                                     | diagnose  | O8,O9,O10   | 真 Host 案例或运行分布改变优先级             |
+| D8  | 2026-12-02 | 稀疏图证据支持优先查数据路径，Worker 投入待密图基准                                    | diagnose  | O10         | 密集图或慢设备测出布局阻塞                   |
+| D9  | 2026-12-02 | 用已有 Eval 与 pin 连接工作流发布和历史复现                                            | diagnose  | O7,O11      | 生产环境晋升或审计需求明确                   |
+| D10 | 2026-12-02 | 先修复 lease fence、Cron 受理记账、引用保护和确认目标                                  | diagnose  | O12,O13,O14 | 真实故障证据改变排期                         |
+| D11 | 2026-12-02 | 保留三个源码候选的实测义务                                                             | diagnose  | O15         | 取消时序、负载或 UI 流程反证                 |
 
 ## Residual risks
 
@@ -257,6 +392,12 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | X5  | cognia-companion crate 测试与 src-tauri 的 output_registry 编译未运行                                       | V8   | 磁盘不足                                                                                                                                                 | 释放空间后运行 `cargo test -p cognia-companion` 与桌面构建 | open   |
 | X6  | WF-13 跨 Host App 运行只有假 transport 测试；`auto` 只比对目标的活跃部署；Headless 服务端没有远端 Host 名单 | V6   | 需要两台真实 Host                                                                                                                                        | 双 Host 验收异步 App 运行、状态代理、取消和配额回写        | open   |
 | X7  | plugin-contract 类型变化使 authoring kit pin 失效                                                           | V6   | 已按 §26 重建 kit 8a2f6779e269（Host pin 96e52b1ebd，`authoring-kits` 2024c6d），cognia-plugins lock 6e8b450；下载校验、typecheck 与 76 个前端包构建通过 | 无                                                         | closed |
+| X8  | 活动态、批删同步、排版与等待反馈尚待修复                                                                    | V9   | 合成反例已复现                                                                                                                                           | 加终态保护、墓碑及受版本保护的排版                         | open   |
+| X9  | 历史读取和容量放大、密图体验待实测                                                                          | V10  | 微基准有范围，详情和真实慢机未测                                                                                                                         | 有界查询和真实工作流 p50/p95 A/B                           | open   |
+| X10 | 当前基线的 Chromium 完整主路径缺验证                                                                        | V11  | ABI pin 阻断且备用 dev 冷启动超时                                                                                                                        | 校验 kit，通过标准 dev 或新静态产物验证                    | open   |
+| X11 | 真实强杀、配对、审批与真实负载未验                                                                          | V12  | 隔离环境没有待验真实运行条件                                                                                                                             | 以惰性动作验证原生恢复、双 Host 和设备                     | open   |
+| X12 | 11 项隔离复现或测量仍待修复                                                                                 | V15  | 当前行为复现                                                                                                                                             | 以 ADV 预期写回归并修复                                    | open   |
+| X13 | 真进程、配对、取消后的写入和编辑器历史性能待实测                                                            | V17  | 上轮 E2E 阻塞，且探针在隔离环境                                                                                                                          | 用双 owner、真实设备和 bounded 样本验证                    | open   |
 
 ## Outcome
 
@@ -264,3 +405,7 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | --- | ---------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- | ------- |
 | M1  | 缺口、缺陷、联动、业界实践四项可用于排期 | 按需求核对能力盘点、发现、来源、优先级和复测条件 | 复核后 26 项发现，其中 16 P1、10 P2。逐项裁定和验证边界已记录 | met     |
 | M2  | 原始反例在真实 Shell 与设备上不再复现    | 原生强制重启、真机配对和双 Host 投递             | 未测量                                                        | pending |
+| M3  | 当前缺口、UI/UX、性能和业内对照可排期    | 审阅可复现反例、源码与官方证据                   | 5 项体验/正确性、4 项性能及缺口矩阵                           | met     |
+| M4  | 真实设备生命周期与性能趋势得到验证       | 原生恢复、配对与真实图 p95                       | 待测，见 V11/V12                                              | pending |
+| M5  | 找到并证实新增工作流反例                 | 与上轮去重并用隔离场景复核                       | 13 项新增，其中 11 项可复现或测量                             | met     |
+| M6  | 真实环境重现并验收关键运行契约           | 双进程、原生 Cron 和配对重连                     | 待测，见 V17                                                  | pending |
