@@ -119983,6 +119983,13 @@
               "type": "string"
             }
           },
+          "grants": {
+            "type": "object",
+            "description": "Each trusted folder's grant id; a revocation and a new grant change it.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "error": {
             "type": "string"
           }
@@ -120045,6 +120052,10 @@
           "matched": {
             "type": "string",
             "description": "The trust entry that covers the folder."
+          },
+          "grant": {
+            "type": "string",
+            "description": "That entry's grant id; approvals made inside the folder are bound to it."
           },
           "enforce": {
             "type": "boolean"
@@ -120130,6 +120141,10 @@
                 "type": "string",
                 "description": "The trust entry that covers the folder."
               },
+              "grant": {
+                "type": "string",
+                "description": "That entry's grant id; approvals made inside the folder are bound to it."
+              },
               "enforce": {
                 "type": "boolean"
               },
@@ -120196,6 +120211,13 @@
               "type": "string"
             }
           },
+          "grants": {
+            "type": "object",
+            "description": "Each trusted folder's grant id; a revocation and a new grant change it.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "error": {
             "type": "string"
           }
@@ -120258,6 +120280,10 @@
           "matched": {
             "type": "string",
             "description": "The trust entry that covers the folder."
+          },
+          "grant": {
+            "type": "string",
+            "description": "That entry's grant id; approvals made inside the folder are bound to it."
           },
           "enforce": {
             "type": "boolean"
@@ -120404,5 +120430,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "0341386a02bf26d092758dfd9ae595cb6192e71be83ba30acc00d6ed1b0ef07a"
+  "catalogHash": "428ad0004ffcf96a9542488ca8bf7e29903078804a96ea17796ee00edd82f8b6"
 }

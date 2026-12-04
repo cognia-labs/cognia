@@ -11,10 +11,13 @@ import {
   isTrusted,
   readTrustFile,
   revokeFolder,
+  TRUST_LOCK_STALE_MS,
   setTrustEnforced,
   trustFolder,
+  trustLockPath,
   trustStatus,
   trustedFoldersPath,
+  withTrustLock,
 } from "./trusted-folders"
 
 type LayoutItem = {
@@ -116,6 +119,32 @@ describe("workspace trust conformance (hooks/workspace-trust-conformance.json)",
     })
   }
 
+  it("keeps one grant id per entry through the grantIdentity sequence", () => {
+    const home = homeWith(root, [])
+    const saved = new Map<string, string>()
+    table.grantIdentity.forEach((step, index) => {
+      const at = (p: string) => path.join(root, p)
+      if (step.op === "grant") trustFolder(home, at(step.path!), null)
+      else if (step.op === "revoke") revokeFolder(home, at(step.path!), null)
+      else if (step.op === "enforce") setTrustEnforced(home, step.value as boolean)
+      else if (step.op === "expectGrant") {
+        const grant = trustStatus({ home, osHome: null }, at(step.path!)).grant
+        if ("save" in step && step.save) {
+          expect([index, grant]).toEqual([index, expect.stringMatching(/^[0-9a-f]{32}$/)])
+          saved.set(step.save, grant!)
+        } else if ("not" in step && step.not) {
+          expect(grant).toBeDefined()
+          expect(grant).not.toBe(saved.get(step.not))
+        } else {
+          const name = (step as { is: string | null }).is
+          expect([index, grant]).toEqual([index, name === null ? undefined : saved.get(name)])
+        }
+      } else throw new Error(`unknown op ${step.op}`)
+    })
+    const file = readTrustFile(home)
+    expect(Object.keys(file.grants).sort()).toEqual([...file.folders].sort())
+  })
+
   for (const h of table.homeCases) {
     it(h.name, () => {
       const osHome = path.join(root, table.home)
@@ -128,7 +157,7 @@ describe("the trust file", () => {
   it("is enforced and trusts nothing when absent", () => {
     const root = tempRoot()
     const home = path.join(root, "home")
-    expect(readTrustFile(home)).toEqual({ enforce: true, folders: [] })
+    expect(readTrustFile(home)).toEqual({ enforce: true, folders: [], grants: {} })
     expect(isTrusted(home, root)).toBe(false)
     expect(isTrusted(home, " ")).toBe(false)
   })
@@ -163,7 +192,7 @@ describe("the trust file", () => {
     expect(isTrusted(root, folder)).toBe(false)
     setTrustEnforced(root, false)
     expect(isTrusted(root, folder)).toBe(true)
-    expect(readTrustFile(root)).toEqual({ enforce: false, folders: [] })
+    expect(readTrustFile(root)).toEqual({ enforce: false, folders: [], grants: {} })
     setTrustEnforced(root, true)
     expect(isTrusted(root, folder)).toBe(false)
   })
@@ -193,10 +222,72 @@ describe("the trust file", () => {
     expect(checkTrustRoots({ home: root, osHome: null }, []).restricted).toBe(false)
   })
 
+  it("gives an entry written by hand a grant id at the next write, and keeps it", () => {
+    const root = tempRoot()
+    nodeFs.writeFileSync(trustedFoldersPath(root), JSON.stringify({ folders: [root] }))
+    expect(trustStatus({ home: root, osHome: null }, root).grant).toBeUndefined()
+    setTrustEnforced(root, true)
+    const minted = trustStatus({ home: root, osHome: null }, root).grant
+    expect(minted).toMatch(/^[0-9a-f]{32}$/)
+    setTrustEnforced(root, true)
+    expect(trustStatus({ home: root, osHome: null }, root).grant).toBe(minted)
+    const stored = JSON.parse(nodeFs.readFileSync(trustedFoldersPath(root), "utf8"))
+    expect(stored.grants).toEqual({ [root]: minted })
+  })
+
   ;(unix ? it : it.skip)("is written private, leaving no temporary files", () => {
     const root = tempRoot()
     trustFolder(root, root, null)
     expect(nodeFs.statSync(trustedFoldersPath(root)).mode & 0o777).toBe(0o600)
     expect(nodeFs.readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  })
+})
+
+describe("the writers' lock", () => {
+  const foreignLock = (home: string, pid: number, at: number) =>
+    nodeFs.writeFileSync(
+      trustLockPath(trustedFoldersPath(home)),
+      JSON.stringify({ pid, at, token: "someone-else" })
+    )
+
+  ;(unix ? it : it.skip)("makes a write wait for a live writer and never overwrite it", () => {
+    const root = tempRoot()
+    foreignLock(root, process.ppid, Date.now())
+    expect(() => withTrustLock(trustLockPath(trustedFoldersPath(root)), 50, () => "never")).toThrow(
+      /another writer is changing it \(process \d+\)/
+    )
+    expect(nodeFs.existsSync(trustedFoldersPath(root))).toBe(false)
+    nodeFs.rmSync(trustLockPath(trustedFoldersPath(root)))
+    setTrustEnforced(root, false)
+    expect(readTrustFile(root).enforce).toBe(false)
+    expect(nodeFs.existsSync(trustLockPath(trustedFoldersPath(root)))).toBe(false)
+  })
+
+  it("takes over a lock older than any write", () => {
+    const root = tempRoot()
+    foreignLock(root, process.pid, Date.now() - TRUST_LOCK_STALE_MS - 1_000)
+    setTrustEnforced(root, false)
+    expect(readTrustFile(root).enforce).toBe(false)
+  })
+
+  ;(unix ? it : it.skip)("takes over a lock whose process is gone", () => {
+    const root = tempRoot()
+    // A pid far above any live process on the test machine.
+    foreignLock(root, 2_000_000_000, Date.now())
+    setTrustEnforced(root, false)
+    expect(readTrustFile(root).enforce).toBe(false)
+  })
+
+  it("refuses to publish once its lock was taken over, and leaves the successor's lock", () => {
+    const root = tempRoot()
+    const lock = trustLockPath(trustedFoldersPath(root))
+    expect(() =>
+      withTrustLock(lock, 50, (assertHeld) => {
+        assertHeld()
+        foreignLock(root, process.pid, Date.now())
+        assertHeld()
+      })
+    ).toThrow(/took over its lock/)
+    expect(JSON.parse(nodeFs.readFileSync(lock, "utf8")).token).toBe("someone-else")
   })
 })

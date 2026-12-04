@@ -313,8 +313,11 @@ batches; this section records the contract those batches build to.
   `allow` (F20). A timeout ends the whole process group on POSIX and the process tree on Windows,
   and cancellation drops late output.
 - **One Host trust file, read at decision time.** `trusted-folders.json` under `COGNIA_HOME`
-  (default `~/.cognia`), shaped `{ "enforce": true, "folders": [...] }`, is the only trust
-  authority. The desktop, the CLI and every agent run on one machine share it. Keys are real paths.
+  (default `~/.cognia`), shaped `{ "enforce": true, "folders": [...], "grants": {...} }`, is the
+  only trust authority. Every entry carries a grant id, minted when it is written and dropped with
+  it, so a revocation followed by a new grant is a new grant. Every writer (the desktop and the CLI)
+  takes the lock file `trusted-folders.json.lock` around read, change and publish, so one cannot
+  overwrite a decision the other confirmed. The desktop, the CLI and every agent run on one machine share it. Keys are real paths.
   A folder is covered by itself, an ancestor, or its main repository root: a worktree inherits
   through its common directory, a submodule is its own repository, and a `.git` at or above the
   home directory is ignored. A file that cannot be parsed, or is not a JSON object, restricts every
@@ -322,8 +325,10 @@ batches; this section records the contract those batches build to.
   rules for Rust `cognia_hooks::trust` and the CLI alike. `enforce` replaces the
   `workspaceTrust.enabled` app setting: every runner reads it, and Settings writes it through a Host
   command. `promptOnSwitch` stays an app setting, and the chat trust gate now honours it. The
-  renderer asks through `workspace_trust_{status,get,grant,revoke,set_enforce}` over the routing
-  transport. All five sit on the host-admin plane and need `host.admin`, so a paired owner device
+  renderer asks through `workspace_trust_{status,get,grant,revoke,set_enforce}`, sent explicitly to
+  the Host the work runs on (`callHostAdmin("execution", …)`: the selected remote Host, else this
+  desktop), since the routing transport refuses an ambiguous host-admin call. All five sit on the
+  host-admin plane and need `host.admin`, so a paired owner device
   reads and grants the trust of the Host it drives. A Host that cannot answer reads as restricted:
   a plain browser, or a device without owner standing. A multi-user Host keeps the one file:
   person-partition turns run without tools, so a per-person file would gate nothing. The Rust
@@ -331,7 +336,8 @@ batches; this section records the contract those batches build to.
   environment and acceptance approvals move to `workspaceApprovals` (schema v265, accessor
   `lib/workspace/approvals.ts`). `trustedWorkspaces` is dropped without a backfill, so users
   re-trust once. An approval is written only while the Host trusts its folder, reads as absent
-  while it does not, and is forgotten when this app revokes the folder. Revocation takes effect at
+  while it does not, and is bound to the grant id it was made under: once trust is withdrawn,
+  wherever and by whichever runner, a later grant of the folder starts without it. Revocation takes effect at
   the next tool call of a running turn. On both runtimes, and in the mandatory PreToolUse hook, the
   sidecar asks the Host about `cwd` and every additional directory before and after approval
   (`workspaceTrust.check` over host RPC, answered by the desktop supervisor and the CLI alike). From
@@ -340,8 +346,10 @@ batches; this section records the contract those batches build to.
   Restricted Mode deny set: `lib/workspace/restricted-mode.json` plus the mutating builtins.
   Project-sourced hooks, scripts and settings never run in an untrusted folder. Instruction text
   (`AGENTS.md`, `CLAUDE.md`, `.cognia/instructions/`) stays outside the trust boundary, as
-  Restricted Mode already defines it. The editor LSP plane re-reads after a change this app makes.
-  A change made elsewhere, from the CLI or another device, reaches it at its next ask.
+  Restricted Mode already defines it. The editor LSP plane re-reads after a change this app makes,
+  within 10 s of a change made elsewhere (the CLI, another device; at once when the window regains
+  focus) and on a Host switch, and decides crash restarts: a server whose folder lost trust stays
+  down.
 - **One TypeScript kernel.** Matching, merge, the failure contract, command and HTTP handlers and
   result mapping move from `sidecar/src/hooks/` into `packages/hooks-kernel`. The package has no
   `@/` imports and ships a built `dist` to satisfy the sidecar's `link:` rule. The sidecar's Claude

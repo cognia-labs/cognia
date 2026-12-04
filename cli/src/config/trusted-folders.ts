@@ -2,7 +2,7 @@
  * The Host trust file, `<cognia home>/trusted-folders.json` (ADR-0040,
  * 2026-11-24 amendment, D07–D09, D23):
  *
- *   { "enforce": true, "folders": ["/real/path", …] }
+ *   { "enforce": true, "folders": ["/real/path", …], "grants": { "/real/path": "<id>" } }
  *
  * The desktop (`crates/cognia-hooks/src/trust.rs`) and this CLI read and write
  * the same file with the same rules, held together by
@@ -18,8 +18,18 @@
  * (a dotfiles repository) is not a project. `enforce: false` lets project
  * content run everywhere without trusting anything.
  *
+ * Every entry carries a grant id, minted when the entry is written and dropped
+ * with it; the desktop binds the approvals a person records inside a trusted
+ * folder to it, so withdrawing trust and granting it again does not bring them
+ * back. An entry written by hand without an id gets one at the next write.
+ *
  * A file that cannot be read or parsed restricts every folder and refuses
  * writes, so a broken file can neither widen trust nor be overwritten.
+ *
+ * Writers — this CLI and every Host process — take the lock file
+ * `trusted-folders.json.lock` around read, change and publish (`withTrustLock`),
+ * so a decision one of them confirmed is never overwritten by another's stale
+ * copy.
  */
 import { randomBytes } from "node:crypto"
 import nodeFs from "node:fs"
@@ -32,6 +42,8 @@ export const TRUST_FILE_NAME = "trusted-folders.json"
 export interface TrustFile {
   enforce: boolean
   folders: string[]
+  /** Each entry's grant id, keyed by the entry as stored. */
+  grants: Record<string, string>
 }
 
 /** What the store says about one folder (the desktop's `TrustStatus`). */
@@ -43,6 +55,8 @@ export interface TrustStatus {
   root: string
   /** The entry that covers it, if any. */
   matched?: string
+  /** That entry's grant id, when it has one. */
+  grant?: string
   enforce: boolean
   /** Project content may not run here. */
   restricted: boolean
@@ -77,7 +91,9 @@ export function trustedFoldersPath(home: string): string {
   return path.join(home, TRUST_FILE_NAME)
 }
 
-const DEFAULT_FILE: TrustFile = Object.freeze({ enforce: true, folders: [] }) as TrustFile
+function defaultFile(): TrustFile {
+  return { enforce: true, folders: [], grants: {} }
+}
 
 /** The stored file; an absent file is the default (enforced, nothing trusted). */
 export function readTrustFile(home: string): TrustFile {
@@ -99,7 +115,7 @@ function readWithStamp(file: string): Stamped {
     text = nodeFs.readFileSync(file, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { file: { ...DEFAULT_FILE, folders: [] }, stamp: null }
+      return { file: defaultFile(), stamp: null }
     }
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: ${(error as Error).message}`)
   }
@@ -122,13 +138,48 @@ function readWithStamp(file: string): Stamped {
   ) {
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: folders is not a list of paths`)
   }
+  if (
+    record.grants !== undefined &&
+    !(
+      typeof record.grants === "object" &&
+      record.grants !== null &&
+      !Array.isArray(record.grants) &&
+      Object.values(record.grants).every((id) => typeof id === "string")
+    )
+  ) {
+    throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: grants is not a map of ids`)
+  }
   return {
     file: {
       enforce: record.enforce ?? true,
       folders: (record.folders as string[] | undefined) ?? [],
+      grants: { ...((record.grants as Record<string, string> | undefined) ?? {}) },
     },
     stamp,
   }
+}
+
+/** A fresh grant id: 32 lowercase hex characters, the desktop's shape too. */
+function newGrantId(): string {
+  return randomBytes(16).toString("hex")
+}
+
+/** One grant id per entry: drop ids whose entry is gone, mint the missing. */
+function settleGrants(file: TrustFile): void {
+  const grants: Record<string, string> = {}
+  for (const entry of file.folders) grants[entry] = file.grants[entry] ?? newGrantId()
+  file.grants = grants
+}
+
+/** The file's bytes: `grants` only when there is one, as the desktop writes it. */
+function serialize(file: TrustFile): string {
+  const body: Record<string, unknown> = { enforce: file.enforce, folders: file.folders }
+  if (Object.keys(file.grants).length > 0) {
+    body.grants = Object.fromEntries(
+      Object.entries(file.grants).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    )
+  }
+  return `${JSON.stringify(body, null, 2)}\n`
 }
 
 /** `child` is `parent` or below it, by whole path components. */
@@ -218,13 +269,22 @@ export function grantKey(canonical: string, osHome: string | null): string {
   return repositoryRoot(canonical, osHome) ?? canonical
 }
 
+interface Covering {
+  /** The entry's canonical form. */
+  real: string
+  /** The entry as stored: the key of its grant id. */
+  stored: string
+}
+
 /** The entries covering a folder, by their canonical form, in file order. */
-function coveringEntries(file: TrustFile, canonical: string, root: string): string[] {
-  const out: string[] = []
-  for (const entry of file.folders) {
-    if (!entry.trim()) continue
-    const real = canonicalPath(entry)
-    if ((within(real, canonical) || within(real, root)) && !out.includes(real)) out.push(real)
+function coveringEntries(file: TrustFile, canonical: string, root: string): Covering[] {
+  const out: Covering[] = []
+  for (const stored of file.folders) {
+    if (!stored.trim()) continue
+    const real = canonicalPath(stored)
+    if ((within(real, canonical) || within(real, root)) && !out.some((c) => c.real === real)) {
+      out.push({ real, stored })
+    }
   }
   return out
 }
@@ -235,14 +295,16 @@ export function trustStatus(location: TrustLocation, target: string): TrustStatu
   const root = grantKey(canonical, osHomeOf(location))
   try {
     const file = readTrustFile(location.home)
-    const matched = coveringEntries(file, canonical, root)[0]
+    const covering = coveringEntries(file, canonical, root)[0]
+    const grant = covering ? file.grants[covering.stored] : undefined
     return {
       path: target,
       canonical,
       root,
-      ...(matched ? { matched } : {}),
+      ...(covering ? { matched: covering.real } : {}),
+      ...(grant ? { grant } : {}),
       enforce: file.enforce,
-      restricted: file.enforce && !matched,
+      restricted: file.enforce && !covering,
     }
   } catch (error) {
     return {
@@ -276,34 +338,205 @@ export function checkTrustRoots(location: TrustLocation, roots: readonly string[
 }
 
 /**
- * Read, change and write back privately, retrying when another writer (the
- * desktop, a second CLI) changed the file in between. A broken file throws.
+ * Read, change and write back privately under the writers' lock, retrying when
+ * a writer that does not take it (a hand edit) changed the file in between. A
+ * broken file throws.
  */
-function update(home: string, change: (file: TrustFile) => void): void {
+function update(home: string, change: (file: TrustFile) => void, lockWaitMs?: number): void {
   const target = trustedFoldersPath(home)
   nodeFs.mkdirSync(home, { recursive: true })
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const { file, stamp } = readWithStamp(target)
-    change(file)
-    const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
-    nodeFs.writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600, flag: "wx" })
-    let now: string | null
-    try {
-      const stat = nodeFs.statSync(target)
-      now = `${stat.mtimeMs}:${stat.size}`
-    } catch {
-      now = null
+  withTrustLock(trustLockPath(target), lockWaitMs ?? TRUST_LOCK_WAIT_MS, (assertHeld) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { file, stamp } = readWithStamp(target)
+      change(file)
+      settleGrants(file)
+      const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+      nodeFs.writeFileSync(tmp, serialize(file), { mode: 0o600, flag: "wx" })
+      let now: string | null
+      try {
+        const stat = nodeFs.statSync(target)
+        now = `${stat.mtimeMs}:${stat.size}`
+      } catch {
+        now = null
+      }
+      if (now !== stamp) {
+        nodeFs.rmSync(tmp, { force: true })
+        continue
+      }
+      try {
+        // A lock taken over as stale (this writer stalled past it) must not
+        // publish over its successor's decision.
+        assertHeld()
+      } catch (error) {
+        nodeFs.rmSync(tmp, { force: true })
+        throw error
+      }
+      nodeFs.renameSync(tmp, target)
+      return
     }
-    if (now !== stamp) {
-      nodeFs.rmSync(tmp, { force: true })
-      continue
+    throw new TrustFileError(
+      `${TRUST_FILE_NAME} could not be written: another writer kept changing it`
+    )
+  })
+}
+
+/** How long a write waits for another writer's lock. */
+export const TRUST_LOCK_WAIT_MS = 5_000
+/** Past this age a lock is abandoned, whatever process it names. */
+export const TRUST_LOCK_STALE_MS = 30_000
+
+/** `<trust file>.lock`, the lock every writer takes (`crates/cognia-hooks/src/trust.rs`). */
+export function trustLockPath(trustFile: string): string {
+  return `${trustFile}.lock`
+}
+
+interface LockRecord {
+  pid: number
+  at: number
+  token: string
+}
+
+function readLockRecord(lock: string): LockRecord | null {
+  try {
+    const value = JSON.parse(nodeFs.readFileSync(lock, "utf8")) as Partial<LockRecord>
+    return Number.isSafeInteger(value.pid) &&
+      typeof value.at === "number" &&
+      typeof value.token === "string"
+      ? (value as LockRecord)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function processGone(pid: number): boolean {
+  if (process.platform === "win32") return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    // EPERM: it exists and belongs to someone else.
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
+  }
+}
+
+/** Whether the lock whose bytes are `raw` is abandoned. */
+function lockIsStale(raw: Buffer, modifiedMs: number): boolean {
+  let record: LockRecord | null = null
+  try {
+    const value = JSON.parse(raw.toString("utf8")) as Partial<LockRecord>
+    if (
+      Number.isSafeInteger(value.pid) &&
+      typeof value.at === "number" &&
+      typeof value.token === "string"
+    ) {
+      record = value as LockRecord
     }
-    nodeFs.renameSync(tmp, target)
+  } catch {
+    record = null
+  }
+  if (!record) return Date.now() - modifiedMs > TRUST_LOCK_STALE_MS
+  return processGone(record.pid) || Date.now() - record.at > TRUST_LOCK_STALE_MS
+}
+
+/** Move a stale lock aside; put it back when it changed after it was judged. */
+function reapLock(lock: string, judged: Buffer): void {
+  const aside = `${lock}.stale.${randomBytes(16).toString("hex")}`
+  try {
+    nodeFs.renameSync(lock, aside)
+  } catch {
     return
   }
-  throw new TrustFileError(
-    `${TRUST_FILE_NAME} could not be written: another writer kept changing it`
-  )
+  let moved: Buffer | null = null
+  try {
+    moved = nodeFs.readFileSync(aside)
+  } catch {
+    moved = null
+  }
+  if (!moved || !moved.equals(judged)) {
+    // A live writer's lock: give it back. If a third writer got in meanwhile,
+    // the restored holder's `assertHeld` refuses to publish.
+    try {
+      nodeFs.linkSync(aside, lock)
+    } catch {
+      /* the restored holder notices */
+    }
+  }
+  nodeFs.rmSync(aside, { force: true })
+}
+
+/** Publish a complete lock for `token`; false while another writer holds it. */
+function tryCreateLock(lock: string, token: string): boolean {
+  const temporary = `${lock}.${process.pid}.${token}.tmp`
+  try {
+    nodeFs.writeFileSync(
+      temporary,
+      JSON.stringify({ pid: process.pid, at: Date.now(), token } satisfies LockRecord),
+      { mode: 0o600, flag: "wx" }
+    )
+    try {
+      nodeFs.linkSync(temporary, lock)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
+      throw error
+    }
+  } finally {
+    nodeFs.rmSync(temporary, { force: true })
+  }
+}
+
+/**
+ * Run `task` holding the trust writers' lock at `lock` (the protocol is the
+ * desktop's `trust::lock`): a complete lock is published by hard-linking a
+ * private temporary file, a lock whose process is gone or that is older than
+ * {@link TRUST_LOCK_STALE_MS} is moved aside, and release removes the lock only
+ * while it still carries this holder's token.
+ */
+export function withTrustLock<T>(
+  lock: string,
+  waitMs: number,
+  task: (assertHeld: () => void) => T
+): T {
+  const token = randomBytes(16).toString("hex")
+  const deadline = Date.now() + waitMs
+  const sleeper = new Int32Array(new SharedArrayBuffer(4))
+  for (;;) {
+    if (tryCreateLock(lock, token)) break
+    let raw: Buffer
+    let modifiedMs: number
+    try {
+      raw = nodeFs.readFileSync(lock)
+      modifiedMs = nodeFs.statSync(lock).mtimeMs
+    } catch {
+      continue // released in between: try again at once
+    }
+    if (lockIsStale(raw, modifiedMs)) {
+      reapLock(lock, raw)
+      continue
+    }
+    if (Date.now() >= deadline) {
+      const holder = readLockRecord(lock)
+      throw new TrustFileError(
+        `${TRUST_FILE_NAME} could not be written: another writer is changing it${
+          holder ? ` (process ${holder.pid})` : ""
+        }; try again`
+      )
+    }
+    Atomics.wait(sleeper, 0, 0, 10)
+  }
+  const assertHeld = () => {
+    if (readLockRecord(lock)?.token !== token) {
+      throw new TrustFileError(
+        `${TRUST_FILE_NAME} could not be written: another writer took over its lock`
+      )
+    }
+  }
+  try {
+    return task(assertHeld)
+  } finally {
+    if (readLockRecord(lock)?.token === token) nodeFs.rmSync(lock, { force: true })
+  }
 }
 
 /** Trust `cwd`: record its grant key unless an entry already covers it. */
@@ -323,7 +556,7 @@ export function revokeFolder(home: string, cwd: string, osHome?: string | null):
   const key = grantKey(canonical, osHomeOf({ home, osHome }))
   const removed: string[] = []
   update(home, (file) => {
-    const covering = coveringEntries(file, canonical, key)
+    const covering = coveringEntries(file, canonical, key).map((c) => c.real)
     file.folders = file.folders.filter((entry) => {
       const gone = covering.includes(canonicalPath(entry))
       if (gone) removed.push(entry)

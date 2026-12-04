@@ -46,6 +46,8 @@ dirs.workspace = true
 log.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# Trust-file grant ids and the writers' lock tokens.
+uuid = { workspace = true, features = ["v4"] }
 
 # `access(2)`: whether the current user can change a managed settings file,
 # which then gets user authority (`sources::writable_up_to`).

@@ -25,7 +25,14 @@
     "records its own root.",
     "",
     "`invalidFiles` are trust files no runner may use: each restricts every",
-    "folder and refuses every write, leaving the file as it was."
+    "folder and refuses every write, leaving the file as it was.",
+    "",
+    "`grantIdentity` runs in order on one empty trust file. Every entry carries",
+    "a grant id (`grants` in the file, `grant` in a folder's status), minted when",
+    "the entry is written and dropped with it: `grant` and `revoke` change the",
+    "file, `enforce` switches enforcement, and `expectGrant` reads a folder's",
+    "grant id, which `save` names (it must exist), `is` compares with a saved one",
+    "(or null: no entry covers the folder) and `not` requires to differ from one."
   ],
   "layout": [
     {
@@ -237,6 +244,25 @@
       "remaining": ["other"]
     }
   ],
+  "grantIdentity": [
+    { "op": "grant", "path": "repo/src" },
+    { "op": "expectGrant", "path": "repo", "save": "repo" },
+    { "op": "expectGrant", "path": "wt/pkg", "is": "repo" },
+    { "op": "expectGrant", "path": "repo/src/deep", "is": "repo" },
+    { "op": "grant", "path": "repo/src/deep" },
+    { "op": "expectGrant", "path": "repo", "is": "repo" },
+    { "op": "grant", "path": "other" },
+    { "op": "expectGrant", "path": "other", "save": "other" },
+    { "op": "expectGrant", "path": "repo", "is": "repo" },
+    { "op": "enforce", "value": false },
+    { "op": "expectGrant", "path": "repo", "is": "repo" },
+    { "op": "enforce", "value": true },
+    { "op": "revoke", "path": "repo/src" },
+    { "op": "expectGrant", "path": "repo", "is": null },
+    { "op": "expectGrant", "path": "other", "is": "other" },
+    { "op": "grant", "path": "repo" },
+    { "op": "expectGrant", "path": "repo", "not": "repo" }
+  ],
   "invalidFiles": [
     "{ not json",
     "[]",
@@ -244,7 +270,9 @@
     "\"folders\"",
     "{\"enforce\":\"yes\"}",
     "{\"folders\":\"/repo\"}",
-    "{\"folders\":[1]}"
+    "{\"folders\":[1]}",
+    "{\"folders\":[],\"grants\":[]}",
+    "{\"folders\":[],\"grants\":{\"/repo\":1}}"
   ],
   "homeCases": [
     {

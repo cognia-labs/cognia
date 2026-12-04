@@ -237046,6 +237046,11 @@ paths:
                     type: array
                     items:
                       type: string
+                  grants:
+                    type: object
+                    description: Each trusted folder's grant id; a revocation and a new grant change it.
+                    additionalProperties:
+                      type: string
                   error:
                     type: string
                 additionalProperties: false
@@ -237240,6 +237245,9 @@ paths:
                   matched:
                     type: string
                     description: The trust entry that covers the folder.
+                  grant:
+                    type: string
+                    description: That entry's grant id; approvals made inside the folder are bound to it.
                   enforce:
                     type: boolean
                   restricted:
@@ -237450,6 +237458,9 @@ paths:
                       matched:
                         type: string
                         description: The trust entry that covers the folder.
+                      grant:
+                        type: string
+                        description: That entry's grant id; approvals made inside the folder are bound to it.
                       enforce:
                         type: boolean
                       restricted:
@@ -237641,6 +237652,11 @@ paths:
                   folders:
                     type: array
                     items:
+                      type: string
+                  grants:
+                    type: object
+                    description: Each trusted folder's grant id; a revocation and a new grant change it.
+                    additionalProperties:
                       type: string
                   error:
                     type: string
@@ -237834,6 +237850,9 @@ paths:
                   matched:
                     type: string
                     description: The trust entry that covers the folder.
+                  grant:
+                    type: string
+                    description: That entry's grant id; approvals made inside the folder are bound to it.
                   enforce:
                     type: boolean
                   restricted:

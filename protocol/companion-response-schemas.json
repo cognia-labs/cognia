@@ -1947,6 +1947,10 @@
           "type": "string",
           "description": "The trust entry that covers the folder."
         },
+        "grant": {
+          "type": "string",
+          "description": "That entry's grant id; approvals made inside the folder are bound to it."
+        },
         "enforce": {
           "type": "boolean"
         },
@@ -1975,6 +1979,13 @@
         "folders": {
           "type": "array",
           "items": {
+            "type": "string"
+          }
+        },
+        "grants": {
+          "type": "object",
+          "description": "Each trusted folder's grant id; a revocation and a new grant change it.",
+          "additionalProperties": {
             "type": "string"
           }
         },
@@ -4400,6 +4411,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "userId": {
+            "type": ["string", "null"]
+          },
+          "restricted": {
+            "type": "boolean"
           },
           "hostRef": {
             "type": "string"
@@ -17708,13 +17725,18 @@
             "enum": ["files.read", "files.write", "sessions.read"]
           },
           "createdAt": { "type": "integer" },
-          "revokedAt": { "type": ["integer", "null"] }
+          "revokedAt": { "type": ["integer", "null"] },
+          "resourceState": {
+            "type": "string",
+            "enum": ["current", "stale", "missing"],
+            "description": "Whether the grant is in effect on the directory the workspace names now: made on it (current), made on another directory under this id or before grants were bound to one (stale), or the Host no longer holds the workspace (missing)."
+          }
         },
-        "required": ["id", "deviceId", "workspaceId", "capability", "createdAt"]
+        "required": ["id", "deviceId", "workspaceId", "capability", "createdAt", "resourceState"]
       }
     },
     "companion_workspace_grant_set": {
-      "description": "Upserted ADR-0245 workspace grant record.",
+      "description": "Upserted ADR-0245 workspace grant record, bound to the directory the workspace names now.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -17722,9 +17744,10 @@
         "workspaceId": { "type": "string" },
         "capability": { "type": "string", "enum": ["files.read", "files.write", "sessions.read"] },
         "createdAt": { "type": "integer" },
-        "revokedAt": { "type": ["integer", "null"] }
+        "revokedAt": { "type": ["integer", "null"] },
+        "resourceState": { "type": "string", "enum": ["current", "stale", "missing"] }
       },
-      "required": ["id", "deviceId", "workspaceId", "capability", "createdAt"]
+      "required": ["id", "deviceId", "workspaceId", "capability", "createdAt", "resourceState"]
     },
     "companion_workspace_grant_revoke": {
       "description": "Revocation result for an ADR-0245 workspace grant.",

@@ -8,7 +8,7 @@
 // it is made — a hook load, a sidecar tool call, the renderer through a Host
 // command — so a revocation takes effect at the next one.
 //
-//   { "enforce": true, "folders": ["/real/path", …] }
+//   { "enforce": true, "folders": ["/real/path", …], "grants": { "/real/path": "<id>" } }
 //
 // Keys are real paths (`realpath(3)`: symlinks resolved, and on a
 // case-insensitive disk the stored case). A folder is trusted when an entry is
@@ -17,10 +17,20 @@
 // folder is inside one, else the folder itself. `enforce: false` (the Settings
 // switch) lets project content run everywhere without trusting anything.
 //
+// Every entry carries a grant id, minted when the entry is written and
+// dropped with it. Approvals a person records inside a trusted folder are bound
+// to the id of the grant they were made under (`lib/workspace/approvals.ts`), so
+// withdrawing trust and granting it again does not bring them back. An entry
+// written by hand without an id gets one at the next write.
+//
 // A file that cannot be read or parsed restricts every folder and refuses
 // writes, so a broken file can neither widen trust nor be overwritten.
+//
+// Writers — this store in any Host process, and the CLI — take the lock file
+// `trusted-folders.json.lock` around read, change and publish, so a decision one
+// of them confirmed cannot be overwritten by another's stale copy (see `lock`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -41,6 +51,9 @@ pub struct TrustFile {
     pub enforce: bool,
     #[serde(default)]
     pub folders: Vec<String>,
+    /// Each entry's grant id, keyed by the entry as stored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, String>,
 }
 
 impl Default for TrustFile {
@@ -48,8 +61,28 @@ impl Default for TrustFile {
         TrustFile {
             enforce: true,
             folders: Vec::new(),
+            grants: BTreeMap::new(),
         }
     }
+}
+
+impl TrustFile {
+    /// Keep exactly one grant id per entry: drop ids whose entry is gone and
+    /// mint one for every entry that has none.
+    fn settle_grants(&mut self) {
+        let folders = &self.folders;
+        self.grants.retain(|entry, _| folders.contains(entry));
+        for entry in &self.folders {
+            if !self.grants.contains_key(entry) {
+                self.grants.insert(entry.clone(), new_grant_id());
+            }
+        }
+    }
+}
+
+/// A fresh grant id: 32 lowercase hex characters, the CLI's shape too.
+fn new_grant_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +122,10 @@ pub struct TrustStatus {
     /// The entry that covers it, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched: Option<String>,
+    /// The grant id of that entry, when it has one: what an approval made
+    /// inside the folder is bound to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
     pub enforce: bool,
     /// Project content may not run here: enforcement is on and no entry covers
     /// the folder (or the file is unusable).
@@ -106,6 +143,9 @@ pub struct TrustListing {
     pub file: String,
     pub enforce: bool,
     pub folders: Vec<String>,
+    /// Each entry's grant id; a revocation and a new grant change it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, String>,
     /// Why the file could not be used, when it could not. Every folder is
     /// restricted until it is fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,11 +211,22 @@ pub fn host_check(roots: &[String]) -> TrustCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustStore {
     file: PathBuf,
+    /// How long a write waits for another writer's lock.
+    lock_wait: std::time::Duration,
 }
 
 impl TrustStore {
     pub fn at(file: impl Into<PathBuf>) -> Self {
-        TrustStore { file: file.into() }
+        TrustStore {
+            file: file.into(),
+            lock_wait: lock::DEFAULT_WAIT,
+        }
+    }
+
+    /// The same store, waiting at most `wait` for another writer's lock.
+    pub fn with_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.lock_wait = wait;
+        self
     }
 
     /// The Host's store, `<cognia home>/trusted-folders.json`.
@@ -205,12 +256,14 @@ impl TrustStore {
                 file,
                 enforce: stored.enforce,
                 folders: stored.folders,
+                grants: stored.grants,
                 error: None,
             },
             Err(error) => TrustListing {
                 file,
                 enforce: true,
                 folders: Vec::new(),
+                grants: BTreeMap::new(),
                 error: Some(error.to_string()),
             },
         }
@@ -221,6 +274,7 @@ impl TrustStore {
         let canonical = canonical_path(Path::new(path));
         let root = grant_key(&canonical);
         let base = |matched: Option<String>,
+                    grant: Option<String>,
                     enforce: bool,
                     restricted: bool,
                     error: Option<String>| TrustStatus {
@@ -228,19 +282,22 @@ impl TrustStore {
             canonical: display(&canonical),
             root: display(&root),
             matched,
+            grant,
             enforce,
             restricted,
             error,
         };
         match self.read() {
             Ok(file) => {
-                let matched = covering_entries(&file, &canonical, &root)
-                    .into_iter()
-                    .next();
+                let covering = covering_entries(&file, &canonical, &root).into_iter().next();
+                let grant = covering
+                    .as_ref()
+                    .and_then(|entry| file.grants.get(&entry.stored).cloned());
+                let matched = covering.map(|entry| entry.shown);
                 let restricted = file.enforce && matched.is_none();
-                base(matched, file.enforce, restricted, None)
+                base(matched, grant, file.enforce, restricted, None)
             }
-            Err(error) => base(None, true, true, Some(error.to_string())),
+            Err(error) => base(None, None, true, true, Some(error.to_string())),
         }
     }
 
@@ -304,7 +361,10 @@ impl TrustStore {
         let key = grant_key(&canonical);
         let mut removed = Vec::new();
         self.update(|file| {
-            let covering = covering_entries(file, &canonical, &key);
+            let covering: Vec<String> = covering_entries(file, &canonical, &key)
+                .into_iter()
+                .map(|entry| entry.shown)
+                .collect();
             file.folders.retain(|entry| {
                 let gone = covering.contains(&display(&canonical_path(Path::new(entry))));
                 if gone {
@@ -321,21 +381,26 @@ impl TrustStore {
         self.update(|file| file.enforce = enforce)
     }
 
-    /// Read, change and write back, retrying when another writer (the CLI, a
-    /// second window) changed the file in between.
+    /// Read, change and write back under the writers' lock file, retrying when
+    /// a writer that does not take it (a hand edit) changed the file in between.
     fn update(&self, mut change: impl FnMut(&mut TrustFile)) -> Result<(), TrustError> {
         use cognia_core::fs_atomic::{
             atomic_write_private_with_mtime_check, AtomicWriteError, AtomicWritePlan,
         };
         let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = self.file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| TrustError::Write(e.to_string()))?;
+        }
+        let held = lock::acquire(&lock::path_for(&self.file), self.lock_wait)?;
         for _ in 0..5 {
             let (mut file, mtime) = read_uncached(&self.file)?;
             change(&mut file);
+            file.settle_grants();
             let bytes =
                 serde_json::to_vec_pretty(&file).map_err(|e| TrustError::Write(e.to_string()))?;
-            if let Some(parent) = self.file.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| TrustError::Write(e.to_string()))?;
-            }
+            // A lock taken over as stale (this writer stalled past it) must not
+            // publish over its successor's decision.
+            held.assert_held()?;
             let plan = AtomicWritePlan {
                 path: self.file.clone(),
                 expected_mtime: mtime,
@@ -423,18 +488,28 @@ fn parse_trust_file(bytes: &[u8]) -> Result<TrustFile, TrustError> {
     serde_json::from_value(value).map_err(|e| TrustError::Invalid(e.to_string()))
 }
 
+/// An entry covering a folder: its canonical form, and the entry as stored
+/// (the key of its grant id).
+struct Covering {
+    shown: String,
+    stored: String,
+}
+
 /// The entries covering a folder, by their canonical form, in file order.
-fn covering_entries(file: &TrustFile, canonical: &Path, root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    for entry in &file.folders {
-        if entry.trim().is_empty() {
+fn covering_entries(file: &TrustFile, canonical: &Path, root: &Path) -> Vec<Covering> {
+    let mut out: Vec<Covering> = Vec::new();
+    for stored in &file.folders {
+        if stored.trim().is_empty() {
             continue;
         }
-        let entry = canonical_path(Path::new(entry));
+        let entry = canonical_path(Path::new(stored));
         if canonical.starts_with(&entry) || root.starts_with(&entry) {
             let shown = display(&entry);
-            if !out.contains(&shown) {
-                out.push(shown);
+            if !out.iter().any(|c| c.shown == shown) {
+                out.push(Covering {
+                    shown,
+                    stored: stored.clone(),
+                });
             }
         }
     }
@@ -573,6 +648,212 @@ pub fn resolve_trusted_cwd(cwd: Option<&str>) -> Option<String> {
     TrustStore::host()
         .filter(|store| store.allows(cwd))
         .map(|_| cwd.to_string())
+}
+
+/// The trust file writers' lock (`cli/src/config/trusted-folders.ts` takes the
+/// same one, with the same rules):
+///
+/// - The lock is `<trust file>.lock`, holding `{"pid":…,"at":<unix ms>,"token":"…"}`.
+/// - A writer takes it by writing those bytes to a private temporary sibling and
+///   hard-linking that to the lock path. The link fails while the lock exists,
+///   so nobody ever reads a half-written lock.
+/// - A lock is stale when its process is gone (on Unix `kill(pid, 0)` answers
+///   `ESRCH`) or it is older than [`STALE_AFTER`]: no writer holds it longer
+///   than a read, an fsync and a rename. A stale lock is renamed aside; when what
+///   was moved is not the lock judged stale (a writer replaced it meanwhile), it
+///   is linked back.
+/// - A holder checks the lock still carries its token right before publishing,
+///   and release removes the lock only while it does.
+pub(crate) mod lock {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use serde::{Deserialize, Serialize};
+
+    use super::TrustError;
+
+    /// How long a write waits for another writer before giving up.
+    pub const DEFAULT_WAIT: Duration = Duration::from_secs(5);
+    /// Past this age a lock is abandoned, whatever process it names.
+    pub const STALE_AFTER: Duration = Duration::from_secs(30);
+    const RETRY: Duration = Duration::from_millis(10);
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub(crate) struct Record {
+        pub pid: u32,
+        pub at: u64,
+        pub token: String,
+    }
+
+    /// `<file>.lock` beside the trust file.
+    pub fn path_for(file: &Path) -> PathBuf {
+        let mut name = file.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".lock");
+        file.with_file_name(name)
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// The lock this process holds; dropping it releases the lock.
+    #[derive(Debug)]
+    pub struct Held {
+        path: PathBuf,
+        token: String,
+    }
+
+    impl Held {
+        /// Fail when the lock no longer carries this holder's token.
+        pub fn assert_held(&self) -> Result<(), TrustError> {
+            match read_record(&self.path) {
+                Some(record) if record.token == self.token => Ok(()),
+                _ => Err(TrustError::Write(
+                    "another writer took over the trust file's lock".into(),
+                )),
+            }
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if read_record(&self.path).is_some_and(|record| record.token == self.token) {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    fn read_record(path: &Path) -> Option<Record> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
+
+    /// Publish a complete lock for `token`, or fail with `AlreadyExists`.
+    fn try_create(path: &Path, token: &str) -> std::io::Result<()> {
+        let record = Record {
+            pid: std::process::id(),
+            at: now_ms(),
+            token: token.to_string(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
+        let mut temporary = path.as_os_str().to_os_string();
+        temporary.push(format!(".{}.{token}.tmp", std::process::id()));
+        let temporary = PathBuf::from(temporary);
+        let staged = (|| {
+            let mut file = private_file(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })();
+        let linked = staged.and_then(|()| std::fs::hard_link(&temporary, path));
+        let _ = std::fs::remove_file(&temporary);
+        linked
+    }
+
+    #[cfg(unix)]
+    fn process_gone(pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only asks whether the process exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    /// Without a cheap liveness probe the lock's age decides alone.
+    #[cfg(not(unix))]
+    fn process_gone(_pid: u32) -> bool {
+        false
+    }
+
+    /// Whether the lock whose bytes are `raw` is abandoned.
+    fn is_stale(raw: &[u8], modified: Option<SystemTime>) -> bool {
+        match serde_json::from_slice::<Record>(raw) {
+            Ok(record) => {
+                process_gone(record.pid)
+                    || now_ms().saturating_sub(record.at) > STALE_AFTER.as_millis() as u64
+            }
+            // Never written by a writer that follows this protocol: judge it by
+            // the file's own age.
+            Err(_) => modified
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age > STALE_AFTER),
+        }
+    }
+
+    /// Move a stale lock aside; put it back if it changed after it was judged.
+    fn reap(path: &Path, judged: &[u8]) {
+        let mut aside = path.as_os_str().to_os_string();
+        aside.push(format!(".stale.{}", uuid::Uuid::new_v4().simple()));
+        let aside = PathBuf::from(aside);
+        if std::fs::rename(path, &aside).is_err() {
+            return;
+        }
+        if std::fs::read(&aside).ok().as_deref() != Some(judged) {
+            // A live writer's lock: give it back. If a third writer got in
+            // meanwhile, the restored holder's `assert_held` refuses to publish.
+            let _ = std::fs::hard_link(&aside, path);
+        }
+        let _ = std::fs::remove_file(&aside);
+    }
+
+    /// Take the lock at `path`, waiting at most `wait` for another writer.
+    pub fn acquire(path: &Path, wait: Duration) -> Result<Held, TrustError> {
+        let deadline = Instant::now() + wait;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        loop {
+            match try_create(path, &token) {
+                Ok(()) => {
+                    return Ok(Held {
+                        path: path.to_path_buf(),
+                        token,
+                    })
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(TrustError::Write(format!(
+                        "could not take the trust file's lock: {error}"
+                    )))
+                }
+            }
+            let held = std::fs::read(path).ok().map(|raw| {
+                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                (raw, modified)
+            });
+            match held {
+                // Released in between: try again at once.
+                None => continue,
+                Some((raw, modified)) if is_stale(&raw, modified) => {
+                    reap(path, &raw);
+                    continue;
+                }
+                Some((raw, _)) => {
+                    if Instant::now() >= deadline {
+                        let holder = serde_json::from_slice::<Record>(&raw)
+                            .map(|record| format!(" (process {})", record.pid))
+                            .unwrap_or_default();
+                        return Err(TrustError::Write(format!(
+                            "another writer is changing the file{holder}; try again"
+                        )));
+                    }
+                }
+            }
+            std::thread::sleep(RETRY);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -739,6 +1020,145 @@ mod tests {
                 .collect();
             assert_eq!(remaining, expected, "{name}: remaining");
         }
+    }
+
+    #[test]
+    fn grant_ids_follow_the_conformance_sequence() {
+        let table: Value = serde_json::from_str(CONFORMANCE).unwrap();
+        let layout = build_layout(&table);
+        let store = store_with(&layout, &[], None);
+        let mut saved: HashMap<String, String> = HashMap::new();
+        for (index, step) in table["grantIdentity"].as_array().unwrap().iter().enumerate() {
+            let at = |key: &str| {
+                layout
+                    .root
+                    .join(step[key].as_str().unwrap())
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            match step["op"].as_str().unwrap() {
+                "grant" => {
+                    store.grant(&at("path")).unwrap();
+                }
+                "revoke" => {
+                    store.revoke(&at("path")).unwrap();
+                }
+                "enforce" => store.set_enforce(step["value"].as_bool().unwrap()).unwrap(),
+                "expectGrant" => {
+                    let grant = store.status(&at("path")).grant;
+                    if let Some(name) = step["save"].as_str() {
+                        let id = grant.unwrap_or_else(|| panic!("step {index}: no grant"));
+                        assert_eq!(id.len(), 32, "step {index}: id shape");
+                        saved.insert(name.to_string(), id);
+                    } else if let Some(name) = step["not"].as_str() {
+                        let id = grant.unwrap_or_else(|| panic!("step {index}: no grant"));
+                        assert_ne!(Some(&id), saved.get(name), "step {index}: not {name}");
+                    } else {
+                        let expected = step["is"].as_str().map(|name| saved[name].clone());
+                        assert_eq!(grant, expected, "step {index}");
+                    }
+                }
+                other => panic!("unknown op {other}"),
+            }
+        }
+        // The listing carries the ids, so a revocation and a new grant of the
+        // same folder read as a change.
+        let listing = store.listing();
+        assert_eq!(listing.grants.len(), listing.folders.len());
+    }
+
+    #[test]
+    fn an_entry_written_without_a_grant_id_gets_one_at_the_next_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let file = root.join("trusted-folders.json");
+        std::fs::write(&file, serde_json::json!({ "folders": [root] }).to_string()).unwrap();
+        let store = TrustStore::at(&file);
+        let folder = root.to_string_lossy().into_owned();
+        let before = store.status(&folder);
+        assert!(!before.restricted);
+        assert_eq!(before.grant, None);
+        store.set_enforce(true).unwrap();
+        let after = store.status(&folder).grant.expect("minted");
+        // Ids belong to entries: an unrelated write keeps them.
+        store.set_enforce(true).unwrap();
+        assert_eq!(store.status(&folder).grant, Some(after));
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored["grants"].as_object().unwrap().len(), 1);
+    }
+
+    fn foreign_lock(file: &Path, pid: u32, at: u64) {
+        let record = lock::Record {
+            pid,
+            at,
+            token: "someone-else".into(),
+        };
+        std::fs::write(lock::path_for(file), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_waits_for_another_writers_lock_and_never_overwrites_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("trusted-folders.json");
+        let store =
+            TrustStore::at(&file).with_lock_wait(std::time::Duration::from_millis(200));
+        // A live process (this test's parent) holds the lock right now.
+        foreign_lock(&file, std::os::unix::process::parent_id(), now_ms());
+        let refused = store.set_enforce(false);
+        assert!(matches!(refused, Err(TrustError::Write(_))), "{refused:?}");
+        assert!(!file.exists(), "nothing published while another writer holds the lock");
+        assert!(lock::path_for(&file).exists(), "the other writer's lock is left alone");
+        // Once it lets go, the write goes through and leaves no lock behind.
+        std::fs::remove_file(lock::path_for(&file)).unwrap();
+        store.set_enforce(false).unwrap();
+        assert!(!store.read().unwrap().enforce);
+        assert!(!lock::path_for(&file).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_left_by_a_dead_writer_is_taken_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("trusted-folders.json");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        foreign_lock(&file, dead, now_ms());
+        let store = TrustStore::at(&file).with_lock_wait(std::time::Duration::from_millis(200));
+        store.set_enforce(false).unwrap();
+        assert!(!lock::path_for(&file).exists());
+    }
+
+    #[test]
+    fn a_lock_older_than_any_write_is_taken_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("trusted-folders.json");
+        let old = now_ms() - lock::STALE_AFTER.as_millis() as u64 - 1_000;
+        foreign_lock(&file, std::process::id(), old);
+        let store = TrustStore::at(&file).with_lock_wait(std::time::Duration::from_millis(200));
+        store.set_enforce(false).unwrap();
+        assert!(!store.read().unwrap().enforce);
+    }
+
+    #[test]
+    fn a_holder_whose_lock_was_taken_over_does_not_publish_or_release_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = lock::path_for(&tmp.path().join("trusted-folders.json"));
+        let held = lock::acquire(&path, std::time::Duration::from_millis(200)).unwrap();
+        held.assert_held().unwrap();
+        // A successor's lock replaced ours (we stalled past STALE_AFTER).
+        foreign_lock(&tmp.path().join("trusted-folders.json"), std::process::id(), now_ms());
+        assert!(matches!(held.assert_held(), Err(TrustError::Write(_))));
+        drop(held);
+        assert!(path.exists(), "the successor's lock survives our release");
     }
 
     #[test]
