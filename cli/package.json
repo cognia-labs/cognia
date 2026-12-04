@@ -200,7 +200,7 @@
     "@cognia/content-safety": "workspace:*",
     "@cognia/redact": "workspace:*",
     "@cognia/security-findings": "workspace:*",
-    "@cognia/sync-protocol": "git+https://github.com/cognia-labs/cognia-services.git#e3a457ac64f5f94263cab6af97685a0241799113&path:/packages/sync-protocol",
+    "@cognia/sync-protocol": "git+https://github.com/cognia-labs/cognia-services.git#8dccf4d8415ac3d1ed416e136fed605e46dd2c4c&path:/packages/sync-protocol",
     "@cognia/vector": "workspace:*",
     "@cognia/web-search": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.1",

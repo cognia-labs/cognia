@@ -3467,7 +3467,7 @@ dependencies = [
 [[package]]
 name = "cognia-signaling-core"
 version = "0.1.0"
-source = "git+https://github.com/cognia-labs/cognia-services?rev=e3a457ac64f5f94263cab6af97685a0241799113#e3a457ac64f5f94263cab6af97685a0241799113"
+source = "git+https://github.com/cognia-labs/cognia-services?rev=8dccf4d8415ac3d1ed416e136fed605e46dd2c4c#8dccf4d8415ac3d1ed416e136fed605e46dd2c4c"
 dependencies = [
  "base64 0.23.1",
  "p256 0.14.0",
