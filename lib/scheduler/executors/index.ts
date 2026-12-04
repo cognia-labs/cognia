@@ -87,6 +87,7 @@ import { executeGoalTask } from "./goal-executor"
 import { scheduledSessionAttribution } from "./session-attribution"
 import {
   loadOwningWorkspace,
+  missingOwningWorkspaceError,
   resolveScheduledWorkspaceTrust,
   type ScheduledWorkspaceTrust,
 } from "./owning-workspace"
@@ -773,6 +774,13 @@ async function runChatPrompt(
     }
   }
   const owning = await owningRead
+  // A task bound to a workspace that no longer exists must not quietly run
+  // with none: that would drop the workspace's roots, skills and Workspace
+  // Trust gate (an unbound run is ungated). It says to rebind instead (A10).
+  if (owning.missing && owningProjectId) {
+    recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
+    return { success: false, error: missingOwningWorkspaceError(owningProjectId) }
+  }
   const activeProject = owning.project
   // Same gate, same workspace as an interactive turn: a schedule must not be
   // the way around Restricted Mode for a checkout the user never trusted.

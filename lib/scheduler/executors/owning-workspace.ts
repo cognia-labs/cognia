@@ -38,6 +38,18 @@ export interface OwningWorkspace {
    * unverified rather than as "no workspace" (which is ungated).
    */
   readFailed: boolean
+  /**
+   * The run names a workspace that no longer exists (A10). Not the same as
+   * naming none: the task was bound to a workspace's roots, skills and trust,
+   * and running it unbound would quietly drop all three. The executors refuse
+   * the run and say to rebind the task ({@link missingOwningWorkspaceError}).
+   */
+  missing?: true
+}
+
+/** The run's error when its owning workspace is gone. */
+export function missingOwningWorkspaceError(projectId: string): string {
+  return `The workspace this task runs in (${projectId}) no longer exists. Bind the task to another workspace, or unbind it, and run it again.`
 }
 
 export async function loadOwningWorkspace(
@@ -46,10 +58,15 @@ export async function loadOwningWorkspace(
 ): Promise<OwningWorkspace> {
   if (!projectId) return { project: null, readFailed: false }
   try {
-    return {
-      project: resolveSessionWorkspace({ projectId }, await getAllProjects()),
-      readFailed: false,
+    const project = resolveSessionWorkspace({ projectId }, await getAllProjects())
+    if (!project) {
+      log.warn("Scheduler: the owning workspace no longer exists; refusing the run", {
+        ...logContext,
+        projectId,
+      })
+      return { project: null, readFailed: false, missing: true }
     }
+    return { project, readFailed: false }
   } catch (err) {
     log.warn("Scheduler: loading the owning workspace failed; running in Restricted Mode", {
       ...logContext,

@@ -18,7 +18,7 @@ import { DOCS_OAUTH_PATH_RE } from "@/lib/docs-providers/oauth-deep-link"
 import { publishLogtoDeepLinkCallback } from "@/lib/logto/deep-link-callback"
 import { parseDeepLink } from "@/lib/plugin/uri/parse-deep-link"
 import { hasPluginDeepLinkHandler } from "@/lib/plugin/uri/route-deep-link"
-import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
+import { openPathAsWorkspaceWhenLoaded } from "@/lib/workspace/open-folder"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
 
@@ -151,8 +151,10 @@ export async function dispatchDesktopDeeplink(
     }
     case "open_workspace": {
       // Unified flow: create/activate a real workspace Project for the
-      // deep-linked path (consistent with the File menu / switcher).
-      if (route.workspacePath) openPathAsWorkspace(route.workspacePath)
+      // deep-linked path (consistent with the File menu / switcher). A link
+      // that launched the app arrives before the workspace list hydrated, so
+      // the dedupe waits for it (F42).
+      if (route.workspacePath) await openPathAsWorkspaceWhenLoaded(route.workspacePath)
       return
     }
     case "open_workflow_run": {

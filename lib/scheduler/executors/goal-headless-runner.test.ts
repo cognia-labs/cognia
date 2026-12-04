@@ -192,6 +192,9 @@ describe("runGoalLoopHeadless", () => {
   it("books each turn once, under the goal, naming who served it (F02)", async () => {
     getGoalMock.mockResolvedValue(activeGoal)
     getSessionMock.mockResolvedValue({ id: "s1", projectId: "proj-1" })
+    getAllProjectsMock.mockResolvedValue([
+      { id: "proj-1", name: "proj-1", roots: [] } as unknown as Project,
+    ])
     resolveSendOptionsMock.mockResolvedValue({
       model: "claude-sonnet-5-5",
       provider: "anthropic",
@@ -480,13 +483,16 @@ describe("runGoalLoopHeadless — owning workspace (ADR-0144)", () => {
     expect(resolvedWorkspaces()).toEqual([own])
   })
 
-  it("runs with no workspace when the session's workspace was deleted", async () => {
+  it("stops, and says to rebind, when the session's workspace was deleted (A10)", async () => {
     getSessionMock.mockResolvedValue({ id: "s1", projectId: "proj-gone" })
     getAllProjectsMock.mockResolvedValue([makeProject("proj-ui")])
     oneTurn()
 
-    await runGoalLoopHeadless(input())
-    expect(resolvedWorkspaces()).toEqual([null])
+    const r = await runGoalLoopHeadless(input())
+    expect(r).toMatchObject({ status: "stopped", turns: 0 })
+    expect(r.error).toContain("proj-gone")
+    expect(resolvedWorkspaces()).toEqual([])
+    expect(runCaptureMock).not.toHaveBeenCalled()
   })
 
   it("does not read the workspaces for a session that names none", async () => {

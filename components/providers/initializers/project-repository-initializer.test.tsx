@@ -114,3 +114,42 @@ it("waits for the list to load, and does nothing off the desktop", async () => {
   await elapse()
   expect(capture).not.toHaveBeenCalled()
 })
+
+it("clears the repository of a workspace whose last folder was removed (F26)", async () => {
+  setProjects([project("app", "/Users/me/app")])
+  const capture = captureMock()
+  render(<ProjectRepositoryInitializer capture={capture} />)
+  await elapse()
+  capture.mockClear()
+
+  act(() => setProjects([{ ...project("app", "/Users/me/app"), roots: [] }]))
+  await elapse(0)
+  // Read again with no folder, which records no repository.
+  expect(capture.mock.calls.map(([item]) => item.id)).toEqual(["app"])
+})
+
+it("drops a slow reading of a folder the workspace no longer has (F26)", async () => {
+  setProjects([project("app", "/Users/me/old")])
+  const updateProject = jest.fn()
+  useProjectStore.setState({ updateProject } as never)
+  let finishOld: () => void = () => {}
+  const capture = captureMock(async (item, deps) => {
+    const path = item.roots[0]?.path
+    if (path === "/Users/me/old") {
+      await new Promise<void>((resolve) => (finishOld = resolve))
+      deps.update("app", { remoteUrl: "https://github.com/acme/old.git", capturedAt: 1 })
+    } else {
+      deps.update("app", { remoteUrl: "https://github.com/acme/new.git", capturedAt: 2 })
+    }
+    return undefined
+  })
+  render(<ProjectRepositoryInitializer capture={capture} />)
+  await elapse()
+  act(() => setProjects([project("app", "/Users/me/new")]))
+  await elapse(0)
+  await act(async () => finishOld())
+
+  expect(updateProject.mock.calls).toEqual([
+    ["app", { repository: { remoteUrl: "https://github.com/acme/new.git", capturedAt: 2 } }],
+  ])
+})

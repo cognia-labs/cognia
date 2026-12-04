@@ -18,7 +18,7 @@ jest.mock("@/stores/ui", () => ({
   useUIStore: { getState: () => ({ setSelectedGuild, requestOpenSettings }) },
 }))
 jest.mock("@/lib/workspace/open-folder", () => ({
-  openPathAsWorkspace: (path: string) => openPathAsWorkspace(path),
+  openPathAsWorkspaceWhenLoaded: async (path: string) => openPathAsWorkspace(path),
 }))
 jest.mock("@/lib/logto/deep-link-callback", () => ({
   publishLogtoDeepLinkCallback: (route: unknown) => publishLogtoDeepLinkCallback(route),

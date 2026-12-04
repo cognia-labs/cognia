@@ -1,7 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import { openFolderAsWorkspace, openPathAsWorkspace } from "./open-folder"
+import {
+  openFolderAsWorkspace,
+  openPathAsWorkspace,
+  openPathAsWorkspaceWhenLoaded,
+} from "./open-folder"
 import { useProjectStore } from "@/stores/project/project-store"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import * as tauri from "@/lib/tauri"
@@ -108,5 +112,36 @@ describe("openPathAsWorkspace", () => {
     expect(useProjectStore.getState().projects.find((p) => p.id === archived.id)?.isArchived).toBe(
       true
     )
+  })
+})
+
+describe("openPathAsWorkspaceWhenLoaded", () => {
+  it("dedupes against the persisted list a cold start has not hydrated yet (F42)", async () => {
+    const projectsDb = jest.requireMock("@/lib/db/projects") as {
+      getAllProjects: jest.Mock
+      loadActiveProjectId: jest.Mock
+    }
+    const stored = {
+      id: "stored",
+      name: "proj",
+      roots: [{ id: "r", path: "/Users/me/proj", isPrimary: true }],
+      knowledgeBase: [],
+      sessionIds: [],
+      sessionCount: 0,
+      messageCount: 0,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      lastAccessedAt: new Date(0),
+    }
+    projectsDb.getAllProjects.mockResolvedValueOnce([stored])
+    projectsDb.loadActiveProjectId.mockResolvedValueOnce("stored")
+
+    const opened = await openPathAsWorkspaceWhenLoaded("/Users/me/proj")
+
+    expect(opened?.id).toBe("stored")
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toContain("stored")
+    expect(
+      useProjectStore.getState().projects.filter((p) => primaryRootOf(p)?.path === "/Users/me/proj")
+    ).toHaveLength(1)
   })
 })

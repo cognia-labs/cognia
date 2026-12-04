@@ -47,6 +47,22 @@ export function openPathAsWorkspace(path: string, name?: string): Project | null
 }
 
 /**
+ * {@link openPathAsWorkspace} once the workspace list has loaded. The dedupe
+ * reads the in-memory list, so an entry point that can fire before boot
+ * hydrated it (a deep link that launched the app, F42) would find nothing and
+ * create a second workspace for a folder that already has one; `load()` is
+ * idempotent and scoped to the runtime target, so awaiting it costs nothing
+ * once the app is up.
+ */
+export async function openPathAsWorkspaceWhenLoaded(
+  path: string,
+  name?: string
+): Promise<Project | null> {
+  await useProjectStore.getState().load()
+  return openPathAsWorkspace(path, name)
+}
+
+/**
  * "Open folder as workspace" flow: pick a directory natively, then
  * create-or-activate a workspace for it via {@link openPathAsWorkspace}.
  * Returns the project, or null when not on desktop or the picker was cancelled.
@@ -57,5 +73,5 @@ export async function openFolderAsWorkspace(): Promise<Project | null> {
   if (!isTauri()) return null
   const picked = await openDialog({ directory: true, multiple: false })
   if (typeof picked !== "string") return null
-  return openPathAsWorkspace(picked)
+  return openPathAsWorkspaceWhenLoaded(picked)
 }

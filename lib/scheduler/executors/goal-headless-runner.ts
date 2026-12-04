@@ -70,7 +70,11 @@ import {
 } from "@/lib/ai/agent/execution/permissions/unattended-responder"
 import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
 import { holdExecutionClock } from "../execution-clock"
-import { loadOwningWorkspace, resolveScheduledWorkspaceTrust } from "./owning-workspace"
+import {
+  loadOwningWorkspace,
+  missingOwningWorkspaceError,
+  resolveScheduledWorkspaceTrust,
+} from "./owning-workspace"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
@@ -318,13 +322,16 @@ async function driveGoalLoop(
     // session itself. Nothing below rewrites the cwd or additional directories
     // `resolveSendOptions` returns, so the confinement roots it derives from
     // them already name the directories the turn works in.
+    const owningProjectId = session.projectId || session.executionContext?.projectId
     const owning =
       input.workspace === "none"
         ? { project: null, readFailed: false }
-        : await loadOwningWorkspace(session.projectId || session.executionContext?.projectId, {
-            goalId,
-            sessionId,
-          })
+        : await loadOwningWorkspace(owningProjectId, { goalId, sessionId })
+    // A goal whose workspace was deleted does not run on with none, which
+    // would drop its roots, skills and trust gate (A10).
+    if ("missing" in owning && owning.missing && owningProjectId) {
+      return { status: "stopped", turns: 0, error: missingOwningWorkspaceError(owningProjectId) }
+    }
     const activeProject = owning.project
     // The gate a scheduled chat run applies, over the same workspace: an
     // untrusted checkout runs every goal turn in Restricted Mode.

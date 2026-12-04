@@ -13,11 +13,16 @@ export const PROJECT_REPOSITORY_SCAN_DELAY_MS = 5_000
 
 type Capture = typeof captureProjectRepository
 
+/**
+ * Every live workspace's primary folder, `""` for one with none. A workspace
+ * whose last folder was removed is in the map too, so the change is seen and
+ * the repository it no longer has is cleared (F26).
+ */
 function primaryPaths(projects: readonly Project[]): Map<string, string> {
   const paths = new Map<string, string>()
   for (const project of projects) {
-    const path = primaryRootOf(project)?.path?.trim()
-    if (path && !project.isArchived) paths.set(project.id, path)
+    if (project.isArchived) continue
+    paths.set(project.id, primaryRootOf(project)?.path?.trim() ?? "")
   }
   return paths
 }
@@ -27,6 +32,10 @@ function primaryPaths(projects: readonly Project[]): Map<string, string> {
  * always-on host that lacks the folder can clone it: once after boot for
  * every workspace, then whenever a workspace's primary folder changes.
  * Desktop only, the shell that has the folders and git.
+ *
+ * A reading lands only while it is still the newest one for its workspace and
+ * the workspace's folder is still the one that was read: a slow read of the
+ * old folder must not overwrite the repository a newer folder recorded (F26).
  */
 export function ProjectRepositoryInitializer({
   capture = captureProjectRepository,
@@ -37,15 +46,27 @@ export function ProjectRepositoryInitializer({
     if (!isTauri()) return
     let cancelled = false
     let known = new Map<string, string>()
+    const generations = new Map<string, number>()
+
+    const currentPath = (id: string) => {
+      const project = useProjectStore.getState().projects.find((item) => item.id === id)
+      return project ? (primaryRootOf(project)?.path?.trim() ?? "") : undefined
+    }
 
     const read = async (ids: readonly string[]) => {
       for (const id of ids) {
         if (cancelled) return
         const project = useProjectStore.getState().projects.find((item) => item.id === id)
         if (!project) continue
+        const generation = (generations.get(id) ?? 0) + 1
+        generations.set(id, generation)
+        const readPath = primaryRootOf(project)?.path?.trim() ?? ""
         await capture(project, {
-          update: (projectId, repository) =>
-            useProjectStore.getState().updateProject(projectId, { repository }),
+          update: (projectId, repository) => {
+            if (cancelled || generations.get(projectId) !== generation) return
+            if (currentPath(projectId) !== readPath) return
+            useProjectStore.getState().updateProject(projectId, { repository })
+          },
         }).catch(() => undefined)
       }
     }
@@ -54,7 +75,12 @@ export function ProjectRepositoryInitializer({
       const { projects, loaded } = useProjectStore.getState()
       if (!loaded) return false
       known = primaryPaths(projects)
-      void read([...known.keys()])
+      // A folderless workspace only needs reading to clear what it recorded.
+      const ids = projects
+        .filter((project) => known.has(project.id))
+        .filter((project) => known.get(project.id) || project.repository)
+        .map((project) => project.id)
+      void read(ids)
       return true
     }
 
@@ -74,7 +100,9 @@ export function ProjectRepositoryInitializer({
       }
       if (next.projects === previous.projects) return
       const current = primaryPaths(next.projects)
-      const moved = [...current].filter(([id, path]) => known.get(id) !== path).map(([id]) => id)
+      const moved = [...current]
+        .filter(([id, path]) => (known.has(id) ? known.get(id) !== path : path !== ""))
+        .map(([id]) => id)
       known = current
       if (moved.length > 0) void read(moved)
     })

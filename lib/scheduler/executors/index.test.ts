@@ -411,7 +411,15 @@ beforeEach(() => {
   settleTaskWorkspaceMock.mockClear()
   getProjectEnvironmentMock.mockReset().mockResolvedValue(undefined)
   executeProjectEnvironmentMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
-  getAllProjectsMock.mockReset().mockResolvedValue([])
+  // The workspace the cases' bindings name (`project-1`, at /repo) exists: a
+  // run bound to a workspace that is gone is refused (A10), its own case.
+  getAllProjectsMock
+    .mockReset()
+    .mockResolvedValue([
+      makeProject("project-1", {
+        roots: [{ id: "project-1-root", path: "/repo", isPrimary: true }],
+      }),
+    ])
   getSessionMock.mockReset()
   getSessionMock.mockResolvedValue(undefined)
   getSettingsMock.mockClear()
@@ -905,7 +913,7 @@ describe("executeChatTask", () => {
           prompt: "work",
           executionContext: {
             location: "managedWorktree",
-            projectId: "project",
+            projectId: "project-1",
             projectRoot: "/repo",
             taskWorkspace: { taskId: "task", workspaceKey: "session" },
             baseRef: "main",
@@ -969,7 +977,7 @@ describe("executeChatTask", () => {
           prompt: "work",
           executionContext: {
             location: "managedWorktree",
-            projectId: "project",
+            projectId: "project-1",
             projectRoot: "/repo",
             taskWorkspace: { taskId: "task", workspaceKey: "session" },
             baseRef: "main",
@@ -1803,7 +1811,7 @@ describe("executeChatTask — owning workspace (ADR-0144)", () => {
     expect(resolvedActiveProject()).toBe(bound)
   })
 
-  it("runs with no workspace when its own no longer exists, never borrowing another", async () => {
+  it("refuses to run, and says to rebind, when its own workspace no longer exists (A10)", async () => {
     getSettingsMock.mockResolvedValueOnce({
       id: "singleton",
       alwaysAllowTools: [],
@@ -1818,8 +1826,12 @@ describe("executeChatTask — owning workspace (ADR-0144)", () => {
       makeSignal()
     )
 
-    expect(r.success).toBe(true)
-    expect(resolvedActiveProject()).toBeNull()
+    // Neither another workspace nor none: running unbound would skip the
+    // workspace's trust gate.
+    expect(r.success).toBe(false)
+    expect(r.error).toContain("proj-deleted")
+    expect(resolveSendOptionsMock).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
   it("does not read workspaces for a run no workspace owns", async () => {

@@ -26,7 +26,11 @@ jest.mock("@cognia/logging", () => {
   return { loggers: { scheduler: stub } }
 })
 
-import { loadOwningWorkspace, resolveScheduledWorkspaceTrust } from "./owning-workspace"
+import {
+  loadOwningWorkspace,
+  missingOwningWorkspaceError,
+  resolveScheduledWorkspaceTrust,
+} from "./owning-workspace"
 
 function makeProject(id: string): Project {
   return { id, name: id, rootPath: `/repos/${id}` } as unknown as Project
@@ -64,13 +68,18 @@ describe("loadOwningWorkspace", () => {
     expect(getAllProjectsMock).not.toHaveBeenCalled()
   })
 
-  it("resolves a deleted workspace to null rather than any other one", async () => {
+  it("reports a deleted workspace as missing, not as no workspace and not as any other (A10)", async () => {
     getAllProjectsMock.mockResolvedValue([makeProject("proj-other")])
     await expect(loadOwningWorkspace("proj-gone", { taskId: "t1" })).resolves.toEqual({
       project: null,
       readFailed: false,
+      missing: true,
     })
-    expect(warnMock).not.toHaveBeenCalled()
+    expect(warnMock).toHaveBeenCalledWith(
+      expect.stringContaining("no longer exists"),
+      expect.objectContaining({ taskId: "t1", projectId: "proj-gone" })
+    )
+    expect(missingOwningWorkspaceError("proj-gone")).toContain("proj-gone")
   })
 
   it("reports a failed read, and says why, instead of passing it off as no workspace", async () => {
