@@ -12,7 +12,7 @@ const log = loggers.shell
  *
  * The Capacitor `appUrlOpen` channel and the push-notifications tap path
  * both surface the same logical destinations — a session, a share-target
- * compose surface, a pair QR redemption, or an OAuth callback. Rather
+ * compose surface, a pair QR redemption, an invitation, or an OAuth callback. Rather
  * than maintain inline switches in each subscriber, we route them all
  * through `dispatchRoute(route, navigators)` so the routing decisions
  * live in one place and have one test surface.
@@ -35,6 +35,11 @@ export interface DeeplinkNavigators {
   openShareView(opts: { search: string; hash: string }): void
   /** Navigate to a workflow run detail (`/workflows/<wfId>/runs/<runId>`). */
   openWorkflowRun(opts: { workflowId: string; runId: string }): void
+  /**
+   * Hand an invitation token to `/invite`, which keeps it until there is a
+   * session to redeem it with (F41).
+   */
+  openInvite(token: string): void
   /**
    * Whether a running in-app sign-in will take this callback URL. Absent:
    * assume it will (no orphan reporting).
@@ -77,6 +82,11 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       return
     case "open_share_view":
       navigators.openShareView({ search: route.search, hash: route.hash })
+      return
+    case "open_invite":
+      // `/invite` answers a missing or malformed token itself, in words, so
+      // even an empty one goes there rather than vanishing.
+      navigators.openInvite(route.token)
       return
     case "open_workflow_run":
       if (route.workflowId && route.runId) {
@@ -148,6 +158,9 @@ export function makeRouterNavigators(router: NextRouterShape): DeeplinkNavigator
       router.push(
         `/workflows/run?id=${encodeURIComponent(workflowId)}&runId=${encodeURIComponent(runId)}`
       )
+    },
+    openInvite: (token) => {
+      router.push(`/invite?token=${encodeURIComponent(token)}`)
     },
   }
 }

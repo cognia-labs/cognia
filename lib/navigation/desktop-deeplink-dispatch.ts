@@ -15,6 +15,7 @@
 import { getOAuthState, parseNativeOAuthDeepLink } from "@cognia/provider-core/providers/oauth"
 
 import { DOCS_OAUTH_PATH_RE } from "@/lib/docs-providers/oauth-deep-link"
+import { inviteHref } from "@/lib/identity/invitation-link"
 import { publishLogtoDeepLinkCallback } from "@/lib/logto/deep-link-callback"
 import { parseDeepLink } from "@/lib/plugin/uri/parse-deep-link"
 import { hasPluginDeepLinkHandler } from "@/lib/plugin/uri/route-deep-link"
@@ -155,6 +156,13 @@ export async function dispatchDesktopDeeplink(
       // that launched the app arrives before the workspace list hydrated, so
       // the dedupe waits for it (F42).
       if (route.workspacePath) await openPathAsWorkspaceWhenLoaded(route.workspacePath)
+      return
+    }
+    case "open_invite": {
+      // The web page's "Open in the app" button reaches the desktop app too.
+      // `/invite` keeps a well-formed token for the sign-in gate and refuses
+      // the rest in words (F41).
+      deps.navigate(inviteHref(route.token))
       return
     }
     case "open_workflow_run": {

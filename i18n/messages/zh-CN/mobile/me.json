@@ -353,5 +353,16 @@
       "query-or-fragment": "请移除端点 URL 的查询参数和片段。",
       "insecure-public-endpoint": "公共端点必须使用 HTTPS。"
     }
+  },
+  "joinInvitationRow": "使用邀请加入",
+  "joinInvitation": {
+    "description": "粘贴别人发给你的邀请链接或邀请码，即可加入对方的组织或工作区。",
+    "label": "邀请链接或邀请码",
+    "placeholder": "https://…/invite?token=… 或邀请码",
+    "paste": "粘贴",
+    "submit": "继续",
+    "invalid": "这不是有效的邀请链接或邀请码，请确认已完整复制。",
+    "pasteFailed": "无法读取剪贴板，请直接粘贴到输入框中。",
+    "signInNote": "如果你尚未登录，加入前会先要求你登录。"
   }
 }

@@ -638,7 +638,9 @@
     "title": "Invitation",
     "received": "Invitation received. Sign in to join.",
     "invalid": "That link does not carry a valid invitation token.",
-    "continue": "Continue"
+    "continue": "Continue",
+    "openInApp": "Open in the Cognia app",
+    "openInAppHint": "Opens the app if it is installed on this device. Otherwise, continue here."
   },
   "lockScreen": {
     "greeting": {

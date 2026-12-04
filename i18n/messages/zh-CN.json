@@ -1851,6 +1851,8 @@
     "invite": {
       "continue": "继续",
       "invalid": "该链接没有携带有效的邀请令牌。",
+      "openInApp": "在 Cognia 应用中打开",
+      "openInAppHint": "如果本设备已安装应用，将在应用中打开；否则请在此继续。",
       "received": "已收到邀请。登录后即可加入。",
       "title": "邀请"
     },
@@ -31682,6 +31684,17 @@
       "instructionsRow": "项目指令",
       "issueProjectsRow": "交付项目",
       "issuesRow": "问题",
+      "joinInvitation": {
+        "description": "粘贴别人发给你的邀请链接或邀请码，即可加入对方的组织或工作区。",
+        "invalid": "这不是有效的邀请链接或邀请码，请确认已完整复制。",
+        "label": "邀请链接或邀请码",
+        "paste": "粘贴",
+        "pasteFailed": "无法读取剪贴板，请直接粘贴到输入框中。",
+        "placeholder": "https://…/invite?token=… 或邀请码",
+        "signInNote": "如果你尚未登录，加入前会先要求你登录。",
+        "submit": "继续"
+      },
+      "joinInvitationRow": "使用邀请加入",
       "logsRow": "日志",
       "mcpRow": "MCP 服务器",
       "memoryRow": "记忆",

@@ -104,6 +104,14 @@ describe("me-entries registry", () => {
     expect(matchMeEntry(evalRow, "评估", echo)).toBe(true)
   })
 
+  // F41: a pasted invitation lands on `/invite`, the page a tapped link opens.
+  it("offers joining by invitation from the account section, findable in both locales", () => {
+    const join = ME_ENTRIES.find((entry) => entry.id === "join-invitation") as MeEntry
+    expect(join).toMatchObject({ href: "/me/join", section: "account", labelKey: "joinInvitationRow" })
+    expect(matchMeEntry(join, "invite", echo)).toBe(true)
+    expect(matchMeEntry(join, "邀请", echo)).toBe(true)
+  })
+
   it("assigns each companion illustration to one matching core feature entry", () => {
     const spots = Object.fromEntries(
       ME_ENTRIES.filter((entry) => entry.spotIcon).map((entry) => [entry.id, entry.spotIcon])

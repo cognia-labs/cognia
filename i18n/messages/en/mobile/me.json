@@ -353,5 +353,16 @@
       "query-or-fragment": "Remove query parameters and fragments from the endpoint URL.",
       "insecure-public-endpoint": "Public endpoints must use HTTPS."
     }
+  },
+  "joinInvitationRow": "Join with an invitation",
+  "joinInvitation": {
+    "description": "Paste the invitation link or code someone sent you to join their organization or workspace.",
+    "label": "Invitation link or code",
+    "placeholder": "https://…/invite?token=… or the code",
+    "paste": "Paste",
+    "submit": "Continue",
+    "invalid": "That is not an invitation link or code. Check you copied all of it.",
+    "pasteFailed": "The clipboard could not be read. Paste into the field instead.",
+    "signInNote": "If you are not signed in yet, you will be asked to sign in before you join."
   }
 }

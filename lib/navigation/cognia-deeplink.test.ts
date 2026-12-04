@@ -99,6 +99,20 @@ describe("parseCogniaDeeplink", () => {
     })
   })
 
+  // F41: the web `/invite` page's "Open in the app" button.
+  it("parses an invitation link, and one without a token, for /invite to answer", () => {
+    expect(parseCogniaDeeplink("cognia://invite?token=AbC_123-xyz")).toEqual({
+      kind: "open_invite",
+      token: "AbC_123-xyz",
+      raw: "cognia://invite?token=AbC_123-xyz",
+    })
+    expect(parseCogniaDeeplink("cognia://invite")).toEqual({
+      kind: "open_invite",
+      token: "",
+      raw: "cognia://invite",
+    })
+  })
+
   it("parses the Logto authorization callback and keeps foreign logto paths unknown", () => {
     expect(parseCogniaDeeplink("cognia://logto/callback?code=abc&state=xyz&error=denied")).toEqual({
       kind: "logto_callback",

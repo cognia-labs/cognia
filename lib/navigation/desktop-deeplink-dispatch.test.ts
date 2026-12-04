@@ -214,6 +214,15 @@ describe("dispatchDesktopDeeplink", () => {
     expect(handlers.navigate).toHaveBeenCalledWith("/workflows/run?id=wf-1&runId=run-2")
   })
 
+  // F41: the web page's "Open in the app" button reaches the desktop app too.
+  it("opens /invite with an invitation link's token", async () => {
+    const handlers = deps()
+    await dispatch("cognia://invite?token=AbC%2B123", handlers)
+    await dispatch("cognia://invite", handlers)
+    expect(handlers.navigate.mock.calls).toEqual([["/invite?token=AbC%2B123"], ["/invite?token="]])
+    expect(handlers.onUnknown).not.toHaveBeenCalled()
+  })
+
   it("passes a Logto callback to the sign-in seam", async () => {
     await dispatch("cognia://logto/callback?code=c&state=s")
     expect(publishLogtoDeepLinkCallback).toHaveBeenCalledWith(

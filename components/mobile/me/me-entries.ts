@@ -71,6 +71,7 @@ import {
   WorkflowIcon,
   TerminalSquareIcon,
   TypeIcon,
+  UserPlusIcon,
   UserRoundIcon,
   UsersRoundIcon,
   Volume2Icon,
@@ -166,6 +167,18 @@ export const ME_ENTRIES: MeEntry[] = [
     href: "/me/cloud-account",
     section: "account",
     keywords: ["logto", "cloud", "sso", "oidc", "sign in", "云", "登录", "账号"],
+  },
+  {
+    // F41: an invitation link the app cannot open by itself (a web link on
+    // the deployment's own origin) is pasted here and lands on `/invite`.
+    id: "join-invitation",
+    icon: UserPlusIcon,
+    // Something that arrived for you to accept.
+    spotIcon: "inbox",
+    labelKey: "joinInvitationRow",
+    href: "/me/join",
+    section: "account",
+    keywords: ["invitation", "invite", "join", "organization", "workspace", "邀请", "加入", "组织", "工作区"],
   },
   {
     id: "sync",

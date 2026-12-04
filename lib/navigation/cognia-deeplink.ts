@@ -93,6 +93,14 @@ export type CogniaDeeplinkRoute =
     }
   | { kind: "open_settings"; settingsTab?: string; raw: string }
   | { kind: "open_workspace"; workspacePath?: string; raw: string }
+  /**
+   * An organization or workspace invitation handed to the installed app
+   * (`cognia://invite?token=…`, F41): the web `/invite` page's "Open in the
+   * app" button, or a link shared in a chat. The token is not checked here;
+   * `/invite` keeps a well-formed one for the sign-in gate and refuses the
+   * rest in words, the same as for a web link.
+   */
+  | { kind: "open_invite"; token: string; raw: string }
   | { kind: "unknown"; raw: string }
 
 /** The RFC 8252 private-use scheme of `OIDC_NATIVE_CALLBACK_URI`. */
@@ -254,6 +262,9 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
   }
   if (host === "workspace") {
     return { kind: "open_workspace", workspacePath: params.get("path") ?? undefined, raw }
+  }
+  if (host === "invite") {
+    return { kind: "open_invite", token: params.get("token")?.trim() ?? "", raw }
   }
   return { kind: "unknown", raw }
 }

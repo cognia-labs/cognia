@@ -26,6 +26,7 @@ function makeNavigators(): DeeplinkNavigators & {
   redeemPair: jest.Mock
   openShareView: jest.Mock
   openWorkflowRun: jest.Mock
+  openInvite: jest.Mock
 } {
   return {
     pushSession: jest.fn(),
@@ -33,6 +34,7 @@ function makeNavigators(): DeeplinkNavigators & {
     redeemPair: jest.fn(),
     openShareView: jest.fn(),
     openWorkflowRun: jest.fn(),
+    openInvite: jest.fn(),
   }
 }
 
@@ -246,6 +248,18 @@ describe("dispatchRoute", () => {
     })
   })
 
+  // F41: an invitation the web page handed to the app, or a link in a chat.
+  it("hands an invitation to /invite, a missing token included", () => {
+    const navs = makeNavigators()
+    dispatchRoute(
+      { kind: "open_invite", token: "tok_123", raw: "cognia://invite?token=tok_123" },
+      navs
+    )
+    dispatchRoute({ kind: "open_invite", token: "", raw: "cognia://invite" }, navs)
+    expect(navs.openInvite.mock.calls).toEqual([["tok_123"], [""]])
+    expect(navs.pushSession).not.toHaveBeenCalled()
+  })
+
   it("skips open_workflow_run when either id is missing", () => {
     const navs = makeNavigators()
     dispatchRoute(
@@ -322,6 +336,13 @@ describe("makeRouterNavigators", () => {
     const navs = makeRouterNavigators({ push })
     navs.openShareView({ search: "?c=AbCdEfGhIjKl", hash: "#k=se%2Fcret" })
     expect(push).toHaveBeenCalledWith("/share/import?c=AbCdEfGhIjKl&source=app-link#k=se%2Fcret")
+  })
+
+  it("opens /invite with the URL-encoded token (F41)", () => {
+    const push = jest.fn()
+    const navs = makeRouterNavigators({ push })
+    navs.openInvite("ab+c/d")
+    expect(push).toHaveBeenCalledWith("/invite?token=ab%2Bc%2Fd")
   })
 
   it("URL-encodes workflow run ids when pushing", () => {

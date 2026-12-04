@@ -638,7 +638,9 @@
     "title": "邀请",
     "received": "已收到邀请。登录后即可加入。",
     "invalid": "该链接没有携带有效的邀请令牌。",
-    "continue": "继续"
+    "continue": "继续",
+    "openInApp": "在 Cognia 应用中打开",
+    "openInAppHint": "如果本设备已安装应用，将在应用中打开；否则请在此继续。"
   },
   "lockScreen": {
     "greeting": {
