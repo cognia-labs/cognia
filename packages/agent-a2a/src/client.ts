@@ -34,6 +34,35 @@ import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { readServerSentEvents } from "@cognia/agent-runtime-kit/sse"
 import { A2A_EXECUTION_SEMANTICS, A2A_PROTOCOL } from "./manifest"
 
+/**
+ * How long a turn keeps following its task after the stream that started it
+ * ended without a terminal state (or `message/send` answered with a task still
+ * working). Push notifications are not used: a desktop or Host is usually not
+ * reachable by the remote agent, so the client re-subscribes and polls.
+ */
+export const A2A_TASK_FOLLOW_MS = 60 * 60_000
+/** First wait between recovery attempts; doubles up to {@link A2A_TASK_FOLLOW_MAX_DELAY_MS}. */
+export const A2A_TASK_FOLLOW_INITIAL_DELAY_MS = 1_000
+export const A2A_TASK_FOLLOW_MAX_DELAY_MS = 30_000
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
 /** A2A TaskState string values (JSON-RPC binding). */
 export type A2aTaskState =
   | "submitted"
@@ -182,6 +211,12 @@ interface A2aSessionCtx {
   taskId?: string
   options?: SessionCreateOptions
   artifacts?: Map<string, AcpContentBlock[]>
+  /**
+   * The status message last rendered for the task. A re-subscription opens
+   * with the whole Task and every poll returns it again, so the same status
+   * message would otherwise be appended to the reply once per look.
+   */
+  lastStatusMessage?: string
 }
 
 function blocksOfParts(parts: A2aPart[] | undefined): AcpContentBlock[] {
@@ -276,11 +311,16 @@ export function mapA2aResult(
     artifact: A2aArtifactUpdate["artifact"],
     id: string,
     append = false,
-    complete = false
+    complete = false,
+    snapshot = false
   ) => {
     const artifacts = (ctx.artifacts ??= new Map())
-    const blocks = [...(append ? (artifacts.get(id) ?? []) : []), ...blocksOfParts(artifact.parts)]
+    const previous = artifacts.get(id)
+    const blocks = [...(append ? (previous ?? []) : []), ...blocksOfParts(artifact.parts)]
     artifacts.set(id, blocks)
+    // A Task snapshot (re-subscription, poll) repeats artifacts already shown;
+    // the terminal state re-emits every artifact as complete regardless.
+    if (snapshot && previous && JSON.stringify(previous) === JSON.stringify(blocks)) return
     events.push({ type: "artifact_update", artifactId: id, blocks, complete, timestamp: now })
   }
   const kind =
@@ -323,12 +363,18 @@ export function mapA2aResult(
   const contextId = (result as A2aTask | A2aStatusUpdate).contextId
   if (contextId) ctx.contextId = contextId
 
-  // The status carries an optional message; emit its text.
-  pushParts(status?.message?.parts, `status:${taskId}`)
+  // The status carries an optional message; emit its text once per message.
+  if (status?.message?.parts?.length) {
+    const statusKey = `${taskId ?? ""}\u0000${status.message.messageId ?? JSON.stringify(status.message.parts)}`
+    if (ctx.lastStatusMessage !== statusKey) {
+      ctx.lastStatusMessage = statusKey
+      pushParts(status.message.parts, `status:${taskId}`)
+    }
+  }
   // A full Task object may also carry artifacts.
   if (kind === "task") {
     for (const [index, art] of ((result as A2aTask).artifacts ?? []).entries())
-      pushArtifact(art, `${taskId}:${art.artifactId ?? index}`, false, true)
+      pushArtifact(art, `${taskId}:${art.artifactId ?? index}`, false, true, true)
   }
 
   const state = normalizeTaskState(status?.state)
@@ -343,6 +389,7 @@ export function mapA2aResult(
         events.push({ type: "artifact_update", artifactId, blocks, complete: true, timestamp: now })
     }
     delete ctx.artifacts
+    delete ctx.lastStatusMessage
   }
   const isFinal = "final" in result ? Boolean((result as A2aStatusUpdate).final) : false
 
@@ -617,8 +664,13 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       signal
     )
     const result = (res?.result ?? res) as A2aWireResult
-    const { events } = mapA2aResult(result, ctx)
+    const { events, done } = mapA2aResult(result, ctx)
     for (const ev of events) yield ev
+    if (done) return
+    // The agent answered with a task it is still working on. The turn is not
+    // over until the task is; follow it instead of ending with no terminal.
+    if (yield* this.followTask(ctx, signal)) return
+    yield* this.unfinished(ctx)
   }
 
   /**
@@ -637,37 +689,91 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       this.params({ message }),
       signal
     )
-    let done = yield* this.consumeSse(initial, ctx, signal)
+    const done = yield* this.consumeSse(initial, ctx, signal)
     if (done) return
+    // The stream ended without a terminal event. Follow the task, if one was
+    // created; the prompt is never sent again.
+    if (yield* this.followTask(ctx, signal)) return
+    yield* this.unfinished(ctx)
+  }
 
-    // Stream ended without a terminal event. Recover once by resubscribing to
-    // the task (if one was created), else fall back to a one-shot tasks/get.
-    if (ctx.taskId) {
+  /**
+   * Follow the session's task to a terminal or interrupted state after the
+   * stream that started it ended: re-subscribe (A2A SubscribeToTask) while the
+   * agent streams, and read it (GetTask) between attempts, backing off from
+   * {@link A2A_TASK_FOLLOW_INITIAL_DELAY_MS} to {@link A2A_TASK_FOLLOW_MAX_DELAY_MS}
+   * until {@link A2A_TASK_FOLLOW_MS}. A re-subscription refused for a task that
+   * already finished (the spec answers UnsupportedOperation) is not the turn's
+   * failure: the next read reports how it ended. Returns whether it ended.
+   */
+  private async *followTask(
+    ctx: A2aSessionCtx,
+    signal?: AbortSignal
+  ): AsyncGenerator<ExternalAgentEvent, boolean, undefined> {
+    const taskId = ctx.taskId
+    if (!taskId) return false
+    const deadline = Date.now() + A2A_TASK_FOLLOW_MS
+    let delay = A2A_TASK_FOLLOW_INITIAL_DELAY_MS
+    let subscribe = this.card?.capabilities?.streaming === true
+    for (;;) {
+      signal?.throwIfAborted()
+      if (subscribe) {
+        try {
+          const stream = await this.openSseStream(
+            this.method("tasks/resubscribe", "SubscribeToTask"),
+            this.params({ id: taskId }),
+            signal
+          )
+          const outcome = yield* this.consumeSse(stream, ctx, signal, { rpcErrors: "return" })
+          if (outcome === true) return true
+          if (outcome === "rpc-error") subscribe = false
+        } catch (error) {
+          if (signal?.aborted) throw error
+          // Unreachable for now, or no such method: the read below decides.
+        }
+      }
       try {
-        const resub = await this.openSseStream(
-          this.method("tasks/resubscribe", "SubscribeToTask"),
-          this.params({ id: ctx.taskId }),
-          signal
-        )
-        done = yield* this.consumeSse(resub, ctx, signal)
-        if (done) return
-      } catch {
-        // resubscribe unsupported — fall through to tasks/get.
+        const polled = await this.getTask(taskId, signal)
+        if (polled) {
+          const { events, done } = mapA2aResult(polled, ctx)
+          for (const ev of events) yield ev
+          if (done) return true
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        // TaskNotFound is final: the agent no longer knows the task.
+        if (error instanceof A2aRpcError && error.code === -32001) {
+          delete ctx.taskId
+          yield {
+            type: "error",
+            timestamp: new Date(),
+            error: `A2A task ${taskId} is no longer known to the agent`,
+            code: String(error.code),
+            recoverable: false,
+          }
+          yield { type: "done", timestamp: new Date(), success: false }
+          return true
+        }
       }
-      const polled = await this.getTask(ctx.taskId, signal).catch(() => undefined)
-      if (polled) {
-        const { events, done: polledDone } = mapA2aResult(polled, ctx)
-        for (const ev of events) yield ev
-        if (polledDone) return
-      }
+      if (Date.now() + delay > deadline) return false
+      await abortableDelay(delay, signal)
+      delay = Math.min(delay * 2, A2A_TASK_FOLLOW_MAX_DELAY_MS)
     }
-    // A stream without a terminal state is incomplete, even if the connection
-    // itself closed cleanly. Surface the truncation instead of fabricating a
-    // successful turn.
+  }
+
+  /**
+   * The turn could not see its task end. Not a success, and not a cancellation:
+   * the task keeps its identity, so the conversation can still reach it.
+   */
+  private async *unfinished(
+    ctx: A2aSessionCtx
+  ): AsyncGenerator<ExternalAgentEvent, void, undefined> {
     yield {
       type: "error",
       timestamp: new Date(),
-      error: "A2A stream ended before a terminal task state",
+      error: ctx.taskId
+        ? `A2A task ${ctx.taskId} did not reach a terminal state while this turn followed it; it was not cancelled`
+        : "A2A stream ended before a terminal task state",
       recoverable: false,
     }
     yield { type: "done", timestamp: new Date(), success: false }
@@ -702,8 +808,9 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   private async *consumeSse(
     response: Response,
     ctx: A2aSessionCtx,
-    _signal?: AbortSignal
-  ): AsyncGenerator<ExternalAgentEvent, boolean, undefined> {
+    _signal?: AbortSignal,
+    options: { rpcErrors?: "fail" | "return" } = {}
+  ): AsyncGenerator<ExternalAgentEvent, boolean | "rpc-error", undefined> {
     for await (const data of readServerSentEvents(response.body as ReadableStream<Uint8Array>)) {
       let parsed: { result?: A2aWireResult; error?: A2aRpcErrorBody } | A2aWireResult
       try {
@@ -713,6 +820,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       }
       const errBody = (parsed as { error?: A2aRpcErrorBody }).error
       if (errBody && typeof errBody.code === "number") {
+        // A refused re-subscription is the follower's to interpret.
+        if (options.rpcErrors === "return") return "rpc-error"
         yield {
           type: "error",
           timestamp: new Date(),

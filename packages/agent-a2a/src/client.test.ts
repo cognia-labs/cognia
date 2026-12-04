@@ -1,4 +1,10 @@
-import { A2aClientAdapter, mapA2aResult } from "./client"
+import {
+  A2A_TASK_FOLLOW_INITIAL_DELAY_MS,
+  A2A_TASK_FOLLOW_MAX_DELAY_MS,
+  A2A_TASK_FOLLOW_MS,
+  A2aClientAdapter,
+  mapA2aResult,
+} from "./client"
 import { A2A_EXECUTION_SEMANTICS } from "./manifest"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type {
@@ -695,40 +701,55 @@ describe("A2aClientAdapter", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 
-  it("reports a still-working polled task after a dropped stream as unsuccessful", async () => {
-    const firstStream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            `data: ${JSON.stringify({ result: { kind: "status-update", taskId: "task-working", status: { state: "working" } } })}\n\n`
+  // The task is followed (bounded) rather than given one look; one still
+  // working when the bound runs out ends the turn unsuccessful, not cancelled.
+  it("reports a task still working when the follow bound runs out as unsuccessful", async () => {
+    jest.useFakeTimers()
+    try {
+      const firstStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              `data: ${JSON.stringify({ result: { kind: "status-update", taskId: "task-working", status: { state: "working" } } })}\n\n`
+            )
           )
-        )
-        controller.close()
-      },
-    })
-    const fetchImpl = jest
-      .fn()
-      .mockResolvedValueOnce(cardResponse(true))
-      .mockResolvedValueOnce({ ok: true, status: 200, body: firstStream } as unknown as Response)
-      .mockResolvedValueOnce({ ok: false, status: 404 } as Response)
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          result: { kind: "task", id: "task-working", status: { state: "working" } },
-        }),
-      } as unknown as Response)
-    const a = new A2aClientAdapter({ fetch: fetchImpl, outboundGate: hasNoLeakingPiiDeep })
-    await a.connect(makeConfig())
-    const session = await a.createSession()
+          controller.close()
+        },
+      })
+      const working = () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            result: { kind: "task", id: "task-working", status: { state: "working" } },
+          }),
+        }) as unknown as Response
+      const fetchImpl = jest.fn(async (input: unknown, init?: RequestInit) => {
+        if (String(input).includes("/.well-known/")) return cardResponse(true)
+        const method = (JSON.parse(String(init?.body)) as { method: string }).method
+        if (method === "message/stream")
+          return { ok: true, status: 200, body: firstStream } as unknown as Response
+        if (method === "tasks/resubscribe") return { ok: false, status: 404 } as Response
+        return working()
+      })
+      const a = new A2aClientAdapter({ fetch: fetchImpl, outboundGate: hasNoLeakingPiiDeep })
+      await a.connect(makeConfig())
+      const session = await a.createSession()
 
-    const events = (await collect(a.prompt(session.id, userMessage("stream")))) as Array<{
-      type: string
-      success?: boolean
-    }>
+      const run = collect(a.prompt(session.id, userMessage("stream")))
+      await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_MS + A2A_TASK_FOLLOW_MAX_DELAY_MS)
+      const events = (await run) as Array<{ type: string; success?: boolean; error?: string }>
 
-    expect(events).toContainEqual(expect.objectContaining({ type: "error" }))
-    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          error: expect.stringContaining("task-working did not reach a terminal state"),
+        })
+      )
+      expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("rejects an image part with neither URL nor content", async () => {
@@ -1255,5 +1276,188 @@ describe("A2aClientAdapter — host ports", () => {
   it("declares a task-scoped cancel against a remote agent", () => {
     const adapter = new A2aClientAdapter({ fetch: jest.fn(), outboundGate: () => true })
     expect(adapter.semantics).toBe(A2A_EXECUTION_SEMANTICS)
+  })
+})
+
+// Audit F8: a dropped stream got one re-subscription and one read, then the
+// turn failed while the agent kept working; `message/send` answering with a
+// task still working ended the turn with no terminal at all.
+describe("A2aClientAdapter — following a task to its end", () => {
+  type Reply = Response | (() => Response)
+  function sse(...results: unknown[]): Response {
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const result of results)
+          c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(result)}\n\n`))
+        c.close()
+      },
+    })
+    return { ok: true, status: 200, body } as unknown as Response
+  }
+  function json(body: unknown): Response {
+    return { ok: true, status: 200, json: async () => body } as unknown as Response
+  }
+  const status = (state: string, text?: string, extra: Record<string, unknown> = {}) => ({
+    result: {
+      kind: "status-update",
+      taskId: "task-1",
+      contextId: "ctx-1",
+      status: {
+        state,
+        ...(text ? { message: { messageId: `m-${text}`, parts: [{ kind: "text", text }] } } : {}),
+      },
+      ...extra,
+    },
+  })
+  const task = (state: string, text?: string, artifacts?: unknown[]) => ({
+    result: {
+      kind: "task",
+      id: "task-1",
+      contextId: "ctx-1",
+      status: {
+        state,
+        ...(text ? { message: { messageId: `m-${text}`, parts: [{ kind: "text", text }] } } : {}),
+      },
+      ...(artifacts ? { artifacts } : {}),
+    },
+  })
+  /** A fetch that answers each JSON-RPC method from its own script, in order. */
+  function agent(streaming: boolean, script: Record<string, Reply[]>) {
+    const calls: string[] = []
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/.well-known/")) return cardResponse(streaming)
+      const method = (JSON.parse(String(init?.body)) as { method: string }).method
+      calls.push(method)
+      const next = script[method]?.shift()
+      if (!next) throw new Error(`unexpected ${method}`)
+      return typeof next === "function" ? next() : next
+    })
+    return { fetchImpl, calls }
+  }
+  async function run(fetchImpl: jest.Mock, signal?: AbortSignal) {
+    const a = new A2aClientAdapter({ fetch: fetchImpl, outboundGate: hasNoLeakingPiiDeep })
+    await a.connect(makeConfig())
+    const session = await a.createSession()
+    const events: Array<Record<string, unknown>> = []
+    const done = (async () => {
+      for await (const e of a.prompt(session.id, userMessage("go"), signal ? { signal } : {}))
+        events.push(e as unknown as Record<string, unknown>)
+    })()
+    return { a, session, events, done }
+  }
+  const texts = (events: Array<Record<string, unknown>>) =>
+    events.filter((e) => e.type === "message_delta").map((e) => (e.delta as { text: string }).text)
+
+  afterEach(() => jest.useRealTimers())
+
+  it("keeps re-subscribing and reading with backoff until the task completes", async () => {
+    jest.useFakeTimers()
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [sse(status("working", "on it"))],
+      "tasks/resubscribe": [sse(task("working", "on it")), sse(status("completed", "done"))],
+      "tasks/get": [json(task("working", "on it"))],
+    })
+    const { events, done } = await run(fetchImpl)
+    await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_INITIAL_DELAY_MS)
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe", "tasks/get", "tasks/resubscribe"])
+    // The repeated status message is rendered once, not once per look.
+    expect(texts(events)).toEqual(["on it", "done"])
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    expect(calls).not.toContain("message/send")
+    expect(calls.filter((m) => m === "message/stream")).toHaveLength(1)
+  })
+
+  it("reads how a task ended when re-subscribing is refused because it already finished", async () => {
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [sse(status("working"))],
+      "tasks/resubscribe": [
+        sse({ jsonrpc: "2.0", id: 2, error: { code: -32004, message: "terminal" } }),
+      ],
+      "tasks/get": [
+        json(
+          task("completed", undefined, [
+            { artifactId: "a1", parts: [{ kind: "file", file: { uri: "https://x/r.pdf" } }] },
+          ])
+        ),
+      ],
+    })
+    const { events, done } = await run(fetchImpl)
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe", "tasks/get"])
+    expect(events.some((e) => e.type === "error")).toBe(false)
+    expect(events.some((e) => e.type === "artifact_update")).toBe(true)
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  it("follows a task that message/send answered while still working", async () => {
+    jest.useFakeTimers()
+    const { fetchImpl, calls } = agent(false, {
+      "message/send": [json(task("working", "queued"))],
+      "tasks/get": [json(task("working", "queued")), json(task("completed", "finished"))],
+    })
+    const { events, done } = await run(fetchImpl)
+    await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_INITIAL_DELAY_MS)
+    await done
+    expect(calls).toEqual(["message/send", "tasks/get", "tasks/get"])
+    expect(texts(events)).toEqual(["queued", "finished"])
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  it("stops following at the deadline without cancelling the task", async () => {
+    jest.useFakeTimers()
+    const forever = () => json(task("working"))
+    const { fetchImpl, calls } = agent(false, {
+      "message/send": [json(task("working"))],
+      "tasks/get": Array.from({ length: 500 }, () => forever),
+    })
+    const { a, session, events, done } = await run(fetchImpl)
+    await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_MS + A2A_TASK_FOLLOW_MAX_DELAY_MS)
+    await done
+    expect(events.at(-2)).toMatchObject({
+      type: "error",
+      error: expect.stringContaining("task-1 did not reach a terminal state"),
+    })
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+    expect(calls).not.toContain("tasks/cancel")
+    // Polls back off instead of hammering the agent for an hour.
+    expect(calls.filter((m) => m === "tasks/get").length).toBeLessThan(
+      A2A_TASK_FOLLOW_MS / A2A_TASK_FOLLOW_MAX_DELAY_MS + 10
+    )
+    // The task keeps its identity: a stop request still reaches it.
+    fetchImpl.mockImplementationOnce(async () => json({ result: {} }))
+    await a.cancel(session.id)
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      "https://x/rpc",
+      expect.objectContaining({ body: expect.stringContaining("tasks/cancel") })
+    )
+  })
+
+  it("ends as cancelled when the owner aborts while it waits", async () => {
+    jest.useFakeTimers()
+    const { fetchImpl } = agent(false, {
+      "message/send": [json(task("working"))],
+      "tasks/get": [json(task("working"))],
+    })
+    const controller = new AbortController()
+    const { events, done } = await run(fetchImpl, controller.signal)
+    await jest.advanceTimersByTimeAsync(0)
+    controller.abort()
+    await done
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false, stopReason: "cancelled" })
+  })
+
+  it("fails the turn when the agent no longer knows the task", async () => {
+    const { fetchImpl } = agent(false, {
+      "message/send": [json(task("working"))],
+      "tasks/get": [json({ jsonrpc: "2.0", id: 3, error: { code: -32001, message: "nope" } })],
+    })
+    const { events, done } = await run(fetchImpl)
+    await done
+    expect(events.at(-2)).toMatchObject({
+      type: "error",
+      error: expect.stringContaining("no longer known"),
+    })
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 })
