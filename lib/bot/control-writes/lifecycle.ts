@@ -335,6 +335,21 @@ export async function installBotFromCatalogLocally(
 }
 
 /**
+ * The policy after a person's authority choice: the grant replaces the whole
+ * authority selection, and the policy's other limits (run duration, cost,
+ * concurrency) stay. A grant without `permissionProfile` means every class is
+ * back at its default, so the stored profile goes; merging it in would keep the
+ * last exception for good once the form had nothing left to send.
+ */
+function withAuthorityGrant(
+  current: BotInstallationRow["policyGrant"],
+  grant: BotPolicyGrantInput
+): NonNullable<BotInstallationRow["policyGrant"]> {
+  const { permissionProfile: _replaced, ...limits } = current ?? {}
+  return { ...limits, ...grant }
+}
+
+/**
  * Replace an installation's configuration blob.
  *
  * Replace rather than merge. The form submits every field it rendered, and a
@@ -371,7 +386,7 @@ export async function updateBotConfigLocally(
     (latest) => ({
       config,
       requirements,
-      ...(grant ? { policyGrant: { ...latest.policyGrant, ...grant } } : {}),
+      ...(grant ? { policyGrant: withAuthorityGrant(latest.policyGrant, grant) } : {}),
     }),
     { humanEdit: true }
   )

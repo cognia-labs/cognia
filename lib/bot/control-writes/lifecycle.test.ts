@@ -329,6 +329,40 @@ describe("updateBotConfig", () => {
     expect(cancel).toHaveBeenCalledWith(installed.id)
   })
 
+  it("clears the last profile exception when every class is back at its default (B06)", async () => {
+    register(definition())
+    const installed = await installBot({
+      definitionId: "acme:digest",
+      definitionSource: "plugin",
+      pinnedVersion: "1.0.0",
+      scope: { kind: "account" },
+      policyGrant: {
+        maxAuthority: "acceptEdits",
+        maxAutonomy: "confirm",
+        requireApprovalForWrites: true,
+        permissionProfile: { outbound: "deny" },
+      },
+      now: NOW,
+    })
+    // A limit set outside the authority form stays through it.
+    await getDb().botInstallations.update(installed.id, {
+      policyGrant: { ...installed.policyGrant, maxRunCostUsd: 2 },
+    })
+    // The form sends no profile once every class is at its default.
+    const saved = await updateBotConfig(
+      installed.id,
+      {},
+      { maxAuthority: "acceptEdits", maxAutonomy: "confirm", requireApprovalForWrites: true }
+    )
+    expect(saved.policyGrant).toEqual({
+      maxAuthority: "acceptEdits",
+      maxAutonomy: "confirm",
+      requireApprovalForWrites: true,
+      maxRunCostUsd: 2,
+    })
+    expect((await getBotInstallation(installed.id))?.policyGrant?.permissionProfile).toBeUndefined()
+  })
+
   it("refuses a profile level a class does not accept", async () => {
     register(definition())
     const installed = await installBot({
