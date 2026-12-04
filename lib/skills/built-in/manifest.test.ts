@@ -176,23 +176,6 @@ describe("buildBuiltInSkillManifest — imAccess filter", () => {
       }).map((e) => e.skillId)
     ).toEqual(["x.destr"])
   })
-
-  it("'readonly' skills require any allowlist (including 'all')", () => {
-    registerBuiltInSkill(mkSkill({ id: "x.ro", imAccess: "readonly" }))
-    // No override → blocked
-    expect(
-      buildBuiltInSkillManifest({
-        imBinding: { platform: "lark", adapterId: "lark-1", conversationKey: "k" },
-      })
-    ).toEqual([])
-    // "all" sentinel passes for readonly
-    expect(
-      buildBuiltInSkillManifest({
-        imBinding: { platform: "lark", adapterId: "lark-1", conversationKey: "k" },
-        imOverrideRow: mkOverride({ allowedBuiltInSkillIds: "all" }),
-      }).map((e) => e.skillId)
-    ).toEqual(["x.ro"])
-  })
 })
 
 describe("buildBuiltInSkillManifest — allowedList filter", () => {

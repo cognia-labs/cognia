@@ -3,7 +3,12 @@ import type {
   ConversationOverrideRow,
   ImHostCapabilityId,
 } from "@/lib/db/connector-types"
+import {
+  intersectChannelSkillAllowances,
+  intersectSkillSelectors,
+} from "@/lib/skills/built-in/channel-allowance"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
+import type { BuiltInSkill } from "@/lib/skills/built-in/types"
 
 /** Undefined ceiling means the adapter imposes no additional restriction. */
 export function adapterAllowsHostCapability(
@@ -40,37 +45,34 @@ export function resolveImHostCapabilities(input: {
   }
 }
 
-/** Intersect selector ceilings, including the supported family.* shorthand. */
-function intersectSelectors(a?: string[], b?: string[]): string[] | undefined {
+/** Intersect adapter ceilings, where an absent ceiling imposes no restriction. */
+function intersectCeilings(a?: string[], b?: string[]): string[] | undefined {
   if (!a || !b) return a ?? b
-  const contains = (outer: string, inner: string) =>
-    outer === inner || (outer.endsWith(".*") && inner.startsWith(outer.slice(0, -1)))
-  return [
-    ...new Set(
-      a.flatMap((left) =>
-        b.flatMap((right) =>
-          contains(left, right) ? [right] : contains(right, left) ? [left] : []
-        )
-      )
-    ),
-  ]
+  return intersectSkillSelectors(a, b)
 }
 
-/** A queued source can lose grants while it waits, but cannot gain new ones. */
+/**
+ * A queued source can lose grants while it waits, but cannot gain new ones.
+ *
+ * `builtInSkills` is the registered skill set; the conversation's skill
+ * allowance needs it when one side is a list and the other is not (see
+ * `intersectChannelSkillAllowances`).
+ */
 export function restrictQueuedImPermissions(
   acceptedAdapter: AdapterInstanceRow,
   acceptedOverride: ConversationOverrideRow | null,
   currentAdapter: AdapterInstanceRow,
-  currentOverride: ConversationOverrideRow
+  currentOverride: ConversationOverrideRow,
+  builtInSkills: Iterable<Pick<BuiltInSkill, "id" | "family" | "imAccess">>
 ): { adapter: AdapterInstanceRow; override: ConversationOverrideRow } {
   return {
     adapter: {
       ...currentAdapter,
-      builtInSkillCeiling: intersectSelectors(
+      builtInSkillCeiling: intersectCeilings(
         acceptedAdapter.builtInSkillCeiling,
         currentAdapter.builtInSkillCeiling
       ),
-      hostCapabilityCeiling: intersectSelectors(
+      hostCapabilityCeiling: intersectCeilings(
         acceptedAdapter.hostCapabilityCeiling,
         currentAdapter.hostCapabilityCeiling
       ) as AdapterInstanceRow["hostCapabilityCeiling"],
@@ -78,18 +80,11 @@ export function restrictQueuedImPermissions(
     },
     override: {
       ...currentOverride,
-      allowedBuiltInSkillIds:
-        acceptedOverride?.allowedBuiltInSkillIds === "all" &&
-        currentOverride.allowedBuiltInSkillIds === "all"
-          ? "all"
-          : intersectSelectors(
-              acceptedOverride?.allowedBuiltInSkillIds === "all"
-                ? undefined
-                : acceptedOverride?.allowedBuiltInSkillIds,
-              currentOverride.allowedBuiltInSkillIds === "all"
-                ? undefined
-                : currentOverride.allowedBuiltInSkillIds
-            ),
+      allowedBuiltInSkillIds: intersectChannelSkillAllowances(
+        acceptedOverride?.allowedBuiltInSkillIds,
+        currentOverride.allowedBuiltInSkillIds,
+        builtInSkills
+      ),
       allowComputerUse:
         acceptedOverride?.allowComputerUse === true && currentOverride.allowComputerUse === true,
       allowScheduleTools:

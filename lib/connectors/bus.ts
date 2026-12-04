@@ -2570,11 +2570,16 @@ export class ConnectorBus {
         decision =
           decision === "draft-prepare" && latestDecision === "ai-run" ? decision : latestDecision
       }
+      // The skill allowance's intersection can need the registered skills
+      // (a list on one side only), so every family must be registered first.
+      const builtInSkills = await import("@/lib/skills/built-in")
+      await builtInSkills.whenBuiltInSkillsRegistered()
       const restricted = restrictQueuedImPermissions(
         adapterRow,
         override,
         currentAdapter,
-        refreshedOverride
+        refreshedOverride,
+        builtInSkills.getSharedBuiltInSkillRegistry().list()
       )
       adapterRow = restricted.adapter
       override = restricted.override

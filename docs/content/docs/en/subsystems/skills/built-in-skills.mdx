@@ -66,7 +66,7 @@ export interface BuiltInSkill<Args extends ZodTypeAny = ZodTypeAny> {
   platforms: readonly PlatformKind[] | "any"
   requires?: readonly Capability[]   // channel must declare these (e.g. "rich-card.lark")
   mutation: BuiltInSkillMutation     // "read" | "write" | "destructive"
-  imAccess: BuiltInSkillImAccess     // "always" | "readonly" | "opt-in" | "blocked"
+  imAccess: BuiltInSkillImAccess     // "always" | "opt-in" | "blocked"
   mcpToolName: string                // "lark_calendar_list_events" — verbatim tool name
   inputSchema: Args                  // Zod — runtime validation + JSON-Schema source
   execute: (args: z.infer<Args>, ctx: BuiltInSkillContext) => Promise<unknown>
@@ -86,7 +86,7 @@ The trust model is governed by two orthogonal enums. `mutation` decides whether 
 | `mutation` (`types.ts`) | HITL in IM | `imAccess` (`types.ts:54`) | Visible in IM |
 | --- | --- | --- | --- |
 | `read` | never | `always` | always (when allowlist permits) |
-| `write` | unless `requireHitlForWrites === false` | `readonly` | only when channel sets any allowlist |
+| `write` | unless `requireHitlForWrites === false` | `always` | always (when allowlist permits) |
 | `destructive` | always | `opt-in` | only when channel explicitly lists the id |
 | — | — | `blocked` | never (desktop in-app chat only) |
 
@@ -121,10 +121,11 @@ are the connectors' (`lib/connectors/adapters/lark/builtin-skills.ts`, through t
 
 1. **Platform** (`passPlatformFilter`, `manifest.ts:122`) — non-IM (desktop) sessions see every skill; an
    IM session sees only skills whose `platforms` cover the bound platform.
-2. **IM access** (`passImAccessFilter`, `manifest.ts:137`) — drops `blocked` in IM, and drops `readonly` /
-   `opt-in` in IM unless the channel has curated an allowlist.
-3. **Allowlist** (`passAllowedListFilter`, `manifest.ts:159`) — exact id match or `family.*` wildcard against
-   `ConversationOverrideRow.allowedBuiltInSkillIds`.
+2. **Allowlist and IM access** (`channelSkillRefusal`, `channel-allowance.ts`) — in IM, `[]` blocks every
+   skill, a list admits the ids it names (exact or `family.*`), `blocked` never shows, and `opt-in` shows only
+   when a list names it (`inherit` and `"all"` admit every `always` skill and no `opt-in` one). The dispatcher
+   applies the same function, so a turn is offered exactly what a call may run.
+3. **Adapter ceiling and channel capabilities** — the adapter's `builtInSkillCeiling` and the skill's `requires`.
 
 ```ts
 // lib/skills/built-in/manifest.ts:75 — surviving skills become MCP tool defs
@@ -181,8 +182,8 @@ flowchart TD
 | 1 | Registry lookup | `dispatcher.ts:64` | `unknown_skill` |
 | 2 | Zod arg validation | `dispatcher.ts:83` | `invalid_args` |
 | 3 | PII gate (`hasNoLeakingPii`) | `dispatcher.ts:102` | `pii_blocked` |
-| 4 | Channel allowlist (`checkAllowedList`) | `dispatcher.ts:124`, helper `:263` | `not_allowed_for_channel` / `channel_blocks_all_builtin_skills` |
-| 5 | IM access (`checkImAccess`) | `dispatcher.ts:142`, helper `:295` | `skill_blocked_in_im` / `destructive_opt_in_required` / `readonly_requires_channel_curation` |
+| 4 | Channel allowlist (`channelSkillRefusal`) | `dispatcher.ts`, `channel-allowance.ts` | `not_allowed_for_channel` / `channel_blocks_all_builtin_skills` |
+| 5 | IM access (same reading) | `channel-allowance.ts` | `skill_blocked_in_im` / `destructive_opt_in_required` |
 | 6 | Mutation routing (`computeHitlRequired`) | `dispatcher.ts:162`, helper `:338` | → execute or `pending_hitl` |
 
 Gates 4 and 5 are no-ops for desktop in-app (non-IM) sessions (`dispatcher.ts:123`) — built-in skills are

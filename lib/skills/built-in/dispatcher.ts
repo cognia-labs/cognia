@@ -20,11 +20,12 @@ import { assertPersonalSink } from "@/lib/execution/personal-sink"
  *   3. PII gate on serialised args — reuses `hasNoLeakingPii` from
  *      `packages/redact/src/index.ts` so the same red-line that protects
  *      Twin + Goal also protects every built-in skill call.
- *   4. Channel allowlist check against
- *      `ConversationOverrideRow.allowedBuiltInSkillIds` (supports the
- *      `"all"` sentinel, `[]` block-all, exact match, and `family.*`
- *      wildcards).
- *   5. `imAccess` check against session type (IM-bound vs in-app).
+ *   4. In an IM session, the conversation's allowlist
+ *      (`ConversationOverrideRow.allowedBuiltInSkillIds`: `[]` blocks all,
+ *      exact ids and `family.*` wildcards) ...
+ *   5. ... then the skill's IM access tier (`"opt-in"` must be named,
+ *      `"blocked"` never runs in IM). Steps 4 and 5 are one reading,
+ *      `channelSkillRefusal`, the same one the manifest builder applies.
  *   6. Mutation-tier routing:
  *        - `"read"`        → audit + execute
  *        - `"write"`       → if `requireHitlForWrites !== false`, write
@@ -50,6 +51,7 @@ import { getSharedBuiltInSkillRegistry } from "./registry"
 import { resolveBuiltInSkillRunScope } from "./context"
 import type { BuiltInSkill, BuiltInSkillContext, BuiltInSkillResult } from "./types"
 import { adapterAllowsBuiltInSkill, resolveRequireHitlForWrites } from "./channel-ceiling"
+import { channelSkillRefusal, type ChannelSkillRefusal } from "./channel-allowance"
 
 /**
  * Run a built-in skill end-to-end.
@@ -184,40 +186,22 @@ export async function runBuiltInSkill(
         message: "Built-in skill refused by the adapter channel ceiling.",
       }
     }
-    const allowedListGate = checkAllowedList(skill, ctx.imOverrideRow?.allowedBuiltInSkillIds)
-    if (!allowedListGate.allowed) {
+    // One reading of the conversation's allowance, the manifest builder's own
+    // (`channel-allowance.ts`), so a call is refused for exactly the skills
+    // the turn was not offered.
+    const refusal = channelSkillRefusal(skill, ctx.imOverrideRow?.allowedBuiltInSkillIds)
+    if (refusal) {
+      const message = channelSkillRefusalMessage(skill.id, refusal)
       await safeAppendAudit({
         adapterId: ctx.imBinding.adapterId,
         kind: "builtin_skill_denied",
         at: now,
         conversationKey: ctx.imBinding.conversationKey,
-        reason: allowedListGate.reason,
-        message: allowedListGate.message,
+        reason: refusal,
+        message,
         fields: { skillId },
       })
-      return {
-        status: "denied",
-        reason: allowedListGate.reason,
-        message: allowedListGate.message,
-      }
-    }
-
-    const imAccessGate = checkImAccess(skill, ctx.imOverrideRow?.allowedBuiltInSkillIds)
-    if (!imAccessGate.allowed) {
-      await safeAppendAudit({
-        adapterId: ctx.imBinding.adapterId,
-        kind: "builtin_skill_denied",
-        at: now,
-        conversationKey: ctx.imBinding.conversationKey,
-        reason: imAccessGate.reason,
-        message: imAccessGate.message,
-        fields: { skillId },
-      })
-      return {
-        status: "denied",
-        reason: imAccessGate.reason,
-        message: imAccessGate.message,
-      }
+      return { status: "denied", reason: refusal, message }
     }
   }
 
@@ -472,83 +456,17 @@ export async function runBuiltInSkill(
 // Gates
 // ---------------------------------------------------------------------------
 
-interface GateResult {
-  allowed: boolean
-  reason: string
-  message: string
-}
-
-/**
- * Channel allowlist semantics:
- *   - `undefined` / `"all"` — skill defaults apply (per imAccess).
- *   - `[]` — block every built-in skill on this channel.
- *   - `string[]` — exact id match OR `family.*` wildcard. Both forms
- *     accepted so operators can opt in to a whole family without
- *     listing every subcommand.
- */
-function checkAllowedList(skill: BuiltInSkill, allowed: string[] | "all" | undefined): GateResult {
-  if (allowed === undefined || allowed === "all") {
-    return { allowed: true, reason: "", message: "" }
-  }
-  if (Array.isArray(allowed) && allowed.length === 0) {
-    return {
-      allowed: false,
-      reason: "channel_blocks_all_builtin_skills",
-      message:
-        "This channel has `allowedBuiltInSkillIds = []` — built-in skills are disabled here.",
-    }
-  }
-  for (const entry of allowed) {
-    if (entry === skill.id) return { allowed: true, reason: "", message: "" }
-    if (entry.endsWith(".*")) {
-      const prefix = entry.slice(0, -2)
-      if (skill.family === prefix || skill.id.startsWith(prefix + ".")) {
-        return { allowed: true, reason: "", message: "" }
-      }
-    }
-  }
-  return {
-    allowed: false,
-    reason: "not_allowed_for_channel",
-    message: `Skill "${skill.id}" is not in this channel's allowedBuiltInSkillIds.`,
-  }
-}
-
-/**
- * `imAccess` gate. Read skills with `imAccess: "always"` pass freely.
- * `"opt-in"` and `"blocked"` require explicit allowlist entry.
- */
-function checkImAccess(skill: BuiltInSkill, allowed: string[] | "all" | undefined): GateResult {
-  switch (skill.imAccess) {
-    case "always":
-      return { allowed: true, reason: "", message: "" }
-    case "blocked":
-      return {
-        allowed: false,
-        reason: "skill_blocked_in_im",
-        message: `Skill "${skill.id}" is not available in IM channels.`,
-      }
-    case "readonly":
-      // Available when channel has ANY allowlist configured (i.e. operator
-      // is actively curating the surface). Default-undefined channels skip.
-      if (allowed === undefined || allowed === "all") {
-        return {
-          allowed: false,
-          reason: "readonly_requires_channel_curation",
-          message: `Skill "${skill.id}" requires an explicit allowedBuiltInSkillIds on this channel.`,
-        }
-      }
-      return { allowed: true, reason: "", message: "" }
-    case "opt-in":
-      // Channel must explicitly list the skill (or its family.*).
-      if (!Array.isArray(allowed)) {
-        return {
-          allowed: false,
-          reason: "destructive_opt_in_required",
-          message: `Skill "${skill.id}" requires an explicit opt-in via allowedBuiltInSkillIds.`,
-        }
-      }
-      return { allowed: true, reason: "", message: "" }
+/** What the conversation is told when its allowance refuses a skill. */
+function channelSkillRefusalMessage(skillId: string, refusal: ChannelSkillRefusal): string {
+  switch (refusal) {
+    case "channel_blocks_all_builtin_skills":
+      return "This channel has `allowedBuiltInSkillIds = []` — built-in skills are disabled here."
+    case "not_allowed_for_channel":
+      return `Skill "${skillId}" is not in this channel's allowedBuiltInSkillIds.`
+    case "skill_blocked_in_im":
+      return `Skill "${skillId}" is not available in IM channels.`
+    case "destructive_opt_in_required":
+      return `Skill "${skillId}" requires an explicit opt-in via allowedBuiltInSkillIds.`
   }
 }
 

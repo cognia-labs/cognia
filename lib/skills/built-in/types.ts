@@ -46,14 +46,14 @@ export type { BuiltInSkillMutation, PlatformSkillCapability }
  *   - `"opt-in"`   — channel must explicitly list the skill id in
  *                    `ConversationOverrideRow.allowedBuiltInSkillIds`.
  *                    Default for `mutation === "destructive"`.
- *   - `"readonly"` — exposed in IM only when channel sets
- *                    `allowedBuiltInSkillIds` (any value other than `[]`).
- *                    Reserved for future heuristics; v1 skills don't use this.
  *   - `"blocked"`  — never exposed in IM, only in desktop in-app chat.
  *                    Reserved for skills that should never round-trip
  *                    through a connector callback.
+ *
+ * `channelSkillRefusal` (`channel-allowance.ts`) is the one reading of these
+ * tiers against a conversation's allowance.
  */
-export type BuiltInSkillImAccess = "always" | "readonly" | "opt-in" | "blocked"
+export type BuiltInSkillImAccess = "always" | "opt-in" | "blocked"
 
 /**
  * Bilingual labels follow the existing `i18n/messages/{en,zh-CN}.json`

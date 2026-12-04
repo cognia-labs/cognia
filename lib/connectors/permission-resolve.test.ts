@@ -44,7 +44,7 @@ it("keeps queued host and skill grants within both accepted and current policy",
     allowOcr: true,
     requireHitlForWrites: false,
   } as never
-  const result = restrictQueuedImPermissions(acceptedAdapter, old, currentAdapter, current)
+  const result = restrictQueuedImPermissions(acceptedAdapter, old, currentAdapter, current, [])
   expect(result.adapter.hostCapabilityCeiling).toEqual([])
   expect(result.adapter.builtInSkillCeiling).toEqual(["lark.calendar.list"])
   expect(result.override).toMatchObject({
@@ -57,7 +57,24 @@ it("keeps queued host and skill grants within both accepted and current policy",
     currentAdapter,
     current,
     { ...currentAdapter, builtInSkillCeiling: [] },
-    current
+    current,
+    []
   )
   expect(revoked.adapter.builtInSkillCeiling).toEqual([])
+})
+
+it("does not hand a queued turn an opt-in skill its conversation stopped naming (B05)", () => {
+  const adapter = {} as AdapterInstanceRow
+  const skills = [
+    { id: "lark.calendar.list", family: "lark", imAccess: "always" as const },
+    { id: "lark.calendar.delete", family: "lark", imAccess: "opt-in" as const },
+  ]
+  // Accepted while the conversation named the destructive skill; switched back
+  // to inherit while the turn waited.
+  const accepted = {
+    allowedBuiltInSkillIds: ["lark.calendar.delete", "lark.calendar.list"],
+  } as never
+  const current = { allowedBuiltInSkillIds: undefined } as never
+  const result = restrictQueuedImPermissions(adapter, accepted, adapter, current, skills)
+  expect(result.override.allowedBuiltInSkillIds).toEqual(["lark.calendar.list"])
 })

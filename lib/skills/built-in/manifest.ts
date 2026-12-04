@@ -13,10 +13,11 @@
  * Filter pipeline (top wins):
  *   1. `skill.platforms` — drop the entry if the current session's
  *      platform isn't covered.
- *   2. `skill.imAccess` — drop `"blocked"` in IM, drop `"readonly"` and
- *      `"opt-in"` in IM unless channel has an explicit allowlist.
- *   3. `ConversationOverrideRow.allowedBuiltInSkillIds` — exact match
- *      or `family.*` wildcard.
+ *   2–3. In IM, the conversation's allowance
+ *      (`ConversationOverrideRow.allowedBuiltInSkillIds`, exact ids or
+ *      `family.*`) and the skill's IM access tier, read by
+ *      `channelSkillRefusal` — the dispatcher's own reading, so a turn is
+ *      offered exactly what a call may run.
  *   4. `skill.requires` — in an IM session, drop the entry if the channel
  *      doesn't declare every required capability (e.g. a skill needing
  *      `rich-card.lark` to render its HITL confirm card is hidden on
@@ -39,6 +40,7 @@ import type { PlatformKind } from "@/types/connectors/platform-kind"
 import type { PlatformSkillCapability } from "@/types/connectors/skill-capability"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { adapterAllowsBuiltInSkill } from "./channel-ceiling"
+import { channelSkillRefusal } from "./channel-allowance"
 import { getSharedBuiltInSkillRegistry, platformAllows } from "./registry"
 import type { BuiltInSkill } from "./types"
 import { isBuiltInSkillAvailable } from "./module-skills"
@@ -99,8 +101,8 @@ export function buildBuiltInSkillManifest(
     if (families && !families.has(skill.family)) continue
     if (!passPlatformFilter(skill, input.imBinding?.platform, isImSession)) continue
     if (!isBuiltInSkillAvailable(skill.id)) continue
-    if (!passImAccessFilter(skill, isImSession, input.imOverrideRow)) continue
-    if (!passAllowedListFilter(skill, input.imOverrideRow?.allowedBuiltInSkillIds)) continue
+    if (isImSession && channelSkillRefusal(skill, input.imOverrideRow?.allowedBuiltInSkillIds))
+      continue
     if (!adapterAllowsBuiltInSkill(input.imAdapterRow, skill)) continue
     if (!passRequiresFilter(skill, isImSession, input.channelCapabilities)) continue
 
@@ -165,44 +167,6 @@ function passPlatformFilter(
   // platform, so we can't safely route a skill to it.
   if (!platform) return false
   return platformAllows(skill, platform)
-}
-
-function passImAccessFilter(
-  skill: BuiltInSkill,
-  isImSession: boolean,
-  override: ConversationOverrideRow | undefined
-): boolean {
-  if (!isImSession) return true
-  switch (skill.imAccess) {
-    case "always":
-      return true
-    case "blocked":
-      return false
-    case "readonly":
-      return (
-        Array.isArray(override?.allowedBuiltInSkillIds) ||
-        override?.allowedBuiltInSkillIds === "all"
-      )
-    case "opt-in":
-      // Must be explicitly allowlisted — `"all"` is too permissive here.
-      return Array.isArray(override?.allowedBuiltInSkillIds)
-  }
-}
-
-function passAllowedListFilter(
-  skill: BuiltInSkill,
-  allowed: string[] | "all" | undefined
-): boolean {
-  if (allowed === undefined || allowed === "all") return true
-  if (Array.isArray(allowed) && allowed.length === 0) return false
-  for (const entry of allowed) {
-    if (entry === skill.id) return true
-    if (entry.endsWith(".*")) {
-      const prefix = entry.slice(0, -2)
-      if (skill.family === prefix || skill.id.startsWith(prefix + ".")) return true
-    }
-  }
-  return false
 }
 
 function passRequiresFilter(
