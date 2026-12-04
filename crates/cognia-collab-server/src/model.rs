@@ -102,7 +102,8 @@ impl CollabActor {
     }
 }
 
-/// Board columns. Mirrors `ISSUE_STATUSES` in `types/issues/index.ts`; a
+/// Board columns. Mirrors `ISSUE_STATUSES` in
+/// `packages/plugin-contract/src/types/issues/index.ts` (re-exported as `@/types/issues`); a
 /// parity test pins the two together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,7 +119,7 @@ pub enum IssueStatus {
 }
 
 /// Mirrors `ISSUE_PRIORITIES`. Deliberately not `SubAgentPriority` — see the
-/// note in `types/issues/index.ts`.
+/// note in `packages/plugin-contract/src/types/issues/index.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssuePriority {
@@ -208,7 +209,8 @@ pub struct IssueEvent {
 // local model: see the header of `migrations/0003_plans_runs.sql` for the list
 // of fields that stay on the machine that produced them, and why.
 
-/// Plan lifecycle. Mirrors `PlanStatus` in `types/agent/plan.ts`.
+/// Plan lifecycle. Mirrors `PlanStatus` in
+/// `packages/plugin-contract/src/types/agent/plan.ts`.
 ///
 /// Note `cancelled` with two `l`s here, against `IssueStatus::Canceled` with
 /// one. That is not a typo to be tidied — the two client unions genuinely
@@ -258,6 +260,9 @@ pub enum PlanStepStatus {
     Failed,
     Skipped,
     Blocked,
+    /// Held by a person outside the plan (a sub-workflow run waiting for
+    /// input). Not terminal: resuming the plan re-checks the run.
+    Waiting,
 }
 
 /// Which engine a run was dispatched to. Mirrors `ISSUE_RUN_KINDS`.
@@ -331,6 +336,7 @@ string_enum!(
     Failed => "failed",
     Skipped => "skipped",
     Blocked => "blocked",
+    Waiting => "waiting",
 );
 
 string_enum!(
@@ -543,9 +549,9 @@ mod tests {
     #[test]
     fn stays_in_step_with_the_client_status_and_priority_lists() {
         let source = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../types/issues/index.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/plugin-contract/src/types/issues/index.ts"),
         )
-        .expect("types/issues/index.ts is the client-side authority");
+        .expect("packages/plugin-contract/src/types/issues/index.ts is the client-side authority");
 
         // `ISSUE_STATUSES` is written one-per-line; `ISSUE_PRIORITIES` inline.
         let statuses = IssueStatus::ALL
@@ -636,7 +642,7 @@ mod tests {
         // Same guard as the issue board's, one subsystem over: a status this
         // server accepts but the plan panel cannot render is invisible work.
         assert_union_matches(
-            "types/agent/plan.ts",
+            "packages/plugin-contract/src/types/agent/plan.ts",
             "PlanStatus",
             &PlanStatus::ALL
                 .iter()
@@ -644,7 +650,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         assert_union_matches(
-            "types/agent/plan.ts",
+            "packages/plugin-contract/src/types/agent/plan.ts",
             "PlanStepKind",
             &PlanStepKind::ALL
                 .iter()
@@ -652,7 +658,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         assert_union_matches(
-            "types/agent/plan.ts",
+            "packages/plugin-contract/src/types/agent/plan.ts",
             "PlanStepStatus",
             &PlanStepStatus::ALL
                 .iter()
@@ -663,7 +669,7 @@ mod tests {
 
     #[test]
     fn run_enums_stay_in_step_with_the_client_arrays() {
-        let source = client_source("types/issues/index.ts");
+        let source = client_source("packages/plugin-contract/src/types/issues/index.ts");
 
         // `plan` is deliberately NOT in the client array — `issueRuns` only ever
         // describes an issue, and a plan's execution is a run this plane knows
