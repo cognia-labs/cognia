@@ -237,7 +237,15 @@ export async function respondRunApproval(
     {
       runId: run.id,
       action: decision,
-      idempotencyKey: `run-approval:${interruptId}:${decision}`,
+      // One key per decision AT the revision it was made against. A redelivery
+      // of the same press dedups on it, while a press made after a refusal
+      // (every refusal is journalled, so it moves the revision) is a new
+      // attempt: the control gate keeps a refusal as the key's final answer,
+      // so a key without the revision would answer every retry with the first
+      // `revision_conflict` and leave the approval pending for good. A decision
+      // that did land resolves the interrupt, which the `pending` check above
+      // turns into `gone` before any second attempt reaches the gate.
+      idempotencyKey: `run-approval:${interruptId}:${decision}:r${run.currentRevision}`,
       expectedRevision: run.currentRevision,
       actor: { remoteUserId: deviceId, ...(displayName ? { displayName } : {}) },
       interruptId,
