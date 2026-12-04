@@ -2,7 +2,10 @@
  * What the app does when a person trusts or stops trusting a folder (ADR-0040,
  * 2026-11-24 amendment, D07). The Host's trust file records the decision
  * (`./host-trust.ts`); withdrawing trust here also forgets this device's
- * approvals inside the folder, since an untrusted workspace has none.
+ * approvals at the roots it names, since an untrusted workspace has none.
+ * Approvals recorded anywhere else inside the folder (a subfolder root, a
+ * worktree, another spelling) are void too: each is bound to the grant it was
+ * made under (`./approvals.ts`), and a later grant of the folder is a new one.
  */
 import { forgetWorkspaceApprovals } from "@/lib/workspace/approvals"
 

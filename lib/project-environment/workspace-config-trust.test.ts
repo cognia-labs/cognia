@@ -1,6 +1,13 @@
 const hostTrusted = new Set<string>()
 jest.mock("@/lib/workspace/host-trust", () => ({
   isHostTrusted: async (path: string) => hostTrusted.has(path.replace(/\/+$/, "")),
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: !hostTrusted.has(path.replace(/\/+$/, "")),
+  }),
 }))
 
 import type { Project } from "@/types"

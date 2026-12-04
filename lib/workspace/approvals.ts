@@ -7,12 +7,18 @@
 // Host to trust the folder now, and reading one returns nothing while it does
 // not — an untrusted workspace has no approved configuration, whichever runner
 // revoked it. Writes merge into the row: one approval never drops another (T02).
+//
+// A row is bound to the Host's grant it was made under (`trustGrant`, the
+// covering trust entry's grant id). Withdrawing trust and granting it again
+// mints a new id, so approvals recorded before the revocation — under a
+// subfolder, a worktree or any other spelling of the folder, revoked here or by
+// the CLI or another device — stay void and are replaced, never merged into.
 
 import { isValidImageDigest } from "@/lib/project-environment/image-reference"
 import type { WorkspaceRepositoryConfigV1 } from "@/lib/project-environment/workspace-config"
 import { getDb } from "@/lib/db/schema"
 
-import { isHostTrusted } from "./host-trust"
+import { getHostTrustStatus } from "./host-trust"
 import type {
   ApprovedEnvironmentDeclaration,
   WorkspaceApproval,
@@ -33,33 +39,71 @@ export function approvalKey(path: string): string {
   return p
 }
 
-/** The approvals for a root, or undefined when none exist or the Host does not trust it. */
-export async function getWorkspaceApproval(path: string): Promise<WorkspaceApproval | undefined> {
-  if (!path.trim()) return undefined
-  const row = await getDb().workspaceApprovals.get(approvalKey(path))
-  if (!row) return undefined
-  return (await isHostTrusted(path)) ? row : undefined
+/** A row as stored: the approvals and the trust grant they were made under. */
+type StoredApproval = WorkspaceApproval & {
+  /** The covering trust entry's grant id when the row was written. */
+  trustGrant?: string
+}
+
+/** Where the Host stands on a folder: `null` while it does not trust it. */
+interface TrustStanding {
+  /** The covering entry's grant id; absent with enforcement off and no entry. */
+  grant: string | undefined
+}
+
+async function trustStanding(path: string): Promise<TrustStanding | null> {
+  const status = await getHostTrustStatus(path)
+  return status.restricted ? null : { grant: status.grant }
+}
+
+/** Whether `row` was recorded under the grant that trusts the folder now. */
+function underGrant(row: StoredApproval, standing: TrustStanding): boolean {
+  return row.trustGrant === standing.grant
 }
 
 /**
- * Merge `change` into the root's row when the Host trusts the folder. Returns
- * whether it was written: an approval inside an untrusted checkout would be a
- * grant the trust gate never sanctioned. `change` returning `null` writes
- * nothing. The Host is asked before the transaction opens, which an await on
- * anything but IndexedDB would commit early.
+ * The approvals for a root, or undefined when none exist, the Host does not
+ * trust it, or they were recorded under a grant that has since been revoked.
+ */
+export async function getWorkspaceApproval(path: string): Promise<WorkspaceApproval | undefined> {
+  if (!path.trim()) return undefined
+  const row = (await getDb().workspaceApprovals.get(approvalKey(path))) as
+    StoredApproval | undefined
+  if (!row) return undefined
+  const standing = await trustStanding(path)
+  return standing && underGrant(row, standing) ? row : undefined
+}
+
+/**
+ * Merge `change` into the root's row when the Host trusts the folder, binding
+ * the row to the grant that trusts it now. Returns whether it was written: an
+ * approval inside an untrusted checkout would be a grant the trust gate never
+ * sanctioned. A row recorded under an earlier grant is replaced, not merged:
+ * its approvals died with that grant. `change` returning `null` writes nothing.
+ * The Host is asked before the transaction opens, which an await on anything
+ * but IndexedDB would commit early.
  */
 export async function updateWorkspaceApproval<T extends WorkspaceApproval = WorkspaceApproval>(
   path: string,
   change: (row: T) => T | null
 ): Promise<boolean> {
-  if (!path.trim() || !(await isHostTrusted(path))) return false
+  if (!path.trim()) return false
+  const standing = await trustStanding(path)
+  if (!standing) return false
   const key = approvalKey(path)
   const db = getDb()
   return db.transaction("rw", db.workspaceApprovals, async () => {
-    const current = ((await db.workspaceApprovals.get(key)) ?? { path: key }) as T
+    const stored = (await db.workspaceApprovals.get(key)) as StoredApproval | undefined
+    const current = (stored && underGrant(stored, standing) ? stored : { path: key }) as T
     const next = change(current)
     if (!next) return false
-    await db.workspaceApprovals.put({ ...next, path: key })
+    const { trustGrant: _previous, ...approvals } = next as T & StoredApproval
+    const row: StoredApproval = {
+      ...approvals,
+      path: key,
+      ...(standing.grant ? { trustGrant: standing.grant } : {}),
+    }
+    await db.workspaceApprovals.put(row)
     return true
   })
 }

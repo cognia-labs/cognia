@@ -1,6 +1,15 @@
 const trusted = new Set<string>()
+/** The grant id the Host reports for a trusted folder (absent: no entry, enforcement off). */
+const grants = new Map<string, string>()
 jest.mock("@/lib/workspace/host-trust", () => ({
-  isHostTrusted: async (path: string) => trusted.has(path),
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: !trusted.has(path),
+    ...(grants.has(path) ? { grant: grants.get(path) } : {}),
+  }),
 }))
 
 import { getDb } from "@/lib/db/schema"
@@ -32,6 +41,7 @@ beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
   trusted.clear()
+  grants.clear()
   await getDb().workspaceApprovals.clear()
 })
 afterAll(dbFixture.dispose)
@@ -108,6 +118,44 @@ describe("workspace approvals", () => {
     await approveWorkspaceConfig("/repo", "d1")
     await forgetWorkspaceApprovals("/repo/")
     expect(await getDb().workspaceApprovals.get("/repo")).toBeUndefined()
+  })
+
+  it("keeps approvals void after trust is withdrawn and granted again, wherever they were recorded (B14)", async () => {
+    // Two workspace roots inside one trusted repository, under its grant g1.
+    for (const root of ["/repo", "/repo/packages/app"]) {
+      trusted.add(root)
+      grants.set(root, "g1")
+    }
+    await approveWorkspaceConfig("/repo/packages/app", "d1", { schemaVersion: 1 } as never)
+    await approveEnvironmentDeclaration("/repo/packages/app", environment)
+    expect(await getWorkspaceApproval("/repo/packages/app")).toBeDefined()
+    // Revoked (here only `/repo` was forgotten, or by the CLI: nothing here was told)…
+    for (const root of ["/repo", "/repo/packages/app"]) trusted.delete(root)
+    expect(await getWorkspaceApproval("/repo/packages/app")).toBeUndefined()
+    // …and trusted again: a new grant, so the same content is not approved yet.
+    for (const root of ["/repo", "/repo/packages/app"]) {
+      trusted.add(root)
+      grants.set(root, "g2")
+    }
+    expect(await getWorkspaceApproval("/repo/packages/app")).toBeUndefined()
+    expect(await getApprovedWorkspaceConfig("/repo/packages/app")).toBeUndefined()
+    // A fresh approval starts a new row: the old environment approval stays dead.
+    await approveWorkspaceConfig("/repo/packages/app", "d1")
+    const row = await getWorkspaceApproval("/repo/packages/app")
+    expect(row).toMatchObject({ approvedConfigDigest: "d1" })
+    expect(row?.approvedEnvironment).toBeUndefined()
+    expect(await getDb().workspaceApprovals.get("/repo/packages/app")).toMatchObject({
+      trustGrant: "g2",
+    })
+  })
+
+  it("keeps approvals made with enforcement off unbound, and void once a grant decides", async () => {
+    trusted.add("/repo")
+    await approveWorkspaceConfig("/repo", "d1")
+    expect(await getWorkspaceApproval("/repo")).toMatchObject({ approvedConfigDigest: "d1" })
+    expect(await getDb().workspaceApprovals.get("/repo")).not.toHaveProperty("trustGrant")
+    grants.set("/repo", "g1")
+    expect(await getWorkspaceApproval("/repo")).toBeUndefined()
   })
 
   it("lets a caller merge its own fields, or write nothing", async () => {
