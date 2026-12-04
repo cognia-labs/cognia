@@ -1,9 +1,10 @@
 //! What the agent remembers across restarts: the image it pinned, the swap in
 //! progress, and how the last one ended.
 //!
-//! A swap is recorded before the server is touched, so an agent that restarts
-//! mid-update finds it and finishes the job: it keeps proving a server it
-//! already switched, and rolls back one it had not.
+//! A swap is recorded when it is prepared and marked before the server is
+//! touched, so an agent that restarts mid-update finds it and finishes the
+//! job: it finishes and proves a switch it started, continues a rollback it
+//! started, and drops a swap the host never activated.
 
 use std::path::{Path, PathBuf};
 
@@ -30,12 +31,23 @@ pub struct PendingSwap {
     /// registry: what a rollback pins, so it returns to the exact build.
     pub rollback_image: Option<String>,
     pub started_at_ms: i64,
+    /// When the trial must have succeeded; set when the host activates.
     pub deadline_ms: i64,
-    /// The env file is pinned and the server recreated (or being recreated).
+    /// The host asked for this swap and the agent started switching: the env
+    /// file may be pinned and the server recreated. Set before either is
+    /// touched, so a restarted agent finishes the switch; a swap that was
+    /// only prepared is dropped instead.
     pub activated: bool,
     /// Failures already present on the old version, persisted before replacement.
     #[serde(default)]
     pub baseline_failed_required_runtimes: Vec<String>,
+    /// Going back to the old version started, for this reason. A restarted
+    /// agent continues the rollback rather than the trial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling_back: Option<String>,
+    /// Why the last rollback attempt could not be proved; it is retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_error: Option<String>,
 }
 
 impl PendingSwap {
@@ -117,6 +129,8 @@ mod tests {
             deadline_ms: 2,
             activated: false,
             baseline_failed_required_runtimes: vec!["connector-runtime".into()],
+            rolling_back: None,
+            rollback_error: None,
         }
     }
 

@@ -47867,7 +47867,8 @@
               "downloading",
               "installing",
               "restarting",
-              "trial"
+              "trial",
+              "rolling-back"
             ]
           },
           "available": {
@@ -47927,6 +47928,10 @@
               "adminLeases": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "brainUnavailable": {
+                "type": "boolean",
+                "description": "No brain is connected; only an owner's own request installs, and its trial exempts no runtime failure."
               }
             },
             "additionalProperties": false
@@ -47961,7 +47966,8 @@
                 "type": "string",
                 "enum": [
                   "installed",
-                  "rolled-back"
+                  "rolled-back",
+                  "rollback-failed"
                 ]
               },
               "reason": {
@@ -48078,7 +48084,8 @@
               "downloading",
               "installing",
               "restarting",
-              "trial"
+              "trial",
+              "rolling-back"
             ]
           },
           "available": {
@@ -48138,6 +48145,10 @@
               "adminLeases": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "brainUnavailable": {
+                "type": "boolean",
+                "description": "No brain is connected; only an owner's own request installs, and its trial exempts no runtime failure."
               }
             },
             "additionalProperties": false
@@ -48172,7 +48183,8 @@
                 "type": "string",
                 "enum": [
                   "installed",
-                  "rolled-back"
+                  "rolled-back",
+                  "rollback-failed"
                 ]
               },
               "reason": {
@@ -48289,7 +48301,8 @@
               "downloading",
               "installing",
               "restarting",
-              "trial"
+              "trial",
+              "rolling-back"
             ]
           },
           "available": {
@@ -48349,6 +48362,10 @@
               "adminLeases": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "brainUnavailable": {
+                "type": "boolean",
+                "description": "No brain is connected; only an owner's own request installs, and its trial exempts no runtime failure."
               }
             },
             "additionalProperties": false
@@ -48383,7 +48400,8 @@
                 "type": "string",
                 "enum": [
                   "installed",
-                  "rolled-back"
+                  "rolled-back",
+                  "rollback-failed"
                 ]
               },
               "reason": {
@@ -48500,7 +48518,8 @@
               "downloading",
               "installing",
               "restarting",
-              "trial"
+              "trial",
+              "rolling-back"
             ]
           },
           "available": {
@@ -48560,6 +48579,10 @@
               "adminLeases": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "brainUnavailable": {
+                "type": "boolean",
+                "description": "No brain is connected; only an owner's own request installs, and its trial exempts no runtime failure."
               }
             },
             "additionalProperties": false
@@ -48594,7 +48617,8 @@
                 "type": "string",
                 "enum": [
                   "installed",
-                  "rolled-back"
+                  "rolled-back",
+                  "rollback-failed"
                 ]
               },
               "reason": {
@@ -120008,5 +120032,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "dc6c820425f14fd6533369a28cc9760cfe2f349e982656e4366b30492306e16c"
+  "catalogHash": "d3569cfed843e9d9b5f0565d35aabe6d362ec0c884cde2b03a1fe936760778e6"
 }

@@ -164,6 +164,10 @@ pub struct PendingUpdate {
 pub enum UpdateResult {
     Installed,
     RolledBack,
+    /// Going back to the old version could not be done or proved: what runs
+    /// is not known to be the old build. The swap stays on record and the
+    /// rollback is retried.
+    RollbackFailed,
 }
 
 /// How the last update ended, for the host panel.
@@ -313,10 +317,6 @@ impl InstallHome {
                 .is_some_and(|a| Some(a) == std::fs::canonicalize(b).ok())
         };
         if !same(source_root, &destination) {
-            if destination.exists() {
-                std::fs::remove_dir_all(&destination)
-                    .map_err(io_error(format!("replace {}", destination.display())))?;
-            }
             let staging = self.versions_dir().join(format!(
                 ".adopt-{}-{}",
                 manifest.version,
@@ -324,12 +324,69 @@ impl InstallHome {
             ));
             std::fs::create_dir_all(&staging)
                 .map_err(io_error(format!("create {}", staging.display())))?;
-            copy_tree(source_root, &staging)?;
-            std::fs::rename(&staging, &destination)
-                .map_err(io_error(format!("install {}", destination.display())))?;
+            // The copy is what will run, so it is the copy that is checked,
+            // and the installed version (possibly the one `current` points
+            // at, in a same-version repair) is only replaced once it passes.
+            let copied = copy_tree(source_root, &staging).and_then(|()| {
+                HostManifest::read(&staging)?.verify_files(&staging)?;
+                if HostLayout::new(&staging)
+                    .missing(|path| path.exists())
+                    .is_empty()
+                {
+                    Ok(())
+                } else {
+                    Err(invalid(format!(
+                        "the copy of {} is not a complete host install",
+                        source_root.display()
+                    )))
+                }
+            });
+            if let Err(error) = copied {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+            self.replace_version_dir(&staging, &destination)?;
         }
         self.point_current_at(&manifest.version)?;
         Ok(manifest.version)
+    }
+
+    /// Move a complete, checked `staged` tree to `destination`. An existing
+    /// version there is set aside first and put back if the move fails, so a
+    /// version `current` points at is never left missing on an error.
+    fn replace_version_dir(
+        &self,
+        staged: &Path,
+        destination: &Path,
+    ) -> Result<(), InstallHomeError> {
+        let replaced = destination.exists().then(|| {
+            self.versions_dir().join(format!(
+                ".replaced-{}-{}",
+                destination
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                rand::random::<u64>()
+            ))
+        });
+        if let Some(replaced) = &replaced {
+            if let Err(error) = std::fs::rename(destination, replaced) {
+                let _ = std::fs::remove_dir_all(staged);
+                return Err(io_error(format!("replace {}", destination.display()))(error));
+            }
+        }
+        if let Err(error) = std::fs::rename(staged, destination) {
+            if let Some(replaced) = &replaced {
+                let _ = std::fs::rename(replaced, destination);
+            }
+            let _ = std::fs::remove_dir_all(staged);
+            return Err(io_error(format!("install {}", destination.display()))(error));
+        }
+        if let Some(replaced) = replaced {
+            // Disk, not correctness: the new copy is in place.
+            let _ = std::fs::remove_dir_all(replaced);
+        }
+        Ok(())
     }
 
     /// Verify a downloaded archive against the catalog and unpack it as an
@@ -377,12 +434,7 @@ impl InstallHome {
                 return Err(invalid("the archive is not a complete host install"));
             }
             let destination = self.version_dir(&expected.version);
-            if destination.exists() {
-                std::fs::remove_dir_all(&destination)
-                    .map_err(io_error(format!("replace {}", destination.display())))?;
-            }
-            std::fs::rename(&root, &destination)
-                .map_err(io_error(format!("install {}", destination.display())))?;
+            self.replace_version_dir(&root, &destination)?;
             Ok(destination)
         })();
         let _ = std::fs::remove_dir_all(&staging);
@@ -705,6 +757,62 @@ mod tests {
         );
         // Adopting what is already there only points at it.
         assert_eq!(home.adopt(&home.version_dir(VERSION_A)).unwrap(), VERSION_A);
+        assert_eq!(home.installed_versions(), vec![VERSION_A]);
+    }
+
+    /// F18: a same-version repair whose copy fails keeps the running version
+    /// whole; `current` never dangles and the next start still runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_same_version_repair_keeps_the_running_version() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (tmp, home) = adopted();
+        let repair = tmp.path().join("repair");
+        write_install(&repair, VERSION_A);
+        let unreadable = repair.join("unreadable.txt");
+        std::fs::write(&unreadable, "x").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&unreadable).is_ok() {
+            // Running as root: permissions cannot inject the failure.
+            return;
+        }
+        assert!(home.adopt(&repair).is_err());
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_A));
+        let layout = home.current_layout();
+        assert!(layout.missing(|path| path.exists()).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(layout.brain_entry()).unwrap(),
+            format!("brain {VERSION_A}")
+        );
+        assert_eq!(home.installed_versions(), vec![VERSION_A]);
+        let leftovers: Vec<_> = std::fs::read_dir(home.versions_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// A repair copy that does not match its manifest is refused before it
+    /// replaces anything.
+    #[test]
+    fn a_repair_copy_that_fails_its_manifest_replaces_nothing() {
+        let (tmp, home) = adopted();
+        let repair = tmp.path().join("repair");
+        write_install(&repair, VERSION_A);
+        std::fs::write(repair.join("brain/cli.mjs"), "tampered").unwrap();
+        assert!(home.adopt(&repair).is_err());
+        assert_eq!(
+            std::fs::read_to_string(home.current_layout().brain_entry()).unwrap(),
+            format!("brain {VERSION_A}")
+        );
+        // A good repair of the same version replaces it in place.
+        let good = tmp.path().join("good");
+        write_install(&good, VERSION_A);
+        std::fs::write(good.join("notes.txt"), "repaired").unwrap();
+        assert_eq!(home.adopt(&good).unwrap(), VERSION_A);
+        assert!(home.version_dir(VERSION_A).join("notes.txt").is_file());
         assert_eq!(home.installed_versions(), vec![VERSION_A]);
     }
 

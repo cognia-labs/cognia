@@ -1,10 +1,12 @@
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use cognia_deploy_agent::{AgentExecutor, Driver, DriverError, ExecutionState, StateStore};
+use cognia_deploy_agent::{
+    ActiveRelease, AgentExecutor, Driver, DriverError, ExecutionState, StateStore,
+};
 use cognia_deployment::agent_protocol::{
-    AgentOperation, AgentRelease, ReleaseParameters, RollbackParameters, SignedOperation,
-    AGENT_PROTOCOL_VERSION,
+    AgentOperation, AgentRelease, ReleaseParameters, RestoreParameters, RollbackParameters,
+    SignedOperation, AGENT_PROTOCOL_VERSION,
 };
 use cognia_deployment::DeploymentTarget;
 use ed25519_dalek::{Signer, SigningKey};
@@ -58,7 +60,12 @@ impl Driver for FakeDriver {
         &self,
         _recovery_point_id: &str,
         _destination_volume_id: &str,
+        active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
+        self.calls.lock().push(format!(
+            "restore:{}",
+            active.map_or("none", |active| active.release.config_revision.as_str())
+        ));
         Ok(json!({}))
     }
 
@@ -228,6 +235,119 @@ async fn smoke_failure_rolls_back_from_persisted_previous_release() {
             "smoke:revision-1"
         ]
     );
+}
+
+fn signed_restore(signing_key: &SigningKey, operation_id: &str, now: i64) -> SignedOperation {
+    let mut operation = SignedOperation {
+        api_version: AGENT_PROTOCOL_VERSION.into(),
+        operation_id: operation_id.into(),
+        target_id: "staging".into(),
+        issued_at: now - 1,
+        expires_at: now + 60,
+        key_id: "controller-1".into(),
+        payload: AgentOperation::Restore(RestoreParameters {
+            recovery_point_id: "backup-1".into(),
+            destination_volume_id: "restore-1".into(),
+        }),
+        signature: String::new(),
+    };
+    operation.signature = BASE64.encode(
+        signing_key
+            .sign(&operation.signing_bytes().unwrap())
+            .to_bytes(),
+    );
+    operation
+}
+
+/// F28: a restore recreates the server on the release the agent verified,
+/// which the driver receives, rather than on what the platform files say.
+#[tokio::test]
+async fn a_restore_runs_on_the_verified_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = StateStore::new(temp.path().join("state.json"));
+    store
+        .save(&ExecutionState {
+            current_release: Some(release("revision-2", 'b')),
+            previous_release: Some(release("revision-1", 'a')),
+            current_target: Some(target()),
+            previous_target: Some(target()),
+            completed_operations: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let signing_key = SigningKey::from_bytes(&[9_u8; 32]);
+    let driver = Arc::new(FakeDriver::default());
+    let executor = AgentExecutor::new(
+        "staging".into(),
+        signing_key.verifying_key(),
+        store,
+        driver.clone(),
+    );
+    let now = 1_700_000_000;
+    let outcome = executor
+        .execute(signed_restore(&signing_key, "restore-op", now), now)
+        .await;
+    assert_eq!(outcome.state, cognia_deployment::OperationState::Succeeded);
+    assert_eq!(driver.calls.lock().as_slice(), ["restore:revision-2"]);
+}
+
+/// F31: A→B verified, then C fails and B comes back. B's own rollback point
+/// (A) survives, so a manual rollback still reaches A.
+#[tokio::test]
+async fn a_failed_release_keeps_the_rollback_point_behind_the_restored_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = StateStore::new(temp.path().join("state.json"));
+    store
+        .save(&ExecutionState {
+            current_release: Some(release("revision-1", 'a')),
+            previous_release: None,
+            current_target: Some(target()),
+            previous_target: None,
+            completed_operations: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let signing_key = SigningKey::from_bytes(&[9_u8; 32]);
+    let driver = Arc::new(FakeDriver::default());
+    let executor = AgentExecutor::new(
+        "staging".into(),
+        signing_key.verifying_key(),
+        store,
+        driver.clone(),
+    );
+    let now = 1_700_000_000;
+    let to_b = executor
+        .execute(
+            signed_upgrade(&signing_key, release("revision-2", 'b'), "upgrade-b", now),
+            now,
+        )
+        .await;
+    assert_eq!(to_b.state, cognia_deployment::OperationState::Succeeded);
+    *driver.fail_release.lock() = Some("revision-3".into());
+    let to_c = executor
+        .execute(
+            signed_upgrade(&signing_key, release("revision-3", 'c'), "upgrade-c", now),
+            now,
+        )
+        .await;
+    assert_eq!(to_c.state, cognia_deployment::OperationState::RolledBack);
+    let state = executor.state().await;
+    assert_eq!(state.current_release.unwrap().config_revision, "revision-2");
+    assert_eq!(state.previous_release.unwrap().config_revision, "revision-1");
+    assert!(state.previous_target.is_some());
+
+    driver.calls.lock().clear();
+    let back = executor
+        .execute(signed_rollback(&signing_key, "rollback-a", now), now)
+        .await;
+    assert_eq!(back.state, cognia_deployment::OperationState::Succeeded);
+    assert_eq!(
+        driver.calls.lock().as_slice(),
+        ["activate:revision-1", "smoke:revision-1"]
+    );
+    let state = executor.state().await;
+    assert_eq!(state.current_release.unwrap().config_revision, "revision-1");
+    assert_eq!(state.previous_release.unwrap().config_revision, "revision-2");
 }
 
 #[tokio::test]

@@ -4,9 +4,11 @@
 //! (`compose.host-updates.yaml`). Each connection's peer is checked against
 //! the allowed uids (the server image runs as 10001) before anything is read,
 //! so another container that somehow reaches the volume still cannot ask.
-//! After an `accepted` answer is written the agent switches the server, which
-//! ends that same server's process; answering first is what lets the host
-//! know the swap is its own doing.
+//! The agent switches the server (which ends that same server's process) only
+//! after its `activating` answer has been written. When the answer cannot be
+//! written the host never heard it, so the attempt stays prepared and nothing
+//! switches; a host that did not get its answer reads the attempt back from
+//! `status` before it lets writes resume.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -87,12 +89,19 @@ async fn handle(
     let (response, activate) = agent.answer(request).await;
     let written = write_message(&mut write, &response).await;
     drop(write);
-    if activate {
-        // Whether or not the host heard the answer, the swap is recorded and
-        // pulled; finishing it (or rolling it back) is the agent's job now.
-        tokio::spawn(async move {
-            agent.activate().await;
-        });
+    match (activate, &written) {
+        (Some(_), Ok(())) => {
+            // The host holds writes from here; finishing the switch (or
+            // rolling it back) is the agent's job now.
+            tokio::spawn(async move {
+                agent.activate().await;
+            });
+        }
+        (Some(attempt), Err(error)) => {
+            tracing::warn!(%attempt, %error, "the host did not get its activating answer; nothing switches");
+            agent.release_activation(&attempt);
+        }
+        (None, _) => {}
     }
     written
 }
@@ -100,8 +109,8 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_updates::agent::tests::{harness, request};
-    use cognia_host_service::update_agent::{call, AgentPhase};
+    use crate::host_updates::agent::tests::{digest_ref, harness, request};
+    use cognia_host_service::update_agent::{call, AgentPhase, AttemptRef};
     use std::os::unix::fs::MetadataExt as _;
     use std::time::Duration;
 
@@ -140,8 +149,20 @@ mod tests {
         );
     }
 
+    async fn wait_for_recreates(h: &crate::host_updates::agent::tests::Harness, count: usize) {
+        for _ in 0..100 {
+            if h.compose.recreates.lock().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// F13: nothing switches until the host asks for the prepared attempt
+    /// and the `activating` answer is written. A host that hangs up before
+    /// that answer reaches it keeps its old server.
     #[tokio::test]
-    async fn an_accepted_update_is_answered_before_the_switch() {
+    async fn the_server_switches_only_after_its_activating_answer_is_written() {
         let h = harness();
         let path = h.tmp.path().join("agent.sock");
         let listener = bind(&path).unwrap();
@@ -152,20 +173,52 @@ mod tests {
         ));
         let answer = call(
             &path,
-            &AgentRequest::Update(request("1.5.0")),
+            &AgentRequest::Prepare(request("1.5.0")),
             Duration::from_secs(5),
         )
         .await
         .unwrap();
-        assert!(matches!(answer, AgentResponse::Accepted(ref accepted) if accepted.to == "1.5.0"));
-        // The switch follows the answer.
-        for _ in 0..100 {
-            if !h.compose.recreates.lock().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(h.compose.recreates.lock().len(), 1);
+        let AgentResponse::Prepared(prepared) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(prepared.to, "1.5.0");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(h.compose.recreates.lock().is_empty(), "prepare switches nothing");
+
+        // The host asks, then is gone before the answer can be written.
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (_read, mut write) = stream.into_split();
+        write_message(
+            &mut write,
+            &AgentRequest::Activate(AttemptRef {
+                attempt_id: prepared.attempt_id.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        drop(write);
+        drop(_read);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(h.compose.recreates.lock().is_empty(), "an unheard answer switches nothing");
+        assert_eq!(h.agent.status().phase, AgentPhase::Prepared);
+
+        let answer = call(
+            &path,
+            &AgentRequest::Activate(AttemptRef {
+                attempt_id: prepared.attempt_id.clone(),
+            }),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer,
+            AgentResponse::Activating(AttemptRef {
+                attempt_id: prepared.attempt_id
+            })
+        );
+        wait_for_recreates(&h, 1).await;
+        assert_eq!(*h.compose.recreates.lock(), vec![Some(digest_ref('b'))]);
     }
 
     #[test]

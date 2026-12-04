@@ -17284,6 +17284,7 @@
       "loading": "Reading the host's update state…",
       "outcome": {
         "installed": "Updated from {from} to {to} {when}.",
+        "rollback-failed": "Version {to} could not be rolled back to {from} {when}: {reason}. The host keeps retrying.",
         "rolled-back": "Version {to} was rolled back to {from} {when}: {reason}"
       },
       "phase": {
@@ -17293,6 +17294,7 @@
         "idle": "Up to date.",
         "installing": "Installing version {version}…",
         "restarting": "Restarting into version {version}…",
+        "rolling-back": "Going back from version {version} to {from}…",
         "trial": "Checking that version {version} is healthy. It goes back to {from} if not.",
         "waiting-for-idle": "Version {version} will install once the host is idle."
       },
@@ -17310,6 +17312,7 @@
       "waitingFor": {
         "activeRuns": "{count, plural, one {# run} other {# runs}} in progress",
         "adminLeases": "someone is administering it",
+        "brainUnavailable": "its brain is not connected (use Update now to repair it)",
         "jobs": "{count, plural, one {# background job} other {# background jobs}}",
         "label": "Waiting for: {reasons}",
         "mutations": "{count, plural, one {# change being saved} other {# changes being saved}}",

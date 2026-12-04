@@ -13,6 +13,18 @@ use url::Url;
 use crate::{ComposeConfig, ExternalSnapshotAdapterConfig, KubernetesConfig, PlatformConfig};
 
 const SNAPSHOT_ADAPTER_PROTOCOL: &str = "deploy.cognia.dev/snapshot-adapter/v1alpha1";
+/// Marks a Compose volume or Kubernetes PVC as the destination of one
+/// restore, so a retried operation recognizes what an interrupted attempt
+/// left behind.
+const RESTORE_POINT_LABEL: &str = "dev.cognia.restore-point";
+
+/// The release and target the agent runs now, as its state recorded them
+/// after verifying them.
+#[derive(Clone, Copy)]
+pub struct ActiveRelease<'a> {
+    pub release: &'a AgentRelease,
+    pub target: &'a DeploymentTarget,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {
@@ -34,10 +46,15 @@ pub trait Driver: Send + Sync {
     ) -> Result<(), DriverError>;
     async fn strict_smoke(&self, release: &AgentRelease) -> Result<Value, DriverError>;
     async fn backup(&self, backup_id: &str) -> Result<Value, DriverError>;
+    /// Restore into a new volume and switch the server to it. `active` is the
+    /// release and target the agent last verified: a platform that recreates
+    /// the server for the switch runs exactly those, never what its own
+    /// config files happen to say.
     async fn restore(
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError>;
     async fn rotate_key(&self, key_version: &str) -> Result<Value, DriverError>;
     async fn collect_status(&self, include_runtime_usage: bool) -> Result<Value, DriverError>;
@@ -102,16 +119,17 @@ impl Driver for PlatformDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         match self {
             Self::Compose(driver) => {
                 driver
-                    .restore(recovery_point_id, destination_volume_id)
+                    .restore(recovery_point_id, destination_volume_id, active)
                     .await
             }
             Self::Kubernetes(driver) => {
                 driver
-                    .restore(recovery_point_id, destination_volume_id)
+                    .restore(recovery_point_id, destination_volume_id, active)
                     .await
             }
         }
@@ -509,22 +527,39 @@ impl Driver for ComposeDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         let volume_name = safe_resource_name("cognia-restore", destination_volume_id)?;
+        let release = active.map(|active| (active.release, active.target));
+        // A retry of an attempt that already switched: prove it, do not redo it.
+        if self.serves_volume(&volume_name).await? {
+            let readiness = http_ready_smoke(&self.client, &self.public_url).await?;
+            return Ok(json!({
+                "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
+                "destinationVolumeId": volume_name,
+                "trafficSwitched": true
+            }));
+        }
         let verification = if recovery_point_id.starts_with("snapshot-") {
             self.restore_external_snapshot(recovery_point_id, &volume_name)
                 .await?
         } else {
+            self.discard_interrupted_volume(&volume_name, recovery_point_id)
+                .await?;
             let mut create_volume = Command::new(&self.docker);
             create_volume
                 .arg("volume")
                 .arg("create")
                 .arg("--label")
                 .arg(format!("dev.cognia.project={}", self.project_name))
+                .arg("--label")
+                .arg(format!("{RESTORE_POINT_LABEL}={recovery_point_id}"))
                 .arg(&volume_name)
                 .kill_on_drop(true);
             command_json(create_volume).await?;
             let volume_mount = format!("{volume_name}:/restore");
+            // The image's entrypoint is `cognia-server`: the arguments after
+            // the service name are its subcommand, not another program.
             let output = self
                 .compose(
                     &[
@@ -534,7 +569,6 @@ impl Driver for ComposeDriver {
                         "--volume",
                         &volume_mount,
                         "cognia-server",
-                        "cognia-server",
                         "restore",
                         "--recovery-point",
                         recovery_point_id,
@@ -542,12 +576,12 @@ impl Driver for ComposeDriver {
                         "/restore",
                         "--read-only-smoke",
                     ],
-                    None,
+                    release,
                 )
                 .await?;
             parse_stdout_json(output)?
         };
-        self.switch_data_volume(&volume_name).await?;
+        self.switch_data_volume(&volume_name, release).await?;
         Ok(json!({
             "verification": verification,
             "destinationVolumeId": volume_name,
@@ -594,15 +628,73 @@ impl Driver for ComposeDriver {
 }
 
 impl ComposeDriver {
-    async fn switch_data_volume(&self, volume_name: &str) -> Result<(), DriverError> {
+    /// Whether the runtime override already points the server's data at
+    /// `volume_name`.
+    async fn serves_volume(&self, volume_name: &str) -> Result<bool, DriverError> {
+        let current = tokio::fs::read(&self.runtime_override_file)
+            .await
+            .map_err(|error| DriverError::Configuration(error.to_string()))?;
+        let current: Value = serde_json::from_slice(&current).map_err(|error| {
+            DriverError::Configuration(format!("Compose runtime override is invalid: {error}"))
+        })?;
+        Ok(current["services"]["cognia-server"]["volumes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|mount| mount == format!("{volume_name}:/data")))
+    }
+
+    /// Remove what an interrupted attempt of this same restore left behind.
+    /// A volume of that name that belongs to anything else is never touched.
+    async fn discard_interrupted_volume(
+        &self,
+        volume_name: &str,
+        recovery_point_id: &str,
+    ) -> Result<(), DriverError> {
+        let mut list = Command::new(&self.docker);
+        list.args(["volume", "ls", "--format", "{{.Name}}\t{{.Labels}}"])
+            .kill_on_drop(true);
+        let listed = command_json(list).await?;
+        let Some(labels) = volume_labels(
+            listed
+                .get("stdout")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            volume_name,
+        ) else {
+            return Ok(());
+        };
+        let ours = labels
+            .iter()
+            .any(|label| *label == format!("{RESTORE_POINT_LABEL}={recovery_point_id}"));
+        if !ours {
+            return Err(DriverError::Configuration(format!(
+                "volume {volume_name} already exists and is not left over from this restore"
+            )));
+        }
+        let mut remove = Command::new(&self.docker);
+        remove
+            .args(["volume", "rm"])
+            .arg(volume_name)
+            .kill_on_drop(true);
+        command_json(remove).await?;
+        Ok(())
+    }
+
+    async fn switch_data_volume(
+        &self,
+        volume_name: &str,
+        release: Option<(&AgentRelease, &DeploymentTarget)>,
+    ) -> Result<(), DriverError> {
         let previous = tokio::fs::read(&self.runtime_override_file)
             .await
             .map_err(|error| DriverError::Configuration(error.to_string()))?;
-        self.compose(&["stop", "--timeout", "300", "cognia-server"], None)
+        self.compose(&["stop", "--timeout", "300", "cognia-server"], release)
             .await?;
         if let Err(error) = write_runtime_override(&self.runtime_override_file, volume_name).await {
             let _ = self
-                .compose(&["up", "-d", "--no-deps", "cognia-server"], None)
+                .compose(&["up", "-d", "--no-deps", "cognia-server"], release)
                 .await;
             return Err(error);
         }
@@ -617,7 +709,7 @@ impl ComposeDriver {
                     "300",
                     "cognia-server",
                 ],
-                None,
+                release,
             )
             .await?;
             http_ready_smoke(&self.client, &self.public_url).await?;
@@ -637,7 +729,7 @@ impl ComposeDriver {
                         "300",
                         "cognia-server",
                     ],
-                    None,
+                    release,
                 )
                 .await;
             return match rollback {
@@ -837,6 +929,17 @@ impl KubernetesDriver {
         parse_stdout_json(logs?)
     }
 
+    /// The PVC the server's `/data` is on now: a restored PVC the StatefulSet
+    /// names in its volumes, else its own claim template's (the configured
+    /// data PVC).
+    async fn mounted_data_pvc(&self) -> Result<String, DriverError> {
+        let statefulset = parse_stdout_json(
+            self.kubectl(&["get", "statefulset/cognia-server", "-o", "json"])
+                .await?,
+        )?;
+        mounted_data_pvc(&statefulset, &self.data_pvc_name)
+    }
+
     async fn switch_data_volume(&self, pvc_name: &str) -> Result<(), DriverError> {
         let current = self
             .kubectl(&[
@@ -1024,11 +1127,11 @@ impl Driver for KubernetesDriver {
             .await?;
         let mut result = parse_stdout_json(output)?;
         let snapshot_name = safe_resource_name("snapshot", backup_id)?;
-        let snapshot = volume_snapshot_manifest(
-            &snapshot_name,
-            &self.snapshot_class_name,
-            &self.data_pvc_name,
-        );
+        // The volume the server uses now: after a restore that is the
+        // restored PVC, not the one the agent was configured with.
+        let source_pvc = self.mounted_data_pvc().await?;
+        let snapshot =
+            volume_snapshot_manifest(&snapshot_name, &self.snapshot_class_name, &source_pvc);
         self.kubectl_input(&["create", "-f", "-"], &snapshot)
             .await?;
         self.kubectl(&[
@@ -1038,7 +1141,11 @@ impl Driver for KubernetesDriver {
             "--timeout=300s",
         ])
         .await?;
-        append_snapshot_recovery_point(&mut result, &snapshot_name)?;
+        let taken = parse_stdout_json(
+            self.kubectl(&["get", &format!("volumesnapshot/{snapshot_name}"), "-o", "json"])
+                .await?,
+        )?;
+        append_snapshot_recovery_point(&mut result, &snapshot_name, &source_pvc, &taken)?;
         Ok(result)
     }
 
@@ -1046,9 +1153,68 @@ impl Driver for KubernetesDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        _active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
+        // The StatefulSet carries its release; the switch only patches the
+        // data volume, so the active release needs no restating here.
         let job_name = safe_resource_name("restore", recovery_point_id)?;
         validate_dns_name("destination PVC", destination_volume_id)?;
+        // A retry of an attempt that already switched: prove it, do not redo it.
+        if self.mounted_data_pvc().await? == destination_volume_id {
+            self.kubectl(&[
+                "rollout",
+                "status",
+                "statefulset/cognia-server",
+                "--timeout=300s",
+            ])
+            .await?;
+            let readiness = http_ready_smoke(&self.client, &self.public_url).await?;
+            return Ok(json!({
+                "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
+                "destinationVolumeId": destination_volume_id,
+                "trafficSwitched": true
+            }));
+        }
+        // What an interrupted attempt of this restore left: its Job, then
+        // its half-written PVC. Anything else of that name is not ours.
+        self.kubectl(&[
+            "delete",
+            "job",
+            &job_name,
+            "--ignore-not-found",
+            "--wait=true",
+        ])
+        .await?;
+        let existing = self
+            .kubectl(&[
+                "get",
+                "pvc",
+                destination_volume_id,
+                "--ignore-not-found",
+                "-o",
+                "json",
+            ])
+            .await?;
+        let existing = existing
+            .get("stdout")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !existing.is_empty() {
+            let pvc: Value = serde_json::from_str(&existing).map_err(|error| {
+                DriverError::Command(format!("kubectl get pvc was not JSON: {error}"))
+            })?;
+            if pvc["metadata"]["annotations"][RESTORE_POINT_LABEL].as_str()
+                != Some(recovery_point_id)
+            {
+                return Err(DriverError::Configuration(format!(
+                    "PVC {destination_volume_id} already exists and is not left over from this restore"
+                )));
+            }
+            self.kubectl(&["delete", "pvc", destination_volume_id, "--wait=true"])
+                .await?;
+        }
         let snapshot_source = recovery_point_id
             .starts_with("snapshot-")
             .then_some(recovery_point_id);
@@ -1059,6 +1225,7 @@ impl Driver for KubernetesDriver {
                 &self.restore_storage_class_name,
                 &self.restore_storage_size,
                 snapshot_source,
+                recovery_point_id,
             ),
         )
         .await?;
@@ -1131,6 +1298,22 @@ impl Driver for KubernetesDriver {
         ])
         .await
     }
+}
+
+/// The labels of `name` in `docker volume ls --format '{{.Name}}\t{{.Labels}}'`
+/// output; `None` when no volume has exactly that name.
+fn volume_labels(listing: &str, name: &str) -> Option<Vec<String>> {
+    listing.lines().find_map(|line| {
+        let (volume, labels) = line.split_once('\t').unwrap_or((line, ""));
+        (volume.trim() == name).then(|| {
+            labels
+                .split(',')
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    })
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf, DriverError> {
@@ -1416,6 +1599,7 @@ fn restore_pvc_manifest(
     storage_class_name: &str,
     storage_size: &str,
     snapshot_source: Option<&str>,
+    recovery_point_id: &str,
 ) -> Value {
     let mut spec = json!({
         "accessModes": ["ReadWriteOnce"],
@@ -1432,9 +1616,49 @@ fn restore_pvc_manifest(
     json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
-        "metadata": { "name": name },
+        "metadata": {
+            "name": name,
+            "annotations": { RESTORE_POINT_LABEL: recovery_point_id }
+        },
         "spec": spec
     })
+}
+
+/// The PVC mounted at `/data` in a `cognia-server` StatefulSet.
+fn mounted_data_pvc(statefulset: &Value, claim_template_pvc: &str) -> Result<String, DriverError> {
+    let spec = &statefulset["spec"]["template"]["spec"];
+    let mount = spec["containers"][0]["volumeMounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|mount| mount["mountPath"] == "/data")
+        .and_then(|mount| mount["name"].as_str())
+        .ok_or_else(|| DriverError::Configuration("server data volume mount not found".into()))?;
+    if let Some(volume) = spec["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|volume| volume["name"] == mount)
+    {
+        return volume["persistentVolumeClaim"]["claimName"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                DriverError::Configuration(format!("server data volume {mount} is not a PVC"))
+            });
+    }
+    let templated = statefulset["spec"]["volumeClaimTemplates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|template| template["metadata"]["name"] == mount);
+    if templated {
+        Ok(claim_template_pvc.to_owned())
+    } else {
+        Err(DriverError::Configuration(format!(
+            "server data volume {mount} is neither a PVC nor a claim template"
+        )))
+    }
 }
 
 fn maintenance_job_manifest(
@@ -1516,24 +1740,77 @@ fn maintenance_job_manifest(
     })
 }
 
+/// Add the CSI snapshot as its own recovery point. It is a different copy
+/// from the object archive (taken after it, of the volume as it was then), so
+/// it carries its own identity hash, never the archive's manifest hash, and
+/// it is not `verified` until a restore from it passes `verify-restore`.
 fn append_snapshot_recovery_point(
     result: &mut Value,
     snapshot_name: &str,
+    source_pvc: &str,
+    snapshot: &Value,
 ) -> Result<(), DriverError> {
+    use sha2::{Digest as _, Sha256};
     let points = result
         .get_mut("recoveryPoints")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| DriverError::Command("backup result omitted recoveryPoints".into()))?;
-    let source = points
-        .first()
-        .cloned()
-        .ok_or_else(|| DriverError::Command("backup result contained no recovery point".into()))?;
-    let mut snapshot = source;
-    snapshot["id"] = Value::String(snapshot_name.to_owned());
-    snapshot["kind"] = Value::String("snapshot".into());
-    snapshot["sizeBytes"] = Value::from(0);
-    points.push(snapshot);
+    if points.is_empty() {
+        return Err(DriverError::Command(
+            "backup result contained no recovery point".into(),
+        ));
+    }
+    let status = &snapshot["status"];
+    let content = status["boundVolumeSnapshotContentName"]
+        .as_str()
+        .ok_or_else(|| DriverError::Command(format!("{snapshot_name} names no snapshot content")))?;
+    let created_at = status["creationTime"]
+        .as_str()
+        .or_else(|| snapshot["metadata"]["creationTimestamp"].as_str())
+        .ok_or_else(|| DriverError::Command(format!("{snapshot_name} has no creation time")))?;
+    let identity = json!({
+        "kind": "csi-volume-snapshot",
+        "snapshot": snapshot_name,
+        "sourcePvc": source_pvc,
+        "snapshotContent": content,
+        "snapshotUid": snapshot["metadata"]["uid"],
+        "creationTime": created_at,
+        "restoreSize": status["restoreSize"],
+    });
+    let digest = Sha256::digest(
+        serde_json::to_vec(&identity).map_err(|error| DriverError::Command(error.to_string()))?,
+    );
+    points.push(json!({
+        "id": snapshot_name,
+        "kind": "snapshot",
+        "createdAt": created_at,
+        "manifestSha256": hex::encode(digest),
+        "sizeBytes": status["restoreSize"].as_str().and_then(quantity_bytes).unwrap_or(0),
+        "verified": false
+    }));
     Ok(())
+}
+
+/// A Kubernetes storage quantity (`10Gi`, `500M`, `1073741824`) in bytes.
+fn quantity_bytes(quantity: &str) -> Option<i64> {
+    let split = quantity
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(quantity.len());
+    let (number, unit) = quantity.split_at(split);
+    let number: i64 = number.parse().ok()?;
+    let factor: i64 = match unit {
+        "" => 1,
+        "k" => 1_000,
+        "M" => 1_000_000,
+        "G" => 1_000_000_000,
+        "T" => 1_000_000_000_000,
+        "Ki" => 1 << 10,
+        "Mi" => 1 << 20,
+        "Gi" => 1 << 30,
+        "Ti" => 1 << 40,
+        _ => return None,
+    };
+    number.checked_mul(factor)
 }
 
 /// Same names as `cognia_environment::baseline::{AGENT_BUNDLE_IMAGE_ENV,
@@ -1624,6 +1901,7 @@ fn kubernetes_release_commands(release: &AgentRelease) -> [Vec<String>; 2] {
 mod tests {
     use super::{
         agent_bundle_variables, append_snapshot_recovery_point, compose_runtime_override,
+        mounted_data_pvc, quantity_bytes, volume_labels, RESTORE_POINT_LABEL,
         initialize_runtime_override, kubernetes_config_patch, kubernetes_release_commands,
         maintenance_job_manifest, parse_stdout_json, restore_pvc_manifest,
         restore_runtime_override, safe_resource_name, validate_dns_name, validate_storage_size,
@@ -1632,6 +1910,7 @@ mod tests {
         AGENT_BUNDLE_RETAINED_IMAGES_ENV,
     };
     use crate::KubernetesConfig;
+    use serde_json::Value;
     use cognia_deployment::agent_protocol::AgentRelease;
     use cognia_deployment::DeploymentTarget;
     use std::path::PathBuf;
@@ -1877,8 +2156,13 @@ mod tests {
             "encrypted-block",
             "100Gi",
             Some("snapshot-backup-1"),
+            "snapshot-backup-1",
         );
         assert_eq!(pvc["kind"], "PersistentVolumeClaim");
+        assert_eq!(
+            pvc["metadata"]["annotations"][RESTORE_POINT_LABEL],
+            "snapshot-backup-1"
+        );
         assert_eq!(
             pvc["spec"]["accessModes"],
             serde_json::json!(["ReadWriteOnce"])
@@ -1925,26 +2209,112 @@ mod tests {
             .all(|volume| volume["persistentVolumeClaim"]["claimName"] != "cognia-data"));
     }
 
+    fn taken_snapshot(content: &str) -> Value {
+        serde_json::json!({
+            "metadata": { "name": "snapshot-backup-1", "uid": "u-1", "creationTimestamp": "2026-08-01T10:00:04Z" },
+            "status": {
+                "readyToUse": true,
+                "boundVolumeSnapshotContentName": content,
+                "creationTime": "2026-08-01T10:00:05Z",
+                "restoreSize": "10Gi"
+            }
+        })
+    }
+
+    /// F27: the CSI snapshot is its own recovery point. It never inherits the
+    /// object archive's manifest hash or `verified`, and its identity hash
+    /// names the volume and snapshot content it really is.
     #[test]
     fn recovery_point_results_preserve_object_backup_and_append_csi_snapshot() {
         let mut result = serde_json::json!({
             "recoveryPoints": [{
                 "id": "backup-1",
                 "kind": "object-store",
-                "manifestSha256": "abc",
+                "manifestSha256": "a".repeat(64),
                 "sizeBytes": 42,
                 "verified": true,
                 "createdAt": "2026-08-01T10:00:00Z"
             }]
         });
-        append_snapshot_recovery_point(&mut result, "snapshot-backup-1").unwrap();
+        append_snapshot_recovery_point(
+            &mut result,
+            "snapshot-backup-1",
+            "restore-operation-1",
+            &taken_snapshot("snapcontent-1"),
+        )
+        .unwrap();
         let points = result["recoveryPoints"].as_array().unwrap();
         assert_eq!(points.len(), 2);
         assert_eq!(points[0]["kind"], "object-store");
         assert_eq!(points[1]["id"], "snapshot-backup-1");
         assert_eq!(points[1]["kind"], "snapshot");
-        assert_eq!(points[1]["sizeBytes"], 0);
-        assert_eq!(points[1]["manifestSha256"], "abc");
+        assert_eq!(points[1]["verified"], false);
+        assert_eq!(points[1]["createdAt"], "2026-08-01T10:00:05Z");
+        assert_eq!(points[1]["sizeBytes"], 10_i64 << 30);
+        let hash = points[1]["manifestSha256"].as_str().unwrap();
+        assert_eq!(hash.len(), 64);
+        assert_ne!(hash, "a".repeat(64));
+
+        // Another volume or snapshot content is another identity.
+        let mut other = serde_json::json!({ "recoveryPoints": [points[0].clone()] });
+        append_snapshot_recovery_point(
+            &mut other,
+            "snapshot-backup-1",
+            "cognia-data",
+            &taken_snapshot("snapcontent-1"),
+        )
+        .unwrap();
+        assert_ne!(other["recoveryPoints"][1]["manifestSha256"], hash);
+        let mut unbound = serde_json::json!({ "recoveryPoints": [points[0].clone()] });
+        let mut snapshot = taken_snapshot("x");
+        snapshot["status"]
+            .as_object_mut()
+            .unwrap()
+            .remove("boundVolumeSnapshotContentName");
+        assert!(append_snapshot_recovery_point(&mut unbound, "s", "p", &snapshot).is_err());
+        assert_eq!(quantity_bytes("500M"), Some(500_000_000));
+        assert_eq!(quantity_bytes("1073741824"), Some(1 << 30));
+        assert_eq!(quantity_bytes("1.5Gi"), None);
+    }
+
+    /// F27: after a restore the server's `/data` is the restored PVC, and
+    /// that is what the next backup snapshots.
+    #[test]
+    fn the_mounted_data_pvc_follows_a_restore() {
+        let original = serde_json::json!({
+            "spec": {
+                "template": { "spec": {
+                    "containers": [{ "volumeMounts": [{ "name": "data", "mountPath": "/data" }] }]
+                }},
+                "volumeClaimTemplates": [{ "metadata": { "name": "data" } }]
+            }
+        });
+        assert_eq!(mounted_data_pvc(&original, "data-cognia-server-0").unwrap(), "data-cognia-server-0");
+        let mut restored = original.clone();
+        restored["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0]["name"] =
+            serde_json::json!("data-restore-operation-1");
+        restored["spec"]["template"]["spec"]["volumes"] = serde_json::json!([{
+            "name": "data-restore-operation-1",
+            "persistentVolumeClaim": { "claimName": "restore-operation-1" }
+        }]);
+        assert_eq!(mounted_data_pvc(&restored, "data-cognia-server-0").unwrap(), "restore-operation-1");
+        let mut unmounted = original;
+        unmounted["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = serde_json::json!([]);
+        assert!(mounted_data_pvc(&unmounted, "data-cognia-server-0").is_err());
+    }
+
+    /// F30: a retried Compose restore recognizes only its own leftover volume.
+    #[test]
+    fn a_leftover_restore_volume_is_found_by_exact_name() {
+        let listing = "cognia-restore-op-10\tdev.cognia.project=cognia\n\
+                       cognia-restore-op-1\tdev.cognia.project=cognia,dev.cognia.restore-point=backup-1\n\
+                       bare\t\n";
+        assert_eq!(
+            volume_labels(listing, "cognia-restore-op-1").unwrap(),
+            vec!["dev.cognia.project=cognia", "dev.cognia.restore-point=backup-1"]
+        );
+        assert_eq!(volume_labels(listing, "bare").unwrap(), Vec::<String>::new());
+        assert!(volume_labels(listing, "cognia-restore-op").is_none());
     }
 
     #[test]

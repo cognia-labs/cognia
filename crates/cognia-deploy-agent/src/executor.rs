@@ -1,4 +1,4 @@
-use crate::{Driver, DriverError};
+use crate::{ActiveRelease, Driver, DriverError};
 use cognia_deployment::agent_protocol::{AgentOperation, AgentRelease, SignedOperation};
 use cognia_deployment::{DeploymentTarget, OperationState};
 use ed25519_dalek::VerifyingKey;
@@ -159,15 +159,24 @@ impl AgentExecutor {
                 .await
                 .map(ExecutionOutcome::succeeded)
                 .unwrap_or_else(driver_failure),
-            AgentOperation::Restore(parameters) => self
-                .driver
-                .restore(
-                    &parameters.recovery_point_id,
-                    &parameters.destination_volume_id,
-                )
-                .await
-                .map(ExecutionOutcome::succeeded)
-                .unwrap_or_else(driver_failure),
+            AgentOperation::Restore(parameters) => {
+                // The switch recreates the server: on the verified release,
+                // not whatever the platform's config files still name.
+                let active = state
+                    .current_release
+                    .as_ref()
+                    .zip(state.current_target.as_ref())
+                    .map(|(release, target)| ActiveRelease { release, target });
+                self.driver
+                    .restore(
+                        &parameters.recovery_point_id,
+                        &parameters.destination_volume_id,
+                        active,
+                    )
+                    .await
+                    .map(ExecutionOutcome::succeeded)
+                    .unwrap_or_else(driver_failure)
+            }
             AgentOperation::RotateKey(parameters) => self
                 .driver
                 .rotate_key(&parameters.key_version)
@@ -225,6 +234,11 @@ impl AgentExecutor {
         }
         let previous = state.current_release.clone();
         let previous_target = state.current_target.clone();
+        // The rollback point before this release: restored when it fails
+        // and the previous release comes back, so a failed release never
+        // costs the verified release behind it.
+        let earlier = state.previous_release.clone();
+        let earlier_target = state.previous_target.clone();
         state.previous_release = previous.clone();
         state.previous_target = previous_target.clone();
         if let Err(error) = self.store.save(state).await {
@@ -270,6 +284,8 @@ impl AgentExecutor {
                     Ok(smoke) => {
                         state.current_release = Some(previous.clone());
                         state.current_target = Some(previous_target.clone());
+                        state.previous_release = earlier;
+                        state.previous_target = earlier_target;
                         ExecutionOutcome {
                             state: OperationState::RolledBack,
                             result: Some(json!({

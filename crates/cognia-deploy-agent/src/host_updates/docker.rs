@@ -8,6 +8,7 @@
 //! cleared environment: only Docker's own variables pass through, so nothing
 //! in the agent's environment can leak into Compose's interpolation.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -119,6 +120,10 @@ pub enum Readiness {
         failed_required: Vec<String>,
         otherwise_ready: bool,
         baseline_ready: bool,
+        /// The server reports its brain connected (`checks.brain`). A brain
+        /// that is gone (refused, parked, crashed) has no runtime failures
+        /// to record.
+        brain_connected: bool,
     },
     /// Its brain was refused: a server and brain from different builds,
     /// which waiting will not fix (ADR-0224 A10a).
@@ -130,9 +135,16 @@ pub enum Readiness {
 }
 
 impl Readiness {
-    pub fn failed_required(&self) -> Result<Vec<String>, String> {
+    /// The required failures to exempt from the new version's trial.
+    ///
+    /// A host whose brain is gone has none to record. Its owner may still ask
+    /// for an update by hand: the trial then exempts nothing, so the new
+    /// version must bring every required runtime up (a stricter proof, never
+    /// a looser one). Automatic updates wait for a brain.
+    pub fn trial_baseline(&self, manual: bool) -> Result<Vec<String>, String> {
         match self {
             Self::RuntimeHealth { failed_required, baseline_ready: true, .. } => Ok(failed_required.clone()),
+            Self::RuntimeHealth { brain_connected: false, .. } if manual => Ok(Vec::new()),
             Self::RuntimeHealth { .. } => Err("cannot record runtime failures until the brain is connected, bootstrapped and required restarts complete".into()),
             Self::Unavailable(reason) => Err(format!(
                 "could not record required runtime failures before update: {reason}"
@@ -243,10 +255,12 @@ pub fn readiness_of(body: &Value) -> Readiness {
                     .get("restartingRequiredRuntimes")
                     .and_then(Value::as_array)
                     .is_some_and(Vec::is_empty);
+            let brain_connected = checks.get("brain").and_then(Value::as_bool) == Some(true);
             return Readiness::RuntimeHealth {
                 failed_required,
                 otherwise_ready,
-                baseline_ready: checks.get("brain").and_then(Value::as_bool) == Some(true)
+                brain_connected,
+                baseline_ready: brain_connected
                     && checks.get("bootstrapped").and_then(Value::as_bool) == Some(true)
                     && checks
                         .get("restartingRequiredRuntimes")
@@ -261,6 +275,171 @@ pub fn readiness_of(body: &Value) -> Readiness {
         Some(other) => Readiness::Unavailable(format!("unknown readyz status: {other}")),
         None => Readiness::Unavailable("readyz answered without a status".into()),
     }
+}
+
+fn split_env(entries: impl IntoIterator<Item = String>) -> BTreeMap<String, String> {
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('=')?;
+            Some((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn unspecified_ip(ip: &str) -> &str {
+    match ip {
+        "" | "0.0.0.0" | "::" => "",
+        other => other,
+    }
+}
+
+/// Published ports as `host_ip:host_port->target/protocol`.
+fn config_ports(service: &Value) -> BTreeSet<String> {
+    service["ports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|port| {
+            let target = port["target"].as_u64()?;
+            let published = match &port["published"] {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                _ => return None,
+            };
+            let ip = unspecified_ip(port["host_ip"].as_str().unwrap_or(""));
+            let protocol = port["protocol"].as_str().unwrap_or("tcp");
+            Some(format!("{ip}:{published}->{target}/{protocol}"))
+        })
+        .collect()
+}
+
+fn container_ports(container: &Value) -> BTreeSet<String> {
+    container["HostConfig"]["PortBindings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(target, bindings)| {
+            let (port, protocol) = target.split_once('/').unwrap_or((target.as_str(), "tcp"));
+            bindings
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |binding| {
+                    let host_port = binding["HostPort"].as_str()?;
+                    let ip = unspecified_ip(binding["HostIp"].as_str().unwrap_or(""));
+                    Some(format!("{ip}:{host_port}->{port}/{protocol}"))
+                })
+        })
+        .collect()
+}
+
+/// Volume and bind mounts as `target <- source`; named volumes by their
+/// real (project-prefixed) name. Anonymous volumes and tmpfs are skipped.
+fn config_mounts(config: &Value, service: &Value) -> BTreeSet<String> {
+    service["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mount| {
+            let target = mount["target"].as_str()?;
+            let source = mount["source"].as_str().filter(|source| !source.is_empty())?;
+            let source = match mount["type"].as_str() {
+                Some("volume") => config["volumes"][source]["name"]
+                    .as_str()
+                    .unwrap_or(source)
+                    .to_owned(),
+                Some("bind") => source.to_owned(),
+                _ => return None,
+            };
+            Some(format!("{target} <- {source}"))
+        })
+        .collect()
+}
+
+fn container_mounts(container: &Value) -> BTreeSet<String> {
+    container["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mount| {
+            let target = mount["Destination"].as_str()?;
+            let source = match mount["Type"].as_str() {
+                Some("volume") => mount["Name"].as_str()?,
+                Some("bind") => mount["Source"].as_str()?,
+                _ => return None,
+            };
+            Some(format!("{target} <- {source}"))
+        })
+        .collect()
+}
+
+/// How `service` in a rendered `compose config` differs from the running
+/// `container` (`docker inspect`): published ports, volume and bind mounts,
+/// and environment. Environment differences name only the variable, never
+/// its value. A variable the container has that neither the Compose files
+/// nor the old image (`image_env`) set came from the operator's shell.
+pub fn config_drift(
+    config: &Value,
+    service: &str,
+    container: &Value,
+    image_env: &[String],
+) -> Vec<String> {
+    let container = container
+        .as_array()
+        .and_then(|items| items.first())
+        .unwrap_or(container);
+    let rendered = &config["services"][service];
+    let mut drift = Vec::new();
+    let (want, have) = (config_ports(rendered), container_ports(container));
+    if want != have {
+        drift.push(format!(
+            "published ports would change from [{}] to [{}]",
+            have.into_iter().collect::<Vec<_>>().join(", "),
+            want.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let (want, have) = (config_mounts(config, rendered), container_mounts(container));
+    if want != have {
+        drift.push(format!(
+            "mounts would change from [{}] to [{}]",
+            have.into_iter().collect::<Vec<_>>().join(", "),
+            want.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let running = split_env(
+        container["Config"]["Env"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    let image = split_env(image_env.iter().cloned());
+    let rendered_env: BTreeMap<String, Option<String>> = rendered["environment"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned)))
+        .collect();
+    let mut changed = BTreeSet::new();
+    for (key, value) in &rendered_env {
+        if running.get(key) != value.as_ref() {
+            changed.insert(key.clone());
+        }
+    }
+    for (key, value) in &running {
+        if !rendered_env.contains_key(key) && image.get(key) != Some(value) {
+            changed.insert(key.clone());
+        }
+    }
+    if !changed.is_empty() {
+        drift.push(format!(
+            "environment would change for {}",
+            changed.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    drift
 }
 
 /// Parse `docker inspect <container>` (one element) and the image's repo
@@ -328,6 +507,11 @@ pub trait ComposeHost: Send + Sync {
     /// The image Compose would run for the server with `image` pinned.
     async fn resolved_image(&self, at: &ServerContainer, image: &str) -> Result<String, String>;
     async fn pull(&self, at: &ServerContainer, image: &str) -> Result<(), String>;
+    /// How the server, recreated from the Compose files with `image` pinned,
+    /// would differ from the container running now: published ports, mounts
+    /// and environment. The agent runs Compose without the shell variables the
+    /// operator started it with, so anything only those set would change.
+    async fn drift(&self, at: &ServerContainer, image: &str) -> Result<Vec<String>, String>;
     /// Recreate only the server, with `image` pinned (or the env file's own
     /// value when `None`). The trial supervisor owns readiness and its deadline.
     async fn recreate(&self, at: &ServerContainer, image: Option<&str>) -> Result<(), String>;
@@ -487,6 +671,26 @@ impl ComposeHost for DockerCli {
         run(command, Duration::from_secs(30 * 60)).await.map(|_| ())
     }
 
+    async fn drift(&self, at: &ServerContainer, image: &str) -> Result<Vec<String>, String> {
+        let raw = run(self.config_command(at, image), Duration::from_secs(60)).await?;
+        let config: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let mut inspect = self.docker();
+        inspect.arg("inspect").arg(&at.id);
+        let raw = run(inspect, Duration::from_secs(30)).await?;
+        let container: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let image_env = if at.image_id.is_empty() {
+            Vec::new()
+        } else {
+            let mut image = self.docker();
+            image
+                .args(["image", "inspect", "--format", "{{json .Config.Env}}"])
+                .arg(&at.image_id);
+            let raw = run(image, Duration::from_secs(60)).await?;
+            serde_json::from_str::<Vec<String>>(raw.trim()).unwrap_or_default()
+        };
+        Ok(config_drift(&config, &at.service, &container, &image_env))
+    }
+
     async fn recreate(&self, at: &ServerContainer, image: Option<&str>) -> Result<(), String> {
         let mut command = self.compose(at, image);
         // Waiting on Compose health here would reject a pre-existing required
@@ -637,7 +841,7 @@ mod tests {
         let response = required_failure();
         let readiness = readiness_of(&response);
         assert_eq!(
-            readiness.failed_required().unwrap(),
+            readiness.trial_baseline(false).unwrap(),
             vec!["connector-runtime"]
         );
         assert_eq!(
@@ -690,16 +894,16 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("failedRequiredRuntimes");
-        assert!(readiness_of(&missing_failures).failed_required().is_err());
+        assert!(readiness_of(&missing_failures).trial_baseline(false).is_err());
         let mut missing_bootstrap = required_failure();
         missing_bootstrap["checks"]
             .as_object_mut()
             .unwrap()
             .remove("bootstrapped");
-        assert!(readiness_of(&missing_bootstrap).failed_required().is_err());
+        assert!(readiness_of(&missing_bootstrap).trial_baseline(false).is_err());
         let mut missing_status = required_failure();
         missing_status.as_object_mut().unwrap().remove("status");
-        assert!(readiness_of(&missing_status).failed_required().is_err());
+        assert!(readiness_of(&missing_status).trial_baseline(false).is_err());
         let mut missing_check = required_failure();
         missing_check["checks"]
             .as_object_mut()
@@ -720,13 +924,22 @@ mod tests {
         ] {
             let mut response = required_failure();
             response["checks"][name] = value;
-            assert!(readiness_of(&response).failed_required().is_err(), "{name}");
+            assert!(readiness_of(&response).trial_baseline(false).is_err(), "{name}");
         }
+        // F17: a host whose brain is gone records no baseline; only its
+        // owner's own request goes ahead, and then the trial exempts nothing.
+        let mut no_brain = required_failure();
+        no_brain["checks"]["brain"] = json!(false);
+        assert!(readiness_of(&no_brain).trial_baseline(false).is_err());
+        assert!(readiness_of(&no_brain).trial_baseline(true).unwrap().is_empty());
+        let mut not_bootstrapped = required_failure();
+        not_bootstrapped["checks"]["bootstrapped"] = json!(false);
+        assert!(readiness_of(&not_bootstrapped).trial_baseline(true).is_err());
         let mut drained = required_failure();
         drained["checks"]["draining"] = json!(true);
         drained["checks"]["acceptingWrites"] = json!(false);
         assert_eq!(
-            readiness_of(&drained).failed_required().unwrap(),
+            readiness_of(&drained).trial_baseline(false).unwrap(),
             vec!["connector-runtime"]
         );
     }
@@ -739,7 +952,7 @@ mod tests {
         // Older servers can be drained while recording the update baseline.
         let old_draining = json!({ "status": "not_ready", "checks": { "draining": true, "acceptingWrites": false } });
         assert!(readiness_of(&old_draining)
-            .failed_required()
+            .trial_baseline(false)
             .unwrap()
             .is_empty());
         assert!(matches!(
@@ -753,6 +966,83 @@ mod tests {
         optional["failedRuntimes"] = json!(["backup-scheduler"]);
         optional["degraded"] = json!(true);
         assert_eq!(readiness_of(&optional).for_trial(&[]), Readiness::Ready);
+    }
+
+    fn rendered(host_ip: &str, published: &str, public_url: &str) -> Value {
+        json!({
+            "services": { "cognia-server": {
+                "ports": [{ "mode": "ingress", "host_ip": host_ip, "target": 27890, "published": published, "protocol": "tcp" }],
+                "volumes": [
+                    { "type": "volume", "source": "cognia-data", "target": "/data", "volume": {} },
+                    { "type": "bind", "source": "/srv/secrets", "target": "/run/secrets", "read_only": true },
+                    { "type": "tmpfs", "target": "/tmp" }
+                ],
+                "environment": { "COGNIA_PUBLIC_URL": public_url, "COGNIA_UNSET": null }
+            }},
+            "volumes": { "cognia-data": { "name": "cognia_cognia-data" } }
+        })
+    }
+
+    fn running(extra_env: &[&str]) -> Value {
+        let mut env = vec![
+            "PATH=/usr/bin".to_owned(),
+            "COGNIA_HOST_TARGET=oci-full-amd64".to_owned(),
+            "COGNIA_PUBLIC_URL=https://h.example".to_owned(),
+        ];
+        env.extend(extra_env.iter().map(|entry| (*entry).to_owned()));
+        json!([{
+            "Id": "c0ffee",
+            "Config": { "Env": env },
+            "HostConfig": { "PortBindings": { "27890/tcp": [{ "HostIp": "127.0.0.1", "HostPort": "28890" }] } },
+            "Mounts": [
+                { "Type": "volume", "Name": "cognia_cognia-data", "Source": "/var/lib/docker/volumes/x/_data", "Destination": "/data", "RW": true },
+                { "Type": "bind", "Source": "/srv/secrets", "Destination": "/run/secrets", "RW": false }
+            ]
+        }])
+    }
+
+    fn image_env() -> Vec<String> {
+        vec!["PATH=/usr/bin".into(), "COGNIA_HOST_TARGET=oci-full-amd64".into()]
+    }
+
+    /// F14: the agent runs Compose without the operator's shell variables, so
+    /// a server started with `COGNIA_BIND=127.0.0.1 COGNIA_PORT=28890` in the
+    /// shell would come back on `0.0.0.0:27890`. That drift is found before
+    /// anything is pulled or switched.
+    #[test]
+    fn a_recreate_that_would_change_ports_mounts_or_environment_is_found() {
+        let same = rendered("127.0.0.1", "28890", "https://h.example");
+        assert!(config_drift(&same, "cognia-server", &running(&[]), &image_env()).is_empty());
+
+        let rebound = rendered("0.0.0.0", "27890", "https://h.example");
+        let drift = config_drift(&rebound, "cognia-server", &running(&[]), &image_env());
+        assert_eq!(drift.len(), 1, "{drift:?}");
+        assert!(drift[0].contains("127.0.0.1:28890->27890/tcp"));
+        assert!(drift[0].contains(":27890->27890/tcp"));
+
+        let mut moved = same.clone();
+        moved["volumes"]["cognia-data"]["name"] = json!("other_cognia-data");
+        let drift = config_drift(&moved, "cognia-server", &running(&[]), &image_env());
+        assert!(drift[0].starts_with("mounts would change"), "{drift:?}");
+
+        let changed_url = rendered("127.0.0.1", "28890", "https://elsewhere.example");
+        let drift = config_drift(&changed_url, "cognia-server", &running(&[]), &image_env());
+        assert_eq!(drift, vec!["environment would change for COGNIA_PUBLIC_URL"]);
+        assert!(!drift[0].contains("elsewhere"), "values are never shown");
+
+        // A variable only the shell set is lost on a recreate.
+        let drift = config_drift(
+            &same,
+            "cognia-server",
+            &running(&["COGNIA_FROM_SHELL=1"]),
+            &image_env(),
+        );
+        assert_eq!(drift, vec!["environment would change for COGNIA_FROM_SHELL"]);
+        // An unspecified host address reads the same however Docker spells it.
+        let any = rendered("", "28890", "https://h.example");
+        let mut on_any = running(&[]);
+        on_any[0]["HostConfig"]["PortBindings"]["27890/tcp"][0]["HostIp"] = json!("0.0.0.0");
+        assert!(config_drift(&any, "cognia-server", &on_any, &image_env()).is_empty());
     }
 
     #[test]

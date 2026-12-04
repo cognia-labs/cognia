@@ -22,6 +22,12 @@ pub struct IdleReport {
     pub worker_slots: u32,
     pub mutations: u32,
     pub admin_leases: u32,
+    /// No brain is connected (refused, parked or crashed). Nothing runs, but
+    /// there are no runtime failures to record either, so only an owner's
+    /// own request installs (with a trial that exempts nothing); automatic
+    /// updates wait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brain_unavailable: bool,
 }
 
 impl IdleReport {
@@ -93,9 +99,11 @@ impl IdleProbe for LiveIdleProbe {
     }
 
     fn report(&self, now_ms: i64) -> IdleReport {
+        let brain_connected = ws_bridge::bridge_ready();
         IdleReport {
+            brain_unavailable: !brain_connected,
             active_runs: brain_runs(
-                ws_bridge::bridge_ready(),
+                brain_connected,
                 ws_bridge::brain_activity(),
                 now_ms,
             )

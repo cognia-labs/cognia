@@ -966,7 +966,8 @@
       "downloading": "Downloading version {version}…",
       "installing": "Installing version {version}…",
       "restarting": "Restarting into version {version}…",
-      "trial": "Checking that version {version} is healthy. It goes back to {from} if not."
+      "trial": "Checking that version {version} is healthy. It goes back to {from} if not.",
+      "rolling-back": "Going back from version {version} to {from}…"
     },
     "waitingFor": {
       "activeRuns": "{count, plural, one {# run} other {# runs}} in progress",
@@ -975,6 +976,7 @@
       "workerSlots": "{count, plural, one {# remote worker turn} other {# remote worker turns}}",
       "mutations": "{count, plural, one {# change being saved} other {# changes being saved}}",
       "adminLeases": "someone is administering it",
+      "brainUnavailable": "its brain is not connected (use Update now to repair it)",
       "label": "Waiting for: {reasons}"
     },
     "unmanaged": {
@@ -985,7 +987,8 @@
     },
     "outcome": {
       "installed": "Updated from {from} to {to} {when}.",
-      "rolled-back": "Version {to} was rolled back to {from} {when}: {reason}"
+      "rolled-back": "Version {to} was rolled back to {from} {when}: {reason}",
+      "rollback-failed": "Version {to} could not be rolled back to {from} {when}: {reason}. The host keeps retrying."
     },
     "lastChecked": "Last checked {when}",
     "lastError": "The last check failed: {error}",

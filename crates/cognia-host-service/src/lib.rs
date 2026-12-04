@@ -183,7 +183,8 @@ pub struct InstallPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UninstallPlan {
     pub definition_path: PathBuf,
-    /// Run before removing the file; failures are ignored.
+    /// Run before removing the file. A failure is fine as long as the service
+    /// is not loaded afterwards ([`uninstall`] checks).
     pub unload: Vec<Vec<String>>,
     /// Run after removing the file; failures are ignored.
     pub after: Vec<Vec<String>>,
@@ -553,6 +554,164 @@ pub fn render_systemd_unit(spec: &ServiceSpec, scope: ServiceScope) -> String {
     out
 }
 
+/// A service definition read back: the program it runs, its arguments and
+/// its environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledDefinition {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Where a user-scope definition of `spec` lives, relative to the account's
+/// home and with `/` separators, so a remote installer can read it back.
+pub fn user_definition_in_home(spec: &ServiceSpec, platform: ServicePlatform) -> String {
+    match platform {
+        ServicePlatform::MacOs => format!("Library/LaunchAgents/{}.plist", spec.label),
+        ServicePlatform::Linux => format!(".config/systemd/user/{}.service", spec.unit),
+    }
+}
+
+/// Read back a definition [`render_launchd_plist`] or [`render_systemd_unit`]
+/// wrote (or an operator edited in the same shape).
+pub fn parse_definition(
+    platform: ServicePlatform,
+    text: &str,
+) -> Result<InstalledDefinition, String> {
+    let (argv, env) = match platform {
+        ServicePlatform::MacOs => parse_launchd_plist(text)?,
+        ServicePlatform::Linux => parse_systemd_unit(text)?,
+    };
+    let mut argv = argv.into_iter();
+    let program = argv
+        .next()
+        .filter(|program| !program.is_empty())
+        .ok_or("the definition names no program")?;
+    Ok(InstalledDefinition {
+        program: PathBuf::from(program),
+        args: argv.collect(),
+        env,
+    })
+}
+
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The text between `open` and the matching `close` after `from`.
+fn between<'a>(text: &'a str, from: usize, open: &str, close: &str) -> Option<(&'a str, usize)> {
+    let start = text[from..].find(open)? + from + open.len();
+    let end = text[start..].find(close)? + start;
+    Some((&text[start..end], end + close.len()))
+}
+
+/// The `<dict>` or `<array>` value that follows `<key>{key}</key>`.
+fn plist_value<'a>(text: &'a str, key: &str, tag: &str) -> Option<&'a str> {
+    let marker = format!("<key>{key}</key>");
+    let at = text.find(&marker)? + marker.len();
+    let rest = text[at..].trim_start();
+    let open = format!("<{tag}>");
+    if !rest.starts_with(&open) {
+        return None;
+    }
+    let offset = text.len() - rest.len();
+    between(text, offset, &open, &format!("</{tag}>")).map(|(body, _)| body)
+}
+
+fn plist_strings(body: &str) -> Vec<String> {
+    let mut strings = Vec::new();
+    let mut at = 0;
+    while let Some((value, next)) = between(body, at, "<string>", "</string>") {
+        strings.push(xml_unescape(value));
+        at = next;
+    }
+    strings
+}
+
+type ParsedDefinition = (Vec<String>, BTreeMap<String, String>);
+
+fn parse_launchd_plist(text: &str) -> Result<ParsedDefinition, String> {
+    let argv = plist_value(text, "ProgramArguments", "array")
+        .map(plist_strings)
+        .ok_or("the plist has no ProgramArguments")?;
+    let mut env = BTreeMap::new();
+    if let Some(body) = plist_value(text, "EnvironmentVariables", "dict") {
+        let mut at = 0;
+        while let Some((key, next)) = between(body, at, "<key>", "</key>") {
+            let (value, after) = between(body, next, "<string>", "</string>")
+                .ok_or("an environment variable in the plist has no value")?;
+            env.insert(xml_unescape(key), xml_unescape(value));
+            at = after;
+        }
+    }
+    Ok((argv, env))
+}
+
+/// Split one systemd directive value into words, undoing [`systemd_quote`]:
+/// double-quoted words with `\` escapes, or bare words.
+fn systemd_words(value: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut chars = value.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&first) = chars.peek() else {
+            return Ok(words);
+        };
+        let mut word = String::new();
+        if first == '"' {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some('\\') => word.push(chars.next().ok_or("a quoted word ends in `\\`")?),
+                    Some('"') => break,
+                    Some(c) => word.push(c),
+                    None => return Err("a quoted word is not closed".into()),
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                word.push(c);
+                chars.next();
+            }
+        }
+        words.push(word);
+    }
+}
+
+fn parse_systemd_unit(text: &str) -> Result<ParsedDefinition, String> {
+    let mut argv = None;
+    let mut env = BTreeMap::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(value) = line.strip_prefix("ExecStart=") {
+            argv = Some(
+                systemd_words(value)?
+                    .into_iter()
+                    .map(|word| word.replace("%%", "%").replace("$$", "$"))
+                    .collect::<Vec<_>>(),
+            );
+        } else if let Some(value) = line.strip_prefix("Environment=") {
+            for assignment in systemd_words(value)? {
+                let assignment = assignment.replace("%%", "%");
+                let (key, value) = assignment
+                    .split_once('=')
+                    .ok_or("an Environment= word is not KEY=value")?;
+                env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+    Ok((argv.ok_or("the unit has no ExecStart=")?, env))
+}
+
 /// What a command run returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutcome {
@@ -678,7 +837,11 @@ pub fn install(
 }
 
 /// Unload the service and remove its definition. Removing a service that was
-/// never installed is not an error.
+/// never installed is not an error, but one the service manager still runs
+/// is: an unload command may fail because nothing was loaded, so what counts
+/// is whether the service is still loaded or active afterwards. While it is,
+/// the definition stays, so nothing above deletes the install or data from
+/// under a running server.
 pub fn uninstall(
     spec: &ServiceSpec,
     scope: ServiceScope,
@@ -687,8 +850,40 @@ pub fn uninstall(
     io: &dyn ServiceIo,
 ) -> Result<UninstallPlan, ServiceError> {
     let plan = uninstall_plan(spec, scope, platform, ctx);
+    let mut unload_errors = Vec::new();
     for command in &plan.unload {
-        let _ = io.run(command);
+        match io.run(command) {
+            Ok(outcome) if outcome.success => {}
+            Ok(outcome) => unload_errors.push(format!(
+                "`{}`: {}",
+                command_text(command),
+                outcome.stderr.trim()
+            )),
+            Err(error) => unload_errors.push(format!("`{}`: {error}", command_text(command))),
+        }
+    }
+    let status = status_command(spec, scope, platform, ctx);
+    let still_running = match io.run(&status) {
+        Ok(outcome) => outcome.success,
+        Err(error) => {
+            return Err(ServiceError::Io {
+                action: format!("run `{}`", command_text(&status)),
+                detail: error.to_string(),
+            })
+        }
+    };
+    if still_running {
+        return Err(ServiceError::Command {
+            command: command_text(&status),
+            stderr: format!(
+                "the service is still loaded after unloading it, so its definition was kept{}",
+                if unload_errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", unload_errors.join("; "))
+                }
+            ),
+        });
     }
     if io.exists(&plan.definition_path) {
         io.remove_file(&plan.definition_path)
@@ -766,11 +961,15 @@ mod tests {
         }
     }
 
+    /// A service manager in memory: loading starts the service, unloading
+    /// stops it unless that command is the one told to fail, and the status
+    /// command answers whether it runs.
     #[derive(Default)]
     struct FakeIo {
         files: RefCell<BTreeMap<PathBuf, (String, u32)>>,
         ran: RefCell<Vec<Vec<String>>>,
         fail: Option<&'static str>,
+        active: RefCell<bool>,
     }
 
     impl ServiceIo for FakeIo {
@@ -792,7 +991,22 @@ mod tests {
         }
         fn run(&self, argv: &[String]) -> std::io::Result<CommandOutcome> {
             self.ran.borrow_mut().push(argv.to_vec());
-            let failed = self.fail.is_some_and(|word| argv.iter().any(|arg| arg == word));
+            let has = |word: &str| argv.iter().any(|arg| arg == word);
+            if has("is-active") || has("print") {
+                return Ok(CommandOutcome {
+                    success: *self.active.borrow(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
+            let failed = self.fail.is_some_and(|word| has(word));
+            if !failed {
+                if has("restart") || has("bootstrap") {
+                    *self.active.borrow_mut() = true;
+                } else if has("disable") || has("bootout") {
+                    *self.active.borrow_mut() = false;
+                }
+            }
             Ok(CommandOutcome {
                 success: !failed,
                 stdout: String::new(),
@@ -944,6 +1158,77 @@ mod tests {
         assert!(!removed.installed);
         // Uninstalling twice is not an error.
         assert!(uninstall(&spec(), ServiceScope::System, ServicePlatform::Linux, &ctx(), &io).is_ok());
+    }
+
+    /// F20: an unload that leaves the service running keeps its definition
+    /// and fails, on both service managers, so nothing deletes the install
+    /// or the data from under it.
+    #[test]
+    fn an_unload_that_leaves_the_service_running_fails_and_keeps_the_definition() {
+        for (platform, fail) in [
+            (ServicePlatform::Linux, "disable"),
+            (ServicePlatform::MacOs, "bootout"),
+        ] {
+            let io = FakeIo {
+                fail: Some(fail),
+                ..FakeIo::default()
+            };
+            let plan = install(&spec(), ServiceScope::User, platform, &ctx(), &io).unwrap();
+            let error = uninstall(&spec(), ServiceScope::User, platform, &ctx(), &io).unwrap_err();
+            assert!(
+                matches!(error, ServiceError::Command { ref stderr, .. } if stderr.contains("still loaded") && stderr.contains("boom")),
+                "{error}"
+            );
+            assert!(io.exists(&plan.definition_path), "{platform:?}");
+            let still = status(&spec(), ServiceScope::User, platform, &ctx(), &io);
+            assert!(still.installed && still.running);
+        }
+    }
+
+    /// F19: what an installer reads back is what was written, on both
+    /// service managers, quoting and escaping included.
+    #[test]
+    fn a_definition_reads_back_as_written() {
+        let mut spec = spec();
+        spec.args.extend(["--public-url".into(), "https://h.example/a b?x=1&y=\"2\" 50% $HOME".into()]);
+        spec.env.insert("COGNIA_PUBLIC_URL".into(), "https://h.example/<&>'\"".into());
+        for platform in [ServicePlatform::Linux, ServicePlatform::MacOs] {
+            for scope in [ServiceScope::User, ServiceScope::System] {
+                let text = match platform {
+                    ServicePlatform::Linux => render_systemd_unit(&spec, scope),
+                    ServicePlatform::MacOs => render_launchd_plist(&spec, scope),
+                };
+                let parsed = parse_definition(platform, &text).unwrap();
+                assert_eq!(parsed.program, spec.program, "{platform:?}");
+                assert_eq!(parsed.args, spec.args, "{platform:?}");
+                assert_eq!(parsed.env, spec.env, "{platform:?}");
+            }
+        }
+        assert!(parse_definition(ServicePlatform::Linux, "[Service]\nType=simple\n").is_err());
+        assert!(parse_definition(ServicePlatform::MacOs, "<plist><dict></dict></plist>").is_err());
+        assert!(parse_definition(ServicePlatform::Linux, "ExecStart=\"/bin/x\n").is_err());
+        assert_eq!(
+            user_definition_in_home(&spec, ServicePlatform::Linux),
+            ".config/systemd/user/cognia-server.service"
+        );
+        assert_eq!(
+            user_definition_in_home(&spec, ServicePlatform::MacOs),
+            "Library/LaunchAgents/com.cognia.server.plist"
+        );
+    }
+
+    /// An unload command that fails because nothing was loaded is fine: the
+    /// service is not running afterwards.
+    #[test]
+    fn a_failed_unload_of_a_stopped_service_still_removes_it() {
+        let io = FakeIo {
+            fail: Some("bootout"),
+            ..FakeIo::default()
+        };
+        let plan = install_plan(&spec(), ServiceScope::User, ServicePlatform::MacOs, &ctx()).unwrap();
+        io.write_file(&plan.definition_path, &plan.definition, plan.mode).unwrap();
+        uninstall(&spec(), ServiceScope::User, ServicePlatform::MacOs, &ctx(), &io).unwrap();
+        assert!(!io.exists(&plan.definition_path));
     }
 
     #[test]

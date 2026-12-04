@@ -966,7 +966,8 @@
       "downloading": "正在下载 {version} 版本…",
       "installing": "正在安装 {version} 版本…",
       "restarting": "正在重启到 {version} 版本…",
-      "trial": "正在确认 {version} 版本是否正常，不正常将退回 {from}。"
+      "trial": "正在确认 {version} 版本是否正常，不正常将退回 {from}。",
+      "rolling-back": "正在从 {version} 版本退回 {from}…"
     },
     "waitingFor": {
       "activeRuns": "{count} 个任务正在运行",
@@ -975,6 +976,7 @@
       "workerSlots": "{count} 个远程工作机轮次",
       "mutations": "{count} 项更改正在保存",
       "adminLeases": "有人正在管理它",
+      "brainUnavailable": "它的大脑未连接（可点“立即更新”修复）",
       "label": "正在等待：{reasons}"
     },
     "unmanaged": {
@@ -985,7 +987,8 @@
     },
     "outcome": {
       "installed": "已于{when}从 {from} 更新到 {to}。",
-      "rolled-back": "{to} 版本已于{when}退回 {from}：{reason}"
+      "rolled-back": "{to} 版本已于{when}退回 {from}：{reason}",
+      "rollback-failed": "{to} 版本于{when}未能退回 {from}：{reason}。主机会继续重试。"
     },
     "lastChecked": "上次检查：{when}",
     "lastError": "上次检查失败：{error}",

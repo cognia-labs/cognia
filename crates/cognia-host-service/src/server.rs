@@ -654,9 +654,17 @@ pub struct Readiness {
     /// Why the server refused the brain, when it did.
     #[serde(default)]
     pub brain_refusal: Option<String>,
-    /// Why there was no answer.
+    /// Why there was no answer, or why the answer is not this Host's.
     #[serde(default)]
     pub error: Option<String>,
+    /// The version the answering server reports.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Whether the answer came from the server this data dir runs
+    /// ([`bind_readiness`]); `None` when nothing answered or the data dir's
+    /// server has written no marker yet.
+    #[serde(default)]
+    pub same_host: Option<bool>,
 }
 
 impl Readiness {
@@ -667,6 +675,8 @@ impl Readiness {
             failing: Vec::new(),
             brain_refusal: None,
             error: Some(error),
+            version: None,
+            same_host: None,
         }
     }
 }
@@ -707,6 +717,105 @@ pub fn status_report(
     }
 }
 
+/// How an installed server service runs, read back from its definition: what
+/// a remote installer keeps when it repairs the service (ADR-0235), and how
+/// it finds an install that is not where the defaults put it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledServerService {
+    pub program: PathBuf,
+    pub data_dir: PathBuf,
+    pub port: u16,
+    pub public_url: Option<String>,
+    pub mdns: bool,
+    pub local_account_id: Option<String>,
+}
+
+impl InstalledServerService {
+    /// The options [`server_service_spec`] wrote into `definition`.
+    pub fn from_definition(definition: &crate::InstalledDefinition) -> Result<Self, String> {
+        let data_dir = definition
+            .env
+            .get("COGNIA_DATA_DIR")
+            .filter(|dir| !dir.is_empty())
+            .ok_or("the service names no COGNIA_DATA_DIR")?;
+        let port = definition
+            .args
+            .iter()
+            .position(|arg| arg == "--port")
+            .and_then(|at| definition.args.get(at + 1))
+            .ok_or("the service names no --port")?;
+        let port = port
+            .parse::<u16>()
+            .map_err(|_| format!("the service's --port {port:?} is not a port"))?;
+        Ok(Self {
+            program: definition.program.clone(),
+            data_dir: PathBuf::from(data_dir),
+            port,
+            public_url: definition.env.get("COGNIA_PUBLIC_URL").cloned(),
+            mdns: !definition.args.iter().any(|arg| arg == "--no-mdns"),
+            local_account_id: definition.env.get("COGNIA_LOCAL_ACCOUNT_ID").cloned(),
+        })
+    }
+}
+
+/// Written by a serving host into its data dir once it listens: which process
+/// (by a random per-start id) serves this data dir, on which port. `service
+/// status` compares the id a port answers with against it, so another server
+/// on the same port is never mistaken for this install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServeMarker {
+    pub boot_id: String,
+    pub pid: u32,
+    pub port: u16,
+    pub version: String,
+}
+
+/// `<data dir>/run/serve.json`.
+pub fn serve_marker_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("run").join("serve.json")
+}
+
+pub fn write_serve_marker(data_dir: &Path, marker: &ServeMarker) -> std::io::Result<()> {
+    let path = serve_marker_path(data_dir);
+    std::fs::create_dir_all(path.parent().expect("marker has a parent"))?;
+    let body = serde_json::to_vec(marker).map_err(std::io::Error::other)?;
+    crate::write_with_mode(&path, &body, 0o600)
+}
+
+pub fn read_serve_marker(data_dir: &Path) -> Option<ServeMarker> {
+    serde_json::from_slice(&std::fs::read(serve_marker_path(data_dir)).ok()?).ok()
+}
+
+/// Bind a loopback answer to this install: `answered_boot_id` and
+/// `answered_version` are what the port said, `marker` what the data dir's
+/// own server wrote. An answer from another process is not this Host's
+/// readiness, however healthy it is.
+pub fn bind_readiness(
+    readiness: &mut Readiness,
+    marker: Option<&ServeMarker>,
+    answered_boot_id: Option<&str>,
+    answered_version: Option<&str>,
+) {
+    if !readiness.answered {
+        return;
+    }
+    readiness.version = answered_version.map(str::to_owned);
+    let same = marker.map(|marker| answered_boot_id == Some(marker.boot_id.as_str()));
+    readiness.same_host = same;
+    if same != Some(true) {
+        readiness.ready = false;
+        readiness.error = Some(match marker {
+            Some(marker) => format!(
+                "the server answering on port {} is not the one this data dir runs",
+                marker.port
+            ),
+            None => "this data dir's server has not started serving yet".to_owned(),
+        });
+    }
+}
+
 /// The service identity `uninstall` and `status` act on: the server's label and
 /// unit, independent of how it was installed.
 pub fn server_service_identity() -> ServiceSpec {
@@ -742,6 +851,84 @@ mod tests {
             mdns: false,
             local_account_id: Some("local_acct_b".into()),
         }
+    }
+
+    /// F19: a repair reinstalls with the options the service ran with.
+    #[test]
+    fn an_installed_service_reads_back_its_options() {
+        for platform in [ServicePlatform::Linux, ServicePlatform::MacOs] {
+            let mut opts = options(platform, ServiceScope::User);
+            opts.port = 28890;
+            let spec = server_service_spec(&opts, platform);
+            let text = match platform {
+                ServicePlatform::Linux => crate::render_systemd_unit(&spec, ServiceScope::User),
+                ServicePlatform::MacOs => crate::render_launchd_plist(&spec, ServiceScope::User),
+            };
+            let definition = crate::parse_definition(platform, &text).unwrap();
+            let installed = InstalledServerService::from_definition(&definition).unwrap();
+            assert_eq!(installed.data_dir, PathBuf::from("/srv/cognia"));
+            assert_eq!(installed.port, 28890);
+            assert_eq!(installed.public_url.as_deref(), Some("https://host.example"));
+            assert!(!installed.mdns);
+            assert_eq!(installed.local_account_id.as_deref(), Some("local_acct_b"));
+            assert_eq!(installed.program, opts.layout.server_binary());
+        }
+        let mut definition = crate::InstalledDefinition {
+            program: PathBuf::from("/x/bin/cognia-server"),
+            args: vec!["serve".into(), "--port".into(), "27890".into()],
+            env: BTreeMap::new(),
+        };
+        assert!(InstalledServerService::from_definition(&definition).is_err());
+        definition
+            .env
+            .insert("COGNIA_DATA_DIR".into(), "/d".into());
+        let installed = InstalledServerService::from_definition(&definition).unwrap();
+        assert!(installed.mdns && installed.public_url.is_none());
+        definition.args = vec!["serve".into(), "--port".into(), "x".into()];
+        assert!(InstalledServerService::from_definition(&definition).is_err());
+    }
+
+    /// F24: a healthy answer from another process is not this Host's
+    /// readiness.
+    #[test]
+    fn readiness_counts_only_when_this_data_dirs_server_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(read_serve_marker(tmp.path()), None);
+        let marker = ServeMarker {
+            boot_id: "boot-a".into(),
+            pid: 7,
+            port: 28890,
+            version: "1.5.0".into(),
+        };
+        write_serve_marker(tmp.path(), &marker).unwrap();
+        assert_eq!(read_serve_marker(tmp.path()), Some(marker.clone()));
+
+        let answered = || Readiness {
+            answered: true,
+            ready: true,
+            failing: Vec::new(),
+            brain_refusal: None,
+            error: None,
+            version: None,
+            same_host: None,
+        };
+        let mut ours = answered();
+        bind_readiness(&mut ours, Some(&marker), Some("boot-a"), Some("1.5.0"));
+        assert!(ours.ready && ours.same_host == Some(true));
+        assert_eq!(ours.version.as_deref(), Some("1.5.0"));
+
+        let mut other = answered();
+        bind_readiness(&mut other, Some(&marker), Some("boot-b"), Some("1.4.0"));
+        assert!(!other.ready && other.same_host == Some(false));
+        assert!(other.error.unwrap().contains("28890"));
+
+        let mut unmarked = answered();
+        bind_readiness(&mut unmarked, None, Some("boot-a"), Some("1.5.0"));
+        assert!(!unmarked.ready && unmarked.same_host.is_none());
+
+        let mut silent = Readiness::unanswered("refused".into());
+        bind_readiness(&mut silent, Some(&marker), None, None);
+        assert_eq!(silent.error.as_deref(), Some("refused"));
     }
 
     #[test]

@@ -87,9 +87,12 @@ describe("what the status allows", () => {
       "installing",
       "restarting",
       "trial",
+      "rolling-back",
     ] as const) {
       expect(isHostUpdateInFlight(status({ phase }))).toBe(true)
     }
+    // A rollback in progress offers no second install.
+    expect(canInstallHostUpdate(status({ phase: "rolling-back" }))).toBe(false)
     expect(isHostUpdateInFlight(status({ phase: "idle" }))).toBe(false)
     expect(isHostUpdateInFlight(status({ phase: "available" }))).toBe(false)
   })

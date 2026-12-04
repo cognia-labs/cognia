@@ -61,6 +61,7 @@ export function waitingReasons(t: Translate, report: HostUpdateIdleReport): stri
   }
   if (report.mutations > 0) reasons.push(t("waitingFor.mutations", { count: report.mutations }))
   if (report.adminLeases > 0) reasons.push(t("waitingFor.adminLeases"))
+  if (report.brainUnavailable) reasons.push(t("waitingFor.brainUnavailable"))
   return reasons
 }
 

@@ -516,13 +516,23 @@ fn restore_decrypted_archive(
     mode: VerifyMode,
     verifier: &BrainVerifier,
 ) -> Result<RestoreResult, String> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| "restore destination must have a parent".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("create restore parent: {error}"))?;
+    // Stage where the data lands: inside a destination that already exists
+    // (a mounted volume, whose parent is often a read-only root, as in the
+    // maintenance containers), else beside it. Either way the restored tree
+    // moves into place by rename, never across filesystems.
+    let into_existing = destination.is_dir();
+    let staging_root = if into_existing {
+        destination.to_owned()
+    } else {
+        let parent = destination
+            .parent()
+            .ok_or_else(|| "restore destination must have a parent".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| format!("create restore parent: {error}"))?;
+        parent.to_owned()
+    };
     let staging = TempBuilder::new()
         .prefix(".cognia-restore-")
-        .tempdir_in(parent)
+        .tempdir_in(&staging_root)
         .map_err(|error| format!("create restore staging: {error}"))?;
     let unpacked = staging.path().join("unpacked");
     fs::create_dir(&unpacked).map_err(|error| format!("create unpack directory: {error}"))?;
@@ -549,12 +559,17 @@ fn restore_decrypted_archive(
     if read_only_smoke {
         verify_data_directory_with_verifier(&restored_data, mode, verifier)?;
     }
-    if destination.exists() {
-        copy_verified_restore(&restored_data, destination)?;
+    if into_existing {
+        move_verified_restore(&restored_data, destination)?;
     } else {
         fs::rename(&restored_data, destination)
             .map_err(|error| format!("activate restored directory: {error}"))?;
     }
+    // The staging directory may sit inside the destination: gone before the
+    // destination is checked against the manifest.
+    staging
+        .close()
+        .map_err(|error| format!("remove restore staging: {error}"))?;
     verify_manifest(destination, &manifest)?;
     if read_only_smoke {
         verify_data_directory_with_verifier(destination, mode, verifier)?;
@@ -1604,21 +1619,20 @@ fn validate_destination(data_dir: &Path, destination: &Path) -> Result<(), Strin
     Ok(())
 }
 
-fn copy_verified_restore(source: &Path, destination: &Path) -> Result<(), String> {
+/// Move the verified tree's top-level entries into an existing destination
+/// on the same filesystem. Nothing already there is replaced.
+fn move_verified_restore(source: &Path, destination: &Path) -> Result<(), String> {
     for entry in fs::read_dir(source).map_err(|error| format!("read restore staging: {error}"))? {
         let entry = entry.map_err(|error| format!("read restore entry: {error}"))?;
         let target = destination.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("inspect restore entry: {error}"))?;
-        if file_type.is_dir() {
-            fs::create_dir(&target)
-                .map_err(|error| format!("create restored directory: {error}"))?;
-            copy_verified_restore(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            fs::copy(entry.path(), target)
-                .map_err(|error| format!("copy restored file: {error}"))?;
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(format!(
+                "restore destination already holds {}",
+                entry.file_name().to_string_lossy()
+            ));
         }
+        fs::rename(entry.path(), &target)
+            .map_err(|error| format!("activate restored entry: {error}"))?;
     }
     Ok(())
 }
@@ -2475,6 +2489,64 @@ mod tests {
         *tampered.last_mut().unwrap() ^= 1;
         assert!(decrypt_archive(&tampered, &key).is_err());
         assert!(verify_backup_envelope(&tampered, &key, "backup-1", &hash).is_err());
+    }
+
+    /// F26: the maintenance containers mount the destination volume at
+    /// `/restore` under a read-only root. The restore stages inside the
+    /// volume, moves the tree into place and leaves nothing else behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_into_a_mounted_volume_needs_no_writable_parent() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let source = tempfile::tempdir().unwrap();
+        seed_host(source.path());
+        fs::write(source.path().join("config.json"), b"{\"ok\":true}").unwrap();
+        let built = build_archive(source.path(), "backup-1", "key-v1").unwrap();
+        let bytes = built.read_archive_bytes().unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let volume = root.path().join("restore");
+        fs::create_dir(&volume).unwrap();
+        fs::create_dir(volume.join("lost+found")).unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let parent_is_read_only = fs::write(root.path().join("probe"), b"x").is_err();
+        let restored = restore_decrypted_archive(
+            &bytes,
+            Some("backup-1"),
+            &volume,
+            false,
+            VerifyMode::HeadlessHost,
+            &verify_brain_root,
+        );
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        if !parent_is_read_only {
+            // Running as root: permissions cannot make the parent read-only.
+            return;
+        }
+        let restored = restored.unwrap();
+        assert_eq!(restored.recovery_point_id, "backup-1");
+        assert_eq!(
+            fs::read(volume.join("config.json")).unwrap(),
+            b"{\"ok\":true}"
+        );
+        let leftovers: Vec<String> = fs::read_dir(&volume)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".cognia-restore-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // A destination that already holds restored data is not overwritten.
+        let again = restore_decrypted_archive(
+            &bytes,
+            Some("backup-1"),
+            &volume,
+            false,
+            VerifyMode::HeadlessHost,
+            &verify_brain_root,
+        );
+        assert!(again.unwrap_err().contains("already holds"));
     }
 
     #[test]

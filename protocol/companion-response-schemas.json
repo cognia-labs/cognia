@@ -1672,6 +1672,10 @@
         "adminLeases": {
           "type": "integer",
           "minimum": 0
+        },
+        "brainUnavailable": {
+          "type": "boolean",
+          "description": "No brain is connected; only an owner's own request installs, and its trial exempts no runtime failure."
         }
       },
       "additionalProperties": false
@@ -1691,7 +1695,7 @@
         },
         "result": {
           "type": "string",
-          "enum": ["installed", "rolled-back"]
+          "enum": ["installed", "rolled-back", "rollback-failed"]
         },
         "reason": {
           "type": "string"
@@ -2044,7 +2048,8 @@
             "downloading",
             "installing",
             "restarting",
-            "trial"
+            "trial",
+            "rolling-back"
           ]
         },
         "available": {

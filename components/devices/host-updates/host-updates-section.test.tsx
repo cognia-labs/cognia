@@ -99,6 +99,52 @@ describe("HostUpdatesSection", () => {
     expect(screen.getByTestId("host-updates-error")).toHaveTextContent("no catalog")
   })
 
+  it("says a rollback that could not be proved apart from a rolled-back update", async () => {
+    renderSection(
+      status({
+        phase: "rolling-back",
+        available: undefined,
+        trial: { from: "1.4.0", to: "1.5.0", deadlineMs: Date.now() + 60_000 },
+        lastOutcome: {
+          attemptId: "a",
+          from: "1.4.0",
+          to: "1.5.0",
+          result: "rollback-failed",
+          reason: "restarting the previous version failed: image not found",
+          atMs: Date.now() - 60_000,
+        },
+      })
+    )
+    const outcome = await screen.findByTestId("host-updates-outcome")
+    expect(outcome).toHaveTextContent("could not be rolled back")
+    expect(outcome).toHaveTextContent("image not found")
+    expect(screen.getByTestId("host-updates-phase")).toHaveAttribute("data-phase", "rolling-back")
+    expect(screen.getByTestId("host-updates-phase")).toHaveTextContent(
+      "Going back from version 1.5.0 to 1.4.0"
+    )
+    expect(screen.queryByTestId("host-updates-install")).toBeNull()
+  })
+
+  it("says an automatic update waits for a brain that is not connected", async () => {
+    renderSection(
+      status({
+        phase: "waiting-for-idle",
+        installRequested: true,
+        waitingFor: {
+          activeRuns: 0,
+          jobs: 0,
+          workerSlots: 0,
+          mutations: 0,
+          adminLeases: 0,
+          brainUnavailable: true,
+        },
+      })
+    )
+    expect(await screen.findByTestId("host-updates-waiting")).toHaveTextContent(
+      "its brain is not connected"
+    )
+  })
+
   it("names a host from before self-update", async () => {
     const tooOld = async (): Promise<HostUpdateStatus> => {
       throw new HostUpdateUnsupportedError()

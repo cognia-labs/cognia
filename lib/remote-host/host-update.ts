@@ -24,6 +24,7 @@ export type HostUpdatePhase =
   | "installing"
   | "restarting"
   | "trial"
+  | "rolling-back"
 
 export type HostUpdateUnmanagedReason =
   "desktop-app" | "not-installed" | "not-a-service" | "no-deploy-agent"
@@ -38,13 +39,24 @@ export interface HostUpdateIdleReport {
   workerSlots: number
   mutations: number
   adminLeases: number
+  /**
+   * No brain is connected. Nothing runs, but there is nothing to prove a new
+   * version against either: only the owner's own request installs (and its
+   * trial exempts no runtime failure); automatic updates wait.
+   */
+  brainUnavailable?: boolean
 }
 
 export interface HostUpdateOutcome {
   attemptId: string
   from: string
   to: string
-  result: "installed" | "rolled-back"
+  /**
+   * `rollback-failed`: going back to the old version could not be done or
+   * proved; the host keeps retrying it, and what runs is not known to be the
+   * old build.
+   */
+  result: "installed" | "rolled-back" | "rollback-failed"
   reason?: string
   atMs: number
 }
@@ -141,7 +153,8 @@ export function isHostUpdateInFlight(status: HostUpdateStatus): boolean {
     status.phase === "downloading" ||
     status.phase === "installing" ||
     status.phase === "restarting" ||
-    status.phase === "trial"
+    status.phase === "trial" ||
+    status.phase === "rolling-back"
   )
 }
 

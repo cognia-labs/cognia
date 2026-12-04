@@ -198,6 +198,13 @@ async fn run_host_updates(args: HostUpdatesArgs) -> anyhow::Result<()> {
             let resuming = Arc::clone(&agent);
             tokio::spawn(async move {
                 resuming.resume().await;
+                // A rollback that could not be proved stays on record and is
+                // tried again until the old version runs and is ready.
+                loop {
+                    tokio::time::sleep(cognia_deploy_agent::host_updates::agent::ROLLBACK_RETRY)
+                        .await;
+                    resuming.retry_rollback().await;
+                }
             });
             tokio::select! {
                 result = socket::serve(agent, listener, Arc::new(args.allowed_uids)) => {

@@ -5,17 +5,26 @@
 //! Docker socket the server never sees. The two talk over a Unix socket on a
 //! volume only they mount, one JSON line each way:
 //!
-//! * `status`: what the agent is doing, the image it pinned, and how the last
-//!   update ended.
-//! * `update`: install the release rolling for this host now. The host sends
+//! * `status`: what the agent is doing, the image it pinned, the swap it holds
+//!   (by attempt id) and how the last update ended.
+//! * `prepare`: get the release rolling for this host ready. The host sends
 //!   only its channel, rollout bucket and versions; the agent checks the
-//!   signed catalog and the rollout gate itself and refuses when what it
-//!   finds is not the version the host expected. A compromised server can at
-//!   most ask for a release the catalog signs and the Worker is rolling.
+//!   signed catalog and the rollout gate itself, refuses when what it finds is
+//!   not the version the host expected, pulls the image and records the swap
+//!   under a new attempt id. Nothing is switched yet, and the host keeps
+//!   taking writes while the image downloads.
+//! * `activate`: the host has stopped taking writes and is still idle; switch
+//!   to the prepared attempt. The agent switches only once its `activating`
+//!   answer has been written, so a host that never gets to ask, or whose ask
+//!   never arrives, is never switched.
+//! * `cancel`: drop a prepared attempt the host no longer wants. An attempt
+//!   that is already switching cannot be cancelled.
 //!
-//! The server stops taking writes before it asks; the agent pulls first and
-//! answers `accepted` only once the new image is local, then recreates the
-//! server container and proves the new version (or rolls back).
+//! A host that loses the `activate` answer asks `status` and reads the attempt
+//! id back: a swap in progress keeps its writes held, a still-prepared one is
+//! cancelled, and a host that cannot tell keeps writes held until the
+//! activation grace runs out. A compromised server can at most ask for a
+//! release the catalog signs and the Worker is rolling.
 
 use std::path::Path;
 use std::time::Duration;
@@ -30,18 +39,28 @@ pub use crate::line_message::MAX_MESSAGE_BYTES;
 pub const SOCKET_ENV: &str = "COGNIA_HOST_UPDATE_SOCKET";
 /// The socket path the Compose overlay mounts (`compose.host-updates.yaml`).
 pub const DEFAULT_SOCKET_PATH: &str = "/run/cognia-host-updates/agent.sock";
-/// Wire version; either side refuses another.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Wire version; either side refuses another. Version 2 split `update` into
+/// `prepare` and `activate`; a server and agent must be updated together.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A request to the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum AgentRequest {
     Status,
-    Update(UpdateRequest),
+    Prepare(UpdateRequest),
+    Activate(AttemptRef),
+    Cancel(AttemptRef),
 }
 
-/// `update`: what the host knows; never which image to run.
+/// The attempt a host means, as `prepare` named it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptRef {
+    pub attempt_id: String,
+}
+
+/// `prepare`: what the host knows; never which image to run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateRequest {
@@ -59,8 +78,14 @@ pub struct UpdateRequest {
 #[serde(tag = "result", rename_all = "kebab-case")]
 pub enum AgentResponse {
     Status(AgentStatus),
-    /// The image is pulled; the agent recreates the server container next.
-    Accepted(AcceptedUpdate),
+    /// The image is pulled and the swap recorded; nothing is switched until
+    /// the host asks `activate` with this attempt id.
+    Prepared(AcceptedUpdate),
+    /// Written before the agent switches: the server container is recreated
+    /// next, which ends the asking server's process.
+    Activating(AttemptRef),
+    /// The prepared attempt is dropped; the server was never touched.
+    Cancelled(AttemptRef),
     Refused {
         error: String,
     },
@@ -73,10 +98,14 @@ pub enum AgentPhase {
     Idle,
     /// Checking the catalog and pulling the new image.
     Pulling,
+    /// Pulled and recorded; waiting for the host's `activate` or `cancel`.
+    Prepared,
     /// Recreating the server container.
     Activating,
     /// Waiting for the new version to prove itself.
     Trial,
+    /// Returning to the old version, and proving it runs again.
+    RollingBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +124,7 @@ pub struct AgentStatus {
     /// The `repository@digest` the agent pinned the server to, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// The swap the agent holds, prepared or switched, by attempt id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<AgentTrial>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,7 +219,7 @@ mod tests {
     #[test]
     fn requests_and_answers_have_one_wire_shape() {
         assert_eq!(
-            serde_json::to_value(AgentRequest::Update(UpdateRequest {
+            serde_json::to_value(AgentRequest::Prepare(UpdateRequest {
                 channel: "beta".into(),
                 bucket: 17,
                 manual: true,
@@ -198,9 +228,48 @@ mod tests {
             }))
             .unwrap(),
             serde_json::json!({
-                "op": "update", "channel": "beta", "bucket": 17, "manual": true,
+                "op": "prepare", "channel": "beta", "bucket": 17, "manual": true,
                 "currentVersion": "1.4.0", "expectVersion": "1.5.0",
             })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentRequest::Activate(AttemptRef {
+                attempt_id: "a1".into()
+            }))
+            .unwrap(),
+            serde_json::json!({ "op": "activate", "attemptId": "a1" })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentRequest::Cancel(AttemptRef {
+                attempt_id: "a1".into()
+            }))
+            .unwrap(),
+            serde_json::json!({ "op": "cancel", "attemptId": "a1" })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentResponse::Activating(AttemptRef {
+                attempt_id: "a1".into()
+            }))
+            .unwrap(),
+            serde_json::json!({ "result": "activating", "attemptId": "a1" })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentResponse::Prepared(AcceptedUpdate {
+                attempt_id: "a1".into(),
+                from: "1.4.0".into(),
+                to: "1.5.0".into(),
+                image: "ghcr.io/x/cognia-server@sha256:bb".into(),
+            }))
+            .unwrap()["result"],
+            "prepared"
+        );
+        assert_eq!(
+            serde_json::to_value(AgentPhase::RollingBack).unwrap(),
+            "rolling-back"
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateResult::RollbackFailed).unwrap(),
+            "rollback-failed"
         );
         let status = AgentResponse::Status(AgentStatus {
             phase: AgentPhase::Trial,
@@ -252,16 +321,18 @@ mod tests {
             let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(bytes));
             read_message(&mut reader).await
         }
-        assert!(read(b"{\"v\":2,\"op\":\"status\"}\n".to_vec())
+        // A version 1 agent or server (one-step `update`) is refused, never
+        // half-understood.
+        assert!(read(b"{\"v\":1,\"op\":\"status\"}\n".to_vec())
             .await
             .unwrap_err()
             .contains("protocol version"));
         assert!(read(b"{\"op\":\"status\"}\n".to_vec()).await.is_err());
-        let mut long = b"{\"v\":1,\"op\":\"status\",\"pad\":\"".to_vec();
+        let mut long = b"{\"v\":2,\"op\":\"status\",\"pad\":\"".to_vec();
         long.extend(std::iter::repeat_n(b'x', MAX_MESSAGE_BYTES));
         long.extend_from_slice(b"\"}\n");
         assert!(read(long).await.unwrap_err().contains("too long"));
-        assert!(read(b"{\"v\":1,\"op\":\"status\"}".to_vec())
+        assert!(read(b"{\"v\":2,\"op\":\"status\"}".to_vec())
             .await
             .unwrap_err()
             .contains("newline"));
@@ -274,7 +345,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for request in [
             AgentRequest::Status,
-            AgentRequest::Update(UpdateRequest {
+            AgentRequest::Prepare(UpdateRequest {
                 channel: "stable".into(),
                 bucket: 1,
                 manual: false,
@@ -304,7 +375,7 @@ mod tests {
             let mut reader = tokio::io::BufReader::new(read);
             let request: AgentRequest = read_message(&mut reader).await.unwrap().unwrap();
             assert!(
-                matches!(request, AgentRequest::Update(ref update) if update.expect_version == "1.5.0")
+                matches!(request, AgentRequest::Prepare(ref update) if update.expect_version == "1.5.0")
             );
             write_message(
                 &mut write,
@@ -317,7 +388,7 @@ mod tests {
         });
         let answer = call(
             &path,
-            &AgentRequest::Update(UpdateRequest {
+            &AgentRequest::Prepare(UpdateRequest {
                 channel: "stable".into(),
                 bucket: 1,
                 manual: false,

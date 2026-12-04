@@ -18,11 +18,14 @@
 //!    `InstallHome::boot`).
 //!
 //! A Compose host runs no swap of its own. Its deploy agent
-//! (`cognia-deploy-agent host-updates`) checks the catalog again, pulls the
-//! image, recreates this container and proves the new version; the updater
-//! still waits for idle and holds writes before it asks
-//! ([`InstallKind::Compose`]). Without an agent it reports why it cannot
-//! update.
+//! (`cognia-deploy-agent host-updates`) checks the catalog again and pulls the
+//! image while this host keeps taking writes (`prepare`); only then does the
+//! updater hold writes, check idle once more and ask the agent to switch to
+//! that attempt (`activate`), which recreates this container and proves the
+//! new version ([`InstallKind::Compose`]). A lost `activate` answer is settled
+//! by reading the attempt back from the agent's status, never by resuming
+//! writes while a switch may be under way. Without an agent it reports why it
+//! cannot update.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,7 +37,8 @@ use cognia_host_service::install_home::{
 };
 use cognia_host_service::server::HostLayout;
 use cognia_host_service::update_agent::{
-    self as agent_wire, AgentPhase, AgentRequest, AgentResponse, AgentStatus, UpdateRequest,
+    self as agent_wire, AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus,
+    AttemptRef, UpdateRequest,
 };
 use cognia_update_catalog::client::{check_host_release, HostCheck};
 use cognia_update_catalog::{HostArtifact, HostRelease, RootPayload};
@@ -58,8 +62,11 @@ pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(2 * 60);
 pub const IDLE_POLL: Duration = Duration::from_secs(60);
 /// A status question to the deploy agent.
 pub const AGENT_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
-/// An update request: the agent checks the catalog and pulls the image first.
-pub const AGENT_UPDATE_TIMEOUT: Duration = Duration::from_secs(35 * 60);
+/// A `prepare`: the agent checks the catalog and pulls the image (writes keep
+/// flowing meanwhile).
+pub const AGENT_PREPARE_TIMEOUT: Duration = Duration::from_secs(35 * 60);
+/// An `activate` or `cancel`: the agent only checks its record and answers.
+pub const AGENT_ACTIVATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// After the agent accepts, how long until it must have restarted this host;
 /// past it, writes resume and the update is reported as stuck.
 pub const ACTIVATION_GRACE: Duration = Duration::from_secs(10 * 60);
@@ -102,7 +109,8 @@ impl UpdateAgent for SocketAgent {
     async fn ask(&self, request: AgentRequest) -> Result<AgentResponse, String> {
         let timeout = match request {
             AgentRequest::Status => AGENT_STATUS_TIMEOUT,
-            AgentRequest::Update(_) => AGENT_UPDATE_TIMEOUT,
+            AgentRequest::Prepare(_) => AGENT_PREPARE_TIMEOUT,
+            AgentRequest::Activate(_) | AgentRequest::Cancel(_) => AGENT_ACTIVATE_TIMEOUT,
         };
         agent_wire::call(&self.path, &request, timeout).await
     }
@@ -217,6 +225,8 @@ pub enum UpdatePhase {
     Installing,
     Restarting,
     Trial,
+    /// Going back to the version it came from (a Compose host's agent).
+    RollingBack,
 }
 
 /// A release this host may install now.
@@ -450,13 +460,23 @@ impl HostUpdater {
         let phase = inner.phase.unwrap_or(
             if inner.trial.is_some() || agent_phase == AgentPhase::Trial {
                 UpdatePhase::Trial
-            } else if matches!(agent_phase, AgentPhase::Pulling | AgentPhase::Activating) {
+            } else if agent_phase == AgentPhase::RollingBack {
+                UpdatePhase::RollingBack
+            } else if agent_phase == AgentPhase::Pulling {
+                UpdatePhase::Downloading
+            } else if matches!(agent_phase, AgentPhase::Prepared | AgentPhase::Activating) {
                 UpdatePhase::Installing
             } else if inner.available.is_some() {
                 UpdatePhase::Available
             } else {
                 UpdatePhase::Idle
             },
+        );
+        // A prepared attempt is not a trial yet; one being switched, proved
+        // or rolled back is.
+        let agent_switching = matches!(
+            agent_phase,
+            AgentPhase::Activating | AgentPhase::Trial | AgentPhase::RollingBack
         );
         HostUpdateStatus {
             install,
@@ -495,6 +515,7 @@ impl HostUpdater {
                 })
                 .or_else(|| {
                     agent
+                        .filter(|_| agent_switching)
                         .and_then(|agent| agent.trial.as_ref())
                         .map(|trial| TrialInfo {
                             from: trial.from.clone(),
@@ -552,6 +573,18 @@ impl HostUpdater {
             settings.auto_update = auto_update;
         }
         self.store.save(&settings)?;
+        if auto_update == Some(false) {
+            // An install automatic updates queued is withdrawn with them; one
+            // its owner asked for stays.
+            let mut inner = self.inner.lock();
+            if inner.install_requested == Some(false) {
+                inner.install_requested = None;
+                inner.waiting_for = None;
+                if inner.phase == Some(UpdatePhase::WaitingForIdle) {
+                    inner.phase = None;
+                }
+            }
+        }
         if channel_changed {
             let mut inner = self.inner.lock();
             inner.available = None;
@@ -584,6 +617,23 @@ impl HostUpdater {
         inner.busy = true;
         inner.phase = Some(phase);
         Ok(BusyGuard(&self.inner))
+    }
+
+    /// Whether the install under way is still wanted: an owner's request
+    /// always is; an automatic one only while it is queued and automatic
+    /// updates stay on. Asked again right before anything switches.
+    fn still_wanted(&self, manual: bool) -> bool {
+        self.inner.lock().install_requested.is_some()
+            && (manual || self.store.load().auto_update)
+    }
+
+    /// Stop an install that is no longer wanted before it switches.
+    fn withdrawn(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        inner.phase = None;
+        inner.waiting_for = None;
+        log::info!("host update: automatic updates were turned off; the queued install is withdrawn");
+        Ok(())
     }
 
     /// Look for a release this host may install now.
@@ -687,8 +737,18 @@ impl HostUpdater {
                 _ => return,
             }
         };
+        if !self.still_wanted(manual) {
+            let mut inner = self.inner.lock();
+            inner.install_requested = None;
+            inner.waiting_for = None;
+            inner.phase = None;
+            return;
+        }
         let report = self.deps.idle.report(self.now());
-        if !report.is_idle() {
+        // A host whose brain is gone has nothing running, but nothing to
+        // prove its new version against either: only its owner's own request
+        // goes ahead, with a stricter trial (see [`Self::install`]).
+        if !report.is_idle() || (report.brain_unavailable && !manual) {
             let mut inner = self.inner.lock();
             inner.waiting_for = Some(report);
             inner.phase = Some(UpdatePhase::WaitingForIdle);
@@ -730,8 +790,9 @@ impl HostUpdater {
         true
     }
 
-    /// A Compose host: hold writes, then have the deploy agent check the
-    /// catalog itself, pull, and recreate this container.
+    /// A Compose host: the deploy agent checks the catalog itself and pulls
+    /// while writes keep flowing; then writes are held, idle is checked once
+    /// more, and the agent is asked to switch to that very attempt.
     async fn install_through_agent(
         &self,
         agent: &ComposeAgent,
@@ -741,34 +802,79 @@ impl HostUpdater {
         if !matches!(release.artifact, HostArtifact::Image { .. }) {
             return Err("a Compose host installs images, not archives".into());
         }
-        let guard = self.begin(UpdatePhase::Installing)?;
+        let guard = self.begin(UpdatePhase::Downloading)?;
         self.inner.lock().waiting_for = None;
-        let writes = self.deps.writes.pause().await?;
-        let report = self.deps.idle.report(self.now());
-        if !report.is_idle() {
-            drop(writes);
-            let mut inner = self.inner.lock();
-            inner.waiting_for = Some(report);
-            inner.phase = Some(UpdatePhase::WaitingForIdle);
-            return Ok(());
-        }
         let settings = self.store.load();
-        let answer = agent
+        let prepared = match agent
             .0
-            .ask(AgentRequest::Update(UpdateRequest {
+            .ask(AgentRequest::Prepare(UpdateRequest {
                 channel: settings.channel,
                 bucket: settings.rollout_bucket,
                 manual,
                 current_version: self.install.version.clone(),
                 expect_version: release.version.clone(),
             }))
-            .await;
-        match answer {
-            Ok(AgentResponse::Accepted(accepted)) => {
+            .await
+        {
+            Ok(AgentResponse::Prepared(prepared)) => prepared,
+            Ok(AgentResponse::Refused { error }) => {
+                return Err(format!("the deploy agent refused: {error}"))
+            }
+            Ok(other) => {
+                return Err(format!(
+                    "the deploy agent answered a prepare with {other:?}"
+                ))
+            }
+            // Nothing switches without an `activate`, so a lost answer costs
+            // only a pulled image; the agent drops the attempt on the next
+            // prepare.
+            Err(error) => return Err(error),
+        };
+        if !self.still_wanted(manual) {
+            cancel_attempt(agent, &prepared.attempt_id).await;
+            return self.withdrawn();
+        }
+        self.inner.lock().phase = Some(UpdatePhase::Installing);
+        let writes = match self.deps.writes.pause().await {
+            Ok(writes) => writes,
+            Err(error) => {
+                cancel_attempt(agent, &prepared.attempt_id).await;
+                return Err(error);
+            }
+        };
+        let report = self.deps.idle.report(self.now());
+        if !report.is_idle() || !self.still_wanted(manual) {
+            drop(writes);
+            cancel_attempt(agent, &prepared.attempt_id).await;
+            if !self.still_wanted(manual) {
+                return self.withdrawn();
+            }
+            let mut inner = self.inner.lock();
+            inner.waiting_for = Some(report);
+            inner.phase = Some(UpdatePhase::WaitingForIdle);
+            return Ok(());
+        }
+        let attempt = AttemptRef {
+            attempt_id: prepared.attempt_id.clone(),
+        };
+        let switching = match agent.0.ask(AgentRequest::Activate(attempt.clone())).await {
+            Ok(AgentResponse::Activating(answered)) if answered == attempt => Ok(true),
+            Ok(AgentResponse::Refused { error }) => Err(format!("the deploy agent refused: {error}")),
+            Ok(other) => self
+                .reconcile_activation(
+                    agent,
+                    &prepared,
+                    format!("the deploy agent answered an activate with {other:?}"),
+                )
+                .await,
+            Err(error) => self.reconcile_activation(agent, &prepared, error).await,
+        };
+        match switching {
+            Ok(true) => {
                 log::info!(
                     "host update: the deploy agent is switching {} → {}",
-                    accepted.from,
-                    accepted.to
+                    prepared.from,
+                    prepared.to
                 );
                 let mut inner = self.inner.lock();
                 inner.phase = Some(UpdatePhase::Restarting);
@@ -780,18 +886,51 @@ impl HostUpdater {
                 drop(guard);
                 Ok(())
             }
-            Ok(AgentResponse::Refused { error }) => {
-                drop(writes);
-                Err(format!("the deploy agent refused: {error}"))
-            }
-            Ok(AgentResponse::Status(_)) => {
-                drop(writes);
-                Err("the deploy agent answered an update with its status".into())
-            }
+            Ok(false) => unreachable!("reconcile_activation never answers Ok(false)"),
             Err(error) => {
                 drop(writes);
                 Err(error)
             }
+        }
+    }
+
+    /// The `activate` answer was lost or unexpected: read the attempt back.
+    /// `Ok(true)` keeps writes held for a switch that is (or may be) under
+    /// way; `Err` means the attempt did not switch and writes may resume.
+    async fn reconcile_activation(
+        &self,
+        agent: &ComposeAgent,
+        prepared: &AcceptedUpdate,
+        cause: String,
+    ) -> Result<bool, String> {
+        let status = match agent.0.ask(AgentRequest::Status).await {
+            Ok(AgentResponse::Status(status)) => status,
+            _ => {
+                // Cannot tell whether it switches: hold writes until the
+                // activation grace says it did not.
+                log::warn!(
+                    "host update: could not confirm attempt {} ({cause}); holding writes",
+                    prepared.attempt_id
+                );
+                self.inner.lock().last_error = Some(format!(
+                    "could not confirm the deploy agent's switch ({cause}); writes stay held until it restarts this host or the grace period ends"
+                ));
+                return Ok(true);
+            }
+        };
+        let ours = status
+            .trial
+            .as_ref()
+            .is_some_and(|trial| trial.attempt_id == prepared.attempt_id);
+        match (ours, status.phase) {
+            (true, AgentPhase::Activating | AgentPhase::Trial | AgentPhase::RollingBack) => {
+                Ok(true)
+            }
+            (true, AgentPhase::Prepared) => {
+                cancel_attempt(agent, &prepared.attempt_id).await;
+                Err(format!("the deploy agent did not switch: {cause}"))
+            }
+            _ => Err(format!("the deploy agent did not switch: {cause}")),
         }
     }
 
@@ -854,7 +993,10 @@ impl HostUpdater {
             self.inner.lock().staged = Some(release.version.clone());
         }
 
-        // The last gate: still idle, writes held off, then switch.
+        // The last gate: still wanted, still idle, writes held off, then switch.
+        if !self.still_wanted(manual) {
+            return self.withdrawn();
+        }
         self.inner.lock().phase = Some(UpdatePhase::Installing);
         let report = self.deps.idle.report(self.now());
         if !report.is_idle() {
@@ -865,8 +1007,11 @@ impl HostUpdater {
         }
         let writes = self.deps.writes.pause().await?;
         let report = self.deps.idle.report(self.now());
-        if !report.is_idle() {
+        if !report.is_idle() || !self.still_wanted(manual) {
             drop(writes);
+            if !self.still_wanted(manual) {
+                return self.withdrawn();
+            }
             let mut inner = self.inner.lock();
             inner.waiting_for = Some(report);
             inner.phase = Some(UpdatePhase::WaitingForIdle);
@@ -875,7 +1020,14 @@ impl HostUpdater {
         let now = self.now();
         let to = release.version.clone();
         let switch_home = home.clone();
-        let baseline = self.deps.idle.runtime_baseline()?;
+        let baseline = match self.deps.idle.runtime_baseline() {
+            Ok(baseline) => baseline,
+            // A host whose brain is gone (refused, parked, crashed) has no
+            // failures to record. Its owner's request installs anyway, and the
+            // trial then exempts nothing: every required runtime must come up.
+            Err(_) if manual && report.brain_unavailable => Vec::new(),
+            Err(error) => return Err(error),
+        };
         let pending = tokio::task::spawn_blocking(move || {
             switch_home.begin_switch(&to, now, TRIAL_WINDOW.as_millis() as i64, baseline)
         })
@@ -949,13 +1101,20 @@ impl HostUpdater {
         self.inner.lock().trial = Some(pending.clone());
         let mut healthy_since: Option<i64> = None;
         let outcome = loop {
+            let signal = health.signal(&pending.baseline_failed_required_runtimes);
             let now = self.now();
-            match health.signal(&pending.baseline_failed_required_runtimes) {
+            match signal {
                 TrialSignal::Refused(reason) => {
                     break self.finish_trial(
                         &home,
                         Err(format!("its server refused its brain ({reason})")),
                     );
+                }
+                // The deadline is hard: health that settles after it is too
+                // late to commit.
+                _ if now > pending.deadline_ms => {
+                    break self
+                        .finish_trial(&home, Err("it did not become healthy in time".into()));
                 }
                 TrialSignal::Healthy => {
                     let since = *healthy_since.get_or_insert(now);
@@ -964,9 +1123,6 @@ impl HostUpdater {
                     }
                 }
                 TrialSignal::Waiting => healthy_since = None,
-            }
-            if now > pending.deadline_ms {
-                break self.finish_trial(&home, Err("it did not become healthy in time".into()));
             }
             tokio::time::sleep(poll).await;
         };
@@ -1001,17 +1157,36 @@ impl HostUpdater {
                     _ => "the pending update marker is gone".to_owned(),
                 };
                 log::error!("host update: could not finish the trial: {error}");
+                // The marker stays (or is gone); the restart's boot decides
+                // again. Whatever happened, nothing was proved rolled back.
                 (self.deps.restart)();
                 UpdateOutcome {
                     attempt_id: String::new(),
                     from: String::new(),
                     to: self.install.version.clone(),
-                    result: cognia_host_service::install_home::UpdateResult::RolledBack,
+                    result: match result {
+                        Ok(()) => cognia_host_service::install_home::UpdateResult::Installed,
+                        Err(_) => cognia_host_service::install_home::UpdateResult::RollbackFailed,
+                    },
                     reason: Some(error),
                     at_ms: now,
                 }
             }
         }
+    }
+}
+
+/// Drop a prepared attempt the host will not activate. Best effort: the
+/// agent also drops it on the next prepare or when it restarts.
+async fn cancel_attempt(agent: &ComposeAgent, attempt_id: &str) {
+    let answer = agent
+        .0
+        .ask(AgentRequest::Cancel(AttemptRef {
+            attempt_id: attempt_id.to_owned(),
+        }))
+        .await;
+    if !matches!(answer, Ok(AgentResponse::Cancelled(_))) {
+        log::warn!("host update: could not cancel attempt {attempt_id}: {answer:?}");
     }
 }
 
@@ -1030,6 +1205,7 @@ mod tests {
     use cognia_host_service::test_support::{write_archive, write_install};
     use cognia_host_service::update_agent::{
         AcceptedUpdate, AgentPhase, AgentRequest, AgentResponse, AgentStatus, AgentTrial,
+        AttemptRef,
     };
     use cognia_update_catalog::test_support::{host_release_entries, root, sign_bundle};
     use parking_lot::Mutex;
@@ -1368,6 +1544,62 @@ mod tests {
         );
     }
 
+    /// F17: a host whose brain is gone records no baseline. Its owner's
+    /// request installs with a trial that exempts nothing; an automatic one
+    /// waits, saying why.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_without_its_brain_updates_only_by_hand_and_strictly() {
+        let no_brain = IdleReport {
+            brain_unavailable: true,
+            ..quiet()
+        };
+        let automatic = harness();
+        *automatic.idle.1.lock() = Err("cannot record runtime failures while the brain is disconnected".into());
+        automatic.idle.set(vec![no_brain.clone()]);
+        automatic.updater.check(false).await.unwrap();
+        automatic.updater.inner.lock().install_requested = Some(false);
+        automatic.updater.tick().await;
+        assert_eq!(automatic.home.current_version().as_deref(), Some("1.4.0"));
+        let status = automatic.updater.status();
+        assert_eq!(status.phase, UpdatePhase::WaitingForIdle);
+        assert!(status.waiting_for.unwrap().brain_unavailable);
+        assert_eq!(automatic.network.downloads.load(Ordering::SeqCst), 0);
+
+        let manual = harness();
+        *manual.idle.1.lock() = Err("cannot record runtime failures while the brain is disconnected".into());
+        manual.idle.set(vec![no_brain]);
+        manual.updater.request_install().await.unwrap();
+        manual.updater.tick().await;
+        assert_eq!(manual.home.current_version().as_deref(), Some("1.5.0"));
+        assert!(manual
+            .home
+            .pending()
+            .unwrap()
+            .baseline_failed_required_runtimes
+            .is_empty());
+        assert_eq!(manual.restarts.load(Ordering::SeqCst), 1);
+    }
+
+    /// F15: an automatic install queued before automatic updates were turned
+    /// off never switches.
+    #[tokio::test(start_paused = true)]
+    async fn a_native_host_drops_its_automatic_install_when_auto_update_turns_off() {
+        let h = harness();
+        h.idle.set(vec![IdleReport {
+            active_runs: Some(1),
+            ..quiet()
+        }]);
+        h.updater.check(false).await.unwrap();
+        h.updater.inner.lock().install_requested = Some(false);
+        h.updater.tick().await;
+        h.updater.configure(None, Some(false), None).unwrap();
+        h.idle.set(vec![quiet()]);
+        h.updater.tick().await;
+        assert_eq!(h.home.current_version().as_deref(), Some("1.4.0"));
+        assert_eq!(h.restarts.load(Ordering::SeqCst), 0);
+        assert!(!h.updater.status().install_requested);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_host_that_turns_busy_at_the_last_gate_keeps_the_staged_version() {
         let h = harness();
@@ -1447,6 +1679,67 @@ mod tests {
         assert_eq!(h.home.pending(), None);
         assert_eq!(h.restarts.load(Ordering::SeqCst), 0);
         assert_eq!(h.updater.status().last_outcome.unwrap().to, "1.5.0");
+    }
+
+    /// Healthy from a given clock reading on.
+    struct HealthyFrom {
+        at_ms: i64,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    }
+
+    impl TrialHealth for HealthyFrom {
+        fn signal(&self, _: &[String]) -> TrialSignal {
+            if (self.clock)() >= self.at_ms {
+                TrialSignal::Healthy
+            } else {
+                TrialSignal::Waiting
+            }
+        }
+    }
+
+    /// F16: health first seen at 575 s of a 600 s window settles at 605 s,
+    /// past the deadline: that is a rollback.
+    #[tokio::test(start_paused = true)]
+    async fn a_trial_that_settles_after_its_deadline_rolls_back() {
+        let h = harness();
+        let pending = switched(&h);
+        let start = tokio::time::Instant::now();
+        let outcome = Arc::clone(&h.updater)
+            .supervise_trial(
+                h.home.clone(),
+                pending,
+                Arc::new(HealthyFrom {
+                    at_ms: BASE_MS + 575_000,
+                    clock: Arc::new(move || BASE_MS + start.elapsed().as_millis() as i64),
+                }),
+                Duration::from_secs(5),
+                Duration::from_secs(30),
+            )
+            .await;
+        assert_eq!(outcome.result, UpdateResult::RolledBack);
+        assert!(outcome.reason.unwrap().contains("in time"));
+        assert_eq!(h.home.current_version().as_deref(), Some("1.4.0"));
+    }
+
+    /// F02 (native): a rollback that cannot point back at the old version is
+    /// not reported as rolled back.
+    #[tokio::test(start_paused = true)]
+    async fn a_native_rollback_that_fails_is_not_reported_as_rolled_back() {
+        let h = harness();
+        let pending = switched(&h);
+        std::fs::remove_dir_all(h.home.version_dir("1.4.0")).unwrap();
+        let outcome = Arc::clone(&h.updater)
+            .supervise_trial(
+                h.home.clone(),
+                pending,
+                Arc::new(FixedHealth(TrialSignal::Refused("contract_mismatch".into()))),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            )
+            .await;
+        assert_eq!(outcome.result, UpdateResult::RollbackFailed);
+        assert!(h.home.pending().is_some(), "the marker stays for the next boot");
+        assert_eq!(h.restarts.load(Ordering::SeqCst), 1);
     }
 
     fn runtime_health(failed: &[&str]) -> crate::ws_bridge::BrainRuntimeHealth {
@@ -1662,11 +1955,20 @@ mod tests {
 
     const IMAGE_TARGET: &str = "oci-full-amd64";
 
-    /// A deploy agent in memory: a fixed status, and an answer to updates.
+    /// A deploy agent in memory: a status, and answers to prepare and
+    /// activate. Records how many write pauses were held when each request
+    /// arrived.
     struct FakeAgent {
         status: Mutex<AgentStatus>,
-        update_answer: Mutex<Result<AgentResponse, String>>,
+        prepare_answer: Mutex<Result<AgentResponse, String>>,
+        activate_answer: Mutex<Result<AgentResponse, String>>,
+        status_reachable: Mutex<bool>,
         asked: Mutex<Vec<AgentRequest>>,
+        writes: Mutex<Option<Arc<FakeWrites>>>,
+        held_at: Mutex<Vec<usize>>,
+        on_prepare: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+        /// Where the agent is once an `activate` reached it, answered or not.
+        phase_after_activate: Mutex<Option<AgentPhase>>,
     }
 
     impl FakeAgent {
@@ -1679,23 +1981,50 @@ mod tests {
                     last_outcome: None,
                     last_error: None,
                 }),
-                update_answer: Mutex::new(Ok(AgentResponse::Accepted(AcceptedUpdate {
+                prepare_answer: Mutex::new(Ok(AgentResponse::Prepared(AcceptedUpdate {
                     attempt_id: "a1".into(),
                     from: "1.4.0".into(),
                     to: "1.5.0".into(),
                     image: format!("ghcr.io/x/cognia-server@sha256:{}", "b".repeat(64)),
                 }))),
+                activate_answer: Mutex::new(Ok(AgentResponse::Activating(AttemptRef {
+                    attempt_id: "a1".into(),
+                }))),
+                status_reachable: Mutex::new(true),
                 asked: Mutex::new(Vec::new()),
+                writes: Mutex::new(None),
+                held_at: Mutex::new(Vec::new()),
+                on_prepare: Mutex::new(None),
+                phase_after_activate: Mutex::new(None),
             }
         }
 
-        fn updates(&self) -> Vec<AgentRequest> {
-            self.asked
-                .lock()
-                .iter()
-                .filter(|request| matches!(request, AgentRequest::Update(_)))
-                .cloned()
-                .collect()
+        fn asked(&self, op: fn(&AgentRequest) -> bool) -> Vec<AgentRequest> {
+            self.asked.lock().iter().filter(|request| op(request)).cloned().collect()
+        }
+
+        fn prepares(&self) -> Vec<AgentRequest> {
+            self.asked(|request| matches!(request, AgentRequest::Prepare(_)))
+        }
+
+        fn activates(&self) -> Vec<AgentRequest> {
+            self.asked(|request| matches!(request, AgentRequest::Activate(_)))
+        }
+
+        fn cancels(&self) -> Vec<AgentRequest> {
+            self.asked(|request| matches!(request, AgentRequest::Cancel(_)))
+        }
+
+        /// The agent's view once it holds attempt `a1` in `phase`.
+        fn holding(&self, phase: AgentPhase) {
+            let mut status = self.status.lock();
+            status.phase = phase;
+            status.trial = Some(AgentTrial {
+                attempt_id: "a1".into(),
+                from: "1.4.0".into(),
+                to: "1.5.0".into(),
+                deadline_ms: BASE_MS,
+            });
         }
     }
 
@@ -1703,9 +2032,30 @@ mod tests {
     impl UpdateAgent for FakeAgent {
         async fn ask(&self, request: AgentRequest) -> Result<AgentResponse, String> {
             self.asked.lock().push(request.clone());
+            if let Some(writes) = self.writes.lock().as_ref() {
+                self.held_at.lock().push(writes.held());
+            }
             match request {
-                AgentRequest::Status => Ok(AgentResponse::Status(self.status.lock().clone())),
-                AgentRequest::Update(_) => self.update_answer.lock().clone(),
+                AgentRequest::Status => {
+                    if *self.status_reachable.lock() {
+                        Ok(AgentResponse::Status(self.status.lock().clone()))
+                    } else {
+                        Err("the deploy agent did not answer in time".into())
+                    }
+                }
+                AgentRequest::Prepare(_) => {
+                    if let Some(hook) = self.on_prepare.lock().as_ref() {
+                        hook();
+                    }
+                    self.prepare_answer.lock().clone()
+                }
+                AgentRequest::Activate(_) => {
+                    if let Some(phase) = *self.phase_after_activate.lock() {
+                        self.holding(phase);
+                    }
+                    self.activate_answer.lock().clone()
+                }
+                AgentRequest::Cancel(attempt) => Ok(AgentResponse::Cancelled(attempt)),
             }
         }
     }
@@ -1744,6 +2094,7 @@ mod tests {
             Mutex::new(Ok(Vec::new())),
         ));
         let writes = Arc::new(FakeWrites::default());
+        *agent.writes.lock() = Some(Arc::clone(&writes));
         let restarts = Arc::new(AtomicUsize::new(0));
         let restart_count = Arc::clone(&restarts);
         let start = tokio::time::Instant::now();
@@ -1783,9 +2134,9 @@ mod tests {
         assert_eq!(status.unmanaged_reason, None);
         h.updater.tick().await;
 
-        let updates = h.agent.updates();
-        assert_eq!(updates.len(), 1);
-        let AgentRequest::Update(request) = &updates[0] else {
+        let prepares = h.agent.prepares();
+        assert_eq!(prepares.len(), 1);
+        let AgentRequest::Prepare(request) = &prepares[0] else {
             unreachable!()
         };
         assert_eq!(
@@ -1798,6 +2149,24 @@ mod tests {
             ("1.4.0", "1.5.0", "stable", true)
         );
         assert_eq!(request.bucket, h.updater.settings().rollout_bucket);
+        assert_eq!(
+            h.agent.activates(),
+            vec![AgentRequest::Activate(AttemptRef {
+                attempt_id: "a1".into()
+            })]
+        );
+        // F07: the image is pulled while writes flow; only the switch holds
+        // them (asked: prepare with 0 held, activate with 1).
+        let asked: Vec<(bool, usize)> = h
+            .agent
+            .asked
+            .lock()
+            .iter()
+            .zip(h.agent.held_at.lock().iter())
+            .filter(|(request, _)| !matches!(request, AgentRequest::Status))
+            .map(|(request, held)| (matches!(request, AgentRequest::Prepare(_)), *held))
+            .collect();
+        assert_eq!(asked, vec![(true, 0), (false, 1)]);
         let status = h.updater.status();
         assert_eq!(status.phase, UpdatePhase::Restarting);
         assert_eq!(status.last_error, None);
@@ -1817,20 +2186,135 @@ mod tests {
         h.idle.set(vec![IdleReport { jobs: 2, ..quiet() }]);
         h.updater.request_install().await.unwrap();
         h.updater.tick().await;
-        assert!(h.agent.updates().is_empty());
+        assert!(h.agent.prepares().is_empty());
         assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
         assert_eq!(h.writes.held(), 0);
+    }
+
+    /// A host that turns busy while the image downloads drops the prepared
+    /// attempt instead of switching.
+    #[tokio::test(start_paused = true)]
+    async fn a_compose_host_that_turns_busy_while_pulling_cancels_the_attempt() {
+        let h = compose_harness();
+        h.idle.set(vec![quiet(), IdleReport { jobs: 1, ..quiet() }]);
+        h.updater.request_install().await.unwrap();
+        h.updater.tick().await;
+        assert_eq!(h.agent.prepares().len(), 1);
+        assert!(h.agent.activates().is_empty());
+        assert_eq!(h.agent.cancels().len(), 1);
+        assert_eq!(h.writes.held(), 0);
+        assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
+    }
+
+    /// F13: an `activate` whose answer is lost is read back from the
+    /// agent's status: a switch under way keeps writes held, a still
+    /// prepared attempt is cancelled and writes resume, and a host that
+    /// cannot tell keeps writes held until the grace period ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_activate_answer_is_reconciled_by_attempt_id() {
+        let switching = compose_harness();
+        *switching.agent.activate_answer.lock() = Err("the deploy agent hung up".into());
+        *switching.agent.phase_after_activate.lock() = Some(AgentPhase::Activating);
+        switching.updater.request_install().await.unwrap();
+        switching.updater.tick().await;
+        assert_eq!(switching.writes.held(), 1, "a switch under way keeps writes held");
+        assert_eq!(switching.updater.status().phase, UpdatePhase::Restarting);
+        assert!(switching.agent.cancels().is_empty());
+
+        let prepared = compose_harness();
+        *prepared.agent.activate_answer.lock() = Err("the deploy agent hung up".into());
+        *prepared.agent.phase_after_activate.lock() = Some(AgentPhase::Prepared);
+        prepared.updater.request_install().await.unwrap();
+        prepared.updater.tick().await;
+        assert_eq!(prepared.writes.held(), 0);
+        assert_eq!(
+            prepared.agent.cancels(),
+            vec![AgentRequest::Cancel(AttemptRef {
+                attempt_id: "a1".into()
+            })]
+        );
+        assert!(prepared
+            .updater
+            .status()
+            .last_error
+            .unwrap()
+            .contains("did not switch"));
+
+        let unknown = compose_harness();
+        *unknown.agent.activate_answer.lock() = Err("the deploy agent hung up".into());
+        *unknown.agent.status_reachable.lock() = false;
+        unknown.updater.request_install().await.unwrap();
+        unknown.updater.tick().await;
+        assert_eq!(unknown.writes.held(), 1, "never resume writes over a possible switch");
+        tokio::time::advance(ACTIVATION_GRACE + Duration::from_secs(1)).await;
+        unknown.updater.tick().await;
+        assert_eq!(unknown.writes.held(), 0);
+    }
+
+    /// F13: an agent that refuses the activation switched nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_activation_releases_writes() {
+        let h = compose_harness();
+        *h.agent.activate_answer.lock() = Ok(AgentResponse::Refused {
+            error: "a1 is not the update prepared".into(),
+        });
+        h.updater.request_install().await.unwrap();
+        h.updater.tick().await;
+        assert_eq!(h.writes.held(), 0);
+        assert!(h.updater.status().last_error.unwrap().contains("not the update prepared"));
+    }
+
+    /// F15: turning automatic updates off withdraws the install they queued,
+    /// even one whose image is being pulled; an owner's own request stays.
+    #[tokio::test(start_paused = true)]
+    async fn turning_auto_update_off_withdraws_its_queued_install() {
+        let h = compose_harness();
+        h.idle.set(vec![IdleReport { jobs: 1, ..quiet() }]);
+        h.updater.check(false).await.unwrap();
+        h.updater.inner.lock().install_requested = Some(false);
+        h.updater.tick().await;
+        assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
+        h.updater.configure(None, Some(false), None).unwrap();
+        assert!(!h.updater.status().install_requested);
+        h.idle.set(vec![quiet()]);
+        h.updater.tick().await;
+        assert!(h.agent.prepares().is_empty());
+
+        // Turned off while the image downloads: cancelled, never activated.
+        let pulling = compose_harness();
+        pulling.updater.configure(None, Some(true), None).unwrap();
+        pulling.updater.check(false).await.unwrap();
+        pulling.updater.inner.lock().install_requested = Some(false);
+        let updater = Arc::downgrade(&pulling.updater);
+        *pulling.agent.on_prepare.lock() = Some(Box::new(move || {
+            if let Some(updater) = updater.upgrade() {
+                updater.configure(None, Some(false), None).unwrap();
+            }
+        }));
+        pulling.updater.tick().await;
+        assert_eq!(pulling.agent.prepares().len(), 1);
+        assert!(pulling.agent.activates().is_empty());
+        assert_eq!(pulling.agent.cancels().len(), 1);
+        assert_eq!(pulling.writes.held(), 0);
+
+        // An owner's request survives the same switch.
+        let manual = compose_harness();
+        manual.updater.request_install().await.unwrap();
+        manual.updater.configure(None, Some(false), None).unwrap();
+        manual.updater.tick().await;
+        assert_eq!(manual.agent.activates().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_refusing_agent_releases_writes_and_says_why() {
         let h = compose_harness();
-        *h.agent.update_answer.lock() = Ok(AgentResponse::Refused {
+        *h.agent.prepare_answer.lock() = Ok(AgentResponse::Refused {
             error: "the deploy agent finds 1.4.1 rolling, not 1.5.0".into(),
         });
         h.updater.request_install().await.unwrap();
         h.updater.tick().await;
         assert_eq!(h.writes.held(), 0);
+        assert_eq!(h.writes.0.load(Ordering::SeqCst), 0, "writes were never held");
         let status = h.updater.status();
         assert!(status.last_error.unwrap().contains("refused"));
         assert!(!status.install_requested);

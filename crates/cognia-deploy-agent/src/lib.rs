@@ -25,7 +25,9 @@ pub use config::{
     AgentConfig, ComposeConfig, ExternalSnapshotAdapterConfig, KubernetesConfig, PlatformConfig,
     TlsClientConfig,
 };
-pub use driver::{ComposeDriver, Driver, DriverError, KubernetesDriver, PlatformDriver};
+pub use driver::{
+    ActiveRelease, ComposeDriver, Driver, DriverError, KubernetesDriver, PlatformDriver,
+};
 pub use enroll::{enroll, EnrollmentOptions};
 pub use executor::{
     AgentExecutor, CompletedOperation, ExecutionOutcome, ExecutionState, StateStore,
