@@ -1566,6 +1566,7 @@
       "error": {
         "callbackMalformed": "这不是回调地址或授权码。",
         "generic": "登录未完成：{message}",
+        "invitationRecipient": "此邀请是发给其他人的：只有使用邀请中指定的已验证邮箱登录的人才能接受。请用该账号登录，或请对方重新发送邀请。",
         "noCollaborationService": "此部署没有声明协作服务，没有可加入的组织。",
         "notInvited": "服务器拒绝：该令牌不是有效的邀请。",
         "profileBoundToAnother": "此配置文件已属于 {name}。请先在那里退出。",
@@ -77817,6 +77818,8 @@
           "sessionOwnershipSucceeded": "会话所有权已移交",
           "sessionOwnershipVacated": "会话失去所有者",
           "workspaceMemberChanged": "已设置工作区角色",
+          "workspaceMemberExpired": "席位已到期",
+          "workspaceMemberExpiry": "更改了席位到期时间",
           "workspaceMemberLeft": "退出了工作区",
           "workspaceMemberRemoved": "已移出工作区"
         },
@@ -77863,6 +77866,7 @@
         "noWorkspace": "没有选中的工作区。",
         "notAvailable": "此配置文件上没有可用的协作平面。",
         "notSignedIn": "请重新登录后再管理成员。",
+        "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
         "server": "协作服务器返回：{message}",
         "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。"
       },
@@ -77870,7 +77874,7 @@
       "invitations": {
         "createdBy": "由 {who} 创建",
         "empty": "没有符合筛选条件的邀请。",
-        "expires": "{date} 过期",
+        "expires": "链接于 {date} 失效",
         "failed": "无法加载邀请。",
         "filterAll": "全部状态",
         "filterMine": "我签发的",
@@ -77881,10 +77885,12 @@
         "hide": "隐藏邀请",
         "loadMore": "加载更早的邀请",
         "loading": "正在加载邀请",
+        "recipient": "· 仅限 {email}",
         "reload": "重新加载",
         "revoke": "撤销",
         "scopeOrg": "组织，{role}",
         "scopeWorkspace": "工作区，{role}",
+        "seatEnds": "席位于 {date} 到期",
         "show": "显示邀请",
         "status": {
           "expired": "已过期",
@@ -77905,9 +77911,9 @@
         "copyLink": "复制邀请链接",
         "description": "生成一次性邀请令牌，对方在自己的登录界面兑换。",
         "done": "完成",
-        "expires": "有效期至 {date}",
+        "expires": "链接于 {date} 失效",
         "expiryDays": "{days} 天",
-        "expiryLabel": "有效期",
+        "expiryLabel": "链接有效期",
         "issuedHint": "通过你信任的渠道把令牌交给对方。令牌只显示一次，不会保存在本地。",
         "noWebOrigin": "此部署没有公布网页地址，所以没有可复制的链接。请直接分享令牌，它可以粘贴到登录界面。",
         "orgRole": {
@@ -77919,10 +77925,19 @@
         "reasonLabel": "原因",
         "reasonPlaceholder": "这个人为什么加入",
         "reasonRequired": "请填写原因，它会记入审计日志。",
+        "recipientHint": "只有登录邮箱已验证且与此一致的人才能接受。",
+        "recipientLabel": "接收人邮箱（可选）",
+        "recipientOnly": "只有 {email} 可以接受。",
+        "recipientPlaceholder": "name@example.com",
         "roleLabel": "角色",
         "scopeLabel": "邀请到",
         "scopeOrg": "整个组织",
         "scopeWorkspace": "仅此工作区",
+        "seatEnds": "席位于 {date} 到期",
+        "seatTermDays": "{days, plural, other {# 天}}",
+        "seatTermHint": "席位在邀请创建后经过这段时间到期，与链接有效期分开计算。可以在成员列表中续期。",
+        "seatTermLabel": "席位期限",
+        "seatTermNone": "直到被移除",
         "submit": "生成邀请",
         "title": "邀请成员",
         "workspaceRole": {
@@ -77972,9 +77987,20 @@
         "orgRoleChanged": "在工作区成员列表中更改了组织角色",
         "ownershipTransferred": "从工作区成员列表转让所有权",
         "removed": "在工作区名册中移出工作区",
-        "roleChanged": "在工作区名册中更改角色"
+        "roleChanged": "在工作区名册中更改角色",
+        "seatRenewed": "从工作区成员列表更改了席位到期时间"
       },
       "remove": "移出工作区",
+      "renew": {
+        "action": "更改席位到期时间",
+        "confirm": "保存",
+        "currentEnd": "席位于 {date} 到期，到期后服务器会将其移除。",
+        "noEnd": "该席位没有到期时间。",
+        "termDays": "{days, plural, other {从现在起 # 天}}",
+        "termLabel": "新的到期时间",
+        "termNone": "不设到期",
+        "title": "{name} 的席位何时到期？"
+      },
       "role": {
         "maintainer": "维护者",
         "member": "成员",
@@ -77982,6 +78008,7 @@
       },
       "roleAria": "工作区角色",
       "roleFilterAria": "按角色筛选成员",
+      "seatEnds": "席位于 {date} 到期",
       "sessionRole": {
         "maintainer": "维护者",
         "member": "成员",
@@ -77999,7 +78026,8 @@
         "orgRoleChanged": "组织角色已更新。",
         "ownershipTransferred": "所有权已转让。",
         "removed": "已移出工作区。",
-        "roleChanged": "角色已更新。"
+        "roleChanged": "角色已更新。",
+        "seatRenewed": "席位到期时间已更新。"
       },
       "transfer": {
         "action": "转让所有权",

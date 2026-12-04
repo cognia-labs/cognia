@@ -89,7 +89,8 @@ export interface CollabMemberships {
   userId: string
   orgId: string
   orgRole?: OrgRole
-  workspaces: { workspaceId: string; role: WorkspaceRole }[]
+  /** `expiresAt` is when the seat ends (F06); absent for a seat without an end. */
+  workspaces: { workspaceId: string; role: WorkspaceRole; expiresAt?: number }[]
 }
 
 /** A workspace as the plane knows it — ADR-0149 §6. */
@@ -118,6 +119,8 @@ export interface CollabWorkspaceMember {
   displayName: string
   role: WorkspaceRole
   orgMember: boolean
+  /** When the seat ends (F06); absent for a seat without an end. */
+  expiresAt?: number
 }
 
 /** `POST /v1/orgs/{org}/ownership-transfer`. */
@@ -597,6 +600,10 @@ export interface CollabInvitation {
   redeemedBy?: string
   revokedAt?: number
   createdAt: number
+  /** F06: only the person whose verified email this is may redeem it. */
+  recipientEmail?: string
+  /** F06: when the seat it gives ends; the link's own end is `expiresAt`. */
+  seatExpiresAt?: number
 }
 
 /** Where an invitation stands. Expiry is a clock, decided by the server's. */
@@ -685,6 +692,10 @@ export interface CreateCollabInvitationInput {
   /** The server defaults to 7. */
   expiresInDays?: number
   reason: string
+  /** F06: bind it to this recipient's verified email. */
+  recipientEmail?: string
+  /** F06: the seat ends this many days after issue; longer than the link. */
+  seatExpiresInDays?: number
 }
 
 /**
@@ -730,6 +741,8 @@ export interface CollabOrgRosterSeat {
   workspaceId: string
   workspaceName: string
   role: WorkspaceRole
+  /** When the seat ends (F06). */
+  expiresAt?: number
 }
 
 /**
@@ -1125,6 +1138,24 @@ export class CollabClient {
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
       { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /**
+   * Give a seat an end, renew it, or make it last (`expiresAt: null`) (F06).
+   * Judged like any change to that seat; the server removes it once its end
+   * has passed.
+   */
+  async setWorkspaceSeatExpiry(
+    orgId: string,
+    workspaceId: string,
+    userId: string,
+    input: { expiresAt: number | null; reason: string }
+  ): Promise<void> {
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}/expiry`,
+      { method: "PUT", body: JSON.stringify(input) }
     )
   }
 

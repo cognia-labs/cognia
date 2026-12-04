@@ -10,6 +10,7 @@ import {
   inviteToWorkspace,
   leaveWorkspace,
   listInvitations,
+  renewWorkspaceSeat,
   offboardFromOrg,
   removeFromWorkspace,
   revokeInvitation,
@@ -37,6 +38,7 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     setWorkspaceMember: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
+    setWorkspaceSeatExpiry: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
@@ -69,6 +71,35 @@ describe("membership administration", () => {
       reason: "review access",
       expiresInDays: 1,
     })
+  })
+
+  it("passes a recipient and a seat term through, and renews a seat (F06)", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    await inviteToWorkspace(context(client), {
+      workspaceId: "proj_1",
+      role: "viewer",
+      reason: "contractor",
+      recipientEmail: "x@y.org",
+      seatExpiresInDays: 30,
+    })
+    expect(client.createInvitation).toHaveBeenCalledWith(ORG, {
+      workspaceId: "proj_1",
+      workspaceRole: "viewer",
+      reason: "contractor",
+      recipientEmail: "x@y.org",
+      seatExpiresInDays: 30,
+    })
+    await renewWorkspaceSeat(
+      context(client),
+      { workspaceId: "proj_1", userId: "usr_gus", expiresAt: 99, reason: "extend" },
+      { refresh }
+    )
+    expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, "proj_1", "usr_gus", {
+      expiresAt: 99,
+      reason: "extend",
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it("leaves the expiry to the server when the caller does not choose one", async () => {

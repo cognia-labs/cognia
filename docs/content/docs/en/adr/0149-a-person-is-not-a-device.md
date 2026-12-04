@@ -812,3 +812,26 @@ audit.
   nowhere to be found. Settings → People (the `organization` module's
   section) lists them, searchable by name, id or workspace, and changes org
   roles, offboards and hands the org over through the existing routes.
+- **Targeted invitations.** An invitation may name its recipient
+  (`recipientEmail`, stored lower-cased). Redemption, on either accept
+  route, reads the redeemer's primary email from the identity provider's
+  management API (Logto keeps only verified addresses there) and refuses
+  any other person with 409 `recipient_mismatch` before the token is spent,
+  so the right person can still use it. A deployment without management
+  access refuses to mint one (409 `recipient_unverifiable`) rather than mint
+  one nobody can redeem.
+- **Seats that end.** A workspace seat may carry `expires_at`: given by a
+  workspace invitation (`seatExpiresInDays`, always longer than the link
+  lasts) or set, renewed or cleared with
+  `PUT /v1/orgs/{org}/workspaces/{ws}/members/{user}/expiry`, judged like any
+  change to that seat and audited as `workspace.member.expiry`. A sweeper
+  removes lapsed seats every minute through the removal path: a standing
+  change (ADR-0253), the holder's conversation standing recomputed, tickets
+  revoked, membership frames published and a `workspace.member.expired`
+  audit row by `system`; it re-checks the end under the lock, so a renewal
+  that wins the race keeps the seat. Postgres finds lapsed seats across
+  orgs through a read-only policy (`app.seat_expiry_sweep = 'find'`) and
+  removes each in a tenant-scoped transaction. A seat therefore lasts at
+  most one sweep past its end. The roster, the person's own memberships and
+  the org roster report the end; the UI shows the link's expiry and the
+  seat's end as two dates, and a manager renews a seat from its row.

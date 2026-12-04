@@ -53,12 +53,18 @@ export interface InviteToWorkspaceInput {
   role: WorkspaceRole
   reason: string
   expiresInDays?: number
+  /** F06: only this recipient's verified email redeems it. */
+  recipientEmail?: string
+  /** F06: the seat ends this many days after issue; longer than the link. */
+  seatExpiresInDays?: number
 }
 
 export interface InviteToOrgInput {
   role: OrgRole
   reason: string
   expiresInDays?: number
+  /** F06: only this recipient's verified email redeems it. */
+  recipientEmail?: string
 }
 
 /**
@@ -74,6 +80,10 @@ export async function inviteToWorkspace(
     workspaceRole: input.role,
     reason: input.reason,
     ...(input.expiresInDays !== undefined ? { expiresInDays: input.expiresInDays } : {}),
+    ...(input.recipientEmail ? { recipientEmail: input.recipientEmail } : {}),
+    ...(input.seatExpiresInDays !== undefined
+      ? { seatExpiresInDays: input.seatExpiresInDays }
+      : {}),
   }
   return context.client.createInvitation(context.orgId, body)
 }
@@ -86,6 +96,7 @@ export async function inviteToOrg(
     orgRole: input.role,
     reason: input.reason,
     ...(input.expiresInDays !== undefined ? { expiresInDays: input.expiresInDays } : {}),
+    ...(input.recipientEmail ? { recipientEmail: input.recipientEmail } : {}),
   }
   return context.client.createInvitation(context.orgId, body)
 }
@@ -146,6 +157,27 @@ export async function removeFromWorkspace(
     input.userId,
     input.reason
   )
+  await refreshAfter(context, deps)
+}
+
+export interface RenewWorkspaceSeatInput {
+  workspaceId: string
+  userId: string
+  /** The seat's new end, or `null` for a seat that lasts. */
+  expiresAt: number | null
+  reason: string
+}
+
+/** Give a seat an end, renew it, or make it last, then re-pull (F06). */
+export async function renewWorkspaceSeat(
+  context: CurrentCollabContext,
+  input: RenewWorkspaceSeatInput,
+  deps: MembershipAdminDeps = {}
+): Promise<void> {
+  await context.client.setWorkspaceSeatExpiry(context.orgId, input.workspaceId, input.userId, {
+    expiresAt: input.expiresAt,
+    reason: input.reason,
+  })
   await refreshAfter(context, deps)
 }
 
@@ -241,6 +273,7 @@ export type MembershipAdminClient = Pick<
   | "setWorkspaceMember"
   | "removeWorkspaceMember"
   | "leaveWorkspace"
+  | "setWorkspaceSeatExpiry"
   | "setOrgMemberRole"
   | "transferOrgOwnership"
   | "offboardOrgMember"

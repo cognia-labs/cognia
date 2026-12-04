@@ -385,6 +385,12 @@ export function WorkspaceInvitations({
                         {" "}
                         {target(invitation)}{" "}
                         {t("invitations.createdBy", { who: invitation.createdBy })}
+                        {invitation.recipientEmail ? (
+                          <span data-testid={`workspace-invitation-recipient-${invitation.id}`}>
+                            {" "}
+                            {t("invitations.recipient", { email: invitation.recipientEmail })}
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                     {/* Never wraps: a date broken over two lines inside a one-line row
@@ -396,6 +402,20 @@ export function WorkspaceInvitations({
                         }),
                       })}
                     </span>
+                    {/* F06: the seat's end is a different date from the
+                        link's, so it is said separately. */}
+                    {invitation.seatExpiresAt ? (
+                      <span
+                        className="shrink-0 whitespace-nowrap text-muted-foreground"
+                        data-testid={`workspace-invitation-seat-end-${invitation.id}`}
+                      >
+                        {t("invitations.seatEnds", {
+                          date: format.dateTime(new Date(invitation.seatExpiresAt), {
+                            dateStyle: "medium",
+                          }),
+                        })}
+                      </span>
+                    ) : null}
                     <Badge variant={status === "pending" ? "secondary" : "outline"}>
                       {t(`invitations.status.${status}`)}
                     </Badge>

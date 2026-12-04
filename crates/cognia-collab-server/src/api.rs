@@ -332,6 +332,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(leave_workspace),
         )
         .route(
+            "/v1/orgs/{org_id}/workspaces/{workspace_id}/members/{user_id}/expiry",
+            axum::routing::put(set_workspace_seat_expiry),
+        )
+        .route(
             "/v1/orgs/{org_id}/workspaces/{workspace_id}/members/{user_id}",
             axum::routing::post(set_workspace_member)
                 .patch(set_workspace_member)
@@ -1102,6 +1106,50 @@ pub struct CreateInvitationBody {
     #[serde(default = "default_invitation_days")]
     pub expires_in_days: u32,
     pub reason: String,
+    /// F06: only the person whose verified email this is may redeem it.
+    #[serde(default)]
+    pub recipient_email: Option<String>,
+    /// F06: the seat a workspace invitation gives ends this many days after
+    /// it is issued; longer than the link lasts.
+    #[serde(default)]
+    pub seat_expires_in_days: Option<u32>,
+}
+
+/// The longest a seat may be given or renewed for at once (F06).
+pub(crate) const MAX_SEAT_TERM_DAYS: u32 = 366;
+const DAY_MS: i64 = 86_400_000;
+
+/// A recipient address as stored: trimmed, lower-cased, one `@`, a dotted
+/// domain, no whitespace. Not a full RFC 5322 parser: the identity provider
+/// already verified the address it compares against.
+pub(crate) fn normalized_recipient_email(raw: &str) -> Option<String> {
+    let email = raw.trim().to_lowercase();
+    let (local, domain) = email.split_once('@')?;
+    let well_formed = (3..=254).contains(&email.len())
+        && !local.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control());
+    well_formed.then_some(email)
+}
+
+/// F06: a targeted invitation is redeemed only by the person whose verified
+/// email at the identity provider is its recipient. Checked before the token
+/// is spent, so the wrong person leaves it redeemable for the right one.
+async fn check_invitation_recipient(
+    state: &AppState,
+    invitation: &Invitation,
+    logto_subject: &str,
+) -> Result<(), Failure> {
+    let Some(recipient) = invitation.recipient_email.as_deref() else { return Ok(()) };
+    let verified = state.logto.get_user_primary_email(logto_subject).await.map_err(Failure::Idp)?;
+    if verified.as_deref() == Some(recipient) {
+        Ok(())
+    } else {
+        Err(Failure::Store(StoreError::Refused("recipient_mismatch")))
+    }
 }
 
 fn default_invitation_days() -> u32 {
@@ -1374,6 +1422,23 @@ async fn create_invitation(
             "set exactly one orgRole or workspaceId/workspaceRole pair".into(),
         ));
     }
+    let recipient_email = match body.recipient_email.as_deref().map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => Some(
+            normalized_recipient_email(raw)
+                .ok_or_else(|| Failure::BadRequest("recipientEmail is not an email address".into()))?,
+        ),
+        None => None,
+    };
+    if let Some(days) = body.seat_expires_in_days {
+        if body.workspace_id.is_none() {
+            return Err(Failure::BadRequest("only a workspace seat can expire".into()));
+        }
+        if !(1..=MAX_SEAT_TERM_DAYS).contains(&days) || days <= body.expires_in_days {
+            return Err(Failure::BadRequest(format!(
+                "seatExpiresInDays must be between 1 and {MAX_SEAT_TERM_DAYS} and longer than expiresInDays"
+            )));
+        }
+    }
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     authorize_invitation_target(
         &state,
@@ -1383,6 +1448,10 @@ async fn create_invitation(
         body.workspace_role,
     )
     .await?;
+    if recipient_email.is_some() && !state.logto.verifies_email() {
+        // Nobody could redeem it: there is no way to read a verified email.
+        return Err(Failure::Store(StoreError::Refused("recipient_unverifiable")));
+    }
 
     let mut token_bytes = [0_u8; 32];
     rand::fill(&mut token_bytes);
@@ -1395,11 +1464,13 @@ async fn create_invitation(
         org_role: body.org_role,
         workspace_role: body.workspace_role,
         created_by: claims.user_id.to_string(),
-        expires_at: now + i64::from(body.expires_in_days) * 86_400_000,
+        expires_at: now + i64::from(body.expires_in_days) * DAY_MS,
         redeemed_at: None,
         redeemed_by: None,
         revoked_at: None,
         created_at: now,
+        recipient_email,
+        seat_expires_at: body.seat_expires_in_days.map(|days| now + i64::from(days) * DAY_MS),
     };
     let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
     let invitation = state
@@ -1544,6 +1615,12 @@ async fn accept_invitation(
     if mirrored.as_deref() != Some(claims.tenant_id.as_str()) {
         return Err(Failure::UnlinkedIdentity);
     }
+    let token_hash = invitation_token_hash(&body.token);
+    if let Some(invitation) = state.store.find_invitation_by_token_hash(&token_hash).await? {
+        if invitation.org_id == org_id && invitation.redeemed_at.is_none() {
+            check_invitation_recipient(&state, &invitation, &claims.subject).await?;
+        }
+    }
     let display_name = body
         .display_name
         .filter(|value| !value.trim().is_empty())
@@ -1552,7 +1629,7 @@ async fn accept_invitation(
         .store
         .accept_invitation(AcceptInvitation {
             org_id: org_id.clone(),
-            token_hash: invitation_token_hash(&body.token),
+            token_hash,
             identity_provider: LOGTO_PROVIDER.into(),
             identity_tenant: claims.tenant_id,
             identity_subject: claims.subject,
@@ -2064,6 +2141,10 @@ async fn accept_invitation_by_token(
     if invitation.redeemed_at.is_none() && (invitation.revoked_at.is_some() || invitation.expires_at < now) {
         return Err(Failure::Store(StoreError::InvitationUnavailable));
     }
+    // F06: a resumed redemption was checked when it began.
+    if invitation.redeemed_at.is_none() {
+        check_invitation_recipient(&state, &invitation, &subject.subject).await?;
+    }
 
     let mut operation = match existing {
         Some(operation) => operation,
@@ -2424,6 +2505,45 @@ async fn delete_workspace_member(
         &org_id,
         crate::feed::FeedFrame::membership(&user_id, Some(&workspace_id)),
     );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeatExpiryBody {
+    /// When the seat ends; `null` makes it last until removed.
+    expires_at: Option<i64>,
+    reason: String,
+}
+
+/// F06: give a seat an end, renew it, or make it last. Judged like any change
+/// to that seat (`workspace.members.manage`; a maintainer's seat is the org
+/// managers'). The sweeper removes a seat once its end has passed.
+async fn set_workspace_seat_expiry(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, user_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<SeatExpiryBody>,
+) -> Result<StatusCode, Failure> {
+    if body.reason.trim().is_empty() {
+        return Err(Failure::BadRequest("reason must not be blank".into()));
+    }
+    let now = (state.now)();
+    if let Some(at) = body.expires_at {
+        if at <= now || at > now + i64::from(MAX_SEAT_TERM_DAYS) * DAY_MS {
+            return Err(Failure::BadRequest(format!(
+                "expiresAt must be in the future and within {MAX_SEAT_TERM_DAYS} days"
+            )));
+        }
+    }
+    let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+    authorize_workspace_member_mutation(&state, &claims, &workspace_id, &user_id, None).await?;
+    let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), now);
+    state
+        .store
+        .set_workspace_seat_expiry(&org_id, &workspace_id, &user_id, body.expires_at, context)
+        .await?;
+    crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(&user_id, Some(&workspace_id)));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -7311,5 +7431,116 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "a workspace-scoped grant answers no org question");
         let (status, _) = call(app(store), get(&format!("/v1/orgs/{ORG}/members"), &token_for(&ada()))).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    // ── F06: targeted invitations and seat expiry ───────────────────────────
+
+    #[tokio::test]
+    async fn a_targeted_invitation_is_redeemed_only_by_its_verified_recipient_and_its_seat_ends() {
+        let store = seeded_for_exchange();
+        store.add_org(ORG, "Acme");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        let logto = FakeLogtoManagement::new();
+        let (status, created) = call(
+            account_app(store.clone(), logto.clone()),
+            post(
+                &format!("/v1/orgs/{ORG}/invitations"),
+                &token_for(&ada()),
+                serde_json::json!({
+                    "workspaceId": "proj-1", "workspaceRole": "member", "reason": "contractor",
+                    "expiresInDays": 7, "seatExpiresInDays": 30, "recipientEmail": " Newbie@Example.com ",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["recipientEmail"], "newbie@example.com");
+        assert_eq!(created["seatExpiresAt"], 1_000 + 30 * 86_400_000_i64);
+        assert_eq!(created["expiresAt"], 1_000 + 7 * 86_400_000_i64);
+        let token = created["token"].as_str().unwrap().to_owned();
+
+        // No verified email, then the wrong one: refused, the token unspent.
+        for (email, op) in [(None, "t-1"), (Some("someone@else.com"), "t-2")] {
+            if let Some(email) = email {
+                logto.set_primary_email("logto-newbie", email);
+            }
+            let (status, body) = call(account_app(store.clone(), logto.clone()), redeem(&token, op)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["reason"], "recipient_mismatch");
+        }
+        logto.set_primary_email("logto-newbie", "NEWBIE@example.com");
+        let (status, accepted) = call(account_app(store.clone(), logto.clone()), redeem(&token, "t-3")).await;
+        assert_eq!(status, StatusCode::CREATED, "{accepted}");
+        let user_id = accepted["userId"].as_str().unwrap().to_owned();
+        let members = store.list_workspace_members(ORG, "proj-1").await.unwrap();
+        let seat = members.iter().find(|member| member.user_id == user_id).expect("seated");
+        assert_eq!(seat.expires_at, Some(1_000 + 30 * 86_400_000));
+    }
+
+    #[tokio::test]
+    async fn an_invitation_refuses_a_recipient_nobody_could_verify_and_malformed_terms() {
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Admin);
+        let invite = |body: serde_json::Value| post(&format!("/v1/orgs/{ORG}/invitations"), &token_for(&ada()), body);
+        // No identity-provider management: no way to read a verified email.
+        let (status, body) = call(
+            app(store.clone()),
+            invite(serde_json::json!({"workspaceId": "proj-1", "workspaceRole": "member", "reason": "r", "recipientEmail": "x@y.org"})),
+        )
+        .await;
+        assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("recipient_unverifiable")));
+        for body in [
+            serde_json::json!({"workspaceId": "proj-1", "workspaceRole": "member", "reason": "r", "recipientEmail": "not an email"}),
+            serde_json::json!({"workspaceId": "proj-1", "workspaceRole": "member", "reason": "r", "expiresInDays": 7, "seatExpiresInDays": 7}),
+            serde_json::json!({"workspaceId": "proj-1", "workspaceRole": "member", "reason": "r", "seatExpiresInDays": 400}),
+            serde_json::json!({"orgRole": "member", "reason": "r", "seatExpiresInDays": 30}),
+        ] {
+            let (status, _) = call(app(store.clone()), invite(body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+
+    #[test]
+    fn recipient_emails_are_normalized_or_refused() {
+        assert_eq!(normalized_recipient_email(" A.B@Example.ORG "), Some("a.b@example.org".to_owned()));
+        for bad in ["", "@x.org", "a@", "a@b", "a@.org", "a@org.", "a b@x.org", "a@b@c.org"] {
+            assert_eq!(normalized_recipient_email(bad), None, "{bad}");
+        }
+    }
+
+    fn put_expiry(user: &UserId, token: &str, body: serde_json::Value) -> Request<Body> {
+        request_with_body("PUT", &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}/expiry", user.as_str()), token, body)
+    }
+
+    #[tokio::test]
+    async fn a_maintainer_renews_or_clears_a_seat_and_the_change_is_audited() {
+        let store = maintained();
+        let ends = 1_000 + 10 * 86_400_000_i64;
+        let (status, body) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "contract"}))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (status, roster) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK);
+        let bob_row = roster.as_array().unwrap().iter().find(|row| row["userId"] == bob().as_str()).unwrap().clone();
+        assert_eq!(bob_row["expiresAt"], ends);
+        let audit = store.list_authorization_audit(ORG, 10).await.unwrap();
+        let changed = audit.iter().find(|event| event.action == "workspace.member.expiry").expect("audited");
+        assert_eq!(changed.source["expiresAt"], ends);
+        assert!(changed.source["previousExpiresAt"].is_null());
+
+        // Cleared: the seat lasts again.
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": null, "reason": "hired"}))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(store.list_workspace_members(ORG, "proj-1").await.unwrap().iter().find(|m| m.user_id == bob().as_str()).unwrap().expires_at, None);
+
+        // In the past, too far, by a plain member, or on nobody's seat: refused.
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 999, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(app(store.clone()), put_expiry(&bob(), &token_for(&ada()), serde_json::json!({"expiresAt": 1_000 + 400 * 86_400_000_i64, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(app(store.clone()), put_expiry(&ada(), &token_for(&bob()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(app(store), put_expiry(&cat(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

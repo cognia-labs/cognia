@@ -1418,6 +1418,26 @@ describe("membership administration (grant routes)", () => {
     )
   })
 
+  it("sets a seat's end through the expiry route (F06)", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      seen.push({ url, init })
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g", userId: ADA, orgId: ORG, expiresAt: 1_000 })
+      }
+      return new Response(null, { status: 204 })
+    }
+    await client(fetchImpl).setWorkspaceSeatExpiry(ORG, "proj_1", "usr_gus", {
+      expiresAt: null,
+      reason: "hired",
+    })
+    expect(seen[1]!.url).toBe(
+      `https://collab.test/v1/orgs/${ORG}/workspaces/proj_1/members/usr_gus/expiry`
+    )
+    expect(seen[1]!.init?.method).toBe("PUT")
+    expect(JSON.parse(String(seen[1]!.init?.body))).toEqual({ expiresAt: null, reason: "hired" })
+  })
+
   it("reads the org roster from the org members route", async () => {
     const roster = {
       people: [

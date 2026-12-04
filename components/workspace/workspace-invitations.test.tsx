@@ -118,6 +118,26 @@ describe("WorkspaceInvitations", () => {
     expect(expiry).toHaveClass("shrink-0", "whitespace-nowrap")
   })
 
+  it("says the link's end and the seat's end apart, and names a recipient (F06)", async () => {
+    const seatEnd = NOW + 30 * 86_400_000
+    render(
+      <WorkspaceInvitations
+        admin={adminStub([invitation({ seatExpiresAt: seatEnd, recipientEmail: "x@y.org" })])}
+        now={() => NOW}
+      />
+    )
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    expect(await screen.findByTestId("workspace-invitation-seat-end-inv_1")).toHaveTextContent(
+      `invitations.seatEnds(date(${seatEnd}/medium))`
+    )
+    expect(
+      screen.getByText(`invitations.expires(date(${NOW + 86_400_000}/medium))`)
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("workspace-invitation-recipient-inv_1")).toHaveTextContent(
+      "invitations.recipient(x@y.org)"
+    )
+  })
+
   it("revokes with the roster reason and reloads", async () => {
     const admin = adminStub()
     render(<WorkspaceInvitations admin={admin} now={() => NOW} />)

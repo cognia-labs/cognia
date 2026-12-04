@@ -160,6 +160,22 @@ pub trait LogtoManagement: Send + Sync {
         logto_user_id: &str,
     ) -> Result<Vec<ExternalIdentityClaim>, LogtoManagementError>;
 
+    /// The user's primary email (lower-cased), or `None` when they have
+    /// none. Logto keeps an address there only once it was verified: by a
+    /// code at sign-up or sign-in, or synced verified from a social or SSO
+    /// identity; it is the address Logto reports as `email` with
+    /// `email_verified`. A targeted invitation (F06) is redeemed only by the
+    /// person whose primary email this is.
+    async fn get_user_primary_email(&self, logto_user_id: &str) -> Result<Option<String>, LogtoManagementError>;
+
+    /// Whether [`Self::get_user_primary_email`] can answer at all. A
+    /// deployment without management access cannot verify a recipient, so it
+    /// refuses to mint a targeted invitation rather than mint one nobody can
+    /// redeem.
+    fn verifies_email(&self) -> bool {
+        true
+    }
+
     /// Add a Logto user to an organization. Idempotent on Logto's side.
     async fn add_organization_user(
         &self,
@@ -202,6 +218,21 @@ impl LogtoManagement for UnconfiguredLogtoManagement {
     ) -> Result<Vec<ExternalIdentityClaim>, LogtoManagementError> {
         Ok(Vec::new())
     }
+    async fn get_user_primary_email(&self, _: &str) -> Result<Option<String>, LogtoManagementError> {
+        Err(not_configured())
+    }
+    fn verifies_email(&self) -> bool {
+        false
+    }
+}
+
+/// The primary email on a `GET /api/users/{id}` record, lower-cased.
+pub fn primary_email_from_user(user: &serde_json::Value) -> Option<String> {
+    user.get("primaryEmail")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_lowercase)
 }
 
 fn not_configured() -> LogtoManagementError {
@@ -428,6 +459,20 @@ impl LogtoManagement for HttpLogtoManagement {
             .map_err(|error| LogtoManagementError::Malformed(error.to_string()))?;
         Ok(identities_from_user(&user))
     }
+
+    async fn get_user_primary_email(&self, logto_user_id: &str) -> Result<Option<String>, LogtoManagementError> {
+        if logto_user_id.is_empty()
+            || !logto_user_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(LogtoManagementError::Request(
+                "Logto user id contains characters this client does not send".into(),
+            ));
+        }
+        let text = self.get_json(&format!("/api/users/{logto_user_id}")).await?;
+        let user: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| LogtoManagementError::Malformed(error.to_string()))?;
+        Ok(primary_email_from_user(&user))
+    }
 }
 
 /// `application/x-www-form-urlencoded`, by hand. The resource indicator is a
@@ -487,6 +532,8 @@ pub struct FakeLogtoManagement {
     next_id: Mutex<u32>,
     /// `logto user id -> identities`, what `GET /api/users/{id}` would say.
     identities: Mutex<BTreeMap<String, Vec<ExternalIdentityClaim>>>,
+    /// `logto user id -> primaryEmail`.
+    primary_emails: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeLogtoManagement {
@@ -506,6 +553,10 @@ impl FakeLogtoManagement {
         self.identities
             .lock()
             .insert(logto_user_id.to_owned(), identities);
+    }
+
+    pub fn set_primary_email(&self, logto_user_id: &str, email: &str) {
+        self.primary_emails.lock().insert(logto_user_id.to_owned(), email.to_owned());
     }
 
     pub fn recover(&self) {
@@ -599,6 +650,11 @@ impl LogtoManagement for FakeLogtoManagement {
             .cloned()
             .unwrap_or_default())
     }
+
+    async fn get_user_primary_email(&self, logto_user_id: &str) -> Result<Option<String>, LogtoManagementError> {
+        self.check()?;
+        Ok(self.primary_emails.lock().get(logto_user_id).map(|email| email.trim().to_lowercase()))
+    }
 }
 
 #[cfg(test)]
@@ -675,6 +731,18 @@ mod tests {
         .unwrap();
         // The endpoint is the Logto base, and a trailing slash is not a path.
         assert_eq!(port.base(), "https://auth.example.com");
+    }
+
+    #[test]
+    fn the_primary_email_is_read_lower_cased_and_an_absent_one_is_none() {
+        assert_eq!(
+            primary_email_from_user(&serde_json::json!({"id": "u1", "primaryEmail": " Ada@Example.COM "})),
+            Some("ada@example.com".to_owned())
+        );
+        assert_eq!(primary_email_from_user(&serde_json::json!({"id": "u1", "primaryEmail": null})), None);
+        assert_eq!(primary_email_from_user(&serde_json::json!({"id": "u1", "primaryEmail": ""})), None);
+        assert_eq!(primary_email_from_user(&serde_json::json!({"id": "u1"})), None);
+        assert!(!UnconfiguredLogtoManagement.verifies_email());
     }
 
     #[test]

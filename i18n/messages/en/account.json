@@ -419,7 +419,8 @@
       "reauthRequired": "The session cannot mint an organization token. Sign in again.",
       "noCollaborationService": "The deployment announces no collaboration service, so there is no organization to join.",
       "callbackMalformed": "That is not a callback address or code.",
-      "stateMismatch": "The callback belongs to a different sign-in attempt. Start again."
+      "stateMismatch": "The callback belongs to a different sign-in attempt. Start again.",
+      "invitationRecipient": "This invitation is for a different person: it can only be accepted by someone signed in with the verified email it names. Sign in with that account, or ask for a new invitation."
     },
     "signedInAs": "Signed in as {name}",
     "signedInNoName": "Signed in",

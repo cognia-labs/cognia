@@ -37,6 +37,7 @@ import {
   listInvitations,
   offboardFromOrg,
   removeFromWorkspace,
+  renewWorkspaceSeat,
   revokeInvitation,
   transferOrgOwnership,
   type ChangeOrgRoleInput,
@@ -47,6 +48,7 @@ import {
   type MembershipAdminDeps,
   type OffboardFromOrgInput,
   type RemoveFromWorkspaceInput,
+  type RenewWorkspaceSeatInput,
   type TransferOrgOwnershipInput,
 } from "@/lib/collab/membership-admin"
 import { type CollabAction, type CollabAuthority } from "@/lib/collab/capabilities"
@@ -113,6 +115,8 @@ export interface MembershipAdminState {
   inviteToOrg: (input: InviteToOrgInput) => Promise<IssuedCollabInvitation>
   changeWorkspaceRole: (input: Omit<ChangeWorkspaceRoleInput, "workspaceId">) => Promise<void>
   removeFromWorkspace: (input: Omit<RemoveFromWorkspaceInput, "workspaceId">) => Promise<void>
+  /** Give a seat here an end, renew it, or make it last (F06). */
+  renewWorkspaceSeat: (input: Omit<RenewWorkspaceSeatInput, "workspaceId">) => Promise<void>
   /** Give up the signed-in person's own seat here (F29). */
   leaveWorkspace: (input: Omit<LeaveWorkspaceInput, "workspaceId">) => Promise<void>
   changeOrgRole: (input: ChangeOrgRoleInput) => Promise<void>
@@ -191,6 +195,9 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
       }
       if (failure.status === 409 && failure.reason === "successor_ineligible") {
         return { key: "errors.successorIneligible" }
+      }
+      if (failure.status === 409 && failure.reason === "recipient_unverifiable") {
+        return { key: "errors.recipientUnverifiable" }
       }
       return { key: "errors.server", values: { message: failure.message } }
     case "failed":
@@ -383,6 +390,13 @@ export function useMembershipAdmin(
         run((ready) => {
           if (!workspaceId) throw new MembershipAdminError({ kind: "no-workspace" })
           return removeFromWorkspace(ready, { ...input, workspaceId }, adminDeps)
+        })
+      ),
+    renewWorkspaceSeat: (input) =>
+      afterWrite(
+        run((ready) => {
+          if (!workspaceId) throw new MembershipAdminError({ kind: "no-workspace" })
+          return renewWorkspaceSeat(ready, { ...input, workspaceId }, adminDeps)
         })
       ),
     leaveWorkspace: (input) =>

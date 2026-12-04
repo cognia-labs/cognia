@@ -180,6 +180,7 @@ export async function pullCollabMemberships(
       orgId: scope.orgId,
       userId,
       role: entry.role,
+      ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
       now: at,
     })
   }
@@ -283,6 +284,7 @@ export async function pullCollabWorkspaces(
         displayName: member.displayName,
         role: member.role,
         orgMember: member.orgMember,
+        ...(member.expiresAt !== undefined ? { expiresAt: member.expiresAt } : {}),
       })),
       now: fetchedAt,
     })

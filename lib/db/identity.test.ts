@@ -423,6 +423,33 @@ describe("workspace roster", () => {
     ])
   })
 
+  it("keeps a seat's end as the server last said it, and drops it once cleared (F06)", async () => {
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        {
+          userId: "usr_bob",
+          displayName: "Bob",
+          role: "viewer",
+          orgMember: false,
+          expiresAt: 9_000,
+        },
+      ],
+      now: 1,
+    })
+    expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]?.membership.expiresAt).toBe(9_000)
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: false }],
+      now: 2,
+    })
+    expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]?.membership).not.toHaveProperty(
+      "expiresAt"
+    )
+  })
+
   it("stops calling somebody a guest the moment they join the Org", async () => {
     // Derived on every read, so a promotion needs no second write. A stored
     // flag would still say "guest" here.

@@ -1,0 +1,137 @@
+//! F06: a workspace seat may carry an end (`expires_at`). This sweeper removes
+//! seats whose end has passed, through the same store path a removal takes:
+//! a standing change (ADR-0253), the holder's shared-conversation standing
+//! recomputed, a `workspace.member.expired` audit row, their tickets revoked
+//! and membership frames published. A seat therefore lasts until at most one
+//! [`SWEEP_INTERVAL`] past its end; renewing it before then keeps it, because
+//! each removal re-checks the end under the store's lock.
+
+use std::time::Duration;
+
+use crate::api::AppState;
+use crate::feed::{self, FeedFrame};
+use crate::store::StoreError;
+
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const SWEEP_BATCH: usize = 200;
+
+/// One pass: every seat lapsed at the pass's `now`, batch by batch. Returns
+/// how many were removed. A seat whose removal fails is logged and left for
+/// the next pass; a batch that removes nothing ends the pass, so a failing
+/// seat cannot spin it.
+pub async fn sweep_lapsed_seats(state: &AppState) -> Result<usize, StoreError> {
+    let now = (state.now)();
+    let mut removed = 0;
+    loop {
+        let lapsed = state.store.lapsed_seats(now, SWEEP_BATCH).await?;
+        let mut removed_here = 0;
+        for seat in &lapsed {
+            match state.store.expire_workspace_seat(seat, now).await {
+                Ok(Some(affected)) => {
+                    removed_here += 1;
+                    state.canvas_hub.revoke_user_tickets(&seat.org_id, Some(&seat.workspace_id), &seat.user_id);
+                    for session_id in affected {
+                        state.chat_hub.revoke_user_tickets(&session_id, &seat.user_id);
+                    }
+                    feed::publish(state, &seat.org_id, FeedFrame::membership(&seat.user_id, None));
+                    feed::publish(state, &seat.org_id, FeedFrame::membership(&seat.user_id, Some(&seat.workspace_id)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, org = %seat.org_id, workspace = %seat.workspace_id, "seat expiry failed; retrying next pass");
+                }
+            }
+        }
+        removed += removed_here;
+        if lapsed.len() < SWEEP_BATCH || removed_here == 0 {
+            return Ok(removed);
+        }
+    }
+}
+
+/// Run the sweeper for as long as the server runs.
+pub fn spawn_seat_expiry_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            match sweep_lapsed_seats(&state).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "expired workspace seats removed"),
+                Err(error) => tracing::warn!(%error, "seat expiry pass failed; retrying next interval"),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cognia_tenant_auth::{OrgRole, WorkspaceRole};
+
+    use super::*;
+    use crate::store::{InMemoryStore, Store};
+
+    const ORG: &str = "org_acme00000000000000000";
+
+    fn state(store: InMemoryStore, now: i64) -> AppState {
+        let mut state = AppState::new(
+            Arc::new(store),
+            cognia_tenant_auth::grant::GrantSigner::new(&[5; 32]).unwrap(),
+            Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
+        );
+        state.now = Arc::new(move || now);
+        state
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_seat_is_removed_audited_and_announced_and_a_live_one_stays() {
+        let store = InMemoryStore::new();
+        for user in ["usr_guest", "usr_stay", "usr_later"] {
+            store.add_user(user, user);
+        }
+        store.add_org_member(ORG, "usr_stay", OrgRole::Member);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 1_000);
+        store.add_workspace_member(ORG, "proj-1", "usr_stay", WorkspaceRole::Member);
+        store.add_workspace_member_until(ORG, "proj-1", "usr_later", WorkspaceRole::Viewer, 5_000);
+
+        let removed = sweep_lapsed_seats(&state(store.clone(), 2_000)).await.unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
+        assert_eq!(store.membership(ORG, "usr_stay", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
+        assert_eq!(store.membership(ORG, "usr_later", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Viewer));
+        let audit = store.list_authorization_audit(ORG, 10).await.unwrap();
+        let expired = audit.iter().find(|event| event.action == "workspace.member.expired").expect("audited");
+        assert_eq!(expired.actor_user_id, "system");
+        assert_eq!(expired.target_user_id.as_deref(), Some("usr_guest"));
+        assert_eq!(expired.old_role.as_deref(), Some("member"));
+        assert_eq!(expired.source["previousExpiresAt"], 1_000);
+        // ADR-0253: the standing change a Host follows to cut the person off.
+        let changes = store.standing_changes_after(0, 100).await.unwrap().rows;
+        assert!(changes.iter().any(|change| change.org_id == ORG
+            && change.user_id.as_deref() == Some("usr_guest")
+            && change.workspace_id.as_deref() == Some("proj-1")
+            && change.kind == crate::standing::StandingChangeKind::WorkspaceRemoved));
+
+        // A second pass finds nothing; the later seat goes once its end comes.
+        assert_eq!(sweep_lapsed_seats(&state(store.clone(), 2_000)).await.unwrap(), 0);
+        assert_eq!(sweep_lapsed_seats(&state(store.clone(), 5_000)).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_seat_renewed_before_its_removal_is_kept() {
+        let store = InMemoryStore::new();
+        store.add_user("usr_guest", "Guest");
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 1_000);
+        let lapsed = store.lapsed_seats(2_000, 10).await.unwrap();
+        assert_eq!(lapsed.len(), 1);
+        // Renewed between the finder and the removal.
+        store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 9_000);
+        assert_eq!(store.expire_workspace_seat(&lapsed[0], 2_000).await.unwrap(), None);
+        assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
+    }
+}

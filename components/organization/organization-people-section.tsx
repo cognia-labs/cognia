@@ -23,7 +23,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   CrownIcon,
@@ -123,6 +123,7 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
   const tSection = useTranslations("organization.settingsSection.people")
   const tMembers = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
+  const format = useFormatter()
   const admin = useMembershipAdmin(null, adminDeps)
   const [view, setView] = useState<RosterView>({ status: "idle" })
   const [query, setQuery] = useState("")
@@ -426,6 +427,13 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
                               workspace: seat.workspaceName || seat.workspaceId,
                               role: tMembers(`role.${seat.role}`),
                             })}
+                            {seat.expiresAt
+                              ? ` · ${tMembers("seatEnds", {
+                                  date: format.dateTime(new Date(seat.expiresAt), {
+                                    dateStyle: "medium",
+                                  }),
+                                })}`
+                              : null}
                           </Badge>
                         ))
                       )}

@@ -646,6 +646,44 @@ describe("WorkspaceMembers", () => {
     expect(screen.getByTestId("workspace-leave-dialog")).toBeInTheDocument()
   })
 
+  /** F06: a seat's end shows on its row, and a manager renews it there. */
+  it("shows when a seat ends and lets a manager renew it", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        {
+          userId: "usr_gus",
+          displayName: "Gus",
+          role: "viewer",
+          orgMember: false,
+          expiresAt: 5_000_000,
+        },
+      ],
+      now: 1,
+    })
+    const client = { setWorkspaceSeatExpiry: jest.fn(async () => undefined) }
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps(client)} />)
+    expect(await screen.findByTestId("workspace-member-seat-end-usr_gus")).toHaveTextContent(
+      "seatEnds"
+    )
+    expect(screen.queryByTestId("workspace-member-seat-end-usr_ada")).not.toBeInTheDocument()
+    const renew = await screen.findByTestId("workspace-member-renew-usr_gus")
+    expect(screen.queryByTestId("workspace-member-renew-usr_ada")).not.toBeInTheDocument()
+    fireEvent.click(renew)
+    expect(await screen.findByTestId("workspace-renew-seat")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("workspace-renew-seat-confirm"))
+    await waitFor(() =>
+      expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_gus", {
+        expiresAt: expect.any(Number),
+        reason: "reason.seatRenewed",
+      })
+    )
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("toast.seatRenewed"))
+  })
+
   it("does not show another workspace's members", async () => {
     await replaceWorkspaceRoster({
       workspaceId: "proj_other",

@@ -123,6 +123,9 @@ pub struct WorkspaceMember {
     /// Whether this person also belongs to the org that owns the workspace.
     /// The raw fact; `personStandingFrom` on the client turns it into a word.
     pub org_member: bool,
+    /// When the seat ends (F06); absent for a seat without an end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// One person in an org's roster (F04): their org standing and every seat
@@ -144,6 +147,16 @@ pub struct OrgRosterSeat {
     pub workspace_id: String,
     pub workspace_name: String,
     pub role: WorkspaceRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+/// A seat whose end has passed, as the seat-expiry sweeper finds it (F06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LapsedSeat {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub user_id: String,
 }
 
 /// One org member's name, as a Host asks for it to label its own records.
@@ -160,6 +173,9 @@ pub struct OrgMemberName {
 pub struct WorkspaceMembershipRow {
     pub workspace_id: String,
     pub role: WorkspaceRole,
+    /// When the seat ends (F06), so its holder sees it coming.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// Complete, operator-supplied seed for one initial tenant and workspace.
@@ -203,6 +219,13 @@ pub struct Invitation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<i64>,
     pub created_at: i64,
+    /// F06: only the person whose verified email this is may redeem it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_email: Option<String>,
+    /// F06: when the seat a workspace invitation gives ends. Always after the
+    /// link's own `expires_at`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seat_expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1182,6 +1205,28 @@ pub trait Store: Send + Sync {
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError>;
 
+    /// F06: give a seat an end, move it, or clear it (`None`). Judged like
+    /// any change to that seat: `workspace.members.manage`, and only org
+    /// managers touch a maintainer's seat.
+    async fn set_workspace_seat_expiry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        expires_at: Option<i64>,
+        context: AuthorizationContext,
+    ) -> Result<(), StoreError>;
+
+    /// Seats whose end is at or before `now`, earliest end first, at most
+    /// `limit`, across every org (the sweeper's finder).
+    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError>;
+
+    /// Remove one lapsed seat if it is still lapsed: a standing change, the
+    /// holder's conversation standing recomputed, and a
+    /// `workspace.member.expired` audit row. `None` when it was renewed or
+    /// removed meanwhile; otherwise the sessions whose standing changed.
+    async fn expire_workspace_seat(&self, seat: &LapsedSeat, now: i64) -> Result<Option<Vec<String>>, StoreError>;
+
     /// The caller gives up their own seat (F29). Needs no management right.
     /// The last maintainer seat an org member holds is not given up empty
     /// handed: the leaver names a successor, a seated org member who takes the
@@ -1366,6 +1411,10 @@ pub(crate) struct Tables {
     /// `user_id -> display name`, so a roster can be assembled without a
     /// second table the test double does not have.
     users: HashMap<String, String>,
+    /// F06: the end of each seat that has one, keyed like
+    /// `workspace_memberships`. A seat created anew clears its entry, so an
+    /// entry left by a removed seat never reaches a later one.
+    pub(crate) seat_expiry: HashMap<(String, String, String), i64>,
     invitations: HashMap<String, (String, Invitation)>,
     pub(crate) authorization_audit: Vec<AuthorizationAuditEvent>,
     /// ADR-0253 §2 and §4.
@@ -1453,14 +1502,25 @@ impl InMemoryStore {
         user_id: &str,
         role: WorkspaceRole,
     ) {
-        self.tables.write().workspace_memberships.insert(
-            (
-                org_id.to_owned(),
-                workspace_id.to_owned(),
-                user_id.to_owned(),
-            ),
-            role,
-        );
+        let key = (org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned());
+        let mut tables = self.tables.write();
+        tables.seat_expiry.remove(&key);
+        tables.workspace_memberships.insert(key, role);
+    }
+
+    /// A seat that ends at `expires_at` (F06).
+    pub fn add_workspace_member_until(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        role: WorkspaceRole,
+        expires_at: i64,
+    ) {
+        let key = (org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned());
+        let mut tables = self.tables.write();
+        tables.workspace_memberships.insert(key.clone(), role);
+        tables.seat_expiry.insert(key, expires_at);
     }
 
     pub fn add_workspace(&self, org_id: &str, workspace_id: &str, name: &str) {
@@ -1519,6 +1579,49 @@ async fn pg_authorize_workspace_mutation(
     let target_role = role(target)?;
     authorize_workspace_role_mutation(locked_org_role(&org_rows, actor)?, role(actor)?, target_role, requested)?;
     Ok(target_role)
+}
+
+/// The context the seat-expiry sweeper writes its rows under: nobody acted,
+/// the seat's end came (F06).
+pub(crate) fn seat_expiry_context(now: i64, seat: &LapsedSeat) -> AuthorizationContext {
+    AuthorizationContext {
+        actor_user_id: "system".into(),
+        reason: "workspace seat expired".into(),
+        request_id: format!("seat-expiry-{now}-{}-{}", seat.workspace_id, seat.user_id),
+        grant_id: None,
+        source: serde_json::json!({ "trigger": "seat-expiry" }),
+        now,
+    }
+}
+
+/// The audit row for a seat's end changing (`workspace.member.expiry`) or
+/// coming (`workspace.member.expired`), with both ends in `source`.
+fn seat_expiry_audit_event(
+    org_id: &str,
+    workspace_id: &str,
+    user_id: &str,
+    action: &str,
+    role: WorkspaceRole,
+    previous: Option<i64>,
+    next: Option<i64>,
+    context: AuthorizationContext,
+) -> AuthorizationAuditEvent {
+    let mut context = context;
+    if !context.source.is_object() {
+        context.source = serde_json::json!({});
+    }
+    context.source["previousExpiresAt"] = serde_json::json!(previous);
+    context.source["expiresAt"] = serde_json::json!(next);
+    let removed = action == "workspace.member.expired";
+    membership_audit_event(
+        org_id,
+        Some(workspace_id.to_owned()),
+        user_id,
+        action,
+        Some(role.as_str().to_owned()),
+        (!removed).then(|| role.as_str().to_owned()),
+        context,
+    )
 }
 
 /// One seat as a leave sees it: the holder's org role (None = guest) and
@@ -1853,9 +1956,10 @@ impl Store for InMemoryStore {
             .workspace_memberships
             .iter()
             .filter(|((org, _, member), _)| member == user_id && org == org_id)
-            .map(|((_, workspace, _), role)| WorkspaceMembershipRow {
-                workspace_id: workspace.clone(),
+            .map(|(key, role)| WorkspaceMembershipRow {
+                workspace_id: key.1.clone(),
                 role: *role,
+                expires_at: tables.seat_expiry.get(key).copied(),
             })
             .collect();
         workspaces.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
@@ -1891,13 +1995,14 @@ impl Store for InMemoryStore {
             .workspace_memberships
             .iter()
             .filter(|((org, workspace, _), _)| workspace == workspace_id && org == org_id)
-            .map(|((_, _, user), role)| WorkspaceMember {
-                user_id: user.clone(),
-                display_name: tables.users.get(user).cloned().unwrap_or_default(),
+            .map(|(key, role)| WorkspaceMember {
+                user_id: key.2.clone(),
+                display_name: tables.users.get(&key.2).cloned().unwrap_or_default(),
                 role: *role,
                 org_member: tables
                     .org_memberships
-                    .contains_key(&(org_id.to_owned(), user.clone())),
+                    .contains_key(&(org_id.to_owned(), key.2.clone())),
+                expires_at: tables.seat_expiry.get(key).copied(),
             })
             .collect();
         rows.sort_by(|left, right| left.user_id.cmp(&right.user_id));
@@ -1945,10 +2050,12 @@ impl Store for InMemoryStore {
             let workspace_name = tables.workspaces.get(&(org_id.to_owned(), workspace_id.clone()))
                 .map(|workspace| workspace.name.clone())
                 .unwrap_or_default();
+            let expires_at = tables.seat_expiry.get(&(org.clone(), workspace_id.clone(), user.clone())).copied();
             people.entry(user.clone()).or_insert_with(|| person(user)).seats.push(OrgRosterSeat {
                 workspace_id: workspace_id.clone(),
                 workspace_name,
                 role: *role,
+                expires_at,
             });
         }
         Ok(people.into_values().take(limit).map(|mut person| {
@@ -2151,7 +2258,14 @@ impl Store for InMemoryStore {
             }
             let key = (input.org_id.clone(), workspace_id.clone(), user_id.clone());
             let previous = tables.workspace_memberships.get(&key).copied();
-            let held = *tables.workspace_memberships.entry(key).or_insert(role);
+            let held = *tables.workspace_memberships.entry(key.clone()).or_insert(role);
+            // A new seat carries the invitation's end; a held one keeps its own.
+            if previous.is_none() {
+                match invitation.seat_expires_at {
+                    Some(at) => tables.seat_expiry.insert(key, at),
+                    None => tables.seat_expiry.remove(&key),
+                };
+            }
             (previous.map(|role| role.as_str().to_owned()), Some(held.as_str().to_owned()))
         } else {
             (None, None)
@@ -2519,7 +2633,10 @@ impl Store for InMemoryStore {
             workspace_id.to_owned(),
             user_id.to_owned(),
         );
-        let old = tables.workspace_memberships.insert(key, role);
+        let old = tables.workspace_memberships.insert(key.clone(), role);
+        if old.is_none() {
+            tables.seat_expiry.remove(&key);
+        }
         let lowered = old.is_some_and(|old| old.capability().permits(role.capability()) && old != role);
         if lowered {
             tables.standing.record(org_id, Some(user_id), Some(workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, context.now);
@@ -2573,6 +2690,62 @@ impl Store for InMemoryStore {
             context,
         ));
         Ok(affected)
+    }
+
+    async fn set_workspace_seat_expiry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        expires_at: Option<i64>,
+        context: AuthorizationContext,
+    ) -> Result<(), StoreError> {
+        let mut tables = self.tables.write();
+        let key = (org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned());
+        let actor_org = tables.org_memberships.get(&(org_id.to_owned(), context.actor_user_id.clone())).copied();
+        let actor_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), context.actor_user_id.clone())).copied();
+        let seat = tables.workspace_memberships.get(&key).copied();
+        authorize_workspace_role_mutation(actor_org, actor_workspace, seat, seat)?;
+        let seat = seat.ok_or(StoreError::NotFound)?;
+        let previous = match expires_at {
+            Some(at) => tables.seat_expiry.insert(key, at),
+            None => tables.seat_expiry.remove(&key),
+        };
+        tables.authorization_audit.push(seat_expiry_audit_event(
+            org_id, workspace_id, user_id, "workspace.member.expiry", seat, previous, expires_at, context,
+        ));
+        Ok(())
+    }
+
+    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
+        let tables = self.tables.read();
+        let mut lapsed: Vec<(i64, LapsedSeat)> = tables
+            .seat_expiry
+            .iter()
+            .filter(|(key, at)| **at <= now && tables.workspace_memberships.contains_key(*key))
+            .map(|((org_id, workspace_id, user_id), at)| {
+                (*at, LapsedSeat { org_id: org_id.clone(), workspace_id: workspace_id.clone(), user_id: user_id.clone() })
+            })
+            .collect();
+        lapsed.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| {
+            (&left.1.org_id, &left.1.workspace_id, &left.1.user_id).cmp(&(&right.1.org_id, &right.1.workspace_id, &right.1.user_id))
+        }));
+        Ok(lapsed.into_iter().take(limit).map(|(_, seat)| seat).collect())
+    }
+
+    async fn expire_workspace_seat(&self, seat: &LapsedSeat, now: i64) -> Result<Option<Vec<String>>, StoreError> {
+        let mut tables = self.tables.write();
+        let key = (seat.org_id.clone(), seat.workspace_id.clone(), seat.user_id.clone());
+        let Some(ends) = tables.seat_expiry.get(&key).copied().filter(|at| *at <= now) else { return Ok(None) };
+        let Some(role) = tables.workspace_memberships.remove(&key) else { return Ok(None) };
+        tables.seat_expiry.remove(&key);
+        let context = seat_expiry_context(now, seat);
+        tables.standing.record(&seat.org_id, Some(&seat.user_id), Some(&seat.workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, now);
+        let affected = crate::chat_store::memory_cleanup_standing(&mut tables, &seat.org_id, Some(&seat.workspace_id), &seat.user_id, false, &context);
+        tables.authorization_audit.push(seat_expiry_audit_event(
+            &seat.org_id, &seat.workspace_id, &seat.user_id, "workspace.member.expired", role, Some(ends), None, context,
+        ));
+        Ok(Some(affected))
     }
 
     async fn leave_workspace(
@@ -3433,6 +3606,11 @@ impl PgStore {
                 "../migrations/0026_permission_audit_fixes.sql"
             ))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0027_targeted_invitations_and_seat_expiry.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -3969,7 +4147,8 @@ async fn replace_run_artifacts(
 }
 
 const INVITATION_COLUMNS: &str = "id, org_id, workspace_id, org_role, workspace_role, \
-    created_by, expires_at, redeemed_at, redeemed_by, revoked_at, created_at";
+    created_by, expires_at, redeemed_at, redeemed_by, revoked_at, created_at, \
+    recipient_email, seat_expires_at";
 
 /// An org's invitation list is a record, not a feed: the cap keeps a busy
 /// org's history from turning one GET into a table scan.
@@ -3998,6 +4177,8 @@ fn invitation_from_row(row: &tokio_postgres::Row) -> Result<Invitation, StoreErr
         redeemed_by: row.get("redeemed_by"),
         revoked_at: row.get("revoked_at"),
         created_at: row.get("created_at"),
+        recipient_email: row.get("recipient_email"),
+        seat_expires_at: row.get("seat_expires_at"),
     })
 }
 
@@ -4364,7 +4545,7 @@ impl Store for PgStore {
         let transaction = self.scoped(&mut client, org_id).await?;
         let rows = transaction
             .query(
-                "SELECT workspace_id, role FROM workspace_memberships \
+                "SELECT workspace_id, role, expires_at FROM workspace_memberships \
                  WHERE org_id = $1 AND user_id = $2 ORDER BY workspace_id",
                 &[&org_id, &user_id],
             )
@@ -4377,6 +4558,7 @@ impl Store for PgStore {
                     workspace_id: row.get("workspace_id"),
                     role: WorkspaceRole::parse(&raw)
                         .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    expires_at: row.get("expires_at"),
                 })
             })
             .collect()
@@ -4424,7 +4606,7 @@ impl Store for PgStore {
         // for it N times is how a ten-person workspace becomes eleven queries.
         let rows = transaction
             .query(
-                "SELECT w.user_id, u.display_name, w.role, \
+                "SELECT w.user_id, u.display_name, w.role, w.expires_at, \
                         (o.user_id IS NOT NULL) AS org_member \
                  FROM workspace_memberships w \
                  JOIN users u ON u.id = w.user_id \
@@ -4445,6 +4627,7 @@ impl Store for PgStore {
                     role: WorkspaceRole::parse(&raw)
                         .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                     org_member: row.get("org_member"),
+                    expires_at: row.get("expires_at"),
                 })
             })
             .collect()
@@ -4492,7 +4675,8 @@ impl Store for PgStore {
                    ORDER BY user_id LIMIT $2 \
                  ) \
                  SELECT p.user_id, u.display_name, o.role AS org_role, \
-                        m.workspace_id, w.name AS workspace_name, m.role AS workspace_role \
+                        m.workspace_id, w.name AS workspace_name, m.role AS workspace_role, \
+                        m.expires_at AS seat_expires_at \
                  FROM people p \
                  JOIN users u ON u.id = p.user_id \
                  LEFT JOIN org_memberships o ON o.org_id = $1 AND o.user_id = p.user_id \
@@ -4519,6 +4703,7 @@ impl Store for PgStore {
                     workspace_id,
                     workspace_name: row.get::<_, Option<String>>("workspace_name").unwrap_or_default(),
                     role,
+                    expires_at: row.get("seat_expires_at"),
                 });
             }
         }
@@ -4558,8 +4743,8 @@ impl Store for PgStore {
             .execute(
                 "INSERT INTO organization_invitations \
                    (id, org_id, workspace_id, org_role, workspace_role, token_hash, created_by, \
-                    expires_at, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    expires_at, created_at, recipient_email, seat_expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 &[
                     &invitation.id,
                     &invitation.org_id,
@@ -4570,6 +4755,8 @@ impl Store for PgStore {
                     &invitation.created_by,
                     &invitation.expires_at,
                     &invitation.created_at,
+                    &invitation.recipient_email,
+                    &invitation.seat_expires_at,
                 ],
             )
             .await
@@ -4808,8 +4995,8 @@ impl Store for PgStore {
             transaction
                 .execute(
                     "INSERT INTO workspace_memberships \
-                       (org_id, workspace_id, user_id, role, created_at, updated_at) \
-                     VALUES ($1, $2, $3, $4, $5, $5) \
+                       (org_id, workspace_id, user_id, role, created_at, updated_at, expires_at) \
+                     VALUES ($1, $2, $3, $4, $5, $5, $6) \
                      ON CONFLICT (org_id, workspace_id, user_id) DO NOTHING",
                     &[
                         &input.org_id,
@@ -4817,6 +5004,7 @@ impl Store for PgStore {
                         &user_id,
                         &role.as_str(),
                         &input.now,
+                        &invitation.seat_expires_at,
                     ],
                 )
                 .await
@@ -5431,6 +5619,112 @@ impl Store for PgStore {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         Ok(affected)
+    }
+
+    async fn set_workspace_seat_expiry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        user_id: &str,
+        expires_at: Option<i64>,
+        context: AuthorizationContext,
+    ) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        // The same rule and lock order as any change to this seat; `None`
+        // judges it as the seat's own role, which is the rule a renewal needs.
+        let seat = pg_authorize_workspace_mutation(&transaction, org_id, workspace_id, &context.actor_user_id, user_id, None)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let previous: Option<i64> = transaction
+            .query_one(
+                "SELECT expires_at FROM workspace_memberships WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
+                &[&org_id, &workspace_id, &user_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+            .get("expires_at");
+        transaction
+            .execute(
+                "UPDATE workspace_memberships SET expires_at=$4, updated_at=$5 \
+                 WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
+                &[&org_id, &workspace_id, &user_id, &expires_at, &context.now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let event = seat_expiry_audit_event(
+            org_id, workspace_id, user_id, "workspace.member.expiry", seat, previous, expires_at, context,
+        );
+        insert_authorization_audit(&transaction, &event).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(())
+    }
+
+    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
+        let mut client = self.client().await?;
+        // The read-only finder policy of migration 0027: keys of seats with
+        // an end, across orgs. Each removal is a tenant-scoped transaction.
+        let transaction = self.settings_scoped(&mut client, &[("app.seat_expiry_sweep", "find")]).await?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = transaction
+            .query(
+                "SELECT org_id, workspace_id, user_id FROM workspace_memberships \
+                 WHERE expires_at IS NOT NULL AND expires_at <= $1 \
+                 ORDER BY expires_at, org_id, workspace_id, user_id LIMIT $2",
+                &[&now, &limit],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|row| LapsedSeat {
+                org_id: row.get("org_id"),
+                workspace_id: row.get("workspace_id"),
+                user_id: row.get("user_id"),
+            })
+            .collect())
+    }
+
+    async fn expire_workspace_seat(&self, seat: &LapsedSeat, now: i64) -> Result<Option<Vec<String>>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, &seat.org_id).await?;
+        // The membership lock order: barrier and the holder's org row first.
+        pg_lock_org_memberships(&transaction, &seat.org_id, &[seat.user_id.as_str()]).await?;
+        // Still lapsed under the lock: a renewal that won the race keeps it.
+        let Some(row) = transaction
+            .query_opt(
+                "DELETE FROM workspace_memberships \
+                 WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3 \
+                   AND expires_at IS NOT NULL AND expires_at <= $4 \
+                 RETURNING role, expires_at",
+                &[&seat.org_id, &seat.workspace_id, &seat.user_id, &now],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let role = WorkspaceRole::parse(&row.get::<_, String>("role"))
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let context = seat_expiry_context(now, seat);
+        crate::standing::pg_record(&transaction, &seat.org_id, Some(&seat.user_id), Some(&seat.workspace_id), crate::standing::StandingChangeKind::WorkspaceRemoved, now).await?;
+        let affected = crate::chat_store::pg_cleanup_standing(&transaction, &seat.org_id, Some(&seat.workspace_id), &seat.user_id, false, &context).await?;
+        let event = seat_expiry_audit_event(
+            &seat.org_id, &seat.workspace_id, &seat.user_id, "workspace.member.expired", role, row.get("expires_at"), None, context,
+        );
+        insert_authorization_audit(&transaction, &event).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(Some(affected))
     }
 
     async fn leave_workspace(
@@ -7429,6 +7723,8 @@ mod tests {
             redeemed_by: None,
             revoked_at: None,
             created_at,
+            recipient_email: None,
+            seat_expires_at: None,
         }
     }
 

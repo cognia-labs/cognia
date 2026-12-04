@@ -445,7 +445,8 @@
       "orgRoleChanged": "在工作区成员列表中更改了组织角色",
       "invitationRevoked": "在工作区成员列表中撤销",
       "ownershipTransferred": "从工作区成员列表转让所有权",
-      "left": "从工作区成员列表退出"
+      "left": "从工作区成员列表退出",
+      "seatRenewed": "从工作区成员列表更改了席位到期时间"
     },
     "toast": {
       "failed": "协作服务器拒绝了这次更改。",
@@ -455,7 +456,8 @@
       "orgRoleChanged": "组织角色已更新。",
       "invitationRevoked": "邀请已撤销。",
       "ownershipTransferred": "所有权已转让。",
-      "left": "你已退出该工作区。"
+      "left": "你已退出该工作区。",
+      "seatRenewed": "席位到期时间已更新。"
     },
     "inviteDialog": {
       "cancel": "取消",
@@ -463,9 +465,9 @@
       "copy": "复制令牌",
       "description": "生成一次性邀请令牌，对方在自己的登录界面兑换。",
       "done": "完成",
-      "expires": "有效期至 {date}",
+      "expires": "链接于 {date} 失效",
       "expiryDays": "{days} 天",
-      "expiryLabel": "有效期",
+      "expiryLabel": "链接有效期",
       "issuedHint": "通过你信任的渠道把令牌交给对方。令牌只显示一次，不会保存在本地。",
       "orgRole": {
         "admin": "管理员",
@@ -488,7 +490,16 @@
         "viewer": "只读"
       },
       "copyLink": "复制邀请链接",
-      "noWebOrigin": "此部署没有公布网页地址，所以没有可复制的链接。请直接分享令牌，它可以粘贴到登录界面。"
+      "noWebOrigin": "此部署没有公布网页地址，所以没有可复制的链接。请直接分享令牌，它可以粘贴到登录界面。",
+      "seatTermLabel": "席位期限",
+      "seatTermNone": "直到被移除",
+      "seatTermDays": "{days, plural, other {# 天}}",
+      "seatTermHint": "席位在邀请创建后经过这段时间到期，与链接有效期分开计算。可以在成员列表中续期。",
+      "seatEnds": "席位于 {date} 到期",
+      "recipientLabel": "接收人邮箱（可选）",
+      "recipientPlaceholder": "name@example.com",
+      "recipientHint": "只有登录邮箱已验证且与此一致的人才能接受。",
+      "recipientOnly": "只有 {email} 可以接受。"
     },
     "errors": {
       "forbidden": "协作服务器拒绝了这次更改：你当前的席位没有这个权限。",
@@ -497,7 +508,8 @@
       "notSignedIn": "请重新登录后再管理成员。",
       "server": "协作服务器返回：{message}",
       "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
-      "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。"
+      "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
+      "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。"
     },
     "orgRoleAria": "组织角色",
     "orgRole": {
@@ -522,7 +534,7 @@
       "scopeOrg": "组织，{role}",
       "scopeWorkspace": "工作区，{role}",
       "createdBy": "由 {who} 创建",
-      "expires": "{date} 过期",
+      "expires": "链接于 {date} 失效",
       "status": {
         "pending": "待接受",
         "redeemed": "已接受",
@@ -540,7 +552,9 @@
       "filterThisWorkspace": "本工作区",
       "filterWholeOrg": "整个组织",
       "filterMine": "我签发的",
-      "loadMore": "加载更早的邀请"
+      "loadMore": "加载更早的邀请",
+      "seatEnds": "席位于 {date} 到期",
+      "recipient": "· 仅限 {email}"
     },
     "audit": {
       "title": "成员变更",
@@ -568,7 +582,9 @@
         "orgOwnershipTransferred": "移交了组织所有权",
         "sessionBreakGlassRead": "以紧急访问读取了会话",
         "sessionBreakGlassRevoked": "结束了紧急访问",
-        "workspaceMemberLeft": "退出了工作区"
+        "workspaceMemberLeft": "退出了工作区",
+        "workspaceMemberExpiry": "更改了席位到期时间",
+        "workspaceMemberExpired": "席位已到期"
       },
       "whereOrg": "组织",
       "whereThisWorkspace": "本工作区",
@@ -621,6 +637,17 @@
       "successorPlaceholder": "选择一位成员",
       "noCandidates": "你持有最后一个维护者席位，而这里没有其他组织成员。请先让另一位组织成员加入此工作区，或联系组织管理员，然后再退出。",
       "confirm": "退出"
+    },
+    "seatEnds": "席位于 {date} 到期",
+    "renew": {
+      "action": "更改席位到期时间",
+      "title": "{name} 的席位何时到期？",
+      "currentEnd": "席位于 {date} 到期，到期后服务器会将其移除。",
+      "noEnd": "该席位没有到期时间。",
+      "termLabel": "新的到期时间",
+      "termDays": "{days, plural, other {从现在起 # 天}}",
+      "termNone": "不设到期",
+      "confirm": "保存"
     }
   },
   "activity": {

@@ -15,6 +15,7 @@ jest.mock("next-intl", () => ({
     t.has = () => true
     return t
   },
+  useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
@@ -33,7 +34,9 @@ function roster(overrides: Partial<CollabOrgRoster> = {}): CollabOrgRoster {
       {
         userId: "usr_gus",
         displayName: "Gus",
-        seats: [{ workspaceId: "proj_1", workspaceName: "Mercury", role: "viewer" }],
+        seats: [
+          { workspaceId: "proj_1", workspaceName: "Mercury", role: "viewer", expiresAt: 7_000 },
+        ],
         ownedConversations: 0,
       },
       {
@@ -114,6 +117,12 @@ describe("OrganizationPeopleSection", () => {
       "org-person-usr_gus",
     ])
     expect(within(cleo).getByText("seat:Mercury,role.maintainer")).toBeInTheDocument()
+    // F06: a seat's end rides on its badge.
+    expect(
+      within(screen.getByTestId("org-person-usr_gus")).getByText(
+        "seat:Mercury,role.viewer · seatEnds:date(7000)"
+      )
+    ).toBeInTheDocument()
     expect(screen.getByTestId("org-person-owned-usr_cleo")).toHaveTextContent(
       "ownedConversations:2"
     )

@@ -15,7 +15,13 @@ jest.mock("next-intl", () => ({
   }),
 }))
 
-import { WorkspaceInviteDialog, type WorkspaceInviteDialogProps } from "./workspace-invite-dialog"
+import userEvent from "@testing-library/user-event"
+
+import {
+  WorkspaceInviteDialog,
+  seatTermsFor,
+  type WorkspaceInviteDialogProps,
+} from "./workspace-invite-dialog"
 
 function adminStub(overrides: Partial<WorkspaceInviteDialogProps["admin"]> = {}) {
   return {
@@ -69,6 +75,54 @@ describe("WorkspaceInviteDialog", () => {
     expect(screen.getByTestId("workspace-invite-issued")).toHaveTextContent(
       `expires(date(${Date.UTC(2030, 0, 1)}/medium/short))`
     )
+  })
+
+  it("offers only seat terms longer than the link", () => {
+    expect(seatTermsFor(1)).toEqual([7, 30, 90, 180])
+    expect(seatTermsFor(7)).toEqual([30, 90, 180])
+    expect(seatTermsFor(30)).toEqual([90, 180])
+  })
+
+  it("binds a recipient and a seat term, and says both once issued (F06)", async () => {
+    const seatEnd = Date.UTC(2030, 1, 1)
+    const admin = adminStub({
+      inviteToWorkspace: jest.fn(async () => ({
+        id: "inv_1",
+        orgId: "org_acme",
+        workspaceId: "proj_1",
+        workspaceRole: "member" as const,
+        createdBy: "usr_ada",
+        expiresAt: Date.UTC(2030, 0, 1),
+        createdAt: 1,
+        token: "one-time-token",
+        recipientEmail: "x@y.org",
+        seatExpiresAt: seatEnd,
+      })),
+    })
+    const user = userEvent.setup()
+    render(<WorkspaceInviteDialog open onOpenChange={() => {}} admin={admin} />)
+    await user.click(screen.getByTestId("workspace-invite-seat-term"))
+    await user.click(await screen.findByRole("option", { name: "seatTermDays(30)" }))
+    fireEvent.change(screen.getByTestId("workspace-invite-recipient-input"), {
+      target: { value: " x@y.org " },
+    })
+    fireEvent.change(screen.getByTestId("workspace-invite-reason"), {
+      target: { value: "contractor" },
+    })
+    fireEvent.click(screen.getByTestId("workspace-invite-submit"))
+    expect(await screen.findByTestId("workspace-invite-seat-end")).toHaveTextContent(
+      `seatEnds(date(${seatEnd}/medium/undefined))`
+    )
+    expect(screen.getByTestId("workspace-invite-recipient")).toHaveTextContent(
+      "recipientOnly(x@y.org)"
+    )
+    expect(admin.inviteToWorkspace).toHaveBeenCalledWith({
+      role: "member",
+      reason: "contractor",
+      expiresInDays: 7,
+      recipientEmail: "x@y.org",
+      seatExpiresInDays: 30,
+    })
   })
 
   /** A long form on a short window scrolls inside the dialog instead of off-screen. */

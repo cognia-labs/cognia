@@ -441,6 +441,8 @@ async fn main() -> anyhow::Result<()> {
         .with_internal_service_credential_scopes(service_scopes)
         .with_internal_service_credential(service_hashes);
 
+    // F06: seats past their end go, as a removal would take them.
+    let _seat_expiry = cognia_collab_server::seat_expiry::spawn_seat_expiry_sweeper(state.clone());
     // ADR-0253 §2: rows past retention go; a Host behind them resyncs.
     let _retention = cognia_collab_server::standing::spawn_retention(state.clone());
     // ADR-0262 §4: abandoned uploads, orphans and expired bytes go.

@@ -41,9 +41,10 @@
  */
 
 import { useMemo, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import Link from "next/link"
 import {
+  CalendarClockIcon,
   CrownIcon,
   LogOutIcon,
   UserMinusIcon,
@@ -94,6 +95,7 @@ import {
 } from "@/hooks/workspace/use-membership-admin"
 
 import { LeaveWorkspaceDialog } from "./leave-workspace-dialog"
+import { RenewSeatDialog, type RenewSeatTarget } from "./renew-seat-dialog"
 import { WorkspaceInviteDialog } from "./workspace-invite-dialog"
 import { WorkspaceInvitations } from "./workspace-invitations"
 import { WorkspaceMembershipAudit } from "./workspace-membership-audit"
@@ -132,6 +134,8 @@ export interface WorkspaceMembersProps {
 export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersProps) {
   const t = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
+  const format = useFormatter()
+  const [renewTarget, setRenewTarget] = useState<RenewSeatTarget | null>(null)
   // Removing someone, and above all offboarding them from the organization,
   // took one tap on a 24px icon with no second chance. Both now name the
   // person and what they lose before anything is sent.
@@ -254,6 +258,16 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
       await admin.transferOwnership({ ...input, reason: t("reason.ownershipTransferred") })
       toast.success(t("toast.ownershipTransferred"))
       setTransferTarget(null)
+      wrote()
+    } catch (cause) {
+      toast.error(t("toast.failed"), { description: explain(cause) })
+    }
+  }
+  const renew = async (userId: string, expiresAt: number | null) => {
+    try {
+      await admin.renewWorkspaceSeat({ userId, expiresAt, reason: t("reason.seatRenewed") })
+      toast.success(t("toast.seatRenewed"))
+      setRenewTarget(null)
       wrote()
     } catch (cause) {
       toast.error(t("toast.failed"), { description: explain(cause) })
@@ -409,6 +423,19 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                       {t("guest")}
                     </Badge>
                   ) : null}
+                  {entry.membership.expiresAt ? (
+                    <Badge
+                      variant="outline"
+                      className="font-normal"
+                      data-testid={`workspace-member-seat-end-${entry.membership.userId}`}
+                    >
+                      {t("seatEnds", {
+                        date: format.dateTime(new Date(entry.membership.expiresAt), {
+                          dateStyle: "medium",
+                        }),
+                      })}
+                    </Badge>
+                  ) : null}
                   <span className="ml-auto flex shrink-0 items-center gap-1">
                     {seat.roles.length > 1 && seat.roles.includes(entry.membership.role) ? (
                       <Select
@@ -463,6 +490,28 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                           ))}
                         </SelectContent>
                       </Select>
+                    ) : null}
+                    {seat.mayRemove ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-6"
+                        disabled={admin.busy}
+                        title={t("renew.action")}
+                        aria-label={t("renew.action")}
+                        onClick={() =>
+                          setRenewTarget({
+                            userId: entry.membership.userId,
+                            name: entry.user?.displayName ?? entry.membership.userId,
+                            ...(entry.membership.expiresAt
+                              ? { expiresAt: entry.membership.expiresAt }
+                              : {}),
+                          })
+                        }
+                        data-testid={`workspace-member-renew-${entry.membership.userId}`}
+                      >
+                        <CalendarClockIcon aria-hidden className="size-3.5" />
+                      </Button>
                     ) : null}
                     {seat.mayRemove ? (
                       <Button
@@ -605,6 +654,14 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
         />
         <WorkspaceMembershipAudit admin={admin} reloadKey={writes} />
       </div>
+      <RenewSeatDialog
+        target={renewTarget}
+        busy={admin.busy}
+        onCancel={() => setRenewTarget(null)}
+        onConfirm={(expiresAt) => {
+          if (renewTarget) void renew(renewTarget.userId, expiresAt)
+        }}
+      />
       <LeaveWorkspaceDialog
         open={leaveOpen}
         roster={roster}

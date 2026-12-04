@@ -142,6 +142,11 @@ export interface WorkspaceMembership {
   orgId: string
   userId: string
   role: WorkspaceRole
+  /**
+   * When the seat ends (F06), as the server last said; absent for a seat
+   * without an end. The server removes it once the end has passed.
+   */
+  expiresAt?: number
   createdAt: number
   updatedAt: number
 }

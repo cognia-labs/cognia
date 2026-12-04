@@ -1566,6 +1566,7 @@
       "error": {
         "callbackMalformed": "That is not a callback address or code.",
         "generic": "Sign-in did not complete: {message}",
+        "invitationRecipient": "This invitation is for a different person: it can only be accepted by someone signed in with the verified email it names. Sign in with that account, or ask for a new invitation.",
         "noCollaborationService": "The deployment announces no collaboration service, so there is no organization to join.",
         "notInvited": "The server refused: that token is not a valid invitation.",
         "profileBoundToAnother": "This profile already belongs to {name}. Sign out there first.",
@@ -77817,6 +77818,8 @@
           "sessionOwnershipSucceeded": "Conversation ownership passed on",
           "sessionOwnershipVacated": "Conversation left without an owner",
           "workspaceMemberChanged": "Workspace role set",
+          "workspaceMemberExpired": "Seat expired",
+          "workspaceMemberExpiry": "Seat end changed",
           "workspaceMemberLeft": "Left workspace",
           "workspaceMemberRemoved": "Removed from workspace"
         },
@@ -77863,6 +77866,7 @@
         "noWorkspace": "No workspace is selected.",
         "notAvailable": "The collaboration plane is not available on this profile.",
         "notSignedIn": "Sign in again to manage members.",
+        "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
         "server": "The collaboration server answered: {message}",
         "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization."
       },
@@ -77870,7 +77874,7 @@
       "invitations": {
         "createdBy": "by {who}",
         "empty": "No invitations match these filters.",
-        "expires": "Expires {date}",
+        "expires": "Link expires {date}",
         "failed": "Could not load invitations.",
         "filterAll": "All states",
         "filterMine": "Issued by me",
@@ -77881,10 +77885,12 @@
         "hide": "Hide invitations",
         "loadMore": "Load older invitations",
         "loading": "Loading invitations",
+        "recipient": "· for {email}",
         "reload": "Reload",
         "revoke": "Revoke",
         "scopeOrg": "Organization, {role}",
         "scopeWorkspace": "Workspace, {role}",
+        "seatEnds": "Seat ends {date}",
         "show": "Show invitations",
         "status": {
           "expired": "Expired",
@@ -77905,9 +77911,9 @@
         "copyLink": "Copy invitation link",
         "description": "Mint a one-time invitation token. The person redeems it from their own sign-in screen.",
         "done": "Done",
-        "expires": "Expires {date}",
+        "expires": "Link expires {date}",
         "expiryDays": "{days, plural, =1 {1 day} other {# days}}",
-        "expiryLabel": "Valid for",
+        "expiryLabel": "Link valid for",
         "issuedHint": "Share this token with the person over a channel you trust. It is shown once and not stored here.",
         "noWebOrigin": "This deployment announces no web address, so there is no link to copy. Share the token: it can be pasted on the sign-in screen.",
         "orgRole": {
@@ -77919,10 +77925,19 @@
         "reasonLabel": "Reason",
         "reasonPlaceholder": "Why this person is joining",
         "reasonRequired": "Give a reason. It goes into the audit log.",
+        "recipientHint": "Only the person whose verified sign-in email this is can accept it.",
+        "recipientLabel": "Recipient email (optional)",
+        "recipientOnly": "Only {email} can accept it.",
+        "recipientPlaceholder": "name@example.com",
         "roleLabel": "Role",
         "scopeLabel": "Invite to",
         "scopeOrg": "The whole organization",
         "scopeWorkspace": "This workspace only",
+        "seatEnds": "Seat ends {date}",
+        "seatTermDays": "{days, plural, one {# day} other {# days}}",
+        "seatTermHint": "The seat ends this long after the invitation is created, separately from the link. It can be renewed from the roster.",
+        "seatTermLabel": "Seat lasts",
+        "seatTermNone": "Until removed",
         "submit": "Create invitation",
         "title": "Invite someone",
         "workspaceRole": {
@@ -77972,9 +77987,20 @@
         "orgRoleChanged": "Organization role changed in the workspace roster",
         "ownershipTransferred": "Ownership transferred from the workspace roster",
         "removed": "Removed from the workspace roster",
-        "roleChanged": "Role changed in the workspace roster"
+        "roleChanged": "Role changed in the workspace roster",
+        "seatRenewed": "Seat end changed from the workspace roster"
       },
       "remove": "Remove from workspace",
+      "renew": {
+        "action": "Change when the seat ends",
+        "confirm": "Save",
+        "currentEnd": "The seat ends {date}. The server removes it once that passes.",
+        "noEnd": "The seat has no end.",
+        "termDays": "{days, plural, one {# day} other {# days}} from now",
+        "termLabel": "New end",
+        "termNone": "No end",
+        "title": "When does {name}'s seat end?"
+      },
       "role": {
         "maintainer": "Maintainer",
         "member": "Member",
@@ -77982,6 +78008,7 @@
       },
       "roleAria": "Workspace role",
       "roleFilterAria": "Filter members by role",
+      "seatEnds": "Seat ends {date}",
       "sessionRole": {
         "maintainer": "Maintainer",
         "member": "Member",
@@ -77999,7 +78026,8 @@
         "orgRoleChanged": "Organization role updated.",
         "ownershipTransferred": "Ownership transferred.",
         "removed": "Removed from the workspace.",
-        "roleChanged": "Role updated."
+        "roleChanged": "Role updated.",
+        "seatRenewed": "Seat end updated."
       },
       "transfer": {
         "action": "Transfer ownership",

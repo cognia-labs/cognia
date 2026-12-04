@@ -472,6 +472,25 @@ describe("CloudSignInGate", () => {
     expect(screen.queryByTestId("app")).not.toBeInTheDocument()
   })
 
+  it("says a targeted invitation is for someone else's verified email (F06)", async () => {
+    const d = deps({
+      settle: jest.fn(async () => ({ outcome: "unaffiliated" as const })),
+      redeem: jest.fn(async () => {
+        throw new CollabError(409, "recipient_mismatch", "recipient_mismatch")
+      }),
+    })
+    renderGate(d)
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-logto"))
+    await screen.findByTestId("cloud-sign-in-unaffiliated")
+    fireEvent.change(screen.getByTestId("cloud-sign-in-token"), {
+      target: { value: "Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg" },
+    })
+    fireEvent.click(screen.getByTestId("cloud-sign-in-redeem-submit"))
+    expect(await screen.findByTestId("cloud-sign-in-error")).toHaveTextContent(
+      "error.invitationRecipient"
+    )
+  })
+
   /** The local profile works without the cloud. The choice is kept for the tab. */
   it("lets the person continue offline and remembers it for the tab", async () => {
     renderGate(deps())

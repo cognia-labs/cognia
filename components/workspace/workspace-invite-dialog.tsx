@@ -85,6 +85,13 @@ export function invitationLink(
 }
 
 const EXPIRY_DAYS = [1, 7, 30] as const
+/** F06: how long a seat lasts; each choice must outlast the link. */
+export const SEAT_TERM_DAYS = [7, 30, 90, 180] as const
+
+/** The seat terms on offer for a link that lasts `linkDays`. */
+export function seatTermsFor(linkDays: number): number[] {
+  return SEAT_TERM_DAYS.filter((days) => days > linkDays)
+}
 
 export interface WorkspaceInviteDialogProps {
   open: boolean
@@ -139,6 +146,9 @@ function InviteForm({
   const [orgRole, setOrgRole] = useState<OrgRole>("member")
   const [expiresInDays, setExpiresInDays] = useState<(typeof EXPIRY_DAYS)[number]>(7)
   const [reason, setReason] = useState("")
+  const [recipientEmail, setRecipientEmail] = useState("")
+  const [seatDays, setSeatDays] = useState<number | null>(null)
+  const recipientId = useId()
   const [issued, setIssued] = useState<IssuedCollabInvitation | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { copied, isCopying, copy } = useCopy({ scope: "collaboration invitation" })
@@ -148,6 +158,9 @@ function InviteForm({
     () => loadCollabConnection(getActiveAccountId())?.webOrigin ?? null
   )
   const link = issued ? invitationLink(issued.token, webOrigin) : null
+  // A term the link now outlasts is no term: it falls back to no end.
+  const seatTerm = seatDays !== null && seatDays > expiresInDays ? seatDays : null
+  const recipient = recipientEmail.trim()
 
   const submit = async () => {
     setError(null)
@@ -158,11 +171,18 @@ function InviteForm({
     try {
       const result =
         scope === "org"
-          ? await admin.inviteToOrg({ role: orgRole, reason: reason.trim(), expiresInDays })
+          ? await admin.inviteToOrg({
+              role: orgRole,
+              reason: reason.trim(),
+              expiresInDays,
+              ...(recipient ? { recipientEmail: recipient } : {}),
+            })
           : await admin.inviteToWorkspace({
               role: workspaceRole,
               reason: reason.trim(),
               expiresInDays,
+              ...(recipient ? { recipientEmail: recipient } : {}),
+              ...(seatTerm !== null ? { seatExpiresInDays: seatTerm } : {}),
             })
       setIssued(result)
       onIssued?.(result)
@@ -200,6 +220,18 @@ function InviteForm({
               }),
             })}
           </p>
+          {issued.seatExpiresAt ? (
+            <p className="text-xs text-muted-foreground" data-testid="workspace-invite-seat-end">
+              {t("seatEnds", {
+                date: format.dateTime(new Date(issued.seatExpiresAt), { dateStyle: "medium" }),
+              })}
+            </p>
+          ) : null}
+          {issued.recipientEmail ? (
+            <p className="text-xs text-muted-foreground" data-testid="workspace-invite-recipient">
+              {t("recipientOnly", { email: issued.recipientEmail })}
+            </p>
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -323,6 +355,45 @@ function InviteForm({
                 ))}
               </SelectContent>
             </Select>
+          </div>
+
+          {scope === "workspace" ? (
+            <div className="flex flex-col gap-1.5">
+              <Label>{t("seatTermLabel")}</Label>
+              <Select
+                value={seatTerm === null ? "none" : String(seatTerm)}
+                onValueChange={(value) => setSeatDays(value === "none" ? null : Number(value))}
+              >
+                <SelectTrigger
+                  aria-label={t("seatTermLabel")}
+                  data-testid="workspace-invite-seat-term"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t("seatTermNone")}</SelectItem>
+                  {seatTermsFor(expiresInDays).map((days) => (
+                    <SelectItem key={days} value={String(days)}>
+                      {t("seatTermDays", { days })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">{t("seatTermHint")}</p>
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={recipientId}>{t("recipientLabel")}</Label>
+            <Input
+              id={recipientId}
+              type="email"
+              value={recipientEmail}
+              placeholder={t("recipientPlaceholder")}
+              onChange={(event) => setRecipientEmail(event.target.value)}
+              data-testid="workspace-invite-recipient-input"
+            />
+            <p className="text-xs text-muted-foreground">{t("recipientHint")}</p>
           </div>
 
           <div className="flex flex-col gap-1.5">

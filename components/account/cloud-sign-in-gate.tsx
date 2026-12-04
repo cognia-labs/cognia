@@ -253,6 +253,10 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         if (cause.code === "reauth-required") return t("error.reauthRequired")
         if (cause.code === "no-collaboration-service") return t("error.noCollaborationService")
       }
+      // F06: a targeted invitation names somebody else's verified email.
+      if (cause instanceof CollabError && cause.reason === "recipient_mismatch") {
+        return t("error.invitationRecipient")
+      }
       if (cause instanceof CollabError && (cause.status === 403 || cause.status === 404)) {
         return t("error.notInvited")
       }

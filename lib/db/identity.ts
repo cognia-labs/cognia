@@ -109,6 +109,8 @@ export interface PutWorkspaceMembershipInput {
   orgId: string
   userId: string
   role: WorkspaceRole
+  /** When the seat ends (F06); omitted for a seat without an end. */
+  expiresAt?: number
   now?: number
 }
 
@@ -125,6 +127,7 @@ export async function putWorkspaceMembership(
     orgId: input.orgId,
     userId: input.userId,
     role: input.role,
+    ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   }
@@ -393,6 +396,8 @@ export interface RosterMemberInput {
   role: WorkspaceRole
   /** Whether the server says this person also belongs to the owning Org. */
   orgMember: boolean
+  /** When the seat ends (F06). */
+  expiresAt?: number
 }
 
 /**
@@ -440,6 +445,7 @@ export async function replaceWorkspaceRoster(input: {
       orgId: input.orgId,
       userId: member.userId,
       role: member.role,
+      ...(member.expiresAt !== undefined ? { expiresAt: member.expiresAt } : {}),
       now,
     })
     if (member.orgMember) {

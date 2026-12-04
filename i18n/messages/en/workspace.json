@@ -445,7 +445,8 @@
       "orgRoleChanged": "Organization role changed in the workspace roster",
       "invitationRevoked": "Revoked from the workspace roster",
       "ownershipTransferred": "Ownership transferred from the workspace roster",
-      "left": "Left the workspace from the roster"
+      "left": "Left the workspace from the roster",
+      "seatRenewed": "Seat end changed from the workspace roster"
     },
     "toast": {
       "failed": "The collaboration server refused that change.",
@@ -455,7 +456,8 @@
       "orgRoleChanged": "Organization role updated.",
       "invitationRevoked": "Invitation revoked.",
       "ownershipTransferred": "Ownership transferred.",
-      "left": "You left the workspace."
+      "left": "You left the workspace.",
+      "seatRenewed": "Seat end updated."
     },
     "inviteDialog": {
       "cancel": "Cancel",
@@ -463,9 +465,9 @@
       "copy": "Copy token",
       "description": "Mint a one-time invitation token. The person redeems it from their own sign-in screen.",
       "done": "Done",
-      "expires": "Expires {date}",
+      "expires": "Link expires {date}",
       "expiryDays": "{days, plural, =1 {1 day} other {# days}}",
-      "expiryLabel": "Valid for",
+      "expiryLabel": "Link valid for",
       "issuedHint": "Share this token with the person over a channel you trust. It is shown once and not stored here.",
       "orgRole": {
         "admin": "Admin",
@@ -488,7 +490,16 @@
         "viewer": "Viewer"
       },
       "copyLink": "Copy invitation link",
-      "noWebOrigin": "This deployment announces no web address, so there is no link to copy. Share the token: it can be pasted on the sign-in screen."
+      "noWebOrigin": "This deployment announces no web address, so there is no link to copy. Share the token: it can be pasted on the sign-in screen.",
+      "seatTermLabel": "Seat lasts",
+      "seatTermNone": "Until removed",
+      "seatTermDays": "{days, plural, one {# day} other {# days}}",
+      "seatTermHint": "The seat ends this long after the invitation is created, separately from the link. It can be renewed from the roster.",
+      "seatEnds": "Seat ends {date}",
+      "recipientLabel": "Recipient email (optional)",
+      "recipientPlaceholder": "name@example.com",
+      "recipientHint": "Only the person whose verified sign-in email this is can accept it.",
+      "recipientOnly": "Only {email} can accept it."
     },
     "errors": {
       "forbidden": "The collaboration server refused: your seat does not allow that change.",
@@ -497,7 +508,8 @@
       "notSignedIn": "Sign in again to manage members.",
       "server": "The collaboration server answered: {message}",
       "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
-      "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization."
+      "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
+      "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty."
     },
     "orgRoleAria": "Organization role",
     "orgRole": {
@@ -522,7 +534,7 @@
       "scopeOrg": "Organization, {role}",
       "scopeWorkspace": "Workspace, {role}",
       "createdBy": "by {who}",
-      "expires": "Expires {date}",
+      "expires": "Link expires {date}",
       "status": {
         "pending": "Pending",
         "redeemed": "Redeemed",
@@ -540,7 +552,9 @@
       "filterThisWorkspace": "This workspace",
       "filterWholeOrg": "Whole organization",
       "filterMine": "Issued by me",
-      "loadMore": "Load older invitations"
+      "loadMore": "Load older invitations",
+      "seatEnds": "Seat ends {date}",
+      "recipient": "· for {email}"
     },
     "audit": {
       "title": "Membership changes",
@@ -568,7 +582,9 @@
         "orgOwnershipTransferred": "Organization ownership transferred",
         "sessionBreakGlassRead": "Conversation read with emergency access",
         "sessionBreakGlassRevoked": "Emergency access ended",
-        "workspaceMemberLeft": "Left workspace"
+        "workspaceMemberLeft": "Left workspace",
+        "workspaceMemberExpiry": "Seat end changed",
+        "workspaceMemberExpired": "Seat expired"
       },
       "whereOrg": "Organization",
       "whereThisWorkspace": "This workspace",
@@ -621,6 +637,17 @@
       "successorPlaceholder": "Choose a member",
       "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
       "confirm": "Leave"
+    },
+    "seatEnds": "Seat ends {date}",
+    "renew": {
+      "action": "Change when the seat ends",
+      "title": "When does {name}'s seat end?",
+      "currentEnd": "The seat ends {date}. The server removes it once that passes.",
+      "noEnd": "The seat has no end.",
+      "termLabel": "New end",
+      "termDays": "{days, plural, one {# day} other {# days}} from now",
+      "termNone": "No end",
+      "confirm": "Save"
     }
   },
   "activity": {

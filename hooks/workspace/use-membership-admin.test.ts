@@ -39,6 +39,7 @@ function stubClient() {
     setWorkspaceMember: jest.fn(async () => undefined),
     removeWorkspaceMember: jest.fn(async () => undefined),
     leaveWorkspace: jest.fn(async () => undefined),
+    setWorkspaceSeatExpiry: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
@@ -355,6 +356,23 @@ describe("useMembershipAdmin", () => {
     expect(refresh).toHaveBeenCalledWith("acct_a")
   })
 
+  it("renews a seat in the workspace it was opened for (F06)", async () => {
+    const client = stubClient()
+    const { result } = render(WORKSPACE, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+      refresh: async () => null,
+    })
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    await act(async () => {
+      await result.current.renewWorkspaceSeat({ userId: "usr_gus", expiresAt: null, reason: "r" })
+    })
+    expect(client.setWorkspaceSeatExpiry).toHaveBeenCalledWith(ORG, WORKSPACE, "usr_gus", {
+      expiresAt: null,
+      reason: "r",
+    })
+  })
+
   it("resolves the context again after the profile switches org", async () => {
     const client = stubClient()
     const resolveContext = jest.fn(async () => contextFor(client))
@@ -489,6 +507,14 @@ describe("membershipFailureMessage", () => {
         reason: "successor_ineligible",
       })
     ).toEqual({ key: "errors.successorIneligible" })
+    expect(
+      membershipFailureMessage({
+        kind: "refused",
+        status: 409,
+        message: "recipient_unverifiable",
+        reason: "recipient_unverifiable",
+      })
+    ).toEqual({ key: "errors.recipientUnverifiable" })
     expect(membershipFailureMessage({ kind: "failed", message: "boom" })).toEqual({
       key: "errors.server",
       values: { message: "boom" },
