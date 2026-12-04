@@ -1,6 +1,7 @@
 /** Build-time identity and semantic admission shared by producer and Host. */
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import { createRequire, isBuiltin } from "node:module"
 import path from "node:path"
 import { createPluginCompilerContract } from "./plugin-compiler-contract.mjs"
 import { assertSetRelativePath, BUILTIN_CHUNK_URL_PREFIX } from "./plugin-artifact-format.mjs"
@@ -58,6 +59,105 @@ export function readProductProfile(root) {
   return profile
 }
 
+/** The workspace packages the authoring kit distributes. */
+const AUTHORING_PACKAGES = ["packages/plugin-sdk", "packages/plugin-ui", "packages/github-bot-kit"]
+/** The style and compiler toolchain every plugin chunk and stylesheet is built with. */
+const AUTHORING_TOOLCHAIN = ["esbuild", "tailwindcss", "@tailwindcss/postcss"]
+const RUNTIME_GROUPS = ["dependencies", "peerDependencies", "optionalDependencies"]
+const IMPORT_GROUPS = [...RUNTIME_GROUPS, "devDependencies"]
+const packageNameOf = (specifier) =>
+  specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0]
+
+/**
+ * The versions the Host lock resolves for every registry package the kit and
+ * the sets built against it can depend on, as name → version (several
+ * versions space-separated):
+ * - every runtime dependency in the workspace closure of the kit packages;
+ * - every package the hashed authoring sources import, from the importing
+ *   package's lock entry or else the root's, as Node would resolve it;
+ * - the style and compiler toolchain, and the packages behind the runtime
+ *   shared modules, from the root.
+ * The rest of the lock (sidecar, mobile, docs and other dependencies) is not
+ * part of the kit's ABI, so a change there no longer invalidates the pin.
+ */
+export function readAuthoringDependencies(root, { sourceFiles, sharedModules }) {
+  const require = createRequire(import.meta.url)
+  const { parse } = require("yaml")
+  const ts = require("typescript")
+  const lock = parse(fs.readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8")) ?? {}
+  const importers = lock.importers ?? {}
+  const resolved = (importer, name, groups) => {
+    for (const group of groups) {
+      const version = importers[importer]?.[group]?.[name]?.version
+      if (version !== undefined) return String(version)
+    }
+  }
+  const versions = new Map()
+  const add = (name, version) => {
+    if (!versions.has(name)) versions.set(name, new Set())
+    versions.get(name).add(version.replace(/\(.*$/, ""))
+  }
+  const visited = new Set()
+  const visit = (importer) => {
+    if (visited.has(importer)) return
+    visited.add(importer)
+    const entry = importers[importer]
+    if (!entry) fail(`the Host lock has no importer ${importer}`)
+    for (const group of RUNTIME_GROUPS)
+      for (const [name, { version }] of Object.entries(entry[group] ?? {})) {
+        const value = String(version)
+        if (value.startsWith("link:"))
+          visit(path.posix.normalize(path.posix.join(importer, value.slice("link:".length))))
+        else add(name, value)
+      }
+  }
+  for (const importer of AUTHORING_PACKAGES) visit(importer)
+  for (const file of sourceFiles) {
+    if (!/\.[cm]?tsx?$/.test(file)) continue
+    const { importedFiles } = ts.preProcessFile(fs.readFileSync(path.join(root, file), "utf8"), true, true)
+    for (const { fileName } of importedFiles) {
+      if (/^(?:\.|@\/|@cognia\/)/.test(fileName) || isBuiltin(fileName)) continue
+      const name = packageNameOf(fileName)
+      const owner = /^packages\/[^/]+/.exec(file)?.[0]
+      const version = (owner && resolved(owner, name, IMPORT_GROUPS)) ?? resolved(".", name, IMPORT_GROUPS)
+      if (version === undefined)
+        fail(`authoring source ${file} imports ${name}, which the Host lock does not resolve`)
+      if (!version.startsWith("link:")) add(name, version)
+    }
+  }
+  const rootPackages = [
+    ...AUTHORING_TOOLCHAIN,
+    ...sharedModules.filter((specifier) => !specifier.startsWith("@cognia/")).map(packageNameOf),
+  ]
+  for (const name of rootPackages) {
+    const version = resolved(".", name, IMPORT_GROUPS)
+    if (version === undefined) fail(`the Host lock does not resolve ${name}`)
+    add(name, version)
+  }
+  return Object.fromEntries(
+    [...versions]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, set]) => [name, [...set].sort().join(" ")])
+  )
+}
+
+/** What differs between two authoring identities, for an admission error. */
+export function describeAuthoringDifference(actual, expected) {
+  const changes = []
+  for (const key of [...new Set([...Object.keys(actual ?? {}), ...Object.keys(expected ?? {})])].sort()) {
+    if (canonicalJson(actual?.[key]) === canonicalJson(expected?.[key])) continue
+    if (key !== "dependencies" || !actual?.[key] || !expected?.[key]) {
+      changes.push(key)
+      continue
+    }
+    for (const name of [...new Set([...Object.keys(actual[key]), ...Object.keys(expected[key])])].sort()) {
+      const [was, now] = [actual[key][name], expected[key][name]]
+      if (was !== now) changes.push(`${name} ${was ?? "(none)"} → ${now ?? "(none)"}`)
+    }
+  }
+  return changes.join(", ")
+}
+
 export function readHostAuthoringAbi(root) {
   const sdk = read(root, "packages/plugin-sdk/package.json")
   const ui = read(root, "packages/plugin-ui/package.json")
@@ -95,6 +195,33 @@ export function readHostAuthoringAbi(root) {
             ? [relative]
             : []
       })
+  const sdkFiles = [
+    ...sourceFiles("packages/plugin-sdk/src"),
+    // The packed SDK vendors contract declarations even when SDK entrypoints stay unchanged.
+    ...sourceFiles("packages/plugin-contract/src"),
+    ...sourceFiles("types/plugin"),
+    ...pythonSdkFiles("plugin-sdk/python/src"),
+    "packages/plugin-sdk/package.json",
+    "packages/plugin-contract/package.json",
+    "plugin-sdk/python/pyproject.toml",
+  ]
+  const uiFiles = [...sourceFiles("packages/plugin-ui/src"), "packages/plugin-ui/package.json"]
+  const githubKitFiles = [
+    ...sourceFiles("packages/github-bot-kit/src"),
+    "packages/github-bot-kit/package.json",
+    "packages/github-bot-kit/tsup.config.ts",
+  ]
+  const sharedModules = [
+    "react",
+    "react/jsx-runtime",
+    "react/jsx-dev-runtime",
+    "@cognia/plugin-sdk",
+    "@cognia/plugin-ui",
+    "lucide-react",
+    ...Object.keys(sdk.exports)
+      .filter((entry) => entry !== "." && entry !== "./package.json")
+      .map((entry) => `@cognia/plugin-sdk/${entry.slice(2)}`),
+  ]
   const identity = {
     sdkVersion: sdk.version,
     uiVersion: ui.version,
@@ -107,37 +234,14 @@ export function readHostAuthoringAbi(root) {
     styleContractSha256: hashFiles(["app/globals.css", "lib/plugin/styles/plugin-stylesheet.ts"]),
     compilerContractSha256: valueSha256({ ...createPluginCompilerContract(root), inputs: [] }),
     witSha256: sha256(fs.readFileSync(path.join(root, "src-tauri/wit/cognia-plugin.wit"))),
-    sdkSourceSha256: hashFiles([
-      ...sourceFiles("packages/plugin-sdk/src"),
-      // The packed SDK vendors contract declarations even when SDK entrypoints stay unchanged.
-      ...sourceFiles("packages/plugin-contract/src"),
-      ...sourceFiles("types/plugin"),
-      ...pythonSdkFiles("plugin-sdk/python/src"),
-      "packages/plugin-sdk/package.json",
-      "packages/plugin-contract/package.json",
-      "plugin-sdk/python/pyproject.toml",
-    ]),
-    uiSourceSha256: hashFiles([
-      ...sourceFiles("packages/plugin-ui/src"),
-      "packages/plugin-ui/package.json",
-    ]),
-    lockfileSha256: sha256(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))),
-    githubKitSourceSha256: hashFiles([
-      ...sourceFiles("packages/github-bot-kit/src"),
-      "packages/github-bot-kit/package.json",
-      "packages/github-bot-kit/tsup.config.ts",
-    ]),
-    sharedModules: [
-      "react",
-      "react/jsx-runtime",
-      "react/jsx-dev-runtime",
-      "@cognia/plugin-sdk",
-      "@cognia/plugin-ui",
-      "lucide-react",
-      ...Object.keys(sdk.exports)
-        .filter((entry) => entry !== "." && entry !== "./package.json")
-        .map((entry) => `@cognia/plugin-sdk/${entry.slice(2)}`),
-    ],
+    sdkSourceSha256: hashFiles(sdkFiles),
+    uiSourceSha256: hashFiles(uiFiles),
+    dependencies: readAuthoringDependencies(root, {
+      sourceFiles: [...sdkFiles, ...uiFiles, ...githubKitFiles],
+      sharedModules,
+    }),
+    githubKitSourceSha256: hashFiles(githubKitFiles),
+    sharedModules,
   }
   return identity
 }
@@ -145,11 +249,11 @@ export function readHostAuthoringAbi(root) {
 export function readHostAuthoringIdentity(root) {
   const identity = readHostAuthoringAbi(root)
   const pin = read(root, AUTHORING_KIT_PIN)
-  equal(
-    pin.authoring,
-    identity,
-    "Host authoring kit ABI; regenerate and validate the kit before updating its pin"
-  )
+  if (canonicalJson(pin.authoring) !== canonicalJson(identity))
+    fail(
+      `Host authoring kit ABI mismatch (${describeAuthoringDifference(pin.authoring, identity)}); ` +
+        "regenerate and validate the kit before updating its pin"
+    )
   if (!/^[a-f0-9]{64}$/.test(pin.sha256 ?? "")) fail("invalid Host authoring kit pin")
   return { ...identity, kitSha256: pin.sha256 }
 }
@@ -197,10 +301,12 @@ export function assertArtifactIdentity(manifest) {
     "sdkSourceSha256",
     "uiSourceSha256",
     "githubKitSourceSha256",
-    "lockfileSha256",
   ]) {
     if (!/^[a-f0-9]{64}$/.test(manifest.authoring[key] ?? "")) fail(`invalid authoring ${key}`)
   }
+  const dependencies = object(manifest.authoring.dependencies, "authoring dependencies")
+  for (const [name, version] of Object.entries(dependencies))
+    if (!name || typeof version !== "string" || !version) fail("invalid authoring dependencies")
   for (const key of ["sdkVersion", "uiVersion", "contractVersion"]) {
     if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(manifest.authoring[key] ?? ""))
       fail(`invalid authoring ${key}`)
@@ -260,7 +366,8 @@ export function verifyPluginArtifactContract({
   )
     fail("missing expected product profile")
   equal(manifest.profile, { name: profile.name, sha256: valueSha256(profile) }, "profile")
-  equal(manifest.authoring, authoring, "authoring identity")
+  if (canonicalJson(manifest.authoring) !== canonicalJson(authoring))
+    fail(`authoring identity mismatch (${describeAuthoringDifference(manifest.authoring, authoring)})`)
   const inventory = new Map(manifest.inventory.map((entry) => [entry.directory, entry]))
   const index = jsonFile(sections.builtinIndex, "")
   if (index.version !== 1) fail("unsupported browser catalog version")

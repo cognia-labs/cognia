@@ -39,6 +39,41 @@ test("canonical identity ignores object key order while preserving ordered profi
   assert.notEqual(valueSha256(["a", "b"]), valueSha256(["b", "a"]))
 })
 
+const entry = (version) => ({ specifier: version.replace(/\(.*$/, ""), version })
+/** A pnpm lock (JSON is valid YAML) for the fixture Host; `edit` adjusts it. */
+function hostLock(edit = (lock) => lock) {
+  return edit({
+    lockfileVersion: "9.0",
+    importers: {
+      ".": {
+        dependencies: {
+          react: entry("19.3.1"),
+          "lucide-react": entry("1.70.0(react@19.3.1)"),
+          semver: entry("7.8.6"),
+          "left-pad": entry("1.3.0"),
+        },
+        devDependencies: {
+          esbuild: entry("0.28.2"),
+          tailwindcss: entry("4.3.5"),
+          "@tailwindcss/postcss": entry("4.3.5"),
+          zod: entry("3.25.76"),
+        },
+      },
+      "packages/plugin-sdk": {
+        dependencies: {
+          "@cognia/plugin-contract": { specifier: "workspace:*", version: "link:../plugin-contract" },
+          zod: entry("4.6.7"),
+        },
+        devDependencies: { jest: entry("30.5.2") },
+      },
+      "packages/plugin-contract": { dependencies: { zustand: entry("5.1.0(react@19.3.1)") } },
+      "packages/plugin-ui": { dependencies: { clsx: entry("2.1.1") } },
+      "packages/github-bot-kit": {},
+      sidecar: { dependencies: { express: entry("5.2.1") } },
+    },
+  })
+}
+
 function authoringHost(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-authoring-abi-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -69,7 +104,8 @@ function authoringHost(t) {
     "packages/github-bot-kit/package.json": '{"version":"0.0.0"}',
     "packages/github-bot-kit/src/index.ts": "export {}",
     "packages/github-bot-kit/tsup.config.ts": "export default {}",
-    "pnpm-lock.yaml": "lockfileVersion: '9.0'",
+    "packages/plugin-contract/src/version.ts": 'export type { SemVer } from "semver"',
+    "pnpm-lock.yaml": JSON.stringify(hostLock()),
     "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true}}',
   })) write(file, content)
   const initial = readHostAuthoringAbi(root)
@@ -137,4 +173,65 @@ test("contract source symlinks cannot bypass authoring identity checks", (t) => 
     "junction"
   )
   assert.throws(() => readHostAuthoringIdentity(root), /symlink in authoring source/)
+})
+
+test("the authoring dependencies are the kit closure, the imported packages, the toolchain and the shared modules", (t) => {
+  const { initial } = authoringHost(t)
+  assert.deepEqual(initial.dependencies, {
+    "@tailwindcss/postcss": "4.3.5",
+    clsx: "2.1.1",
+    esbuild: "0.28.2",
+    "lucide-react": "1.70.0",
+    react: "19.3.1",
+    semver: "7.8.6",
+    tailwindcss: "4.3.5",
+    zod: "4.6.7",
+    zustand: "5.1.0",
+  })
+  assert.equal("lockfileSha256" in initial, false)
+})
+
+test("a lock change outside the kit's dependencies keeps the pin; one inside rejects it and names the package", (t) => {
+  const { root, write, initial } = authoringHost(t)
+  write(
+    "pnpm-lock.yaml",
+    JSON.stringify(
+      hostLock((lock) => {
+        lock.importers.sidecar.dependencies.express = entry("5.3.0")
+        lock.importers["."].dependencies["left-pad"] = entry("1.3.1")
+        lock.importers["packages/plugin-sdk"].devDependencies.jest = entry("30.6.0")
+        // The root's zod is not what the SDK resolves.
+        lock.importers["."].devDependencies.zod = entry("3.25.80")
+        return lock
+      })
+    )
+  )
+  assert.deepEqual(readHostAuthoringAbi(root), initial)
+  assert.equal(readHostAuthoringIdentity(root).kitSha256, "1".repeat(64))
+
+  for (const [label, edit, expected] of [
+    ["kit closure", (lock) => void (lock.importers["packages/plugin-sdk"].dependencies.zod = entry("4.6.8")), "zod 4.6.7 → 4.6.8"],
+    ["linked workspace package", (lock) => void (lock.importers["packages/plugin-contract"].dependencies.zustand = entry("5.2.0")), "zustand 5.1.0 → 5.2.0"],
+    ["imported by a contract source", (lock) => void (lock.importers["."].dependencies.semver = entry("7.8.7")), "semver 7.8.6 → 7.8.7"],
+    ["toolchain", (lock) => void (lock.importers["."].devDependencies.tailwindcss = entry("4.3.6")), "tailwindcss 4.3.5 → 4.3.6"],
+    ["shared module", (lock) => void (lock.importers["."].dependencies["lucide-react"] = entry("1.71.0")), "lucide-react 1.70.0 → 1.71.0"],
+  ]) {
+    write("pnpm-lock.yaml", JSON.stringify(hostLock((lock) => (edit(lock), lock))))
+    assert.throws(
+      () => readHostAuthoringIdentity(root),
+      (error) => error.message.includes(`Host authoring kit ABI mismatch (${expected})`),
+      label
+    )
+  }
+})
+
+test("an authoring source that imports a package the Host lock does not resolve is refused", (t) => {
+  const { root, write } = authoringHost(t)
+  write("packages/plugin-contract/src/extra.ts", 'export type { Thing } from "not-installed"')
+  assert.throws(
+    () => readHostAuthoringAbi(root),
+    /authoring source packages\/plugin-contract\/src\/extra\.ts imports not-installed, which the Host lock does not resolve/
+  )
+  write("packages/plugin-contract/src/extra.ts", 'import fs from "node:fs"\nexport const read = fs.readFileSync')
+  assert.ok(readHostAuthoringAbi(root).dependencies)
 })

@@ -48,7 +48,7 @@ const AUTHORING = {
   sdkSourceSha256: "8".repeat(64),
   uiSourceSha256: "9".repeat(64),
   githubKitSourceSha256: "c".repeat(64),
-  lockfileSha256: "a".repeat(64),
+  dependencies: { react: "19.3.1", zod: "4.6.7" },
 }
 const SOURCE = {
   repository: "test/plugins",
@@ -372,6 +372,24 @@ test("refuses self-consistent incompatible metadata and contradictory catalogs b
         : { ...manifest.profile, sha256: "0".repeat(64) }
     fs.writeFileSync(manifestPath, JSON.stringify(manifest))
     await assert.rejects(stagePluginArtifacts({ root, from: set, env: {} }), /mismatch/)
+    assert.deepEqual(fs.readdirSync(root), [])
+  }
+})
+
+test("an authoring mismatch names the dependency versions that differ, and malformed dependencies are refused", async (t) => {
+  for (const [dependencies, expected] of [
+    [{ react: "19.3.0", zod: "4.6.7" }, /authoring identity mismatch \(react 19\.3\.0 → 19\.3\.1\)/],
+    [{ react: "19.3.1" }, /authoring identity mismatch \(zod \(none\) → 4\.6\.7\)/],
+    ["react@19.3.1", /invalid authoring dependencies/],
+    [{ react: "" }, /invalid authoring dependencies/],
+  ]) {
+    const root = tempDir(t, "dependencies-host-"),
+      set = writeSet(tempDir(t, "dependencies-set-"))
+    const manifestPath = path.join(set, PLUGIN_ARTIFACT_MANIFEST)
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+    manifest.authoring = { ...manifest.authoring, dependencies }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest))
+    await assert.rejects(stagePluginArtifacts({ root, from: set, env: {} }), expected)
     assert.deepEqual(fs.readdirSync(root), [])
   }
 })
