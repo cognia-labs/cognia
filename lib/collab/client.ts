@@ -725,6 +725,33 @@ export interface CollabOwnerlessSession {
   updatedAt: number
 }
 
+/** One seat in a {@link CollabOrgRosterPerson}. */
+export interface CollabOrgRosterSeat {
+  workspaceId: string
+  workspaceName: string
+  role: WorkspaceRole
+}
+
+/**
+ * One person in `GET /v1/orgs/{org}/members` (F04): org role (absent for a
+ * guest), every workspace seat, and the shared conversations they own.
+ */
+export interface CollabOrgRosterPerson {
+  userId: string
+  displayName: string
+  orgRole?: OrgRole
+  seats: CollabOrgRosterSeat[]
+  ownedConversations: number
+}
+
+export interface CollabOrgRoster {
+  people: CollabOrgRosterPerson[]
+  /** Shared conversations nobody owns, waiting for an admin to take them over. */
+  pendingHandovers: CollabOwnerlessSession[]
+  /** The server cut the list; there are more people than it carries. */
+  truncated: boolean
+}
+
 export interface SetCollabOrgMemberRoleInput {
   role: OrgRole
   reason: string
@@ -1031,6 +1058,22 @@ export class CollabClient {
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/invitations/${encodeURIComponent(invitationId)}`,
       { method: "DELETE", headers: reasonHeaders(reason) }
+    )
+  }
+
+  /**
+   * The org's people (F04): every member and guest with every seat, what each
+   * owns, and the conversations waiting for a new owner. Owners and admins
+   * only, with an org-wide grant; anybody else is refused 403.
+   */
+  async listOrgRoster(
+    orgId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<CollabOrgRoster> {
+    return this.json<CollabOrgRoster>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/members`,
+      options.signal ? { signal: options.signal } : {}
     )
   }
 

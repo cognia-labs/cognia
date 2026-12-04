@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:modules",
+  "allowGrowth": 1,
+  "owner": "lib/organization",
+  "repaymentPhase": "2",
+  "reason": "ADR-0149 F04 adds the organization module (lib/organization/module.ts): the org's people in one settings section for its owners and admins, with every workspace seat, owned shared conversations and the org role, offboarding and transfer actions over the collaboration server's routes. It is a new subsystem born with a manifest, not a table row, so it adds to the module count rather than moving debt; the shared-workspace lifecycle section (F01) joins it. Nothing is owed back; phase 2 is named because it re-baselines the size measures once the transitional table is empty."
+}

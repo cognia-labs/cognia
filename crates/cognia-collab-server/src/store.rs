@@ -125,6 +125,27 @@ pub struct WorkspaceMember {
     pub org_member: bool,
 }
 
+/// One person in an org's roster (F04): their org standing and every seat
+/// they hold there. A guest has seats and no org role.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgRosterPerson {
+    pub user_id: String,
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_role: Option<OrgRole>,
+    pub seats: Vec<OrgRosterSeat>,
+}
+
+/// One workspace seat in an [`OrgRosterPerson`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgRosterSeat {
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub role: WorkspaceRole,
+}
+
 /// One org member's name, as a Host asks for it to label its own records.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1017,6 +1038,10 @@ pub trait Store: Send + Sync {
         limit: usize,
     ) -> Result<Vec<OrgMemberName>, StoreError>;
 
+    /// Everyone who holds standing in the org (members and guests), each
+    /// with every seat, ordered by user id; at most `limit` people (F04).
+    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError>;
+
     /// Human assignees must be real users recruited into the target workspace.
     async fn human_is_workspace_member(
         &self,
@@ -1897,6 +1922,39 @@ impl Store for InMemoryStore {
         rows.sort_by(|left, right| left.user_id.cmp(&right.user_id));
         rows.truncate(limit);
         Ok(rows)
+    }
+
+    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
+        let tables = self.tables.read();
+        let mut people: std::collections::BTreeMap<String, OrgRosterPerson> = std::collections::BTreeMap::new();
+        let person = |user: &str| OrgRosterPerson {
+            user_id: user.to_owned(),
+            display_name: tables.users.get(user).cloned().unwrap_or_default(),
+            org_role: tables.org_memberships.get(&(org_id.to_owned(), user.to_owned())).copied(),
+            seats: Vec::new(),
+        };
+        for (org, user) in tables.org_memberships.keys() {
+            if org == org_id {
+                people.entry(user.clone()).or_insert_with(|| person(user));
+            }
+        }
+        for ((org, workspace_id, user), role) in &tables.workspace_memberships {
+            if org != org_id {
+                continue;
+            }
+            let workspace_name = tables.workspaces.get(&(org_id.to_owned(), workspace_id.clone()))
+                .map(|workspace| workspace.name.clone())
+                .unwrap_or_default();
+            people.entry(user.clone()).or_insert_with(|| person(user)).seats.push(OrgRosterSeat {
+                workspace_id: workspace_id.clone(),
+                workspace_name,
+                role: *role,
+            });
+        }
+        Ok(people.into_values().take(limit).map(|mut person| {
+            person.seats.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
+            person
+        }).collect())
     }
 
     async fn human_is_workspace_member(
@@ -4419,6 +4477,52 @@ impl Store for PgStore {
                 display_name: row.get("display_name"),
             })
             .collect())
+    }
+
+    async fn org_roster(&self, org_id: &str, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // People first, cut to the page, then every seat each of them holds.
+        let rows = transaction
+            .query(
+                "WITH people AS ( \
+                   SELECT user_id FROM org_memberships WHERE org_id = $1 \
+                   UNION SELECT user_id FROM workspace_memberships WHERE org_id = $1 \
+                   ORDER BY user_id LIMIT $2 \
+                 ) \
+                 SELECT p.user_id, u.display_name, o.role AS org_role, \
+                        m.workspace_id, w.name AS workspace_name, m.role AS workspace_role \
+                 FROM people p \
+                 JOIN users u ON u.id = p.user_id \
+                 LEFT JOIN org_memberships o ON o.org_id = $1 AND o.user_id = p.user_id \
+                 LEFT JOIN workspace_memberships m ON m.org_id = $1 AND m.user_id = p.user_id \
+                 LEFT JOIN workspaces w ON w.org_id = $1 AND w.id = m.workspace_id \
+                 ORDER BY p.user_id, m.workspace_id",
+                &[&org_id, &limit],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let mut people: Vec<OrgRosterPerson> = Vec::new();
+        for row in rows {
+            let user_id: String = row.get("user_id");
+            if people.last().is_none_or(|person| person.user_id != user_id) {
+                let org_role = row.get::<_, Option<String>>("org_role").map(|role| OrgRole::parse(&role))
+                    .transpose().map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                people.push(OrgRosterPerson { user_id, display_name: row.get("display_name"), org_role, seats: Vec::new() });
+            }
+            if let Some(workspace_id) = row.get::<_, Option<String>>("workspace_id") {
+                let role = WorkspaceRole::parse(&row.get::<_, String>("workspace_role"))
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                let person = people.last_mut().expect("pushed above");
+                person.seats.push(OrgRosterSeat {
+                    workspace_id,
+                    workspace_name: row.get::<_, Option<String>>("workspace_name").unwrap_or_default(),
+                    role,
+                });
+            }
+        }
+        Ok(people)
     }
 
     async fn human_is_workspace_member(

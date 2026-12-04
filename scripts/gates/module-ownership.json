@@ -1091,9 +1091,11 @@
       "api": [
         "components/workspace/panel-root-chip.tsx",
         "components/workspace/port-lease-badge.tsx",
+        "components/workspace/transfer-ownership-dialog.tsx",
         "components/workspace/workspace-activity.tsx",
         "components/workspace/workspace-members.tsx",
         "components/workspace/workspace-picker-list.tsx",
+        "hooks/workspace/use-membership-admin.ts",
         "hooks/workspace/use-session-execution-context.ts"
       ]
     }

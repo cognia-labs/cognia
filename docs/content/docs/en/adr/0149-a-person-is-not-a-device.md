@@ -802,3 +802,13 @@ audit.
   with `source.handoverFrom`, both publish membership frames, and coming back
   takes a fresh invitation. The roster shows "Leave workspace" on the reader's
   own row and asks the last maintainer for the successor.
+- **The org's people in one place.** `GET /v1/orgs/{org}/members` answers
+  the org's owners and admins, with an org-wide grant, and nobody else: every
+  person holding standing in the org (members and guests), each with their
+  org role (absent for a guest), every workspace seat, and how many shared
+  conversations they own, which is what offboarding them would hand on, plus
+  the conversations already waiting for a new owner. Before it, every org
+  action hung off a workspace's roster, so somebody with only an org seat had
+  nowhere to be found. Settings → People (the `organization` module's
+  section) lists them, searchable by name, id or workspace, and changes org
+  roles, offboards and hands the org over through the existing routes.

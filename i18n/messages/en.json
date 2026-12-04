@@ -1851,6 +1851,8 @@
     "invite": {
       "continue": "Continue",
       "invalid": "That link does not carry a valid invitation token.",
+      "openInApp": "Open in the Cognia app",
+      "openInAppHint": "Opens the app if it is installed on this device. Otherwise, continue here.",
       "received": "Invitation received. Sign in to join.",
       "title": "Invitation"
     },
@@ -31682,6 +31684,17 @@
       "instructionsRow": "Project instructions",
       "issueProjectsRow": "Delivery projects",
       "issuesRow": "Issues",
+      "joinInvitation": {
+        "description": "Paste the invitation link or code someone sent you to join their organization or workspace.",
+        "invalid": "That is not an invitation link or code. Check you copied all of it.",
+        "label": "Invitation link or code",
+        "paste": "Paste",
+        "pasteFailed": "The clipboard could not be read. Paste into the field instead.",
+        "placeholder": "https://…/invite?token=… or the code",
+        "signInNote": "If you are not signed in yet, you will be asked to sign in before you join.",
+        "submit": "Continue"
+      },
+      "joinInvitationRow": "Join with an invitation",
       "logsRow": "Logs",
       "mcpRow": "MCP servers",
       "memoryRow": "Memory",
@@ -34521,6 +34534,39 @@
       "emptyTitle": "No project folder yet",
       "open": "Open folder…",
       "readyTitle": "Project folder"
+    }
+  },
+  "organization": {
+    "people": {
+      "empty": "Nobody is in this organization yet.",
+      "handoverRow": "started by {creator} · {members, plural, one {# member} other {# members}}",
+      "handoversBody": "Nobody left in these shared conversations may own them. Take one over from its workspace's members list.",
+      "handoversTitle": "{count, plural, one {# conversation waits for a new owner} other {# conversations wait for a new owner}}",
+      "loadFailed": "The people list could not be loaded.",
+      "noMatches": "Nobody matches that search.",
+      "noSeats": "No workspace seats",
+      "notPermittedBody": "Only the organization's owners and admins can see everyone in it. Ask one of them if something needs to change.",
+      "notPermittedTitle": "Owners and admins only",
+      "offboardHandsOn": "{count, plural, one {They own # shared conversation; it passes to another member or waits for an admin.} other {They own # shared conversations; each passes to another member or waits for an admin.}}",
+      "ownedConversations": "{count, plural, one {Owns # shared conversation} other {Owns # shared conversations}}",
+      "peopleCount": "{count, plural, one {# person} other {# people}}",
+      "peopleTitle": "People",
+      "reason": {
+        "offboarded": "Removed from the organization from the people list",
+        "orgRoleChanged": "Organization role changed from the people list",
+        "ownershipTransferred": "Ownership transferred from the people list"
+      },
+      "refresh": "Refresh",
+      "searchPlaceholder": "Search by name, id or workspace",
+      "seat": "{workspace} · {role}",
+      "truncated": "The organization has more people than this list shows.",
+      "unavailableTitle": "Organization people are not available"
+    },
+    "settingsSection": {
+      "people": {
+        "description": "Everyone in your organization, the workspace seats each holds, and what they own.",
+        "label": "People"
+      }
     }
   },
   "outboundAsk": {

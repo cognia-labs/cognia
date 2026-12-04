@@ -1418,6 +1418,34 @@ describe("membership administration (grant routes)", () => {
     )
   })
 
+  it("reads the org roster from the org members route", async () => {
+    const roster = {
+      people: [
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          orgRole: "member",
+          seats: [{ workspaceId: "proj_1", workspaceName: "Mercury", role: "viewer" }],
+          ownedConversations: 2,
+        },
+      ],
+      pendingHandovers: [],
+      truncated: false,
+    }
+    const seen: Array<{ url: string; init?: RequestInit }> = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      seen.push({ url, init })
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g", userId: ADA, orgId: ORG, expiresAt: 1_000 })
+      }
+      return jsonResponse(roster)
+    }
+    const result = await client(fetchImpl).listOrgRoster(ORG)
+    expect(result).toEqual(roster)
+    expect(seen[1]!.url).toBe(`https://collab.test/v1/orgs/${ORG}/members`)
+    expect(seen[1]!.init?.method).toBeUndefined()
+  })
+
   it("leaves a workspace through the members/me route, naming a successor in the query", async () => {
     const seen: Array<{ url: string; init?: RequestInit }> = []
     const fetchImpl = async (url: string, init?: RequestInit) => {

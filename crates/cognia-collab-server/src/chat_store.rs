@@ -630,6 +630,9 @@ pub trait ChatStore: Send + Sync {
     /// Sessions in the org that no member currently owns; deleting ones are
     /// skipped.
     async fn list_ownerless_sessions(&self, org_id: &str) -> Result<Vec<OwnerlessSession>, StoreError>;
+    /// How many live sessions each person holds the stored Owner role in: what
+    /// offboarding them would hand on (F04 roster). Deleting ones are skipped.
+    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError>;
     /// Make `user_id` the owner of a session nobody owns, under the session
     /// lock. `Conflict` when a member owns it again, `Policy` when the caller's
     /// standing may not be granted Owner.
@@ -2735,6 +2738,19 @@ impl ChatStore for InMemoryChatStore {
         Ok(ownerless)
     }
 
+    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError> {
+        let tables = self.tables.read();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for ((session_id, user_id), member) in &tables.chat.memberships {
+            let live = tables.chat.sessions.get(session_id)
+                .is_some_and(|session| session.org_id == org_id && session.status != SessionStatus::Deleting);
+            if live && member.role == SessionRole::Owner {
+                *counts.entry(user_id.clone()).or_default() += 1;
+            }
+        }
+        Ok(counts)
+    }
+
     async fn reclaim_session_ownership(
         &self,
         org_id: &str,
@@ -4549,6 +4565,19 @@ impl ChatStore for PgStore {
         Ok(ownerless)
     }
 
+    async fn owned_session_counts(&self, org_id: &str) -> Result<HashMap<String, usize>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let rows = tx.query(
+            "SELECT m.user_id, count(*) AS owned FROM chat_session_memberships m \
+             JOIN chat_sessions s ON s.id = m.session_id \
+             WHERE m.org_id = $1 AND m.role = 'owner' AND s.status <> 'deleting' \
+             GROUP BY m.user_id",
+            &[&org_id],
+        ).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        Ok(rows.iter().map(|row| (row.get::<_, String>("user_id"), usize::try_from(row.get::<_, i64>("owned")).unwrap_or(0))).collect())
+    }
+
     async fn reclaim_session_ownership(
         &self,
         org_id: &str,
@@ -5398,8 +5427,13 @@ mod tests {
         chat.put_member("org_1", "ses_1", "ws_1", "senior", SessionRole::Member, false, false, "creator", 3).await.unwrap();
         chat.put_member("org_1", "ses_1", "ws_1", "guest", SessionRole::Member, false, true, "creator", 3).await.unwrap();
 
+        // F04: the roster counts what offboarding would hand on.
+        assert_eq!(chat.owned_session_counts("org_1").await.unwrap(), HashMap::from([("creator".to_owned(), 2)]));
+        assert!(chat.owned_session_counts("org_other").await.unwrap().is_empty());
+
         let affected = store.offboard_org_member("org_1", "creator", standing_context()).await.unwrap();
         assert_eq!(affected, ["ses_1", "ses_2"]);
+        assert_eq!(chat.owned_session_counts("org_1").await.unwrap(), HashMap::from([("senior".to_owned(), 1)]));
         let members = chat.list_members("org_1", "ses_1").await.unwrap();
         let senior = members.iter().find(|member| member.user_id == "senior").unwrap();
         assert_eq!((senior.role, senior.approver), (SessionRole::Owner, true));

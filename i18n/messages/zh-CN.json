@@ -1851,6 +1851,8 @@
     "invite": {
       "continue": "继续",
       "invalid": "该链接没有携带有效的邀请令牌。",
+      "openInApp": "在 Cognia 应用中打开",
+      "openInAppHint": "如果本设备已安装应用，将在应用中打开；否则请在此继续。",
       "received": "已收到邀请。登录后即可加入。",
       "title": "邀请"
     },
@@ -31682,6 +31684,17 @@
       "instructionsRow": "项目指令",
       "issueProjectsRow": "交付项目",
       "issuesRow": "问题",
+      "joinInvitation": {
+        "description": "粘贴别人发给你的邀请链接或邀请码，即可加入对方的组织或工作区。",
+        "invalid": "这不是有效的邀请链接或邀请码，请确认已完整复制。",
+        "label": "邀请链接或邀请码",
+        "paste": "粘贴",
+        "pasteFailed": "无法读取剪贴板，请直接粘贴到输入框中。",
+        "placeholder": "https://…/invite?token=… 或邀请码",
+        "signInNote": "如果你尚未登录，加入前会先要求你登录。",
+        "submit": "继续"
+      },
+      "joinInvitationRow": "使用邀请加入",
       "logsRow": "日志",
       "mcpRow": "MCP 服务器",
       "memoryRow": "记忆",
@@ -34521,6 +34534,39 @@
       "emptyTitle": "还没有项目文件夹",
       "open": "打开文件夹…",
       "readyTitle": "项目文件夹"
+    }
+  },
+  "organization": {
+    "people": {
+      "empty": "这个组织里还没有人。",
+      "handoverRow": "由 {creator} 发起 · {members, plural, other {# 位成员}}",
+      "handoversBody": "这些共享对话中剩下的人都不能成为所有者。请在对应工作区的成员列表中接管。",
+      "handoversTitle": "{count, plural, other {# 个对话等待新的所有者}}",
+      "loadFailed": "无法加载人员列表。",
+      "noMatches": "没有匹配的人。",
+      "noSeats": "没有工作区席位",
+      "notPermittedBody": "只有组织的所有者和管理员可以查看组织中的所有人。如需更改，请联系他们。",
+      "notPermittedTitle": "仅限所有者和管理员",
+      "offboardHandsOn": "{count, plural, other {对方拥有 # 个共享对话，每个对话会移交给其他成员，或等待管理员接管。}}",
+      "ownedConversations": "{count, plural, other {拥有 # 个共享对话}}",
+      "peopleCount": "{count, plural, other {# 人}}",
+      "peopleTitle": "人员",
+      "reason": {
+        "offboarded": "从人员列表移出组织",
+        "orgRoleChanged": "从人员列表更改了组织角色",
+        "ownershipTransferred": "从人员列表转让所有权"
+      },
+      "refresh": "刷新",
+      "searchPlaceholder": "按姓名、ID 或工作区搜索",
+      "seat": "{workspace} · {role}",
+      "truncated": "组织中的人数超出了此列表能显示的数量。",
+      "unavailableTitle": "无法查看组织人员"
+    },
+    "settingsSection": {
+      "people": {
+        "description": "组织中的所有人、每个人持有的工作区席位以及其拥有的内容。",
+        "label": "人员"
+      }
     }
   },
   "outboundAsk": {

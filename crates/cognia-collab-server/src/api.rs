@@ -320,6 +320,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/orgs/{org_id}/invitations/{invitation_id}",
             get(get_invitation).delete(revoke_invitation),
         )
+        .route("/v1/orgs/{org_id}/members", get(list_org_roster))
         .route(
             "/v1/orgs/{org_id}/members/{user_id}",
             patch(patch_org_member).delete(delete_org_member),
@@ -2259,6 +2260,60 @@ fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats:
 fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: Vec<String>) {
     state.canvas_hub.revoke_user_tickets(org_id, None, user_id);
     for session_id in affected { state.chat_hub.revoke_user_tickets(&session_id, user_id); }
+}
+
+/// The most people one roster answer carries; `truncated` says there were more.
+pub(crate) const MAX_ORG_ROSTER: usize = 2_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgRosterEntry {
+    #[serde(flatten)]
+    person: crate::store::OrgRosterPerson,
+    /// Shared conversations this person owns: what offboarding them hands on.
+    owned_conversations: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgRosterResponse {
+    people: Vec<OrgRosterEntry>,
+    /// Shared conversations nobody owns any more, waiting for an admin to
+    /// take them over (metadata only). Empty when shared chat is off.
+    pending_handovers: Vec<crate::chat_store::OwnerlessSession>,
+    truncated: bool,
+}
+
+/// F04: the org's people in one place, for its owners and admins only: each
+/// person's org role (absent for a guest), every workspace seat, and the
+/// shared conversations they own, plus the conversations already waiting for
+/// a new owner. Read only; the role, offboarding and transfer routes stay the
+/// writes.
+async fn list_org_roster(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<OrgRosterResponse>, Failure> {
+    authorize_org_management(&state, &org_id, &headers).await?;
+    let mut people = state.store.org_roster(&org_id, MAX_ORG_ROSTER + 1).await?;
+    let truncated = people.len() > MAX_ORG_ROSTER;
+    people.truncate(MAX_ORG_ROSTER);
+    let (owned, pending_handovers) = if state.shared_chat_enabled {
+        (
+            state.chat_store.owned_session_counts(&org_id).await?,
+            state.chat_store.list_ownerless_sessions(&org_id).await?,
+        )
+    } else {
+        Default::default()
+    };
+    let people = people
+        .into_iter()
+        .map(|person| OrgRosterEntry {
+            owned_conversations: owned.get(&person.user_id).copied().unwrap_or(0),
+            person,
+        })
+        .collect();
+    Ok(Json(OrgRosterResponse { people, pending_handovers, truncated }))
 }
 
 async fn patch_org_member(
@@ -7207,5 +7262,54 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    // ── F04: the org roster ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn an_org_admin_reads_every_person_with_every_seat_and_their_owned_conversations() {
+        let dan = UserId::parse("usr_dddddddddddddddddddddddd").unwrap();
+        let store = maintained();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Admin);
+        store.add_workspace(ORG, "proj-2", "Venus");
+        store.add_workspace_member(ORG, "proj-2", bob().as_str(), WorkspaceRole::Viewer);
+        store.add_user(dan.as_str(), "Dan");
+        // Dan is a guest: a seat, no org membership.
+        store.add_workspace_member(ORG, "proj-2", dan.as_str(), WorkspaceRole::Member);
+        let (status, body) = call(app(store), get(&format!("/v1/orgs/{ORG}/members"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["truncated"], false);
+        let people = body["people"].as_array().unwrap();
+        let ids: Vec<_> = people.iter().map(|p| p["userId"].as_str().unwrap()).collect();
+        assert_eq!(ids, [ada().as_str(), bob().as_str(), cat().as_str(), dan.as_str()]);
+        let bob_row = &people[1];
+        assert_eq!(bob_row["orgRole"], "member");
+        assert_eq!(bob_row["displayName"], "Bob");
+        assert_eq!(
+            bob_row["seats"],
+            serde_json::json!([
+                {"workspaceId": "proj-1", "workspaceName": "Mercury", "role": "member"},
+                {"workspaceId": "proj-2", "workspaceName": "Venus", "role": "viewer"},
+            ])
+        );
+        assert_eq!(bob_row["ownedConversations"], 0);
+        assert_eq!(people[2]["seats"], serde_json::json!([]), "an org member without a seat is listed too");
+        assert!(people[3].get("orgRole").is_none(), "a guest carries no org role");
+        assert!(body["pendingHandovers"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_org_roster_is_for_owners_and_admins_with_an_org_wide_grant() {
+        let store = maintained();
+        // A plain member, a maintainer included, may not read it.
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/members"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        let claims = GrantClaims::issue(ada(), OrgId::parse(ORG).unwrap(), Some("proj-1".to_owned()), Duration::from_secs(300)).unwrap();
+        let scoped = format!("Bearer {}", signer().sign(&claims).unwrap());
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/members"), &scoped)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a workspace-scoped grant answers no org question");
+        let (status, _) = call(app(store), get(&format!("/v1/orgs/{ORG}/members"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK);
     }
 }

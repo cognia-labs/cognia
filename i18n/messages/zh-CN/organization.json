@@ -1,0 +1,33 @@
+{
+  "settingsSection": {
+    "people": {
+      "label": "人员",
+      "description": "组织中的所有人、每个人持有的工作区席位以及其拥有的内容。"
+    }
+  },
+  "people": {
+    "refresh": "刷新",
+    "unavailableTitle": "无法查看组织人员",
+    "notPermittedTitle": "仅限所有者和管理员",
+    "notPermittedBody": "只有组织的所有者和管理员可以查看组织中的所有人。如需更改，请联系他们。",
+    "loadFailed": "无法加载人员列表。",
+    "peopleTitle": "人员",
+    "peopleCount": "{count, plural, other {# 人}}",
+    "searchPlaceholder": "按姓名、ID 或工作区搜索",
+    "truncated": "组织中的人数超出了此列表能显示的数量。",
+    "noMatches": "没有匹配的人。",
+    "empty": "这个组织里还没有人。",
+    "noSeats": "没有工作区席位",
+    "seat": "{workspace} · {role}",
+    "ownedConversations": "{count, plural, other {拥有 # 个共享对话}}",
+    "handoversTitle": "{count, plural, other {# 个对话等待新的所有者}}",
+    "handoversBody": "这些共享对话中剩下的人都不能成为所有者。请在对应工作区的成员列表中接管。",
+    "handoverRow": "由 {creator} 发起 · {members, plural, other {# 位成员}}",
+    "offboardHandsOn": "{count, plural, other {对方拥有 # 个共享对话，每个对话会移交给其他成员，或等待管理员接管。}}",
+    "reason": {
+      "orgRoleChanged": "从人员列表更改了组织角色",
+      "offboarded": "从人员列表移出组织",
+      "ownershipTransferred": "从人员列表转让所有权"
+    }
+  }
+}

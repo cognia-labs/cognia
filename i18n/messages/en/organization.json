@@ -1,0 +1,33 @@
+{
+  "settingsSection": {
+    "people": {
+      "label": "People",
+      "description": "Everyone in your organization, the workspace seats each holds, and what they own."
+    }
+  },
+  "people": {
+    "refresh": "Refresh",
+    "unavailableTitle": "Organization people are not available",
+    "notPermittedTitle": "Owners and admins only",
+    "notPermittedBody": "Only the organization's owners and admins can see everyone in it. Ask one of them if something needs to change.",
+    "loadFailed": "The people list could not be loaded.",
+    "peopleTitle": "People",
+    "peopleCount": "{count, plural, one {# person} other {# people}}",
+    "searchPlaceholder": "Search by name, id or workspace",
+    "truncated": "The organization has more people than this list shows.",
+    "noMatches": "Nobody matches that search.",
+    "empty": "Nobody is in this organization yet.",
+    "noSeats": "No workspace seats",
+    "seat": "{workspace} · {role}",
+    "ownedConversations": "{count, plural, one {Owns # shared conversation} other {Owns # shared conversations}}",
+    "handoversTitle": "{count, plural, one {# conversation waits for a new owner} other {# conversations wait for a new owner}}",
+    "handoversBody": "Nobody left in these shared conversations may own them. Take one over from its workspace's members list.",
+    "handoverRow": "started by {creator} · {members, plural, one {# member} other {# members}}",
+    "offboardHandsOn": "{count, plural, one {They own # shared conversation; it passes to another member or waits for an admin.} other {They own # shared conversations; each passes to another member or waits for an admin.}}",
+    "reason": {
+      "orgRoleChanged": "Organization role changed from the people list",
+      "offboarded": "Removed from the organization from the people list",
+      "ownershipTransferred": "Ownership transferred from the people list"
+    }
+  }
+}

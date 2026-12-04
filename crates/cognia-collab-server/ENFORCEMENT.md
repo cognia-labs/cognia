@@ -99,6 +99,7 @@ protocol constant supplies creation values and `/health`.
 These are org-governance routes: no rollout gate, ordinary authorization only,
 each decided again inside the store's lock or transaction.
 
-| Route / method                              | Handler → store method              | Who                                     | Refusals                                                                                                      |
-| ------------------------------------------- | ----------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `DELETE W/members/me` (`?successorUserId=`) | `leave_workspace → leave_workspace` | any seat holder whose grant reaches `W` | 404 no seat; 409 `last_maintainer` (no other org-member maintainer, no successor); 409 `successor_ineligible` |
+| Route / method                              | Handler → store method                                                        | Who                                       | Refusals                                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `DELETE W/members/me` (`?successorUserId=`) | `leave_workspace → leave_workspace`                                           | any seat holder whose grant reaches `W`   | 404 no seat; 409 `last_maintainer` (no other org-member maintainer, no successor); 409 `successor_ineligible` |
+| `GET /v1/orgs/{org_id}/members`             | `list_org_roster → org_roster, owned_session_counts, list_ownerless_sessions` | org owner or admin with an org-wide grant | 403 anybody else, a workspace-scoped grant included                                                           |
