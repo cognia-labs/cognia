@@ -28,7 +28,7 @@ use super::capabilities::logger::{WasmLogDrain, WasmLogSink};
 use super::host::{
     ActivateOutcome, ActivatedPlugin, WasmManifestSlice, WasmPluginHost, WasmPluginSnapshot,
 };
-use super::store::HostState;
+use super::store::{CapabilitySet, HostState};
 use super::wit::since_v0_2;
 use super::WasmPluginState;
 
@@ -186,6 +186,96 @@ fn granted_shell_commands(runtime: &PluginRuntimeState, plugin_id: &str) -> Vec<
         .unwrap_or_default()
 }
 
+type CogniaPluginPre = since_v0_2::CogniaPluginPre<HostState>;
+
+/// Snapshot what a fresh store for `plugin_id` needs out of the loaded-plugin
+/// maps, refusing a stale generation. No lock is held once it returns.
+fn loaded_instance_parts(
+    state: &WasmPluginState,
+    plugin_id: &str,
+    generation: &str,
+) -> Result<
+    (
+        WasmManifestSlice,
+        Arc<CogniaPluginPre>,
+        super::capabilities::process::ProcessCancellation,
+    ),
+    String,
+> {
+    let map = state.loaded.read();
+    let entry = map
+        .get(plugin_id)
+        .ok_or_else(|| format!("plugin not loaded: {plugin_id}"))?;
+    if entry.generation != generation {
+        return Err(format!("stale WASM generation for {plugin_id}"));
+    }
+    let plugin_pre = state
+        .pres
+        .read()
+        .get(plugin_id)
+        .cloned()
+        .ok_or_else(|| format!("plugin not instantiable (no pre): {plugin_id}"))?;
+    Ok((
+        entry.manifest.clone(),
+        plugin_pre,
+        entry.process_cancel.clone(),
+    ))
+}
+
+/// Build a store scoped to the plugin's current grants, instantiate the
+/// component and run the guest's `init` with `config_json`, bounded by the
+/// store's call timeout and by `process_cancel`. Shared by activation and by
+/// the rebuild of a retained instance whose mounts no longer match its grants.
+#[allow(clippy::too_many_arguments)]
+async fn build_initialized_instance(
+    state: &WasmPluginState,
+    runtime: &PluginRuntimeState,
+    plugin_id: &str,
+    manifest: &WasmManifestSlice,
+    plugin_pre: &CogniaPluginPre,
+    config_json: &str,
+    process_cancel: &super::capabilities::process::ProcessCancellation,
+    generation: &str,
+) -> Result<(wasmtime::Store<HostState>, since_v0_2::CogniaPlugin), String> {
+    let perms = granted_permissions(runtime, plugin_id);
+    let shell_allow = granted_shell_commands(runtime, plugin_id);
+    let data_dir = runtime.plugin_dir(plugin_id).join("data");
+    let services = WasmPluginHost::host_services(state);
+    let mut store = WasmPluginHost::build_activation_store(
+        manifest,
+        &data_dir,
+        &perms,
+        &shell_allow,
+        services,
+    )?;
+
+    store.data_mut().process_cancel = process_cancel.clone();
+    store.data_mut().process_grants = Some(super::capabilities::process::LiveProcessGrants::new(
+        runtime, plugin_id,
+    ));
+    store.data_mut().log_sink = Some(WasmLogSink::new(state.logs.clone(), generation.to_string()));
+    prepare_async_store(&mut store);
+    let timeout_ms = store.data().call_timeout_ms;
+    let initialize = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
+        let bindings = plugin_pre
+            .instantiate_async(&mut store)
+            .await
+            .map_err(|e| format!("instantiate component: {e}"))?;
+        bindings
+            .call_init(&mut store, config_json.as_bytes())
+            .await
+            .map_err(|e| format!("guest init host error: {e}"))?
+            .map_err(|e| format!("guest init returned error: {e}"))?;
+        Ok::<_, String>(bindings)
+    });
+    let bindings = tokio::select! {
+        biased;
+        _ = process_cancel.cancelled() => return Err("CANCELLED: WASM activation was stopped".into()),
+        result = initialize => result.map_err(|_| "TIMEOUT: WASM activation exceeded its deadline".to_string())??,
+    };
+    Ok((store, bindings))
+}
+
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn plugin_wasm_activate(
@@ -268,42 +358,17 @@ pub async fn plugin_wasm_activate_generation_for_state(
         generation: generation.clone(),
         cancellation: process_cancel.clone(),
     };
-    let perms = granted_permissions(runtime, &plugin_id);
-    let shell_allow = granted_shell_commands(runtime, &plugin_id);
-    let data_dir = runtime.plugin_dir(&plugin_id).join("data");
-    let services = WasmPluginHost::host_services(state);
-    let mut store = WasmPluginHost::build_activation_store(
+    let (store, bindings) = build_initialized_instance(
+        state,
+        runtime,
+        &plugin_id,
         &manifest,
-        &data_dir,
-        &perms,
-        &shell_allow,
-        services,
-    )?;
-
-    store.data_mut().process_cancel = process_cancel.clone();
-    store.data_mut().process_grants = Some(super::capabilities::process::LiveProcessGrants::new(
-        runtime, &plugin_id,
-    ));
-    store.data_mut().log_sink = Some(WasmLogSink::new(state.logs.clone(), generation.clone()));
-    prepare_async_store(&mut store);
-    let timeout_ms = store.data().call_timeout_ms;
-    let initialize = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
-        let bindings = plugin_pre
-            .instantiate_async(&mut store)
-            .await
-            .map_err(|e| format!("instantiate component: {e}"))?;
-        bindings
-            .call_init(&mut store, config_json.as_bytes())
-            .await
-            .map_err(|e| format!("guest init host error: {e}"))?
-            .map_err(|e| format!("guest init returned error: {e}"))?;
-        Ok::<_, String>(bindings)
-    });
-    let bindings = tokio::select! {
-        biased;
-        _ = process_cancel.cancelled() => return Err("CANCELLED: WASM activation was stopped".into()),
-        result = initialize => result.map_err(|_| "TIMEOUT: WASM activation exceeded its deadline".to_string())??,
-    };
+        &plugin_pre,
+        &config_json,
+        &process_cancel,
+        &generation,
+    )
+    .await?;
 
     // Retain the live post-init instance so subsequent calls reuse it (state set
     // up in `init` persists) instead of re-instantiating a fresh, un-init'd
@@ -328,6 +393,7 @@ pub async fn plugin_wasm_activate_generation_for_state(
             store,
             bindings,
             call_timeout_ms,
+            config_json,
         })),
     );
 
@@ -558,9 +624,38 @@ pub async fn plugin_wasm_call_generation_for_state(
                 cancellation: ap.store.data().process_cancel.clone(),
                 completed: false,
             };
-            ap.store.data_mut().capabilities = granted_permissions(runtime, &plugin_id)
+            let current: CapabilitySet = granted_permissions(runtime, &plugin_id)
                 .into_iter()
                 .collect();
+            if ap.store.data().extra_mounts_match(&current) {
+                ap.store.data_mut().capabilities = current;
+            } else {
+                // A `filesystem:write` grant was revoked, expired or added
+                // since this store was built, and WASI fixed its extra mounts'
+                // mode then. Rebuild the instance under the current grants and
+                // re-run `init` with the activation's config before the call;
+                // a call already running finished on the old store. If the
+                // rebuild fails, the early return drops `running` uncompleted,
+                // which evicts the stale instance instead of reusing it.
+                let (manifest, plugin_pre, _) =
+                    loaded_instance_parts(state, &plugin_id, &generation)?;
+                let cancellation = ap.store.data().process_cancel.clone();
+                let (store, bindings) = build_initialized_instance(
+                    state,
+                    runtime,
+                    &plugin_id,
+                    &manifest,
+                    &plugin_pre,
+                    &ap.config_json,
+                    &cancellation,
+                    &generation,
+                )
+                .await
+                .map_err(|e| format!("rebuild WASM instance after a permission change: {e}"))?;
+                ap.call_timeout_ms = store.data().call_timeout_ms;
+                ap.store = store;
+                ap.bindings = bindings;
+            }
             ap.store.data_mut().shell_allowlist = granted_shell_commands(runtime, &plugin_id);
             prepare_async_store(&mut ap.store);
             let result = tokio::time::timeout(
@@ -597,26 +692,8 @@ pub async fn plugin_wasm_call_generation_for_state(
     // throw-away store + instance for this one call from the cached pre. This
     // does NOT run `init`, so a stateful guest should be activated first; kept
     // for ad-hoc exports.
-    let (manifest, plugin_pre, process_cancel) = {
-        let map = state.loaded.read();
-        let entry = map
-            .get(&plugin_id)
-            .ok_or_else(|| format!("plugin not loaded: {plugin_id}"))?;
-        if entry.generation != generation {
-            return Err(format!("stale WASM generation for {plugin_id}"));
-        }
-        let plugin_pre = state
-            .pres
-            .read()
-            .get(&plugin_id)
-            .cloned()
-            .ok_or_else(|| format!("plugin not instantiable (no pre): {plugin_id}"))?;
-        (
-            entry.manifest.clone(),
-            plugin_pre,
-            entry.process_cancel.clone(),
-        )
-    };
+    let (manifest, plugin_pre, process_cancel) =
+        loaded_instance_parts(state, &plugin_id, &generation)?;
 
     let perms = granted_permissions(runtime, &plugin_id);
     let shell_allow = granted_shell_commands(runtime, &plugin_id);
@@ -788,6 +865,43 @@ mod tests {
         ));
         assert!(remove_instance_if_current(&entries, "plugin", &replacement));
         assert!(entries.read().is_empty());
+    }
+
+    #[test]
+    fn a_rebuild_refuses_a_stale_generation_or_a_plugin_without_a_pre() {
+        use super::super::host::LoadedPlugin;
+        let state = WasmPluginState::default();
+        let manifest: WasmManifestSlice = serde_json::from_value(serde_json::json!({
+            "id":"rebuild", "version":"1.0.0", "wasmMain":"plugin.wasm",
+            "wasm":{"apiVersion":"0.2.0", "fs": {"preopens": ["/tmp"]}}
+        }))
+        .unwrap();
+        let refusal = |generation: &str| match loaded_instance_parts(&state, "rebuild", generation)
+        {
+            Ok(_) => panic!("expected {generation} to be refused"),
+            Err(error) => error,
+        };
+        assert!(refusal("g1").contains("not loaded"));
+        state.loaded.write().insert(
+            "rebuild".into(),
+            LoadedPlugin {
+                generation: "g1".into(),
+                process_cancel: Default::default(),
+                pending_activations: vec![],
+                manifest,
+                plugin_path: PathBuf::new(),
+                component: wasmtime::component::Component::from_binary(
+                    super::super::engine::engine(),
+                    b"\0asm\x0d\0\x01\0",
+                )
+                .unwrap(),
+                plugin_api_version: "0.2.0".into(),
+            },
+        );
+        assert!(refusal("g0").contains("stale WASM generation"));
+        // The synthetic component has no typed pre: the rebuild cannot
+        // instantiate it, so the caller evicts instead of reusing the store.
+        assert!(refusal("g1").contains("no pre"));
     }
 
     #[cfg(unix)]

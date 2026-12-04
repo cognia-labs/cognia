@@ -95,6 +95,9 @@ pub struct ActivatedPlugin {
     pub store: wasmtime::Store<HostState>,
     pub bindings: since_v0_2::CogniaPlugin,
     pub call_timeout_ms: u64,
+    /// The config `init` ran with, kept so a rebuild under changed grants
+    /// (a `filesystem:write` revocation or expiry) re-initializes the same way.
+    pub config_json: String,
 }
 
 #[derive(Clone, Default)]

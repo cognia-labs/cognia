@@ -93,9 +93,24 @@ pub struct HostState {
     /// the generation this instance belongs to. `None` keeps them in tracing
     /// only. Installed by the activation and call paths in `commands.rs`.
     pub log_sink: Option<super::capabilities::logger::WasmLogSink>,
+    /// The access mode the extra preopens were mounted with: `Some(true)`
+    /// read-write, `Some(false)` read-only, `None` when no extra preopen was
+    /// mounted. WASI fixes a mount's mode when the store is built, so a
+    /// retained instance whose `filesystem:write` grant changed since must be
+    /// rebuilt (see [`HostState::extra_mounts_match`]).
+    pub extra_mount_writable: Option<bool>,
     pub limits: StoreLimits,
     pub table: ResourceTable,
     pub wasi: WasiCtx,
+}
+
+impl HostState {
+    /// Whether the extra preopens were mounted with the mode `capabilities`
+    /// grants now. A store without extra mounts always matches.
+    pub fn extra_mounts_match(&self, capabilities: &CapabilitySet) -> bool {
+        self.extra_mount_writable
+            .is_none_or(|writable| writable == capabilities.allows("filesystem:write"))
+    }
 }
 
 impl WasiView for HostState {
@@ -161,11 +176,13 @@ pub fn build_store(
         })?;
     }
     wasi_builder.preopened_dir(data_dir, "/", FsPerms::ReadWrite)?;
-    let extra_perms = if capabilities.allows("filesystem:write") {
+    let extra_writable = capabilities.allows("filesystem:write");
+    let extra_perms = if extra_writable {
         FsPerms::ReadWrite
     } else {
         FsPerms::ReadOnly
     };
+    let mut mounted_extra = false;
     for extra in extra_preopens {
         // Skip non-existent extra preopens silently — the user may have
         // granted a path that no longer exists, and a hard failure here
@@ -187,6 +204,7 @@ pub fn build_store(
         }
         let guest_path = format!("/extra/{}", sanitize_extra_label(extra));
         wasi_builder.preopened_dir(extra, &guest_path, extra_perms)?;
+        mounted_extra = true;
     }
 
     let memory_bytes = (bounded_memory_mb as usize).saturating_mul(1024 * 1024);
@@ -213,6 +231,7 @@ pub fn build_store(
             // set when the host has one.
             services: None,
             log_sink: None,
+            extra_mount_writable: mounted_extra.then_some(extra_writable),
             limits,
             table: ResourceTable::new(),
             wasi: wasi_builder.build(),
@@ -270,6 +289,7 @@ pub(crate) fn test_host_state_with(
         call_timeout_ms,
         services,
         log_sink: None,
+        extra_mount_writable: None,
         limits: StoreLimitsBuilder::new().build(),
         table: ResourceTable::new(),
         wasi: WasiCtxBuilder::new().build(),
@@ -384,6 +404,34 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn build_store_records_the_extra_mount_mode() {
+        let data = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        let extras = [extra.path().to_path_buf()];
+        let read_only = CapabilitySet::from_iter(["filesystem:read".to_string()]);
+        let writable = CapabilitySet::from_iter(["filesystem:write".to_string()]);
+
+        let store =
+            build_store("mounts", data.path(), &extras, read_only.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_writable, Some(false));
+        assert!(store.data().extra_mounts_match(&read_only));
+        // Gaining write access later does not widen the existing mount.
+        assert!(!store.data().extra_mounts_match(&writable));
+
+        let store = build_store("mounts", data.path(), &extras, writable.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_writable, Some(true));
+        // A revoked or expired write grant leaves a read-write mount stale.
+        assert!(!store.data().extra_mounts_match(&read_only));
+        assert!(!store.data().extra_mounts_match(&CapabilitySet::default()));
+
+        // No extra mount (none declared, or the path vanished): nothing to rebuild.
+        let gone = [data.path().join("missing")];
+        let store = build_store("mounts", data.path(), &gone, writable.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_writable, None);
+        assert!(store.data().extra_mounts_match(&read_only));
     }
 
     #[test]
