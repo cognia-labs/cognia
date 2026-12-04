@@ -5,9 +5,10 @@ import type {
   ExternalAgentEvent,
 } from "@cognia/agent-contracts/external-agent"
 import { CrushAdapter } from "./client"
-function setup() {
+function setup(workspace: Record<string, unknown> = { id: "w", permission_mode: "normal" }) {
   let controller!: ReadableStreamDefaultController<Uint8Array>,
-    run = ""
+    run = "",
+    streamOpen = false
   const close = jest.fn(async () => {}),
     order: string[] = [],
     gate = jest.fn(() => true)
@@ -20,10 +21,17 @@ function setup() {
   const fetch = jest.fn<ReturnType<AgentFetch>, Parameters<AgentFetch>>(async (url, init) => {
     const path = new URL(String(url)).pathname
     order.push(path)
-    if (path === "/v1/workspaces") return Response.json({ id: "w" })
+    if (path === "/v1/workspaces") return Response.json(workspace)
+    // Crush's SetCurrentSession refuses a client with no open event stream
+    // (backend ErrClientNotAttached → 409), v0.98.2 through v0.104.0.
+    if (path.endsWith("/current-session"))
+      return streamOpen
+        ? Response.json({})
+        : Response.json({ message: "client not attached" }, { status: 409 })
     if (path.endsWith("/sessions")) return Response.json({ id: "s" })
     if (path.endsWith("/messages")) return Response.json([{ id: "old" }])
-    if (path.endsWith("/events"))
+    if (path.endsWith("/events")) {
+      streamOpen = true
       return new Response(
         new ReadableStream({
           start(c) {
@@ -34,6 +42,7 @@ function setup() {
           },
         })
       )
+    }
     if (path.endsWith("/agent")) {
       run = JSON.parse(String(init?.body)).run_id
       push("message", {
@@ -98,6 +107,9 @@ it("subscribes before prompt, ignores existing snapshots, gates native permissio
       })
   }
   expect(s.order.indexOf("/v1/workspaces/w/events")).toBeLessThan(
+    s.order.indexOf("/v1/workspaces/w/current-session")
+  )
+  expect(s.order.indexOf("/v1/workspaces/w/current-session")).toBeLessThan(
     s.order.indexOf("/v1/workspaces/w/agent")
   )
   expect(
@@ -136,4 +148,39 @@ it("refuses unsupported MCP and blocked instructions before creating a native wo
   s.gate.mockReturnValue(false)
   await expect(s.adapter.createSession({ systemPrompt: "secret" })).rejects.toThrow(/PII/)
   expect(s.fetch).not.toHaveBeenCalled()
+})
+it("opens its workspace in the asking permission mode and refuses one that never asks", async () => {
+  const s = setup()
+  await s.adapter.connect(s.config)
+  await s.adapter.createSession()
+  const opened = s.fetch.mock.calls.find(
+    ([url]) => new URL(String(url)).pathname === "/v1/workspaces"
+  )
+  expect(JSON.parse(String(opened?.[1]?.body))).toMatchObject({
+    yolo: false,
+    permission_mode: "normal",
+  })
+
+  for (const workspace of [
+    { id: "w", permission_mode: "yolo" },
+    { id: "w", permission_mode: "sysadmin" },
+    { id: "w", yolo: true },
+  ]) {
+    const refused = setup(workspace)
+    await refused.adapter.connect(refused.config)
+    await expect(refused.adapter.createSession()).rejects.toThrow(/without asking/)
+    // Its claim on the workspace is released and the private server closed.
+    expect(
+      refused.fetch.mock.calls.some(
+        ([url, init]) =>
+          init?.method === "DELETE" && new URL(String(url)).pathname.startsWith("/v1/clients/")
+      )
+    ).toBe(true)
+    expect(refused.close).toHaveBeenCalledTimes(1)
+  }
+
+  // A server older than permission modes returns none; it was asked for yolo off.
+  const legacy = setup({ id: "w" })
+  await legacy.adapter.connect(legacy.config)
+  await expect(legacy.adapter.createSession()).resolves.toMatchObject({ status: "active" })
 })

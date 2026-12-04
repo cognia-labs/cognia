@@ -118,13 +118,24 @@ export class CrushAdapter extends BaseProtocolAdapter {
           await this.request(service, "/v1/workspaces", "POST", {
             path: cwd,
             client_id: clientId,
+            // Every tool call asks, so it reaches Cognia's approval. Older
+            // servers read `yolo`; newer ones read `permission_mode` (empty
+            // means normal). Each ignores the field it does not know.
             yolo: false,
+            permission_mode: "normal",
           })
         ).json()
       )
       const workspaceId = nonempty(workspace.id)
       if (!workspaceId) throw new Error("Crush did not return a workspace identity")
       state = { service, workspaceId, clientId, preamble, pending: new Map(), cancelled: false }
+      // A workspace already open keeps the mode it was opened with, and a
+      // config default may still apply: only one that asks may run here.
+      const mode = workspace.permission_mode
+      if (workspace.yolo === true || (mode !== undefined && mode !== "normal"))
+        throw new Error(
+          `Crush workspace runs tools without asking (permission mode ${String(mode ?? "yolo")})`
+        )
       await this.request(service, path(state, "/agent/init"), "POST", { interactive: true })
       const native = object(
         await (
@@ -263,12 +274,9 @@ export class CrushAdapter extends BaseProtocolAdapter {
         if (typeof native.id !== "string") throw new Error("Malformed Crush message identity")
         prior.add(native.id)
       }
-      await this.request(
-        state.service,
-        path(state, `/current-session?client_id=${encodeURIComponent(state.clientId)}`),
-        "POST",
-        { session_id: id }
-      )
+      // The stream comes first: Crush refuses `current-session` from a
+      // client with no open stream (409), and a subscription established
+      // before the prompt is posted cannot be outrun by a fast turn.
       const events = await this.request(
         state.service,
         path(state, `/events?client_id=${encodeURIComponent(state.clientId)}`),
@@ -277,7 +285,12 @@ export class CrushAdapter extends BaseProtocolAdapter {
         controller.signal
       )
       if (!events.body) throw new Error("Crush returned no event stream")
-      // The subscription is established before posting, so a fast turn cannot outrun it.
+      await this.request(
+        state.service,
+        path(state, `/current-session?client_id=${encodeURIComponent(state.clientId)}`),
+        "POST",
+        { session_id: id }
+      )
       await this.request(
         state.service,
         path(state, "/agent"),
