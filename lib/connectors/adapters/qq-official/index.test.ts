@@ -4602,7 +4602,6 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
       {
         id: "asset-stream-1",
         adapterId: "qq-stream-asset-err",
-        kind: "image",
         reference,
         expiresAt: Date.now() + 60_000,
       },

@@ -179,12 +179,40 @@ const QQ_PASSIVE_LIMIT_CODES = new Set([
   304027,
   304103,
   40034005,
+  40034026,
   40034128,
 ])
 const QQ_PENDING_AUDIT_CODES = new Set([304023, 304024])
 
-/** GET /v2/users/{openid}/info: the user and the bot are not friends. */
-const QQ_NO_FRIEND_RELATIONSHIP_CODE = 40184001
+/**
+ * Friend-relationship denial codes:
+ *   - 40184001 on GET /v2/users/{openid}/info
+ *   - 40054004 on POST /v2/users/{openid}/messages
+ */
+const QQ_NO_FRIEND_RELATIONSHIP_CODES = new Set([40184001, 40054004])
+
+const QQ_REUSABLE_IMAGE_PATTERN = /qqbot-media:\/\/image\/v1\/[A-Za-z0-9_=+-]+/g
+
+function isQQPlatform5xxCode(code: number | undefined): boolean {
+  return code !== undefined && (code === 50001 || (code >= 50000000 && code < 60000000))
+}
+
+async function verifyQQReusableAssets(adapterId: string, value: unknown): Promise<string[]> {
+  const references = collectConnectorAssetReferences(value, QQ_REUSABLE_IMAGE_PATTERN)
+  try {
+    await verifyConnectorAssetReferences(adapterId, references)
+    return references
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const unknownOrExpired = /unknown or expired/i.test(message)
+    throw new ConnectorDeliveryNotStartedError(
+      unknownOrExpired
+        ? "QQ reusable image is unknown or expired for this adapter"
+        : "QQ asset verification storage unavailable",
+      !unknownOrExpired
+    )
+  }
+}
 
 /** Typed withdrawal outcomes for QQ group/C2C message DELETE (2026-11-27, QQ-11). */
 export type QQRecallOutcome =
@@ -192,6 +220,7 @@ export type QQRecallOutcome =
   | "already_withdrawn_by_self"
   | "recall_window_expired"
   | "permission_denied"
+  | "invalid_request"
   | "transient_failure"
 
 export class QQRecallError extends Error {
@@ -466,11 +495,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
   const streams = createQQStreamManager({
     adapterId: opts.id,
     request: async (path, payload, delivery, beforeStreamPost) => {
-      const references = collectConnectorAssetReferences(
-        payload,
-        /qqbot-media:\/\/image\/v1\/[A-Za-z0-9_=+-]+/g
-      )
-      await verifyConnectorAssetReferences(opts.id, references)
+      const references = await verifyQQReusableAssets(opts.id, payload)
       const preflight = async () => {
         try {
           return delivery ? await prepareExplicitDelivery(delivery) : undefined
@@ -1096,22 +1121,19 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         throw new ConnectorDeliveryNotStartedError("QQ adapter stopped", true)
     }
     try {
-      await verifyConnectorAssetReferences(
-        opts.id,
-        collectConnectorAssetReferences(
-          req.segments,
-          /qqbot-media:\/\/image\/v1\/[A-Za-z0-9_=+-]+/g
-        )
-      )
-    } catch {
-      return {
-        ok: false,
-        error: {
-          code: "validation",
-          message: "QQ reusable image is unknown or expired for this adapter",
-          retryable: false,
-        },
+      await verifyQQReusableAssets(opts.id, req.segments)
+    } catch (error) {
+      if (error instanceof ConnectorDeliveryNotStartedError) {
+        return {
+          ok: false,
+          error: {
+            code: error.retryable ? "temporary_unavailable" : "validation",
+            message: error.message,
+            retryable: error.retryable,
+          },
+        }
       }
+      throw error
     }
     const explicitPush = req.sendOptions?.mode && req.sendOptions.mode !== "reply"
     const mentionsAll = req.segments.some(
@@ -1166,7 +1188,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       return typeof value === "boolean" ? value : undefined
     } catch (error) {
       if (error instanceof ConnectorDeliveryNotStartedError) throw error
-      if (error instanceof QQApiError && error.platformCode === QQ_NO_FRIEND_RELATIONSHIP_CODE)
+      if (
+        error instanceof QQApiError &&
+        error.platformCode !== undefined &&
+        QQ_NO_FRIEND_RELATIONSHIP_CODES.has(error.platformCode)
+      )
         throw new QQValidationError("QQ user has no friend relationship with this bot")
       return undefined
     }
@@ -1322,22 +1348,22 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     options?: AdapterSendOptions,
     beforePost?: () => Promise<void> | void
   ): Promise<OutboundResult> {
-    const mediaRefs = collectConnectorAssetReferences(
-      req.segments,
-      /qqbot-media:\/\/image\/v1\/[A-Za-z0-9_=+-]+/g
-    )
     try {
-      await verifyConnectorAssetReferences(opts.id, mediaRefs)
-    } catch {
-      return {
-        ok: false,
-        error: {
-          code: "validation",
-          message:
-            "QQ reusable image is unknown or expired for this adapter; query its inventory first",
-          retryable: false,
-        },
+      await verifyQQReusableAssets(opts.id, req.segments)
+    } catch (error) {
+      if (error instanceof ConnectorDeliveryNotStartedError) {
+        return {
+          ok: false,
+          error: {
+            code: error.retryable ? "temporary_unavailable" : "validation",
+            message: error.retryable
+              ? error.message
+              : "QQ reusable image is unknown or expired for this adapter; query its inventory first",
+            retryable: error.retryable,
+          },
+        }
       }
+      throw error
     }
     const refForHydration = req.conversationRef as {
       scene?: QQScene
@@ -1608,11 +1634,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       if (stage === "upload") {
         if (err instanceof QQApiError) {
           const code =
-            err.status === 429 || err.platformCode === 40034100
+            err.status === 429 || err.platformCode === 40034100 || err.platformCode === 50002
               ? "rate_limited"
               : err.status === 401 || err.status === 403 || err.platformCode === 11243
                 ? "auth_failed"
-                : err.status >= 500 || err.status === 408
+                : err.status >= 500 || err.status === 408 || isQQPlatform5xxCode(err.platformCode)
                   ? "temporary_unavailable"
                   : "platform_4xx"
           if (code === "auth_failed") healthReason = "auth_failed"
@@ -1662,20 +1688,23 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         if (
           err.platformCode !== undefined &&
           QQ_PASSIVE_LIMIT_CODES.has(err.platformCode) &&
-          calls.some((call) => "msg_id" in call.payload)
+          calls.some((call) => "msg_id" in call.payload || "event_id" in call.payload)
         ) {
           // Distinct, non-retryable: the passive reply window elapsed (group/C2C
-          // 60 min, channel/direct 5 min) or the scene reply cap was hit.
+          // 60 min, channel/direct/event_id 5 min) or the scene reply cap was hit.
           return {
             ok: false,
             error: {
               code: "platform_4xx",
-              message: `QQ passive reply rejected: the reply window for msg_id has closed (group/C2C 60 min, channel/direct 5 min, group max 5 or 50 for developer-admin groups / C2C max 4 replies). ${err.message}`,
+              message: `QQ passive reply rejected: the reply window for msg_id/event_id has closed (group/C2C 60 min, channel/direct/event_id 5 min, group max 5 or 50 for developer-admin groups / C2C max 4 replies). ${err.message}`,
               retryable: false,
             },
           }
         }
-        if (err.platformCode === QQ_NO_FRIEND_RELATIONSHIP_CODE) {
+        if (
+          err.platformCode !== undefined &&
+          QQ_NO_FRIEND_RELATIONSHIP_CODES.has(err.platformCode)
+        ) {
           return {
             ok: false,
             error: {
@@ -1686,11 +1715,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           }
         }
         const code =
-          err.status === 429 || err.platformCode === 40034100
+          err.status === 429 || err.platformCode === 40034100 || err.platformCode === 50002
             ? "rate_limited"
             : err.status === 401 || err.status === 403 || err.platformCode === 11243
               ? "auth_failed"
-              : err.status >= 500
+              : err.status >= 500 || isQQPlatform5xxCode(err.platformCode)
                 ? "platform_5xx"
                 : "platform_4xx"
         if (code === "auth_failed") healthReason = "auth_failed"
@@ -1759,7 +1788,19 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
             false,
             40062003
           )
-        if (err.platformCode === 50065001 || err.status >= 500)
+        if (err.platformCode === 40061001)
+          throw new QQRecallError(
+            `QQ message recall request parameters are invalid (code 40061001)`,
+            "invalid_request",
+            false,
+            40061001
+          )
+        if (
+          err.platformCode === 50065001 ||
+          err.status >= 500 ||
+          err.status === 429 ||
+          err.status === 408
+        )
           throw new QQRecallError(err.message, "transient_failure", true, err.platformCode)
       }
       throw err
