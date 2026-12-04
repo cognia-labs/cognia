@@ -4,19 +4,16 @@
  *
  * The Host keeps one trust file (`~/.cognia/trusted-folders.json`) that the
  * desktop, the CLI and every agent tool call read. This module is the
- * renderer's only door to it: the `workspace_trust_*` commands, sent to the
- * Host the work runs on (`callHostAdmin("execution", …)`), so a desktop asks
- * itself, a desktop driving a remote Host asks that Host explicitly (the
- * routing transport refuses an ambiguous host-admin call), and a paired owner
- * device asks the Host it is paired with.
+ * renderer's only door to it: the `workspace_trust_*` commands, over the
+ * routing transport, so a desktop asks itself, a desktop driving a remote Host
+ * asks that Host, and a paired owner device asks the Host it is paired with.
  *
  * A Host that cannot answer — no Host at all in a plain browser, a paired device
  * without owner standing, a broken trust file — reads as restricted. Trust is
  * never assumed on this side; the sidecar's per-call gate is the enforcement,
  * and these answers only decide what the UI offers and what a send declares.
  */
-import { callHostAdmin } from "@/lib/tauri/host-admin-target"
-import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import { transport } from "@/lib/tauri"
 
 /** What the Host says about one folder (`cognia_hooks::trust::TrustStatus`). */
 export interface HostTrustStatus {
@@ -28,11 +25,6 @@ export interface HostTrustStatus {
   root: string
   /** The trust entry that covers it. */
   matched?: string
-  /**
-   * That entry's grant id. An approval made inside the folder is bound to it,
-   * so withdrawing trust and granting it again starts without the old ones.
-   */
-  grant?: string
   /** Whether the Host enforces trust at all (Settings → Workspace trust, D23). */
   enforce: boolean
   /** Project content may not run here. */
@@ -47,8 +39,6 @@ export interface HostTrustListing {
   file: string
   enforce: boolean
   folders: string[]
-  /** Each entry's grant id; a revocation and a new grant change it. */
-  grants?: Record<string, string>
   /** Why the file cannot be used; every folder is restricted until fixed. */
   error?: string
 }
@@ -63,15 +53,10 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** A trust command, sent to the Host the work runs on. */
-function hostCall<T>(name: string, args: Record<string, unknown>): Promise<T> {
-  return callHostAdmin<T>("execution", name, args)
-}
-
 /** The Host's verdict for `path`; an unanswered question is restricted. */
 export async function getHostTrustStatus(path: string): Promise<HostTrustStatus> {
   try {
-    return await hostCall<HostTrustStatus>("workspace_trust_status", { path })
+    return await transport.call<HostTrustStatus>("workspace_trust_status", { path })
   } catch (error) {
     return {
       path,
@@ -92,112 +77,20 @@ export async function isHostTrusted(path: string): Promise<boolean> {
 
 /** The Host's trust file; throws when the Host cannot be asked. */
 export function getHostTrustListing(): Promise<HostTrustListing> {
-  return hostCall<HostTrustListing>("workspace_trust_get", {})
+  return transport.call<HostTrustListing>("workspace_trust_get", {})
 }
-
-/**
- * How often a watched Host's trust file is read again for a change made
- * somewhere else: the CLI, another device, another window. Agent tool calls
- * ask at every call; this bounds how long a long-lived consumer (the editor's
- * language servers) can keep running on a revoked folder. A window coming back
- * to the foreground reads it at once.
- */
-export const HOST_TRUST_WATCH_MS = 10_000
 
 const changeListeners = new Set<() => void>()
 let changeCount = 0
 
-/** The trust file as last read for the current Host; `undefined` before the first read. */
-let lastRevision: string | undefined
-/** Bumped on a Host switch and on this app's own changes, so an older read is dropped. */
-let watchGeneration = 0
-let stopWatching: (() => void) | null = null
-
-function notifyChange(): void {
-  changeCount += 1
-  for (const listener of [...changeListeners]) {
-    try {
-      listener()
-    } catch {
-      // A listener's failure is its own; the change happened.
-    }
-  }
-}
-
-/** What a reader can tell apart: every entry, its grant id, the switch and the error. */
-function revisionOf(listing: HostTrustListing | null): string {
-  if (!listing) return "unreachable"
-  return JSON.stringify([
-    listing.enforce,
-    listing.folders,
-    Object.entries(listing.grants ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-    listing.error ?? null,
-  ])
-}
-
 /**
- * Read the Host's trust file and tell listeners when it changed since the last
- * read. The first read after a Host switch or this app's own change only
- * records where things stand: the listeners already heard about those.
- */
-export async function checkHostTrustNow(): Promise<void> {
-  const generation = watchGeneration
-  const listing = await getHostTrustListing().catch(() => null)
-  if (generation !== watchGeneration) return
-  const revision = revisionOf(listing)
-  const previous = lastRevision
-  lastRevision = revision
-  if (previous !== undefined && previous !== revision) notifyChange()
-}
-
-function startWatching(): () => void {
-  lastRevision = undefined
-  void checkHostTrustNow()
-  const timer = setInterval(() => void checkHostTrustNow(), HOST_TRUST_WATCH_MS)
-  const onVisible = () => {
-    if (typeof document === "undefined" || document.visibilityState === "visible") {
-      void checkHostTrustNow()
-    }
-  }
-  const hasWindow = typeof window !== "undefined"
-  if (hasWindow) {
-    window.addEventListener("focus", onVisible)
-    document.addEventListener("visibilitychange", onVisible)
-  }
-  // Another Host answers every question from now on.
-  const stopRouting = subscribeActiveRemoteTransport(() => {
-    watchGeneration += 1
-    lastRevision = undefined
-    notifyChange()
-    void checkHostTrustNow()
-  })
-  return () => {
-    clearInterval(timer)
-    if (hasWindow) {
-      window.removeEventListener("focus", onVisible)
-      document.removeEventListener("visibilitychange", onVisible)
-    }
-    stopRouting()
-  }
-}
-
-/**
- * Hear about trust changes, so a view or a long-lived consumer (the editor LSP
- * plane) can ask again: this app's own grants and revocations at once, a
- * change made elsewhere — the CLI, another device, another window — within
- * {@link HOST_TRUST_WATCH_MS} (or when the window comes back), and a switch to
- * another Host. The Host's file is watched only while someone listens.
+ * Hear about trust changes this app made, so a view or a long-lived consumer
+ * (the editor LSP plane) can ask again. A change made elsewhere — the CLI,
+ * another device — is seen at the next ask; agent tool calls ask every time.
  */
 export function onHostTrustChange(listener: () => void): () => void {
   changeListeners.add(listener)
-  if (!stopWatching) stopWatching = startWatching()
-  return () => {
-    changeListeners.delete(listener)
-    if (changeListeners.size === 0 && stopWatching) {
-      stopWatching()
-      stopWatching = null
-    }
-  }
+  return () => changeListeners.delete(listener)
 }
 
 /**
@@ -211,25 +104,28 @@ export function hostTrustVersion(): number {
 
 async function changing<T>(change: Promise<T>): Promise<T> {
   const result = await change
-  // Listeners hear this change now; the watcher's next read only records it.
-  watchGeneration += 1
-  lastRevision = undefined
-  notifyChange()
-  if (stopWatching) void checkHostTrustNow()
+  changeCount += 1
+  for (const listener of [...changeListeners]) {
+    try {
+      listener()
+    } catch {
+      // A listener's failure is its own; the change happened.
+    }
+  }
   return result
 }
 
 /** Trust `path` on the Host (its repository root when it is in one). */
 export function grantHostTrust(path: string): Promise<HostTrustStatus> {
-  return changing(hostCall<HostTrustStatus>("workspace_trust_grant", { path }))
+  return changing(transport.call<HostTrustStatus>("workspace_trust_grant", { path }))
 }
 
 /** Withdraw the Host's trust from `path`: every entry covering it goes. */
 export function revokeHostTrust(path: string): Promise<HostTrustRevocation> {
-  return changing(hostCall<HostTrustRevocation>("workspace_trust_revoke", { path }))
+  return changing(transport.call<HostTrustRevocation>("workspace_trust_revoke", { path }))
 }
 
 /** Switch trust enforcement for every runner on the Host (D23). */
 export function setHostTrustEnforced(enforce: boolean): Promise<HostTrustListing> {
-  return changing(hostCall<HostTrustListing>("workspace_trust_set_enforce", { enforce }))
+  return changing(transport.call<HostTrustListing>("workspace_trust_set_enforce", { enforce }))
 }

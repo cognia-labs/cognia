@@ -3,10 +3,14 @@ import "fake-indexeddb/auto"
 
 import { __resetApprovalRegistryForTesting } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
-import { createExecutionRun } from "@/lib/db/execution-runs"
+import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { installExecutionRunControlHandlers } from "./control-handlers"
-import { createRunInterrupt } from "./run-control"
+import {
+  createRunInterrupt,
+  executeRunControlCommand,
+  recoverPendingRunInterrupts,
+} from "./run-control"
 import {
   RUN_APPROVAL_DETAIL_MAX_CHARS,
   RUN_APPROVAL_PAGE_SIZE_MAX,
@@ -244,6 +248,107 @@ describe("run approvals", () => {
     await expect(
       respondRunApproval({ interruptId: "b1", decision: "deny", callerDeviceId: "phone-1" })
     ).resolves.toEqual({ ok: false, reason: "gone" })
+  })
+
+  it("answers a retry after a revision conflict instead of replaying the refusal (B01)", async () => {
+    await seedRun("bot-run", "bot")
+    await createRunInterrupt({
+      id: "b1",
+      runId: "bot-run",
+      type: "bot_approval",
+      status: "pending",
+      title: "Publish",
+      createdAt: NOW,
+      expiresAt: Date.now() + 60_000,
+    })
+    // The run moves between the phone reading its revision and the gate
+    // checking it: the first press meets a revision conflict.
+    let raced = false
+    const execute: typeof executeRunControlCommand = async (command, options) => {
+      if (!raced) {
+        raced = true
+        await runEventJournal.append(
+          "bot-run",
+          semanticRunEvent("step.progress", { note: "still working" }, { sourceEventId: "race" })
+        )
+      }
+      return executeRunControlCommand(command, options)
+    }
+    const announceResolved = jest.fn(async () => undefined)
+    await expect(
+      respondRunApproval(
+        { interruptId: "b1", decision: "approve", callerDeviceId: "phone-1" },
+        { execute, announceResolved }
+      )
+    ).resolves.toEqual({ ok: false, reason: "revision_conflict" })
+    expect((await getDb().executionRunInterrupts.get("b1"))?.status).toBe("pending")
+
+    // The same decision pressed again is a new attempt at the new revision.
+    await expect(
+      respondRunApproval(
+        { interruptId: "b1", decision: "approve", callerDeviceId: "phone-1" },
+        { execute, announceResolved }
+      )
+    ).resolves.toEqual({ ok: true, status: "approved" })
+    expect((await getDb().executionRunInterrupts.get("b1"))?.status).toBe("approved")
+  })
+
+  it("dedups a redelivered press made at the same revision", async () => {
+    await seedRun("bot-run", "bot")
+    await createRunInterrupt({
+      id: "b1",
+      runId: "bot-run",
+      type: "bot_approval",
+      status: "pending",
+      title: "Publish",
+      createdAt: NOW,
+      expiresAt: Date.now() + 60_000,
+    })
+    const revision = (await getDb().executionRuns.get("bot-run"))!.currentRevision
+    const execute = jest.fn(executeRunControlCommand)
+    await respondRunApproval(
+      { interruptId: "b1", decision: "approve", callerDeviceId: "phone-1" },
+      { execute, announceResolved: jest.fn(async () => undefined) }
+    )
+    const command = execute.mock.calls[0]![0]
+    expect(command.idempotencyKey).toBe(`run-approval:b1:approve:r${revision}`)
+    // The gate replays a redelivery of that exact press as a duplicate.
+    await expect(
+      executeRunControlCommand(command, execute.mock.calls[0]![1])
+    ).resolves.toMatchObject({ accepted: true, duplicate: true })
+  })
+
+  it("stops listing a tool approval whose waiter a Host restart lost, and keeps a Bot's (B04)", async () => {
+    await seedRun("turn-run", "agent-turn", "s1")
+    await seedRun("bot-run", "bot")
+    await createRunInterrupt({
+      id: "t1",
+      runId: "turn-run",
+      type: "tool_approval",
+      status: "pending",
+      title: "Approve im_send (outbound message)",
+      toolName: "im_send",
+      requestDigest: "req-1",
+      createdAt: NOW,
+      expiresAt: Date.now() + 60_000,
+    })
+    await createRunInterrupt({
+      id: "b1",
+      runId: "bot-run",
+      type: "bot_approval",
+      status: "pending",
+      title: "Publish",
+      createdAt: NOW + 1,
+      expiresAt: Date.now() + 60_000,
+    })
+
+    await recoverPendingRunInterrupts()
+
+    expect((await listRunApprovals()).items.map((a) => a.interruptId)).toEqual(["b1"])
+    await expect(
+      respondRunApproval({ interruptId: "t1", decision: "approve", callerDeviceId: "phone-1" })
+    ).resolves.toEqual({ ok: false, reason: "gone" })
+    expect((await getDb().executionRuns.get("turn-run"))?.status).toBe("recovery_required")
   })
 
   it("wakes a parked unattended turn with the phone's approval", async () => {
