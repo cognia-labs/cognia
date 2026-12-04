@@ -74,6 +74,7 @@ lib/pet/
   care/notify-care.ts  notify-scheduled-due.ts
   care/pause.ts  set-care-pause.ts   # 照料暂停窗口（ADR-0058 D17）
   focus/focus.ts  set-focus.ts       # 定时专注（ADR-0058 D18）
+  tasks/task-list.ts  publisher.ts   # 快捷菜单任务列表（ADR-0058 D19）
   economy/coin-table.ts  item-catalog.ts  shop.ts  streak.ts
   xp/award-table.ts  leveling.ts
   achievements/registry.ts  check.ts
@@ -106,7 +107,7 @@ lib/pet/
 
 ## 触达宠物与配对远程照护
 
-在桌面端，所有召唤路径（全局快捷键、托盘切换、⌘K「切换桌宠」、设置中的悬浮窗开关、agent 的 `pet_show`）都运行 `openDesktopPetWindow()`（`lib/pet/commands.ts`），按已保存的几何位置打开，并启用已关闭的宠物。六个照料命令、桌面窗口控制命令（`pet.open-popup`、`pet.toggle-click-through`、`pet.reset-position`）以及专注开关（`pet.toggle-focus`）均可在「设置 → 快捷键」中绑定，宠物关闭时仍保持注册。专注（D18）让宠物在一段时间内保持安静：只有运行中等待用户处理的气泡仍会显示，对用户的回复不出声，音效、走动、视线跟随和待机动作在结束前全部停止。待处理的注意力提醒气泡附带「立即查看」直达入口，可直接跳转到对应对话、团队或运行任务；新的注意力雷达报告以 `radarReport` 气泡提供「打开洞察」（D10）。
+在桌面端，所有召唤路径（全局快捷键、托盘切换、⌘K「切换桌宠」、设置中的悬浮窗开关、agent 的 `pet_show`）都运行 `openDesktopPetWindow()`（`lib/pet/commands.ts`），按已保存的几何位置打开，并启用已关闭的宠物。六个照料命令、桌面窗口控制命令（`pet.open-popup`、`pet.toggle-click-through`、`pet.reset-position`）以及专注开关（`pet.toggle-focus`）均可在「设置 → 快捷键」中绑定，宠物关闭时仍保持注册。专注（D18）让宠物在一段时间内保持安静：只有运行中等待用户处理的气泡仍会显示，对用户的回复不出声，音效、走动、视线跟随和待机动作在结束前全部停止。快捷菜单还会列出整个应用中正在发生的事（D19）：等待用户处理的运行、失败的对话轮次、有未读回复的已完成对话以及正在进行的轮次，每一行都能打开对应的对话或运行。待处理的注意力提醒气泡附带「立即查看」直达入口，可直接跳转到对应对话、团队或运行任务；新的注意力雷达报告以 `radarReport` 气泡提供「打开洞察」（D10）。
 
 在 **Web 与移动端**（ADR-0219），宠物控制台位于 `/me/pet`，通过伴随设备 RPC 与已配对的桌面主机通信：
 

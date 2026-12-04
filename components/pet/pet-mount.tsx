@@ -38,6 +38,7 @@ import { startMainPetBridge } from "@/lib/pet/events/cross-window-bridge"
 import { onPetConsoleRequest, onPetResetCompleted } from "@/lib/pet/console-request"
 import { petConsoleHref } from "@/lib/pet/console-tabs"
 import type { AttentionItem } from "@/lib/attention/types"
+import type { PetTaskTarget } from "@/lib/pet/tasks/task-list"
 import { startPetSettingsFollower, updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetMainRuntime } from "./pet-main-runtime"
 
@@ -133,8 +134,36 @@ export function PetMount() {
 
   useEffect(() => {
     if (!petEnabled || !isTauri()) return
+    // The place a task row or a resolved bubble names, opened exactly.
+    const openPlace = (place: PetTaskTarget) => {
+      switch (place.source) {
+        case "chat": {
+          const sessionId = place.sessionId
+          void import("@/lib/chat/focus-session").then(
+            ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
+              focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
+          )
+          return
+        }
+        case "run":
+          router.push(`/agent-runs?run=${encodeURIComponent(place.runId)}`)
+          return
+        case "team":
+          router.push(place.teamId ? `/squads?id=${encodeURIComponent(place.teamId)}` : "/squads")
+          return
+        case "fleet":
+          router.push(
+            place.sessionId
+              ? `/agent-runs?fleet=${encodeURIComponent(place.sessionId)}`
+              : "/agent-runs"
+          )
+          return
+      }
+    }
     const dispose = startMainPetBridge({
       onOpenConsole: (tab) => router.push(petConsoleHref(tab)),
+      // A quick-menu task row opens its own place, never another pending item.
+      onOpenTask: openPlace,
       // The popup's focus toggle: only this window can write the profile.
       onFocus: (request) => {
         void import("@/lib/pet/focus/set-focus")
@@ -166,21 +195,15 @@ export function PetMount() {
           const matched = live.find(matchesTarget) ?? live[0]
           if (live.length > 0 && matched) {
             if (matched.source === "chat" && matched.sessionId) {
-              const sessionId = matched.sessionId
-              void import("@/lib/chat/focus-session").then(
-                ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
-                  focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
-              )
+              openPlace({ source: "chat", sessionId: matched.sessionId })
               return
             }
             if (matched.source === "run" && matched.runId) {
-              router.push(`/agent-runs?run=${encodeURIComponent(matched.runId)}`)
+              openPlace({ source: "run", runId: matched.runId })
               return
             }
             if (matched.source === "team") {
-              router.push(
-                matched.teamId ? `/squads?id=${encodeURIComponent(matched.teamId)}` : "/squads"
-              )
+              openPlace({ source: "team", ...(matched.teamId ? { teamId: matched.teamId } : {}) })
               return
             }
             if (matched.source === "fleet") {
@@ -212,29 +235,22 @@ export function PetMount() {
             return
           }
           if (target.source === "chat" && target.sessionId) {
-            const sessionId = target.sessionId
-            void import("@/lib/chat/focus-session").then(
-              ({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
-                focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
-            )
+            openPlace({ source: "chat", sessionId: target.sessionId })
             return
           }
           if (target.source === "run" && target.runId) {
-            router.push(`/agent-runs?run=${encodeURIComponent(target.runId)}`)
+            openPlace({ source: "run", runId: target.runId })
             return
           }
           if (target.source === "team") {
-            router.push(
-              target.teamId ? `/squads?id=${encodeURIComponent(target.teamId)}` : "/squads"
-            )
+            openPlace({ source: "team", ...(target.teamId ? { teamId: target.teamId } : {}) })
             return
           }
           if (target.source === "fleet") {
-            router.push(
-              target.sessionId
-                ? `/agent-runs?fleet=${encodeURIComponent(target.sessionId)}`
-                : "/agent-runs"
-            )
+            openPlace({
+              source: "fleet",
+              ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+            })
             return
           }
           router.push(petConsoleHref("journal"))

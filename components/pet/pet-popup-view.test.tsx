@@ -70,11 +70,13 @@ const bridgeDispose = jest.fn()
 const bridgeSendInteraction = jest.fn()
 const bridgeSendOpenConsole = jest.fn()
 const bridgeSendFocus = jest.fn()
+const bridgeSendOpenTask = jest.fn()
 const startOverlayPetBridge = jest.fn(() => ({
   dispose: bridgeDispose,
   sendInteraction: bridgeSendInteraction,
   sendOpenConsole: bridgeSendOpenConsole,
   sendFocus: bridgeSendFocus,
+  sendOpenTask: bridgeSendOpenTask,
 }))
 jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
   startOverlayPetBridge: () => startOverlayPetBridge(),
@@ -183,6 +185,8 @@ beforeEach(() => {
   startOverlayPetBridge.mockClear()
   bridgeSendOpenConsole.mockClear()
   bridgeSendFocus.mockClear()
+  bridgeSendOpenTask.mockClear()
+  usePetStore.setState({ taskList: null })
   revealCancel.mockClear()
   scheduleOverlayWindowReveal.mockClear()
   closePetPopup.mockClear()
@@ -460,5 +464,33 @@ describe("PetPopupView", () => {
     mockUsePet.mockReturnValue({ profile: undefined, view: undefined, loading: true })
     render(<PetPopupView />)
     expect(screen.queryByTestId("pet-popup-focus")).toBeNull()
+  })
+
+  it("shows the mirrored task list and opens a row in the main window (F35)", () => {
+    usePetStore.setState({
+      taskList: {
+        rows: [
+          {
+            id: "chat:s1",
+            state: "done",
+            title: "Write docs",
+            at: 1,
+            target: { source: "chat", sessionId: "s1" },
+          },
+        ],
+        total: 1,
+      },
+    })
+    render(<PetPopupView />)
+    // This suite's next-intl stub returns keys, so find the row by its text.
+    fireEvent.click(screen.getByText("Write docs").closest("button")!)
+    expect(showMainWindow).toHaveBeenCalled()
+    expect(bridgeSendOpenTask).toHaveBeenCalledWith({ source: "chat", sessionId: "s1" })
+    expect(closePetPopup).toHaveBeenCalled()
+  })
+
+  it("has no task list while no main window publishes one", () => {
+    render(<PetPopupView />)
+    expect(screen.queryByTestId("pet-task-list")).toBeNull()
   })
 })

@@ -7,6 +7,7 @@ import type { PetBridgeMessage, PetBridgeProfileSnapshot } from "./cross-window-
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { generateBones } from "@/lib/pet/bones/generate"
 import type { PetBubble } from "@/stores/pet/pet-store"
+import type { PetTaskList } from "@/lib/pet/tasks/task-list"
 import type { PetLookTarget, PetOneShot, PetSkinSelection, PetVisualState } from "@/types/pet"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
@@ -53,12 +54,14 @@ interface FakeState {
   appearanceSelection: PetSkinSelection | null
   lookTarget: PetLookTarget | null
   profileSnapshot: PetBridgeProfileSnapshot | null
+  taskList: PetTaskList | null
   setVisualState: (s: PetVisualState) => void
   enqueueOneShot: (s: PetOneShot) => void
   setBubble: (b: PetBubble | null) => void
   setAppearanceSelection: (selection: PetSkinSelection | null) => void
   setLookTarget: (target: PetLookTarget | null) => void
   setProfileSnapshot: (snapshot: PetBridgeProfileSnapshot | null) => void
+  setTaskList: (list: PetTaskList | null) => void
 }
 
 function makeStore() {
@@ -69,6 +72,7 @@ function makeStore() {
     appearanceSelection: null,
     lookTarget: null,
     profileSnapshot: null,
+    taskList: null,
     setVisualState: jest.fn((s: PetVisualState) => {
       state.visualState = s
     }),
@@ -86,6 +90,9 @@ function makeStore() {
     }),
     setProfileSnapshot: jest.fn((snapshot: PetBridgeProfileSnapshot | null) => {
       state.profileSnapshot = snapshot
+    }),
+    setTaskList: jest.fn((list: PetTaskList | null) => {
+      state.taskList = list
     }),
   }
   let listener: ((s: FakeState, p: FakeState) => void) | null = null
@@ -534,6 +541,62 @@ describe("open-console routing", () => {
         { v: 1, t: "focus", action: "end" },
       ])
     )
+  })
+
+  it("mirrors the task list to the pet windows and routes a row's place back (F35)", () => {
+    const list: PetTaskList = {
+      rows: [
+        {
+          id: "chat:s1",
+          state: "waiting",
+          title: "Fix login",
+          detail: "Bash",
+          at: 5,
+          target: { source: "chat", sessionId: "s1" },
+        },
+      ],
+      total: 3,
+    }
+    const channel = new FakeChannel()
+    const mainStore = makeStore()
+    const onOpenTask = jest.fn()
+    startMainPetBridge({ channel, store: mainStore as never, emit: jest.fn(), onOpenTask })
+    mainStore.emit({ taskList: list })
+    expect(channel.msgs()).toContainEqual({ v: 1, t: "tasks", list })
+    // A late-opening popup asking for state gets the list too.
+    channel.deliver({ v: 1, t: "request-state" })
+    expect(
+      channel
+        .msgs()
+        .filter((m) => m.t === "tasks")
+        .at(-1)
+    ).toEqual({
+      v: 1,
+      t: "tasks",
+      list,
+    })
+    channel.deliver({ v: 1, t: "open-task", target: { source: "run", runId: "r9" } })
+    // A target that is not one of the known places never reaches the router.
+    channel.deliver({ v: 1, t: "open-task", target: { source: "chat", href: "https://x" } })
+    expect(onOpenTask.mock.calls).toEqual([[{ source: "run", runId: "r9" }]])
+
+    const popupChannel = new FakeChannel()
+    const popupStore = makeStore()
+    const { sendOpenTask, dispose } = startOverlayPetBridge({
+      channel: popupChannel,
+      store: popupStore as never,
+    })
+    popupChannel.deliver({ v: 1, t: "tasks", list })
+    expect(popupStore.__state.taskList).toEqual(list)
+    sendOpenTask({ source: "chat", sessionId: "s1" })
+    expect(popupChannel.msgs()).toContainEqual({
+      v: 1,
+      t: "open-task",
+      target: { source: "chat", sessionId: "s1" },
+    })
+    // Leaving drops the list so another account never sees it.
+    dispose()
+    expect(popupStore.__state.taskList).toBeNull()
   })
 
   it("routes open-attention between overlay and main bridge (F6)", () => {

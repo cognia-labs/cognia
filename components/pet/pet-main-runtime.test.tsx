@@ -34,6 +34,11 @@ jest.mock("@/hooks/pet/use-active-live2d-model", () => ({
 jest.mock("@/hooks/pet/use-active-sprite-pack", () => ({
   useActiveSpritePack: (...a: unknown[]) => useActiveSpritePack(...a),
 }))
+const stopTaskList = jest.fn()
+const startPetTaskListPublisher = jest.fn(() => stopTaskList)
+jest.mock("@/lib/pet/tasks/publisher", () => ({
+  startPetTaskListPublisher: () => startPetTaskListPublisher(),
+}))
 
 import { PetMainRuntime } from "./pet-main-runtime"
 import { usePetStore } from "@/stores/pet/pet-store"
@@ -87,6 +92,17 @@ describe("PetMainRuntime", () => {
     unmount()
     expect(usePetStore.getState().profileSnapshot).toBeNull()
     expect(usePetStore.getState().bubble).toBeNull()
+  })
+
+  it("publishes the task list while mounted and stops it on unmount (F35)", () => {
+    startPetTaskListPublisher.mockClear()
+    stopTaskList.mockClear()
+    usePetStore.setState({ taskList: { rows: [], total: 0 } })
+    const { unmount } = renderRuntime()
+    expect(startPetTaskListPublisher).toHaveBeenCalledTimes(1)
+    unmount()
+    expect(stopTaskList).toHaveBeenCalledTimes(1)
+    expect(usePetStore.getState().taskList).toBeNull()
   })
 
   it("renders nothing", () => {

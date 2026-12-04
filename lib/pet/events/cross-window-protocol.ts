@@ -22,6 +22,12 @@ import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { isPetConsoleTab, type PetConsoleTab } from "@/lib/pet/console-tabs"
 import { isValidPetFocusDuration } from "@/lib/pet/focus/focus"
 import {
+  PET_TASK_LIST_LIMIT,
+  PET_TASK_TEXT_MAX,
+  type PetTaskList,
+  type PetTaskTarget,
+} from "@/lib/pet/tasks/task-list"
+import {
   decodePetBubbleAction,
   type PetBubbleAction,
   type PetBubbleAttentionSource,
@@ -148,6 +154,37 @@ const profileSnapshotSchema: z.ZodType<PetBridgeProfileSnapshot> = z.object({
     .nullable(),
 })
 
+const taskIdSchema = z.string().min(1).max(200)
+
+/** Where a task row leads (pet audit F35); ids are bounded, never URLs. */
+const taskTargetSchema: z.ZodType<PetTaskTarget> = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("chat"), sessionId: taskIdSchema }).strict(),
+  z.object({ source: z.literal("run"), runId: taskIdSchema }).strict(),
+  z.object({ source: z.literal("team"), teamId: taskIdSchema.optional() }).strict(),
+  z.object({ source: z.literal("fleet"), sessionId: taskIdSchema.optional() }).strict(),
+])
+
+const taskListSchema: z.ZodType<PetTaskList> = z
+  .object({
+    rows: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(260),
+            state: z.enum(["waiting", "failed", "done", "running"]),
+            title: z.string().max(PET_TASK_TEXT_MAX),
+            detail: z.string().max(PET_TASK_TEXT_MAX).optional(),
+            at: z.number().finite(),
+            target: taskTargetSchema,
+          })
+          .strict()
+      )
+      .max(PET_TASK_LIST_LIMIT),
+    total: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine((list) => list.total >= list.rows.length)
+
 /** A secondary window's focus request (ADR-0058 D18). */
 export type PetBridgeFocusRequest =
   { v: 1; t: "focus"; action: "start"; durationMs: number } | { v: 1; t: "focus"; action: "end" }
@@ -179,6 +216,12 @@ export type PetBridgeMessage =
   // Popup/overlay → main: start or end pet focus (ADR-0058 D18). Only the main
   // window can write the profile, so a secondary window asks.
   | PetBridgeFocusRequest
+  // Main → popup: the task list (pet audit F35). Null when the main window
+  // stops publishing one.
+  | { v: 1; t: "tasks"; list: PetTaskList | null }
+  // Popup → main: open the place a task row names. Routed exactly, never to
+  // some other pending item.
+  | { v: 1; t: "open-task"; target: PetTaskTarget }
   // Main → overlay: a keyboard command moved or reset the OS window so the
   // locomotion engine must adopt the new resting spot instead of snapping back (F56).
   | { v: 1; t: "reposition"; x: number; y: number }
@@ -346,6 +389,15 @@ export function decodePetBridgeMessage(raw: unknown): PetBridgeMessage | null {
         ...(action.runId ? { runId: action.runId } : {}),
         ...(action.fleetAgent ? { fleetAgent: action.fleetAgent } : {}),
       }
+    }
+    case "tasks": {
+      if (raw.list === null) return { v: 1, t: "tasks", list: null }
+      const parsed = taskListSchema.safeParse(raw.list)
+      return parsed.success ? { v: 1, t: "tasks", list: parsed.data } : null
+    }
+    case "open-task": {
+      const parsed = taskTargetSchema.safeParse(raw.target)
+      return parsed.success ? { v: 1, t: "open-task", target: parsed.data } : null
     }
     case "focus":
       if (raw.action === "end") return { v: 1, t: "focus", action: "end" }

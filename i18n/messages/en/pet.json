@@ -839,5 +839,17 @@
   "settingsSection": {
     "description": "Your animated desktop companion.",
     "label": "Pet"
+  },
+  "tasks": {
+    "empty": "Nothing going on right now.",
+    "label": "Tasks",
+    "more": "{count, plural, one {# more} other {# more}}",
+    "open": "Open {title} ({state})",
+    "state": {
+      "done": "Done",
+      "failed": "Failed",
+      "running": "Running",
+      "waiting": "Needs you"
+    }
   }
 }

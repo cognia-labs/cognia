@@ -364,6 +364,41 @@ settings and remembering to flip them back (pet audit F9/F38).
 
 No Dexie table or version, no plugin contract or wire command change.
 
+### D19 — The quick menu lists what is going on, each row one click from its place (2026-12-04)
+
+Work events reached the pet one bubble at a time, and a bubble lasts seconds:
+there was no place that kept showing what was running, waiting on the person,
+finished unread or failed, nor a way to jump to each (pet audit F6/F35).
+
+**Decision**:
+
+- The quick menu shows a compact task list between the care panel and the
+  window actions: up to six rows, then "N more". Order: waiting (a run blocked
+  on the person: a chat approval, a team gate, a fleet wait, a durable run
+  interrupt), failed (a conversation whose last turn failed), done (a
+  conversation with unread replies the badges count), running (a turn in
+  flight); newest first within a state. A conversation appears once, in its
+  most pressing state.
+- Finished and failed rows stay until handled. A finished one leaves when it is
+  read (opening it clears its unread pointer, which survives a restart). A
+  failed one leaves when it is retried, or when the person opens it while it
+  shows the failure; that turn is remembered by its run counter, so the next
+  failure in the same conversation lists again. A failure is in-memory chat
+  state, so it does not survive a restart; its unread reply, if any, does.
+- Each row opens its own place in the main window: the conversation (in its
+  workspace), `/agent-runs?run=`, `/squads?id=` or `/agent-runs?fleet=`. A row
+  is routed exactly, never resolved against the live attention set the way a
+  bubble is (F34), so a click never lands on some other pending item.
+- The main window builds the list (`lib/pet/tasks/`), because the live
+  conversation states and the attention projection exist only in its memory:
+  a publisher reads the chat store's per-session slices, the attention store
+  and the unread read, keeps one Dexie live read of the titles they name, and
+  writes `taskList` to the pet store only when it changed. The bridge mirrors
+  it (`tasks`) and carries a row's place back (`open-task`); both are
+  schema-checked, bounded, and carry ids, never URLs.
+
+No Dexie table or version, no plugin contract or wire command change.
+
 ## Consequences
 
 - The pet subsystem's real architecture is now discoverable without spelunking through two stale specs and the source tree.

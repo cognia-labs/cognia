@@ -26,6 +26,7 @@ import { useActiveSpritePack } from "@/hooks/pet/use-active-sprite-pack"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { resolveCharacterSkinSelection } from "@/lib/pet/binding/resolve-skin"
 import { projectPetProfileForSync } from "@/lib/pet/sync/pet-sync"
+import { startPetTaskListPublisher } from "@/lib/pet/tasks/publisher"
 import { resolveEffectiveSkin, selectionFromEffectiveSkin } from "./skins/resolve-effective-skin"
 
 export interface PetMainRuntimeProps {
@@ -56,10 +57,15 @@ export function PetMainRuntime({ settings, activeCharacterId }: PetMainRuntimePr
         interactionRefusal: null,
         appearanceSelection: null,
         lookTarget: null,
+        taskList: null,
       })
     },
     []
   )
+  // The quick menu's task list (pet audit F35): built here, where the live
+  // conversation states and the attention projection are, and mirrored by
+  // the bridge. Stopping clears it.
+  useEffect(() => startPetTaskListPublisher(), [])
   const speaking = settings.enabled && !settings.mutedBubbles
   useEffect(() => {
     if (settings.mutedBubbles) {

@@ -4,7 +4,8 @@
 //
 // This is a thin shell over `PetInteractionPanel` (a mini version of the /pet
 // console's Home: who the pet is, what it needs most, every care action and a
-// quick line to talk) plus a row of window actions. It owns no pet
+// quick line to talk), the task list (pet audit F35) and a row of window
+// actions. It owns no pet
 // controller: usePet reads the main window's profile
 // projection over the bridge, and interactions are posted back to the
 // main window over the cross-window bridge, which awards XP exactly once.
@@ -53,6 +54,8 @@ import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { resolveEffectiveSkin, selectionFromEffectiveSkin } from "./skins/resolve-effective-skin"
 import { resolveCharacterSkinSelection } from "@/lib/pet/binding/resolve-skin"
 import { PetInteractionPanel } from "./pet-interaction-panel"
+import { PetTaskListView } from "./pet-task-list"
+import type { PetTaskTarget } from "@/lib/pet/tasks/task-list"
 
 /** Extra px around the measured card so its drop-shadow isn't clipped by the
  * window edge (the wrapper centers the card with this much breathing room). */
@@ -72,6 +75,7 @@ export function PetPopupView() {
   const format = useFormatter()
   const { profile, view } = usePet(undefined)
   const { focusing, focusUntil } = usePetFocus(profile)
+  const taskList = usePetStore((s) => s.taskList)
   const pet = usePetSettingsView((s) => s?.petSettings) ?? DEFAULT_PET_SETTINGS
   const cardRef = useRef<HTMLDivElement>(null)
 
@@ -209,6 +213,13 @@ export function PetPopupView() {
     void closePetPopup()
   }
 
+  // A task row opens its own place in the main window (it owns the router).
+  const openTask = (target: PetTaskTarget) => {
+    void showMainWindow()
+    bridgeRef.current?.sendOpenTask(target)
+    void closePetPopup()
+  }
+
   // Focus (ADR-0058 D18) is written by the main window, which owns the
   // profile; this asks for exactly what the button showed, so a stale card
   // can never flip a session the other way.
@@ -263,6 +274,7 @@ export function PetPopupView() {
             selection={selection}
           />
         ) : null}
+        <PetTaskListView list={taskList} onOpen={openTask} className="mt-3 border-t pt-3" />
         {/* Window actions: a compact 2×2 grid instead of a stacked list, so
             the card stays short enough to sit above the pet on a small
             screen without flipping below it. */}

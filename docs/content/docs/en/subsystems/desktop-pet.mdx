@@ -97,6 +97,7 @@ lib/pet/
   care/notify-care.ts  notify-scheduled-due.ts
   care/pause.ts  set-care-pause.ts   # care pause windows (ADR-0058 D17)
   focus/focus.ts  set-focus.ts       # timed focus (ADR-0058 D18)
+  tasks/task-list.ts  publisher.ts   # the quick menu's task list (ADR-0058 D19)
   economy/coin-table.ts  item-catalog.ts  shop.ts  streak.ts
   xp/award-table.ts  leveling.ts
   achievements/registry.ts  check.ts
@@ -163,7 +164,9 @@ opens at the saved geometry and switches a disabled pet on. The six nurture comm
 actions (`pet.open-popup`, `pet.toggle-click-through`, `pet.reset-position`) and the focus toggle
 (`pet.toggle-focus`) are bindable in Settings → Shortcuts and stay registered while the pet is off. Focus
 (D18) quiets the pet for a timed stretch: only bubbles for a run waiting on the person still show, replies
-to the person show without a voice, and sound effects, wandering, gaze and idle motion stop until it ends. Work attention bubbles carry a direct "Review now"
+to the person show without a voice, and sound effects, wandering, gaze and idle motion stop until it ends.
+The quick menu also lists what is going on across the app (D19): runs waiting on the person, failed turns,
+finished conversations with unread replies and turns in flight, each opening its own conversation or run. Work attention bubbles carry a direct "Review now"
 action into the blocking chat, team, or run, and fresh Attention Radar reports arrive as `radarReport`
 bubbles offering "Open Insights" (D10).
 

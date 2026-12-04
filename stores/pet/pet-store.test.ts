@@ -11,6 +11,7 @@ function reset() {
     careAlert: null,
     interactionRefusal: null,
     profileSnapshot: null,
+    taskList: null,
   })
 }
 
@@ -32,6 +33,26 @@ describe("usePetStore", () => {
     usePetStore.getState().setProfileSnapshot(null)
     expect(usePetStore.getState().profileSnapshot).toBeNull()
   })
+  it("holds the mirrored task list transiently (F35)", () => {
+    expect(usePetStore.getState().taskList).toBeNull()
+    const list = {
+      rows: [
+        {
+          id: "chat:s1",
+          state: "running" as const,
+          title: "Chat",
+          at: 1,
+          target: { source: "chat" as const, sessionId: "s1" },
+        },
+      ],
+      total: 1,
+    }
+    usePetStore.getState().setTaskList(list)
+    expect(usePetStore.getState().taskList).toBe(list)
+    usePetStore.getState().setTaskList(null)
+    expect(usePetStore.getState().taskList).toBeNull()
+  })
+
   it("sets the visual state", () => {
     usePetStore.getState().setVisualState("thinking")
     expect(usePetStore.getState().visualState).toBe("thinking")

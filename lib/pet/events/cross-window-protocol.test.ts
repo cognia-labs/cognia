@@ -45,6 +45,36 @@ describe("cross-window-protocol", () => {
     { v: 1, t: "open-console", tab: "achievements" },
     { v: 1, t: "focus", action: "start", durationMs: 3_600_000 },
     { v: 1, t: "focus", action: "end" },
+    { v: 1, t: "tasks", list: null },
+    { v: 1, t: "tasks", list: { rows: [], total: 0 } },
+    {
+      v: 1,
+      t: "tasks",
+      list: {
+        rows: [
+          {
+            id: "attention:team:t1:g1",
+            state: "waiting",
+            title: "Ship release",
+            detail: "Approve deploy",
+            at: 10,
+            target: { source: "team", teamId: "t1" },
+          },
+          {
+            id: "chat:s2",
+            state: "running",
+            title: "Refactor",
+            at: 9,
+            target: { source: "chat", sessionId: "s2" },
+          },
+        ],
+        total: 2,
+      },
+    },
+    { v: 1, t: "open-task", target: { source: "chat", sessionId: "s1" } },
+    { v: 1, t: "open-task", target: { source: "run", runId: "r1" } },
+    { v: 1, t: "open-task", target: { source: "team" } },
+    { v: 1, t: "open-task", target: { source: "fleet", sessionId: "f1" } },
     {
       v: 1,
       t: "profile",
@@ -217,6 +247,52 @@ describe("cross-window-protocol", () => {
       ["open-console with non-string tab", { v: 1, t: "open-console", tab: 3 }],
       ["open-console with missing tab", { v: 1, t: "open-console" }],
       ["focus with an unknown action", { v: 1, t: "focus", action: "pause" }],
+      ["tasks without a list", { v: 1, t: "tasks" }],
+      [
+        "tasks with an unknown state",
+        {
+          v: 1,
+          t: "tasks",
+          list: {
+            rows: [{ id: "x", state: "paused", title: "t", at: 1, target: { source: "team" } }],
+            total: 1,
+          },
+        },
+      ],
+      [
+        "tasks claiming fewer rows than it carries",
+        {
+          v: 1,
+          t: "tasks",
+          list: {
+            rows: [{ id: "x", state: "done", title: "t", at: 1, target: { source: "team" } }],
+            total: 0,
+          },
+        },
+      ],
+      [
+        "tasks with more rows than the menu shows",
+        {
+          v: 1,
+          t: "tasks",
+          list: {
+            rows: Array.from({ length: 7 }, (_, i) => ({
+              id: `chat:${i}`,
+              state: "done",
+              title: "t",
+              at: i,
+              target: { source: "chat", sessionId: String(i) },
+            })),
+            total: 7,
+          },
+        },
+      ],
+      ["open-task with an unknown source", { v: 1, t: "open-task", target: { source: "web" } }],
+      [
+        "open-task carrying a URL",
+        { v: 1, t: "open-task", target: { source: "chat", sessionId: "s", href: "https://x" } },
+      ],
+      ["open-task chat without a session", { v: 1, t: "open-task", target: { source: "chat" } }],
       ["focus start without a length", { v: 1, t: "focus", action: "start" }],
       ["focus start with a string length", { v: 1, t: "focus", action: "start", durationMs: "60" }],
       ["focus start with a zero length", { v: 1, t: "focus", action: "start", durationMs: 0 }],

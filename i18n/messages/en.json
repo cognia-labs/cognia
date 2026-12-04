@@ -36430,6 +36430,18 @@
       "placeholder": "Say something to your pet…",
       "send": "Send"
     },
+    "tasks": {
+      "empty": "Nothing going on right now.",
+      "label": "Tasks",
+      "more": "{count, plural, one {# more} other {# more}}",
+      "open": "Open {title} ({state})",
+      "state": {
+        "done": "Done",
+        "failed": "Failed",
+        "running": "Running",
+        "waiting": "Needs you"
+      }
+    },
     "wallet": {
       "multiplier": "×{multiplier} coins"
     }

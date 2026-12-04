@@ -26,6 +26,7 @@ import {
 } from "./cross-window-protocol"
 import type { PetConsoleTab } from "@/lib/pet/console-tabs"
 import type { PetBubbleAction } from "@/lib/pet/bubbles/action"
+import type { PetTaskTarget } from "@/lib/pet/tasks/task-list"
 import { liveQuery } from "dexie"
 import { getPetModel } from "@/lib/db/pet-models"
 import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
@@ -78,6 +79,8 @@ export interface MainPetBridgeDeps {
   onOpenAttention?: (target: PetOpenAttentionTarget) => void
   /** Popup/overlay asked to start or end pet focus (ADR-0058 D18). */
   onFocus?: (request: PetFocusRequest) => void
+  /** The quick menu's task list asked to open a row's place (pet audit F35). */
+  onOpenTask?: (target: PetTaskTarget) => void
 }
 
 /** What a secondary window asks of pet focus; the main window writes it. */
@@ -152,6 +155,7 @@ export function startMainPetBridge(deps: MainPetBridgeDeps = {}): () => void {
       post(channel, { v: 1, t: "appearance", selection: s.appearanceSelection })
     }
     post(channel, { v: 1, t: "look-target", target: s.lookTarget })
+    post(channel, { v: 1, t: "tasks", list: s.taskList })
   }
 
   const unsub = store.subscribe((state, prev) => {
@@ -172,6 +176,9 @@ export function startMainPetBridge(deps: MainPetBridgeDeps = {}): () => void {
     }
     if (state.lookTarget !== prev.lookTarget) {
       post(channel, { v: 1, t: "look-target", target: state.lookTarget })
+    }
+    if (state.taskList !== prev.taskList) {
+      post(channel, { v: 1, t: "tasks", list: state.taskList })
     }
     // One-shots are an append-only queue drained by the animation hook; detect
     // growth and forward only the newly-appended shots.
@@ -196,6 +203,8 @@ export function startMainPetBridge(deps: MainPetBridgeDeps = {}): () => void {
       broadcastSnapshot()
     } else if (msg.t === "open-console") {
       deps.onOpenConsole?.(msg.tab)
+    } else if (msg.t === "open-task") {
+      deps.onOpenTask?.(msg.target)
     } else if (msg.t === "focus") {
       deps.onFocus?.(
         msg.action === "start" ? { action: "start", durationMs: msg.durationMs } : { action: "end" }
@@ -273,6 +282,8 @@ export interface OverlayPetBridge {
   sendOpenAttention: (target: PetOpenAttentionTarget) => void
   /** Ask the main window to start or end pet focus (ADR-0058 D18). */
   sendFocus: (request: PetFocusRequest) => void
+  /** Ask the main window to open a task row's place (pet audit F35). */
+  sendOpenTask: (target: PetTaskTarget) => void
 }
 
 /**
@@ -289,12 +300,14 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
       sendOpenConsole: () => {},
       sendOpenAttention: () => {},
       sendFocus: () => {},
+      sendOpenTask: () => {},
     }
   }
   const store = deps.store ?? usePetStore
 
   store.getState().setProfileSnapshot(null)
   store.getState().setBubble(null)
+  store.getState().setTaskList(null)
   channel.onmessage = (event) => {
     const msg = decodePetBridgeMessage(event.data)
     if (!msg) return
@@ -333,6 +346,9 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
       case "look-target":
         api.setLookTarget(msg.target)
         break
+      case "tasks":
+        api.setTaskList(msg.list)
+        break
       // interaction / request-state are main-side concerns; ignore here.
     }
   }
@@ -344,6 +360,7 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
     dispose: () => {
       store.getState().setProfileSnapshot(null)
       store.getState().setBubble(null)
+      store.getState().setTaskList(null)
       channel.onmessage = null
       channel.close()
     },
@@ -356,6 +373,7 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
       }),
     sendOpenConsole: (tab) => post(channel, { v: 1, t: "open-console", tab }),
     sendFocus: (request) => post(channel, { v: 1, t: "focus", ...request }),
+    sendOpenTask: (target) => post(channel, { v: 1, t: "open-task", target }),
     sendOpenAttention: (target) =>
       post(channel, {
         v: 1,

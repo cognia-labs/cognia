@@ -9,6 +9,7 @@
 import { create } from "zustand"
 import type { PetBubbleAction } from "@/lib/pet/bubbles/action"
 import type { PetBridgeProfileSnapshot } from "@/lib/pet/events/cross-window-protocol"
+import type { PetTaskList } from "@/lib/pet/tasks/task-list"
 import type {
   PetLookTarget,
   PetOneShot,
@@ -79,6 +80,12 @@ interface PetStoreState {
   lookTarget: PetLookTarget | null
   /** Main-window display projection for pet webviews without account access. */
   profileSnapshot: PetBridgeProfileSnapshot | null
+  /**
+   * What is going on across the app (pet audit F35), built by the main
+   * window's publisher (`lib/pet/tasks/publisher.ts`) and mirrored to the
+   * quick menu. Null when no main window publishes one.
+   */
+  taskList: PetTaskList | null
 
   setVisualState: (state: PetVisualState) => void
   enqueueOneShot: (shot: PetOneShot) => void
@@ -93,6 +100,7 @@ interface PetStoreState {
   setAppearanceSelection: (selection: PetSkinSelection | null) => void
   setLookTarget: (target: PetLookTarget | null) => void
   setProfileSnapshot: (snapshot: PetBridgeProfileSnapshot | null) => void
+  setTaskList: (list: PetTaskList | null) => void
 }
 
 export const usePetStore = create<PetStoreState>()((set, get) => ({
@@ -106,6 +114,7 @@ export const usePetStore = create<PetStoreState>()((set, get) => ({
   appearanceSelection: null,
   lookTarget: null,
   profileSnapshot: null,
+  taskList: null,
 
   setVisualState: (visualState) => set({ visualState }),
   enqueueOneShot: (shot) => set((s) => ({ oneShotQueue: [...s.oneShotQueue, shot] })),
@@ -129,4 +138,5 @@ export const usePetStore = create<PetStoreState>()((set, get) => ({
   setAppearanceSelection: (appearanceSelection) => set({ appearanceSelection }),
   setLookTarget: (lookTarget) => set({ lookTarget }),
   setProfileSnapshot: (profileSnapshot) => set({ profileSnapshot }),
+  setTaskList: (taskList) => set({ taskList }),
 }))

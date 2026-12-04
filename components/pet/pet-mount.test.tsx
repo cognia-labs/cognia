@@ -41,6 +41,11 @@ jest.mock("@/lib/pet/focus/set-focus", () => ({
   startPetFocus: (ms: number) => startPetFocus(ms),
   endPetFocus: () => endPetFocus(),
 }))
+const focusSessionInItsWorkspace = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/chat",
+  focusSessionInItsWorkspace: (id: string) => focusSessionInItsWorkspace(id),
+}))
 jest.mock("@/lib/pet/access/notify-unavailable", () => ({
   notifyPetInteractionUnavailable: (strings: unknown) => notifyPetInteractionUnavailable(strings),
 }))
@@ -388,6 +393,27 @@ describe("PetMount", () => {
     // The earlier layout's ids still land, on the place they now mean.
     deps.onOpenConsole?.("customize")
     expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petView=appearance")
+  })
+
+  it("opens a task row's own place, even while other items are pending (F35)", async () => {
+    settingsValue = ENABLED_SETTINGS
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(true)
+    render(<PetMount />)
+    const deps = startMainPetBridge.mock.calls[0][0] as {
+      onOpenTask?: (target: Record<string, string>) => void
+    }
+    deps.onOpenTask?.({ source: "run", runId: "run 1" })
+    expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?run=run%201")
+    deps.onOpenTask?.({ source: "team", teamId: "t1" })
+    expect(routerPush).toHaveBeenLastCalledWith("/squads?id=t1")
+    deps.onOpenTask?.({ source: "team" })
+    expect(routerPush).toHaveBeenLastCalledWith("/squads")
+    deps.onOpenTask?.({ source: "fleet", sessionId: "f1" })
+    expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?fleet=f1")
+    deps.onOpenTask?.({ source: "chat", sessionId: "s_done" })
+    await waitFor(() => expect(focusSessionInItsWorkspace).toHaveBeenCalledWith("s_done"))
+    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/chat"))
   })
 
   it("writes the popup's focus request in this window (ADR-0058 D18)", async () => {
