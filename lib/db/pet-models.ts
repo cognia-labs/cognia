@@ -14,6 +14,7 @@
  * reactively via `useLiveQuery` over `getDb().petModels`.
  */
 
+import { nextPetBindingWriteMs } from "./pet"
 import { getDb } from "./schema"
 import type { Live2dMotionOverrides, Live2dParameterMapping, Live2dTransform } from "@/types/pet"
 import type { Live2dCompatibilitySummary } from "@/lib/pet/live2d/types"
@@ -147,10 +148,7 @@ export async function deletePetModel(id: string): Promise<void> {
   const db = getDb()
   await db.transaction(
     "rw",
-    db.petModels,
-    db.petModelFiles,
-    db.settings,
-    db.petCharacterBindings,
+    [db.petModels, db.petModelFiles, db.settings, db.petCharacterBindings, db.syncTombstones],
     async () => {
       const settings = await db.settings.get("singleton")
       if (settings?.petSettings?.activeLive2dModelId === id) {
@@ -165,15 +163,19 @@ export async function deletePetModel(id: string): Promise<void> {
         })
       }
       const bindings = await db.petCharacterBindings.toArray()
+      // One monotonic stamp for every rewritten binding, so a paired phone
+      // learns of the cleared skin even after a host clock rollback (F43).
+      let updatedAt: string | undefined
       for (const binding of bindings) {
         const legacyMatch = binding.live2dModelId === id
         const typedMatch = binding.skin?.skinId === "live2d" && binding.skin.modelId === id
         if (!legacyMatch && !typedMatch) continue
+        updatedAt ??= new Date(await nextPetBindingWriteMs(db, Date.now())).toISOString()
         await db.petCharacterBindings.put({
           ...binding,
           live2dModelId: undefined,
           skin: typedMatch ? undefined : binding.skin,
-          updatedAt: new Date().toISOString(),
+          updatedAt,
         })
       }
       await db.petModels.delete(id)

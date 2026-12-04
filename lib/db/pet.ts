@@ -161,19 +161,30 @@ export async function getPetBinding(characterId: string): Promise<PetCharacterBi
   return getDb().petCharacterBindings.get(characterId)
 }
 
+/**
+ * The `updatedAt` (epoch ms) a binding written now must carry: later than every
+ * live binding and every binding tombstone, so a paired phone's cursor never
+ * skips the write after a host clock rollback (F43). Every binding writer calls
+ * this inside its own transaction, which must cover `petCharacterBindings` and
+ * `syncTombstones`.
+ */
+export async function nextPetBindingWriteMs(
+  db: ReturnType<typeof getDb>,
+  candidateMs: number
+): Promise<number> {
+  const [existing, tombstoneFloor] = await Promise.all([
+    db.petCharacterBindings.toArray(),
+    latestTombstoneAtInDb(db, "petCharacterBindings"),
+  ])
+  const maxRowMs = existing.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0)
+  return nextMonotonicPetMs(candidateMs, maxRowMs, tombstoneFloor)
+}
+
 export async function upsertPetBinding(binding: PetCharacterBinding): Promise<PetCharacterBinding> {
   const db = getDb()
   return db.transaction("rw", db.petCharacterBindings, db.syncTombstones, async () => {
-    const [existing, tombstoneFloor] = await Promise.all([
-      db.petCharacterBindings.toArray(),
-      latestTombstoneAtInDb(db, "petCharacterBindings"),
-    ])
-    const maxRowMs = existing.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0)
     const candidateMs = parseIsoMs(binding.updatedAt)
-    const writeMs =
-      candidateMs > 0
-        ? nextMonotonicPetMs(candidateMs, maxRowMs, tombstoneFloor)
-        : nextMonotonicPetMs(Date.now(), maxRowMs, tombstoneFloor)
+    const writeMs = await nextPetBindingWriteMs(db, candidateMs > 0 ? candidateMs : Date.now())
     const next =
       candidateMs > 0 && writeMs === candidateMs
         ? binding
@@ -186,12 +197,7 @@ export async function upsertPetBinding(binding: PetCharacterBinding): Promise<Pe
 export async function deletePetBinding(characterId: string, now = Date.now()): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.petCharacterBindings, db.syncTombstones, async () => {
-    const [existing, tombstoneFloor] = await Promise.all([
-      db.petCharacterBindings.toArray(),
-      latestTombstoneAtInDb(db, "petCharacterBindings"),
-    ])
-    const maxRowMs = existing.reduce((max, row) => Math.max(max, parseIsoMs(row.updatedAt)), 0)
-    const at = nextMonotonicPetMs(now, maxRowMs, tombstoneFloor)
+    const at = await nextPetBindingWriteMs(db, now)
     await db.petCharacterBindings.delete(characterId)
     // A paired phone mirrors bindings (companion sync); without the tombstone a
     // removed binding would stay on the phone indefinitely.

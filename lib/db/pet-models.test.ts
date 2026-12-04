@@ -13,6 +13,7 @@ import {
 import type { PetModelRow } from "./pet-models"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
+import { recordTombstones } from "./tombstones"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 
@@ -159,6 +160,23 @@ describe("pet-models CRUD", () => {
     expect(storedSettings?.petSettings?.activeLive2dModelId).toBeUndefined()
     expect((await getDb().petCharacterBindings.get("legacy"))?.live2dModelId).toBeUndefined()
     expect((await getDb().petCharacterBindings.get("typed"))?.skin).toBeUndefined()
+  })
+
+  it("stamps cleared bindings past every binding watermark after a host clock rollback (F43)", async () => {
+    const row = await addPetModel(meta(), [file("a.json", "{}")])
+    const watermark = Date.now() + 60 * 60 * 1000
+    await recordTombstones("petCharacterBindings", ["removed-character"], watermark)
+    await getDb().petCharacterBindings.put({
+      characterId: "typed",
+      skin: { skinId: "live2d", modelId: row.id },
+      updatedAt: new Date(watermark - 1_000).toISOString(),
+    })
+
+    await deletePetModel(row.id)
+
+    const binding = await getDb().petCharacterBindings.get("typed")
+    expect(binding?.skin).toBeUndefined()
+    expect(Date.parse(binding!.updatedAt)).toBeGreaterThan(watermark)
   })
 
   it("preserves an active non-live2d skin when deleting a remembered Live2D model (F31)", async () => {

@@ -1,3 +1,4 @@
+import { nextPetBindingWriteMs } from "./pet"
 import { getDb } from "./schema"
 import { validateMediaAsset, type MediaPackAsset } from "@/lib/pet/media-packs/manifest"
 
@@ -21,27 +22,32 @@ export async function addPetMediaPack(asset: MediaPackAsset): Promise<PetMediaPa
 }
 export async function deletePetMediaPack(id: string): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.petMediaPacks, db.settings, db.petCharacterBindings, async () => {
-    const settings = await db.settings.get("singleton")
-    if (settings?.petSettings?.activeMediaPackId === id)
-      await db.settings.put({
-        ...settings,
-        updatedAt: Date.now(),
-        petSettings: {
-          ...settings.petSettings,
-          skinId: settings.petSettings.skinId === "media" ? "svg" : settings.petSettings.skinId,
-          activeMediaPackId: undefined,
-        },
-      })
-    for (const binding of await db.petCharacterBindings.toArray())
-      if (binding.skin?.skinId === "media" && binding.skin.packId === id)
-        await db.petCharacterBindings.put({
-          ...binding,
-          skin: undefined,
-          updatedAt: new Date().toISOString(),
+  await db.transaction(
+    "rw",
+    [db.petMediaPacks, db.settings, db.petCharacterBindings, db.syncTombstones],
+    async () => {
+      const settings = await db.settings.get("singleton")
+      if (settings?.petSettings?.activeMediaPackId === id)
+        await db.settings.put({
+          ...settings,
+          updatedAt: Date.now(),
+          petSettings: {
+            ...settings.petSettings,
+            skinId: settings.petSettings.skinId === "media" ? "svg" : settings.petSettings.skinId,
+            activeMediaPackId: undefined,
+          },
         })
-    await db.petMediaPacks.delete(id)
-  })
+      // One monotonic stamp for every rewritten binding, so a paired phone
+      // learns of the cleared skin even after a host clock rollback (F43).
+      let updatedAt: string | undefined
+      for (const binding of await db.petCharacterBindings.toArray()) {
+        if (binding.skin?.skinId !== "media" || binding.skin.packId !== id) continue
+        updatedAt ??= new Date(await nextPetBindingWriteMs(db, Date.now())).toISOString()
+        await db.petCharacterBindings.put({ ...binding, skin: undefined, updatedAt })
+      }
+      await db.petMediaPacks.delete(id)
+    }
+  )
   const { getPetSkinRuntime } = await import("@/lib/pet/skin-runtime")
   getPetSkinRuntime().invalidateAsset(`media:${id}`)
 }

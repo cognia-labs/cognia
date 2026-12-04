@@ -3,16 +3,20 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-11-18
-- Updated: 2026-11-18
+- Updated: 2026-12-02
 - Related: ADR-0156、ADR-0246、ADR-0250、初审 `f6b7354c51`、复核 `d861ef61c4`
 
-见下方 [对抗复核与修订版](#对抗复核与修订版2026-11-18) 的现行问题与优先级。
+见下方 [2026-12-02 双仓对抗性审查](#2026-12-02-双仓对抗性审查) 的新增问题、[2026-12-02 双仓复核](#2026-12-02-双仓复核) 的当前基线和排期，以及 [2026-11-18 对抗复核](#对抗复核与修订版2026-11-18) 的逐项历史记录。
 
 ## Original request
 
 > 帮我分析一下，看看现有的内置插件差什么功能，或者存在什么问题，并且对照业内的优秀实践
 >
 > 对这份内置插件审计做一次对抗性审查，逐项验证问题是否真实、影响范围有没有夸大，再查查有没有遗漏，最后给我一份修订后的完整问题清单和优先级。
+>
+> 帮我分析一下现在的内置插件，注意其实在是在上个目录的独立插件仓库中，但是和这边也有关系，看看差什么功能，或者存在什么问题，并且对照业内的优秀实践
+>
+> 做一次对抗性审查，发现更多的问题
 
 ## Knowledge
 
@@ -34,18 +38,34 @@
 | O9  | Headless gate 与 Host 启用拒绝之间有状态不一致，旧内置快照可在当前目录缺包时仍显示。                                  | Verified     | 真实 React gate、PluginManager、fake IndexedDB，共三个定向反证。                                   | O4                     |
 | O10 | 干净 HEAD 的 ABI 校验仅 styleContract 漂移。正式 SRE 仍失败，隔离夹具恢复两个模块边界后通过。                         | Verified     | committed source archive、实际 ABI 守卫、原始与对照 Jest，2026-11-18。                             | O5                     |
 | O11 | PagerDuty 四个已批准的写动作在真实 broker 检查身份头时拦截，由通用错误分支标为 retry_wait。读动作到达模拟 provider。  | Verified     | digest 校验的 staged chunk、真实 registry/broker、合成账号及注入 transport，2026-11-18。           | O6                     |
+| G3 | 更新内置插件盘点，核对独立仓和 Host 的实际分工，验证重要问题，并给出对标与排期。 | Agreed | 用户 2026-12-02 的请求。 | G1 |
+| O12 | 独立仓有 81 个 manifest，Host 有 82 个。两边共用 60 项 Web 构建清单、2 个原生包和 1 个 Office 配套包。 | Verified | Git tree、产品清单、两边 manifest 及新构建的浏览器索引，2026-12-02。 | - |
+| O13 | 当前独立产物被 clean Host 的 authoring ABI 拒绝，旧 Kit 对应的提交可消费同一份产物。常规 Host 构建仍从本地插件源码产出。 | Verified | V9 的正反对照与 Host 本地构建、发布及镜像入口，2026-12-02。 | O12 |
+| O14 | 独立仓插件树等于导入点，和当前 Host 插件树相差 106 个文件，其中 13 个浏览器清单目录及 RepoWiki 有改动。Agentic Delivery 仅在当前 Host 源码中。 | Verified | 对比 Git blob 和 mode，核对产品清单、独立产物索引和开发说明，2026-12-02。 | O12 |
+| O15 | RepoWiki 的新旧源码都声明 0.1.1。已有 0.1.1 内置安装时，给 seed 提供 0.1.1 新版目录会被视为已是最新。 | Verified | 源码差异与实际 seed 入口的同版本和 0.1.2 对照，2026-12-02。 | O14 |
+| O16 | 新产物中的剪贴板清空回写和并发写丢失可复现。研究引擎保留不存在的引用，合成高成本章节可越过整份报告的软预算。 | Verified | V11 的 staged chunk、实际研究引擎及离线对照，2026-12-02。 | O2, O3 |
+| O17 | 纯 Web 的沙箱工具仍声明 supported 且诊断为空。Web Tools 在线 eval 仅验结构却以 0 退出。 | Verified | 实际诊断函数、浏览器工具对照与 eval CLI 退出状态，2026-12-02。 | - |
+| O18 | Host 复跑出现 Feishu 共用 ABI 初始化失败、SRE 夹具失败、Agentic Delivery 的 extensions 声明警告。 | Verified | V10 的 8 个定向 Jest suite，2026-12-02。 | O13 |
+| G4 | 对发布、运行时和插件用户路径寻找新的反例。 | Agreed | 用户 2026-12-02 的后续请求。 | G3 |
+| O19 | 部分 stage 可留下混合产物，残缺 reader 记录使普通重试失败，移动编译恢复被剔除的 bundle。 | Verified | 实际 stager、编译包装器、临时产物及可控故障，2026-12-02。 | O13 |
+| O20 | draft 续发失败，升级 Kit 后保留退役工具。 | Verified | 执行独立仓实际发布尾段与 installKitTooling，gh 替身和临时目录，2026-12-02。 | O13 |
+| O21 | RepoWiki 重扫恢复原来过滤掉的文件。Scheduler Tools 在 UTC Host 错解不带偏移的上海一次性任务。 | Verified | Python 实际扫描和真实面板 hook、Scheduler CJS 及时区对照，2026-12-02。 | O12 |
+| O22 | GitHub 分页可吞掉 HTTP 错误。Web Tools 已抓取列表不区分真正进入首轮模型输入的页面。 | Verified | 当前独立产物的真实 CJS，合成输入和对照，2026-12-02。 | O12 |
+| O23 | Headless 重启复用已销毁 manager 的引导结果。账户锁定、禁用拒绝和重扫也有状态不一致路径。 | Observed | 实际 restart、ensure、intent 与 account 源码交叉核读，2026-12-02。 | - |
+| O24 | Scheduler 持久化先于调度，Feishu 发现失败会跳过显式订阅，Office 和模板操作存在晚完成或无回执路径。 | Observed | 从插件入口到 Host 所有者交叉核读，2026-12-02。 | - |
+| O25 | 实际 Headless 运行时重启在合成 Host 上报告 running，却没有 manager。初始化中 dispose 失败后，延迟初始化结束也没有清除标记。 | Verified | 真实 Headless registry、adapter、缓存及 manager 生命周期，初始化和 Host 依赖用测试替身，2026-12-02。 | O23 |
 
 ## Problem frame
 
-用户需要从“仓库有这个插件”进一步确认“普通用户在当前环境能用它完成什么”。以产品清单和生成产物确认覆盖面，再沿正常的发现、激活和操作入口抽查。将发布阻塞、可复现缺陷、明确的功能边界和候选能力逐项落到证据上。既有 [插件平台、API 与生命周期审计](./2026-11-08-plugin-support-audit.md) 提供历史边界，本报告聚焦随产品提供的功能及用户路径。
+用户需要确认现有插件能完成哪些任务，还缺哪些能力，以及独立仓的包经过哪些环节才能成为产品内置。以两仓提交、产品清单和生成产物确认覆盖面，再沿正常的发现、激活和操作入口抽查。发布链需验证同一产物是否能通过当前 Host，以及更新后已安装用户能否取得新内容。既有 [插件平台、API 与生命周期审计](./2026-11-08-plugin-support-audit.md) 提供历史边界。
 
 ## Complexity profile
 
 | Dimension    | Rating | Why / what would resolve it                                                           |
 | ------------ | ------ | ------------------------------------------------------------------------------------- |
-| scale        | high   | 81 个源码包加四类执行环境。逐包盘点，深入抽查剪贴板、研究、沙箱、值班、日历与发布链。 |
+| scale        | high   | 独立仓 81 个源码包，Host 82 个。按清单盘点，深入抽查剪贴板、研究、沙箱、值班、日历与双仓发布链。 |
 | technical    | medium | Catalog、Host 诊断、Dexie 激活、并行预算可在本地验证。                                |
-| coupling     | high   | 安装产物、设备配对、第三方连接、插件扩展点与宿主可用性共同决定功能。                  |
+| coupling     | high   | Host ABI、独立仓 Kit pin、源码同步点、产品清单以及安装版本共同决定交付。                    |
 | requirement  | medium | 用户要求审计与行业对照。新增能力的优先级属于带依据的产品判断。                        |
 | verification | high   | Tauri、Capacitor、Headless、配对 Host 与真实账号仍需验收。                            |
 | risk         | high   | 剪贴板删除和隐私语义、模型开销、第三方写入以及安装包失败均直接影响使用。              |
@@ -61,6 +81,11 @@
 | R5  | 集成看起来覆盖目标工作流，实质只覆盖演示数据、部分地区或轮询。 | medium   | ADR-0246、Datadog、PagerDuty、Feishu 官方文档             | 在同一目录能看出真实数据来源、地区、鉴权和触发方式。     | 首次配置真实环境时才发现数据或操作有硬边界。                             |
 | R6  | 引用编号错位、汇总输出破坏引用或求证失败时仍展示已检查。       | high     | 独立反例、合成引用映射及失败输出                          | 同一个数字在评审、正文和来源列表指向同一证据。           | 模型只引用第 2 个来源却被迫按第 1 个来源验；汇总能错绑、丢正文却仍完成。 |
 | R7  | 已授权的集成写入因服务必须的 From 字段与 PII gate 冲突而重试。 | high     | ADR-0246、PagerDuty 官方 Schema、实际 action runner       | 含必要身份元数据的授权动作可走合规的 Host 路径。         | 批准后的四种写操作零传输，读操作对照正常。                               |
+| R8 | 独立仓绿灯无法暴露当前 Host 的 ABI 与源码同步差异。 | high | 拆仓计划、Kit 守卫、JetBrains Plugin Verifier | 当前 Host 从指定的独立产物构建，发布记录能追到双方提交和摘要。 | 独立构建通过，当前 Host 拒绝同一份产物。 |
+| R9 | 已安装的内置插件用户错过随应用发布的新内容。 | high | ADR-0258、桌面 seed 实现、VS Code 安装指定版本 | 包内容变更具有能触发更新的版本身份，升级后版本与内容一致。 | 旧安装因版本号相同被保留，但新安装得到的是不同字节。 |
+| R10 | 构建被中断或关联步骤失败后无法恢复可用产物。 | high | 双仓 stage／release 实现、拆仓计划 | 每次失败保持上一代可用或有自动恢复状态。 | 混合代、无效 reader 或已存在 draft 阻止正常续发。 |
+| R11 | Host 报已恢复或拒绝后仍持久改变插件状态。 | high | ADR-0258、运行时重启与 account 生命周期 | 状态、启用意图和运行时在成功或失败后保持一致。 | 无 manager 时报告 running，或拒绝禁用后丢失已启用意图。 |
+| R12 | 异步任务失败、取消或重扫后，用户获得意外副作用。 | high | 故障时序和插件实际回执 | 任务范围可追溯，操作已提交或未提交能被区分。 | 保存失败后重复创建、重扫扩大范围，或已取消任务晚提交。 |
 
 ## Verification obligations
 
@@ -74,6 +99,16 @@
 | V6  | R1, R2, R3, R4, R5, R6, R7 | 按剪贴板、研究、发布与集成进行独立反证，并逐项回查 owner。                         | fresh-reviewer | 三条独立审查证据，收敛到 A01–A22 与 G01–G07。                                                                                  | 代码、分支、产物边界，未借用实时厂商数据。                     | passed  |
 | V7  | R1, R2, R3, R6, R7         | 用真实 owner、故障输入、正常分支和边界对照验证新问题。                             | tool           | 全量剪贴板与研究离线探针。目录/Headless 3 tests。PagerDuty broker 1 test。Chrome 147 JS 边界。                                 | 使用合成内容与 transport，Chrome 只测底层编码和计时器。        | passed  |
 | V8  | R4                         | 重新检查已提交输入的 ABI，并运行原 14 套件及 SRE 独立对照。                        | tool           | clean HEAD style 指纹不匹配。1,042 tests 通过、10 失败。SRE 隔离对照通过。                                                     | 未更新 pin 或重跑实际发布 CI。                                 | failed  |
+| V9 | R4, R8 | 从独立仓重产集合，分别由当前及 Kit 对应的 Host 快照 stage。 | tool | 1,744 文件，当前 clean Host 五项 ABI 不同并拒绝，`65ba82634e` 对照 stage 六个分区成功。 | 临时目录、真实 producer 与 stager。 | failed |
+| V10 | R4, R8 | 复跑 Host 既有定向测试和产物测试，检查独立仓 CI 与发布状态。 | tool | Host 定向 901 通过、11 失败，产物 48 通过、1 文件加载失败。独立仓 3,194 通过，远端 CI 成功。 | 实际测试套件，远端 release 查询和 CI 元数据。详见双仓复核。 | failed |
+| V11 | R1, R2, R3, R6, R9 | 重跑确定性反例，带正常顺序或正常能力的对照。 | tool | 剪贴板旧项回写并丢写，报告引用不存在的 [999] 且高成本探针到 180,004 token，沙箱诊断为空，RepoWiki 同版本 0 次安装、升版 1 次。 | 实际插件包、引擎、诊断与 seed。模型、存储及安装边界使用合成依赖。 | passed |
+| V12 | R3, R4, R5, R8, R9 | 核对一手资料、当前入口和现有 eval。 | tool | Web Tools offline 7/7，online 只确认结构即退出 0。对照链接见双仓复核。 | 目录、关键任务及发布机制。 | passed |
+| V13 | R3, R4, R5, R8, R9 | 用同一发布归档做纯 Web、真实桌面升级、配对设备和已授权 provider 的关键任务验收。 | real-env | 当前基线在 V9 卡住，需取得兼容发行产物。 | 安装、升级、权限与连接变化、研判任务完成。 | planned |
+| V14 | R8, R10 | 运行实际 stager、mobile wrapper、独立仓 publish 尾段和 bootstrap tooling。 | tool | 三个 staging、两个独立仓探针观察到 N01–N05。 | 临时目录、合成有效产物、固定写入故障、模拟 gh。 | passed |
+| V15 | R3, R5, R12 | 用独立产物跑用户路径，给失败、格式及数据范围设对照。 | tool | RepoWiki、GitHub 分页、Scheduler 时区、Web Tools 共四类探针，另有 157 项既有测试通过。 | 合成文件、时间、模型和提供商。 | passed |
+| V16 | R10, R11, R12 | 让审查线分别寻找反例并核对所有新增触发路径。 | fresh-reviewer | 独立复核发布、Host、应用能力，主审回查实际所有者并缩小影响范围。 | 三个代码范围及主审控制组。 | passed |
+| V17 | R10, R11, R12 | 真实发行与设备上验证失败重试、Host 生命周期、提供商同步及最终副作用。 | real-env | 待在兼容发行产物上执行。 | 模拟测试未覆盖系统原生文件对话框、真实 Provider 与完整安装升级。 | planned |
+| V18 | R11 | 用真实 Host restart 和 manager 生命周期运行两个定向探针。 | tool | restart 报 running 但 manager 缺失。初始化结束后仍拒绝重试，补做 dispose 后通过。 | 使用合成 Host、空插件库和延迟 initialize。 | passed |
 
 ## Decisions
 
@@ -82,6 +117,8 @@
 | D1  | 2026-11-18 | 用同一快照盘点源码、构建、常规注册与调用条件。保持分析范围。                                                            | diagnose | G1, C1, O1               | 产品清单或注册逻辑变化，或用户授权实施。             |
 | D2  | 2026-11-18 | 优先修复清空原子性和发布验收，再改进环境提示与研究预算，按业务需求选择真实数据闭环。                                    | diagnose | G1, O2, O3, O4, O5, O6   | 可复现证据失效，或真实用户路径显示其他缺口影响更大。 |
 | D3  | 2026-11-18 | 以 A01–A22 为现行问题清单。下调软预算与浏览器提示，提升清空、隐私设置生效、引文、PagerDuty 写入与 clean HEAD 发布问题。 | diagnose | G2, O7, O8, O9, O10, O11 | 稳定产物或合成/真实路径的新证据推翻问题条件。        |
+| D4 | 2026-12-02 | 先恢复双仓交付并防止同版本跳过，再处理已复现的数据与引用缺陷。以有效能力和任务级验证约束扩充内置目录。 | diagnose | G3, O12, O13, O14, O15, O16, O17, O18 | 新 Host 产物通过 V9、V10 或真实用户任务数据改变影响次序。 |
+| D5 | 2026-12-02 | 将构建失败后可恢复、Headless 实际可用、定时创建和 RepoWiki 原范围保留加入发布前核查。 | diagnose | G4, O19, O20, O21, O22, O23, O24, O25 | 从真实发布、Host 和账号运行取得反证或上游实现改变。 |
 
 ## Residual risks
 
@@ -91,6 +128,10 @@
 | X2  | 真实设备、Host、账号与发布包表现仍待验收。 | V4   | 当前日志来自本地 Node、Jest、合成依赖。                | 通过产物验收后用临时账号跑许可、可用、撤权、故障和回退场景。                | open   |
 | X3  | 重点能力对任务完成率的真实影响未知。       | H1   | 缺当前用户任务样本、使用量和成本分布。                 | 对同一任务比较完成率、失败原因和成本，再决定扩充目录。                      | open   |
 | X4  | clean HEAD ABI 与正式 SRE 测试仍红。       | V8   | 本轮是诊断，当前产物与 fixture 需要分别更新。          | 用匹配 Kit 构建，在正式测试中恢复真实边界并复跑。                           | open   |
+| X5 | 双仓当前无法直接交付同一已验证产物。 | V9 | Host 五项 ABI 漂移，独立仓源码落后，发版资产尚未出现。 | 重建 Kit、同步源码并用实际发行归档跑当前 Host 和最低声明支持的 Host。 | open |
+| X6 | Feishu 发布矩阵、SRE fixture、Agentic Delivery manifest 待复核修正。 | V10 | 三类失败分别归因到 ABI、测试边界和贡献声明。 | 分别修正后复跑，用发布资产验证真实激活。 | open |
+| X7 | 平台、旧装升级及提供商真实效果待验收。 | V13 | 本轮为本地 macOS 的离线探针与定向测试。 | 用有代表性的旧安装、已授权测试账号及配对设备验收。 | open |
+| X8 | 新路径尚无真实发行、设备、外部提供商验收。 | V17 | 发布探针使用替身，设备与账号操作未执行。 | 用兼容构建重跑发布与任务失败恢复场景。 | open |
 
 ## Outcome
 
@@ -99,6 +140,9 @@
 | M1  | 内置范围、可复现问题与选做能力可据此排期。                     | 复核产品目录、实际 owner、现有用例和官方对标，2026-11-18。 | 交付逐包分组、问题证据、建议优先级及验收条件。       | met     |
 | M2  | 已选中的产品路径在发布形态上完成。                             | 后续运行 V4，记录正常、降级和拒绝的结果。                  | 等待新产物和设备、账号。                             | pending |
 | M3  | 每个旧问题都有保留、缩小或拆分依据，遗漏有明确证据和排期等级。 | 2026-11-18 独立反证、复现及审阅修订清单。                  | 初审 B01–B05 与 G01–G07 逐项覆盖，现行列表 A01–A22。 | met     |
+| M4 | 区分独立仓、当前 Host 与真实发版，并据证据给出当前排期。 | V9–V12，2026-12-02。 | 完成双仓盘点、产物正反对照、重点问题复验与业内对照。 | met |
+| M5 | 当前发行产物通过代表性真实任务。 | V13。 | 等待更新后的产物与实机／真实账号验证。 | pending |
+| M6 | 提供与上轮结论可区分的新反例及修复验收条件。 | V14–V16、V18，2026-12-02。 | 18 项新的问题和影响边界可据此排期。 | met |
 
 ## 目录和可用范围
 
@@ -225,3 +269,86 @@
 - 重新运行原 14 个 Jest suite，12 个 suite、1,042 个 test 通过，2 个 suite、10 个 test 失败。Feishu 为同一个 ABI 初始化错误，SRE 为夹具。SRE 独立控制复现只调整了隔离夹具。
 - 新增诊断仅写入 `.cache/builtin-plugin-adversarial/`。其中 `clipboard/probe.cjs` 跑真实加密存储与插件 Host 调用，`research/probe.ts` 运行实际引擎和合成模型，`owner/jest.config.ts` 配合 `--runTestsByPath` 运行两个 owner suite，3 个 test 通过。`release/head-abi` 为已提交 ABI 输入副本。`release/pagerduty-host-boundary.test.ts` 用本地 staged 插件、真实 broker 及模拟 provider 复核，1 test 通过。
 - 真实 Tauri、Capacitor、配对 Host、账户、Provider 和发布安装包验收仍待完成。本轮评估优先级按可证影响，真实发生频率暂未测量。
+
+## 2026-12-02 双仓复核
+
+**先恢复两个仓库之间的交付链，再扩充内置目录。** 独立仓已经可以自主测试、打 ZIP 和生产产物集合；当前 Host 的正式构建主要仍使用主仓源码。Kit 两边都写着 `8857508c28af`，但当前 Host 从已提交代码重算出的 ABI 与该 pin 有五项差异。独立仓的 CI 成功能证明生产端对旧契约可建，当前消费端的拒绝可用同一份新产物复现。 [Host 构建入口](../../scripts/build/stage-plugin-artifacts.mjs#L53) · [镜像 CI 生产入口](../../.github/actions/plugin-artifact-set/action.yml) · [独立仓 CI](https://github.com/cognia-labs/cognia-plugins/actions/runs/46104307777)
+
+### 源码、内置和运行范围
+
+| 口径 | 2026-12-02 核对结果 |
+| --- | --- |
+| 独立仓 | `cognia-labs/cognia-plugins` 本地与远端 `main` 均为 `54847f8526fa`。其 81 个源码包为 76 frontend、4 Python、1 WASM。其源码树与记录的导入点 `a1f113309df2` 逐路径一致。 |
+| 当前 Host | 边界检查使用 `c9157b4f8e3c`。随后共享分支推进到 `00c8f601c9`，本轮核对的插件源码、构建、Kit 相关路径在这两个提交之间无差异。当前 Host 有 82 个源码包，多了 Agentic Delivery。独立仓和 Host 的插件树相差 106 个文件，覆盖 13 个 Web 清单目录及 RepoWiki，含测试改动。 |
+| 随应用交付 | 60 个 Web 构建项和 59 个常规静态发现候选，其中多出的一项是 UI 参考夹具。桌面另带 RepoWiki 与 Laya Guard。Office Node 配套与同一 Office 插件共用 ID；其归档是另一种运行资产。 |
+| 能力声明 | 60 项中 Web 为 36 supported、12 degraded、12 blocked。移动端按现有回退规则为 31 supported、14 degraded、15 blocked。Headless 只有 28 项显式声明，其余 32 项靠 Host 推导。这些数字衡量声明，配对、权限、依赖与连接还会决定具体操作能否执行。35 项声明了 `startup`，实际启动受启用意图、兼容性和运行时门控影响。 |
+
+文件差异覆盖 Office、Documents、Presentations 的保真修复，RepoWiki 缓存、引用定位及 Prompt Center 接入，以及 Browser Tools、OCR、配置治理等。三种 Office 文档插件和 RepoWiki 能提供相当深的任务能力。目录还涵盖研究、工作流、日程、远程桌面、连接器、诊断及外观，详见上方的历史 59 项分组。Agentic Delivery 与已列入清单的 GitHub Delivery 是两个包。前者有独立打包入口，这次在独立源码与新生成内置 catalog 中均未出现。 [同步状态](https://github.com/cognia-labs/cognia-plugins/blob/54847f8526fac94d796aebb6b6d23bce42e0d268/host-sync.json) · [产品清单](../../lib/plugin/distribution/product-profile.json) · [Agentic Delivery](../../plugins/agentic-delivery/README.md) · [独立分发说明](../../docs/plans/2026-10-30-plugins-repository-extraction.md#27-p2-独立仓库建立2026-11-04)
+
+### 当前问题与优先级
+
+| 优先级 | 问题及影响 | 验收 |
+| --- | --- | --- |
+| P1 | **当前 Host 无法接入新产物。** clean Host 重算后偏离 `catalogSha256`、`sharedModulesSha256`、`styleContractSha256`、`sdkSourceSha256`、`lockfileSha256`。同一份 1,744 文件的独立产物在 Kit 对应的 `65ba82634e` 成功 stage 六个分区。Feishu Release Matrix 的 9 个 case 共享该初始化错误，运行停在准备端。 | 同一份独立发行归档、固定双仓提交和 Kit，在当前 Host 通过 stage，真实加载产物并跑 Feishu 发布矩阵。 [ABI 守卫](../../scripts/build/plugin-artifact-contract.mjs#L145) · [Feishu 矩阵](../../plugins/feishu-release-matrix.test.ts) |
+| P1 | **RepoWiki 同版本挡住内置旧安装更新。** 两边 `main.py` 等内容有差异，版本同为 0.1.1。已有 0.1.1 内置包的真实 seeder 对同版本返回 `upToDate`，安装函数调用 0 次。对照升到 0.1.2，调用 1 次。Office 等同版本变更提示需要检查各自更新语义。 | 构建时检查内置安装资产的内容变更与升级版本，验证旧包升级、单独安装优先、用户退役后不重装。 [Seed 入口](../../lib/plugin/distribution/seed-bundled-plugins.ts#L137) |
+| P1 | **Clipboard History 清空后旧内容可以回写，并发新增会丢条目。** 从独立仓新产出的 CJS 注册实际工具，隔离存储先捕获读取快照，再让 clear 完成，恢复新增后旧内容重现。顺序操作正常。并发两次新增都成功时最终只存一条。 | 先修串行写入与清空顺序，再覆盖捕获关闭和隐私配置切换，包括等待确认的调用。 [插件 owner](../../plugins/clipboard-history/src/index.ts#L124) |
+| P1 | **Deep Research 可交付失效引用。** 实际引擎的合成汇总返回 `[999]`，最终报告保留它，来源列表没有此项。章节已经有本地到全局的编号重排。另一个合成对照中软预算为 40,000，三个在途章节推到 180,004，后续章节未启动。预算列为 P2，数字只描述合成用量。 | 评审、各章节、汇总与 Artifact 共享来源身份，对未知编号拒绝或回退到已校验章节。为并行章节分配全局剩余额度，并在取消时给出可追踪的部分结果。 [报告引擎](../../plugins/deep-research/src/engine/deepresearch.ts#L89) · [汇总入口](../../plugins/deep-research/src/engine/deepresearch.ts#L232) |
+| P2 | **独立仓的绿色构建与正式发布之间还差一关。** 当前 Actions CI 上传两类 commit 命名的临时 artifact。查询 release 和远端 tags 都为空。历史唯一可见 Release workflow 里 Linux 生产成功、macOS job 被取消，对比与 Publish skipped，无法从该记录推断可复现比较结果。独立仓还登记了 40 项 Host 拥有的测试路径。 | 建立双仓兼容矩阵和外置发行包 CI。用 repo、revision、Kit、产品清单、archive digest 固定一次消费，保留上一份验证过的版本；消费端另验证发布身份。 [CI 产物](https://github.com/cognia-labs/cognia-plugins/actions/runs/46104307777) · [Release 记录](https://github.com/cognia-labs/cognia-plugins/actions/runs/41885538827) |
+| P2 | **缺按任务和当前 Host 显示的有效能力。** 纯浏览器的 Sandboxed Tools 声明 supported，运行时诊断返回空数组，但 manifest 明示无 OS backend 时拒绝执行。Browser Tools 的 degraded 和沙箱的 mobile blocked 对照均产生诊断。 | Discover 和功能入口显示实际运行位置、缺失能力、可连接的 Host 与恢复动作。纯 Web、配对前后及配对掉线需要行为对照。 [沙箱声明](../../plugins/cognia-sandboxed-tools/plugin.json#L20) · [Host 诊断](../../lib/plugin/core/runtime-compatibility.ts#L14) |
+| P2 | **重点任务的验证有缺口。** SRE 原浏览器测试仍因替身未创建 Dexie 注册而失败。Agentic Delivery 单测通过，manifest sweep 报 `field_undeclared:extensions`。在各插件根目录查到一份 eval 配置。Web Tools offline eval 7/7，`--online` 仅验结构并以 0 结束。 | 分别恢复 SRE 真实存储夹具、校验 Agentic Delivery 贡献与权限声明、区分 schema-only 与模型实跑结果。重点验收跑在最终归档。 [SRE fixture](../../lib/plugin/core/sre-agent-browser-activation.test.ts) · [Agentic Delivery manifest](../../plugins/agentic-delivery/plugin.json#L67) · [Eval CLI](../../scripts/eval/plugin-eval.ts#L93) |
+
+历史 A02、A03、A04、A19 等额外现象仍在上方记录。本轮重新验证了清空与并发新增、引用与软预算、沙箱声明、ABI、SRE fixture 和 eval 退出语义。PagerDuty 的批准后写入拦截曾经由真实 broker 加离线 transport 复现，本轮只复跑插件层通过的单测。当前 Host broker 与真实 PagerDuty 读写仍待验收。
+
+### 功能缺口与对标
+
+| 用户任务 | 当前已有 | 适合补齐的能力与对照 |
+| --- | --- | --- |
+| 启用前了解哪里能跑、升级后能恢复 | 多种运行时、按事件激活、manifest 贡献点、安装来源及 ADR-0258 的替换与恢复合同 | 借鉴 VS Code 的运行位置与受限工作区提示，展示可用操作和明确原因。用冷启动测量判断哪些 `startup` 项可改为命令或视图触发。借鉴 JetBrains 的跨宿主版本验证及稳定／预览 channel，区分正式内置、实验、示例与按需安装。沿现有生命周期合同提供问题版本定位、回退和状态恢复。 [VS Code Extension Host](https://code.visualstudio.com/api/advanced-topics/extension-host) · [Virtual Workspaces](https://code.visualstudio.com/api/extension-guides/virtual-workspaces) · [JetBrains Plugin Verifier](https://plugins.jetbrains.com/docs/intellij/verifying-plugin-compatibility.html) · [JetBrains 发布渠道](https://plugins.jetbrains.com/docs/marketplace/plugin-updates.html) |
+| 信任更新并按需授权 | Kit、包及资源摘要，宿主权限与经过批准的服务连接 | 发布记录补签发身份或构建证明，外置归档消费绑定预期的发布身份和摘要。参考 Chrome 对新增提示类权限重新征求同意的做法，验证权限变化在桌面、配对和旧装更新中的行为。 [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) · [Chrome 权限变更](https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings) |
+| 安全地复用剪贴板 | 文本历史、手动捕获、隐私模式、逐条复制、整体清空；另有 Clipboard Tools | 串行化和清空语义通过后，优先补来源应用排除、按时间保留和逐条删除。多格式历史依赖平台。 [Raycast Clipboard History](https://manual.raycast.com/clipboard-history) |
+| 完成一份可以追溯的研究 | 搜索和分节报告、引用、导出与部分入口的进度 | 引用正确后增加可审阅和编辑的大纲、每次运行的来源允许范围、可回看活动，并记录取消和部分完成。 [ChatGPT Deep Research](https://help.openai.com/en/articles/10500283-deep-research-in-chatgpt) |
+| 用告警定位真实事故 | PagerDuty 有事件与分流动作，SRE Agent 明确使用录制的演示数据 | 选一个已授权的只读遥测源接通事件、日志／指标／trace 与引用。先验收真实只读调查，再单独验收有外部副作用的流程。 [Datadog Bits Investigation](https://docs.datadoghq.com/bits_ai/bits_investigation/) |
+| 日程及时同步和模板复用 | Feishu Calendar 有增量轮询、读写分权和日程操作；Prompt Templates 可以管理文本及原样插入 | 有实时需求时接飞书变更事件，并保留回补轮询。模板沿现有统一 Templates 的变量和预览能力接回常用入口，验证旧文本可迁移。 [Feishu Calendar API](https://open.feishu.cn/document/server-docs/calendar-v4/overview) · [Raycast 动态占位符](https://manual.raycast.com/dynamic-placeholders) |
+| 验证插件实际改善任务 | 已有独立仓单测、Host 测试、部分产物集成与离线 eval | 用真实宿主装同一份归档，先验证文档保真、剪贴板清空和研究引用。再做插件启用／禁用成对 eval，报告结果质量、失败原因、用量和实际触发。 [VS Code Testing Extensions](https://code.visualstudio.com/api/working-with-extensions/testing-extension) · [Claude Code Plugin Evals](https://code.claude.com/docs/en/plugin-evals) |
+
+### 验证记录
+
+- 独立仓执行 `pnpm test --maxWorkers=4`，323 suite、3,194 test 全通过。已有 `packages-out` 使 Jest 扫描时报告重复包名，退出码为 0。独立 producer 从当前源码和既有已校验 Kit 生成 1,744 文件，其 60 项目录经 Host 的 digest 校验读取。已有的两边 warm artifact 分别来自较旧提交，排除作为本轮新产物证据。
+- 对从两个 Host 提交分别归档的必要输入调用实际 `stagePluginArtifacts`，传入同一个新集合。现基线在写入回调前拒绝，六个目标分区的快照均未变。匹配 Kit 的基线成功，staging 摘要为 `8b247b04626b35b411d2d856f12ba158bc20df08f911923159fc5253f4255648`。
+- Host 定向 8 suite 共 901 tests 通过、11 失败。失败是 9 个 Feishu 初始化、1 个 SRE fixture 和 1 个 Agentic Delivery manifest warning。另跑 Agentic Delivery、PagerDuty、Feishu Calendar 和 SRE runtime 5 suite，共 112 tests 通过。RepoWiki manifest 和 seed 2 suite，36 tests 通过。 `pnpm plugin:artifacts:test` 48 项通过，1 个测试文件因 ABI 守卫加载失败。
+- 验证范围为 macOS、Node 26.12.1、pnpm 11.18.0、已提交输入和隔离夹具。真实 Tauri／Capacitor、配对设备、账号和实际发布安装包仍待验收。没有修改产品实现或发布资产。
+
+## 2026-12-02 双仓对抗性审查
+
+审查基线为 Host `5b8abe129c` 与独立仓 `54847f8526fa`。分三条只读审查线检查发布与播种、运行时生命周期、内置插件任务。主审回到实际入口核对每条链路，使用故障前后的控制组区分触发条件。表内“复现”表示运行了现有实现并观察到失败状态，“源码”表示调用链已核实，触发未经真实环境验证。
+
+### 新增问题
+
+| ID | 优先级与证据 | 触发、影响与边界 | 修复验收 |
+| --- | --- | --- | --- |
+| N01 | P1 · 复现 | **插件产物写到一半会留下混合版本。** A 已 stage，替换成 B 时在写入桌面 manifest 后注入 ENOSPC。新图标已经可见，旧桌面目录已被删，新的 main.py 缺失，桌面 catalog 和 receipt 仍属 A。同一命令报告失败。下一次正常 stage B 恢复一致。影响是共享检出中的产物可用性，实际发行包未受该探针影响。 [分区写入](../../scripts/build/stage-plugin-artifacts.mjs#L320) · [目录替换](../../scripts/build/stage-plugin-artifacts.mjs#L179) | 验证复制、换代及 receipt 写入各阶段失败后能读取完整旧版本或有明确的自动恢复状态。 |
+| N02 | P1 · 复现 | **一次中断的 reader 记录能阻塞后续所有 build。** reader 直接以最终文件名写入，扫描会先无条件 JSON parse。临时目录放入空的中断记录形态后，同一产物连跑两次均以 SyntaxError 失败，清理该记录后通过。释放时不拿 writer lock，枚举到读取之间还有可预见的 ENOENT 竞态。 [读取](../../scripts/build/plugin-artifact-lease.mjs#L160) · [写入与释放](../../scripts/build/plugin-artifact-lease.mjs#L188) | 原子发布完整记录，明确识别未提交记录。验证正常活跃 reader 受保护，已终止或已释放 reader 不会让构建永久卡住。 |
+| N03 | P1 · 复现 | **Release 发布失败后，同一 tag 的正常重跑无法续发。** 执行独立仓实际发布尾段，模拟创建 draft 成功、将其转正时失败。重试因已有 release 拒绝；干净状态的对照能发布。这个复现独立于上轮查到的 macOS job 被取消。 [独立仓发布步骤](https://github.com/cognia-labs/cognia-plugins/blob/54847f8526fac94d796aebb6b6d23bce42e0d268/.github/workflows/release.yml#L128) | 校验 draft 的 tag、提交和资产摘要后续发，已正式发布的 release 继续保持不可变。 |
+| N04 | P2 · 复现 | **Kit 升级后保留退役工具。** 调用独立仓真实 `installKitTooling` 从双文件版本更新到单文件版本，新工具变更成功，已从新 Kit 移除的旧工具仍留在工作目录。工具逐文件复制，也存在更新中断后新旧混用的源码风险。 [独立仓 bootstrap](https://github.com/cognia-labs/cognia-plugins/blob/54847f8526fac94d796aebb6b6d23bce42e0d268/scripts/bootstrap.mjs#L23) | 依据旧、新 Kit 清单同步受管目录，禁止残留工具和部分更新通过一致性检查。 |
+| N05 | P2 · 复现 | **移动编译恢复已剔除的插件块。** `mobile:prepare` 带 `--mobile`，实际编译包装器只传 `WEB_SECTIONS`，丢失过滤参数。同一份受控产物先把 mobile blocked 的 bundle 剔除，再经包装器恢复。影响移动归档大小与构建一致性，运行资格仍由 Host 诊断。 [移动准备](../../scripts/build/prepare-mobile.mjs#L16) · [编译包装器](../../scripts/build/with-plugin-artifacts.mjs#L22) | 真实 Android／iOS 构建维护相同变体，抽样验证最终产品的 Web 资源清单。 |
+| N06 | P1 · 源码 | **Scheduler Tools 返回创建失败时，任务可能已持久化。** Host 写入活动任务并发创建事件，然后才 arm。驱动拒绝只清内存登记并抛错，插件对任意异常贴 `policy`，且重试没有稳定 ID。在配额允许时重试可能留下两个任务，后续启动可重新装载第一条。 [插件创建](../../plugins/cognia-scheduler-tools/src/index.ts#L299) · [保存及 arm](../../lib/scheduler/task-scheduler.ts#L2244) · [驱动失败](../../lib/scheduler/task-scheduler.ts#L3472) | 注入一次 arm 失败并重试，重启后最多有一条任务能执行，结果能区分已保存待调度、策略拒绝和完全失败。 |
+| N07 | P1 · 复现 | **RepoWiki 面板重扫扩大范围并覆盖当前项目。** 初次带 `includedDirs=["core"]` 写入两文件快照，模拟重启仍是两文件；点击真实 Rescan 后，同一项目的 repo map 多了原先未包含的 README。模型和本地工作区枚举为合成，真实文件限定在临时目录。 [扫描入口](../../plugins/repowiki/main.py#L299) · [重扫入口](../../plugins/repowiki/main.py#L1491) · [覆盖项目](../../plugins/repowiki/main.py#L326) | 重启前后保留四类 include/exclude 参数，受保护范围之外的文件继续排除。 |
+| N08 | P2 · 源码 | **依赖仍在用时禁用失败，却先把禁用意图写入。** 例如 GitHub Devin Bot 活跃时尝试禁用 GitHub Delivery。写入 intent 和 Dexie 标志后，才检查依赖并拒绝 teardown。界面可能报错但保留禁用意图，下一次启动对 provider 的恢复判断已变。 [依赖](../../plugins/github-devin-bot/plugin.json#L17) · [意图写入](../../lib/plugin/core/manager.ts#L1928) · [拒绝路径](../../lib/plugin/core/manager.ts#L5290) | 依赖拒绝后 runtime、intent 与 Dexie 一致，重启仍恢复拒绝前的状态。 |
+| N09 | P2 · 源码及已有单测 | **无关插件重扫可以把运行中的 GitHub Delivery 标为未启用。** CLI 桥接包事件会全量 scan，GitHub Delivery 专用归一化无旧版本标记。内存发现状态成 `installed`、Dexie 写 `enabled=false`，扫描没有对应卸载。已有测试明确断言 enabled 记录被改为 installed，业务入口的活跃实例仍待实机验收。 [包事件](../../hooks/plugins/use-cli-bridge-events.ts#L83) · [内存归一化](../../lib/plugin/core/manager.ts#L3367) · [持久投影](../../lib/plugin/core/manager.ts#L3279) | 仅迁移有旧版本证明的记录。启用插件后安装无关包，运行状态与界面保持一致。 |
+| N10 | P2 · 部分复现 | **在插件初始化期间锁定，解锁后可能卡在待清理状态。** dispose 先置 `teardownRequested` 再因初始化未完抛错。初始化结束只清 promise。账户仍完成锁定并清掉当前解锁 ID，同账户再解锁绕过切换账户的清理分支。隔离探针验证初始化结束后重复启动仍被拒，显式 dispose 后恢复。真实账户流程仍待验证。 [dispose](../../lib/plugin/core/manager.ts#L953) · [锁定](../../stores/account/account-store.ts#L2084) · [解锁](../../stores/account/account-store.ts#L518) | 调慢插件初始化并执行锁定、同账户解锁。在保持隔离的前提下自动清理旧 manager，再正常恢复插件。 |
+| N11 | P2 · 复现 | **GitHub Delivery 将仓库分页故障吞成空列表，PAT 旁路可变成 TypeError。** App 第 2 页先返回 503，随后不带分页参数的请求成功，最终却从旧 503 结果读出空列表。PAT 路径在 `/user/repos` 失败时请求 `/user` 成功，然后对旧错误对象调用 filter。直接成功的第 2 页对照返回正常仓库。 [分页请求](../../plugins/github-delivery/src/index.ts#L172) · [列表组装](../../plugins/github-delivery/src/index.ts#L251) | 保留失败的具体 HTTP 原因；若有重试，使用同一分页请求和成功响应。 |
+| N12 | P2 · 复现 | **Scheduler Tools 一次性任务接受时区，却按 Host 本地时间解读不带 offset 的 runAt。** UTC Host 上，上海 `2026-12-03T09:00:00` 被存成 09:00Z。加 +08:00 的对照为 01:00Z，相差 8 小时。下游使用已解析的 Date。 [工具解析](../../plugins/cognia-scheduler-tools/src/index.ts#L191) · [Host 排期](../../lib/scheduler/task-scheduler.ts#L5502) | 要求明确偏移或按给定 IANA 时区解析，覆盖不同 Host 时区及夏令时重复、缺失时间。 |
+| N13 | P2 · 源码 | **Feishu 的通配日历发现失败会跳过同账户的显式订阅。** 例如同时订阅全账户和已知日历，listCalendars 暂时失败后 continue 直接越过该账户的事件同步。合并同一日历的手动同步和轮询时，后到调用还复用第一个调用的取消语义。 [并发合并](../../plugins/feishu-calendar/src/sync.ts#L357) · [发现与同步](../../plugins/feishu-calendar/src/sync.ts#L379) | 发现失败时显式日历仍能同步并报告部分失败。共享一次传输，每个调用可以独立退出，生命周期停用仍取消传输。 |
+| N14 | P2 · 源码 | **Office 的 XLSX 导入、导出在超时或取消后仍可能产生后续动作。** Host 提供的 signal 未传给导入、导出。工作超时返回后，晚完成的导入可创建 Artifact，晚完成的导出可触发保存。已经弹出的系统对话框是否可撤回未验证。 [工具包装](../../plugins/cognia-office/src/tools.ts#L88) · [导入](../../plugins/cognia-office/src/runtime.ts#L113) · [导出](../../plugins/cognia-office/src/runtime.ts#L255) · [超时边界](../../lib/plugin/resilience/run-resilient.ts#L112) | 在读取／生成完成与创建／保存之间取消，旧工作无后续提交，重试只产生一个结果。 |
+| N15 | P2 · 源码 | **Prompt Templates 可在目标输入框卸载后报告成功。** slash 和面板在 append 返回后立即提示成功。Host 异步 dispatch 后忽略 claimed 结果；目标会话没有挂载 composer 时返回 false，文本也没有排队。 [Slash 入口](../../plugins/prompt-templates/src/index.ts#L108) · [面板](../../plugins/prompt-templates/src/templates-panel.tsx#L67) · [Host append](../../lib/plugin/api/chat-api.ts#L156) · [是否已接收](../../lib/chat/composer-append.ts#L69) | 切换会话或卸载 composer 后，原会话草稿确实收到一次模板，或明确告诉用户插入失败。 |
+| N16 | P2 · 复现 | **Web Tools 无法说明哪些已抓取网页真正进入研究输入。** 四个成功页面各返回 20,000 字符时，`fetched` 列四项，60,000 字符截断后的模型输入只有前三个标题，第三个正文已部分截断，第四个完全省略。后续模型仍可自行请求该网址，当前结果没有报告首轮证据覆盖。 [研究语料截断](../../plugins/web-tools/src/index.ts#L351) · [结果字段](../../plugins/web-tools/src/index.ts#L429) | 分别说明已抓取、已供应、正文截断与未进入模型的页面，并给出最终引用来源。 |
+| N17 | P2 · 源码 | **正常并行的源码构建仍有可变产物窗口。** production lock 只覆盖 producer 写共享目录，消费者在释放该锁后才读取集合。下一轮 producer 会先移除同一目录的 manifest，因而前一轮可能因缺少 manifest 或数据变化拒绝。已有 writer lease 串行化的是后续 staging。 [选择和读取](../../scripts/build/stage-plugin-artifacts.mjs#L53) · [producer manifest](../../scripts/plugin/artifacts/produce.mjs#L115) · [消费](../../scripts/build/stage-plugin-artifacts.mjs#L273) | 交接时选择不可变产物，在两个并行 build 的受控阶段切换中各自消费完整集合。 |
+| N18 | P1 · 复现 | **单独重启 Headless 插件运行时可报告 running，但没有可用 manager。** stop 清除 manager，start 仍从 `ensurePluginRuntime` 取上一轮成功的进程级缓存。实际 headless bootstrap 和 adapter 的空库对照中，首次启动有 manager，重启返回 running，初始化总计只运行一次且此时 manager 已不存在。有原生插件的逐项协调错误会被捕获。整进程重启会重新初始化模块缓存。 [适配器](../../cli/src/serve/plugin-runtime-adapter.ts#L146) · [成功缓存](../../cli/src/plugin/plugin-runtime.ts#L437) · [重启状态](../../lib/headless/bootstrap.ts#L177) | 普通启动和仅重启 plugin-runtime 都能取得新的 manager，已启用插件和已注册工具恢复后才进入 running。 |
+
+### 排期与边界
+
+1. 先补发布和异常恢复。设备验收前修复部分 stage、卡死 reader 与 draft 续发，同时修复 Headless 单运行时重启。ABI 修复仍是当前发行入口的前置条件。
+2. 再处理会改变持久状态或处理范围的问题。优先去重 Scheduler 创建，保留 RepoWiki 扫描范围，确保禁用拒绝不改变下次启动，并补上 Office 的最终提交取消检查。
+3. 将剩余问题放进相应任务的验收场景。包括分页错误、移动产物过滤、插件重扫、显式日历同步和引用输入覆盖。
+
+独立代码核对覆盖同一 Host 提交下的关键路径。三个 staging 故障探针、三个插件 CJS 探针、两个独立仓本地探针及一个 RepoWiki 探针使用临时目录或模拟依赖。六个定向 Jest suite 共 157 项通过。两个额外的 Host 生命周期 Jest 探针也通过。18 项新增问题中，10 项复现、1 项复现底层状态、7 项为源码或既有测试证据。本轮未在真实 Tauri、Capacitor、配对 Host、发行安装包或外部服务上执行。

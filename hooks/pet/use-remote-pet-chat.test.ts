@@ -387,15 +387,19 @@ describe("useRemotePetChat", () => {
         expect.objectContaining({ userText: "ping", reply: "late memory-off reply" }),
       ])
 
-      // If a pending request never settles past host TTL (10 min), refresh transitions to terminal error.
+      // If a pending request never settles past host TTL (10 min), refresh transitions to terminal
+      // error WITHOUT re-sending the key: the host has forgotten it, so a re-send would start a
+      // second model turn for the same text.
       sendChat.mockResolvedValue({ ok: true, status: "pending" })
       await act(async () => {
         await result.current.send("forever")
       })
+      const sendsBeforeExpiry = sendChat.mock.calls.length
       currentNow += 10 * 60 * 1000
       await act(async () => {
         await result.current.refresh()
       })
+      expect(sendChat).toHaveBeenCalledTimes(sendsBeforeExpiry)
       expect(result.current.awaitingReply).toBe(false)
       expect(result.current.degradeReason).toBe("error")
     } finally {

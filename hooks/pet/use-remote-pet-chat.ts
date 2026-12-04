@@ -5,11 +5,14 @@
 // and sends each turn with `pet_chat_send`, which runs `respondAsPet` on the
 // desktop with its settings, PII gate and speak limiter.
 //
-// A reply can outlive the bridge window: the desktop then answers `pending`
-// and records the turn when it lands. The user's text stays on screen as
-// pending, with a note that the reply is coming, and the transcript is polled
-// a few times until the recorded turn appears. A later refresh (re-entering
-// the tab, the window regaining focus) settles it too.
+// A reply can outlive the bridge window: the desktop then answers `pending`.
+// The user's text stays on screen as pending, with a note that the reply is
+// coming, and the same request is re-sent with its `idempotencyKey` a few
+// times: the desktop's intent store answers with THAT turn's reply, never a
+// look-alike row from another device. A later refresh (re-entering the tab,
+// the Retry control) resumes it the same way until the desktop's intent
+// window lapses, after which the wait ends as an error instead of starting
+// a second turn.
 //
 // Returns outcomes and never toasts: the remote actions hook decides what the
 // user is told.
@@ -196,6 +199,18 @@ export function useRemotePetChat(
       ) {
         return "settled"
       }
+      const expire = (): "settled" => {
+        awaiting.current = null
+        stopPolling()
+        setAwaitingReply(false)
+        setDegradeReason("error")
+        return "settled"
+      }
+      // The host keeps this intent for `IDEMPOTENCY_TTL_MS` from its arrival,
+      // which is never earlier than `sentAt`. Past that the host no longer
+      // knows the key and would start a SECOND model turn for the same text,
+      // so an expired wait ends here without asking (F46).
+      if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) return expire()
       try {
         // Re-query the host with the exact same `idempotencyKey` (F5, F45, F46):
         // the host's intent store returns the exact settled reply/degrade for
@@ -246,15 +261,9 @@ export function useRemotePetChat(
           setDegradeReason(result.reason)
           return "settled"
         }
-        // Still pending: if the host's intent TTL has elapsed without settling,
-        // surface an actionable terminal error instead of stranding the UI (F46).
-        if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) {
-          awaiting.current = null
-          stopPolling()
-          setAwaitingReply(false)
-          setDegradeReason("error")
-          return "settled"
-        }
+        // Still pending: if the host's intent TTL elapsed while this poll was in
+        // flight, surface an actionable terminal error instead of stranding the UI (F46).
+        if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) return expire()
         return "pending"
       } catch {
         // Transient poll error: let later scheduled polls or manual refresh retry.
