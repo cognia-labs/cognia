@@ -248,11 +248,14 @@ describe("im.reply_privately", () => {
 
     const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
     await expect(
-      skill.preflight!({
-        groupConversationKey: "qq-official:qq-1:GO_1",
-        sourceMessageId: "msg-alice-missing",
-        message: "Secret for Alice only",
-      })
+      skill.preflight!(
+        {
+          groupConversationKey: "qq-official:qq-1:GO_1",
+          sourceMessageId: "msg-alice-missing",
+          message: "Secret for Alice only",
+        },
+        { sessionId: "s-1", executionRunId: "run-1" }
+      )
     ).rejects.toThrow(/msg-alice-missing.*not found/i)
   })
 })

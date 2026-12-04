@@ -197,6 +197,10 @@ export interface ConversationOverrideFormProps {
 const EMPTY_CHARACTERS: Character[] = []
 const EMPTY_TEAMS: Team[] = []
 const EMPTY_ADAPTERS: AdapterInstanceRow[] = []
+const EMPTY_QQ_GROUP_LINKS: {
+  candidates: CandidateQQGroupLink[]
+  confirmed: QQGroupLinkRecord[]
+} = { candidates: [], confirmed: [] }
 
 export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   const {
@@ -429,13 +433,10 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   const [qqLinkRevision, setQqLinkRevision] = useState(0)
   const [qqLinkBusyKey, setQqLinkBusyKey] = useState<string | null>(null)
   const [qqLinkError, setQqLinkError] = useState<string | null>(null)
-  const qqGroupLinkData = useLiveQuery<{
-    candidates: CandidateQQGroupLink[]
-    confirmed: QQGroupLinkRecord[]
-  }>(
+  const qqGroupLinkData = useLiveQuery(
     async () => {
       if (typeof window === "undefined" || !isQQOfficial || isPrivateChat) {
-        return { candidates: [], confirmed: [] }
+        return EMPTY_QQ_GROUP_LINKS
       }
       const [candidates, confirmed] = await Promise.all([
         findCandidateUnionGroups(conversationKey).catch(() => []),
@@ -450,7 +451,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
       conversationState?.qqUnionGroupOpenId,
       qqLinkRevision,
     ],
-    { candidates: [], confirmed: [] }
+    EMPTY_QQ_GROUP_LINKS
   )
 
   const handleConfirmQQGroupLink = async (candidate: CandidateQQGroupLink) => {

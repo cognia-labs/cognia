@@ -1594,7 +1594,9 @@ describe("ConversationOverrideForm: sections", () => {
           },
           refreshedAt: 100,
         },
-        deliveryReadiness: "verified",
+        deliveryReadiness: "all_messages_verified",
+        activationStatus: "active",
+        createdAt: 100,
         updatedAt: 100,
       },
       {
@@ -1618,7 +1620,9 @@ describe("ConversationOverrideForm: sections", () => {
           },
           refreshedAt: 100,
         },
-        deliveryReadiness: "verified",
+        deliveryReadiness: "all_messages_verified",
+        activationStatus: "active",
+        createdAt: 100,
         updatedAt: 100,
       },
     ])

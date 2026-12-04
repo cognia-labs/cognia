@@ -4349,7 +4349,7 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
 
   it("keeps proactive upload HTTP 503 retryable through deliverWithReceipt instead of uncertain (QQ-A02)", async () => {
     const a = adapter({ id: "qq-proactive-503" })
-    await a.start({ emit: jest.fn(async () => undefined) })
+    await a.start(fakeCtx())
     let uploadCalls = 0
     mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
       const url = args?.req?.url ?? ""
@@ -4393,7 +4393,7 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
     const { setQQDeveloperAdminGroup } = await import("@/lib/db/conversation-overrides")
     await setQQDeveloperAdminGroup("qq-official:qq-all-50:GO-ALL", true, "ses-all-50")
     const a = adapter({ id: "qq-all-50" })
-    await a.start({ emit: jest.fn(async () => undefined) })
+    await a.start(fakeCtx())
     mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
       if (args?.req?.url?.endsWith("/bot_state")) {
         return httpResp(200, { allow_proactive_msg: false, member_role: "admin" })
@@ -4430,7 +4430,7 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
 
   it("returns retryable temporary_unavailable when stopped before proactive pacing (QQ-A05)", async () => {
     const a = adapter({ id: "qq-stop-pace" })
-    await a.start({ emit: jest.fn(async () => undefined) })
+    await a.start(fakeCtx())
     await a.stop()
     mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
       if (args?.req?.url?.endsWith("/bot_state")) {
@@ -4454,6 +4454,249 @@ describe("QQ Official audit regressions (QQ-A02..A05, QQ-A11, QQ-07, QQ-11)", ()
     expect(res).toMatchObject({
       ok: false,
       error: { code: "temporary_unavailable", retryable: true },
+    })
+  })
+
+  it("classifies POST /v2/users/.../messages 40054004 as a non-friend rejection (QQ-03)", async () => {
+    const a = adapter({ id: "qq-c2c-40054004" })
+    await a.start(fakeCtx())
+    mockInvoke.mockImplementation(async (_cmd: string, args?: { req?: { url?: string } }) => {
+      const url = args?.req?.url ?? ""
+      if (url.endsWith("/info")) {
+        // Transient lookup failure falls through to POST /v2/users/{openid}/messages
+        return httpResp(500, { message: "temporary info error" })
+      }
+      return httpResp(200, { code: 40054004, message: "无好友关系" })
+    })
+    const built = await a.buildGroupPrivateReplyTarget!({
+      groupConversationKey: "qq-official:qq-c2c-40054004:GO-NF",
+      groupConversationRef: {
+        platform: "qq-official",
+        adapterId: "qq-c2c-40054004",
+        scene: "group",
+        sceneId: "GO-NF",
+        msgId: "grp-msg-nf",
+        authorMemberOpenId: "USER-NF",
+        receivedAt: Date.now(),
+      },
+    })
+    const res = await a.send(
+      sendReq({
+        conversationRef: built!.conversationRef,
+        metadata: { idempotencyKey: "priv-40054004" },
+      })
+    )
+    expect(res).toMatchObject({
+      ok: false,
+      error: {
+        code: "platform_4xx",
+        retryable: false,
+        message: expect.stringMatching(/no friend relationship/i),
+      },
+    })
+    await a.stop()
+  })
+
+  it("classifies event_id passive expiry 40034026 as a passive-window rejection (QQ-01)", async () => {
+    const a = adapter({ id: "qq-event-40034026" })
+    await a.start(fakeCtx())
+    mockInvoke.mockResolvedValue(
+      httpResp(200, { code: 40034026, message: "请求参数event_id已过期" })
+    )
+    const res = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-event-40034026",
+          scene: "c2c",
+          sceneId: "UO-EVT",
+          eventId: "evt-expired-1",
+          receivedAt: Date.now(),
+        },
+        metadata: { idempotencyKey: "evt-expired-send" },
+      })
+    )
+    expect(res).toMatchObject({
+      ok: false,
+      error: {
+        code: "platform_4xx",
+        retryable: false,
+        message: expect.stringMatching(/passive reply rejected/i),
+      },
+    })
+    await a.stop()
+  })
+
+  it("keeps HTTP-200 5xx business errors retryable on upload and reconcilable on send (QQ-A02)", async () => {
+    const a = adapter({ id: "qq-http200-5xx" })
+    await a.start(fakeCtx())
+    mockInvoke.mockResolvedValueOnce(
+      httpResp(200, { code: 50055002, message: "消息发送异常，请稍后重试" })
+    )
+    const uploadErr = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-http200-5xx",
+          scene: "group",
+          sceneId: "GO-200-5XX",
+          msgId: "msg-200-upload",
+          receivedAt: Date.now(),
+        },
+        segments: [{ type: "image", url: "https://cdn.example.com/a.png" }],
+        metadata: { idempotencyKey: "upload-200-50055002" },
+      })
+    )
+    expect(uploadErr).toMatchObject({
+      ok: false,
+      error: { code: "temporary_unavailable", retryable: true },
+    })
+
+    mockInvoke.mockResolvedValueOnce(
+      httpResp(200, { code: 50055002, message: "消息发送异常，请稍后重试" })
+    )
+    const sendErr = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-http200-5xx",
+          scene: "group",
+          sceneId: "GO-200-5XX",
+          msgId: "msg-200-send",
+          receivedAt: Date.now(),
+        },
+        metadata: { idempotencyKey: "send-200-50055002" },
+      })
+    )
+    expect(sendErr).toMatchObject({
+      ok: false,
+      error: { code: "platform_5xx", retryable: true },
+    })
+
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { code: 50002, message: "频率限制" }))
+    const rateLimited = await a.send(
+      sendReq({
+        conversationRef: {
+          platform: "qq-official",
+          adapterId: "qq-http200-5xx",
+          scene: "group",
+          sceneId: "GO-200-5XX",
+          msgId: "msg-200-rate",
+          receivedAt: Date.now(),
+        },
+        metadata: { idempotencyKey: "send-200-50002" },
+      })
+    )
+    expect(rateLimited).toMatchObject({
+      ok: false,
+      error: { code: "rate_limited", retryable: true },
+    })
+    await a.stop()
+  })
+
+  it("rolls back stream checkpoint and passive slot if pre-send asset verification fails transiently (QQ-A02)", async () => {
+    const a = adapter({ id: "qq-stream-asset-err" })
+    await a.start(fakeCtx())
+    const reference = "qqbot-media://image/v1/streamAsset=="
+    await rememberConnectorAssets("qq-stream-asset-err", [
+      {
+        id: "asset-stream-1",
+        adapterId: "qq-stream-asset-err",
+        kind: "image",
+        reference,
+        expiresAt: Date.now() + 60_000,
+      },
+    ])
+    const c2cRef = {
+      platform: "qq-official" as const,
+      adapterId: "qq-stream-asset-err",
+      scene: "c2c" as const,
+      sceneId: "UO-ASSET",
+      msgId: "msg-stream-asset",
+      receivedAt: Date.now(),
+    }
+    // Open stream with a plain preview first so finish() enters streams.request.
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { id: "stream-asset-1" }))
+    await a.streamReply!({
+      conversationRef: c2cRef,
+      streamKey: "stream-asset-key",
+      text: "Hello",
+    })
+    // Now make Dexie inboundLedger.where("namespace").equals("connector-asset")
+    // fail transiently on the second lookup (inside streams.request, after send()'s
+    // entry check already succeeded).
+    const ledger = getDb().inboundLedger
+    const origWhere = ledger.where.bind(ledger)
+    let assetQueryCalls = 0
+    const spy = jest.spyOn(ledger, "where").mockImplementation(((index: string) => {
+      const clause = origWhere(index as never)
+      if (index !== "namespace") return clause
+      const origEquals = clause.equals.bind(clause)
+      return {
+        ...clause,
+        equals: (value: unknown) => {
+          const collection = origEquals(value as never)
+          if (value !== "connector-asset") return collection
+          const origToArray = collection.toArray.bind(collection)
+          return {
+            ...collection,
+            toArray: async () => {
+              assetQueryCalls += 1
+              if (assetQueryCalls === 2) {
+                throw new Error("IndexedDB transaction aborted")
+              }
+              return origToArray()
+            },
+          }
+        },
+      }
+    }) as typeof ledger.where)
+    try {
+      const first = await a.send(
+        sendReq({
+          conversationRef: c2cRef,
+          segments: [{ type: "markdown", md: `Hello ![img](${reference})` }],
+          metadata: { idempotencyKey: "stream-asset-final", streamKey: "stream-asset-key" },
+        })
+      )
+      expect(first).toMatchObject({
+        ok: false,
+        error: { code: "temporary_unavailable", retryable: true },
+      })
+      // Checkpoint must remain open (not poisoned to uncertain), so retry completes cleanly.
+      mockInvoke.mockResolvedValueOnce(httpResp(200, { id: "stream-asset-1" }))
+      const retry = await a.send(
+        sendReq({
+          conversationRef: c2cRef,
+          segments: [{ type: "markdown", md: `Hello ![img](${reference})` }],
+          metadata: { idempotencyKey: "stream-asset-final", streamKey: "stream-asset-key" },
+        })
+      )
+      expect(retry).toMatchObject({
+        ok: true,
+        platformMessageId: "c2c:UO-ASSET:stream-asset-1",
+      })
+    } finally {
+      spy.mockRestore()
+    }
+    await a.stop()
+  })
+
+  it("classifies recall 40061001 as non-retryable invalid_request and HTTP 429 as transient_failure (QQ-11)", async () => {
+    const a = adapter({ id: "qq-recall-40061001" })
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { code: 40061001, message: "请求参数无效" }))
+    await expect(a.delete!("group:GO-1:M-BAD")).rejects.toMatchObject({
+      name: "QQRecallError",
+      outcome: "invalid_request",
+      retryable: false,
+      platformCode: 40061001,
+    })
+
+    mockInvoke.mockResolvedValueOnce(httpResp(429, { message: "rate limited" }))
+    await expect(a.delete!("group:GO-1:M-RL")).rejects.toMatchObject({
+      name: "QQRecallError",
+      outcome: "transient_failure",
+      retryable: true,
     })
   })
 })
