@@ -1480,9 +1480,8 @@
           "evidence": "protocol-spec"
         },
         "session.resume": {
-          "level": "unsupported",
-          "evidence": "protocol-spec",
-          "reasonKey": "noProtocolSlot"
+          "level": "native",
+          "evidence": "adapter-code"
         },
         "tools.ordinary": {
           "level": "unknown",

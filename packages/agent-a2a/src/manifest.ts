@@ -12,13 +12,15 @@ import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 
 /**
  * A remote agent the host owns no process for. A cancel is `tasks/cancel` for
- * the running task; the conversation context survives it. The adapter keeps
- * no session store to resume or fork from, and A2A has no tool-approval
- * channel.
+ * the running task; the conversation context survives it. The agent keeps the
+ * conversation: a session resumes by sending the context id it minted again,
+ * which the host's session store (`A2aClientDeps.sessions`) keeps across
+ * processes; every host this repository wires passes one. Nothing forks, and
+ * A2A has no tool-approval channel.
  */
 export const A2A_EXECUTION_SEMANTICS: AgentExecutionSemantics = Object.freeze({
   cancel: Object.freeze({ scope: "turn", reconnectsAfterCancel: false }),
-  resume: "unsupported",
+  resume: "native",
   fork: "unsupported",
   approvals: "none",
   processModel: "remote",
@@ -47,10 +49,10 @@ export const A2A_CAPABILITIES: AgentCapabilityContribution = {
           level: "native",
           evidence: "protocol-spec",
         },
+        // The context id the agent minted, kept by the host's session store.
         "session.resume": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "noProtocolSlot",
+          level: "native",
+          evidence: "adapter-code",
         },
         "tools.ordinary": {
           level: "unknown",

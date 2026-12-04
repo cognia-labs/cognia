@@ -175,11 +175,13 @@ it("refuses before dispatch when the local agent cannot be readied, naming the g
 
 it("A09: resumes the persisted native externalAgentSession on reload when in-memory runtime links are cold", async () => {
   ensureExternalAgentReady.mockResolvedValue({ ok: true })
+  const canResume = jest.fn(async (_agentId: string, _sessionId: string) => true)
   getExternalAgentManagerMock.mockReturnValue({
     getAgent: () => ({
       config: { id: "pi-local", protocol: "pi-rpc" },
     }),
     resolveConversationSessionId: () => undefined,
+    canResumeSession: canResume,
     getAgentCapabilityProfile: () => ({
       effective: {
         "session.resume": { level: "native" },
@@ -235,4 +237,6 @@ it("A09: resumes the persisted native externalAgentSession on reload when in-mem
   })
   // Native resume was used directly rather than falling back to a transcript handoff summary.
   expect(dispatchedOptions.context?.custom?.conversationHistory).toBeUndefined()
+  // The agent was asked whether it still has the session before the turn relied on it.
+  expect(canResume).toHaveBeenCalledWith("pi-local", "pi-native-persisted-42")
 })

@@ -1088,7 +1088,10 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         !nativeConversationSessionId &&
         retainedExternalLink?.sessionId &&
         !isGatewaySessionLink(retainedExternalLink.sessionId) &&
-        isCapabilityUsable(profile?.effective["session.resume"]?.level ?? "unknown")
+        isCapabilityUsable(profile?.effective["session.resume"]?.level ?? "unknown") &&
+        // A session the agent can no longer resume (an A2A context id kept for
+        // a limited time) gets the transcript handed over instead.
+        (await manager.canResumeSession(extAgentId, retainedExternalLink.sessionId))
       ) {
         nativeConversationSessionId = retainedExternalLink.sessionId
       }

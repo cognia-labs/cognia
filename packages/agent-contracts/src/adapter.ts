@@ -369,6 +369,17 @@ export interface SessionResumeCapability {
   resumeSession(sessionId: string, options?: SessionCreateOptions): Promise<ExternalAgentSession>
 }
 
+/**
+ * Whether one stored session can still be resumed, asked before a caller
+ * commits to resuming it instead of handing the conversation over as text.
+ * An adapter that keeps what a session needs in a host store (A2A keeps the
+ * agent's context id) answers from that store; an adapter without the method
+ * is assumed able to resume any session it is asked for.
+ */
+export interface SessionResumeProbeCapability {
+  canResumeSession(sessionId: string): Promise<boolean>
+}
+
 /** Remove a session from the agent's listings, as opposed to only ending it. */
 export interface SessionDeletionCapability {
   deleteSession(sessionId: string): Promise<void | boolean>
@@ -477,6 +488,7 @@ export type ExternalAgentAdapterOptionalCapabilities = Partial<
     SessionListingCapability &
     SessionForkCapability &
     SessionResumeCapability &
+    SessionResumeProbeCapability &
     SessionDeletionCapability &
     AuthenticationCapability &
     TerminalAuthenticationCapability &

@@ -36,6 +36,31 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v269 adds an empty A2A session store without changing the stores before it", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(269)
+  const name = "cognia-a2a-sessions-v269-upgrade"
+  const { externalAgentA2aSessions: _added, ...before } = CURRENT_SCHEMA
+  const previous = new Dexie(name)
+  previous.version(268).stores(before)
+  await previous.open()
+  await previous.table("externalAgentConfigHeads").put({ configId: "agent-1", updatedAt: 1 })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(await current.externalAgentA2aSessions.count()).toBe(0)
+    expect(current.externalAgentA2aSessions.schema.primKey.keyPath).toBe("sessionId")
+    expect(current.externalAgentA2aSessions.schema.indexes.map((index) => index.name)).toEqual([
+      "updatedAt",
+    ])
+    expect(await current.externalAgentConfigHeads.get("agent-1")).toMatchObject({ updatedAt: 1 })
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v265 adds the Artifact App tables (ADR-0261)", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(265)
   const name = "cognia-artifact-apps-v265-upgrade"

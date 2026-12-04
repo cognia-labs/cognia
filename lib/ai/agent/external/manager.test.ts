@@ -7192,6 +7192,52 @@ describe("Pi and OMP adversarial audit regressions (A02, A05, A07, A10, A15, A23
     }
   )
 
+  it("opens a new session instead of resuming one the adapter says it no longer keeps", async () => {
+    const manager = freshManager()
+    protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)
+    await manager.addAgent(buildBaseConfig({ protocol: "pi-rpc" }))
+    const resume = jest.fn(async (_id: string): Promise<ExternalAgentSession> => {
+      throw new Error("must not resume")
+    })
+    const canResume = jest.fn(async (_id: string) => false)
+    Object.assign(currentMock, { resumeSession: resume, canResumeSession: canResume })
+    const createSpy = jest.spyOn(currentMock, "createSession")
+
+    const result = await manager.execute("agent-1", "hello", { sessionId: "expired-session" })
+
+    expect(result.success).toBe(true)
+    expect(canResume).toHaveBeenCalledWith("expired-session")
+    expect(resume).not.toHaveBeenCalled()
+    expect(createSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("answers whether a session can be resumed before a turn relies on it", async () => {
+    const manager = freshManager()
+    protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)
+    await manager.addAgent(buildBaseConfig({ protocol: "pi-rpc" }))
+    const live = await manager.createSession("agent-1")
+    expect(await manager.canResumeSession("agent-1", live.id)).toBe(true)
+    expect(await manager.canResumeSession("no-such-agent", "s")).toBe(false)
+
+    // No resume method: nothing to continue.
+    Object.assign(currentMock, { resumeSession: undefined })
+    expect(await manager.canResumeSession("agent-1", "stored-session")).toBe(false)
+
+    // A resume method and no probe: the adapter is taken at its word.
+    const resume = jest.fn(async (_id: string): Promise<ExternalAgentSession> => live)
+    Object.assign(currentMock, { resumeSession: resume })
+    expect(await manager.canResumeSession("agent-1", "stored-session")).toBe(true)
+
+    // A probe answers for its store, and a probe that fails means no.
+    const canResume = jest.fn(async (id: string) => id === "stored-session")
+    Object.assign(currentMock, { canResumeSession: canResume })
+    expect(await manager.canResumeSession("agent-1", "stored-session")).toBe(true)
+    expect(await manager.canResumeSession("agent-1", "expired-session")).toBe(false)
+    canResume.mockRejectedValueOnce(new Error("store unavailable"))
+    expect(await manager.canResumeSession("agent-1", "stored-session")).toBe(false)
+    expect(resume).not.toHaveBeenCalled()
+  })
+
   it("A10: re-resolves an authoritative Pi session via resumeSession after adapter LRU eviction", async () => {
     const manager = freshManager()
     protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)

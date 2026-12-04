@@ -2503,6 +2503,37 @@ export class ExternalAgentManager {
     }
   }
 
+  /**
+   * Whether a turn naming `sessionId` would continue that session rather than
+   * start a new one. A caller that can hand the conversation over as text
+   * instead asks first. False when the agent cannot resume at all; an adapter
+   * that keeps nothing per session (no `canResumeSession`) is taken at its
+   * word; one that answers from a store says whether the session is still
+   * there.
+   */
+  async canResumeSession(agentId: string, sessionId: string): Promise<boolean> {
+    agentId = this.sessionOwner(agentId, sessionId)
+    const adapter = this.adapters.get(agentId)
+    const instance = this.instances.get(agentId)
+    if (!adapter || !instance) return false
+    if (instance.sessions.has(sessionId) || adapter.getSession(sessionId)) return true
+    if (!adapter.resumeSession) return false
+    if (
+      this.getSessionExtensionSupport(adapter, instance)["session/resume"].state === "unsupported"
+    )
+      return false
+    return this.adapterCanResume(adapter, sessionId)
+  }
+
+  private async adapterCanResume(adapter: ProtocolAdapter, sessionId: string): Promise<boolean> {
+    if (!adapter.canResumeSession) return true
+    try {
+      return await adapter.canResumeSession(sessionId)
+    } catch {
+      return false
+    }
+  }
+
   async resumeSession(
     agentId: string,
     sessionId: string,
@@ -4142,7 +4173,14 @@ export class ExternalAgentManager {
       const resumeSession = adapter.resumeSession
       const missingResumeMethod = !resumeSession
 
-      if (missingResumeMethod || unsupportedByContract) {
+      if (
+        !missingResumeMethod &&
+        !unsupportedByContract &&
+        !(await this.adapterCanResume(adapter, preferredSessionId))
+      ) {
+        // Nothing left to resume it from (A2A keeps a context id per session
+        // for a limited time): a new session, reported below as unavailable.
+      } else if (missingResumeMethod || unsupportedByContract) {
         if (missingResumeMethod) {
           this.setSessionExtensionSupport(
             instance.config.id,

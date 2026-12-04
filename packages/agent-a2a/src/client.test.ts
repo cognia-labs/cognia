@@ -4,6 +4,8 @@ import {
   A2A_TASK_FOLLOW_MS,
   A2aClientAdapter,
   mapA2aResult,
+  type A2aSessionRecord,
+  type A2aSessionStore,
 } from "./client"
 import { A2A_EXECUTION_SEMANTICS } from "./manifest"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -1459,5 +1461,207 @@ describe("A2aClientAdapter — following a task to its end", () => {
       error: expect.stringContaining("no longer known"),
     })
     expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+  })
+})
+
+// Audit F8: a session's context lived only in the adapter, so a restart lost
+// the agent's own conversation and any task it was still in.
+describe("A2aClientAdapter — sessions across processes", () => {
+  function json(body: unknown): Response {
+    return { ok: true, status: 200, json: async () => body } as unknown as Response
+  }
+  const taskResult = (state: string, id = "task-1") => ({
+    result: {
+      kind: "task",
+      id,
+      contextId: "ctx-1",
+      status: {
+        state,
+        message: { messageId: `m-${state}`, parts: [{ kind: "text", text: state }] },
+      },
+    },
+  })
+  /** A non-streaming agent answering each method from its script, recording what was sent. */
+  function agent(script: Record<string, Array<Response | (() => Response)>>) {
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = []
+    const fetchImpl = jest.fn(async (input: unknown, init?: RequestInit) => {
+      if (String(input).includes("/.well-known/")) return cardResponse(false)
+      const body = JSON.parse(String(init?.body)) as {
+        method: string
+        params: Record<string, unknown>
+      }
+      sent.push(body)
+      const next = script[body.method]?.shift()
+      if (!next) throw new Error(`unexpected ${body.method}`)
+      return typeof next === "function" ? next() : next
+    })
+    return { fetchImpl, sent }
+  }
+  function memoryStore(initial: A2aSessionRecord[] = []) {
+    const rows = new Map(initial.map((row) => [row.sessionId, row]))
+    const store = {
+      get: jest.fn(async (id: string) => rows.get(id)),
+      put: jest.fn(async (row: A2aSessionRecord) => {
+        rows.set(row.sessionId, row)
+      }),
+      delete: jest.fn(async (id: string) => {
+        rows.delete(id)
+      }),
+    } satisfies A2aSessionStore
+    return { store, rows }
+  }
+  async function adapter(fetchImpl: jest.Mock, sessions?: A2aSessionStore) {
+    const a = new A2aClientAdapter({
+      fetch: fetchImpl,
+      outboundGate: hasNoLeakingPiiDeep,
+      ...(sessions ? { sessions } : {}),
+    })
+    await a.connect(makeConfig())
+    return a
+  }
+  const sentMessage = (sent: Array<{ params: Record<string, unknown> }>, index: number) =>
+    sent[index]!.params.message as { contextId?: string; taskId?: string }
+
+  /** A first process: one turn that leaves the task waiting for input. */
+  async function firstProcess(sessions: A2aSessionStore) {
+    const { fetchImpl } = agent({ "message/send": [json(taskResult("input-required"))] })
+    const a = await adapter(fetchImpl, sessions)
+    const session = await a.createSession()
+    await collect(a.prompt(session.id, userMessage("start")))
+    return session.id
+  }
+
+  it("keeps the agent's context and open task, and resumes them in a new process", async () => {
+    const { store, rows } = memoryStore()
+    const sessionId = await firstProcess(store)
+    expect(rows.get(sessionId)).toMatchObject({
+      sessionId,
+      agentId: "a2a-1",
+      contextId: "ctx-1",
+      taskId: "task-1",
+      endpointKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    // The endpoint is kept only as a hash: the URL may carry a token.
+    expect(JSON.stringify([...rows.values()])).not.toContain("https://x")
+
+    const { fetchImpl, sent } = agent({
+      "tasks/get": [json(taskResult("input-required"))],
+      "message/send": [json(taskResult("completed"))],
+    })
+    const next = await adapter(fetchImpl, store)
+    expect(await next.canResumeSession(sessionId)).toBe(true)
+    const resumed = await next.resumeSession(sessionId)
+    expect(resumed.id).toBe(sessionId)
+    const events = await collect(next.prompt(sessionId, userMessage("here is the input")))
+
+    expect(sent.map((call) => call.method)).toEqual(["tasks/get", "message/send"])
+    expect(sentMessage(sent, 1)).toMatchObject({ contextId: "ctx-1", taskId: "task-1" })
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    // The task ended, so the conversation keeps only its context.
+    expect(rows.get(sessionId)).toMatchObject({ contextId: "ctx-1" })
+    expect(rows.get(sessionId)?.taskId).toBeUndefined()
+  })
+
+  it.each([
+    ["ended", () => json(taskResult("completed"))],
+    [
+      "was forgotten by the agent",
+      () => json({ error: { code: -32001, message: "Task not found" } }),
+    ],
+  ])("drops a task that %s while no process followed it", async (_label, reply) => {
+    const { store, rows } = memoryStore()
+    const sessionId = await firstProcess(store)
+
+    const { fetchImpl, sent } = agent({
+      "tasks/get": [reply],
+      "message/send": [json(taskResult("completed", "task-2"))],
+    })
+    const next = await adapter(fetchImpl, store)
+    await next.resumeSession(sessionId)
+    expect(rows.get(sessionId)?.taskId).toBeUndefined()
+    await collect(next.prompt(sessionId, userMessage("next")))
+
+    const message = sentMessage(sent, 1)
+    expect(message.contextId).toBe("ctx-1")
+    expect(message.taskId).toBeUndefined()
+  })
+
+  it("keeps the task when the agent cannot be reached at resume", async () => {
+    const { store, rows } = memoryStore()
+    const sessionId = await firstProcess(store)
+
+    const { fetchImpl } = agent({
+      "tasks/get": [
+        () => {
+          throw new TypeError("network down")
+        },
+      ],
+    })
+    const next = await adapter(fetchImpl, store)
+    await next.resumeSession(sessionId)
+    expect(rows.get(sessionId)).toMatchObject({ contextId: "ctx-1", taskId: "task-1" })
+  })
+
+  it("never resumes a context kept for another endpoint, and forgets it", async () => {
+    const { store, rows } = memoryStore()
+    const sessionId = await firstProcess(store)
+    rows.set(sessionId, { ...rows.get(sessionId)!, endpointKey: "another-deployment" })
+
+    const next = await adapter(agent({}).fetchImpl, store)
+    expect(await next.canResumeSession(sessionId)).toBe(false)
+    await expect(next.resumeSession(sessionId)).rejects.toThrow("another agent endpoint")
+    expect(rows.has(sessionId)).toBe(false)
+  })
+
+  it("answers from the record alone before the agent is connected", async () => {
+    const { store } = memoryStore()
+    const sessionId = await firstProcess(store)
+    const cold = new A2aClientAdapter({
+      fetch: agent({}).fetchImpl,
+      outboundGate: hasNoLeakingPiiDeep,
+      sessions: store,
+    })
+    expect(await cold.canResumeSession(sessionId)).toBe(true)
+    expect(await cold.canResumeSession("never-saved")).toBe(false)
+    await expect(cold.resumeSession(sessionId)).rejects.toThrow("not connected")
+  })
+
+  it("has nothing to resume without a store or a saved conversation", async () => {
+    const withoutStore = await adapter(agent({}).fetchImpl)
+    expect(await withoutStore.canResumeSession("s")).toBe(false)
+    await expect(withoutStore.resumeSession("s")).rejects.toThrow("not kept on this host")
+
+    const { store } = memoryStore()
+    const empty = await adapter(agent({}).fetchImpl, store)
+    expect(await empty.canResumeSession("s")).toBe(false)
+    await expect(empty.resumeSession("s")).rejects.toThrow("no saved conversation")
+  })
+
+  it("ends the turn normally when the store cannot write, and writes again on the next change", async () => {
+    const { store, rows } = memoryStore()
+    store.put.mockRejectedValueOnce(new Error("disk full"))
+    const { fetchImpl } = agent({
+      // The same state twice: only a write that failed makes the second turn write.
+      "message/send": [json(taskResult("input-required")), json(taskResult("input-required"))],
+    })
+    const a = await adapter(fetchImpl, store)
+    const session = await a.createSession()
+    const first = await collect(a.prompt(session.id, userMessage("start")))
+    expect(first.at(-1)).toMatchObject({ type: "done", success: true })
+    expect(rows.has(session.id)).toBe(false)
+
+    await collect(a.prompt(session.id, userMessage("more")))
+    expect(rows.get(session.id)).toMatchObject({ contextId: "ctx-1", taskId: "task-1" })
+  })
+
+  it("keeps a closed session's record so it can be resumed later", async () => {
+    const { store, rows } = memoryStore()
+    const { fetchImpl } = agent({ "message/send": [json(taskResult("completed"))] })
+    const a = await adapter(fetchImpl, store)
+    const session = await a.createSession()
+    await collect(a.prompt(session.id, userMessage("start")))
+    await a.closeSession(session.id)
+    expect(rows.get(session.id)).toMatchObject({ contextId: "ctx-1" })
+    expect(await a.canResumeSession(session.id)).toBe(true)
   })
 })

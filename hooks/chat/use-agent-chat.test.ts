@@ -590,6 +590,8 @@ const createRendererToolHostMock = jest.fn((..._args: unknown[]) => ({
 const closeExternalSessionMock = jest.fn(async (..._args: unknown[]) => {})
 /** The agent's own session for a conversation, as the manager knows it. */
 const resolveConversationSessionIdMock = jest.fn((..._args: unknown[]): string | null => null)
+/** Whether the agent can still resume a session the conversation names. */
+const canResumeSessionMock = jest.fn(async (..._args: unknown[]) => true)
 const deleteExternalSessionMock = jest.fn(async (..._args: unknown[]) => {})
 const setSessionHostFactsMock = jest.fn()
 const respondExternalPermissionMock = jest.fn(async (..._args: unknown[]) => {})
@@ -660,6 +662,7 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
     }),
     closeSession: (...args: unknown[]) => closeExternalSessionMock(...args),
     resolveConversationSessionId: (...args: unknown[]) => resolveConversationSessionIdMock(...args),
+    canResumeSession: (...args: unknown[]) => canResumeSessionMock(...args),
     deleteSession: (...args: unknown[]) => deleteExternalSessionMock(...args),
     setSessionHostFacts: (...args: unknown[]) => setSessionHostFactsMock(...args),
     respondToPermission: (...args: unknown[]) => respondExternalPermissionMock(...args),
@@ -1434,6 +1437,7 @@ beforeEach(async () => {
   createRendererToolHostMock.mockClear()
   closeExternalSessionMock.mockClear()
   resolveConversationSessionIdMock.mockReset().mockReturnValue(null)
+  canResumeSessionMock.mockReset().mockResolvedValue(true)
   deleteExternalSessionMock.mockClear()
   setSessionHostFactsMock.mockClear()
   externalProtocolMock.value = "acp"
@@ -1915,9 +1919,12 @@ describe("useAgentChat — actions", () => {
       await result.current.send("host turn")
     })
 
-    const assistant = chatState.sessions["sess-1"].messages.find(
-      (message: { role: string }) => message.role === "assistant"
-    ) as { parts: Array<{ type: string; text?: string }>; metadata?: { run?: unknown } }
+    const messages = chatState.sessions["sess-1"].messages as Array<{
+      role: string
+      parts: Array<{ type: string; text?: string }>
+      metadata?: { run?: unknown }
+    }>
+    const assistant = messages.find((message) => message.role === "assistant")!
     // What arrived is kept (this file's projection renders a delta as "x").
     expect(assistant.parts).toEqual(
       expect.arrayContaining([expect.objectContaining({ type: "text", text: "x" })])
@@ -5825,6 +5832,35 @@ describe("useAgentChat — actions", () => {
     expect(rendererToolHostStartMock).toHaveBeenCalledTimes(2)
     expect(closeExternalSessionMock).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ["resumes", true, "native-1"],
+    ["hands the transcript over instead of resuming", false, undefined],
+  ])(
+    "%s a retained native session as the agent answers whether it can still resume it",
+    async (_label, resumable, expectedSessionId) => {
+      useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+      getSessionMock.mockResolvedValue({
+        id: "sess-1",
+        title: "Native conversation",
+        runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+        externalAgentSession: {
+          agentId: "ext-1",
+          sessionId: "native-1",
+          personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+        },
+      })
+      canResumeSessionMock.mockResolvedValue(resumable)
+      executeOnExternalAgentMock.mockResolvedValue({ success: true, finalResponse: "done" })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("follow-up")
+      })
+      expect(canResumeSessionMock).toHaveBeenCalledWith("ext-1", "native-1")
+      expect(executeOnExternalAgentMock.mock.calls[0][1].sessionId).toBe(expectedSessionId)
+    }
+  )
 
   it("retains one Cognia tool host across external turns and closes its native session on chat disposal", async () => {
     useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })

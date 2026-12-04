@@ -135,6 +135,7 @@
   "executionRunEvents": "metadata-only",
   "executionRunInterrupts": "metadata-only",
   "executionRuns": "metadata-only",
+  "externalAgentA2aSessions": "metadata-only",
   "externalAgentConfigHeads": "encrypted-content",
   "externalAgentConfigRevisions": "encrypted-content",
   "externalIdentities": "metadata-only",

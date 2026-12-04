@@ -45,6 +45,48 @@ export const A2A_TASK_FOLLOW_MS = 60 * 60_000
 export const A2A_TASK_FOLLOW_INITIAL_DELAY_MS = 1_000
 export const A2A_TASK_FOLLOW_MAX_DELAY_MS = 30_000
 
+/**
+ * What one session needs to go on in another process: the context the agent
+ * minted for the conversation (the client never makes one up, A2A §3.4.1) and
+ * the task the conversation is still in.
+ */
+export interface A2aSessionRecord {
+  sessionId: string
+  /** The agent configuration the session belongs to. */
+  agentId: string
+  /**
+   * SHA-256 of the configured endpoints. A context lives on one deployment,
+   * and an agent pointed somewhere else does not inherit it. Hashed, so a
+   * token carried in the URL is never stored.
+   */
+  endpointKey: string
+  contextId?: string
+  /** Interrupted (input- or auth-required), or not yet seen to end. */
+  taskId?: string
+  createdAt: number
+  updatedAt: number
+}
+
+/**
+ * The host's store for {@link A2aSessionRecord}s, keyed by session id.
+ *
+ * Without one a session lives only as long as the adapter, and nothing can be
+ * resumed. A write that fails costs only the resume: the next process finds
+ * no record, says it cannot resume, and the conversation goes on with the
+ * transcript handed over instead of the agent's own context.
+ */
+export interface A2aSessionStore {
+  get(sessionId: string): Promise<A2aSessionRecord | undefined>
+  put(record: A2aSessionRecord): Promise<void>
+  delete(sessionId: string): Promise<void>
+}
+
+async function endpointKeyOf(endpoint: string, rpcEndpoint: string | undefined): Promise<string> {
+  const bytes = new TextEncoder().encode(`${endpoint}\n${rpcEndpoint ?? ""}`)
+  const digest = await crypto.subtle.digest("SHA-256", bytes)
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -217,7 +259,28 @@ interface A2aSessionCtx {
    * message would otherwise be appended to the reply once per look.
    */
   lastStatusMessage?: string
+  /** Set when the host keeps sessions: where this one is written. */
+  persist?: A2aSessionPersistence
 }
+
+interface A2aSessionPersistence {
+  sessionId: string
+  agentId: string
+  endpointKey: string
+  createdAt: number
+  /** What the store holds, as far as this process knows; unset after a failed write. */
+  saved?: { contextId?: string; taskId?: string }
+  /** Writes run in order, so the store never ends up behind the session. */
+  writing: Promise<void>
+}
+
+/** Tasks are immutable once here; no message may target them again. */
+const TERMINAL_TASK_STATES: ReadonlySet<A2aTaskState> = new Set([
+  "completed",
+  "canceled",
+  "failed",
+  "rejected",
+])
 
 function blocksOfParts(parts: A2aPart[] | undefined): AcpContentBlock[] {
   return (parts ?? []).flatMap((part): AcpContentBlock[] => {
@@ -378,7 +441,7 @@ export function mapA2aResult(
   }
 
   const state = normalizeTaskState(status?.state)
-  if (["completed", "canceled", "failed", "rejected"].includes(state ?? "")) {
+  if (TERMINAL_TASK_STATES.has(state)) {
     // A conversation outlives its tasks. Interrupted tasks remain addressable;
     // terminal tasks must never be targeted by the next user message.
     delete ctx.taskId
@@ -470,6 +533,12 @@ function normalizeTaskState(state: A2aWireTaskState | undefined): A2aTaskState {
   return state ? (states[state] ?? (state as A2aTaskState)) : "unknown"
 }
 
+function assertSessionOptions(options: SessionCreateOptions | undefined): void {
+  if (options?.mcpServers?.length) throw new Error("A2A does not support client MCP server mounts")
+  if (options?.additionalDirectories?.length)
+    throw new Error("A2A does not support local workspace root grants")
+}
+
 export interface A2aClientDeps {
   /**
    * The host's streaming fetch. A bare `fetch` was wrong on the desktop twice:
@@ -482,6 +551,8 @@ export interface A2aClientDeps {
   fetch: AgentFetch
   /** Every outbound message passes it. */
   outboundGate: AgentOutboundGate
+  /** Where sessions are kept across processes; see {@link A2aSessionStore}. */
+  sessions?: A2aSessionStore
 }
 
 export class A2aClientAdapter extends BaseProtocolAdapter {
@@ -490,6 +561,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
 
   private readonly fetchImpl: AgentFetch
   private readonly outboundGate: AgentOutboundGate
+  private readonly sessionStore?: A2aSessionStore
+  private endpointKey?: string
   private endpoint = ""
   private rpcUrl = ""
   private headers: Record<string, string> = {}
@@ -503,6 +576,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     super()
     this.fetchImpl = deps.fetch
     this.outboundGate = deps.outboundGate
+    this.sessionStore = deps.sessions
   }
 
   async connect(config: ExternalAgentConfig): Promise<void> {
@@ -514,6 +588,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     this._connectionStatus = "connecting"
     this.endpoint = net.endpoint.replace(/\/$/, "")
     this.headers = buildAuthHeaders(net)
+    this.endpointKey = await endpointKeyOf(this.endpoint, net.rpcEndpoint)
 
     // Discover the Agent Card. A reachable card sets streaming capability; a
     // missing card degrades to non-streaming rather than failing the connect.
@@ -540,30 +615,163 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   }
 
   async createSession(options?: SessionCreateOptions): Promise<ExternalAgentSession> {
-    if (options?.mcpServers?.length)
-      throw new Error("A2A does not support client MCP server mounts")
-    if (options?.additionalDirectories?.length)
-      throw new Error("A2A does not support local workspace root grants")
+    assertSessionOptions(options)
     const id = this.generateSessionId()
     const now = new Date()
+    const session = this.registerSession(id, options, now, now)
+    // The agent owns context creation; reuse the opaque contextId it returns.
+    this.sessionCtx.set(id, {
+      options: options ? structuredClone(options) : undefined,
+      persist: this.persistenceFor(id, now.getTime()),
+    })
+    return session
+  }
+
+  /**
+   * Whether `sessionId` can be resumed: live here, or kept in the host's
+   * store for this agent and endpoint. Before `connect` the configuration is
+   * not known; {@link resumeSession} checks it then.
+   */
+  async canResumeSession(sessionId: string): Promise<boolean> {
+    if (this._sessions.has(sessionId)) return true
+    const record = await this.sessionStore?.get(sessionId).catch(() => undefined)
+    if (!record || (!record.contextId && !record.taskId)) return false
+    if (!this._config || this.endpointKey === undefined) return true
+    return record.agentId === this._config.id && record.endpointKey === this.endpointKey
+  }
+
+  /**
+   * Re-attach a session another process started: the next message carries
+   * the agent's context id again, so the agent answers within the same
+   * conversation. A task the session was still in is read first, and one that
+   * ended (or that the agent forgot) while nothing followed it is dropped,
+   * because a terminal task never takes another message.
+   */
+  async resumeSession(
+    sessionId: string,
+    options?: SessionCreateOptions
+  ): Promise<ExternalAgentSession> {
+    assertSessionOptions(options)
+    const config = this._config
+    if (!config || this.endpointKey === undefined) throw new Error("A2A agent is not connected")
+    const live = this._sessions.get(sessionId)
+    const liveCtx = this.sessionCtx.get(sessionId)
+    if (live && liveCtx) {
+      if (options) liveCtx.options = structuredClone(options)
+      return live
+    }
+    if (!this.sessionStore) throw new Error("A2A sessions are not kept on this host")
+    const record = await this.sessionStore.get(sessionId)
+    if (!record || (!record.contextId && !record.taskId))
+      throw new Error(`A2A session ${sessionId} has no saved conversation`)
+    if (record.agentId !== config.id || record.endpointKey !== this.endpointKey) {
+      await this.sessionStore.delete(sessionId).catch(() => undefined)
+      throw new Error(
+        `A2A session ${sessionId} belongs to another agent endpoint; its conversation stayed there`
+      )
+    }
+    const persist = this.persistenceFor(sessionId, record.createdAt)
+    const ctx: A2aSessionCtx = {
+      options: options ? structuredClone(options) : undefined,
+      ...(record.contextId ? { contextId: record.contextId } : {}),
+      ...(record.taskId ? { taskId: record.taskId } : {}),
+      ...(persist
+        ? { persist: { ...persist, saved: { contextId: record.contextId, taskId: record.taskId } } }
+        : {}),
+    }
+    if (ctx.taskId) await this.reconcileTask(ctx)
+    const session = this.registerSession(
+      sessionId,
+      options,
+      new Date(record.createdAt),
+      new Date(record.updatedAt)
+    )
+    this.sessionCtx.set(sessionId, ctx)
+    return session
+  }
+
+  /** Ends the session here. Its record stays, so it can be resumed later. */
+  async closeSession(sessionId: string): Promise<void> {
+    this._sessions.delete(sessionId)
+    this.sessionCtx.delete(sessionId)
+  }
+
+  private registerSession(
+    id: string,
+    options: SessionCreateOptions | undefined,
+    createdAt: Date,
+    lastActivityAt: Date
+  ): ExternalAgentSession {
     const session: ExternalAgentSession = {
       id,
       agentId: this._config?.id ?? "a2a",
       status: "active",
       ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
       ...(this._capabilities ? { capabilities: this._capabilities } : {}),
-      createdAt: now,
-      lastActivityAt: now,
+      createdAt,
+      lastActivityAt,
     }
     this._sessions.set(id, session)
-    // The agent owns context creation; reuse the opaque contextId it returns.
-    this.sessionCtx.set(id, { options: options ? structuredClone(options) : undefined })
     return session
   }
 
-  async closeSession(sessionId: string): Promise<void> {
-    this._sessions.delete(sessionId)
-    this.sessionCtx.delete(sessionId)
+  private persistenceFor(sessionId: string, createdAt: number): A2aSessionPersistence | undefined {
+    if (!this.sessionStore || !this._config || this.endpointKey === undefined) return undefined
+    return {
+      sessionId,
+      agentId: this._config.id,
+      endpointKey: this.endpointKey,
+      createdAt,
+      saved: {},
+      writing: Promise.resolve(),
+    }
+  }
+
+  /** Queue a write of the session's context and task when either changed. */
+  private remember(ctx: A2aSessionCtx): void {
+    const persist = ctx.persist
+    const store = this.sessionStore
+    if (!persist || !store || (!ctx.contextId && !ctx.taskId)) return
+    if (persist.saved?.contextId === ctx.contextId && persist.saved?.taskId === ctx.taskId) return
+    const record: A2aSessionRecord = {
+      sessionId: persist.sessionId,
+      agentId: persist.agentId,
+      endpointKey: persist.endpointKey,
+      ...(ctx.contextId ? { contextId: ctx.contextId } : {}),
+      ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+      createdAt: persist.createdAt,
+      updatedAt: Date.now(),
+    }
+    persist.saved = { contextId: ctx.contextId, taskId: ctx.taskId }
+    persist.writing = persist.writing
+      .then(() => store.put(record))
+      .catch(() => {
+        // See A2aSessionStore: a lost write costs the resume, not the turn.
+        // Forget what was saved so the next change writes the whole state.
+        persist.saved = undefined
+      })
+  }
+
+  /**
+   * Read a resumed session's task once. An ended or forgotten one leaves the
+   * session; one still running or waiting for input stays its target. An
+   * agent that cannot be reached now keeps it too: the next turn meets it.
+   */
+  private async reconcileTask(ctx: A2aSessionCtx): Promise<void> {
+    const taskId = ctx.taskId
+    if (!taskId) return
+    try {
+      const polled = await this.getTask(taskId)
+      const task = polled ? unwrapA2aResult(polled) : undefined
+      const state = normalizeTaskState(
+        task && "status" in task ? (task as A2aTask).status?.state : undefined
+      )
+      if (TERMINAL_TASK_STATES.has(state)) delete ctx.taskId
+    } catch (error) {
+      if (error instanceof A2aRpcError && error.code === -32001) delete ctx.taskId
+    }
+    this.remember(ctx)
+    await ctx.persist?.writing
   }
 
   async *prompt(
@@ -571,7 +779,9 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     message: ExternalAgentMessage,
     options?: ExternalAgentExecutionOptions
   ): AsyncIterable<ExternalAgentEvent> {
-    const ctx = this.sessionCtx.get(sessionId) ?? {}
+    const ctx = this.sessionCtx.get(sessionId) ?? {
+      persist: this.persistenceFor(sessionId, Date.now()),
+    }
     this.sessionCtx.set(sessionId, ctx)
 
     try {
@@ -647,6 +857,9 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         timestamp: new Date(),
         error: err instanceof Error ? err.message : String(err),
       }
+    } finally {
+      // The turn is over once the store has what it ended with.
+      await ctx.persist?.writing
     }
   }
 
@@ -665,6 +878,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     )
     const result = (res?.result ?? res) as A2aWireResult
     const { events, done } = mapA2aResult(result, ctx)
+    this.remember(ctx)
     for (const ev of events) yield ev
     if (done) return
     // The agent answered with a task it is still working on. The turn is not
@@ -736,6 +950,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         const polled = await this.getTask(taskId, signal)
         if (polled) {
           const { events, done } = mapA2aResult(polled, ctx)
+          this.remember(ctx)
           for (const ev of events) yield ev
           if (done) return true
         }
@@ -744,6 +959,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         // TaskNotFound is final: the agent no longer knows the task.
         if (error instanceof A2aRpcError && error.code === -32001) {
           delete ctx.taskId
+          this.remember(ctx)
           yield {
             type: "error",
             timestamp: new Date(),
@@ -833,6 +1049,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       }
       const result = ((parsed as { result?: A2aWireResult }).result ?? parsed) as A2aWireResult
       const { events, done } = mapA2aResult(result, ctx)
+      this.remember(ctx)
       for (const ev of events) yield ev
       if (done) return true
     }
@@ -863,8 +1080,11 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       )
       // Only a confirmed terminal response retires the task. A failed or
       // nonterminal cancellation must retain its identity for recovery.
-      if (ctx.taskId === taskId && response)
+      if (ctx.taskId === taskId && response) {
         mapA2aResult((response.result ?? response) as A2aWireResult, ctx)
+        this.remember(ctx)
+        await ctx.persist?.writing
+      }
     }
   }
 

@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 268
+export const CURRENT_SCHEMA_VERSION = 269
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1181,6 +1181,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
     "id, updatedAt, isBuiltIn, isDefault, isFavorite, sortOrder, category, lastUsedAt, [syncRevision+id]",
   promptOverrides: "&id, promptId, &[promptId+scope+targetId], updatedAt, [syncRevision+id]",
   chatTemplates: "&id, name, updatedAt, lastUsedAt, [syncRevision+id]",
+  // v269 — A2A sessions kept across processes: the agent's context id and the
+  // task a conversation is still in, so a session resumes in a new process
+  // (`lib/db/external-agent-a2a-sessions.ts`, `@cognia/agent-a2a`).
+  externalAgentA2aSessions: "&sessionId, updatedAt",
 }
 
 let databaseConnectionSequence = 0
@@ -1797,6 +1801,8 @@ export class CogniaDB extends Dexie {
     import("./plugin-data-snapshots").PluginDataSnapshotChunk,
     [string, string, number]
   >
+  // v269 — A2A sessions kept across processes (`lib/db/external-agent-a2a-sessions.ts`).
+  externalAgentA2aSessions!: Table<import("./external-agent-a2a-sessions").A2aSessionRow, string>
   // v259 — Squad delegations parked for an approval (ADR-0252 §3).
   squadParkedDelegations!: Table<
     import("./squad-parked-delegations").SquadParkedDelegationRow,

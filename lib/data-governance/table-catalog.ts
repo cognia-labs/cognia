@@ -203,6 +203,7 @@ export const CORE_TABLE_NAMES = [
   "executionRunInterrupts",
   "executionRuns",
   "managedDesktopDeletionOutbox",
+  "externalAgentA2aSessions",
   "externalAgentConfigHeads",
   "externalAgentConfigRevisions",
   "externalIdentities",
@@ -1771,6 +1772,13 @@ const WORKFLOW_APP_ROW_EXPIRY: DataRetentionPolicy = {
 }
 
 const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> = {
+  externalAgentA2aSessions: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "domain",
+    reason:
+      "`lib/db/external-agent-a2a-sessions.ts` ignores a row 30 days after its last change and deletes expired rows on every write; without a row the conversation goes on with its transcript handed over.",
+  },
   pluginDataSnapshots: {
     mode: "cap",
     enforcement: "domain",
