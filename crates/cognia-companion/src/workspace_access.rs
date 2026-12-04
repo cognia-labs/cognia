@@ -300,7 +300,7 @@ impl WorkspaceStanding {
         let Ok(serde_json::Value::String(wire)) = serde_json::to_value(action) else {
             return false;
         };
-        self.actions.iter().any(|granted| *granted == wire)
+        self.actions.contains(&wire)
     }
 }
 
@@ -1072,7 +1072,7 @@ mod tests {
                 "features":[]}"#,
         )
         .unwrap();
-        let access = standing.access.clone().expect("an access object");
+        let access = standing.access.expect("an access object");
         assert_eq!(access.role, WorkspaceRole::Maintainer);
         assert_eq!(access.capability, cognia_tenant_auth::WorkspaceCapability::Manage);
         assert_eq!(access.via, WorkspaceAccessVia::OrgAdmin);
@@ -1146,7 +1146,7 @@ mod tests {
     #[test]
     fn a_guest_maintainer_seat_reads_manage_but_may_not_approve() {
         let guest = published(None, Some(WorkspaceRole::Maintainer));
-        let access = guest.access.clone().expect("a guest maintainer has access");
+        let access = guest.access.expect("a guest maintainer has access");
         assert!(access.guest);
         assert!(access.allows(cognia_tenant_auth::WorkspaceCapability::Manage));
         assert!(!guest.allows(Action::EnvironmentManage));
