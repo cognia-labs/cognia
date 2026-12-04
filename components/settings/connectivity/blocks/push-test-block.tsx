@@ -18,7 +18,7 @@ import { toast } from "sonner"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Button } from "@/components/ui/button"
 import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
-import { transport } from "@/lib/tauri"
+import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 
 import { HostReachNotice } from "./host-reach-notice"
 
@@ -44,7 +44,9 @@ const defaultSend = (args: {
   source: string
   level: string
   href: string
-}) => transport.call<PushBroadcastResult>("companion_push_notification", args)
+}) =>
+  // This Host's paired devices, whichever remote Host is selected for work.
+  callHostAdmin<PushBroadcastResult>("self", "companion_push_notification", args)
 
 /** Where a tap on the test notification lands: this very panel. */
 export const PUSH_TEST_HREF = "/settings?section=connectivity&connectivityPanel=push"

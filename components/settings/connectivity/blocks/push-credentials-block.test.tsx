@@ -25,8 +25,19 @@ const defaultCall = async (name: string) => {
   return undefined
 }
 const call = jest.fn(defaultCall)
+let tauri = false
+// The lease is minted over the routed transport; the push commands go to the
+// Host this app is (`callHostAdmin("self", …)`).
 jest.mock("@/lib/tauri", () => ({
+  isTauri: () => tauri,
   transport: { call: (...a: unknown[]) => call(...(a as [string])) },
+}))
+const hostAdminTargets: string[] = []
+jest.mock("@/lib/tauri/host-admin-target", () => ({
+  callHostAdmin: (target: string, ...a: unknown[]) => {
+    hostAdminTargets.push(target)
+    return call(...(a as [string]))
+  },
 }))
 
 describe("PushCredentialsBlock", () => {
@@ -34,6 +45,8 @@ describe("PushCredentialsBlock", () => {
     reach.mockReturnValue({ available: true })
     status = { fcmConfigured: false, apnsConfigured: false }
     target = null
+    tauri = false
+    hostAdminTargets.length = 0
     call.mockReset().mockImplementation(defaultCall)
     jest.mocked(toast.success).mockClear()
     jest.mocked(toast.error).mockClear()
@@ -191,6 +204,25 @@ describe("PushCredentialsBlock", () => {
       serviceAccountJson: '{"type":"sa"}',
       adminLease: "lease-1",
     })
+  })
+
+  // A05: on the desktop the credentials are its own, reached over its own IPC
+  // whatever runtime target is selected, which dispatches in-process and takes
+  // no lease.
+  it("configures the desktop's own credentials over its own IPC without a lease", async () => {
+    tauri = true
+    target = { kind: "companion" }
+    render(<PushCredentialsBlock />)
+    fireEvent.change(screen.getByLabelText("fcmAria"), { target: { value: '{"type":"sa"}' } })
+    await act(async () => {
+      fireEvent.click(screen.getByText("saveFcm"))
+    })
+    expect(call).not.toHaveBeenCalledWith("host_admin_lease_issue", expect.anything())
+    expect(call).toHaveBeenCalledWith("companion_push_configure_fcm", {
+      serviceAccountJson: '{"type":"sa"}',
+    })
+    expect(hostAdminTargets.length).toBeGreaterThan(0)
+    expect(hostAdminTargets.every((each) => each === "self")).toBe(true)
   })
 
   it("says the host is waiting for approval, with its code, instead of failing", async () => {

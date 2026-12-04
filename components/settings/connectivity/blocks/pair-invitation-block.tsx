@@ -32,7 +32,7 @@ import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin
 import { APP_VERSION } from "@/lib/app-version"
 import { createRestrictedInvitation } from "@/lib/devices/workspace-grants"
 import { encodePairPayload, type PairRelay } from "@/lib/qr/pair-payload"
-import { transport } from "@/lib/tauri"
+import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 import { cn } from "@/lib/utils"
 import { useAccountStore } from "@/stores/account/account-store"
 
@@ -54,13 +54,18 @@ export interface OwnerInvitationIssue {
 }
 
 export interface PairInvitationBlockProps {
-  /** Test seam. Defaults to the routed `companion_create_owner_invitation`. */
+  /**
+   * Test seam. Defaults to `companion_create_owner_invitation` on the Host this
+   * app is or is paired to (`callHostAdmin("self", …)`): the invitation pairs a
+   * device with this Host, whichever remote Host is selected for work.
+   */
   issue?: () => Promise<OwnerInvitationIssue>
   /** Test seam for zero-grant restricted invitations (ADR-0245). */
   issueRestricted?: () => Promise<OwnerInvitationIssue>
 }
 
-const defaultIssue = () => transport.call<OwnerInvitationIssue>("companion_create_owner_invitation")
+const defaultIssue = () =>
+  callHostAdmin<OwnerInvitationIssue>("self", "companion_create_owner_invitation", {})
 const defaultIssueRestricted = async (): Promise<OwnerInvitationIssue> => {
   const res = await createRestrictedInvitation()
   return {

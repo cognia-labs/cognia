@@ -18,7 +18,10 @@ jest.mock("@/stores/account/account-store", () => ({
 jest.mock("qrcode.react", () => ({
   QRCodeSVG: ({ value }: { value: string }) => <svg data-testid="qr" data-value={value} />,
 }))
-jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn() } }))
+const callHostAdmin = jest.fn()
+jest.mock("@/lib/tauri/host-admin-target", () => ({
+  callHostAdmin: (...args: unknown[]) => callHostAdmin(...args),
+}))
 
 const base: OwnerInvitationIssue = {
   invitation: "inv",
@@ -44,7 +47,23 @@ const relay: PairRelay = {
 }
 
 describe("PairInvitationBlock", () => {
-  beforeEach(() => reach.mockReturnValue({ available: true }))
+  beforeEach(() => {
+    reach.mockReturnValue({ available: true })
+    callHostAdmin.mockReset()
+  })
+
+  // A05: the owner invitation pairs a device with this Host, so it goes over
+  // this app's own Host rather than the routed transport, which refuses a
+  // host-admin command while a remote Host is selected.
+  it("asks the Host this app is for the owner invitation", async () => {
+    callHostAdmin.mockResolvedValue(base)
+    render(<PairInvitationBlock />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button"))
+    })
+    expect(callHostAdmin).toHaveBeenCalledWith("self", "companion_create_owner_invitation", {})
+    expect(screen.getByTestId("qr").getAttribute("data-value")).toMatch(/^cgnp3\|/)
+  })
 
   it("mints a direct-only invitation as cgnp3 and says it needs the same network", async () => {
     render(<PairInvitationBlock issue={async () => base} />)

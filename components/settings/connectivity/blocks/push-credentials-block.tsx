@@ -20,7 +20,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
-import { transport } from "@/lib/tauri"
+import { isTauri } from "@/lib/tauri"
+import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import { withInteractiveApproval } from "@/lib/tauri/interactive-approval"
 
@@ -39,8 +40,14 @@ export interface PushCredentialsBlockProps {
   onStatus?: (status: PushConfigStatus) => void
 }
 
+/**
+ * Push credentials are this Host's own configuration — the one this app is, or
+ * is paired to — so every call names it (`callHostAdmin("self", …)`) rather
+ * than following the remote Host selected for work, which the desktop's
+ * routing transport refuses for a host-admin command.
+ */
 async function fetchPushStatus(): Promise<PushConfigStatus> {
-  return transport.call<PushConfigStatus>("companion_push_status")
+  return callHostAdmin<PushConfigStatus>("self", "companion_push_status")
 }
 
 /**
@@ -52,7 +59,15 @@ async function writePushCredential(
   command: string,
   args: Record<string, unknown> = {}
 ): Promise<void> {
-  await transport.call<void>(command, await withInteractiveApproval(command, args))
+  // On the desktop "self" is its own IPC, which dispatches in-process and needs
+  // no lease, whatever runtime target is selected; off the desktop it is the
+  // paired Host, which does.
+  const approved = await withInteractiveApproval(
+    command,
+    args,
+    isTauri() ? { isRemote: () => false } : {}
+  )
+  await callHostAdmin<void>("self", command, approved)
 }
 
 export function PushCredentialsBlock({ onStatus }: PushCredentialsBlockProps) {
