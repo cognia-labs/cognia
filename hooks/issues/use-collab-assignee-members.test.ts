@@ -34,13 +34,15 @@ function context(listWorkspaceMembers: jest.Mock): CurrentCollabContext {
   }
 }
 
+const readOrgId = async () => "org_1"
+
 describe("useCollabAssigneeMembers", () => {
   it("offers the shared workspace's members, without the signed-in person", async () => {
     const list = jest.fn(async () => ROSTER)
-    const readWorkspace = jest.fn(async (id: string) => workspaceRow(id))
+    const readWorkspace = jest.fn(async (_orgId: string, id: string) => workspaceRow(id))
     const resolveContext = jest.fn(async () => context(list))
     const { result } = renderHook(() =>
-      useCollabAssigneeMembers("ws_1", { readWorkspace, resolveContext })
+      useCollabAssigneeMembers("ws_1", { readWorkspace, resolveContext, readOrgId })
     )
 
     await waitFor(() => expect(result.current.options).toHaveLength(2))
@@ -63,16 +65,18 @@ describe("useCollabAssigneeMembers", () => {
     const readWorkspace = jest.fn(async () => undefined)
     const resolveContext = jest.fn(async () => context(jest.fn()))
     const { result } = renderHook(() =>
-      useCollabAssigneeMembers("ws_local", { readWorkspace, resolveContext })
+      useCollabAssigneeMembers("ws_local", { readWorkspace, resolveContext, readOrgId })
     )
-    await waitFor(() => expect(readWorkspace).toHaveBeenCalledWith("ws_local"))
+    await waitFor(() => expect(readWorkspace).toHaveBeenCalledWith("org_1", "ws_local"))
     expect(result.current.options).toEqual([])
     expect(resolveContext).not.toHaveBeenCalled()
   })
 
   it("asks nobody without a workspace", async () => {
-    const readWorkspace = jest.fn(async (id: string) => workspaceRow(id))
-    const { result } = renderHook(() => useCollabAssigneeMembers(null, { readWorkspace }))
+    const readWorkspace = jest.fn(async (_orgId: string, id: string) => workspaceRow(id))
+    const { result } = renderHook(() =>
+      useCollabAssigneeMembers(null, { readWorkspace, readOrgId })
+    )
     await act(async () => {})
     expect(readWorkspace).not.toHaveBeenCalled()
     expect(result.current.options).toEqual([])
@@ -83,10 +87,10 @@ describe("useCollabAssigneeMembers", () => {
       .fn()
       .mockResolvedValueOnce(ROSTER)
       .mockResolvedValueOnce(ROSTER.filter((member) => member.userId !== "usr_cat"))
-    const readWorkspace = jest.fn(async (id: string) => workspaceRow(id))
+    const readWorkspace = jest.fn(async (_orgId: string, id: string) => workspaceRow(id))
     const resolveContext = jest.fn(async () => context(list))
     const { result } = renderHook(() =>
-      useCollabAssigneeMembers("ws_1", { readWorkspace, resolveContext })
+      useCollabAssigneeMembers("ws_1", { readWorkspace, resolveContext, readOrgId })
     )
     await waitFor(() => expect(result.current.options).toHaveLength(2))
 

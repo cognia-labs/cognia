@@ -19,18 +19,37 @@ import { replaceCollabPlans } from "@/lib/db/collab-plan-mirror"
 import type { CollabPlanMirrorRow } from "@/lib/db/collab-plan-mirror-types"
 import { replaceCollabRuns } from "@/lib/db/collab-run-mirror"
 import type { CollabRunMirrorRow } from "@/lib/db/collab-run-mirror-types"
-import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
+import { removeCollabWorkspace, replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import {
-  listWorkspacesForUser,
+  pruneWorkspaceRosters,
   putOrgMembership,
   putWorkspaceMembership,
   removeOrgMembership,
-  removeWorkspaceMembership,
+  removeOrgMembershipProjection,
+  removeWorkspaceRoster,
   replaceWorkspaceRoster,
+  retainWorkspacesForUser,
 } from "@/lib/db/identity"
 
-import type { CollabClient, CollabIssue, CollabPlan, CollabRun } from "./client"
+import {
+  CollabError,
+  type CollabClient,
+  type CollabIssue,
+  type CollabPlan,
+  type CollabRun,
+} from "./client"
+
+/**
+ * Whether a failed read is the server's answer rather than a failure to get
+ * one: 403 (no standing, or the org suspended) and 404 (hidden from this
+ * person). A dropped connection or a 5xx says nothing about access and leaves
+ * the mirror alone; one of these says the mirrored rows are no longer this
+ * person's to see (F35).
+ */
+export function isAccessRefusal(cause: unknown): boolean {
+  return cause instanceof CollabError && (cause.status === 403 || cause.status === 404)
+}
 
 export interface PullCollabIssuesResult {
   /** How many rows the mirror now holds for the pulled scope. */
@@ -150,13 +169,11 @@ export async function pullCollabMemberships(
     await removeOrgMembership(scope.orgId, userId)
   }
 
-  const keep = new Set(memberships.workspaces.map((entry) => entry.workspaceId))
-  const existing = await listWorkspacesForUser(userId, scope.orgId)
-  for (const row of existing) {
-    if (!keep.has(row.workspaceId)) {
-      await removeWorkspaceMembership(row.workspaceId, userId)
-    }
-  }
+  await retainWorkspacesForUser({
+    userId,
+    orgId: scope.orgId,
+    keep: new Set(memberships.workspaces.map((entry) => entry.workspaceId)),
+  })
   for (const entry of memberships.workspaces) {
     await putWorkspaceMembership({
       workspaceId: entry.workspaceId,
@@ -201,11 +218,17 @@ export interface PullCollabWorkspacesResult {
  * real cost and it is why this runs on refresh rather than per render.
  *
  * A roster that fails leaves that workspace's rows alone and does not abort the
- * rest: one workspace losing read access must not blank the others.
+ * rest: one workspace losing read access must not blank the others. A roster
+ * the server refuses (403/404) is an answer, not a failure: that workspace
+ * leaves the directory with its roster (F35).
+ *
+ * `scope.callerId` is the person this refresh is for. Their own seats are
+ * `pullCollabMemberships`'s to keep (`memberships/me` is the authority on
+ * them), so pruning by the directory leaves them alone.
  */
 export async function pullCollabWorkspaces(
   client: CollabClient,
-  scope: { orgId: string },
+  scope: { orgId: string; callerId?: string },
   deps: PullCollabIssuesDeps = {}
 ): Promise<PullCollabWorkspacesResult> {
   const now = deps.now ?? (() => Date.now())
@@ -225,16 +248,31 @@ export async function pullCollabWorkspaces(
       fetchedAt,
     }))
   await replaceCollabWorkspaces(scope.orgId, rows)
+  // The directory IS the set this person can see. Rosters of workspaces it no
+  // longer lists describe access the person cannot observe any more (F35).
+  await pruneWorkspaceRosters({
+    orgId: scope.orgId,
+    listed: new Set(rows.map((row) => row.id)),
+    ...(scope.callerId ? { exceptUserId: scope.callerId } : {}),
+  })
 
   let members = 0
   for (const workspace of rows) {
     let roster
     try {
       roster = await client.listWorkspaceMembers(scope.orgId, workspace.id)
-    } catch {
-      // Read access to one workspace can be revoked between the listing and
-      // the roster call. Leaving its rows untouched is right: the alternative
-      // is emptying a roster because of a race.
+    } catch (cause) {
+      if (isAccessRefusal(cause)) {
+        // Read access went between the listing and the roster call, and the
+        // server said so: the newer answer wins, and this workspace leaves
+        // the directory with its roster.
+        await removeWorkspaceRoster(scope.orgId, workspace.id)
+        await removeCollabWorkspace(scope.orgId, workspace.id)
+        continue
+      }
+      // Anything else (offline, a 5xx) is not an answer about access. Leaving
+      // the rows untouched is right: the alternative is emptying a roster
+      // because a request failed.
       continue
     }
     await replaceWorkspaceRoster({
@@ -252,6 +290,23 @@ export async function pullCollabWorkspaces(
   }
 
   return { workspaces: rows.length, members, fetchedAt }
+}
+
+/**
+ * Forget everything this client mirrored for one org.
+ *
+ * For an org that refused this person outright (offboarded, or the org
+ * suspended): its directory, rosters, issues, plans and runs are no longer
+ * theirs to see, and keeping them on screen would be the projection outliving
+ * the revocation. Rebuildable caches only; a later successful refresh puts back
+ * whatever the server shows again (F35).
+ */
+export async function forgetCollabOrg(orgId: string): Promise<void> {
+  await replaceCollabWorkspaces(orgId, [])
+  await removeOrgMembershipProjection(orgId)
+  await replaceCollabIssues({ orgId }, [])
+  await replaceCollabPlans(orgId, [])
+  await replaceCollabRuns(orgId, [])
 }
 
 export interface PullCollabActivityResult {

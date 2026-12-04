@@ -49,6 +49,7 @@ import { listIssueRuns } from "@/lib/db/issue-runs"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import { getCollabIssue } from "@/lib/db/collab-issue-mirror"
 import { useCollabMentionCandidates } from "@/hooks/collab/use-collab-mention-candidates"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { getIssue } from "@/lib/db/issues"
 import { listPublishTargets } from "@/lib/issues/publish"
 import { actorKey } from "@/lib/issues/board-model"
@@ -208,9 +209,15 @@ export function IssueDetailPanel({
     undefined
   )
   const localWorkspaceId = projects.find((project) => project.id === item.issueProjectId)?.projectId
+  // Shared in the current collaboration org; another org may hold the same
+  // workspace id (F25).
+  const collabOrgId = useCurrentCollabOrgId()
   const collabWorkspace = useClientLiveQuery(
-    () => (localWorkspaceId ? getCollabWorkspace(localWorkspaceId) : Promise.resolve(undefined)),
-    [localWorkspaceId],
+    () =>
+      localWorkspaceId && collabOrgId
+        ? getCollabWorkspace(collabOrgId, localWorkspaceId)
+        : Promise.resolve(undefined),
+    [localWorkspaceId, collabOrgId],
     undefined
   )
 

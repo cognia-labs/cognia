@@ -282,6 +282,69 @@ export function hasAction(capabilities: OrgCapabilities, action: CollabAction): 
 }
 
 /**
+ * What the caller holds, in the contract's own terms: its action list and how
+ * it reaches the workspace (`via: "org-admin"` is an org owner or admin
+ * traversing into it). The server's capabilities answer when it has one; the
+ * membership-admin hook builds the same shape from the projection otherwise.
+ */
+export interface CollabAuthority {
+  actions: ReadonlySet<CollabAction>
+  via: WorkspaceAccessVia | null
+}
+
+/** The roles the caller may give one person, and whether it may remove them. */
+export interface RoleChoices<Role extends string> {
+  roles: readonly Role[]
+  mayRemove: boolean
+}
+
+const MEMBER_LEVEL_ORG_ROLES: readonly OrgRole[] = ["member"]
+
+/**
+ * Which org roles the caller may give somebody who holds `current` now (`null`
+ * = not an org member), and whether it may offboard them.
+ *
+ * Read off the published actions, the same rule the server applies
+ * (`may_change_org_role`, `crates/cognia-tenant-auth/src/actions.rs`):
+ * `org.admins.manage` (the owner's) decides any role; `org.members.manage`
+ * alone reaches plain members only, so it may neither make nor unmake an admin
+ * and never touches an owner. Last-owner protection stays the server's.
+ */
+export function orgRoleChoices(
+  authority: CollabAuthority,
+  current: OrgRole | null
+): RoleChoices<OrgRole> {
+  if (authority.actions.has("org.admins.manage")) return { roles: ORG_ROLES, mayRemove: true }
+  if (authority.actions.has("org.members.manage") && (current === null || current === "member")) {
+    return { roles: MEMBER_LEVEL_ORG_ROLES, mayRemove: true }
+  }
+  return { roles: [], mayRemove: false }
+}
+
+const BELOW_MAINTAINER: readonly WorkspaceRole[] = WORKSPACE_ROLES.filter(
+  (role) => role !== "maintainer"
+)
+
+/**
+ * Which workspace roles the caller may give somebody who holds `current` there
+ * now (`null` = no seat), and whether it may remove them.
+ *
+ * The server's rule (`authorize_workspace_role_mutation`): it takes
+ * `workspace.members.manage`, which a guest never holds (`guestAllowed:
+ * false`), and only an org manager traversing into the workspace may make,
+ * change or remove a maintainer.
+ */
+export function workspaceRoleChoices(
+  authority: CollabAuthority,
+  current: WorkspaceRole | null
+): RoleChoices<WorkspaceRole> {
+  if (!authority.actions.has("workspace.members.manage")) return { roles: [], mayRemove: false }
+  if (authority.via === "org-admin") return { roles: WORKSPACE_ROLES, mayRemove: true }
+  if (current === "maintainer") return { roles: [], mayRemove: false }
+  return { roles: BELOW_MAINTAINER, mayRemove: true }
+}
+
+/**
  * A write the server refused because the feature is not admitted, as opposed
  * to because the person lacks permission. The body names the feature, the
  * state and the reason, so the UI can say which.

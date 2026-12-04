@@ -82,6 +82,7 @@ jest.mock("./github-comments-section", () => ({
 }))
 jest.mock("@/lib/db/issue-runs", () => ({ listIssueRuns: jest.fn() }))
 jest.mock("@/lib/db/collab-workspace-mirror", () => ({ getCollabWorkspace: jest.fn() }))
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({ useCurrentCollabOrgId: () => "org_1" }))
 const mockPublishRun = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/collab/publish", () => ({
   publishRunToCollab: (...args: unknown[]) => mockPublishRun(...args),

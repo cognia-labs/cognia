@@ -16,8 +16,12 @@ import {
   listWorkspacesForUser,
   putOrgMembership,
   putWorkspaceMembership,
+  pruneWorkspaceRosters,
   removeOrgMembership,
+  removeOrgMembershipProjection,
   removeWorkspaceMembership,
+  removeWorkspaceRoster,
+  retainWorkspacesForUser,
   resolveWorkspaceAccessFor,
   unlinkExternalIdentity,
   upsertOrg,
@@ -148,11 +152,11 @@ describe("workspace membership", () => {
       userId: "usr_bob",
       role: "viewer",
     })
-    expect(await listWorkspaceMembers("proj_1")).toHaveLength(2)
+    expect(await listWorkspaceMembers("org_acme", "proj_1")).toHaveLength(2)
 
-    await removeWorkspaceMembership("proj_1", "usr_bob")
-    expect(await getWorkspaceMembership("proj_1", "usr_bob")).toBeUndefined()
-    expect(await getWorkspaceMembership("proj_1", "usr_ada")).toBeDefined()
+    await removeWorkspaceMembership("org_acme", "proj_1", "usr_bob")
+    expect(await getWorkspaceMembership("org_acme", "proj_1", "usr_bob")).toBeUndefined()
+    expect(await getWorkspaceMembership("org_acme", "proj_1", "usr_ada")).toBeDefined()
   })
 })
 
@@ -412,7 +416,7 @@ describe("workspace roster", () => {
       now: 1,
     })
 
-    const roster = await listWorkspaceRoster(WORKSPACE)
+    const roster = await listWorkspaceRoster(ORG, WORKSPACE)
     expect(roster.map((entry) => [entry.user?.displayName, entry.guest])).toEqual([
       ["Ada", false],
       ["Bob", true],
@@ -428,7 +432,7 @@ describe("workspace roster", () => {
       members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: false }],
       now: 1,
     })
-    expect((await listWorkspaceRoster(WORKSPACE))[0]?.guest).toBe(true)
+    expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]?.guest).toBe(true)
 
     await replaceWorkspaceRoster({
       workspaceId: WORKSPACE,
@@ -436,7 +440,7 @@ describe("workspace roster", () => {
       members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: true }],
       now: 2,
     })
-    expect((await listWorkspaceRoster(WORKSPACE))[0]?.guest).toBe(false)
+    expect((await listWorkspaceRoster(ORG, WORKSPACE))[0]?.guest).toBe(false)
   })
 
   it("does not demote an existing org role to `member`", async () => {
@@ -476,9 +480,9 @@ describe("workspace roster", () => {
       now: 2,
     })
 
-    expect(await listWorkspaceRoster(WORKSPACE)).toHaveLength(1)
+    expect(await listWorkspaceRoster(ORG, WORKSPACE)).toHaveLength(1)
     // The other workspace was never mentioned, so it was not touched.
-    expect(await listWorkspaceRoster("proj_2")).toHaveLength(1)
+    expect(await listWorkspaceRoster(ORG, "proj_2")).toHaveLength(1)
   })
 
   it("keeps a person's email and creation time across a roster refresh", async () => {
@@ -508,7 +512,168 @@ describe("workspace roster", () => {
     })
   })
 
+  it("keeps the same workspace id in two orgs as two rosters (F25)", async () => {
+    // The server keys a workspace by (org, id); its id is the creator's local
+    // project id, so another org can hold the same one with other people.
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true }],
+      now: 1,
+    })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: "org_other",
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "viewer", orgMember: false },
+        { userId: "usr_cyd", displayName: "Cyd", role: "member", orgMember: true },
+      ],
+      now: 2,
+    })
+
+    expect(
+      (await listWorkspaceRoster(ORG, WORKSPACE)).map((entry) => entry.membership.role)
+    ).toEqual(["maintainer"])
+    expect(
+      (await listWorkspaceRoster("org_other", WORKSPACE)).map((entry) => entry.user?.displayName)
+    ).toEqual(["Ada", "Cyd"])
+    expect((await getWorkspaceMembership(ORG, WORKSPACE, "usr_ada"))?.role).toBe("maintainer")
+    expect((await getWorkspaceMembership("org_other", WORKSPACE, "usr_ada"))?.role).toBe("viewer")
+    expect(
+      await resolveWorkspaceAccessFor({ userId: "usr_ada", orgId: ORG, workspaceId: WORKSPACE })
+    ).toMatchObject({ role: "maintainer" })
+
+    // Refreshing one org's roster does not touch the other org's.
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: "org_other",
+      members: [],
+      now: 3,
+    })
+    expect(await listWorkspaceRoster(ORG, WORKSPACE)).toHaveLength(1)
+  })
+
+  it("replaces a seat stored under another key shape instead of showing it twice (F25)", async () => {
+    // A row whose stored key is not the one its fields derive (written before
+    // the key carried the org) is in scope and is rewritten, not duplicated.
+    await getDb().workspaceMemberships.put({
+      id: `${WORKSPACE}:usr_ada`,
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      userId: "usr_ada",
+      role: "member",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true }],
+      now: 2,
+    })
+    const rows = await listWorkspaceMembers(ORG, WORKSPACE)
+    expect(rows.map((row) => [row.id, row.role])).toEqual([
+      [`${ORG}:${WORKSPACE}:usr_ada`, "maintainer"],
+    ])
+  })
+
+  it("forgets one workspace's roster, or every roster the directory stopped listing (F35)", async () => {
+    const member = { displayName: "Ada", role: "member" as const, orgMember: true }
+    for (const workspaceId of ["proj_1", "proj_2", "proj_3"]) {
+      await replaceWorkspaceRoster({
+        workspaceId,
+        orgId: ORG,
+        members: [{ userId: "usr_ada", ...member }],
+        now: 1,
+      })
+    }
+    await replaceWorkspaceRoster({
+      workspaceId: "proj_2",
+      orgId: "org_other",
+      members: [{ userId: "usr_ada", ...member }],
+      now: 1,
+    })
+
+    await removeWorkspaceRoster(ORG, "proj_1")
+    expect(await listWorkspaceRoster(ORG, "proj_1")).toEqual([])
+    expect(await listWorkspaceRoster(ORG, "proj_2")).toHaveLength(1)
+
+    await pruneWorkspaceRosters({ orgId: ORG, listed: new Set(["proj_3"]) })
+    expect(await listWorkspaceRoster(ORG, "proj_2")).toEqual([])
+    expect(await listWorkspaceRoster(ORG, "proj_3")).toHaveLength(1)
+    // Another org's same-id workspace is not in this directory's scope.
+    expect(await listWorkspaceRoster("org_other", "proj_2")).toHaveLength(1)
+  })
+
+  it("leaves the caller's own seats to memberships/me when pruning by the directory (F35)", async () => {
+    await replaceWorkspaceRoster({
+      workspaceId: "proj_gone",
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "member", orgMember: true },
+        { userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: true },
+      ],
+      now: 1,
+    })
+
+    await pruneWorkspaceRosters({ orgId: ORG, listed: new Set(), exceptUserId: "usr_ada" })
+    const left = await listWorkspaceRoster(ORG, "proj_gone")
+    expect(left.map((entry) => entry.membership.userId)).toEqual(["usr_ada"])
+  })
+
+  it("forgets a whole org's membership projection and nothing else (F35)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "member", now: 1 })
+    await putOrgMembership({ orgId: "org_other", userId: "usr_ada", role: "member", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: true }],
+      now: 1,
+    })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: "org_other",
+      members: [{ userId: "usr_bob", displayName: "Bob", role: "viewer", orgMember: false }],
+      now: 1,
+    })
+
+    await removeOrgMembershipProjection(ORG)
+
+    expect(await listOrgMembers(ORG)).toEqual([])
+    expect(await listWorkspaceRoster(ORG, WORKSPACE)).toEqual([])
+    expect(await getOrgMembership("org_other", "usr_ada")).toBeDefined()
+    expect(await listWorkspaceRoster("org_other", WORKSPACE)).toHaveLength(1)
+  })
+
+  it("keeps exactly the listed seats for one person, deleting by the stored key", async () => {
+    await putWorkspaceMembership({
+      workspaceId: "proj_1",
+      orgId: ORG,
+      userId: "usr_ada",
+      role: "member",
+    })
+    await putWorkspaceMembership({
+      workspaceId: "proj_2",
+      orgId: ORG,
+      userId: "usr_ada",
+      role: "member",
+    })
+    await putWorkspaceMembership({
+      workspaceId: "proj_2",
+      orgId: "org_other",
+      userId: "usr_ada",
+      role: "member",
+    })
+
+    await retainWorkspacesForUser({ userId: "usr_ada", orgId: ORG, keep: new Set(["proj_2"]) })
+
+    expect((await listWorkspacesForUser("usr_ada", ORG)).map((row) => row.workspaceId)).toEqual([
+      "proj_2",
+    ])
+    expect(await listWorkspacesForUser("usr_ada", "org_other")).toHaveLength(1)
+  })
+
   it("is empty for a workspace nobody was recruited into", async () => {
-    expect(await listWorkspaceRoster("proj_empty")).toEqual([])
+    expect(await listWorkspaceRoster(ORG, "proj_empty")).toEqual([])
   })
 })

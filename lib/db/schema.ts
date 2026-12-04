@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 269
+export const CURRENT_SCHEMA_VERSION = 270
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1185,6 +1185,22 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // task a conversation is still in, so a session resumes in a new process
   // (`lib/db/external-agent-a2a-sessions.ts`, `@cognia/agent-a2a`).
   externalAgentA2aSessions: "&sessionId, updatedAt",
+  // v270 — the collaboration-plane workspace keys carry the org. The server
+  // keys a workspace by `(org_id, id)` and its id is the creator's local
+  // `projectId` (ADR-0149 §1), so two orgs can hold the same workspace id and
+  // one person can sit in both. Keyed by `id` alone, one org's directory row
+  // and roster overwrote the other's. Dexie cannot change a primary key in
+  // place, so the directory moves to an org-keyed table (`collabOrgWorkspaces`,
+  // `lib/db/collab-workspace-mirror.ts`); memberships take an org-qualified id
+  // (`workspaceMembershipId`) and an `[orgId+workspaceId]` index; plan and run
+  // mirrors take the same index for their workspace reads.
+  collabWorkspaces: null,
+  collabOrgWorkspaces: "&[orgId+id], orgId, name, updatedAt, fetchedAt",
+  workspaceMemberships:
+    "&id, workspaceId, userId, orgId, [userId+orgId], [orgId+workspaceId], updatedAt",
+  collabPlans: "&id, orgId, workspaceId, [orgId+workspaceId], status, updatedAt, fetchedAt",
+  collabRuns:
+    "&id, orgId, workspaceId, [orgId+workspaceId], issueId, planId, status, startedAt, fetchedAt",
 }
 
 let databaseConnectionSequence = 0
@@ -1883,9 +1899,9 @@ export class CogniaDB extends Dexie {
   // v195 — ADR-0149 collaboration-plane issue mirror. Rebuildable cache; see
   // `lib/db/collab-issue-mirror.ts`.
   collabIssues!: Table<CollabIssueMirrorRow, string>
-  // v197 — ADR-0149 collaboration-plane workspace mirror. Rebuildable cache;
-  // see `lib/db/collab-workspace-mirror.ts`.
-  collabWorkspaces!: Table<CollabWorkspaceMirrorRow, string>
+  // v270 — ADR-0149 collaboration-plane workspace directory, keyed by org and
+  // workspace. Rebuildable cache; see `lib/db/collab-workspace-mirror.ts`.
+  collabOrgWorkspaces!: Table<CollabWorkspaceMirrorRow, [string, string]>
   // v198 — ADR-0149 collaboration-plane plan and run mirrors. Rebuildable
   // caches; see `lib/db/collab-plan-mirror.ts` and `lib/db/collab-run-mirror.ts`.
   collabPlans!: Table<CollabPlanMirrorRow, string>

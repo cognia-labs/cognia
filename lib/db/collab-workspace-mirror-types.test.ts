@@ -16,7 +16,7 @@ describe("CollabWorkspaceMirrorRow", () => {
       updatedAt: 2,
       fetchedAt: 3,
     }
-    // Mirrors `collabWorkspaces: "&id, orgId, name, updatedAt, fetchedAt"`.
+    // Mirrors `collabOrgWorkspaces: "&[orgId+id], orgId, name, updatedAt, fetchedAt"`.
     for (const indexed of ["id", "orgId", "name", "updatedAt", "fetchedAt"] as const) {
       expect(row[indexed]).toBeDefined()
     }

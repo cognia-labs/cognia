@@ -6,7 +6,7 @@
  * here is edited by the user.
  *
  * Not registered in `lib/sync/handlers/`, for the same reason `collabIssues`
- * and `collabWorkspaces` are not: it is rebuildable from the server in one
+ * and `collabOrgWorkspaces` are not: it is rebuildable from the server in one
  * request, and reconciling a cache that can drift costs more than re-fetching
  * it.
  *
@@ -23,20 +23,26 @@ import { getDb } from "./schema"
  * descending order within one workspace, and Dexie would otherwise need a
  * compound index to serve both filters at once for a set this small.
  */
-export async function listCollabPlans(
-  scope: {
-    orgId?: string
-    workspaceId?: string
-  } = {}
-): Promise<CollabPlanMirrorRow[]> {
+/**
+ * Which plans to read. A workspace is always named with its org: the server
+ * keys a workspace by `(org_id, id)`, so a workspace id alone can name two
+ * workspaces in two orgs (F25).
+ */
+export type CollabPlanScope =
+  { orgId?: string; workspaceId?: undefined } | { orgId: string; workspaceId: string }
+
+export async function listCollabPlans(scope: CollabPlanScope = {}): Promise<CollabPlanMirrorRow[]> {
   const db = getDb()
-  const rows = scope.workspaceId
-    ? await db.collabPlans.where("workspaceId").equals(scope.workspaceId).toArray()
-    : scope.orgId
-      ? await db.collabPlans.where("orgId").equals(scope.orgId).toArray()
-      : await db.collabPlans.toArray()
-  const narrowed = scope.orgId ? rows.filter((row) => row.orgId === scope.orgId) : rows
-  return narrowed.sort(
+  const rows =
+    scope.workspaceId !== undefined
+      ? await db.collabPlans
+          .where("[orgId+workspaceId]")
+          .equals([scope.orgId, scope.workspaceId])
+          .toArray()
+      : scope.orgId
+        ? await db.collabPlans.where("orgId").equals(scope.orgId).toArray()
+        : await db.collabPlans.toArray()
+  return rows.sort(
     (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id)
   )
 }

@@ -16,9 +16,14 @@ import { isActiveIssueRunStatus } from "@/types/issues"
 import type { CollabRunMirrorRow } from "./collab-run-mirror-types"
 import { getDb } from "./schema"
 
-export interface CollabRunScope {
-  orgId?: string
-  workspaceId?: string
+/**
+ * Which runs to read. A workspace is always named with its org: the server
+ * keys a workspace by `(org_id, id)`, so a workspace id alone can name two
+ * workspaces in two orgs (F25).
+ */
+export type CollabRunScope = (
+  { orgId?: string; workspaceId?: undefined } | { orgId: string; workspaceId: string }
+) & {
   /** Only `queued`/`running` — the "who is working right now" question. */
   activeOnly?: boolean
 }
@@ -26,13 +31,16 @@ export interface CollabRunScope {
 /** Runs the mirror holds, most recently started first. */
 export async function listCollabRuns(scope: CollabRunScope = {}): Promise<CollabRunMirrorRow[]> {
   const db = getDb()
-  const rows = scope.workspaceId
-    ? await db.collabRuns.where("workspaceId").equals(scope.workspaceId).toArray()
-    : scope.orgId
-      ? await db.collabRuns.where("orgId").equals(scope.orgId).toArray()
-      : await db.collabRuns.toArray()
+  const rows =
+    scope.workspaceId !== undefined
+      ? await db.collabRuns
+          .where("[orgId+workspaceId]")
+          .equals([scope.orgId, scope.workspaceId])
+          .toArray()
+      : scope.orgId
+        ? await db.collabRuns.where("orgId").equals(scope.orgId).toArray()
+        : await db.collabRuns.toArray()
   return rows
-    .filter((row) => (scope.orgId ? row.orgId === scope.orgId : true))
     .filter((row) => !scope.activeOnly || isActiveIssueRunStatus(row.status))
     .sort((left, right) => right.startedAt - left.startedAt || left.id.localeCompare(right.id))
 }

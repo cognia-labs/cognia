@@ -160,7 +160,7 @@ export const CORE_TABLE_NAMES = [
   "collabChatMemberships",
   "collabChatSessions",
   "collabChatSyncStates",
-  "collabWorkspaces",
+  "collabOrgWorkspaces",
   "collabPlans",
   "collabRuns",
   "connectorAttachments",
@@ -1074,7 +1074,7 @@ const CACHE_TABLES = new Set<CoreTableName>([
   "chatSearchText",
   "chatTranscriptIndexState",
   "collabIssues",
-  "collabWorkspaces",
+  "collabOrgWorkspaces",
   "collabPlans",
   "collabRuns",
   "githubIssueMirror",
@@ -1154,7 +1154,7 @@ const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
   "chatSearchText",
   "chatTranscriptIndexState",
   "collabIssues",
-  "collabWorkspaces",
+  "collabOrgWorkspaces",
   "collabPlans",
   "collabRuns",
   "githubIssueMirror",
@@ -1395,7 +1395,7 @@ const CONFIDENTIAL_TABLES = new Set<CoreTableName>([
   // and endpoint URLs of a process this host will spawn.
   "externalAgentConfigHeads",
   "externalAgentConfigRevisions",
-  "collabWorkspaces",
+  "collabOrgWorkspaces",
   "collabPlans",
   "collabRuns",
   "githubIssueMirror",
@@ -1594,7 +1594,7 @@ function storageCategoryFor(name: CoreTableName): StorageCategory {
     name === "collabIssues" ||
     name === "collabPlans" ||
     name === "collabRuns" ||
-    name === "collabWorkspaces" ||
+    name === "collabOrgWorkspaces" ||
     name === "githubIssueMirror" ||
     name === "agentPlans" ||
     name === "agentPlanEvents" ||

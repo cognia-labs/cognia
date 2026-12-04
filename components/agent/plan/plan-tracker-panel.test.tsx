@@ -14,6 +14,7 @@ jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: () => collabWorkspace,
 }))
 jest.mock("@/lib/db/collab-workspace-mirror", () => ({ getCollabWorkspace: jest.fn() }))
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({ useCurrentCollabOrgId: () => "org_1" }))
 const mockPublishPlan = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/collab/publish", () => ({
   publishPlanToCollab: (...args: unknown[]) => mockPublishPlan(...args),

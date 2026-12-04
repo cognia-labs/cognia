@@ -1,9 +1,9 @@
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
-  clearCollabWorkspaces,
   getCollabWorkspace,
   listCollabWorkspaces,
+  removeCollabWorkspace,
   replaceCollabWorkspaces,
 } from "./collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "./collab-workspace-mirror-types"
@@ -13,7 +13,7 @@ const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
-  await getDb().collabWorkspaces.clear()
+  await getDb().collabOrgWorkspaces.clear()
 })
 afterAll(dbFixture.dispose)
 
@@ -36,7 +36,7 @@ describe("collab workspace mirror", () => {
       "Mercury",
       "Venus",
     ])
-    expect((await getCollabWorkspace("proj-2"))?.name).toBe("Venus")
+    expect((await getCollabWorkspace("org_acme", "proj-2"))?.name).toBe("Venus")
   })
 
   it("drops a workspace the server stopped listing", async () => {
@@ -54,9 +54,27 @@ describe("collab workspace mirror", () => {
     expect(await listCollabWorkspaces("org_other")).toHaveLength(1)
   })
 
-  it("clears everything only when asked explicitly", async () => {
-    await replaceCollabWorkspaces("org_acme", [row()])
-    await clearCollabWorkspaces()
-    expect(await listCollabWorkspaces()).toEqual([])
+  it("keeps the same workspace id in two orgs apart (F25)", async () => {
+    // The server keys a workspace by (org, id) and its id is the creator's
+    // local project id, so two orgs can hold the same one.
+    await replaceCollabWorkspaces("org_acme", [row({ id: "workspace-main", name: "Acme main" })])
+    await replaceCollabWorkspaces("org_other", [
+      row({ id: "workspace-main", orgId: "org_other", name: "Other main" }),
+    ])
+    expect((await getCollabWorkspace("org_acme", "workspace-main"))?.name).toBe("Acme main")
+    expect((await getCollabWorkspace("org_other", "workspace-main"))?.name).toBe("Other main")
+
+    // Replacing one org's directory leaves the other's same-id row alone.
+    await replaceCollabWorkspaces("org_acme", [])
+    expect(await getCollabWorkspace("org_acme", "workspace-main")).toBeUndefined()
+    expect((await getCollabWorkspace("org_other", "workspace-main"))?.name).toBe("Other main")
+  })
+
+  it("forgets one workspace in one org only (F35)", async () => {
+    await replaceCollabWorkspaces("org_acme", [row(), row({ id: "proj-2", name: "Venus" })])
+    await replaceCollabWorkspaces("org_other", [row({ orgId: "org_other" })])
+    await removeCollabWorkspace("org_acme", "proj-1")
+    expect((await listCollabWorkspaces("org_acme")).map((entry) => entry.id)).toEqual(["proj-2"])
+    expect(await getCollabWorkspace("org_other", "proj-1")).toBeDefined()
   })
 })

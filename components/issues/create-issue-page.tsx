@@ -80,6 +80,7 @@ import {
   type CreateIssueRequest,
 } from "@/lib/issues/service"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { enqueueCollabMutation } from "@/lib/db/mobile-outbound-queue"
 import {
   CollabActorRefusedError,
@@ -211,7 +212,12 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
   const [creatingProject, setCreatingProject] = useState(false)
   const [identity, setIdentity] = useState<ProjectIdentityState>(EMPTY_PROJECT_IDENTITY)
   const [takenKeys, setTakenKeys] = useState<ReadonlySet<string>>(new Set())
-  const [sharedOrgId, setSharedOrgId] = useState<string | null>(null)
+  // The org of the shared workspace this page was opened on, answered for one
+  // `org:workspace` lookup; a different org or workspace reads as unshared
+  // until its own answer arrives.
+  const [sharedLookup, setSharedLookup] = useState<{ key: string; orgId: string | null } | null>(
+    null
+  )
   const [destination, setDestinationState] = useState<"local" | "shared">("local")
   const [createAnother, setCreateAnother] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -277,12 +283,21 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
     void listTakenProjectKeys().then(setTakenKeys)
   }, [props.open, needsProject])
 
+  // Shared in the current collaboration org; another org may hold the same
+  // workspace id (F25).
+  const collabOrgId = useCurrentCollabOrgId()
+  const sharedKey = collabOrgId ? `${collabOrgId}:${props.projectId}` : null
+  const sharedOrgId = sharedKey && sharedLookup?.key === sharedKey ? sharedLookup.orgId : null
   useEffect(() => {
-    if (!props.open) return
-    void getCollabWorkspace(props.projectId).then((workspace) =>
-      setSharedOrgId(workspace?.orgId ?? null)
-    )
-  }, [props.open, props.projectId])
+    if (!props.open || !collabOrgId || !sharedKey) return
+    let cancelled = false
+    void getCollabWorkspace(collabOrgId, props.projectId).then((workspace) => {
+      if (!cancelled) setSharedLookup({ key: sharedKey, orgId: workspace?.orgId ?? null })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [props.open, props.projectId, collabOrgId, sharedKey])
 
   const identityVerdict = useMemo(
     () => resolveProjectIdentity(identity, takenKeys),

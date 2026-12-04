@@ -2,6 +2,11 @@
  * @jest-environment jsdom
  */
 
+let mockCurrentOrgId: string | null = "org_acme00000000000000000"
+jest.mock("@/lib/collab/runtime-client", () => ({
+  readCurrentCollabOrgId: async () => mockCurrentOrgId,
+}))
+
 import { replaceCollabIssues } from "@/lib/db/collab-issue-mirror"
 import type { CollabIssueMirrorRow } from "@/lib/db/collab-issue-mirror-types"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -41,7 +46,10 @@ function row(overrides: Partial<CollabIssueMirrorRow> = {}): CollabIssueMirrorRo
 const dbFixture = createDbTestFixture()
 
 beforeAll(dbFixture.initialize)
-beforeEach(dbFixture.restore)
+beforeEach(async () => {
+  mockCurrentOrgId = ORG
+  await dbFixture.restore()
+})
 afterAll(dbFixture.dispose)
 
 describe("collabIssueIdentifier", () => {
@@ -131,6 +139,19 @@ describe("collabIssueSource.list", () => {
     expect(items.map((item) => item.sourceId)).toEqual(["iss_here"])
   })
 
+  it("shows the current org's rows only, for a workspace id another org also holds (F25)", async () => {
+    await replaceCollabIssues({ orgId: ORG }, [row({ id: "iss_ours" })])
+    await replaceCollabIssues({ orgId: "org_other0000000000000000" }, [
+      row({ id: "iss_theirs", orgId: "org_other0000000000000000" }),
+    ])
+    const items = await collabIssueSource.list({ projectId: "proj-1" })
+    expect(items.map((item) => item.sourceId)).toEqual(["iss_ours"])
+
+    // Without a collaboration org there is no shared row to show at all.
+    mockCurrentOrgId = null
+    expect(await collabIssueSource.list({ projectId: "proj-1" })).toEqual([])
+  })
+
   it("narrows to a delivery container when asked", async () => {
     await replaceCollabIssues({ orgId: ORG }, [
       row({ id: "iss_a", issueProjectId: "cont-1" }),
@@ -170,6 +191,34 @@ describe("collabIssueSource.subscribe", () => {
     await settle()
     expect(seen.batches.at(-1)).toEqual(["iss_pulled"])
     seen.stop()
+  })
+
+  it("follows an org switch to the new org's rows for the same workspace id (F25)", async () => {
+    const OTHER = "org_other0000000000000000"
+    await replaceCollabIssues({ orgId: ORG }, [row({ id: "iss_ours" })])
+    await replaceCollabIssues({ orgId: OTHER }, [row({ id: "iss_theirs", orgId: OTHER })])
+    let orgId = ORG
+    const listeners = new Set<() => void>()
+    const source = createCollabIssueSource({
+      readSelf: async () => null,
+      readOrgId: async () => orgId,
+      subscribeScope: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+
+    const seen = follow(source, { projectId: "proj-1" })
+    await settle()
+    expect(seen.batches.at(-1)).toEqual(["iss_ours"])
+
+    orgId = OTHER
+    for (const listener of listeners) listener()
+    await settle()
+    expect(seen.batches.at(-1)).toEqual(["iss_theirs"])
+
+    seen.stop()
+    expect(listeners.size).toBe(0)
   })
 })
 

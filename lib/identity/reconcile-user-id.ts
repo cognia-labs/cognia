@@ -145,7 +145,7 @@ export async function reconcileUserId(
       }
 
       for (const row of await db.workspaceMemberships.where("userId").equals(from).toArray()) {
-        const id = workspaceMembershipId(row.workspaceId, to)
+        const id = workspaceMembershipId(row.orgId, row.workspaceId, to)
         const existing = await db.workspaceMemberships.get(id)
         await db.workspaceMemberships.delete(row.id)
         if (!existing) {

@@ -65,6 +65,14 @@ describe("collab run mirror", () => {
     expect(rows.map((run) => run.title)).toEqual(["Ad-hoc sweep"])
   })
 
+  it("narrows a workspace listing to the org that was asked about (F25)", async () => {
+    // The same workspace id in another org is another workspace.
+    await replaceCollabRuns("org_acme", [row({ id: "run_acme" })])
+    await replaceCollabRuns("org_other", [row({ id: "run_other", orgId: "org_other" })])
+    const rows = await listCollabRuns({ orgId: "org_acme", workspaceId: "proj-1" })
+    expect(rows.map((run) => run.id)).toEqual(["run_acme"])
+  })
+
   it("carries its artifacts inline", async () => {
     await replaceCollabRuns("org_acme", [
       row({ artifacts: [{ label: "PR #12", href: "https://example.com/pr/12" }] }),

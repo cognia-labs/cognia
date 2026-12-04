@@ -21,6 +21,7 @@ import {
   useCollabMentionCandidates,
   type UseCollabMentionCandidatesDeps,
 } from "@/hooks/collab/use-collab-mention-candidates"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { useClientLiveQuery } from "@/hooks/data"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
@@ -31,7 +32,9 @@ export interface CollabAssigneeMembers {
 }
 
 export interface UseCollabAssigneeMembersDeps {
-  readWorkspace?: (id: string) => Promise<CollabWorkspaceMirrorRow | undefined>
+  readWorkspace?: (orgId: string, id: string) => Promise<CollabWorkspaceMirrorRow | undefined>
+  /** The current collaboration org; defaults to the profile's binding. */
+  readOrgId?: () => Promise<string | null>
   resolveContext?: UseCollabMentionCandidatesDeps["resolveContext"]
 }
 
@@ -40,11 +43,15 @@ export function useCollabAssigneeMembers(
   deps: UseCollabAssigneeMembersDeps = {}
 ): CollabAssigneeMembers {
   const readWorkspace = deps.readWorkspace ?? getCollabWorkspace
-  // The mirror names the org a shared workspace belongs to; a local-only
-  // workspace has no row, so nothing is asked.
+  // Shared in the current collaboration org: another org may hold the same
+  // workspace id (F25). A local-only workspace has no row, so nothing is asked.
+  const currentOrgId = useCurrentCollabOrgId(deps.readOrgId ? { read: deps.readOrgId } : {})
   const workspace = useClientLiveQuery(
-    () => (workspaceId ? readWorkspace(workspaceId) : Promise.resolve(undefined)),
-    [workspaceId, readWorkspace],
+    () =>
+      workspaceId && currentOrgId
+        ? readWorkspace(currentOrgId, workspaceId)
+        : Promise.resolve(undefined),
+    [workspaceId, currentOrgId, readWorkspace],
     undefined
   )
   const orgId = workspace?.orgId

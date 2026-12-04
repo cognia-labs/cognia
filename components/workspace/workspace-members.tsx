@@ -73,8 +73,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { listOrgMembers, listWorkspaceRoster, type WorkspaceRosterEntry } from "@/lib/db/identity"
-import { ORG_ROLES, WORKSPACE_ROLES, type OrgRole, type WorkspaceRole } from "@/types/identity"
+import { WORKSPACE_ROLES, type OrgRole, type WorkspaceRole } from "@/types/identity"
+import { orgRoleChoices, workspaceRoleChoices, type RoleChoices } from "@/lib/collab/capabilities"
 import { cn } from "@/lib/utils"
 import { settingsHref } from "@/lib/settings/deep-link"
 import {
@@ -91,6 +93,9 @@ import { WorkspaceOwnerlessSessions } from "./workspace-ownerless-sessions"
 
 /** Above this the flat list stops being scannable and the role filter appears. */
 const FILTER_THRESHOLD = 8
+
+/** Nobody changes their own seat from this list; leaving is a separate path. */
+const NO_CHOICES: RoleChoices<never> = { roles: [], mayRemove: false }
 
 /**
  * Two letters from a display name, or from the id when the projection holds a
@@ -135,14 +140,20 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
   /** Bumped after every server write, so the live sections below re-read. */
   const [writes, setWrites] = useState(0)
   const admin = useMembershipAdmin(workspaceId, adminDeps)
-  const orgId = admin.context?.orgId ?? null
+  // The roster is read for the current collaboration org only: the server keys
+  // a workspace by `(org_id, id)`, and another org may hold the same id (F25).
+  // `undefined` while the binding is read keeps the skeleton up.
+  const currentOrgId = useCurrentCollabOrgId()
+  const orgId = currentOrgId ?? null
 
-  const rosterQuery = useLiveQuery<WorkspaceRosterEntry[]>(
+  const rosterQuery = useLiveQuery<WorkspaceRosterEntry[] | undefined>(
     () =>
-      typeof window === "undefined" || !workspaceId
-        ? Promise.resolve([])
-        : listWorkspaceRoster(workspaceId),
-    [workspaceId]
+      currentOrgId === undefined
+        ? Promise.resolve(undefined)
+        : typeof window === "undefined" || !workspaceId || !currentOrgId
+          ? Promise.resolve([])
+          : listWorkspaceRoster(currentOrgId, workspaceId),
+    [currentOrgId, workspaceId]
   )
   // Memoised rather than `?? []` inline: a fresh literal on every render makes
   // the filter below recompute forever, which the hook lint catches.
@@ -321,7 +332,16 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
           <ul className="flex flex-col gap-1">
             {filtered.map((entry) => {
               const isSelf = selfUserIds.includes(entry.membership.userId)
-              const manageable = admin.canManageWorkspace && !isSelf
+              // What the server would accept for THIS person, read off the
+              // published actions: an admin reaches plain members only, a
+              // maintainer below maintainer, a guest maintainer nobody (F23).
+              const seat: RoleChoices<WorkspaceRole> = isSelf
+                ? NO_CHOICES
+                : workspaceRoleChoices(admin.authority, entry.membership.role)
+              const orgSeat: RoleChoices<OrgRole> =
+                isSelf || entry.guest
+                  ? NO_CHOICES
+                  : orgRoleChoices(admin.authority, orgRoles[entry.membership.userId] ?? "member")
               return (
                 /*
                   Wraps rather than squeezes. An admin's row carries two
@@ -371,7 +391,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                     </Badge>
                   ) : null}
                   <span className="ml-auto flex shrink-0 items-center gap-1">
-                    {manageable ? (
+                    {seat.roles.length > 1 && seat.roles.includes(entry.membership.role) ? (
                       <Select
                         value={entry.membership.role}
                         onValueChange={(value) =>
@@ -388,7 +408,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {WORKSPACE_ROLES.map((role) => (
+                          {seat.roles.map((role) => (
                             <SelectItem key={role} value={role}>
                               {t(`role.${role}`)}
                             </SelectItem>
@@ -400,7 +420,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                         {t(`role.${entry.membership.role}`)}
                       </Badge>
                     )}
-                    {manageable && admin.canManageOrg && !entry.guest ? (
+                    {orgSeat.roles.length > 1 ? (
                       <Select
                         value={orgRoles[entry.membership.userId] ?? "member"}
                         onValueChange={(value) =>
@@ -417,7 +437,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {ORG_ROLES.map((role) => (
+                          {orgSeat.roles.map((role) => (
                             <SelectItem key={role} value={role}>
                               {t(`orgRole.${role}`)}
                             </SelectItem>
@@ -425,7 +445,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                         </SelectContent>
                       </Select>
                     ) : null}
-                    {manageable ? (
+                    {seat.mayRemove ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -469,7 +489,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
                         <CrownIcon aria-hidden className="size-3.5" />
                       </Button>
                     ) : null}
-                    {manageable && admin.canManageOrg && !entry.guest ? (
+                    {orgSeat.mayRemove ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"

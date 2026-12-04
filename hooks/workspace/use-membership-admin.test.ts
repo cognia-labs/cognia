@@ -233,6 +233,46 @@ describe("useMembershipAdmin", () => {
     expect(result.current.canManageOrg).toBe(false)
   })
 
+  /** `workspace.members.manage` has `guestAllowed: false`; the fallback says the same (F23). */
+  it("does not let a guest's maintainer seat manage members, even before the server answers", async () => {
+    await putWorkspaceMembership({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      userId: ADA,
+      role: "maintainer",
+      now: 1,
+    })
+    const client = stubClient()
+    const { result } = render(WORKSPACE, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+      capabilities: { fetch: async () => new Promise<never>(() => {}) },
+    })
+    await waitFor(() => expect(result.current.access?.guest).toBe(true))
+    expect(result.current.canManageWorkspace).toBe(false)
+    expect([...result.current.authority.actions]).toEqual([])
+  })
+
+  it("names the owner's admin management in the fallback authority", async () => {
+    await putOrgMembership({ orgId: ORG, userId: ADA, role: "owner", now: 1 })
+    const client = stubClient()
+    const { result } = render(WORKSPACE, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+      capabilities: { fetch: async () => new Promise<never>(() => {}) },
+    })
+    await waitFor(() => expect(result.current.orgRole).toBe("owner"))
+    await waitFor(() => expect(result.current.authority.via).toBe("org-admin"))
+    expect(result.current.authority.actions).toEqual(
+      new Set([
+        "org.members.manage",
+        "org.admins.manage",
+        "org.ownership.transfer",
+        "workspace.members.manage",
+      ])
+    )
+  })
+
   it("lets the server's action list override the projection in both directions", async () => {
     // The projection says plain member; the server says this person manages.
     await putOrgMembership({ orgId: ORG, userId: ADA, role: "member", now: 1 })
@@ -246,6 +286,9 @@ describe("useMembershipAdmin", () => {
       },
     })
     await waitFor(() => expect(grant.result.current.capabilities.status).toBe("ready"))
+    // The pickers read the server's own terms once it has answered.
+    expect(grant.result.current.authority.via).toBe("membership")
+    expect(grant.result.current.authority.actions.has("org.admins.manage")).toBe(false)
     expect(grant.result.current.canManageWorkspace).toBe(true)
     expect(grant.result.current.canManageOrg).toBe(true)
     expect(grant.result.current.canTransferOwnership).toBe(true)

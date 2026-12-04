@@ -29,7 +29,7 @@ beforeEach(async () => {
   const db = getDb()
   await Promise.all([
     db.collabIssues.clear(),
-    db.collabWorkspaces.clear(),
+    db.collabOrgWorkspaces.clear(),
     db.collabPlans.clear(),
     db.collabRuns.clear(),
     db.orgMemberships.clear(),
@@ -51,6 +51,10 @@ interface Routes {
   workspaces?: unknown[]
   /** Keyed by workspace id. A missing entry answers 403, like a revoked seat. */
   rosters?: Record<string, unknown[]>
+  /** Keyed by workspace id: answer the roster with this status instead. */
+  rosterStatus?: Record<string, number>
+  /** Answer the grant exchange with this status instead of a grant. */
+  grantStatus?: number
   plans?: unknown[]
   runs?: unknown[]
 }
@@ -68,6 +72,7 @@ function fetchReturning(routes: Routes) {
   const impl = async (input: string): Promise<Response> => {
     calls.push(input)
     if (input.endsWith("/grants")) {
+      if (routes.grantStatus) return new Response("{}", { status: routes.grantStatus })
       return jsonResponse({
         grant: "g",
         userId: ADA,
@@ -80,6 +85,8 @@ function fetchReturning(routes: Routes) {
     }
     const roster = input.match(/\/workspaces\/([^/]+)\/members$/)
     if (roster) {
+      const status = routes.rosterStatus?.[roster[1]!]
+      if (status) return new Response("{}", { status })
       const members = routes.rosters?.[roster[1]!]
       if (!members) return new Response("{}", { status: 403 })
       return jsonResponse(members)
@@ -313,7 +320,7 @@ describe("refreshCollabPlane — workspaces and their rosters", () => {
     const result = await refreshCollabPlane(options)
     expect(result).toMatchObject({ members: 2 })
 
-    const roster = await listWorkspaceRoster("proj-1")
+    const roster = await listWorkspaceRoster(ORG, "proj-1")
     expect(roster.map((entry) => [entry.user?.displayName, entry.guest])).toEqual([
       ["Ada", false],
       ["Cleo", true],
@@ -337,12 +344,12 @@ describe("refreshCollabPlane — workspaces and their rosters", () => {
       })
     )
     await refreshCollabPlane(after.options)
-    expect(await listWorkspaceRoster("proj-1")).toHaveLength(1)
+    expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(1)
   })
 
-  it("keeps the other workspaces when one roster is refused", async () => {
-    // Read access can be revoked between the listing and the roster call.
-    // Emptying a roster because of that race is the worse answer.
+  it("keeps a workspace and its roster when the roster read merely fails", async () => {
+    // Offline or a 5xx says nothing about who is in it. Emptying a roster
+    // because a request failed is the worse answer.
     const seeded = deps(
       workspaceRoutes({
         "proj-1": [{ userId: ADA, displayName: "Ada", role: "member", orgMember: true }],
@@ -350,12 +357,115 @@ describe("refreshCollabPlane — workspaces and their rosters", () => {
     )
     await refreshCollabPlane(seeded.options)
 
-    const refused = deps(workspaceRoutes({}))
-    const result = await refreshCollabPlane(refused.options)
+    const failing = deps({ ...workspaceRoutes({}), rosterStatus: { "proj-1": 503 } })
+    const result = await refreshCollabPlane(failing.options)
     expect(result).toMatchObject({ members: 0 })
-    // The workspace is still mirrored, and its roster was left alone.
     expect(await listCollabWorkspaces(ORG)).toHaveLength(1)
-    expect(await listWorkspaceRoster("proj-1")).toHaveLength(1)
+    expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(1)
+  })
+
+  it.each([403, 404])(
+    "drops a workspace and its roster when the roster read is refused with %s (F35)",
+    async (status) => {
+      // Read access went between the listing and the roster call, and the
+      // server said so: the newer answer wins.
+      const seeded = deps(
+        workspaceRoutes({
+          "proj-1": [
+            { userId: ADA, displayName: "Ada", role: "member", orgMember: true },
+            { userId: "usr_cleo", displayName: "Cleo", role: "viewer", orgMember: false },
+          ],
+        })
+      )
+      await refreshCollabPlane(seeded.options)
+      expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(2)
+
+      const refused = deps({ ...workspaceRoutes({}), rosterStatus: { "proj-1": status } })
+      await refreshCollabPlane(refused.options)
+      expect(await listCollabWorkspaces(ORG)).toEqual([])
+      expect(await listWorkspaceRoster(ORG, "proj-1")).toEqual([])
+    }
+  )
+
+  it("drops the roster of a workspace the directory no longer lists (F35)", async () => {
+    const seeded = deps({
+      ...workspaceRoutes({
+        "proj-1": [{ userId: ADA, displayName: "Ada", role: "member", orgMember: true }],
+        "proj-2": [{ userId: "usr_cleo", displayName: "Cleo", role: "viewer", orgMember: false }],
+      }),
+      workspaces: [
+        { id: "proj-1", orgId: ORG, name: "Mercury", createdAt: 1, updatedAt: 2 },
+        { id: "proj-2", orgId: ORG, name: "Venus", createdAt: 1, updatedAt: 2 },
+      ],
+    })
+    await refreshCollabPlane(seeded.options)
+    expect(await listWorkspaceRoster(ORG, "proj-2")).toHaveLength(1)
+
+    // proj-2 vanished from the directory; nobody fetches its roster any more.
+    const after = deps(
+      workspaceRoutes({
+        "proj-1": [{ userId: ADA, displayName: "Ada", role: "member", orgMember: true }],
+      })
+    )
+    await refreshCollabPlane(after.options)
+    expect((await listCollabWorkspaces(ORG)).map((row) => row.id)).toEqual(["proj-1"])
+    expect(await listWorkspaceRoster(ORG, "proj-2")).toEqual([])
+    expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(1)
+  })
+})
+
+describe("refreshCollabPlane — an org that refuses this person (F35)", () => {
+  beforeEach(() => {
+    saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" })
+  })
+
+  const seededRoutes: Routes = {
+    memberships: {
+      userId: ADA,
+      orgId: ORG,
+      orgRole: "member",
+      workspaces: [{ workspaceId: "proj-1", role: "member" }],
+    },
+    workspaces: [{ id: "proj-1", orgId: ORG, name: "Mercury", createdAt: 1, updatedAt: 2 }],
+    rosters: { "proj-1": [{ userId: ADA, displayName: "Ada", role: "member", orgMember: true }] },
+    plans: [
+      {
+        id: "plan_1",
+        orgId: ORG,
+        workspaceId: "proj-1",
+        title: "Plan",
+        status: "draft",
+        totalSteps: 0,
+        completedSteps: 0,
+        createdBy: { kind: "human", id: ADA },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  }
+
+  it("clears everything mirrored for the org when the grant is refused", async () => {
+    await refreshCollabPlane(deps(seededRoutes).options)
+    expect(await listCollabWorkspaces(ORG)).toHaveLength(1)
+
+    await expect(
+      refreshCollabPlane(deps({ ...seededRoutes, grantStatus: 403 }).options)
+    ).rejects.toMatchObject({ status: 403 })
+    expect(await listCollabWorkspaces(ORG)).toEqual([])
+    expect(await listWorkspaceRoster(ORG, "proj-1")).toEqual([])
+    expect(await listCollabPlans({ orgId: ORG })).toEqual([])
+    expect(await resolvePersonStanding(ADA)).toBe("unaffiliated")
+  })
+
+  it("keeps the mirror when the grant exchange merely fails", async () => {
+    await refreshCollabPlane(deps(seededRoutes).options)
+
+    await expect(
+      refreshCollabPlane(deps({ ...seededRoutes, grantStatus: 503 }).options)
+    ).rejects.toMatchObject({ status: 503 })
+    expect(await listCollabWorkspaces(ORG)).toHaveLength(1)
+    expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(1)
+    expect(await listCollabPlans({ orgId: ORG })).toHaveLength(1)
   })
 })
 

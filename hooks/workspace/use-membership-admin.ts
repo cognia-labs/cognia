@@ -47,7 +47,7 @@ import {
   type RemoveFromWorkspaceInput,
   type TransferOrgOwnershipInput,
 } from "@/lib/collab/membership-admin"
-import { hasAction } from "@/lib/collab/capabilities"
+import { type CollabAction, type CollabAuthority } from "@/lib/collab/capabilities"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import {
   useOrgCapabilities,
@@ -81,6 +81,13 @@ export interface MembershipAdminState {
   canManageOrg: boolean
   /** Org owner: may hand the org to another member. */
   canTransferOwnership: boolean
+  /**
+   * What this person holds, in the contract's terms: the server's action list
+   * and `via` once it has answered, otherwise the same shape read off the
+   * projection. The role pickers ask it (`orgRoleChoices`,
+   * `workspaceRoleChoices`) rather than re-deriving the server's rule.
+   */
+  authority: CollabAuthority
   /**
    * The server's capabilities answer. When it is `ready`, the three `can*`
    * flags above come from its action list; otherwise from the projection.
@@ -287,18 +294,28 @@ export function useMembershipAdmin(
   const capabilities = useOrgCapabilities(workspaceId, capabilityDeps)
 
   // The server's action list wins once it has answered. The projection is the
-  // fallback for an older server, offline, or the first paint: it can show a
-  // control the server then refuses, never authorize one.
+  // fallback for offline or the first paint: it can show a control the server
+  // then refuses, never authorize one. It names the same actions the contract
+  // gives these roles (`protocol/collab-capabilities-v1.json`): owner and admin
+  // manage members, only the owner manages admins and hands the org over, and
+  // a guest never manages a workspace's members whatever its seat (F23).
   const fromServer = capabilities.status === "ready" ? capabilities.capabilities : null
-  const canManageOrg = fromServer
-    ? hasAction(fromServer, "org.members.manage")
-    : allowsOrgRole(orgRole, "admin")
-  const canManageWorkspace = fromServer
-    ? hasAction(fromServer, "workspace.members.manage")
-    : allowsCapability(access, "manage")
-  const canTransferOwnership = fromServer
-    ? hasAction(fromServer, "org.ownership.transfer")
-    : allowsOrgRole(orgRole, "owner")
+  const authority = useMemo<CollabAuthority>(() => {
+    if (fromServer) return { actions: fromServer.actions, via: fromServer.standing.via }
+    const actions = new Set<CollabAction>()
+    if (allowsOrgRole(orgRole, "admin")) actions.add("org.members.manage")
+    if (allowsOrgRole(orgRole, "owner")) {
+      actions.add("org.admins.manage")
+      actions.add("org.ownership.transfer")
+    }
+    if (allowsCapability(access, "manage") && !access?.guest) {
+      actions.add("workspace.members.manage")
+    }
+    return { actions, via: access?.via ?? null }
+  }, [fromServer, orgRole, access])
+  const canManageOrg = authority.actions.has("org.members.manage")
+  const canManageWorkspace = authority.actions.has("workspace.members.manage")
+  const canTransferOwnership = authority.actions.has("org.ownership.transfer")
 
   // A role or ownership write can change the writer's own standing (stepping
   // down after a transfer is the obvious one), so ask again once it settles.
@@ -314,6 +331,7 @@ export function useMembershipAdmin(
     canManageWorkspace,
     canManageOrg,
     canTransferOwnership,
+    authority,
     capabilities,
     selfUserId: context?.userId ?? selfUserIds[0] ?? null,
     selfUserIds,

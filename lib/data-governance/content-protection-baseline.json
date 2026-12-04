@@ -93,7 +93,7 @@
   "collabIssues": "encrypted-content",
   "collabPlans": "encrypted-content",
   "collabRuns": "encrypted-content",
-  "collabWorkspaces": "encrypted-content",
+  "collabOrgWorkspaces": "encrypted-content",
   "connectionBindings": "metadata-only",
   "remoteDocumentConnections": "metadata-only",
   "connectorAttachments": "encrypted-content",

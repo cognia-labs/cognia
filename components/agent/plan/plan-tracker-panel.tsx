@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useClientLiveQuery } from "@/hooks/data"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { publishPlanToCollab } from "@/lib/collab/publish"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import { cn } from "@/lib/utils"
@@ -66,9 +67,15 @@ export interface PlanTrackerPanelProps {
 
 export function PlanTrackerPanel({ plan, styleVariant }: PlanTrackerPanelProps) {
   const t = useTranslations("plan")
+  // Shared in the current collaboration org, not in whichever org last wrote
+  // a row for this workspace id (F25).
+  const orgId = useCurrentCollabOrgId()
   const workspace = useClientLiveQuery(
-    () => (plan.projectId ? getCollabWorkspace(plan.projectId) : Promise.resolve(undefined)),
-    [plan.projectId],
+    () =>
+      plan.projectId && orgId
+        ? getCollabWorkspace(orgId, plan.projectId)
+        : Promise.resolve(undefined),
+    [plan.projectId, orgId],
     undefined
   )
   const persisted = useSettingsStore((s) => s.settings?.planSettings?.interactiveHtmlStyle)

@@ -13,7 +13,11 @@ import {
   featureUnavailableRefusal,
   fetchOrgCapabilities,
   hasAction,
+  orgRoleChoices,
   parseOrgCapabilities,
+  workspaceRoleChoices,
+  type CollabAction,
+  type CollabAuthority,
 } from "./capabilities"
 import { CollabError } from "./client"
 
@@ -182,5 +186,62 @@ describe("featureUnavailableRefusal", () => {
     expect(
       featureUnavailableRefusal(new CollabError(403, "feature_unavailable", "solar_flare"))
     ).toEqual({ reason: "feature_not_offered" })
+  })
+})
+
+/**
+ * The pickers ask the published actions what the server would accept, the
+ * same rule as `may_change_org_role` and `authorize_workspace_role_mutation`
+ * (F23), so a control is never offered that the server then refuses.
+ */
+describe("role choices", () => {
+  const holding = (
+    actions: CollabAction[],
+    via: CollabAuthority["via"] = "membership"
+  ): CollabAuthority => ({ actions: new Set(actions), via })
+
+  it("lets the holder of org.admins.manage give any org role and offboard anyone", () => {
+    const owner = holding(["org.admins.manage", "org.members.manage"])
+    for (const current of ["owner", "admin", "member", null] as const) {
+      expect(orgRoleChoices(owner, current)).toEqual({
+        roles: ["owner", "admin", "member"],
+        mayRemove: true,
+      })
+    }
+  })
+
+  it("keeps org.members.manage alone to plain members", () => {
+    const admin = holding(["org.members.manage"])
+    expect(orgRoleChoices(admin, "member")).toEqual({ roles: ["member"], mayRemove: true })
+    expect(orgRoleChoices(admin, null)).toEqual({ roles: ["member"], mayRemove: true })
+    for (const current of ["admin", "owner"] as const) {
+      expect(orgRoleChoices(admin, current)).toEqual({ roles: [], mayRemove: false })
+    }
+    expect(orgRoleChoices(holding([]), "member")).toEqual({ roles: [], mayRemove: false })
+  })
+
+  it("lets an org manager traversing into the workspace give any seat", () => {
+    const traversing = holding(["workspace.members.manage"], "org-admin")
+    expect(workspaceRoleChoices(traversing, "maintainer")).toEqual({
+      roles: ["maintainer", "member", "viewer"],
+      mayRemove: true,
+    })
+  })
+
+  it("keeps a seated maintainer below maintainer", () => {
+    const maintainer = holding(["workspace.members.manage"], "membership")
+    expect(workspaceRoleChoices(maintainer, "member")).toEqual({
+      roles: ["member", "viewer"],
+      mayRemove: true,
+    })
+    expect(workspaceRoleChoices(maintainer, "maintainer")).toEqual({ roles: [], mayRemove: false })
+  })
+
+  it("gives nothing without workspace.members.manage, whatever the seat", () => {
+    // A guest maintainer: the server publishes no workspace.members.manage.
+    expect(workspaceRoleChoices(holding(["workspace.write"], "membership"), "viewer")).toEqual({
+      roles: [],
+      mayRemove: false,
+    })
   })
 })

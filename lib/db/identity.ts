@@ -116,7 +116,7 @@ export async function putWorkspaceMembership(
   input: PutWorkspaceMembershipInput
 ): Promise<WorkspaceMembership> {
   const now = input.now ?? Date.now()
-  const id = workspaceMembershipId(input.workspaceId, input.userId)
+  const id = workspaceMembershipId(input.orgId, input.workspaceId, input.userId)
   const db = getDb()
   const existing = await db.workspaceMemberships.get(id)
   const row: WorkspaceMembership = {
@@ -133,14 +133,27 @@ export async function putWorkspaceMembership(
 }
 
 export async function getWorkspaceMembership(
+  orgId: string,
   workspaceId: string,
   userId: string
 ): Promise<WorkspaceMembership | undefined> {
-  return getDb().workspaceMemberships.get(workspaceMembershipId(workspaceId, userId))
+  return getDb().workspaceMemberships.get(workspaceMembershipId(orgId, workspaceId, userId))
 }
 
-export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMembership[]> {
-  return getDb().workspaceMemberships.where("workspaceId").equals(workspaceId).toArray()
+/**
+ * Everyone the projection holds for one workspace of one org.
+ *
+ * Scoped by org because the server's workspace key is `(org_id, id)`: the same
+ * workspace id in another org is another workspace (F25).
+ */
+export async function listWorkspaceMembers(
+  orgId: string,
+  workspaceId: string
+): Promise<WorkspaceMembership[]> {
+  return getDb()
+    .workspaceMemberships.where("[orgId+workspaceId]")
+    .equals([orgId, workspaceId])
+    .toArray()
 }
 
 /** Every workspace this person holds, optionally narrowed to one Org. */
@@ -155,10 +168,92 @@ export async function listWorkspacesForUser(
 }
 
 export async function removeWorkspaceMembership(
+  orgId: string,
   workspaceId: string,
   userId: string
 ): Promise<void> {
-  await getDb().workspaceMemberships.delete(workspaceMembershipId(workspaceId, userId))
+  await getDb().workspaceMemberships.delete(workspaceMembershipId(orgId, workspaceId, userId))
+}
+
+/**
+ * Whether a stored row sits under the key its own fields derive.
+ *
+ * A row written before the key carried the org (v270) does not, and must not
+ * survive a replace that rewrites the same seat under the canonical key, or the
+ * roster would show the person twice.
+ */
+function isCanonicalWorkspaceMembership(row: WorkspaceMembership): boolean {
+  return row.id === workspaceMembershipId(row.orgId, row.workspaceId, row.userId)
+}
+
+/**
+ * Bring this person's seats in one org to exactly `keep` (workspace ids).
+ *
+ * Deletes by the stored key, not a re-derived one, so a row under an older key
+ * shape is removed rather than orphaned.
+ */
+export async function retainWorkspacesForUser(input: {
+  userId: string
+  orgId: string
+  keep: ReadonlySet<string>
+}): Promise<void> {
+  const rows = await listWorkspacesForUser(input.userId, input.orgId)
+  const stale = rows
+    .filter((row) => !input.keep.has(row.workspaceId) || !isCanonicalWorkspaceMembership(row))
+    .map((row) => row.id)
+  if (stale.length > 0) await getDb().workspaceMemberships.bulkDelete(stale)
+}
+
+/**
+ * Drop every roster row of one workspace in one org.
+ *
+ * For a workspace the server has explicitly refused to show this person (its
+ * roster read answered 403 or 404), not for one whose read merely failed: a
+ * dropped connection says nothing about who is in it (F35).
+ */
+export async function removeWorkspaceRoster(orgId: string, workspaceId: string): Promise<void> {
+  const ids = await getDb()
+    .workspaceMemberships.where("[orgId+workspaceId]")
+    .equals([orgId, workspaceId])
+    .primaryKeys()
+  if (ids.length > 0) await getDb().workspaceMemberships.bulkDelete(ids)
+}
+
+/**
+ * Drop the rosters of every workspace in one org that the directory no longer
+ * lists. The directory IS the set this person can see; a roster for a
+ * workspace outside it describes access the person can no longer observe and
+ * must not keep showing (F35).
+ *
+ * `exceptUserId` keeps that person's own seats: those are answered by
+ * `memberships/me` (`retainWorkspacesForUser`), not by the directory.
+ */
+export async function pruneWorkspaceRosters(input: {
+  orgId: string
+  listed: ReadonlySet<string>
+  exceptUserId?: string
+}): Promise<void> {
+  const db = getDb()
+  const stale = await db.workspaceMemberships
+    .where("orgId")
+    .equals(input.orgId)
+    .filter((row) => !input.listed.has(row.workspaceId) && row.userId !== input.exceptUserId)
+    .primaryKeys()
+  if (stale.length > 0) await db.workspaceMemberships.bulkDelete(stale)
+}
+
+/**
+ * Forget one org's whole membership projection: every org seat and every
+ * workspace seat held in it. For an org that refused this person outright
+ * (offboarded, or the org suspended), where nothing it ever said about its
+ * members is still this person's to see (F35).
+ */
+export async function removeOrgMembershipProjection(orgId: string): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.orgMemberships, db.workspaceMemberships, async () => {
+    await db.orgMemberships.where("orgId").equals(orgId).delete()
+    await db.workspaceMemberships.where("orgId").equals(orgId).delete()
+  })
 }
 
 export interface LinkExternalIdentityInput {
@@ -257,8 +352,11 @@ export interface WorkspaceRosterEntry {
  * workspace's members almost all share its Org, so the per-member query would
  * ask the same question N times.
  */
-export async function listWorkspaceRoster(workspaceId: string): Promise<WorkspaceRosterEntry[]> {
-  const memberships = await listWorkspaceMembers(workspaceId)
+export async function listWorkspaceRoster(
+  orgId: string,
+  workspaceId: string
+): Promise<WorkspaceRosterEntry[]> {
+  const memberships = await listWorkspaceMembers(orgId, workspaceId)
   if (memberships.length === 0) return []
 
   const db = getDb()
@@ -300,9 +398,9 @@ export interface RosterMemberInput {
 /**
  * Replace one workspace's roster with what the server reported.
  *
- * Scoped to that workspace: the projection holds rows for other workspaces
- * this pull was never told about, and wiping the org would delete facts rather
- * than refresh them.
+ * Scoped to that workspace of that org: the projection holds rows for other
+ * workspaces (and for a same-id workspace in another org) this pull was never
+ * told about, and wiping them would delete facts rather than refresh them.
  *
  * Writes an `orgMemberships` row for a member the server says is in the org,
  * and removes one for a member it says is not — because `guest` is derived
@@ -318,12 +416,14 @@ export async function replaceWorkspaceRoster(input: {
   const now = input.now ?? Date.now()
   const keep = new Set(input.members.map((member) => member.userId))
 
-  const existing = await listWorkspaceMembers(input.workspaceId)
-  for (const row of existing) {
-    if (!keep.has(row.userId)) {
-      await removeWorkspaceMembership(input.workspaceId, row.userId)
-    }
-  }
+  // Scoped to this org's workspace, and deleting by the stored key: a row under
+  // an older key shape for a kept member goes too, since it is rewritten below
+  // under the canonical one.
+  const existing = await listWorkspaceMembers(input.orgId, input.workspaceId)
+  const stale = existing
+    .filter((row) => !keep.has(row.userId) || !isCanonicalWorkspaceMembership(row))
+    .map((row) => row.id)
+  if (stale.length > 0) await getDb().workspaceMemberships.bulkDelete(stale)
 
   for (const member of input.members) {
     const existingUser = await getUser(member.userId)
@@ -393,7 +493,7 @@ export async function resolveWorkspaceAccessFor(input: {
 }): Promise<EffectiveWorkspaceAccess | null> {
   const [orgMembership, workspaceMembership] = await Promise.all([
     getOrgMembership(input.orgId, input.userId),
-    getWorkspaceMembership(input.workspaceId, input.userId),
+    getWorkspaceMembership(input.orgId, input.workspaceId, input.userId),
   ])
   return resolveWorkspaceAccess({
     orgMembership: orgMembership ?? null,

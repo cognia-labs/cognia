@@ -130,7 +130,11 @@ export interface OrgMembership {
 }
 
 export interface WorkspaceMembership {
-  /** `${workspaceId}:${userId}`. */
+  /**
+   * `${orgId}:${workspaceId}:${userId}`. The org is part of the key because the
+   * server's workspace key is `(org_id, id)`: two orgs may each hold a
+   * workspace with the same id, and one person may belong to both.
+   */
   id: string
   /** A `projects` row id — the workspace of ADR-0144, unchanged. */
   workspaceId: string
@@ -226,8 +230,8 @@ export function orgMembershipId(orgId: string, userId: string): string {
   return `${orgId}:${userId}`
 }
 
-export function workspaceMembershipId(workspaceId: string, userId: string): string {
-  return `${workspaceId}:${userId}`
+export function workspaceMembershipId(orgId: string, workspaceId: string, userId: string): string {
+  return `${orgId}:${workspaceId}:${userId}`
 }
 
 export function externalIdentityId(

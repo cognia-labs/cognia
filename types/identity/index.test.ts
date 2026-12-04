@@ -44,7 +44,11 @@ describe("id shapes", () => {
   it("derives join keys deterministically, so a re-invite cannot duplicate a row", () => {
     expect(orgMembershipId("org_a", "usr_b")).toBe("org_a:usr_b")
     expect(orgMembershipId("org_a", "usr_b")).toBe(orgMembershipId("org_a", "usr_b"))
-    expect(workspaceMembershipId("proj_1", "usr_b")).toBe("proj_1:usr_b")
+    expect(workspaceMembershipId("org_a", "proj_1", "usr_b")).toBe("org_a:proj_1:usr_b")
+    // The same workspace id in two orgs is two rows (F25).
+    expect(workspaceMembershipId("org_a", "proj_1", "usr_b")).not.toBe(
+      workspaceMembershipId("org_b", "proj_1", "usr_b")
+    )
     expect(externalIdentityId("logto", "sub_1")).toBe("logto::sub_1")
     expect(externalIdentityId("lark", "ou_1", "tenant_9")).toBe("lark:tenant_9:ou_1")
   })

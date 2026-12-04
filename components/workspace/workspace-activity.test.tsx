@@ -12,6 +12,11 @@ jest.mock("next-intl", () => ({
   },
 }))
 
+let mockOrgId: string | null | undefined = "org_acme"
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({
+  useCurrentCollabOrgId: () => mockOrgId,
+}))
+
 import enWorkspace from "@/i18n/messages/en/workspace.json"
 import zhWorkspace from "@/i18n/messages/zh-CN/workspace.json"
 
@@ -36,6 +41,7 @@ const runKindLabels = (m: WorkspaceMessages) => labels(m, "runKind")
 
 describe("WorkspaceActivity", () => {
   beforeEach(async () => {
+    mockOrgId = ORG
     await getDb().delete()
     __resetDbForTesting()
   })
@@ -91,6 +97,37 @@ describe("WorkspaceActivity", () => {
     expect(screen.getByText("Migrate the store")).toBeInTheDocument()
     expect(screen.getByText("progress:1/3")).toBeInTheDocument()
     expect(screen.getByText("planStatus.executing")).toBeInTheDocument()
+  })
+
+  it("shows only the current org's work for a workspace id another org also holds (F25)", async () => {
+    const plan = {
+      workspaceId: WORKSPACE,
+      status: "executing" as const,
+      totalSteps: 3,
+      completedSteps: 1,
+      createdBy: { kind: "human" as const, id: ADA },
+      createdAt: 1,
+      updatedAt: 2,
+      fetchedAt: 3,
+    }
+    await replaceCollabPlans(ORG, [{ ...plan, id: "plan_ours", orgId: ORG, title: "Ours" }])
+    await replaceCollabPlans("org_other", [
+      { ...plan, id: "plan_theirs", orgId: "org_other", title: "Theirs" },
+    ])
+
+    render(<WorkspaceActivity workspaceId={WORKSPACE} />)
+    expect(await screen.findByTestId("workspace-activity-plan-plan_ours")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-activity-plan-plan_theirs")).not.toBeInTheDocument()
+  })
+
+  it("shows no shared work without a collaboration org, and a skeleton while it is read", async () => {
+    mockOrgId = undefined
+    const { rerender } = render(<WorkspaceActivity workspaceId={WORKSPACE} />)
+    expect(screen.getByTestId("workspace-activity-loading")).toBeInTheDocument()
+
+    mockOrgId = null
+    rerender(<WorkspaceActivity workspaceId={WORKSPACE} />)
+    expect(await screen.findByTestId("workspace-activity-empty")).toBeInTheDocument()
   })
 
   it("says a plan with no steps has none rather than showing 0 of 0", async () => {

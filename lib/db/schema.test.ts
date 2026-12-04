@@ -36,6 +36,59 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v270 keys the collaboration workspace directory and rosters by org (F25)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(270)
+  const name = "cognia-collab-org-keys-v270-upgrade"
+  const {
+    collabOrgWorkspaces: _added,
+    collabWorkspaces: _dropped,
+    workspaceMemberships: _memberships,
+    collabPlans: _plans,
+    collabRuns: _runs,
+    ...rest
+  } = CURRENT_SCHEMA
+  const previous = new Dexie(name)
+  previous.version(269).stores({
+    ...rest,
+    collabWorkspaces: "&id, orgId, name, updatedAt, fetchedAt",
+    workspaceMemberships: "&id, workspaceId, userId, orgId, [userId+orgId], updatedAt",
+    collabPlans: "&id, orgId, workspaceId, status, updatedAt, fetchedAt",
+    collabRuns: "&id, orgId, workspaceId, issueId, planId, status, startedAt, fetchedAt",
+  })
+  await previous.open()
+  await previous.table("collabWorkspaces").put({
+    id: "workspace-main",
+    orgId: "org_a",
+    name: "Main",
+    createdAt: 1,
+    updatedAt: 1,
+    fetchedAt: 1,
+  })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    // The id-keyed directory is gone; nothing reads it, and it is rebuilt by
+    // the next pull into the org-keyed table.
+    expect(current.backendDB().objectStoreNames.contains("collabWorkspaces")).toBe(false)
+    expect(current.collabOrgWorkspaces.schema.primKey.keyPath).toEqual(["orgId", "id"])
+    // The same workspace id in two orgs is two rows.
+    const row = { name: "Main", createdAt: 1, updatedAt: 1, fetchedAt: 1 }
+    await current.collabOrgWorkspaces.bulkPut([
+      { ...row, id: "workspace-main", orgId: "org_a" },
+      { ...row, id: "workspace-main", orgId: "org_b" },
+    ])
+    expect(await current.collabOrgWorkspaces.count()).toBe(2)
+    for (const table of [current.workspaceMemberships, current.collabPlans, current.collabRuns]) {
+      expect(table.schema.indexes.map((index) => index.name)).toContain("[orgId+workspaceId]")
+    }
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v269 adds an empty A2A session store without changing the stores before it", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(269)
   const name = "cognia-a2a-sessions-v269-upgrade"
@@ -1716,7 +1769,13 @@ describe("getDb", () => {
     // Plus "which workspaces do I hold in this org", which is the query the
     // two-tier resolver runs on every workspace switch.
     expect(db.workspaceMemberships.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["workspaceId", "userId", "orgId", "[userId+orgId]"])
+      expect.arrayContaining([
+        "workspaceId",
+        "userId",
+        "orgId",
+        "[userId+orgId]",
+        "[orgId+workspaceId]",
+      ])
     )
     expect(db.externalIdentities.schema.indexes.map((index) => index.name)).toEqual(
       expect.arrayContaining(["userId", "provider"])
@@ -1731,14 +1790,14 @@ describe("getDb", () => {
     )
   })
 
-  it("v197 opens the collaboration workspace mirror", async () => {
+  it("v270 opens the collaboration workspace directory keyed by org and workspace", async () => {
     const db = getDb()
     await db.open()
 
-    expect(db.verno).toBeGreaterThanOrEqual(197)
-    expect(db.collabWorkspaces.schema.primKey.name).toBe("id")
+    expect(db.verno).toBeGreaterThanOrEqual(270)
+    expect(db.collabOrgWorkspaces.schema.primKey.keyPath).toEqual(["orgId", "id"])
     // Read by org on every refresh, and sorted by name for the roster page.
-    expect(db.collabWorkspaces.schema.indexes.map((index) => index.name)).toEqual(
+    expect(db.collabOrgWorkspaces.schema.indexes.map((index) => index.name)).toEqual(
       expect.arrayContaining(["orgId", "name", "updatedAt", "fetchedAt"])
     )
   })
@@ -1752,10 +1811,25 @@ describe("getDb", () => {
     expect(db.collabRuns.schema.primKey.name).toBe("id")
     // Read by org on every refresh and by workspace for the activity panel.
     expect(db.collabPlans.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["orgId", "workspaceId", "status", "updatedAt", "fetchedAt"])
+      expect.arrayContaining([
+        "orgId",
+        "workspaceId",
+        "[orgId+workspaceId]",
+        "status",
+        "updatedAt",
+        "fetchedAt",
+      ])
     )
     expect(db.collabRuns.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["orgId", "workspaceId", "issueId", "planId", "status", "startedAt"])
+      expect.arrayContaining([
+        "orgId",
+        "workspaceId",
+        "[orgId+workspaceId]",
+        "issueId",
+        "planId",
+        "status",
+        "startedAt",
+      ])
     )
     // Artifacts are read, never queried — an index on them would be dead weight
     // on every write for a lookup nothing performs.

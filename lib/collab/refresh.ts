@@ -33,9 +33,10 @@ import { UserBindingRegistry } from "@/lib/identity/user-binding"
 import { readActiveAccessToken } from "@/lib/logto/app-session"
 import { createPlatformFetch } from "@/lib/network/platform-fetch"
 
-import { CollabClient, type CollabFetch } from "./client"
+import { CollabClient, CollabError, type CollabFetch } from "./client"
 import { loadCollabConnection } from "./connection"
 import {
+  forgetCollabOrg,
   pullCollabActivity,
   pullCollabIssues,
   pullCollabMemberships,
@@ -162,6 +163,28 @@ export async function resolveCollabClient(
 }
 
 /**
+ * Run a step that asks the org about this person's own standing, and forget the
+ * org's mirror if the org refuses.
+ *
+ * A 403 on the grant or on `memberships/me` is the org saying "you are not one
+ * of us" (offboarded, or the org suspended), not a failed request. Everything
+ * mirrored for that org stops being this person's to see. Only these two steps
+ * qualify: a 403 on a later listing can be a paused feature, which says nothing
+ * about standing. A transient failure leaves the mirror as it was (F35).
+ */
+async function forgettingRefusedOrg<T>(orgId: string, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step()
+  } catch (cause) {
+    if (cause instanceof CollabError && cause.status === 403) {
+      await forgetCollabOrg(orgId)
+      log.info("collab: the org refused this person; its mirror was cleared", { orgId })
+    }
+    throw cause
+  }
+}
+
+/**
  * Refresh this profile's slice of the collaboration plane.
  *
  * Throws only when a configured, signed-in profile could not be refreshed —
@@ -181,7 +204,7 @@ export async function refreshCollabPlane(
   // before the server existed carries a derived id, and every row the pulls
   // below write would otherwise land under a different person. Reconciling
   // FIRST is what makes those rows, and "assigned to me", line up.
-  const identity = await client.identity(binding.orgId)
+  const identity = await forgettingRefusedOrg(binding.orgId, () => client.identity(binding.orgId))
   let reconciledFrom: string | undefined
   if (binding.userId && identity.userId !== binding.userId) {
     const token = await readToken(localAccountId)
@@ -203,10 +226,12 @@ export async function refreshCollabPlane(
     })
   }
 
-  const memberships = await pullCollabMemberships(
-    client,
-    { orgId: binding.orgId },
-    ...(deps.now ? [{ now: deps.now }] : [])
+  const memberships = await forgettingRefusedOrg(binding.orgId, () =>
+    pullCollabMemberships(
+      client,
+      { orgId: binding.orgId },
+      ...(deps.now ? [{ now: deps.now }] : [])
+    )
   )
   // Workspaces second: their rosters write OTHER people into the projection,
   // and doing that before this caller's own memberships are settled would let
@@ -215,7 +240,7 @@ export async function refreshCollabPlane(
   const workspaces = legs.has("workspaces")
     ? await pullCollabWorkspaces(
         client,
-        { orgId: binding.orgId },
+        { orgId: binding.orgId, callerId: memberships.userId },
         ...(deps.now ? [{ now: deps.now }] : [])
       )
     : { members: 0 }

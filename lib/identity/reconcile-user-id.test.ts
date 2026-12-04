@@ -215,8 +215,8 @@ describe("reconcileUserId", () => {
     expect(await db.users.get(CANONICAL)).toMatchObject({ displayName: "Ada" })
     expect(await getOrgMembership(ORG, LEGACY)).toBeUndefined()
     expect(await getOrgMembership(ORG, CANONICAL)).toMatchObject({ role: "member" })
-    expect(await getWorkspaceMembership("proj-1", LEGACY)).toBeUndefined()
-    expect(await getWorkspaceMembership("proj-1", CANONICAL)).toMatchObject({ role: "viewer" })
+    expect(await getWorkspaceMembership(ORG, "proj-1", LEGACY)).toBeUndefined()
+    expect(await getWorkspaceMembership(ORG, "proj-1", CANONICAL)).toMatchObject({ role: "viewer" })
     expect(await listExternalIdentities(LEGACY)).toEqual([])
     expect((await listExternalIdentities(CANONICAL)).map((row) => row.subject)).toEqual(["sub"])
 

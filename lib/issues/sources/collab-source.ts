@@ -30,6 +30,8 @@ import { statusCategoryOf } from "@/types/issues"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 
+import { readCurrentCollabOrgId } from "@/lib/collab/runtime-client"
+import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import { narrowCollabActor, readCollabSelf, type CollabSelf } from "@/lib/issues/collab-actor"
 import { observeIssueList } from "./live"
 import { getIssueSourceRegistry, type IssueSourceRegistry } from "./registry"
@@ -96,11 +98,23 @@ export function toUnifiedCollabIssue(row: CollabIssueMirrorRow): UnifiedIssueIte
   }
 }
 
-async function listCollabMirrorIssues(query: IssueSourceQuery): Promise<UnifiedIssueItem[]> {
+/**
+ * The shared rows of one workspace in one org. Dexie reads only, so it can run
+ * as a live query.
+ */
+async function listOrgMirrorIssues(
+  query: IssueSourceQuery,
+  orgId: string | null
+): Promise<UnifiedIssueItem[]> {
   // `projectId` is the workspace, and the mirror stores the server's
   // `workspaceId` — the same id space (ADR-0149 §1 kept `projectId` as the
-  // workspace key rather than renaming it).
+  // workspace key rather than renaming it). The server keys a workspace by
+  // `(org_id, id)`, so the board shows the current collaboration org's rows
+  // for it, never another org's workspace that happens to share the id (F25).
+  // Without a collaboration org there is no shared row to show.
+  if (!orgId) return []
   const rows = await listCollabIssues({
+    orgId,
     workspaceId: query.projectId,
     ...(query.issueProjectId ? { issueProjectId: query.issueProjectId } : {}),
   })
@@ -110,22 +124,57 @@ async function listCollabMirrorIssues(query: IssueSourceQuery): Promise<UnifiedI
 export interface CollabIssueSourceDeps {
   /** Who "Me" is, read only when an assignee needs it. */
   readSelf: () => Promise<CollabSelf | null>
+  /** The current collaboration org, or `null` when there is none. */
+  readOrgId?: () => Promise<string | null>
+  /** Calls `listener` when the collaboration org may have changed; returns its disposer. */
+  subscribeScope?: (listener: () => void) => () => void
 }
 
 /**
- * The source, with its one outside read injectable. `collabIssueSource` below
+ * The source, with its outside reads injectable. `collabIssueSource` below
  * is the instance the tracker registers.
  */
 export function createCollabIssueSource(
   deps: CollabIssueSourceDeps = { readSelf: () => readCollabSelf() }
 ): IssueSourceAdapter {
+  const readOrgId = deps.readOrgId ?? (() => readCurrentCollabOrgId())
+  const subscribeScope = deps.subscribeScope ?? subscribeCollabScopeChanged
   return {
     kind: "collab",
     label: "Shared",
-    list: listCollabMirrorIssues,
+    list: async (query) => listOrgMirrorIssues(query, await readOrgId()),
     // A pull writes the mirror, so a shared issue another member filed or moved
-    // appears without anyone touching a local row.
-    subscribe: (query, observer) => observeIssueList(() => listCollabMirrorIssues(query), observer),
+    // appears without anyone touching a local row. The org is read outside the
+    // live query (it is not a Dexie read, so a live query could not follow it)
+    // and an org switch starts a fresh live read for the new org.
+    subscribe: (query, observer) => {
+      let closed = false
+      let generation = 0
+      let stopLive: (() => void) | null = null
+      const follow = () => {
+        const mine = ++generation
+        stopLive?.()
+        stopLive = null
+        readOrgId().then(
+          (orgId) => {
+            if (closed || mine !== generation) return
+            stopLive = observeIssueList(() => listOrgMirrorIssues(query, orgId), observer)
+          },
+          (error: unknown) => {
+            if (!closed && mine === generation) observer.error(error)
+          }
+        )
+      }
+      follow()
+      const stopScope = subscribeScope(follow)
+      return () => {
+        if (closed) return
+        closed = true
+        stopLive?.()
+        stopLive = null
+        stopScope()
+      }
+    },
     async mutate(sourceId, action) {
       const row = await getCollabIssue(sourceId)
       if (!row || !Number.isSafeInteger(row.revision)) {

@@ -1,6 +1,7 @@
 /**
  * Row type for the collaboration-plane workspace mirror — Dexie
- * `collabWorkspaces`.
+ * `collabOrgWorkspaces`, keyed by `[orgId+id]` like the server's
+ * `(org_id, id)` (F25).
  *
  * Split from the CRUD module for the same reason
  * `collab-issue-mirror-types.ts` is: `lib/db/schema.ts` needs the type to

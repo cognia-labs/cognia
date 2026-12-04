@@ -56,7 +56,7 @@ describe("listCollabIssues", () => {
   })
 
   it("orders by board order, then by recency", async () => {
-    const rows = await listCollabIssues({ workspaceId: "proj-1" })
+    const rows = await listCollabIssues({ orgId: ORG, workspaceId: "proj-1" })
     expect(rows.map((r) => r.id)).toEqual(["iss_b", "iss_a"])
   })
 
@@ -77,7 +77,11 @@ describe("listCollabIssues", () => {
   })
 
   it("narrows to a delivery container", async () => {
-    const rows = await listCollabIssues({ workspaceId: "proj-1", issueProjectId: "cont-2" })
+    const rows = await listCollabIssues({
+      orgId: ORG,
+      workspaceId: "proj-1",
+      issueProjectId: "cont-2",
+    })
     expect(rows.map((r) => r.id)).toEqual(["iss_b"])
   })
 

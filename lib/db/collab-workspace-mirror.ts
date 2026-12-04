@@ -1,6 +1,14 @@
 /**
- * Collaboration-plane workspace mirror CRUD — Dexie table `collabWorkspaces`
- * (v197).
+ * Collaboration-plane workspace mirror CRUD — Dexie table `collabOrgWorkspaces`
+ * (v270; `collabWorkspaces` from v197 until it was re-keyed).
+ *
+ * # Keyed by org and workspace
+ *
+ * The server keys a workspace by `(org_id, id)`, and the id is the creator's
+ * local `projectId` (ADR-0149 §1), so two orgs can each hold a workspace with
+ * the same id while one person belongs to both. Every read here therefore
+ * names the org; a lookup by workspace id alone would answer with whichever
+ * org's row happened to be written last.
  *
  * A read-only cache of what `crates/cognia-collab-server` returns. ADR-0149 §6
  * makes the server authoritative; nothing here is a source of truth and nothing
@@ -20,17 +28,18 @@ export async function listCollabWorkspaces(orgId?: string): Promise<CollabWorksp
   const db = getDb()
   const rows =
     orgId === undefined
-      ? await db.collabWorkspaces.toArray()
-      : await db.collabWorkspaces.where("orgId").equals(orgId).toArray()
+      ? await db.collabOrgWorkspaces.toArray()
+      : await db.collabOrgWorkspaces.where("orgId").equals(orgId).toArray()
   return rows.sort(
     (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id)
   )
 }
 
 export async function getCollabWorkspace(
+  orgId: string,
   id: string
 ): Promise<CollabWorkspaceMirrorRow | undefined> {
-  return getDb().collabWorkspaces.get(id)
+  return getDb().collabOrgWorkspaces.get([orgId, id])
 }
 
 /**
@@ -46,13 +55,14 @@ export async function replaceCollabWorkspaces(
   rows: readonly CollabWorkspaceMirrorRow[]
 ): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", db.collabWorkspaces, async () => {
-    const stale = await db.collabWorkspaces.where("orgId").equals(orgId).primaryKeys()
-    if (stale.length > 0) await db.collabWorkspaces.bulkDelete(stale)
-    if (rows.length > 0) await db.collabWorkspaces.bulkPut([...rows])
+  await db.transaction("rw", db.collabOrgWorkspaces, async () => {
+    const stale = await db.collabOrgWorkspaces.where("orgId").equals(orgId).primaryKeys()
+    if (stale.length > 0) await db.collabOrgWorkspaces.bulkDelete(stale)
+    if (rows.length > 0) await db.collabOrgWorkspaces.bulkPut([...rows])
   })
 }
 
-export async function clearCollabWorkspaces(): Promise<void> {
-  await getDb().collabWorkspaces.clear()
+/** Forget one workspace the server refused to show this person (F35). */
+export async function removeCollabWorkspace(orgId: string, id: string): Promise<void> {
+  await getDb().collabOrgWorkspaces.delete([orgId, id])
 }

@@ -19,6 +19,11 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
+let mockOrgId: string | null | undefined = "org_acme"
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({
+  useCurrentCollabOrgId: () => mockOrgId,
+}))
+
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { putOrgMembership, replaceWorkspaceRoster } from "@/lib/db/identity"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
@@ -31,6 +36,7 @@ const WORKSPACE = "proj_1"
 
 describe("WorkspaceMembers", () => {
   beforeEach(async () => {
+    mockOrgId = ORG
     await getDb().delete()
     __resetDbForTesting()
   })
@@ -93,6 +99,25 @@ describe("WorkspaceMembers", () => {
     expect(await screen.findByTestId("workspace-member-guest-usr_cleo")).toBeInTheDocument()
     // And the org member carries no guest badge.
     expect(screen.queryByTestId("workspace-member-guest-usr_ada")).not.toBeInTheDocument()
+  })
+
+  it("shows the current org's roster for a workspace id another org also holds (F25)", async () => {
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true }],
+      now: 1,
+    })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: "org_other",
+      members: [{ userId: "usr_zed", displayName: "Zed", role: "member", orgMember: true }],
+      now: 1,
+    })
+
+    render(<WorkspaceMembers workspaceId={WORKSPACE} />)
+    expect(await screen.findByTestId("workspace-member-usr_ada")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-member-usr_zed")).not.toBeInTheDocument()
   })
 
   it("shows the raw id for somebody the projection has no name for", async () => {
@@ -194,6 +219,8 @@ describe("WorkspaceMembers", () => {
   /**
    * The controls belong to a maintainer. They never appear on the reader's
    * own row, and offboarding is an org power that needs an org seat to take.
+   * An admin reaches plain members only, so it gets no org-role picker: the
+   * only role it may give a member is the one they already hold (F23).
    */
   it("gives a maintainer role, remove and offboard controls on everybody but themselves", async () => {
     await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
@@ -258,7 +285,7 @@ describe("WorkspaceMembers", () => {
     expect(row).toHaveClass("flex-wrap")
     const controls = screen.getByTestId("workspace-member-role-usr_cleo").parentElement!
     expect(controls).toHaveClass("ml-auto", "shrink-0")
-    expect(controls).toContainElement(screen.getByTestId("workspace-member-org-role-usr_cleo"))
+    expect(screen.queryByTestId("workspace-member-org-role-usr_cleo")).not.toBeInTheDocument()
     expect(controls).toContainElement(screen.getByTestId("workspace-member-remove-usr_cleo"))
     expect(controls).toContainElement(screen.getByTestId("workspace-member-offboard-usr_cleo"))
     expect(within(row).getByText("Cleo")).toHaveClass("min-w-24")
@@ -369,6 +396,78 @@ describe("WorkspaceMembers", () => {
       })
     )
     expect(toast.success).toHaveBeenCalledWith("toast.orgRoleChanged")
+  })
+
+  /** `org.admins.manage` is the owner's: an admin never touches an admin or owner (F23). */
+  it("gives an admin no org controls on another admin's or an owner's row", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await putOrgMembership({ orgId: ORG, userId: "usr_bo", role: "admin", now: 1 })
+    await putOrgMembership({ orgId: ORG, userId: "usr_oz", role: "owner", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        { userId: "usr_bo", displayName: "Bo", role: "member", orgMember: true },
+        { userId: "usr_oz", displayName: "Oz", role: "member", orgMember: true },
+      ],
+      now: 1,
+    })
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({})} />)
+
+    // The workspace seat is still theirs to manage: an admin traverses it.
+    expect(await screen.findByTestId("workspace-member-role-usr_bo")).toBeInTheDocument()
+    for (const userId of ["usr_bo", "usr_oz"]) {
+      expect(screen.queryByTestId(`workspace-member-org-role-${userId}`)).not.toBeInTheDocument()
+      expect(screen.queryByTestId(`workspace-member-offboard-${userId}`)).not.toBeInTheDocument()
+    }
+  })
+
+  /** Only an org manager traversing into the workspace makes or unmakes a maintainer (F23). */
+  it("lets a maintainer who is a plain org member manage seats below maintainer only", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "member", now: 1 })
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
+        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        { userId: "usr_max", displayName: "Max", role: "maintainer", orgMember: true },
+      ],
+      now: 1,
+    })
+    const user = userEvent.setup()
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({})} />)
+
+    await user.click(await screen.findByTestId("workspace-member-role-usr_cleo"))
+    expect(await screen.findByRole("option", { name: "role.viewer" })).toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "role.maintainer" })).not.toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    expect(screen.getByTestId("workspace-member-remove-usr_cleo")).toBeInTheDocument()
+    // Another maintainer is out of reach, and so are org roles.
+    expect(screen.queryByTestId("workspace-member-role-usr_max")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-member-remove-usr_max")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-member-org-role-usr_cleo")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-member-offboard-usr_cleo")).not.toBeInTheDocument()
+  })
+
+  /** `workspace.members.manage` has `guestAllowed: false`: the seat alone is not enough (F23). */
+  it("gives a guest holding a maintainer seat no member controls", async () => {
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [
+        { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: false },
+        { userId: "usr_cleo", displayName: "Cleo", role: "viewer", orgMember: true },
+      ],
+      now: 1,
+    })
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({})} />)
+    await screen.findByTestId("workspace-member-usr_cleo")
+    const invite = screen.getByTestId("workspace-members-invite")
+    await waitFor(() => expect(invite).toHaveAttribute("title", "unavailable.not-permitted"))
+    expect(screen.queryByTestId("workspace-member-role-usr_cleo")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-member-remove-usr_cleo")).not.toBeInTheDocument()
   })
 
   /**

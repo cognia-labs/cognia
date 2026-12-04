@@ -16,6 +16,7 @@ jest.mock("@/lib/issues/service", () => ({
 jest.mock("@/lib/db/issue-projects", () => ({
   listTakenProjectKeys: (...a: unknown[]) => mockListTakenProjectKeys(...a),
 }))
+jest.mock("@/hooks/collab/use-current-collab-org", () => ({ useCurrentCollabOrgId: () => "org-1" }))
 jest.mock("@/lib/db/collab-workspace-mirror", () => ({
   getCollabWorkspace: (...a: unknown[]) => mockGetCollabWorkspace(...a),
 }))

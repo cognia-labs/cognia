@@ -17,9 +17,14 @@
 import type { CollabIssueMirrorRow } from "./collab-issue-mirror-types"
 import { getDb } from "./schema"
 
-export interface ListCollabIssuesQuery {
-  orgId?: string
-  workspaceId?: string
+/**
+ * Which issues to read. A workspace is always named with its org: the server
+ * keys a workspace by `(org_id, id)`, so a workspace id alone can name two
+ * workspaces in two orgs (F25).
+ */
+export type ListCollabIssuesQuery = (
+  { orgId?: string; workspaceId?: undefined } | { orgId: string; workspaceId: string }
+) & {
   issueProjectId?: string
 }
 
@@ -32,7 +37,10 @@ export async function listCollabIssues(
   // same shape `listIssues` uses, so the two read paths stay recognisable.
   let rows: CollabIssueMirrorRow[]
   if (query.workspaceId !== undefined) {
-    rows = await db.collabIssues.where("workspaceId").equals(query.workspaceId).toArray()
+    rows = await db.collabIssues
+      .where("[orgId+workspaceId]")
+      .equals([query.orgId, query.workspaceId])
+      .toArray()
   } else if (query.orgId !== undefined) {
     rows = await db.collabIssues.where("orgId").equals(query.orgId).toArray()
   } else {

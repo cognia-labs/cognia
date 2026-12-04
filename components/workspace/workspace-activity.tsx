@@ -17,6 +17,12 @@
  * Opening the tab never blocks, and an unreachable server degrades to
  * stale-but-visible rather than empty.
  *
+ * # Scoped to the current org
+ *
+ * The server keys a workspace by `(org_id, id)`, and the same workspace id can
+ * exist in two orgs, so the panel reads the current collaboration org's rows
+ * only (F25).
+ *
  * # What is deliberately not here
  *
  * A plan's steps. The mirror holds headers only (see
@@ -34,6 +40,7 @@ import { CollabRefreshStaleBadge } from "@/components/issues/collab-refresh-stal
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { listCollabPlans } from "@/lib/db/collab-plan-mirror"
 import type { CollabPlanMirrorRow } from "@/lib/db/collab-plan-mirror-types"
 import { listCollabRuns } from "@/lib/db/collab-run-mirror"
@@ -50,20 +57,28 @@ import { PLAN_STATUS_VARIANT, RUN_STATUS_VARIANT } from "./workspace-activity-ca
 export function WorkspaceActivity({ workspaceId }: { workspaceId: string | null }) {
   const t = useTranslations("workspace.activity")
 
-  const plansQuery = useLiveQuery<CollabPlanMirrorRow[]>(
+  // `undefined` while the binding is read; `null` when there is no org, which
+  // means there is no shared work to show.
+  const orgId = useCurrentCollabOrgId()
+
+  const plansQuery = useLiveQuery<CollabPlanMirrorRow[] | undefined>(
     () =>
-      typeof window === "undefined" || !workspaceId
-        ? Promise.resolve([])
-        : listCollabPlans({ workspaceId }),
-    [workspaceId]
+      orgId === undefined
+        ? Promise.resolve(undefined)
+        : typeof window === "undefined" || !workspaceId || !orgId
+          ? Promise.resolve([])
+          : listCollabPlans({ orgId, workspaceId }),
+    [orgId, workspaceId]
   )
 
-  const runsQuery = useLiveQuery<CollabRunMirrorRow[]>(
+  const runsQuery = useLiveQuery<CollabRunMirrorRow[] | undefined>(
     () =>
-      typeof window === "undefined" || !workspaceId
-        ? Promise.resolve([])
-        : listCollabRuns({ workspaceId }),
-    [workspaceId]
+      orgId === undefined
+        ? Promise.resolve(undefined)
+        : typeof window === "undefined" || !workspaceId || !orgId
+          ? Promise.resolve([])
+          : listCollabRuns({ orgId, workspaceId }),
+    [orgId, workspaceId]
   )
 
   if (!workspaceId) return null
