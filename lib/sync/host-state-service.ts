@@ -90,6 +90,7 @@ import {
 import { subscribeRemoteChanges } from "@/lib/account-sync/data/remote-changes"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
+import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-title"
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
@@ -2475,7 +2476,9 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
           ? error.rejection
           : error instanceof SessionHandoffLockedError
             ? { code: error.code, message: "The session is read-only during a handoff." }
-            : null
+            : error instanceof WorkspaceRemovalInProgressError
+              ? { code: error.code, message: "The session's workspace is being removed." }
+              : null
       if (!rejection) throw error
       loggers.sync.warn("[host-state] session move refused at commit", {
         sessionId: action.sessionId,

@@ -6,6 +6,7 @@ import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-sess
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import {
   acceptThreadHandoff,
   abortThreadHandoff,
@@ -114,6 +115,18 @@ describe("thread handoff ownership protocol", () => {
       handoffLock: { ticketId: "other", state: "frozen", targetHostRef: "other", at: 1 },
     })
     await expect(offerThreadHandoff(ticket())).rejects.toThrow("source_already_locked")
+    // A conversation whose workspace is being removed is not frozen (F27).
+    await getDb().sessions.update("session-source", {
+      handoffLock: undefined,
+      projectId: "p-removing",
+    })
+    const release = fenceWorkspaceForRemoval("p-removing")
+    try {
+      await expect(offerThreadHandoff(ticket())).rejects.toThrow("source_workspace_removing")
+    } finally {
+      release()
+    }
+    expect((await getDb().sessions.get("session-source"))?.handoffLock).toBeUndefined()
   })
 
   it("reports missing protocol, workspace, provider and model, and cannot fake native continuation without a seed", () => {

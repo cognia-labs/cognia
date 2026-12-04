@@ -5,6 +5,7 @@ import type { Project } from "@/types"
 import type { HostStateTurnStatus } from "@cognia/agent-config-types/host-state"
 import type { MoveSessionRefusal } from "@/lib/chat/move-session-workspace"
 import { getExecutionBroker } from "@/lib/execution/broker"
+import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import { useProjectStore } from "@/stores/project/project-store"
 import {
   hostSessionMoveRejection,
@@ -85,6 +86,19 @@ describe("planHostSessionMove", () => {
       ok: false,
       reason: "unknown-workspace",
     })
+  })
+
+  it("treats a destination whose removal is running as unknown (F27)", async () => {
+    const target = "p-b"
+    const release = fenceWorkspaceForRemoval(target)
+    try {
+      await expect(planHostSessionMove(db, input({ projectId: target }))).resolves.toEqual({
+        ok: false,
+        reason: "unknown-workspace",
+      })
+    } finally {
+      release()
+    }
   })
 
   it("refuses what the shared planner refuses", async () => {

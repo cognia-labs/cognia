@@ -27,10 +27,12 @@ import {
   type MoveSessionRefusal,
 } from "@/lib/chat/move-session-workspace"
 import { enqueueHostStateIntentIfAvailable } from "@/lib/db/mobile-outbound-queue"
+import { restampSessionOwnedRows } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
 import { updateSession } from "@/lib/db/sessions"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { useProjectStore } from "@/stores/project/project-store"
+import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 
 export type MovableSession = Pick<
   ChatSession,
@@ -67,7 +69,10 @@ async function planOnThisDevice(
   const plan = planSessionMove({
     session,
     folder,
-    target: store.projects.find((project) => project.id === targetId) ?? null,
+    // A workspace whose removal is running takes nothing in (F27).
+    target: isWorkspaceBeingRemoved(targetId)
+      ? null
+      : (store.projects.find((project) => project.id === targetId) ?? null),
     // The broker rather than the store slice: a conversation with no open
     // pane keeps streaming into Dexie, so a store-only check would call a
     // running background turn idle and let the move land underneath it.
@@ -77,7 +82,12 @@ async function planOnThisDevice(
   return { plan, store }
 }
 
-/** The three writes a move is: the row, its rebuilt context, and both rosters. */
+/**
+ * The writes a move is: the row, its rebuilt context, the conversation's own
+ * rows (messages, goals, plans, artifacts…) re-stamped with the new workspace
+ * so workspace-scoped reads and a later delete of the old workspace follow it
+ * (F10), and both rosters.
+ */
 async function writePlannedMove(
   sessionId: string,
   plan: Extract<MoveSessionPlan, { ok: true }>,
@@ -89,6 +99,7 @@ async function writePlannedMove(
     // A folder of the old workspace cannot hold it any more.
     ...(plan.clearFolder ? { folderId: undefined } : {}),
   })
+  await restampSessionOwnedRows(sessionId, plan.projectId)
   if (plan.previousProjectId) store.removeSessionFromProject(plan.previousProjectId, sessionId)
   store.addSessionToProject(plan.projectId, sessionId)
 }

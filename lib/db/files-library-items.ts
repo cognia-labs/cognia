@@ -553,40 +553,75 @@ export async function reconcileLibraryPins(
 }
 
 /**
- * Project "delete data" cascade: the project's Files items, pins and
- * Files-owned bytes go. `sessionIds` also catches items kept from one of the
- * project's conversations before a project id was stamped on them.
+ * The tables {@link deleteLibraryItemsForProjectInTransaction} touches, for the
+ * caller that opens the transaction (the workspace cascade in
+ * `lib/db/project-scope.ts`).
  */
-export async function deleteLibraryItemsForProject(
+export function libraryProjectCascadeTables(db: Db) {
+  return [db.libraryItems, db.messageMediaRefs, db.sessions]
+}
+
+/**
+ * Project "delete data" cascade: the project's Files items and their pins go,
+ * inside the caller's transaction (it must hold
+ * {@link libraryProjectCascadeTables}), so the workspace's conversations and
+ * the items kept from them leave together or not at all.
+ *
+ * Ownership follows the conversation, not the label (F10). An item stamped
+ * with the workspace whose origin conversation now lives in another workspace
+ * belongs there: it is relabeled instead of deleted, and one whose
+ * conversation names no workspace is left alone. An item kept from one of the
+ * workspace's own conversations (`sessionIds`) goes whatever workspace it was
+ * stamped with, and so does a stamped item whose conversation is gone.
+ *
+ * Returns the media hashes whose pins were dropped; the caller collects the
+ * unreferenced ones once the transaction commits.
+ */
+export async function deleteLibraryItemsForProjectInTransaction(
+  db: Db,
   projectId: string,
   sessionIds: readonly string[] = []
-): Promise<number> {
-  const db = getDb()
-  const outcome = await db.transaction("rw", db.libraryItems, db.messageMediaRefs, async () => {
-    const byKey = new Map<string, LibraryItemRow>()
-    for (const row of await db.libraryItems.where("projectId").equals(projectId).toArray()) {
+): Promise<{ count: number; released: string[] }> {
+  const own = new Set(sessionIds)
+  const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  const originIds = [
+    ...new Set(
+      labeled.flatMap((row) =>
+        row.originSessionId && !own.has(row.originSessionId) ? [row.originSessionId] : []
+      )
+    ),
+  ]
+  const holders = new Map(
+    (await db.sessions.bulkGet(originIds)).flatMap((session) =>
+      session ? [[session.id, session.projectId] as const] : []
+    )
+  )
+  const byKey = new Map<string, LibraryItemRow>()
+  for (const row of labeled) {
+    const origin = row.originSessionId
+    if (!origin || own.has(origin) || !holders.has(origin)) {
+      byKey.set(row.key, row)
+      continue
+    }
+    const owner = holders.get(origin)
+    if (owner && owner !== projectId) await db.libraryItems.update(row.key, { projectId: owner })
+  }
+  if (own.size > 0) {
+    for (const row of await db.libraryItems
+      .where("originSessionId")
+      .anyOf([...own])
+      .toArray()) {
       byKey.set(row.key, row)
     }
-    if (sessionIds.length > 0) {
-      const fromSessions = await db.libraryItems
-        .where("originSessionId")
-        .anyOf([...sessionIds])
-        .toArray()
-      for (const row of fromSessions) byKey.set(row.key, row)
-    }
-    const rows = [...byKey.values()]
-    const owners = rows.map((row) => libraryPinOwner(row.key))
-    const refs = owners.length
-      ? await db.messageMediaRefs.where("messageId").anyOf(owners).toArray()
-      : []
-    for (const ref of refs) await db.messageMediaRefs.delete([ref.messageId, ref.hash])
-    await db.libraryItems.bulkDelete(rows.map((row) => row.key))
-    return { count: rows.length, released: refs.map((ref) => ref.hash) }
-  })
-  if (outcome.released.length > 0) {
-    await collectUnreferencedMessageMedia(outcome.released, { graceMs: 0 })
   }
-  return outcome.count
+  const rows = [...byKey.values()]
+  const owners = rows.map((row) => libraryPinOwner(row.key))
+  const refs = owners.length
+    ? await db.messageMediaRefs.where("messageId").anyOf(owners).toArray()
+    : []
+  for (const ref of refs) await db.messageMediaRefs.delete([ref.messageId, ref.hash])
+  await db.libraryItems.bulkDelete(rows.map((row) => row.key))
+  return { count: rows.length, released: refs.map((ref) => ref.hash) }
 }
 
 /** Full wipe ("clear all data"): all Files tables and every `library:` ref row. */

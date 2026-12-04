@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
+import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import { invalidateTranscriptRuntime } from "@/lib/chat/transcript/revision-events"
 
 jest.mock("@/lib/chat/transcript/revision-events", () => ({
@@ -1504,6 +1505,31 @@ describe("HostState durable store", () => {
       })
       // A folder of the old workspace cannot hold it in the new one.
       expect(row?.folderId).toBeUndefined()
+    })
+
+    it("re-stamps the conversation's own rows in the same commit (F10)", async () => {
+      await acquireWritableLease()
+      await getDb().messages.put({
+        id: "moved-message",
+        sessionId: "session-1",
+        projectId: "p-a",
+        role: "user",
+        content: "x",
+        createdAt: 1,
+      } as never)
+      await commitHostStateAction({ action: moveAction("p-b"), now: 900 })
+      expect((await getDb().messages.get("moved-message"))?.projectId).toBe("p-b")
+    })
+
+    it("refuses moving a conversation out of a workspace whose removal is running", async () => {
+      const release = fenceWorkspaceForRemoval("p-a")
+      try {
+        await expect(validateHostStateBusinessAction(moveAction("p-b"))).resolves.toMatchObject({
+          code: "workspace_removal_in_progress",
+        })
+      } finally {
+        release()
+      }
     })
 
     it("keeps a folder that belongs to no workspace", async () => {

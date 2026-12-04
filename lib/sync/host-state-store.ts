@@ -38,6 +38,7 @@ import { instantSessionTitle } from "@/lib/chat/placeholder-title"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { stampOrganizationalWrite } from "@/lib/db/session-row-stamps"
+import { restampSessionOwnedRows, sessionOwnedRowTables } from "@/lib/db/project-scope"
 import {
   folderWriteTables,
   writeFolderCreate,
@@ -51,6 +52,7 @@ import {
   type SessionWriteOperation,
 } from "@/lib/chat/session-write-guard"
 import { hostSessionMoveRejection, planHostSessionMove } from "./host-state-session-move"
+import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
   hostStateBranchRejection,
   planEditBranch,
@@ -682,8 +684,10 @@ export async function commitHostStateAction(
       db.agentCanonicalSessions,
       db.threadHandoffTickets,
       // A `session.workspace` move re-plans against the destination workspace
-      // inside this transaction (and the session's folder, already below).
+      // inside this transaction (and the session's folder, already below),
+      // and re-stamps the conversation's own rows with it.
       db.projects,
+      ...sessionOwnedRowTables(db),
       // The folder intents write `sessionFolders`, unfile member sessions and
       // tombstone a deleted folder, all inside this ledger transaction.
       ...folderWriteTables(db),
@@ -1118,6 +1122,9 @@ export async function validateHostStateBusinessAction(
     } catch (error) {
       if (error instanceof SessionHandoffLockedError) {
         return { code: error.code, message: "The session is read-only during a handoff." }
+      }
+      if (error instanceof WorkspaceRemovalInProgressError) {
+        return { code: error.code, message: "The session's workspace is being removed." }
       }
       throw error
     }
@@ -1746,6 +1753,9 @@ async function persistBusinessProjection(
         ...(plan.clearFolder ? { folderId: undefined } : {}),
         updatedAt: now,
       })
+      // The conversation's messages, goals, plans and artifacts follow it, so
+      // deleting the workspace it left later keeps them (F10).
+      await restampSessionOwnedRows(action.sessionId, plan.projectId, now, db)
       return
     }
     // The write the desktop picker makes through `updateSession`

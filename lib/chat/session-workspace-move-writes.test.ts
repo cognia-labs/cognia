@@ -6,6 +6,11 @@ import type { Project } from "@/types"
 const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => updateSession(...a) }))
 
+const restamp = jest.fn(async (..._a: unknown[]) => undefined)
+jest.mock("@/lib/db/project-scope", () => ({
+  restampSessionOwnedRows: (...a: unknown[]) => restamp(...a),
+}))
+
 // null = no Host takes the session (unpaired, or the Host has no snapshot yet).
 const enqueue = jest.fn(async (..._a: unknown[]): Promise<unknown> => null)
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
@@ -22,6 +27,7 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 
 import { getExecutionBroker } from "@/lib/execution/broker"
+import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import { useProjectStore } from "@/stores/project/project-store"
 import {
   moveSessionWorkspaceLocally,
@@ -62,6 +68,7 @@ beforeEach(() => {
   sessionRows.clear()
   folderRows.clear()
   updateSession.mockReset().mockResolvedValue(undefined)
+  restamp.mockReset().mockResolvedValue(undefined)
   enqueue.mockReset().mockResolvedValue(null)
 })
 
@@ -87,6 +94,21 @@ describe("moveSessionWorkspaceRouted", () => {
     expect("folderId" in patch).toBe(true)
     expect(patch.folderId).toBeUndefined()
     expect(rosters()).toEqual({ "project-a": [], "project-b": ["s1"] })
+    // The conversation's own rows follow it, so deleting the workspace it
+    // left keeps its history (F10).
+    expect(restamp).toHaveBeenCalledWith("s1", "project-b")
+  })
+
+  it("refuses a destination whose removal is running (F27)", async () => {
+    seed()
+    const release = fenceWorkspaceForRemoval("project-b")
+    try {
+      const result = await moveSessionWorkspaceRouted(session, "project-b")
+      expect(result).toEqual({ status: "refused", reason: "unknown-workspace" })
+      expect(updateSession).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
   })
 
   it("hands the move to the Host and writes nothing on a paired client", async () => {
@@ -102,6 +124,7 @@ describe("moveSessionWorkspaceRouted", () => {
       action: { kind: "session.workspace", projectId: "project-b" },
     })
     expect(updateSession).not.toHaveBeenCalled()
+    expect(restamp).not.toHaveBeenCalled()
     expect(rosters()).toEqual({ "project-a": ["s1"], "project-b": [] })
   })
 

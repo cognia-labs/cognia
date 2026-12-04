@@ -32,6 +32,8 @@ import {
   ensureDefaultProject,
   resolveScopeProjectId,
   resolveSessionProjectId,
+  restampSessionOwnedRows,
+  retryProjectCleanup,
   scopedWhere,
   DEFAULT_PROJECT_ID,
 } from "./project-scope"
@@ -545,7 +547,7 @@ describe("project-scope helper", () => {
       expect(await db.messageMedia.count()).toBe(4)
     })
 
-    it("does not report a committed project cascade as failed when media GC fails", async () => {
+    it("reports media GC failure as residue instead of failing a committed cascade", async () => {
       await seedProjectMedia()
       const db = getDb()
       const failDelete = () => {
@@ -554,7 +556,7 @@ describe("project-scope helper", () => {
       db.messageMedia.hook("deleting", failDelete)
       const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => {})
       try {
-        await expect(deleteProjectCascade("A")).resolves.toBeUndefined()
+        await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: ["media"] })
         expect(warn).toHaveBeenCalledWith("project media cleanup failed", {
           projectId: "A",
           error: "Error: media unavailable",
@@ -754,7 +756,7 @@ describe("project-scope helper", () => {
     }, 30000)
 
     it("is a no-op for a project with no data", async () => {
-      await expect(deleteProjectCascade("empty")).resolves.toBeUndefined()
+      await expect(deleteProjectCascade("empty")).resolves.toEqual({ residue: [] })
     }, 30000)
 
     it("purges durable AgentTeam runs, environments, children, and orphaned content", async () => {
@@ -863,7 +865,7 @@ describe("project-scope helper", () => {
       expect(mockDropCollection).toHaveBeenCalledWith("A")
     }, 30000)
 
-    it("does not throw when the remote collection drop fails", async () => {
+    it("reports a failed remote collection drop as residue, and a retry finishes it", async () => {
       mockDropCollection.mockRejectedValueOnce(new Error("remote down"))
       const db = getDb()
       await db.projectChunks.put({
@@ -883,11 +885,156 @@ describe("project-scope helper", () => {
         contentHash: "h",
         createdAt: 1,
       } as never)
-      await expect(deleteProjectCascade("A")).resolves.toBeUndefined()
+      await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: ["vectors"] })
       // Local rows are still dropped despite the remote failure.
       expect(await db.projectChunks.get("pc")).toBeUndefined()
+      mockDropCollection.mockClear()
+      await expect(retryProjectCleanup("A", ["vectors"])).resolves.toEqual([])
+      expect(mockDropCollection).toHaveBeenCalledWith("A")
+      mockDropCollection.mockRejectedValueOnce(new Error("still down"))
+      await expect(retryProjectCleanup("A", ["vectors"])).resolves.toEqual(["vectors"])
+    }, 30000)
+
+    it("keeps the history of a conversation moved out before deleting its old workspace (F10)", async () => {
+      const db = getDb()
+      // A conversation that started in A and was moved to B by a move that
+      // only rewrote the session row: its rows still say A.
+      await db.sessions.bulkPut([
+        { id: "moved", title: "moved", projectId: "B", createdAt: 1, updatedAt: 1 },
+        { id: "stays", title: "stays", projectId: "A", createdAt: 1, updatedAt: 1 },
+      ] as never)
+      await db.messages.bulkPut([
+        {
+          id: "m-moved",
+          sessionId: "moved",
+          projectId: "A",
+          role: "user",
+          content: "x",
+          createdAt: 1,
+        },
+        {
+          id: "m-stays",
+          sessionId: "stays",
+          projectId: "A",
+          role: "user",
+          content: "y",
+          createdAt: 1,
+        },
+        // A row of A's own conversation stamped elsewhere goes with A.
+        {
+          id: "m-stray",
+          sessionId: "stays",
+          projectId: "C",
+          role: "user",
+          content: "z",
+          createdAt: 2,
+        },
+        // A labeled row whose conversation is gone is A's to delete.
+        {
+          id: "m-orphan",
+          sessionId: "gone",
+          projectId: "A",
+          role: "user",
+          content: "o",
+          createdAt: 3,
+        },
+      ] as never)
+      await db.chatGoals.put({
+        id: "g-moved",
+        sessionId: "moved",
+        projectId: "A",
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await db.chatGoalEvents.put({
+        id: "ge",
+        goalId: "g-moved",
+        kind: "x",
+        ts: 1,
+        projectId: "A",
+      } as never)
+      await db.artifacts.put({
+        id: "a-moved",
+        sessionId: "moved",
+        projectId: "A",
+        type: "code",
+        updatedAt: 1,
+      } as never)
+
+      await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: [] })
+
+      expect((await db.messages.get("m-moved"))?.projectId).toBe("B")
+      expect((await db.chatGoals.get("g-moved"))?.projectId).toBe("B")
+      expect((await db.chatGoals.get("g-moved"))?.updatedAt).toBeGreaterThan(1)
+      expect(await db.chatGoalEvents.get("ge")).toBeDefined()
+      expect((await db.artifacts.get("a-moved"))?.projectId).toBe("B")
+      expect(await db.sessions.get("moved")).toBeDefined()
+      expect(await db.messages.get("m-stays")).toBeUndefined()
+      expect(await db.messages.get("m-stray")).toBeUndefined()
+      expect(await db.messages.get("m-orphan")).toBeUndefined()
+      // Only what was deleted is tombstoned for a paired device.
+      const tombstoned = (await db.syncTombstones.where("table").equals("messages").toArray()).map(
+        (row) => row.id
+      )
+      expect(tombstoned.sort()).toEqual(["m-orphan", "m-stays", "m-stray"])
+    }, 30000)
+
+    it("refuses to delete a conversation frozen for a handoff, leaving the workspace whole", async () => {
+      const db = getDb()
+      await db.sessions.put({
+        id: "locked",
+        title: "l",
+        projectId: "A",
+        createdAt: 1,
+        updatedAt: 1,
+        handoffLock: { ticketId: "t1", state: "frozen", at: 1 },
+      } as never)
+      await db.messages.put({
+        id: "ml",
+        sessionId: "locked",
+        projectId: "A",
+        role: "user",
+        content: "x",
+        createdAt: 1,
+      } as never)
+      await expect(deleteProjectCascade("A")).rejects.toThrow(/handoff/)
+      expect(await db.messages.get("ml")).toBeDefined()
     }, 30000)
   })
+
+  describe("restampSessionOwnedRows", () => {
+    it("re-labels a moved conversation's own rows and Files items, and nothing else", async () => {
+      const db = getDb()
+      await db.messages.bulkPut([
+        { id: "m1", sessionId: "s", projectId: "A", role: "user", content: "x", createdAt: 1 },
+        { id: "m2", sessionId: "other", projectId: "A", role: "user", content: "y", createdAt: 1 },
+      ] as never)
+      await db.agentPlans.put({
+        id: "p1",
+        sessionId: "s",
+        projectId: "A",
+        status: "draft",
+        createdAt: 1,
+        updatedAt: 5,
+      } as never)
+      await db.libraryItems.put({
+        key: "image:i1",
+        kind: "image",
+        sourceId: "i1",
+        originSessionId: "s",
+        projectId: "A",
+      } as never)
+
+      await restampSessionOwnedRows("s", "B", 100)
+
+      expect((await db.messages.get("m1"))?.projectId).toBe("B")
+      expect((await db.messages.get("m2"))?.projectId).toBe("A")
+      expect(await db.agentPlans.get("p1")).toMatchObject({ projectId: "B", updatedAt: 100 })
+      expect((await db.libraryItems.get("image:i1"))?.projectId).toBe("B")
+    })
+  })
+
   describe("detachProjectContents", () => {
     it("hands the rows to Default instead of destroying them", async () => {
       const db = getDb()
@@ -924,6 +1071,113 @@ describe("project-scope helper", () => {
       // failing forever against a workspace that is gone.
       expect(moved?.executionContext).toBeUndefined()
       expect(await db.sessions.count()).toBeGreaterThan(0)
+    })
+
+    it("stamps moved rows so a paired device with an old cursor learns the new owner (F14)", async () => {
+      const db = getDb()
+      await db.sessions.put({
+        id: "s1",
+        title: "t",
+        projectId: "project-a",
+        createdAt: 1,
+        updatedAt: 10,
+      } as never)
+      await db.chatGoals.put({
+        id: "g1",
+        sessionId: "s1",
+        projectId: "project-a",
+        status: "active",
+        createdAt: 1,
+        updatedAt: 10,
+      } as never)
+      await db.templateInstances.put({ id: "ti", projectId: "project-a", updatedAt: 10 } as never)
+
+      await detachProjectContents("project-a")
+
+      const session = await db.sessions.get("s1")
+      expect(session?.updatedAt).toBeGreaterThan(10)
+      // Recency order is pinned, so the move does not float the row to the top.
+      expect(session?.lastMessageAt).toBe(10)
+      expect((await db.chatGoals.get("g1"))?.updatedAt).toBeGreaterThan(10)
+      expect((await db.chatGoals.get("g1"))?.projectId).toBe(DEFAULT_PROJECT_ID)
+      expect((await db.templateInstances.get("ti"))?.updatedAt).toBeGreaterThan(10)
+    })
+
+    it("moves the workspace's folders after Default's own (F33)", async () => {
+      const db = getDb()
+      await ensureDefaultProject()
+      await db.sessionFolders.bulkPut([
+        {
+          id: "fd",
+          projectId: DEFAULT_PROJECT_ID,
+          name: "Mine",
+          order: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { id: "fa2", projectId: "project-a", name: "Second", order: 1, createdAt: 1, updatedAt: 1 },
+        { id: "fa1", projectId: "project-a", name: "First", order: 0, createdAt: 1, updatedAt: 1 },
+      ] as never)
+      await db.sessions.put({
+        id: "s1",
+        title: "t",
+        projectId: "project-a",
+        folderId: "fa1",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      await detachProjectContents("project-a")
+
+      const folders = await db.sessionFolders
+        .where("projectId")
+        .equals(DEFAULT_PROJECT_ID)
+        .sortBy("order")
+      expect(folders.map((folder) => [folder.id, folder.order])).toEqual([
+        ["fd", 0],
+        ["fa1", 1],
+        ["fa2", 2],
+      ])
+      expect(await db.sessionFolders.where("projectId").equals("project-a").count()).toBe(0)
+      // The moved conversation still names a folder that exists, in its workspace.
+      expect((await db.sessions.get("s1"))?.folderId).toBe("fa1")
+    })
+
+    it("sends rows of a conversation moved out earlier to where it lives, not to Default", async () => {
+      const db = getDb()
+      await db.sessions.put({
+        id: "moved",
+        title: "m",
+        projectId: "project-b",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await db.messages.put({
+        id: "mm",
+        sessionId: "moved",
+        projectId: "project-a",
+        role: "user",
+        content: "x",
+        createdAt: 1,
+      } as never)
+
+      await detachProjectContents("project-a")
+
+      expect((await db.messages.get("mm"))?.projectId).toBe("project-b")
+    })
+
+    it("refuses while a conversation of the workspace is frozen for a handoff", async () => {
+      const db = getDb()
+      await db.sessions.put({
+        id: "locked",
+        title: "l",
+        projectId: "project-a",
+        createdAt: 1,
+        updatedAt: 1,
+        handoffLock: { ticketId: "t1", state: "frozen", at: 1 },
+      } as never)
+      await expect(detachProjectContents("project-a")).rejects.toThrow(/handoff/)
+      expect((await db.sessions.get("locked"))?.projectId).toBe("project-a")
     })
 
     it("refuses to detach Default into itself", async () => {

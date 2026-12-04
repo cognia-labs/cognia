@@ -26,6 +26,7 @@ import {
   type MoveSessionPlan,
   type MoveSessionRefusal,
 } from "@/lib/chat/move-session-workspace"
+import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 import type { getDb } from "@/lib/db/schema"
 import { getExecutionBroker } from "@/lib/execution/broker"
 
@@ -81,7 +82,8 @@ export async function planHostSessionMove(
   return planSessionMove({
     session,
     folder: folder ?? null,
-    target: target && !target.isArchived ? target : null,
+    // Nor one whose removal is running here (F27).
+    target: target && !target.isArchived && !isWorkspaceBeingRemoved(target.id) ? target : null,
     running:
       getExecutionBroker().hasActiveSession(session.id) ||
       (input.turn !== undefined && TURN_IN_FLIGHT.has(input.turn)),

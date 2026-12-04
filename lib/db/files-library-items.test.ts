@@ -4,7 +4,8 @@ import { createDbTestFixture } from "./test-fixture"
 import {
   clearLibraryData,
   deleteLibraryItemRows,
-  deleteLibraryItemsForProject,
+  deleteLibraryItemsForProjectInTransaction,
+  libraryProjectCascadeTables,
   deleteOwnedLibraryItem,
   getLibraryItem,
   LibraryItemError,
@@ -336,10 +337,34 @@ describe("project cascade and full clear", () => {
       projectId: "p1",
     })
     await setLibraryItemFavorite({ kind: "artifact", sourceId: "a1", projectId: "p2" }, true)
-    await expect(deleteLibraryItemsForProject("p1")).resolves.toBe(2)
+    // s1 is one of p1's conversations.
+    const outcome = await db.transaction("rw", libraryProjectCascadeTables(db), () =>
+      deleteLibraryItemsForProjectInTransaction(db, "p1", ["s1"])
+    )
+    expect(outcome.count).toBe(2)
     expect((await listLibraryItems()).map((row) => row.key)).toEqual(["artifact:a1"])
     expect(await pins()).toEqual([])
-    expect(await db.messageMedia.get("h1")).toBeUndefined()
+    // The pins are released for the caller's post-commit media sweep.
+    expect(outcome.released).toContain("h1")
+  })
+
+  it("relabels an item whose origin conversation moved to another workspace", async () => {
+    const db = getDb()
+    await db.sessions.put({ id: "s-moved", projectId: "p3" } as never)
+    await setLibraryItemFavorite(
+      { kind: "artifact", sourceId: "moved", projectId: "p1", originSessionId: "s-moved" },
+      true
+    )
+    await setLibraryItemFavorite(
+      { kind: "artifact", sourceId: "own", projectId: "p2", originSessionId: "s-own" },
+      true
+    )
+    const outcome = await db.transaction("rw", libraryProjectCascadeTables(db), () =>
+      deleteLibraryItemsForProjectInTransaction(db, "p1", ["s-own"])
+    )
+    expect(outcome.count).toBe(1)
+    const rows = await listLibraryItems()
+    expect(rows.map((row) => [row.key, row.projectId])).toEqual([["artifact:moved", "p3"]])
   })
 
   it("clears all Files tables, collections, text segments and every library ref", async () => {

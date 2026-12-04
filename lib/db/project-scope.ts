@@ -15,6 +15,8 @@ import { purgeProjectBuckets } from "@/lib/project/project-bucket-purge"
 import { loggers } from "@cognia/logging"
 import { collectUnreferencedMessageMedia } from "./message-media-refs"
 import { managedGatewayLinksOf } from "@/lib/ai/agent/external/session/session-models"
+import { stampOrganizationalWrite } from "./session-row-stamps"
+import { assertSessionNotInHandoff } from "@/lib/chat/session-write-guard"
 
 export { DEFAULT_PROJECT_ID } from "./project-defaults"
 
@@ -159,6 +161,166 @@ const CHILD_TABLES: Array<{ table: string; parentTable: string; fk: string }> = 
 ]
 
 /**
+ * Scoped tables whose rows belong to a CONVERSATION: beside the denormalized
+ * `projectId` they carry an indexed `sessionId`, and the session's own
+ * `projectId` is the authority on where they live. A conversation moved to
+ * another workspace keeps its rows; deleting the workspace it left must not
+ * take them (F10). Rows written before moves re-stamped them still carry the
+ * old label, so every cascade decides by the session, not the label.
+ */
+const SESSION_OWNED_TABLES = [
+  "messages",
+  "chatGoals",
+  "agentPlans",
+  "loops",
+  "artifacts",
+  "connectorDrafts",
+  "conversationOverrides",
+] as const satisfies readonly (typeof PROJECT_SCOPED_TABLES)[number][]
+
+type SessionOwnedTable = (typeof SESSION_OWNED_TABLES)[number]
+
+const SESSION_OWNED_SET: ReadonlySet<string> = new Set(SESSION_OWNED_TABLES)
+
+/**
+ * Scoped tables a paired device pulls by an `updatedAt` cursor
+ * (`lib/sync/desktop-sync-source.ts`). A row whose `projectId` changes must
+ * move that cursor or a device that already holds it never learns the new
+ * owner (F14). `sessions` is stamped separately so it keeps its place in the
+ * recency order (`stampOrganizationalWrite`).
+ */
+const SYNCED_BY_UPDATED_AT: ReadonlySet<string> = new Set([
+  "chatGoals",
+  "agentPlans",
+  "connectorDrafts",
+  "outboundQueue",
+  "conversationOverrides",
+  "templateInstances",
+  "agentTeams",
+])
+
+/** Re-label one row as `projectId`, moving its sync cursor when it has one. */
+function relabelRow(table: string, row: Record<string, unknown>, projectId: string, now: number) {
+  row.projectId = projectId
+  if (SYNCED_BY_UPDATED_AT.has(table) && typeof row.updatedAt === "number") {
+    row.updatedAt = Math.max(now, row.updatedAt + 1)
+  }
+}
+
+/** The tables a move re-stamps, for a caller opening the transaction. */
+export function sessionOwnedRowTables(db: ReturnType<typeof getDb>) {
+  return [...SESSION_OWNED_TABLES.map((name) => db.table(name)), db.libraryItems]
+}
+
+/**
+ * Re-stamp a moved conversation's own rows with its new workspace, so every
+ * workspace-scoped read (artifacts, goals, plans, search) follows it. Called by
+ * each move (`lib/chat/session-workspace-move-writes.ts`, the Host's
+ * `session.workspace` applier). Joins the caller's transaction when it holds
+ * {@link sessionOwnedRowTables}. Idempotent.
+ */
+export async function restampSessionOwnedRows(
+  sessionId: string,
+  projectId: string,
+  now: number = Date.now(),
+  db: ReturnType<typeof getDb> = getDb()
+): Promise<void> {
+  await db.transaction("rw", sessionOwnedRowTables(db), async () => {
+    for (const name of SESSION_OWNED_TABLES) {
+      await db
+        .table(name)
+        .where("sessionId")
+        .equals(sessionId)
+        .modify((row: Record<string, unknown>) => {
+          if (row.projectId !== projectId) relabelRow(name, row, projectId, now)
+        })
+    }
+    // Files items kept from the conversation (ADR-0200) are keyed by origin.
+    await db.libraryItems
+      .where("originSessionId")
+      .equals(sessionId)
+      .modify((row) => {
+        if (row.projectId !== undefined && row.projectId !== projectId) row.projectId = projectId
+      })
+  })
+}
+
+interface SessionOwnedPartition {
+  /**
+   * Rows that belong to the workspace: rows of its own conversations (whatever
+   * they are labeled) and labeled rows whose conversation no longer exists.
+   */
+  owned: string[]
+  /** Labeled rows whose conversation lives in another workspace, by that workspace. */
+  elsewhere: Map<string, string[]>
+}
+
+/**
+ * Split one session-owned table's rows for a workspace by the conversation
+ * that holds them. Reads keys through the indexes; only rows labeled with the
+ * workspace but held by a conversation outside it are read whole, which is
+ * none unless a move predates re-stamping. A labeled row of a conversation
+ * that names no workspace is left where it is: it is neither the workspace's
+ * to delete nor anyone's to claim. Must run inside a transaction that holds
+ * the table and `sessions`.
+ */
+async function partitionSessionOwnedRows(
+  db: ReturnType<typeof getDb>,
+  name: SessionOwnedTable,
+  projectId: string,
+  projectSessionIds: readonly string[]
+): Promise<SessionOwnedPartition> {
+  const table = db.table(name)
+  const ownedKeys = projectSessionIds.length
+    ? ((await table
+        .where("sessionId")
+        .anyOf([...projectSessionIds])
+        .primaryKeys()) as string[])
+    : []
+  const owned = new Set(ownedKeys)
+  const labeled = (await table.where("projectId").equals(projectId).primaryKeys()) as string[]
+  const leftover = labeled.filter((key) => !owned.has(key))
+  const elsewhere = new Map<string, string[]>()
+  if (leftover.length === 0) return { owned: [...owned], elsewhere }
+  const rows = (await table.bulkGet(leftover)) as Array<{ sessionId?: string } | undefined>
+  const holderIds = [...new Set(rows.flatMap((row) => (row?.sessionId ? [row.sessionId] : [])))]
+  const holders = new Map(
+    (await db.sessions.bulkGet(holderIds)).flatMap((session) =>
+      session ? [[session.id, session.projectId] as const] : []
+    )
+  )
+  rows.forEach((row, index) => {
+    const key = leftover[index]!
+    const holderId = row?.sessionId
+    if (!holderId || !holders.has(holderId)) {
+      owned.add(key)
+      return
+    }
+    const holderProject = holders.get(holderId)
+    if (!holderProject || holderProject === projectId) return
+    const keys = elsewhere.get(holderProject) ?? []
+    keys.push(key)
+    elsewhere.set(holderProject, keys)
+  })
+  return { owned: [...owned], elsewhere }
+}
+
+async function relabelPartitionElsewhere(
+  db: ReturnType<typeof getDb>,
+  name: SessionOwnedTable,
+  elsewhere: ReadonlyMap<string, readonly string[]>,
+  now: number
+): Promise<void> {
+  for (const [owner, keys] of elsewhere) {
+    await db
+      .table(name)
+      .where(":id")
+      .anyOf([...keys])
+      .modify((row: Record<string, unknown>) => relabelRow(name, row, owner, now))
+  }
+}
+
+/**
  * Session-child tables keyed by `sessionId` (no own `projectId` column). When a
  * workspace is deleted we drop these by the project's session ids so no orphan
  * usage/draft/state rows survive.
@@ -181,14 +343,6 @@ const SESSION_CHILD_TABLES = [
 ] as const
 
 /**
- * Cascade-delete every Workspace-scoped row for a project, eliminating orphans
- * that the old `Project.sessionIds[]` reverse-reference model left behind.
- * Covers `projectId`-indexed tables, their event/child tables (by parent id),
- * session-child tables (by sessionId), plus a best-effort purge of the
- * localStorage-backed artifact and agent-team buckets (dynamic import keeps
- * `lib/db` free of a store dependency).
- */
-/**
  * How a workspace's contents are settled when the workspace is removed.
  * Removing a workspace is not the same decision as destroying what was in it.
  */
@@ -198,8 +352,11 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  * Hand a workspace's contents to the Default workspace instead of destroying
  * them — the default answer when a workspace is removed.
  *
- * Only the 15 top-level scoped tables are rewritten; child and event tables key
- * off their parent's id, so they follow without a second sweep.
+ * The top-level scoped tables are rewritten; child and event tables key off
+ * their parent's id, so they follow without a second sweep. Conversation-owned
+ * rows follow their conversation: those of the workspace's conversations go to
+ * Default with them, and rows still labeled with the workspace whose
+ * conversation was moved elsewhere earlier are re-labeled to where it lives.
  *
  * Sessions additionally lose their `executionContext`. It names the workspace
  * being removed, and leaving it would make every later send resolve against a
@@ -209,6 +366,12 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  * send rebuild the binding the same way a fresh conversation does. Task
  * Workspace history is addressed by session id on the host and is untouched.
  *
+ * Every moved row a paired device pulls by cursor is stamped so the device
+ * learns the new owner (F14), and the workspace's conversation folders move to
+ * Default after its own, so a moved conversation never names a folder of a
+ * workspace that is gone (F33). A conversation frozen for a cross-host handoff
+ * refuses the whole move (`SessionHandoffLockedError`).
+ *
  * Returns the workspace the contents landed in.
  */
 export async function detachProjectContents(projectId: string): Promise<string> {
@@ -217,9 +380,25 @@ export async function detachProjectContents(projectId: string): Promise<string> 
     throw new Error("the Default workspace cannot be detached into itself")
   }
   const db = getDb()
-  const tables = PROJECT_SCOPED_TABLES.map((name) => db.table(name))
+  const now = Date.now()
+  const tables = [...PROJECT_SCOPED_TABLES.map((name) => db.table(name)), db.sessionFolders]
   await db.transaction("rw", tables, async () => {
+    const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
+    for (const session of projectSessions) assertSessionNotInHandoff(session, "workspace-move")
+    const sessionIds = projectSessions.map((session) => session.id)
+    for (const name of SESSION_OWNED_TABLES) {
+      const { owned, elsewhere } = await partitionSessionOwnedRows(db, name, projectId, sessionIds)
+      if (owned.length > 0) {
+        await db
+          .table(name)
+          .where(":id")
+          .anyOf(owned)
+          .modify((row: Record<string, unknown>) => relabelRow(name, row, fallback.id, now))
+      }
+      await relabelPartitionElsewhere(db, name, elsewhere, now)
+    }
     for (const name of PROJECT_SCOPED_TABLES) {
+      if (SESSION_OWNED_SET.has(name)) continue
       if (name === "sessions") {
         await db
           .table(name)
@@ -228,18 +407,52 @@ export async function detachProjectContents(projectId: string): Promise<string> 
           .modify((row: Record<string, unknown>) => {
             row.projectId = fallback.id
             delete row.executionContext
+            stampOrganizationalWrite(row as { lastMessageAt?: number; updatedAt: number }, now)
           })
         continue
       }
-      await db.table(name).where("projectId").equals(projectId).modify({ projectId: fallback.id })
+      await db
+        .table(name)
+        .where("projectId")
+        .equals(projectId)
+        .modify((row: Record<string, unknown>) => relabelRow(name, row, fallback.id, now))
+    }
+    const folders = await db.sessionFolders.where("projectId").equals(projectId).toArray()
+    if (folders.length > 0) {
+      const landing = await db.sessionFolders.where("projectId").equals(fallback.id).toArray()
+      let order = landing.reduce((max, folder) => Math.max(max, folder.order), -1)
+      for (const folder of [...folders].sort((a, b) => a.order - b.order)) {
+        order += 1
+        await db.sessionFolders.update(folder.id, {
+          projectId: fallback.id,
+          order,
+          updatedAt: now,
+        })
+      }
     }
   })
   return fallback.id
 }
 
-export async function deleteProjectCascade(projectId: string): Promise<void> {
+/**
+ * Cleanup a committed "delete data" cascade does after its transaction, and
+ * may not finish: unreferenced media bytes, orphaned Squad content objects and
+ * the remote vector collection. None of it is reachable from a workspace any
+ * more, so a failure leaves residue, not data; it is reported (F28) and
+ * {@link retryProjectCleanup} finishes it.
+ */
+export type ProjectCleanupStep = "media" | "runtime-objects" | "vectors"
+
+export interface ProjectCascadeResult {
+  /** Steps that failed after the data was deleted, in the order they ran. */
+  residue: ProjectCleanupStep[]
+}
+
+export async function deleteProjectCascade(projectId: string): Promise<ProjectCascadeResult> {
   const { deleteOutboundJobs } = await import("./outbound-jobs")
   const { jobExecutionTables } = await import("./execution-runs")
+  const { deleteLibraryItemsForProjectInTransaction, libraryProjectCascadeTables } =
+    await import("./files-library-items")
   const db = getDb()
   // Native histories live outside Dexie. Remove them before the transaction
   // drops their durable links; a host failure leaves the workspace retryable.
@@ -275,11 +488,12 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       db.table(t)
     ),
     ...jobExecutionTables(db),
+    ...libraryProjectCascadeTables(db),
   ]
   const orphanCandidates = new Set<string>()
-  let projectSessionIds: string[] = []
 
   await db.transaction("rw", tables, async () => {
+    const now = Date.now()
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
     if (
       projectSessions.some((row) =>
@@ -288,6 +502,9 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
     ) {
       throw new Error("Workspace sessions changed during native cleanup; retry deletion")
     }
+    // A conversation frozen for a cross-host handoff is not this device's to
+    // delete, the same refusal its own delete makes.
+    for (const session of projectSessions) assertSessionNotInHandoff(session, "delete")
     const currentRuns = (await db.agentTeamRuns
       .where("projectId")
       .equals(projectId)
@@ -304,14 +521,19 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       throw new Error("Workspace tasks changed during native cleanup; retry deletion")
     }
     const sessionIds = projectSessions.map((session) => session.id)
-    projectSessionIds = sessionIds
     // Operation completions copy reply text; keep only content-free tombstones
     // so a retried operation ends as a cancellation, never a replay.
     await tombstoneAgentTurnOperations(new Set(sessionIds), db)
-    const overrideConversationKeys = (await scopedWhere(
-      db.conversationOverrides,
-      projectId
-    ).primaryKeys()) as string[]
+
+    // Decide conversation-owned rows by the conversation that holds them
+    // before anything is deleted: a conversation moved out keeps its history.
+    const partitions = new Map<SessionOwnedTable, SessionOwnedPartition>()
+    for (const name of SESSION_OWNED_TABLES) {
+      partitions.set(name, await partitionSessionOwnedRows(db, name, projectId, sessionIds))
+    }
+    const ownedOf = (name: SessionOwnedTable) => partitions.get(name)!.owned
+
+    const overrideConversationKeys = ownedOf("conversationOverrides")
     const inboundConversationKeys = Array.from(
       new Set([
         ...overrideConversationKeys,
@@ -328,22 +550,22 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       if (parentIds.has(parentTable)) continue
       parentIds.set(
         parentTable,
-        (await db.table(parentTable).where("projectId").equals(projectId).primaryKeys()) as string[]
+        SESSION_OWNED_SET.has(parentTable)
+          ? ownedOf(parentTable as SessionOwnedTable)
+          : ((await db
+              .table(parentTable)
+              .where("projectId")
+              .equals(projectId)
+              .primaryKeys()) as string[])
       )
     }
-    const deletedMessageIds = await db.messages.where("projectId").equals(projectId).primaryKeys()
+    const deletedMessageIds = ownedOf("messages")
     // Synced tables whose own deletes tombstone (`lib/db/goals.ts`,
     // `lib/db/plans.ts`, `lib/db/workflows.ts`); a workspace delete must too, or
     // a paired phone keeps the workspace's goals, plans and runs forever. A
     // goal tombstone also takes the goal's synced events with it on the phone.
-    const deletedGoalIds = (await db.chatGoals
-      .where("projectId")
-      .equals(projectId)
-      .primaryKeys()) as string[]
-    const deletedPlanIds = (await db.agentPlans
-      .where("projectId")
-      .equals(projectId)
-      .primaryKeys()) as string[]
+    const deletedGoalIds = ownedOf("chatGoals")
+    const deletedPlanIds = ownedOf("agentPlans")
     const deletedRunIds = (await db.workflowRuns
       .where("projectId")
       .equals(projectId)
@@ -357,9 +579,16 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       if (ids.length > 0) await db.table(table).where(fk).anyOf(ids).delete()
     }
     for (const t of PROJECT_SCOPED_TABLES) {
-      if (t === "outboundQueue")
+      if (SESSION_OWNED_SET.has(t)) {
+        const name = t as SessionOwnedTable
+        const owned = ownedOf(name)
+        if (owned.length > 0) await db.table(name).bulkDelete(owned)
+        await relabelPartitionElsewhere(db, name, partitions.get(name)!.elsewhere, now)
+      } else if (t === "outboundQueue") {
         await deleteOutboundJobs(db.outboundQueue.where("projectId").equals(projectId))
-      else await db.table(t).where("projectId").equals(projectId).delete()
+      } else {
+        await db.table(t).where("projectId").equals(projectId).delete()
+      }
     }
     if (sessionIds.length > 0) {
       for (const t of SESSION_CHILD_TABLES) {
@@ -369,35 +598,83 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
     if (inboundConversationKeys.length > 0) {
       await db.connectorInboundJobs.where("conversationKey").anyOf(inboundConversationKeys).delete()
     }
-    const at = Date.now()
+    // Files items of this workspace (ADR-0200) go with it, in this transaction:
+    // its artifacts and canvas documents were just deleted, and a kept image or
+    // file must not outlive the workspace the user asked to wipe. An item kept
+    // from a conversation that moved out follows that conversation instead.
+    const library = await deleteLibraryItemsForProjectInTransaction(db, projectId, sessionIds)
+    for (const hash of library.released) orphanCandidates.add(hash)
     // Keep deletion evidence on this captured database and fail the cascade if
     // it cannot be committed; a delayed draft must not resurrect deleted data.
     await db.syncTombstones.bulkPut([
-      ...sessionIds.map((id) => ({ table: "sessions" as const, id, deletedAt: at })),
-      ...sessionIds.map((id) => ({ table: "sessionState" as const, id, deletedAt: at })),
-      ...deletedMessageIds.map((id) => ({ table: "messages" as const, id, deletedAt: at })),
-      ...deletedGoalIds.map((id) => ({ table: "goals" as const, id, deletedAt: at })),
-      ...deletedPlanIds.map((id) => ({ table: "plans" as const, id, deletedAt: at })),
-      ...deletedRunIds.map((id) => ({ table: "workflowRuns" as const, id, deletedAt: at })),
+      ...sessionIds.map((id) => ({ table: "sessions" as const, id, deletedAt: now })),
+      ...sessionIds.map((id) => ({ table: "sessionState" as const, id, deletedAt: now })),
+      ...deletedMessageIds.map((id) => ({ table: "messages" as const, id, deletedAt: now })),
+      ...deletedGoalIds.map((id) => ({ table: "goals" as const, id, deletedAt: now })),
+      ...deletedPlanIds.map((id) => ({ table: "plans" as const, id, deletedAt: now })),
+      ...deletedRunIds.map((id) => ({ table: "workflowRuns" as const, id, deletedAt: now })),
     ])
   })
 
+  purgeProjectBuckets(projectId)
+
+  const residue: ProjectCleanupStep[] = []
+  // Re-check shared references after commit, keeping the normal upload grace
+  // period. A failure leaves unreferenced bytes, not data: reported, retried.
   if (orphanCandidates.size > 0) {
     try {
-      // Re-check shared references after commit, keeping the normal upload
-      // grace period. Failed media GC must not misreport a completed cascade.
       await collectUnreferencedMessageMedia(orphanCandidates)
     } catch (error) {
-      loggers.store.warn("project media cleanup failed", {
-        projectId,
-        error: String(error),
-      })
+      loggers.store.warn("project media cleanup failed", { projectId, error: String(error) })
+      residue.push("media")
     }
   }
+  try {
+    await sweepOrphanedRuntimeObjects()
+  } catch (error) {
+    loggers.store.warn("project runtime object cleanup failed", { projectId, error: String(error) })
+    residue.push("runtime-objects")
+  }
+  try {
+    await purgeProjectVectorCollection(projectId)
+  } catch (error) {
+    loggers.store.warn("project vector cleanup failed", { projectId, error: String(error) })
+    residue.push("vectors")
+  }
+  return { residue }
+}
 
-  // Content-addressed runtime objects have no projectId by design because a
-  // digest may be referenced by more than one run. Collect live references
-  // after the cascade and remove only unreferenced objects.
+/**
+ * Finish the cleanup a committed cascade left behind. Media is swept whole:
+ * the candidates died with the transaction, and an unreferenced blob is
+ * unreferenced whichever workspace it came from. Returns the steps that still
+ * failed.
+ */
+export async function retryProjectCleanup(
+  projectId: string,
+  steps: readonly ProjectCleanupStep[]
+): Promise<ProjectCleanupStep[]> {
+  const remaining: ProjectCleanupStep[] = []
+  for (const step of new Set(steps)) {
+    try {
+      if (step === "media") await collectUnreferencedMessageMedia()
+      else if (step === "runtime-objects") await sweepOrphanedRuntimeObjects()
+      else await purgeProjectVectorCollection(projectId)
+    } catch (error) {
+      loggers.store.warn("project cleanup retry failed", { projectId, step, error: String(error) })
+      remaining.push(step)
+    }
+  }
+  return remaining
+}
+
+/**
+ * Content-addressed runtime objects have no projectId by design because a
+ * digest may be referenced by more than one run. Collect live references and
+ * remove only unreferenced objects.
+ */
+async function sweepOrphanedRuntimeObjects(): Promise<void> {
+  const db = getDb()
   const [trajectory, evidence, retrospectives] = await Promise.all([
     db.agentTeamTrajectory.toArray(),
     db.agentTeamEvidence.toArray(),
@@ -411,41 +688,23 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
   const contentHashes = (await db.agentTeamContentObjects.toCollection().primaryKeys()) as string[]
   const orphanedHashes = contentHashes.filter((hash) => !liveContentHashes.has(hash))
   if (orphanedHashes.length > 0) await db.agentTeamContentObjects.bulkDelete(orphanedHashes)
-
-  // Files items of this workspace (ADR-0200) go with it: its artifacts and
-  // canvas documents were just deleted by projectId, and a kept image or file
-  // must not outlive the workspace the user asked to wipe. Own transaction
-  // (pins + media GC); a failure is logged, not thrown, like media cleanup.
-  try {
-    const { deleteLibraryItemsForProject } = await import("./files-library-items")
-    await deleteLibraryItemsForProject(projectId, projectSessionIds)
-  } catch (error) {
-    loggers.store.warn("project files cleanup failed", { projectId, error: String(error) })
-  }
-
-  purgeProjectBuckets(projectId)
-  await purgeProjectVectorCollection(projectId)
 }
 
 /**
- * Best-effort drop of the workspace's remote vector collection
- * (`cognia_project_{projectId}`). The Dexie `projectChunks` rows are already
- * gone (dropped in the cascade transaction above); this removes the vectors
- * from the configured backend so a deleted workspace doesn't leave the user's
- * (redacted) content resident in a third-party store — and so a re-created
- * project reusing the id can't hit stale vectors.
+ * Drop the workspace's remote vector collection (`cognia_project_{projectId}`).
+ * The Dexie `projectChunks` rows are already gone (dropped in the cascade
+ * transaction above); this removes the vectors from the configured backend so
+ * a deleted workspace doesn't leave the user's (redacted) content resident in
+ * a third-party store — and so a re-created project reusing the id can't hit
+ * stale vectors.
  *
- * Never throws: web / offline / an unreachable backend must not block project
- * deletion. When no vector backend is configured this is a no-op; deleting
- * needs no embedding credentials. The dynamic import keeps `lib/db` free of a
- * static dependency on the project-knowledge module.
+ * With no vector backend configured this is a no-op; deleting needs no
+ * embedding credentials. An unreachable backend throws, and the cascade
+ * reports the collection as residue rather than letting it pass as removed.
+ * The dynamic import keeps `lib/db` free of a static dependency on the
+ * project-knowledge module.
  */
 async function purgeProjectVectorCollection(projectId: string): Promise<void> {
-  try {
-    const { dropProjectVectorCollection } = await import("@/lib/project-knowledge/ingest/persist")
-    await dropProjectVectorCollection(projectId)
-  } catch {
-    // Non-fatal — the local rows are already dropped; a remote purge failure
-    // must never block workspace deletion.
-  }
+  const { dropProjectVectorCollection } = await import("@/lib/project-knowledge/ingest/persist")
+  await dropProjectVectorCollection(projectId)
 }

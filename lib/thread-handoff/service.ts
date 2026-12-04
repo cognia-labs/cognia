@@ -18,6 +18,7 @@ import {
 import Dexie from "dexie"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
+import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { ThreadHandoffConflictError } from "@/lib/db/thread-handoff-tickets"
 
@@ -63,6 +64,10 @@ export async function offerThreadHandoff(
     if (!session) throw new Error("thread_handoff_source_session_not_found")
     if (session.collaboration)
       throw new Error("thread_handoff_shared_session_requires_executor_transfer")
+    // A conversation whose workspace is being removed is about to move or go
+    // (F27); freezing it for a handoff now would strand the ticket.
+    if (isWorkspaceBeingRemoved(session.projectId))
+      throw new Error("thread_handoff_source_workspace_removing")
     if (session.handoffLock && session.handoffLock.ticketId !== proposed.ticketId) {
       throw new Error("thread_handoff_source_already_locked")
     }
