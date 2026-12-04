@@ -139,6 +139,27 @@ describe("load()", () => {
     expect(await loadActiveProjectId()).toBe("pre-load-id")
   })
 
+  // A workspace shared with this person through the collaboration plane has no
+  // local row (no folder here). It is not a local project, so it is never the
+  // active workspace: every send, scope read and trust check resolves the
+  // active workspace from local rows, and a pointer naming a shared id
+  // resolves to none. A persisted shared id is moved to the most recently used
+  // local workspace when the store loads.
+  it("moves a pointer naming a shared workspace (no local row) to a local one on load", async () => {
+    await useProjectStore.getState().load()
+    const local = useProjectStore.getState().createProject({ name: "Local" })
+    await flush()
+    useProjectStore.getState().setActiveProject("collab-ws-shared")
+    await settleActivePointerWrites()
+
+    useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
+    await useProjectStore.getState().load()
+    await settleActivePointerWrites()
+
+    expect(useProjectStore.getState().activeProjectId).toBe(local.id)
+    expect(await loadActiveProjectId()).toBe(local.id)
+  })
+
   it("does not keep a pointer chosen before hydration that names no workspace (F11)", async () => {
     useProjectStore.getState().setActiveProject("never-existed")
     await useProjectStore.getState().load()
