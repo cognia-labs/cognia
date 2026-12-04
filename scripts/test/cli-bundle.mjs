@@ -76,12 +76,14 @@ function verifyPayload(directory, manifest) {
 }
 
 function preparePlugins(root) {
-  // The coding tools are generated plugins. A cold checkout must build them
-  // before esbuild embeds their catalog and --js-only stages their chunks.
+  // The coding tools are generated plugins. A cold checkout must fetch and
+  // stage the pinned set before esbuild embeds its catalog: --js-only itself
+  // downloads nothing. The fetch bounds its own download (three attempts of at
+  // most ten minutes each), so this only stops a staging that never ends.
   execFileSync(process.execPath, [path.join(root, "scripts/build/stage-plugin-artifacts.mjs")], {
     cwd: root,
     stdio: "inherit",
-    timeout: 200_000,
+    timeout: 35 * 60_000,
   })
 }
 

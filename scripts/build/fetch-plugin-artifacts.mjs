@@ -18,6 +18,8 @@
 //    result must carry the pinned manifest digest, source revision and tree,
 //    kit and profile, match its manifest's modes and pass the set reader; only
 //    then is it renamed into place.
+// `offline` (what a JavaScript-only CLI build asks for) stops before step 2's
+// download: only a cached set or a cached archive is used.
 // A failure leaves the previous cache as it was and never falls back to
 // another release or to plugin sources. `COGNIA_PLUGIN_ARTIFACTS_MIRROR`
 // replaces `https://github.com/<repository>/releases/download` with a base
@@ -268,6 +270,7 @@ function cachedArchive(file, pin) {
 /**
  * The verified directory of the pinned set: `{ dir, source }`, where source
  * says whether it came from the cache, a cached archive or a download.
+ * `verifySet(dir)` runs last on the set that is returned.
  */
 export async function fetchPluginArtifacts({
   root = repoRoot,
@@ -276,6 +279,7 @@ export async function fetchPluginArtifacts({
   fetchImpl = fetch,
   timeouts,
   verifySet,
+  offline = false,
   log = (message) => console.log(`[plugin-artifacts] ${message}`),
 } = {}) {
   pin = validatePluginReleasePin(pin ?? readPluginReleasePin(root))
@@ -299,6 +303,10 @@ export async function fetchPluginArtifacts({
       let source = "cached archive"
       let archive = cachedArchive(archiveFile, pin)
       if (!archive) {
+        if (offline)
+          throw new Error(
+            `${label} is not in ${path.relative(root, cache) || cache}; run \`pnpm plugin:artifacts:fetch\` to download it first`
+          )
         source = "download"
         const url = releaseArchiveUrl(pin, env)
         const partial = `${archiveFile}.part`

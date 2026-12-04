@@ -5,7 +5,6 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { gzipSync } from "node:zlib"
 import {
   PLUGIN_ARTIFACTS_MIRROR_ENV,
   PLUGIN_RELEASE_CACHE,
@@ -17,6 +16,7 @@ import {
   releaseArchiveUrl,
   validatePluginReleasePin,
 } from "./fetch-plugin-artifacts.mjs"
+import { archiveOf } from "./plugin-release-fixture.mjs"
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const quiet = () => {}
@@ -25,39 +25,6 @@ function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
-}
-
-/** A ustar header like scripts/release.mjs writes; `type` and `magic` can be forged. */
-function ustarHeader({ name, size, mode = 0o644, type = "0", magic = "ustar\0" }) {
-  const header = Buffer.alloc(512)
-  const octal = (offset, length, value) =>
-    header.write(value.toString(8).padStart(length - 1, "0") + "\0", offset, length)
-  header.write(name, 0, 100)
-  octal(100, 8, mode)
-  octal(108, 8, 0)
-  octal(116, 8, 0)
-  octal(124, 12, size)
-  octal(136, 12, 0)
-  header.fill(0x20, 148, 156)
-  header.write(type, 156, 1)
-  header.write(magic, 257, 6)
-  header.write("00", 263, 2)
-  let checksum = 0
-  for (const byte of header) checksum += byte
-  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, 8)
-  return header
-}
-
-/** A gzip'd ustar of `entries` ({ name, content, mode?, type? }), with `trailer` after the end marker. */
-function archiveOf(entries, { trailer = Buffer.alloc(0), end = true } = {}) {
-  const chunks = []
-  for (const { content = "", ...entry } of entries) {
-    const bytes = Buffer.from(content)
-    chunks.push(ustarHeader({ ...entry, size: bytes.length }), bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512))
-  }
-  if (end) chunks.push(Buffer.alloc(1024))
-  chunks.push(trailer)
-  return gzipSync(Buffer.concat(chunks))
 }
 
 const REVISION = "a".repeat(40)
@@ -190,6 +157,24 @@ test("offline without a cache fails and leaves nothing behind", async (t) => {
     /Could not download https:\/\/github\.com\/cognia-labs\/cognia-plugins\/releases\/download\/v0\.2\.0\/cognia-plugin-artifacts-v0\.2\.0\.tar\.gz: fetch failed/
   )
   assert.equal(fs.existsSync(path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "plugin-artifacts")), false)
+})
+
+test("offline uses a cached set or a cached archive, and without either names the fetch command", async (t) => {
+  const root = tempDir(t, "fetch-cached-only-")
+  const { archive, pin } = release()
+  const noNetwork = () => assert.fail("fetched")
+  await assert.rejects(
+    fetchPluginArtifacts({ root, pin, env: {}, verifySet, fetchImpl: noNetwork, offline: true, log: quiet }),
+    /cognia-labs\/cognia-plugins@v0\.2\.0 is not in \.cache\/plugin-artifact-releases\/[a-f0-9]{64}; run `pnpm plugin:artifacts:fetch` to download it first/
+  )
+  assert.equal(fs.existsSync(path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "plugin-artifacts")), false)
+
+  const server = await serve(t, archive)
+  const { dir } = await fetchPluginArtifacts({ root, pin, env: { [PLUGIN_ARTIFACTS_MIRROR_ENV]: server.base }, verifySet, log: quiet })
+  assert.equal((await fetchPluginArtifacts({ root, pin, env: {}, verifySet, fetchImpl: noNetwork, offline: true, log: quiet })).source, "cache")
+  fs.rmSync(dir, { recursive: true })
+  assert.equal((await fetchPluginArtifacts({ root, pin, env: {}, verifySet, fetchImpl: noNetwork, offline: true, log: quiet })).source, "cached archive")
+  assert.equal(server.requests.length, 1)
 })
 
 test("a stalled download is abandoned after the idle timeout and resumed with a Range request", async (t) => {

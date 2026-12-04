@@ -5,10 +5,11 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { gzipSync } from "node:zlib"
+import { gunzipSync } from "node:zlib"
 import { PLUGIN_ARTIFACTS_MIRROR_ENV, PLUGIN_RELEASE_PIN, readPluginReleasePin } from "./fetch-plugin-artifacts.mjs"
 import { AUTHORING_KIT_PIN, PRODUCT_PROFILE_FILE, valueSha256 } from "./plugin-artifact-contract.mjs"
 import { pinPluginRelease } from "./pin-plugin-artifacts.mjs"
+import { archiveOf } from "./plugin-release-fixture.mjs"
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const KIT = "b".repeat(64)
@@ -34,26 +35,6 @@ function host(t) {
   return root
 }
 
-function tarEntry(name, content, mode = 0o644) {
-  const bytes = Buffer.from(content)
-  const header = Buffer.alloc(512)
-  const octal = (offset, length, value) => header.write(value.toString(8).padStart(length - 1, "0") + "\0", offset, length)
-  header.write(name, 0, 100)
-  octal(100, 8, mode)
-  octal(108, 8, 0)
-  octal(116, 8, 0)
-  octal(124, 12, bytes.length)
-  octal(136, 12, 0)
-  header.fill(0x20, 148, 156)
-  header.write("0", 156, 1)
-  header.write("ustar\0", 257, 6)
-  header.write("00", 263, 2)
-  let checksum = 0
-  for (const byte of header) checksum += byte
-  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, 8)
-  return [header, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)]
-}
-
 /** The assets of release `tag` and the API's view of them; `edit` adjusts release.json. */
 function release(tag, edit = (value) => value) {
   const manifest = {
@@ -65,12 +46,10 @@ function release(tag, edit = (value) => value) {
     modes: { "builtin-plugins/alpha/index.js": 0o644 },
   }
   const manifestText = JSON.stringify(manifest)
-  const tar = Buffer.concat([
-    ...tarEntry("plugin-artifacts/builtin-plugins/alpha/index.js", "module.exports = 1"),
-    ...tarEntry("plugin-artifacts/plugin-artifacts.json", manifestText),
-    Buffer.alloc(1024),
+  const archive = archiveOf([
+    { name: "plugin-artifacts/builtin-plugins/alpha/index.js", content: "module.exports = 1" },
+    { name: "plugin-artifacts/plugin-artifacts.json", content: manifestText },
   ])
-  const archive = gzipSync(tar)
   const archiveName = `cognia-plugin-artifacts-${tag}.tar.gz`
   const descriptor = edit({
     schema: 1,
@@ -88,7 +67,7 @@ function release(tag, edit = (value) => value) {
     draft: false,
     assets: Object.entries(assets).map(([name, bytes]) => ({ name, size: bytes.length, digest: `sha256:${sha256(bytes)}` })),
   }
-  return { assets, api, tarBytes: tar.length }
+  return { assets, api, tarBytes: gunzipSync(archive).length }
 }
 
 /** One server for the GitHub API and the release downloads. */

@@ -51,9 +51,11 @@ if (inputsIndex >= 0 && (!process.argv[inputsIndex + 1] || process.argv[inputsIn
 // `--js-only`: bundle the JavaScript and stop before the native-host copies and
 // the asset staging. The bundle-spawn test (cli/src/cli/entry.bundle.test.ts)
 // uses it so the one test that runs the shipped artifact does not depend on a
-// `cargo build --release` having happened on the machine.
+// `cargo build --release` having happened on the machine. It downloads and
+// builds nothing either: the pinned plugin set must already be in the cache
+// (`pnpm plugin:artifacts:fetch`), or come from COGNIA_PLUGIN_ARTIFACTS.
 const jsOnly = process.argv.includes("--js-only")
-const pluginArtifacts = await prepareBuiltinPluginAssets({ root, allowProduce: !jsOnly })
+const pluginArtifacts = await prepareBuiltinPluginAssets({ root, cachedOnly: jsOnly })
 
 if (!jsOnly) stageNativeAgentBridges({ root, sidecarOutDir: path.join(outdir, "sidecar") })
 
@@ -93,15 +95,10 @@ if (jsOnly) {
   // frozen at the date of the last full build.
   fs.rmSync(path.join(outdir, "sidecar", "pi-extension"), { recursive: true, force: true })
   fs.rmSync(path.join(outdir, "sidecar", "native-agents"), { recursive: true, force: true })
-  // Refresh built-in plugin chunks when the generated `public/` tree already
-  // exists — a plain copy that keeps restored plugins (cognia-visualize & co.)
-  // working under a js-only dist. Never trigger `plugin:builtin:build` here:
-  // a missing tree means it was never run, and "--js-only" is the flag that
-  // promises not to pay for a full asset build.
-  if (fs.existsSync(path.join(root, "public", BUILTIN_PLUGIN_ASSET_DIR))) {
-    const staged = stageBuiltinPluginAssets({ root, outDir: outdir, artifactSha256: pluginArtifacts.artifactSha256 })
-    console.log(`build-cli: staged ${staged.pluginIds.length} built-in plugin chunk(s)`)
-  }
+  // The built-in plugin chunks of the set prepared above, so restored plugins
+  // (cognia-visualize & co.) work under a js-only dist too.
+  const staged = stageBuiltinPluginAssets({ root, outDir: outdir, artifactSha256: pluginArtifacts.artifactSha256 })
+  console.log(`build-cli: staged ${staged.pluginIds.length} built-in plugin chunk(s)`)
   // Local Jest consumers fingerprint the actual esbuild closure and staged
   // assets. This optional metadata is outside the shipped output directory.
   if (inputsIndex >= 0) {

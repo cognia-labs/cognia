@@ -12,7 +12,6 @@
 // because `resolveBuiltinAssetRoot` in `cli/src/plugin/builtin-asset-fetcher.ts`
 // resolves a chunk by joining the catalog URL onto the staged root.
 
-import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -21,48 +20,41 @@ import path from "node:path"
 export const BUILTIN_PLUGIN_ASSET_DIR = path.join("_cognia", "builtin-plugins")
 
 const CATALOG_RELATIVE = path.join("lib", "plugin", "core", "browser-builtin-assets.generated.json")
-const GENERATOR_RELATIVE = path.join("scripts", "build", "stage-plugin-artifacts.mjs")
+const RECEIPT_RELATIVE = path.join(".cache", "plugin-artifact-access", "receipt.json")
 
 /**
  * Copy `public/_cognia/builtin-plugins/` into `<outDir>/_cognia/builtin-plugins/`
  * and verify every catalog entry against the digest the app bundle pins.
  *
+ * It only copies: `prepareBuiltinPluginAssets` selected, verified and staged
+ * the set before the compiler imported its catalog, and `artifactSha256` is
+ * that set. The staging receipt must still name it, so a set staged by
+ * another build in between is refused rather than copied.
+ *
  * The digest is checked HERE, not only at runtime, because the two failures are
- * not equally recoverable: a stale chunk caught at build time is a forgotten
- * `pnpm plugin:builtin:build`, while the same chunk shipped is a host on which
- * those built-ins refuse with an integrity mismatch for the life of the
- * release. Throws on a missing tree, a missing chunk, or a mismatch.
+ * not equally recoverable: a stale chunk caught at build time is a build that
+ * needs preparing again, while the same chunk shipped is a host on which those
+ * built-ins refuse with an integrity mismatch for the life of the release.
+ * Throws on a missing tree, a missing chunk, or a mismatch.
  *
  * Returns the staged directory and the ids staged, so the caller can log what
  * shipped.
  */
-export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, buildChunks, env = process.env, artifactSha256 } = {}) {
+export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, artifactSha256 } = {}) {
   if (!root) throw new Error("stageBuiltinPluginAssets: `root` is required")
   if (!outDir) throw new Error("stageBuiltinPluginAssets: `outDir` is required")
+  if (!artifactSha256)
+    throw new Error("stageBuiltinPluginAssets: `artifactSha256` is required; prepare the set with prepareBuiltinPluginAssets first")
 
+  const receiptPath = path.join(root, RECEIPT_RELATIVE)
+  if (!fsImpl.existsSync(receiptPath))
+    throw new Error(`stageBuiltinPluginAssets: no staging receipt at ${RECEIPT_RELATIVE}; prepare the set with prepareBuiltinPluginAssets first`)
+  const receipt = JSON.parse(fsImpl.readFileSync(receiptPath, "utf8"))
+  if (receipt.artifactSha256 !== artifactSha256) throw new Error("Plugin artifact receipt changed between compilation and resource copy")
   const sourceDir = path.join(root, "public", BUILTIN_PLUGIN_ASSET_DIR)
-  // The chunk tree is generated and git-ignored, so a clean checkout (CI, the
-  // Docker brain stage) legitimately has none. Build it rather than fail: the
-  // CLI build is the only consumer that would otherwise need a separate,
-  // easily-forgotten ordering constraint in every pipeline.
-  if (!fsImpl.existsSync(sourceDir) || (env.COGNIA_PLUGIN_ARTIFACTS && !artifactSha256)) {
-    const build =
-      buildChunks ??
-      (() =>
-        execFileSync(process.execPath, [path.join(root, GENERATOR_RELATIVE)], {
-          cwd: root,
-          stdio: "inherit",
-          env: { ...process.env, ...env },
-        }))
-    build()
-  }
-  if (artifactSha256) {
-    const receipt = JSON.parse(fsImpl.readFileSync(path.join(root, ".cache/plugin-artifact-access/receipt.json"), "utf8"))
-    if (receipt.artifactSha256 !== artifactSha256) throw new Error("Plugin artifact receipt changed between compilation and resource copy")
-  }
-  if (!fsImpl.existsSync(sourceDir)) {
+  if (!receipt.sections?.includes("builtinChunks") || !fsImpl.existsSync(sourceDir)) {
     throw new Error(
-      `stageBuiltinPluginAssets: missing ${path.join("public", BUILTIN_PLUGIN_ASSET_DIR)} after \`pnpm plugin:builtin:build\`. Without it the generated built-in plugins cannot be enabled on a CLI or brain host.`
+      `stageBuiltinPluginAssets: the staged set has no ${path.join("public", BUILTIN_PLUGIN_ASSET_DIR)}. Without it the generated built-in plugins cannot be enabled on a CLI or brain host.`
     )
   }
 
@@ -91,7 +83,7 @@ export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, buildChunk
     const staged = path.join(outDir, ...asset.url.slice(1).split("/"))
     if (!fsImpl.existsSync(staged)) {
       throw new Error(
-        `stageBuiltinPluginAssets: ${pluginId} chunk ${asset.url} is absent from ${path.join("public", BUILTIN_PLUGIN_ASSET_DIR)} — the catalog and the built tree disagree; run \`pnpm plugin:builtin:build\`.`
+        `stageBuiltinPluginAssets: ${pluginId} chunk ${asset.url} is absent from ${path.join("public", BUILTIN_PLUGIN_ASSET_DIR)} — the catalog and the staged tree disagree; run \`pnpm plugin:builtin:build\`.`
       )
     }
     const actual = createHash("sha256").update(fsImpl.readFileSync(staged)).digest("hex")
@@ -106,13 +98,12 @@ export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, buildChunk
   return { dir: stagedDir, pluginIds }
 }
 
-/** Hold the selected set before any compiler imports its generated catalog. */
-export async function prepareBuiltinPluginAssets({ root, allowProduce = true, env = process.env, ...options } = {}) {
-  const { stagePluginArtifacts, LOCAL_ARTIFACT_DIR } = await import("../stage-plugin-artifacts.mjs")
-  let from = options.from ?? env.COGNIA_PLUGIN_ARTIFACTS
-  if (!allowProduce && !from) {
-    from = path.join(root, LOCAL_ARTIFACT_DIR)
-    if (!fs.existsSync(path.join(from, "plugin-artifacts.json"))) throw new Error("Plugin artifacts are not prepared; run pnpm plugin:builtin:build or set COGNIA_PLUGIN_ARTIFACTS before a JavaScript-only build")
-  }
-  return stagePluginArtifacts({ root, env, ...options, ...(from ? { from } : {}), hold: true })
+/**
+ * Select, verify and stage the set, and hold it, before any compiler imports
+ * its generated catalog. `cachedOnly` (a JavaScript-only build) downloads and
+ * builds nothing: the pinned release must already be in the cache.
+ */
+export async function prepareBuiltinPluginAssets({ root, cachedOnly = false, env = process.env, ...options } = {}) {
+  const { stagePluginArtifacts } = await import("../stage-plugin-artifacts.mjs")
+  return stagePluginArtifacts({ root, env, ...options, cachedOnly, hold: true })
 }

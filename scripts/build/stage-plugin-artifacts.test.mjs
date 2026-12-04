@@ -4,17 +4,21 @@
 // tested against hand-made sets in a host root that has no `plugins/` at all.
 
 import assert from "node:assert/strict"
+import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
+import { fileURLToPath } from "node:url"
 
 import { PLUGIN_ARTIFACT_MANIFEST, PLUGIN_ARTIFACT_SECTIONS } from "./plugin-artifact-format.mjs"
 import {
   LOCAL_ARTIFACT_DIR,
   PLUGIN_ARTIFACTS_ENV,
+  PLUGIN_ARTIFACTS_SOURCE_ENV,
   WEB_SECTIONS,
   readPluginArtifactSet,
   resolvePluginArtifactSet,
@@ -22,6 +26,14 @@ import {
 } from "./stage-plugin-artifacts.mjs"
 import { valueSha256 } from "./plugin-artifact-contract.mjs"
 import { withPluginArtifactLock } from "./plugin-artifact-lease.mjs"
+import {
+  PLUGIN_ARTIFACTS_MIRROR_ENV,
+  PLUGIN_RELEASE_CACHE,
+  PLUGIN_RELEASE_PIN,
+  fetchPluginArtifacts,
+} from "./fetch-plugin-artifacts.mjs"
+import { releaseOfSet } from "./plugin-release-fixture.mjs"
+import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
 import { build } from "esbuild"
 import {
   prepareBuiltinPluginAssets,
@@ -117,7 +129,7 @@ const SET_FILES = {
 }
 
 /** Write a set and its manifest; `files` overrides or (with `null`) removes entries. */
-function writeSet(dir, files = {}, { manifestFiles, profile = PROFILE } = {}) {
+function writeSet(dir, files = {}, { manifestFiles, profile = PROFILE, source = SOURCE } = {}) {
   const contents = { ...SET_FILES, ...files }
   const desktop = {}
   for (const [relative, text] of Object.entries(contents)) {
@@ -152,7 +164,7 @@ function writeSet(dir, files = {}, { manifestFiles, profile = PROFILE } = {}) {
     path.join(dir, PLUGIN_ARTIFACT_MANIFEST),
     JSON.stringify({
       schema: 2,
-      source: SOURCE,
+      source,
       authoring: AUTHORING,
       profile: { name: profile.name, sha256: valueSha256(profile) },
       inventory: [
@@ -495,26 +507,45 @@ test("an explicit set wins over plugin sources in the checkout", async (t) => {
   assert.equal(resolved.source, "external")
 })
 
-test("produces into the local cache when only plugin sources are present", async (t) => {
-  const root = tempDir(t, "host-")
-  fs.mkdirSync(path.join(root, "plugins"))
-  const calls = []
-  const resolved = await resolvePluginArtifactSet({
-    root,
-    env: {},
-    produce: async (options) => {
-      calls.push(options)
-      writeSet(options.outDir)
-    },
-  })
-  assert.deepEqual(calls, [
-    {
+test("the source lane, asked for by option or environment, produces from plugins/ into the local cache", async (t) => {
+  for (const ask of [{ source: true, env: {} }, { env: { [PLUGIN_ARTIFACTS_SOURCE_ENV]: "1" } }]) {
+    const root = tempDir(t, "host-")
+    fs.mkdirSync(path.join(root, "plugins"))
+    const calls = []
+    const resolved = await resolvePluginArtifactSet({
       root,
-      pluginsRoot: path.join(root, "plugins"),
-      outDir: path.join(root, LOCAL_ARTIFACT_DIR),
-    },
-  ])
-  assert.equal(resolved.dir, path.join(root, LOCAL_ARTIFACT_DIR))
+      ...ask,
+      fetchRelease: () => assert.fail("fetched a release"),
+      produce: async (options) => {
+        calls.push(options)
+        writeSet(options.outDir)
+      },
+    })
+    assert.deepEqual(calls, [
+      {
+        root,
+        pluginsRoot: path.join(root, "plugins"),
+        outDir: path.join(root, LOCAL_ARTIFACT_DIR),
+      },
+    ])
+    assert.equal(resolved.dir, path.join(root, LOCAL_ARTIFACT_DIR))
+    assert.equal(resolved.source, "produced")
+    assert.ok(resolved.sections.builtinChunks.has(`alpha/${CHUNK_DIGEST}.cjs`))
+  }
+})
+
+test("the source lane needs plugins/, and cached-only reads its last set under the production lock", async (t) => {
+  const root = tempDir(t, "host-")
+  await assert.rejects(
+    resolvePluginArtifactSet({ root, source: true, env: {}, produce: noProduce }),
+    /The source lane produces the set from plugins\/, which .* does not have/
+  )
+  await assert.rejects(
+    resolvePluginArtifactSet({ root, source: true, cachedOnly: true, env: {}, produce: noProduce }),
+    /The source lane has produced no set in \.cache\/plugin-artifacts; run `COGNIA_PLUGIN_ARTIFACTS_SOURCE=1 pnpm plugin:builtin:build` first/
+  )
+  writeSet(path.join(root, LOCAL_ARTIFACT_DIR))
+  const resolved = await resolvePluginArtifactSet({ root, source: true, cachedOnly: true, env: {}, produce: noProduce })
   assert.equal(resolved.source, "produced")
   assert.ok(resolved.sections.builtinChunks.has(`alpha/${CHUNK_DIGEST}.cjs`))
 })
@@ -549,6 +580,7 @@ test("a produced set is read while the production lock is still held", async (t)
   }
   const resolved = await resolvePluginArtifactSet({
     root,
+    source: true,
     env: {},
     produce: async (options) => writeSet(options.outDir),
   })
@@ -557,12 +589,16 @@ test("a produced set is read while the production lock is still held", async (t)
   assert.deepEqual(heldDuringRead, [true])
 })
 
-test("with neither a set nor plugin sources, the build stops and says how to fix it", async (t) => {
+test("plugin sources alone are never produced from: without a pin the build stops and says how to fix it", async (t) => {
   const root = tempDir(t, "host-")
-  await assert.rejects(
-    stagePluginArtifacts({ root, env: {}, produce: noProduce }),
-    (error) => error.message.includes(PLUGIN_ARTIFACTS_ENV) && error.message.includes("produce.mjs")
-  )
+  fs.mkdirSync(path.join(root, "plugins"))
+  await assert.rejects(stagePluginArtifacts({ root, env: {}, produce: noProduce }), (error) => {
+    assert.match(error.message, /^No plugin artifact set: No plugin release pin: integrations\/cognia-plugins\.json does not exist\./)
+    for (const hint of ["pnpm cognia-plugins:pin <tag>", PLUGIN_ARTIFACTS_ENV, `${PLUGIN_ARTIFACTS_SOURCE_ENV}=1`])
+      assert.ok(error.message.includes(hint), hint)
+    return true
+  })
+  assert.deepEqual(fs.readdirSync(root), ["plugins"])
 })
 
 test("a set that fails verification changes nothing in the host tree", async (t) => {
@@ -861,4 +897,274 @@ test("a swap interrupted beyond in-process rollback is restored by the next stag
   const again = await stagePluginArtifacts({ root, from: a, env: {} })
   assert.deepEqual(again.changed, [])
   assert.deepEqual(snapshotHost(root), before)
+})
+
+// The pinned release, the default (docs/plans/2026-12-04-plugins-p4-host-adoption.md
+// §3.5): fetched through the real fetcher from a release mirror on this machine.
+
+/** A release mirror serving `<tag>/<asset>` from `releases`, which a test may change. */
+async function mirror(t) {
+  const requests = []
+  const releases = {}
+  const server = http.createServer((request, response) => {
+    requests.push(request.url)
+    const [, tag, name] = /^\/([^/]+)\/(.+)$/.exec(request.url) ?? []
+    const bytes = releases[tag]?.[decodeURIComponent(name ?? "")]
+    if (!bytes) return response.writeHead(404).end()
+    response.writeHead(200, { "content-length": bytes.length }).end(bytes)
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))))
+  return { requests, releases, env: { [PLUGIN_ARTIFACTS_MIRROR_ENV]: `http://127.0.0.1:${server.address().port}` } }
+}
+
+/** Publish the set in `setDir` as `tag` on `server`; returns its pin. */
+function publish(server, setDir, tag) {
+  const { archive, pin } = releaseOfSet(setDir, { tag })
+  server.releases[tag] = { [pin.archive.name]: archive }
+  return pin
+}
+
+function pinRelease(root, pin) {
+  fs.mkdirSync(path.join(root, path.dirname(PLUGIN_RELEASE_PIN)), { recursive: true })
+  fs.writeFileSync(path.join(root, PLUGIN_RELEASE_PIN), JSON.stringify(pin))
+}
+
+const quietLog = () => {}
+const offlineFetch = (options) => fetchPluginArtifacts({ ...options, fetchImpl: () => assert.fail("fetched") })
+
+/** Set B: alpha's chunk is `module.exports = 2`. */
+function writeSetB(dir) {
+  const code = "module.exports = 2"
+  const digest = createHash("sha256").update(code).digest("hex")
+  const index = JSON.parse(SET_FILES["browser-builtin-assets.json"])
+  index.entries.alpha.asset.sha256 = digest
+  index.entries.alpha.asset.url = `/_cognia/builtin-plugins/alpha/${digest}.cjs`
+  writeSet(dir, {
+    [CHUNK_PATH]: null,
+    [`builtin-plugins/alpha/${digest}.cjs`]: code,
+    "builtin-plugins/alpha/resources/dist/index.js": code,
+    "browser-builtin-assets.json": JSON.stringify(index),
+  })
+  return { dir, digest, code }
+}
+
+/** What a CLI build prepares: the pinned set, staged and held. */
+const preparePinned = (root, server, options = {}) =>
+  prepareBuiltinPluginAssets({
+    root,
+    env: server.env,
+    profile: PROFILE,
+    authoring: AUTHORING,
+    contractCatalog: { pathFields: [] },
+    log: quietLog,
+    ...options,
+  })
+
+/**
+ * Compile the generated catalog with esbuild, as the CLI bundle does, and copy
+ * the chunks into a layout: the digest compiled in, the receipt, every chunk
+ * of alpha in the layout and the bytes of the one the catalog names.
+ */
+async function compileAndCopy(root, outDir, artifactSha256) {
+  const compiled = await build({
+    absWorkingDir: root,
+    stdin: {
+      contents: `import catalog from './${PLUGIN_ARTIFACT_SECTIONS.builtinIndex.host}'; export default catalog`,
+      resolveDir: root,
+    },
+    bundle: true,
+    format: "cjs",
+    platform: "node",
+    write: false,
+  })
+  const cliModule = { exports: {} }
+  new Function("module", "exports", compiled.outputFiles[0].text)(cliModule, cliModule.exports)
+  const asset = cliModule.exports.default.entries.alpha.asset
+  stageBuiltinPluginAssets({ root, outDir, artifactSha256 })
+  return {
+    catalog: asset.sha256,
+    receipt: JSON.parse(fs.readFileSync(host(root, ".cache/plugin-artifact-access/receipt.json"), "utf8")).artifactSha256,
+    chunks: fs.readdirSync(path.join(outDir, "_cognia/builtin-plugins/alpha")).filter((name) => name.endsWith(".cjs")),
+    chunk: fs.readFileSync(path.join(outDir, ...asset.url.slice(1).split("/")), "utf8"),
+  }
+}
+
+const shipsA = (pin) => ({ catalog: CHUNK_DIGEST, receipt: pin.set.manifestSha256, chunks: [`${CHUNK_DIGEST}.cjs`], chunk: CHUNK })
+const shipsB = (b, pin) => ({ catalog: b.digest, receipt: pin.set.manifestSha256, chunks: [`${b.digest}.cjs`], chunk: b.code })
+
+test("by default the pinned release is fetched once, verified and staged, then used offline from the cache", async (t) => {
+  const root = tempDir(t, "host-pinned-")
+  fs.mkdirSync(path.join(root, "plugins"))
+  const server = await mirror(t)
+  const pin = publish(server, writeSet(tempDir(t, "set-")), "v1.0.0")
+  pinRelease(root, pin)
+  const messages = []
+  const first = await stagePluginArtifacts({ root, env: server.env, produce: noProduce, log: (message) => messages.push(message) })
+  // plugins/ outside a git work tree cannot be compared with the release's sources.
+  assert.match(messages[0], /^could not compare plugins\/ with the sources of cognia-labs\/cognia-plugins@v1\.0\.0: /)
+  assert.equal(first.source, "pinned")
+  assert.deepEqual(first.pin, pin)
+  assert.equal(first.dir, path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "plugin-artifacts"))
+  assert.equal(first.artifactSha256, pin.set.manifestSha256)
+  assert.equal(fs.readFileSync(host(root, `public/_cognia/builtin-plugins/alpha/${CHUNK_DIGEST}.cjs`), "utf8"), CHUNK)
+  assert.deepEqual(server.requests, ["/v1.0.0/cognia-plugin-artifacts-v1.0.0.tar.gz"])
+
+  fs.rmSync(host(root, PLUGIN_ARTIFACT_SECTIONS.builtinIndex.host))
+  const again = await stagePluginArtifacts({ root, env: {}, produce: noProduce, fetchRelease: offlineFetch, log: quietLog })
+  assert.deepEqual(again.changed, ["builtinIndex"])
+  assert.equal(server.requests.length, 1)
+})
+
+test("the fetch command downloads, verifies and prints the pinned set", async (t) => {
+  // The real command in a copy of the build scripts: run as the main module,
+  // it imports the staging module for its set reader, which must not import
+  // it back and leave its top-level await unsettled. Inside the checkout's
+  // .cache so the scripts' packages resolve from its node_modules.
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+  fs.mkdirSync(path.join(repo, ".cache"), { recursive: true })
+  const root = fs.mkdtempSync(path.join(repo, ".cache", "fetch-command-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.cpSync(path.join(repo, "scripts/build"), path.join(root, "scripts/build"), { recursive: true })
+  const server = await mirror(t)
+  const pin = publish(server, writeSet(tempDir(t, "set-")), "v1.0.0")
+  pinRelease(root, pin)
+  const run = () =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(root, "scripts/build/fetch-plugin-artifacts.mjs")], {
+        cwd: root,
+        env: { ...process.env, ...server.env },
+      })
+      let output = ""
+      child.stdout.on("data", (chunk) => (output += chunk))
+      child.stderr.on("data", (chunk) => (output += chunk))
+      child.once("exit", (code) => resolve({ code, output }))
+    })
+  const dir = path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "plugin-artifacts")
+  const done = (source) => `[plugin-artifacts] cognia-labs/cognia-plugins@v1.0.0 (${pin.archive.sha256.slice(0, 12)}) from ${source}: ${dir}\n`
+  const downloaded = await run()
+  assert.equal(downloaded.code, 0, downloaded.output)
+  const [downloading, ...rest] = downloaded.output.split(/(?<=\n)/)
+  assert.match(downloading, /^\[plugin-artifacts\] downloading cognia-labs\/cognia-plugins@v1\.0\.0 \(0\.0 MB\) from http:\/\/127\.0\.0\.1:\d+\n$/)
+  assert.deepEqual(rest, [done("download")])
+  assert.deepEqual(await run(), { code: 0, output: done("cache") })
+  assert.equal(server.requests.length, 1)
+})
+
+test("a cached-only build of a pin that is not in the cache downloads nothing and stages nothing", async (t) => {
+  const root = tempDir(t, "host-cached-only-")
+  const server = await mirror(t)
+  pinRelease(root, publish(server, writeSet(tempDir(t, "set-")), "v1.0.0"))
+  await assert.rejects(
+    preparePinned(root, server, { cachedOnly: true }),
+    /cognia-labs\/cognia-plugins@v1\.0\.0 is not in \.cache\/plugin-artifact-releases\/[a-f0-9]{64}; run `pnpm plugin:artifacts:fetch`/
+  )
+  assert.deepEqual(server.requests, [])
+  for (const generated of ["public", "lib", "src-tauri", ".cache/plugin-artifact-access"])
+    assert.equal(fs.existsSync(host(root, generated)), false, generated)
+
+  // Once fetched, the same cached-only build stages it.
+  ;(await preparePinned(root, server)).release()
+  const lease = await preparePinned(root, server, { cachedOnly: true })
+  lease.release()
+  assert.equal(lease.source, "pinned")
+  assert.equal(server.requests.length, 1)
+})
+
+test("plugin sources that differ from the pinned release's are reported, and the release is what is staged", async (t) => {
+  const root = tempDir(t, "host-divergent-")
+  execFileSync("git", ["init", "--quiet", root])
+  fs.mkdirSync(path.join(root, "plugins/alpha"), { recursive: true })
+  fs.writeFileSync(path.join(root, "plugins/alpha/plugin.json"), JSON.stringify(ALPHA))
+  const tree = pluginSourceTreeSha256(path.join(root, "plugins"))
+  const server = await mirror(t)
+  pinRelease(root, publish(server, writeSet(tempDir(t, "set-"), {}, { source: { ...SOURCE, sourceTreeSha256: tree } }), "v1.0.0"))
+  const messages = []
+  await stagePluginArtifacts({ root, env: server.env, produce: noProduce, log: (message) => messages.push(message) })
+  assert.deepEqual(messages.filter((message) => message.includes("plugins/")), [], "the frozen copy matches")
+
+  fs.writeFileSync(path.join(root, "plugins/alpha/plugin.json"), JSON.stringify({ ...ALPHA, version: "9.9.9" }))
+  const result = await stagePluginArtifacts({ root, env: server.env, produce: noProduce, log: (message) => messages.push(message) })
+  assert.equal(result.source, "pinned")
+  assert.match(
+    messages.join("\n"),
+    /plugins\/ differs from the sources of cognia-labs\/cognia-plugins@v1\.0\.0; this build uses the release, not those edits\. .*set COGNIA_PLUGIN_ARTIFACTS_SOURCE=1/
+  )
+})
+
+// The four regressions of docs/plans/2026-10-30-plugins-repository-extraction.md
+// §9, through the pin: the catalog esbuild compiles in, the receipt and every
+// chunk in the final layout must be the pinned set's.
+for (const state of ["cold", "warm"])
+  test(`${state} pinned A is replaced by pinned B before real compilation and final layout copy`, async (t) => {
+    const root = tempDir(t, "pin-a-to-b-"),
+      outDir = tempDir(t, "pin-layout-")
+    const server = await mirror(t)
+    const pinA = publish(server, writeSet(tempDir(t, "set-a-")), "v1.0.0")
+    const b = writeSetB(tempDir(t, "set-b-"))
+    const pinB = publish(server, b.dir, "v1.1.0")
+    pinRelease(root, pinA)
+    if (state === "warm") (await preparePinned(root, server)).release()
+    else {
+      // A checkout whose committed catalog is A's, with nothing staged yet.
+      const catalog = host(root, PLUGIN_ARTIFACT_SECTIONS.builtinIndex.host)
+      fs.mkdirSync(path.dirname(catalog), { recursive: true })
+      fs.writeFileSync(catalog, SET_FILES["browser-builtin-assets.json"])
+    }
+    pinRelease(root, pinB)
+    const lease = await preparePinned(root, server)
+    try {
+      assert.deepEqual(await compileAndCopy(root, outDir, lease.artifactSha256), shipsB(b, pinB))
+    } finally {
+      lease.release()
+    }
+  })
+
+test("warm pinned A with a damaged pinned B keeps compiling, staging and copying A", async (t) => {
+  const root = tempDir(t, "pin-damaged-b-"),
+    outDir = tempDir(t, "pin-layout-")
+  const server = await mirror(t)
+  const pinA = publish(server, writeSet(tempDir(t, "set-a-")), "v1.0.0")
+  const pinB = publish(server, writeSetB(tempDir(t, "set-b-")).dir, "v1.1.0")
+  const damaged = Buffer.from(server.releases["v1.1.0"][pinB.archive.name])
+  damaged[damaged.length - 1] ^= 0xff
+  server.releases["v1.1.0"][pinB.archive.name] = damaged
+  pinRelease(root, pinA)
+  ;(await preparePinned(root, server)).release()
+  pinRelease(root, pinB)
+  await assert.rejects(preparePinned(root, server), /does not match the pinned SHA-256/)
+  assert.deepEqual(await compileAndCopy(root, outDir, pinA.set.manifestSha256), shipsA(pinA))
+  assert.equal(fs.existsSync(path.join(root, PLUGIN_RELEASE_CACHE, pinB.archive.sha256, "plugin-artifacts")), false)
+  assert.ok(fs.existsSync(path.join(root, PLUGIN_RELEASE_CACHE, pinA.archive.sha256, "plugin-artifacts")))
+})
+
+test("after the cache is cleaned, pinning A again over staged B downloads and ships A", async (t) => {
+  const root = tempDir(t, "pin-clean-"),
+    outDir = tempDir(t, "pin-layout-")
+  const server = await mirror(t)
+  const pinA = publish(server, writeSet(tempDir(t, "set-a-")), "v1.0.0")
+  const b = writeSetB(tempDir(t, "set-b-"))
+  const pinB = publish(server, b.dir, "v1.1.0")
+  pinRelease(root, pinA)
+  ;(await preparePinned(root, server)).release()
+  pinRelease(root, pinB)
+  const leaseB = await preparePinned(root, server)
+  try {
+    assert.deepEqual(await compileAndCopy(root, outDir, leaseB.artifactSha256), shipsB(b, pinB))
+  } finally {
+    leaseB.release()
+  }
+  fs.rmSync(path.join(root, ".cache"), { recursive: true })
+  pinRelease(root, pinA)
+  const lease = await preparePinned(root, server)
+  try {
+    assert.deepEqual(await compileAndCopy(root, outDir, lease.artifactSha256), shipsA(pinA))
+  } finally {
+    lease.release()
+  }
+  assert.deepEqual(server.requests, [
+    "/v1.0.0/cognia-plugin-artifacts-v1.0.0.tar.gz",
+    "/v1.1.0/cognia-plugin-artifacts-v1.1.0.tar.gz",
+    "/v1.0.0/cognia-plugin-artifacts-v1.0.0.tar.gz",
+  ])
 })

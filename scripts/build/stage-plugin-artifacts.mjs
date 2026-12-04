@@ -10,12 +10,19 @@
 // Capacitor build ships (`MOBILE_STAGING`): no installer section, and no
 // built-in bundles whose mobile compatibility is `blocked`.
 //
-// Where the set comes from, in order:
+// Where the set comes from, in order
+// (docs/plans/2026-12-04-plugins-p4-host-adoption.md §3.5):
 //   1. `--from <dir>` or `COGNIA_PLUGIN_ARTIFACTS=<dir>`: a set produced
-//      elsewhere (another checkout, a CI artifact). `plugins/` is not read.
-//   2. A `plugins/` directory in this checkout: the set is produced from it
-//      into `.cache/plugin-artifacts/` first (incremental), then staged.
-//   3. Neither: the build stops and says how to provide one.
+//      elsewhere (another checkout, a CI artifact, a Docker context).
+//   2. The source lane, only when asked for with `--source` or
+//      `COGNIA_PLUGIN_ARTIFACTS_SOURCE=1`: the set is produced from this
+//      checkout's `plugins/` into `.cache/plugin-artifacts/` (incremental).
+//   3. Otherwise the release pinned in integrations/cognia-plugins.json,
+//      fetched and verified by fetch-plugin-artifacts.mjs. Plugin sources in
+//      the checkout are not read; when they differ from the pinned release's,
+//      a warning says the build uses the release.
+// None of them falls back to another: a set that cannot be had stops the
+// build and says how to provide one.
 //
 // Every file is verified against the set's manifest before anything is
 // written, so a truncated or tampered set changes nothing in the host tree.
@@ -39,53 +46,124 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /** Environment variable naming a prebuilt set directory. */
 export const PLUGIN_ARTIFACTS_ENV = "COGNIA_PLUGIN_ARTIFACTS"
 
-/** Where an in-repo production writes its set. */
+/** Environment variable that selects the source lane when set to `1`. */
+export const PLUGIN_ARTIFACTS_SOURCE_ENV = "COGNIA_PLUGIN_ARTIFACTS_SOURCE"
+
+/** Where the source lane writes its set. */
 export const LOCAL_ARTIFACT_DIR = path.join(".cache", "plugin-artifacts")
+
+const PRODUCTION_LOCK = path.join(".cache", "plugin-artifact-production")
+const warn = (message) => console.warn(`[plugin-artifacts] ${message}`)
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
 /**
- * Decide where the set comes from and read it. `produce` is only called for
- * an in-repo production and is imported lazily, so a checkout without the
- * producer (or without `plugins/`) never loads it. Returns the verified bytes
- * as `sections`; everything after this reads those buffers, never the set
- * directory again.
+ * Decide where the set comes from and read it (the order is in the header).
+ * Returns the verified bytes as `sections`; everything after this reads those
+ * buffers, never the set directory again. `pin` is set for the pinned release.
+ *
+ * `cachedOnly` (a JavaScript-only CLI build) builds and downloads nothing:
+ * the pinned release must already be in the cache, the source lane's set
+ * already produced. `produce` and `fetchRelease` replace the producer and the
+ * fetcher; both are imported lazily, so a checkout without the producer (or
+ * without `plugins/`) never loads it.
  */
 export async function resolvePluginArtifactSet({
   root = repoRoot,
   from,
   env = process.env,
+  source = env[PLUGIN_ARTIFACTS_SOURCE_ENV] === "1",
+  cachedOnly = false,
   produce,
+  fetchRelease,
+  log,
 } = {}) {
   const explicit = from ?? env[PLUGIN_ARTIFACTS_ENV]
   if (explicit) {
     const dir = path.resolve(root, explicit)
     return { dir, source: "external", sections: readPluginArtifactSet(dir) }
   }
-  const pluginsRoot = path.join(root, "plugins")
-  if (fs.existsSync(pluginsRoot)) {
-    const outDir = path.join(root, LOCAL_ARTIFACT_DIR)
-    const run =
-      produce ??
-      (await import("../plugin/artifacts/produce.mjs")).producePluginArtifacts
-    // Read the set before the production lock is released: the next
-    // producer starts by removing this directory's manifest and rewrites its
-    // files, so a set read afterwards can be missing or another build's.
-    const sections = await withPluginArtifactLock(
-      path.join(root, ".cache/plugin-artifact-production"),
-      async () => {
-        await run({ root, pluginsRoot, outDir })
-        return readPluginArtifactSet(outDir)
-      }
+  if (source) return producePluginArtifactSet({ root, cachedOnly, produce })
+  // Imported here, never statically: the fetcher imports this module for its
+  // set reader, and an import back would leave its command's top-level await
+  // waiting on itself.
+  const release = await import("./fetch-plugin-artifacts.mjs")
+  let pin
+  try {
+    pin = release.readPluginReleasePin(root)
+  } catch (error) {
+    throw new Error(
+      `No plugin artifact set: ${error.message}. Pin a release with \`pnpm cognia-plugins:pin <tag>\`, ` +
+        `point ${PLUGIN_ARTIFACTS_ENV} (or --from) at a set, or produce one from plugins/ with ${PLUGIN_ARTIFACTS_SOURCE_ENV}=1 (or --source).`
     )
+  }
+  await warnOnDivergentPluginSources(root, pin, log ?? warn)
+  const fetchSet = fetchRelease ?? release.fetchPluginArtifacts
+  // The fetcher verifies the set with the reader as its last step; keep the
+  // bytes it read rather than reading the cache directory a second time.
+  let sections
+  const { dir } = await fetchSet({
+    root,
+    pin,
+    env,
+    offline: cachedOnly,
+    ...(log ? { log } : {}),
+    verifySet: (directory) => {
+      sections = readPluginArtifactSet(directory)
+    },
+  })
+  return { dir, source: "pinned", pin, sections: sections ?? readPluginArtifactSet(dir) }
+}
+
+/** The source lane: produce from `plugins/`, or with `cachedOnly` read what it last produced. */
+async function producePluginArtifactSet({ root, cachedOnly, produce }) {
+  const outDir = path.join(root, LOCAL_ARTIFACT_DIR)
+  const productionLock = path.join(root, PRODUCTION_LOCK)
+  if (cachedOnly) {
+    if (!fs.existsSync(path.join(outDir, PLUGIN_ARTIFACT_MANIFEST)))
+      throw new Error(
+        `The source lane has produced no set in ${LOCAL_ARTIFACT_DIR}; run \`${PLUGIN_ARTIFACTS_SOURCE_ENV}=1 pnpm plugin:builtin:build\` first`
+      )
+    const sections = await withPluginArtifactLock(productionLock, async () => readPluginArtifactSet(outDir))
     return { dir: outDir, source: "produced", sections }
   }
-  throw new Error(
-    `No plugin artifact set. Point ${PLUGIN_ARTIFACTS_ENV} (or --from) at a set produced by ` +
-      "`node scripts/plugin/artifacts/produce.mjs --out <dir>`, or check out the plugin sources under plugins/."
-  )
+  const pluginsRoot = path.join(root, "plugins")
+  if (!fs.existsSync(pluginsRoot))
+    throw new Error(`The source lane produces the set from plugins/, which ${root} does not have`)
+  const run = produce ?? (await import("../plugin/artifacts/produce.mjs")).producePluginArtifacts
+  // Read the set before the production lock is released: the next
+  // producer starts by removing this directory's manifest and rewrites its
+  // files, so a set read afterwards can be missing or another build's.
+  const sections = await withPluginArtifactLock(productionLock, async () => {
+    await run({ root, pluginsRoot, outDir })
+    return readPluginArtifactSet(outDir)
+  })
+  return { dir: outDir, source: "produced", sections }
+}
+
+/**
+ * Until plugin sources leave this repository (P5), `plugins/` is a frozen
+ * copy of the pinned release's sources. When it is not, the build still uses
+ * the release; say so, because edits there do not reach it.
+ */
+async function warnOnDivergentPluginSources(root, pin, log) {
+  const pluginsRoot = path.join(root, "plugins")
+  if (!fs.existsSync(pluginsRoot)) return
+  let tree
+  try {
+    tree = (await import("../plugin/artifacts/produce.mjs")).pluginSourceTreeSha256(pluginsRoot)
+  } catch (error) {
+    log(`could not compare plugins/ with the sources of ${pin.repository}@${pin.tag}: ${error.message}`)
+    return
+  }
+  if (tree !== pin.sourceTreeSha256)
+    log(
+      `plugins/ differs from the sources of ${pin.repository}@${pin.tag}; this build uses the release, not those edits. ` +
+        `Plugin changes land in ${pin.repository} and reach integrations/cognia-plugins.json as a new release; ` +
+        `to try edits here first, set ${PLUGIN_ARTIFACTS_SOURCE_ENV}=1.`
+    )
 }
 
 /** Which section a set-relative path belongs to, or `undefined`. */
@@ -416,7 +494,8 @@ export function filterHostBuiltinChunks(builtinChunks, builtinIndexBytes, { mobi
 /**
  * Stage a verified set into `root`. `sections` limits which host copies are
  * written (all by default); the whole set is still verified. Returns the set
- * directory, where it came from, and the sections whose host copy changed.
+ * directory, where it came from (and the pin, for the pinned release), and the
+ * sections whose host copy changed.
  * `beforeWrite` can reject a promotion after comparing current Host inputs;
  * it is awaited under the writer mutex, after lease checks and before any
  * copy, with the identity of the buffers admitted by this invocation.
@@ -425,7 +504,11 @@ export async function stagePluginArtifacts({
   root = repoRoot,
   from,
   env,
+  source,
+  cachedOnly,
   produce,
+  fetchRelease,
+  log,
   sections: only = Object.keys(PLUGIN_ARTIFACT_SECTIONS),
   mobile = false,
   profile,
@@ -435,7 +518,8 @@ export async function stagePluginArtifacts({
   beforeWrite,
 } = {}) {
   root = path.resolve(root)
-  const { dir, source, sections } = await resolvePluginArtifactSet({ root, from, env, produce })
+  const resolved = await resolvePluginArtifactSet({ root, from, env, source, cachedOnly, produce, fetchRelease, log })
+  const { dir, sections, pin } = resolved
   const manifest = sections.manifest
   profile ??= readProductProfile(root)
   authoring ??= readHostAuthoringIdentity(root)
@@ -517,7 +601,7 @@ export async function stagePluginArtifacts({
     throw error
   }
   if (prepared.length) commitSwaps(root, accessDirectory, artifactSha256, prepared)
-  return { dir, immutableDir, source, changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
+  return { dir, immutableDir, source: resolved.source, ...(pin ? { pin } : {}), changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
   })
 }
 
@@ -528,13 +612,14 @@ function argument(name) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { dir, source, changed } = await stagePluginArtifacts({
+    const { dir, source, pin, changed } = await stagePluginArtifacts({
       from: argument("--from"),
+      ...(process.argv.includes("--source") ? { source: true } : {}),
       ...(process.argv.includes("--web-only") ? { sections: WEB_SECTIONS } : {}),
       ...(process.argv.includes("--mobile") ? MOBILE_STAGING : {}),
     })
     console.log(
-      `[plugin-artifacts] staged ${source} set ${path.relative(repoRoot, dir) || dir}` +
+      `[plugin-artifacts] staged ${pin ? `${pin.repository}@${pin.tag}` : `${source} set ${path.relative(repoRoot, dir) || dir}`}` +
         (changed.length ? ` (updated: ${changed.join(", ")})` : " (unchanged)")
     )
   } catch (error) {

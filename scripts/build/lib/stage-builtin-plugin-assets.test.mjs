@@ -13,10 +13,21 @@ import {
 const CHUNK = "module.exports = { activate() {} }\n"
 const DIGEST = createHash("sha256").update(CHUNK).digest("hex")
 const URL_PATH = `/_cognia/builtin-plugins/cognia-visualize/${DIGEST}.cjs`
+const ARTIFACT = "a".repeat(64)
 
-/** A throwaway repo root with one generated chunk and a matching catalog. */
-function makeRoot({ chunk = CHUNK, sha256 = DIGEST, writeChunk = true } = {}) {
+function writeReceipt(root, receipt) {
+  const dir = join(root, ".cache", "plugin-artifact-access")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "receipt.json"), JSON.stringify(receipt))
+}
+
+/**
+ * A throwaway repo root as staging leaves it: one generated chunk, a matching
+ * catalog and the receipt naming set ARTIFACT.
+ */
+function makeRoot({ chunk = CHUNK, sha256 = DIGEST, writeChunk = true, receipt = { schema: 1, artifactSha256: ARTIFACT, sections: ["builtinChunks", "builtinIndex"] } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-"))
+  if (receipt) writeReceipt(root, receipt)
   if (writeChunk) {
     const dir = join(root, "public", BUILTIN_PLUGIN_ASSET_DIR, "cognia-visualize")
     mkdirSync(dir, { recursive: true })
@@ -39,39 +50,37 @@ test("stages the chunk tree under the URL path the loader resolves", () => {
   const root = makeRoot()
   const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
 
-  const result = stageBuiltinPluginAssets({ root, outDir })
+  const result = stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT })
 
   assert.deepEqual(result.pluginIds, ["cognia-visualize"])
   assert.equal(result.dir, join(outDir, BUILTIN_PLUGIN_ASSET_DIR))
   assert.equal(readFileSync(join(outDir, URL_PATH.slice(1)), "utf8"), CHUNK)
 })
 
-test("an explicit artifact is prepared even when an old public tree exists", () => {
-  const root = makeRoot()
-  const outDir = mkdtempSync(join(tmpdir(), "explicit-builtin-plugins-"))
-  let calls = 0
-  stageBuiltinPluginAssets({ root, outDir, env: { COGNIA_PLUGIN_ARTIFACTS: "selected-B" }, buildChunks: () => { calls += 1 } })
-  assert.equal(calls, 1)
-})
-
-test("builds the tree when a clean checkout has none", () => {
-  const root = makeRoot({ writeChunk: false })
+test("only copies a prepared set: it never builds one and refuses another staging's", () => {
   const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
-  let built = 0
-
-  stageBuiltinPluginAssets({
-    root,
-    outDir,
-    buildChunks: () => {
-      built += 1
-      const dir = join(root, "public", BUILTIN_PLUGIN_ASSET_DIR, "cognia-visualize")
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, `${DIGEST}.cjs`), CHUNK)
-    },
-  })
-
-  assert.equal(built, 1)
-  assert.ok(existsSync(join(outDir, URL_PATH.slice(1))))
+  assert.throws(
+    () => stageBuiltinPluginAssets({ root: makeRoot(), outDir }),
+    /`artifactSha256` is required; prepare the set with prepareBuiltinPluginAssets first/
+  )
+  assert.throws(
+    () => stageBuiltinPluginAssets({ root: makeRoot({ receipt: null }), outDir, artifactSha256: ARTIFACT }),
+    /no staging receipt/
+  )
+  assert.throws(
+    () => stageBuiltinPluginAssets({ root: makeRoot(), outDir, artifactSha256: "b".repeat(64) }),
+    /receipt changed between compilation and resource copy/
+  )
+  // A clean checkout whose staging wrote no chunk tree has nothing to copy.
+  for (const root of [
+    makeRoot({ writeChunk: false }),
+    makeRoot({ receipt: { schema: 1, artifactSha256: ARTIFACT, sections: ["builtinIndex"] } }),
+  ])
+    assert.throws(
+      () => stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }),
+      /the staged set has no public\/_cognia\/builtin-plugins/
+    )
+  assert.equal(existsSync(join(outDir, BUILTIN_PLUGIN_ASSET_DIR)), false)
 })
 
 test("refuses a chunk that does not match the digest the bundle pins", () => {
@@ -79,7 +88,7 @@ test("refuses a chunk that does not match the digest the bundle pins", () => {
   const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
 
   assert.throws(
-    () => stageBuiltinPluginAssets({ root, outDir }),
+    () => stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }),
     /does not match the digest/
   )
 })
@@ -100,7 +109,7 @@ test("refuses a catalog entry with no chunk in the built tree", () => {
   )
   const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
 
-  assert.throws(() => stageBuiltinPluginAssets({ root, outDir }), /is absent from/)
+  assert.throws(() => stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }), /is absent from/)
 })
 
 test("skips statically-bundled built-ins that carry no asset", () => {
@@ -117,7 +126,7 @@ test("skips statically-bundled built-ins that carry no asset", () => {
   )
   const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
 
-  assert.deepEqual(stageBuiltinPluginAssets({ root, outDir }).pluginIds, ["cognia-visualize"])
+  assert.deepEqual(stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }).pluginIds, ["cognia-visualize"])
 })
 
 test("requires both a root and an out directory", () => {
