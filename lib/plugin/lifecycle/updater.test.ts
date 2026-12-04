@@ -864,6 +864,70 @@ describe("PluginUpdater", () => {
       expect(discardStagedPluginUpdate).toHaveBeenCalledTimes(1)
     })
 
+    it.each([
+      [
+        "shell commands",
+        { permissions: ["shell:execute"], shellCommands: ["git"] },
+        { shellCommands: ["git", "curl"] },
+        "shellCommands",
+      ],
+      [
+        "Node read paths",
+        { permissions: ["filesystem:read"], fileScope: { readPaths: ["/data/notes"] } },
+        { fileScope: { readPaths: ["/data"] } },
+        "fileScope.readPaths",
+      ],
+      [
+        "Node write paths",
+        { permissions: ["filesystem:write"], fileScope: { writePaths: ["/data/out"] } },
+        { fileScope: { writePaths: ["/data/out", "/home/me"] } },
+        "fileScope.writePaths",
+      ],
+    ] as const)(
+      "refuses widened %s under an already-held permission before backup (A11)",
+      async (_label, installed, staged, scope) => {
+        const state = mockGetStoreState()
+        Object.assign(state.plugins["plugin-a"].manifest, installed)
+        stagePluginUpdate.mockImplementationOnce(async () => ({
+          transactionId: "scope-update",
+          pluginId: "plugin-a",
+          version: "2.0.0",
+          stagedPath: "/staged",
+          manifest: { ...state.plugins["plugin-a"].manifest, ...staged, version: "2.0.0" },
+        }))
+        const result = await updater.installUpdate("plugin-a", "2.0.0")
+        expect(result).toMatchObject({ success: false })
+        expect(result.error).toContain(`PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${scope}`)
+        expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+        expect(backupModule.__createBackupSpy).not.toHaveBeenCalled()
+      }
+    )
+
+    it("lets an update narrow commands and paths without a review (A11)", async () => {
+      const state = mockGetStoreState()
+      Object.assign(state.plugins["plugin-a"].manifest, {
+        permissions: ["shell:execute", "filesystem:read"],
+        shellCommands: ["git", "node"],
+        fileScope: { readPaths: ["/data"] },
+      })
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        state.plugins["plugin-a"].manifest.version = "2.0.0"
+      })
+      stagePluginUpdate.mockImplementationOnce(async () => ({
+        transactionId: "narrow-update",
+        pluginId: "plugin-a",
+        version: "2.0.0",
+        stagedPath: "/staged",
+        manifest: {
+          ...state.plugins["plugin-a"].manifest,
+          shellCommands: ["git"],
+          fileScope: { readPaths: ["/data/sub"] },
+          version: "2.0.0",
+        },
+      }))
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({ success: true })
+    })
+
     it.each(["enabled", "disabled", "error"] as const)(
       "never commits over a dirty %s runtime (U16)",
       async (status) => {

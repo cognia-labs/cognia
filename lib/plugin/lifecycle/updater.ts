@@ -48,7 +48,7 @@ import { compareVersions } from "../package/dependency-resolver"
 import { loggers } from "../core/logger"
 import { getPluginBackupManager } from "./backup"
 import { getPluginManager } from "../core/manager"
-import { hasNetworkAccessWidened } from "../security/network-allowlist"
+import { listWidenedManifestScopes } from "../security/manifest-scope"
 import { getDb } from "@/lib/db/schema"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
@@ -976,15 +976,13 @@ export class PluginUpdater {
 
   private validateUpdatePreflight(current: PluginManifest | undefined, next: PluginManifest): void {
     if (!current) throw new Error(`Installed plugin manifest is unavailable for ${next.id}`)
-    const currentPermissions = new Set(current.permissions || [])
-    const addedPermissions = (next.permissions || []).filter(
-      (permission) => !currentPermissions.has(permission)
-    )
-    const networkExpanded = hasNetworkAccessWidened(current.networkAccess, next.networkAccess)
-    if (addedPermissions.length > 0 || networkExpanded) {
-      throw new Error(
-        `PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${[...addedPermissions.sort(), ...(networkExpanded ? ["networkAccess"] : [])].join(", ")}`
-      )
+    // A permission the user already granted is only as wide as the scope the
+    // manifest attaches to it, so a wider command, file or network scope needs
+    // the same review as a new permission. Restoring the runtime afterwards
+    // syncs whatever this manifest declares, so nothing wider may get past here.
+    const widened = listWidenedManifestScopes(current, next)
+    if (widened.length > 0) {
+      throw new Error(`PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${widened.join(", ")}`)
     }
 
     const currentTables = new Map(
