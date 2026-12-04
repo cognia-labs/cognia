@@ -48,6 +48,14 @@ import type { AgentPlan } from "@/types/agent/plan"
 import type { WorkflowApp } from "@/types/workflow/app"
 import { deepStripSecrets } from "@/lib/settings/profile-transfer"
 import { invalidateStorageStatsCache } from "@/lib/storage/storage-manager"
+import {
+  carriesPetAppearance,
+  collectPetAssetSources,
+  emptyPetAppearanceRestore,
+  finishPetAppearanceRestore,
+  loadPetAssetsBackupPort,
+  restorePetAssetBatch,
+} from "./pet-assets-restore"
 import { invalidateBuiltInSeedState } from "@/lib/db/seed"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
@@ -163,6 +171,8 @@ export interface ApplyBackupExtras {
   /** Authenticated v4 binary records, kept outside the JSON preview payload. */
   attachmentSources?: ReadonlyMap<string, Blob>
   previewSources?: ReadonlyMap<string, Blob>
+  /** Authenticated `petAssetChunks` bytes by content hash (ADR-0058 D20). */
+  petAssetSources?: ReadonlyMap<string, Blob>
   /** Override the `localStorage` shim. Defaults to `browserSnapshotStorage()`
    * (which itself returns `null` outside the browser). */
   storage?: SnapshotStorage | null
@@ -212,7 +222,10 @@ export async function applyBackupSectionSlice(
       storage: extras.storage ?? null,
       projectMcp: extras.projectMcp ?? (async () => []),
     },
-    plan
+    plan,
+    // The stream writes pet files as they arrive and settles them after its
+    // last slice (ADR-0058 D20).
+    false
   )
 }
 
@@ -454,7 +467,7 @@ export async function applyBackupPackage(
   const db = getDb()
   const applied = await withBackupLock(`db-op:${db.name}`, () => {
     scope.assertActive()
-    return applyBackupPackageLocked(db, pkg, opts, { ...extras, expectedScope: scope }, {})
+    return applyBackupPackageLocked(db, pkg, opts, { ...extras, expectedScope: scope }, {}, true)
   })
   return applied.summary
 }
@@ -464,7 +477,8 @@ async function applyBackupPackageLocked(
   pkg: BackupPackageV3,
   opts: ImportOptions,
   extras: ApplyBackupExtras,
-  plan: SectionSlicePlan
+  plan: SectionSlicePlan,
+  settlePetAppearance: boolean
 ): Promise<AppliedBackupPackage> {
   const summary = emptySummary()
   const env = { ...pkg.payload }
@@ -976,9 +990,10 @@ async function applyBackupPackageLocked(
           summary,
           keyOf: (row) => row.characterId,
         })
-        // Metadata only. The model FILES are not in the package, so a restored
-        // row points at bytes this machine does not have. `resolveEffectiveSkin`
-        // already falls back to the SVG skin when an asset cannot render.
+        // Metadata. A stream backup carries the model FILES in `petAssets`,
+        // written after this transaction commits (ADR-0058 D20); a package
+        // that does not leaves the model listed as missing in the receipt,
+        // and `resolveEffectiveSkin` falls back to the SVG skin meanwhile.
         await applyKeyedCollection<PetModelRow>({
           rows: env.petModels,
           table: db.petModels,
@@ -1830,6 +1845,26 @@ async function applyBackupPackageLocked(
     await withAgentTeamDefinitionRestore(restoreTransaction)
   } else await restoreTransaction()
   await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
+  // The pet's appearance files (ADR-0058 D20), after the commit: their bytes
+  // are verified by hash, which cannot run inside the transaction, and the
+  // orphan prune needs the model rows in place.
+  if (settlePetAppearance && carriesPetAppearance(env)) {
+    const port = await loadPetAssetsBackupPort()
+    if (port) {
+      extras.expectedScope?.assertActive()
+      const state = emptyPetAppearanceRestore()
+      state.carried = true
+      await restorePetAssetBatch({
+        port,
+        rows: env.petAssets ?? [],
+        sources: extras.petAssetSources ?? collectPetAssetSources(env.petAssetChunks),
+        mergeStrategy: opts.mergeStrategy,
+        summary,
+        state,
+      })
+      await finishPetAppearanceRestore({ port, summary, state })
+    }
+  }
   invalidateStorageStatsCache()
   await invalidateBuiltInSeedState(db).catch(() => undefined)
   if (opts.includeSessions && (env.sessions?.length || env.messages?.length)) {

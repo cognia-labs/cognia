@@ -376,8 +376,9 @@ export async function buildBackupPackage(
     // Configuration only. Run history stays on the machine that ran it.
     scheduledTasks,
     // The desktop pet. The profile is the singleton nothing can rebuild; the
-    // rest is what it has earned. Model FILES and sprite atlases stay behind
-    // (Blobs do not survive JSON.stringify), so `petModels` travels as the
+    // rest is what it has earned. Model FILES, Sprite atlases and Media Packs
+    // stay behind here (Blobs do not survive JSON.stringify; only the stream
+    // backup carries them, ADR-0058 D20), so `petModels` travels as the
     // metadata around them, carrying the user's transform and motion tuning.
     // Always keyed, even with no pet on this machine. `JSON.stringify` drops
     // an undefined value, so an account that never hatched one ships nothing

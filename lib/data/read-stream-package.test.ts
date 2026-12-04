@@ -1046,3 +1046,186 @@ describe("streamed restore of conversations with their parents", () => {
     }
   })
 })
+
+describe("the pet's appearance files (ADR-0058 D20)", () => {
+  const exportOptions = {
+    includeSessions: false,
+    includeApiKey: false,
+    includeCoreData: true,
+    includePlugins: false,
+    includeSettings: false,
+    includeLocalStorage: false,
+  }
+
+  async function seedPetAppearance(): Promise<void> {
+    const db = getDb()
+    await db.petModels.put({
+      id: "pm_hiyori",
+      name: "Hiyori",
+      source: "import",
+      settingsPath: "hiyori.model3.json",
+      motionGroups: ["Idle"],
+      expressionIds: [],
+      totalBytes: 40,
+      createdAt: 1,
+      transform: { scale: 1.4, offsetX: 0, offsetY: 0 },
+    } as never)
+    await db.petModelFiles.bulkPut([
+      {
+        id: "pm_hiyori:hiyori.model3.json",
+        modelId: "pm_hiyori",
+        path: "hiyori.model3.json",
+        blob: new Blob(['{"Version":3}'], { type: "application/json" }),
+        mime: "application/json",
+      },
+      {
+        id: "pm_hiyori:tex/0.png",
+        modelId: "pm_hiyori",
+        path: "tex/0.png",
+        blob: new Blob([new Uint8Array(70_000).fill(7)], { type: "image/png" }),
+        mime: "image/png",
+      },
+    ])
+    await db.petSpritePacks.put({
+      id: "pack-cat",
+      displayName: "Cat",
+      description: "",
+      spriteVersionNumber: 2,
+      spritesheet: new Blob(["atlas"], { type: "image/webp" }),
+      totalBytes: 5,
+      createdAt: 2,
+    })
+  }
+
+  async function exportSections(drop: readonly string[] = []): Promise<BackupStreamSection[]> {
+    const sections: BackupStreamSection[] = []
+    for await (const section of buildBackupSections(exportOptions, { storage: null })) {
+      if (!drop.includes(section.section)) sections.push(section)
+    }
+    return sections
+  }
+
+  const streamOf = (sections: BackupStreamSection[]) =>
+    createBackupStream({
+      manifest: {
+        traceId: "pet-appearance",
+        exportedAt: "2026-12-04T00:00:00.000Z",
+        appVersion: "test",
+        backend: "web-dexie",
+        sourceSchemaVersion: getDb().verno,
+      },
+      sections: (async function* () {
+        yield* sections
+      })(),
+    })
+
+  async function bytesOf(): Promise<Uint8Array[]> {
+    const records: Uint8Array[] = []
+    for await (const chunk of buildBackupStream(exportOptions, { storage: null })) {
+      records.push(chunk)
+    }
+    return records
+  }
+
+  const restoreStreaming = (records: Uint8Array[]) =>
+    applyBackupStreamPackage(
+      () =>
+        (async function* () {
+          yield* records
+        })(),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { storage: null, projectMcp: async () => [] }
+    )
+
+  async function expectRestored(): Promise<void> {
+    const db = getDb()
+    expect(await db.petModels.get("pm_hiyori")).toMatchObject({
+      transform: { scale: 1.4 },
+    })
+    const texture = await db.petModelFiles.get("pm_hiyori:tex/0.png")
+    expect(texture?.blob.size).toBe(70_000)
+    expect(new Uint8Array(await readBlobAsArrayBuffer(texture!.blob))[69_999]).toBe(7)
+    expect(await (await db.petModelFiles.get("pm_hiyori:hiyori.model3.json"))!.blob.text()).toBe(
+      '{"Version":3}'
+    )
+    expect(await (await db.petSpritePacks.get("pack-cat"))!.spritesheet.text()).toBe("atlas")
+  }
+
+  it("writes the files with the backup and reads them back as a binary section", async () => {
+    await seedPetAppearance()
+    const sections = await exportSections()
+    const names = sections.map((section) => section.section)
+    const models = names.indexOf("petModels")
+    expect(names.indexOf("petAssets")).toBeGreaterThan(models)
+    expect(names).toContain("petAssetChunks")
+    const restored = await readStreamPackage(streamOf(sections))
+    expect(restored.pkg.payload.petAssets).toHaveLength(3)
+    // Bytes stay out of the JSON payload.
+    expect(restored.pkg.payload.petAssetChunks).toBeUndefined()
+    const sizes = [...restored.extras.petAssetSources!.values()].map((blob) => blob.size)
+    expect(sizes.sort((a, b) => a - b)).toEqual([5, 13, 70_000])
+  })
+
+  it("restores every file in a streaming restore on a device that has none", async () => {
+    await seedPetAppearance()
+    const records = await bytesOf()
+    await fixture.restore()
+    expect(await getDb().petModelFiles.count()).toBe(0)
+
+    const summary = await restoreStreaming(records)
+    await expectRestored()
+    expect(summary.added).toMatchObject({ petModels: 1, petModelFiles: 2, petSpritePacks: 1 })
+    expect(summary.missingPetAssets).toBeUndefined()
+  })
+
+  it("restores every file through the buffered preview and package importer", async () => {
+    await seedPetAppearance()
+    const records = await bytesOf()
+    await fixture.restore()
+    const preview = await readStreamForPreview(
+      (async function* () {
+        yield* records
+      })()
+    )
+    expect(preview.mode).toBe("buffered")
+    if (preview.mode !== "buffered") return
+    const summary = await applyBackupPackage(
+      preview.pkg,
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { ...preview.extras, storage: null }
+    )
+    await expectRestored()
+    expect(summary.added).toMatchObject({ petModelFiles: 2, petSpritePacks: 1 })
+    expect(summary.missingPetAssets).toBeUndefined()
+  })
+
+  it("lists what a backup without the files leaves missing, in both restore paths", async () => {
+    await seedPetAppearance()
+    const sections = await exportSections(["petAssets", "petAssetChunks"])
+    await getDb().settings.put({
+      id: "singleton",
+      petSettings: { enabled: true, skinId: "sprite-v2", activeSpritePackId: "pack-cat" },
+    } as never)
+    const settings = (await getDb().settings.get("singleton"))!
+    sections.push({ section: "settings", rows: [settings] })
+    await fixture.restore()
+
+    const restored = await readStreamPackage(streamOf(sections))
+    const buffered = await applyBackupPackage(
+      restored.pkg,
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false },
+      { ...restored.extras, storage: null }
+    )
+    const expected = [
+      { kind: "live2d", id: "pm_hiyori", name: "Hiyori", reason: "not-in-backup" },
+      { kind: "spritePack", id: "pack-cat", reason: "not-in-backup" },
+    ]
+    expect(buffered.missingPetAssets).toEqual(expected)
+
+    await fixture.restore()
+    const records: Uint8Array[] = []
+    for await (const chunk of streamOf(sections)) records.push(chunk)
+    const streamed = await restoreStreaming(records)
+    expect(streamed.missingPetAssets).toEqual(expected)
+  })
+})

@@ -54884,6 +54884,19 @@
       "summaryOverwritten": "覆盖",
       "summaryPetConflict": "宠物未被替换",
       "summaryPetConflictDetail": "这个备份里是另一只宠物 {incomingName}（{incomingLevel} 级）。已保留本机的 {localName}（{localLevel} 级）。",
+      "summaryPetMissing": "{count, plural, other {缺少 # 个宠物外观资源}}",
+      "summaryPetMissingKind": {
+        "live2d": "Live2D 模型",
+        "mediaPack": "媒体包",
+        "spritePack": "Sprite 图集"
+      },
+      "summaryPetMissingOpen": "打开宠物外观",
+      "summaryPetMissingReason": {
+        "bytes-incomplete": "文件不完整或已损坏",
+        "invalid": "文件不是有效的资源",
+        "not-in-backup": "备份中没有"
+      },
+      "summaryPetMissingRecovery": "重新导入之前，宠物会显示内置外观。",
       "summaryPetUnnamed": "一只未孵化的宠物",
       "summaryRetrievalKeys": "已恢复 {count} 个检索配置的密钥",
       "summarySkipped": "跳过",

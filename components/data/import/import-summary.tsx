@@ -4,8 +4,10 @@
 // added / overwritten / skipped / built-ins-preserved, plus the optional
 // localStorage snapshot report and Tauri-only MCP sync re-projection report.
 
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import type { ImportSummary as Summary } from "@/lib/data/types"
+import { settingsHref } from "@/lib/settings/deep-link"
 
 export function ImportSummary({ summary }: { summary: Summary }) {
   const t = useTranslations("settings.data")
@@ -25,6 +27,7 @@ export function ImportSummary({ summary }: { summary: Summary }) {
         </p>
       )}
       <PetConflictRow summary={summary} />
+      <PetMissingAssetsRow summary={summary} />
       <LocalStorageReport summary={summary} />
       <SyncProjectionReportRow summary={summary} />
     </div>
@@ -63,6 +66,44 @@ function PetConflictRow({ summary }: { summary: Summary }) {
         incomingLevel: conflict.incomingLevel,
       })}
     </p>
+  )
+}
+
+/**
+ * Pet appearance assets this device still lacks after the restore (ADR-0058
+ * D20): a Live2D model, Sprite atlas or Media Pack the pet references whose
+ * files the backup did not carry, or carried damaged. The pet shows its
+ * built-in look for them, so the receipt names each one and links to where it
+ * can be imported again rather than letting the restore read as complete.
+ */
+function PetMissingAssetsRow({ summary }: { summary: Summary }) {
+  const t = useTranslations("settings.data")
+  const missing = summary.missingPetAssets
+  if (!missing || missing.length === 0) return null
+  return (
+    <div className="space-y-0.5 border-t pt-1" data-testid="import-summary-pet-missing">
+      <p className="font-medium text-muted-foreground">
+        {t("summaryPetMissing", { count: missing.length })}
+      </p>
+      <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+        {missing.map((asset) => (
+          <li key={`${asset.kind}:${asset.id}:${asset.path ?? ""}`}>
+            <span className="font-medium">{t(`summaryPetMissingKind.${asset.kind}`)}:</span>{" "}
+            {asset.name ?? asset.id}
+            {asset.path ? ` (${asset.path})` : ""} · {t(`summaryPetMissingReason.${asset.reason}`)}
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">
+        {t("summaryPetMissingRecovery")}{" "}
+        <Link
+          href={settingsHref("pet", { params: { petView: "appearance" } })}
+          className="font-medium text-foreground underline underline-offset-2"
+        >
+          {t("summaryPetMissingOpen")}
+        </Link>
+      </p>
+    </div>
   )
 }
 

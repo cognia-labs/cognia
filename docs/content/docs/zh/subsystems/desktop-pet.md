@@ -99,11 +99,13 @@ lib/pet/
 
 `lib/pet/live2d/` 负责 Cubism 模型发现、manifest 解析、导入校验、插件注册、参数/情绪/视线映射、口型同步和 URL 替换。兼容性分为 `ready`、`degraded`、`invalid`：settings、moc 或必要纹理不可用时阻止激活；缺失可选 motion、expression、sound、physics 或 pose 时，删除对应引用并明确报告。路径穿越、归一化重复、大小写不明确、损坏图片、Cubism 2 和超限资源都会在持久化前被拒绝。官方 Hiyori/Haru 语料在 `test-fixtures/pet/live2d-public-corpus.json` 中固定 revision 和 SHA-256；模型二进制下载到 `.cache`，不进入仓库。
 
-`lib/pet/sprite-v2/import.ts` 校验固定 1536×2288 图集契约，`lib/pet/sprite-v2/asset-bridge.ts` 将主窗口中选中的精灵包实时投影到悬浮窗与弹出窗口。图集最后两行提供顺时针 16 个视线方向，按 22.5° 量化，并包含中心死区、迟滞和陈旧输入回到 idle。
+`lib/pet/sprite-v2/import.ts` 校验 Codex 图集契约：8 列 192×208 的单元格，v1 宠物为九行状态（1536×1872），v2 宠物再加两行视线方向（1536×2288），版本须与图集尺寸一致。没有 `pet.json` 的单张 1536×1872 图集（ChatGPT 导出的形式）按 v1 宠物导入，以文件名命名。`lib/pet/sprite-v2/asset-bridge.ts` 将主窗口中选中的精灵包实时投影到悬浮窗与弹出窗口。v2 图集最后两行提供顺时针 16 个视线方向，按 22.5° 量化，并包含中心死区、迟滞和陈旧输入回到 idle。
 
 `lib/pet/media-packs/` 负责校验并预处理 DSH 视频包（`config.jsonc` + WebM 片段）与帧动画包（`pet-manifest.json` + WebP/PNG 帧），并通过 `lib/pet/media-packs/asset-bridge.ts` 将选中的动画包投影至次级浮层窗口。
 
 角色绑定可以继承全局选择，也可以选择 SVG、某个 Live2D 模型、Sprite v2 包或 Media 动画包。旧的 `live2dModelId` 会被惰性解释为类型化 Live2D 选择；删除资源时会在事务中清除匹配引用，仅当该皮肤类型正是当前启用皮肤时才回退至 SVG。
+
+流式备份携带全部 Live2D 模型文件、Sprite 图集和媒体包（ADR-0058 D20）：每个资源一行 `petAssets` 描述，字节紧随其后写入 `petAssetChunks` 二进制段，经由 `pet-assets-backup` 端口（`lib/pet/backup/`）写入和恢复，内核的备份代码不导入宠物模块。恢复时校验每个文件的 SHA-256，按导入规则校验资源，并在回执中列出宠物引用但本机仍缺少的每个外观资源，附重新导入的链接。v3 包（分享链接、移动端、同步）不携带宠物字节。
 
 ## 触达宠物与配对远程照护
 

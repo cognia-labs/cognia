@@ -217,6 +217,17 @@ it("reports uninspected originals and previews separately from text PII findings
   ).toEqual({ kind: "clean", scannedDomains: 0, uninspectedAttachments: 1 })
 })
 
+it("counts pet appearance bytes as uninspected attachments, never as text (ADR-0058 D20)", () => {
+  expect(
+    scanBackupForShare(
+      plaintext({
+        petAssets: [{ kind: "spritePack", id: "momo", displayName: "Momo" }],
+        petAssetChunks: [{ contentHash: "atlas", offset: 0, data: "alice@example.com" }],
+      } as never)
+    )
+  ).toMatchObject({ kind: "clean", uninspectedAttachments: 1 })
+})
+
 // A recorded flow keeps what was typed into a web form (never a password), so
 // it is exactly the kind of text the owner must see before sharing a backup.
 it("scans recorded browser flows as part of the library", () => {

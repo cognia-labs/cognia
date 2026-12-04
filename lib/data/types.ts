@@ -45,6 +45,7 @@ import type {
   PetProfile,
 } from "@/types/pet"
 import type { PetModelRow } from "@/lib/db/pet-models"
+import type { MissingPetAsset, PetAssetBackupRow } from "@/types/modules/ports/pet-assets-backup"
 import type { MemoryAuditEvent, MemoryEvidence, MemoryJob } from "@/types/memory/governance"
 import type { LocalStorageSnapshot } from "./snapshots/types"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
@@ -253,15 +254,20 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
   /** Per-character appearance and voice bindings. */
   petCharacterBindings?: PetCharacterBinding[]
   /**
-   * Live2D model METADATA only: the user's own transform tuning and motion
-   * overrides, which are real hand-work. The model files and sprite atlases
-   * themselves are deliberately absent. They are Blobs, and the v3 package is
-   * JSON.stringify, so they would serialize to `{}` and produce a backup that
-   * claims to carry the assets and restores empty rows pointing at nothing,
-   * which is strictly worse than not carrying them. They are also up to 50 MiB
-   * each, and re-importable from the file the user picked.
+   * Live2D model METADATA: the user's own transform tuning and motion
+   * overrides, which are real hand-work. The model files themselves are Blobs
+   * (JSON would turn them into `{}`), so they travel separately, below.
    */
   petModels?: PetModelRow[]
+  /**
+   * The pet's appearance files (ADR-0058 D20): one descriptor per Live2D model
+   * file, Sprite atlas and Media Pack, written by the `pet-assets-backup` port.
+   * Only the stream backup carries them; a v3 package (share links, mobile,
+   * sync) omits them, and its restore reports what is missing.
+   */
+  petAssets?: PetAssetBackupRow[]
+  /** Their bytes, chunked like the session assets' and verified by SHA-256. */
+  petAssetChunks?: SessionAssetSourceChunk[]
   /** Unified portable template data. Device bindings and migration rollback snapshots stay local. */
   templateDefinitions?: TemplateDefinitionRow[]
   templatePackages?: TemplatePackageRow[]
@@ -452,6 +458,13 @@ export interface ImportSummary {
     incomingName: string | null
     incomingLevel: number
   }
+  /**
+   * Pet appearance assets this device lacks after the restore (ADR-0058 D20):
+   * a Live2D model whose files did not arrive, or a skin a setting or binding
+   * selects that is not installed. The receipt names each with re-import as
+   * the recovery. Absent when the backup carried no pet appearance data.
+   */
+  missingPetAssets?: MissingPetAsset[]
 }
 
 export interface LocalStorageImportReport {

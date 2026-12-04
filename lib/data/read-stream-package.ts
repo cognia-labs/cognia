@@ -34,6 +34,14 @@ import {
   type SessionStateRow,
 } from "@/lib/db/schema"
 import { putMessageMedia } from "@/lib/db/message-media"
+import type { PetAssetsBackupPort } from "@/types/modules/ports/pet-assets-backup"
+import {
+  emptyPetAppearanceRestore,
+  finishPetAppearanceRestore,
+  loadPetAssetsBackupPort,
+  newPetAssetSourceCollector,
+  restorePetAssetBatch,
+} from "./pet-assets-restore"
 import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import { reconcileLibraryPins } from "@/lib/db/files-library-items"
 import {
@@ -85,6 +93,8 @@ const SHAPES: Record<
   petAchievements: "rows",
   petInventory: "rows",
   petModels: "rows",
+  petAssets: "rows",
+  petAssetChunks: "binary",
   characters: "rows",
   skills: "rows",
   skillResources: "rows",
@@ -157,7 +167,7 @@ const SHAPES: Record<
 
 export interface ReadStreamPackageResult {
   pkg: BackupPackageV3
-  extras: Pick<ApplyBackupExtras, "attachmentSources" | "previewSources">
+  extras: Pick<ApplyBackupExtras, "attachmentSources" | "previewSources" | "petAssetSources">
 }
 
 /** SHA-256 of a zero-byte Blob (emits zero source chunks in backup streams). */
@@ -215,7 +225,7 @@ export type StreamPreviewResult =
 
 export interface ApplyBackupStreamExtras extends Omit<
   ApplyBackupExtras,
-  "attachmentSources" | "previewSources"
+  "attachmentSources" | "previewSources" | "petAssetSources"
 > {
   /** Skip the pre-flight authentication pass when the caller already verified the stream. */
   preAuthenticated?: boolean
@@ -357,6 +367,7 @@ export async function readStreamForPreview(
   let payload: Record<string, unknown> | null = Object.create(null)
   let attachmentSources: BackupSourceCollector | null = new BackupSourceCollector()
   let previewSources: BackupSourceCollector | null = new BackupSourceCollector()
+  let petAssetSources: BackupSourceCollector | null = newPetAssetSourceCollector()
   let profiles: ProfilesExport | undefined
   let manifest: BackupManifestV3 | undefined
   let profileManifestSeen = false
@@ -377,6 +388,7 @@ export async function readStreamForPreview(
     payload = null
     attachmentSources = null
     previewSources = null
+    petAssetSources = null
     profiles = undefined
   }
 
@@ -413,7 +425,11 @@ export async function readStreamForPreview(
       sectionCounts[section] = (sectionCounts[section] ?? 0) + rows.length
       if (!streamingOnly) {
         const collector =
-          section === "sessionAssetSourceChunks" ? attachmentSources! : previewSources!
+          section === "sessionAssetSourceChunks"
+            ? attachmentSources!
+            : section === "petAssetChunks"
+              ? petAssetSources!
+              : previewSources!
         for (const row of rows) collector.append(row as SessionAssetSourceChunk)
       }
     } else if (shape === "singleton") {
@@ -512,6 +528,7 @@ export async function readStreamForPreview(
     extras: {
       attachmentSources: attachmentSources!.finish(),
       previewSources: previewSources!.finish(),
+      petAssetSources: petAssetSources!.finish(),
     },
     sectionCounts,
     streamIdentity,
@@ -901,6 +918,37 @@ export async function applyBackupStreamPackage(
       }
     }
 
+    // The pet's appearance files (ADR-0058 D20): each descriptor's bytes follow
+    // it, so an asset is written as soon as the next record is anything else.
+    // Their model rows are in the deferred bundle, so the orphan prune and the
+    // missing-asset report wait for it.
+    const pendingPetAssets: unknown[] = []
+    let petAssetCollector = newPetAssetSourceCollector()
+    const petAppearance = emptyPetAppearanceRestore()
+    let petAssetsPort: PetAssetsBackupPort | null | undefined
+    const petPort = async () => {
+      if (petAssetsPort === undefined) petAssetsPort = await loadPetAssetsBackupPort()
+      return petAssetsPort
+    }
+    const flushPetAssets = async () => {
+      const rows = pendingPetAssets.splice(0)
+      const sources = petAssetCollector.finish()
+      petAssetCollector = newPetAssetSourceCollector()
+      const port = await petPort()
+      if (!port || rows.length === 0) return
+      assertScope()
+      activeSection = "petAssets"
+      await restorePetAssetBatch({
+        port,
+        rows,
+        sources,
+        mergeStrategy: opts.mergeStrategy,
+        summary,
+        state: petAppearance,
+      })
+      extras.onSectionProgress?.({ section: "petAssets", processedRows: rows.length })
+    }
+
     const rowBufferBySection = new Map<string, unknown[]>()
     const flushStandaloneChunk = async (section: string, rows: unknown[]) => {
       if (rows.length === 0) return
@@ -959,6 +1007,19 @@ export async function applyBackupStreamPackage(
           throw new TypeError(`Unsupported backup section: ${section}`)
         }
         if (rows.length === 0) continue
+
+        if (section !== "petAssetChunks" && pendingPetAssets.length > 0) await flushPetAssets()
+        if (section === "petAssets") {
+          pendingPetAssets.push(...rows)
+          continue
+        }
+        if (section === "petAssetChunks") {
+          for (const chunk of rows as SessionAssetSourceChunk[]) petAssetCollector.append(chunk)
+          continue
+        }
+        if (section === "petModels" || section === "petCharacterBindings") {
+          petAppearance.carried = true
+        }
 
         if (AUTHORED_SECTION_SET.has(section)) {
           const bucket = (authoredBuf[section] ??= [])
@@ -1195,6 +1256,7 @@ export async function applyBackupStreamPackage(
         }
 
         if (section === "settings") {
+          if ((rows[0] as BackupPayloadV3["settings"])?.petSettings) petAppearance.carried = true
           assertScope()
           activeSection = "settings"
           const part = await applyBackupSectionSlice(
@@ -1314,6 +1376,7 @@ export async function applyBackupStreamPackage(
 
       await flushReadySessionAssets(true)
       await flushReadyMediaRows(true)
+      if (pendingPetAssets.length > 0) await flushPetAssets()
 
       for (const [section, pending] of rowBufferBySection) {
         await flushStandaloneChunk(section, pending)
@@ -1346,6 +1409,15 @@ export async function applyBackupStreamPackage(
           { sessionMapping, authoredMaps, skippedSessionIds }
         )
         mergeImportSummary(summary, part.summary)
+      }
+
+      if (petAppearance.carried) {
+        const port = await petPort()
+        if (port) {
+          assertScope()
+          activeSection = "petAssets"
+          await finishPetAppearanceRestore({ port, summary, state: petAppearance })
+        }
       }
 
       if (hadLibraryItemsOrAssets) {
@@ -1403,6 +1475,7 @@ export async function readStreamPackage(
   const payload: Record<string, unknown> = Object.create(null)
   const attachmentSources = new BackupSourceCollector()
   const previewSources = new BackupSourceCollector()
+  const petAssetSources = newPetAssetSourceCollector()
   let pkg: BackupPackageV3 | undefined
   let profiles: ProfilesExport | undefined
   let profileManifestSeen = false
@@ -1427,7 +1500,12 @@ export async function readStreamPackage(
       throw new TypeError(`Unsupported backup section: ${section}`)
     const shape = SHAPES[section as keyof BackupPayloadV3]
     if (shape === "binary") {
-      const collector = section === "sessionAssetSourceChunks" ? attachmentSources : previewSources
+      const collector =
+        section === "sessionAssetSourceChunks"
+          ? attachmentSources
+          : section === "petAssetChunks"
+            ? petAssetSources
+            : previewSources
       for (const row of rows) collector.append(row as SessionAssetSourceChunk)
     } else if (shape === "singleton") {
       if (rows.length > 1 || (rows.length && Object.hasOwn(payload, section)))
@@ -1488,6 +1566,7 @@ export async function readStreamPackage(
     extras: {
       attachmentSources: attachmentSources.finish(),
       previewSources: previewSources.finish(),
+      petAssetSources: petAssetSources.finish(),
     },
   }
 }

@@ -38,6 +38,7 @@ import {
   listOwnedMediaHashes,
 } from "./session-assets-backup"
 import { exportWallpaperAssets } from "./wallpaper-assets-backup"
+import { loadPort } from "@/lib/modules/ports"
 
 type RowFilter<T> = (row: T) => boolean | Promise<boolean>
 const APP_VERSION = "0.1.0"
@@ -99,6 +100,11 @@ export async function* buildBackupSections(
   const includePlugins = options.includePlugins ?? true
   const includeSettings = options.includeSettings ?? true
   const includeLocalStorage = options.includeLocalStorage ?? true
+
+  // Base64 source chunks sized so one fits a stream record of `maxChunkBytes`.
+  const sourceChunkBytes = extras.maxChunkBytes
+    ? Math.max(1, Math.floor(((extras.maxChunkBytes - 256) * 3) / 4))
+    : undefined
 
   const authoredMembership: AuthoredIdMaps = {}
   yield* exportAuthoredContent(db, options, {
@@ -201,6 +207,16 @@ export async function* buildBackupSections(
     yield* tableSections("petInventory", db.petInventory, iterate)
     yield* tableSections("petCharacterBindings", db.petCharacterBindings, iterate)
     yield* tableSections("petModels", db.petModels, iterate)
+    // The pet's appearance files ride their own binary section (ADR-0058 D20),
+    // through the pet module's port; without one they stay behind.
+    const petAssets = await loadPort("pet-assets-backup")
+    if (petAssets) {
+      for await (const record of petAssets.exportRecords({
+        chunkBytes: sourceChunkBytes ?? 48 * 1024,
+      })) {
+        yield record
+      }
+    }
     yield* tableSections("scheduledTasks", db.scheduledTasks, iterate)
     yield* tableSections("templateDefinitions", db.templateDefinitions, iterate)
     yield* tableSections("templatePackages", db.templatePackages, iterate)
@@ -273,9 +289,6 @@ export async function* buildBackupSections(
     string,
     Pick<import("@cognia/agent-config-types").ChatSession, "platformBinding">
   >()
-  const sourceChunkBytes = extras.maxChunkBytes
-    ? Math.max(1, Math.floor(((extras.maxChunkBytes - 256) * 3) / 4))
-    : undefined
   if (options.includeSessions) {
     // Pin parent membership to rows actually emitted, not later live reads.
     // A new conversation may be created while the sink encrypts/writes a page.

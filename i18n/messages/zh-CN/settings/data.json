@@ -30,6 +30,19 @@
   "summaryPetConflict": "宠物未被替换",
   "summaryPetConflictDetail": "这个备份里是另一只宠物 {incomingName}（{incomingLevel} 级）。已保留本机的 {localName}（{localLevel} 级）。",
   "summaryPetUnnamed": "一只未孵化的宠物",
+  "summaryPetMissing": "{count, plural, other {缺少 # 个宠物外观资源}}",
+  "summaryPetMissingKind": {
+    "live2d": "Live2D 模型",
+    "spritePack": "Sprite 图集",
+    "mediaPack": "媒体包"
+  },
+  "summaryPetMissingReason": {
+    "not-in-backup": "备份中没有",
+    "bytes-incomplete": "文件不完整或已损坏",
+    "invalid": "文件不是有效的资源"
+  },
+  "summaryPetMissingRecovery": "重新导入之前，宠物会显示内置外观。",
+  "summaryPetMissingOpen": "打开宠物外观",
   "workspaceMaintenance": {
     "description": "按照宿主生命周期策略协调受管工作区、回收受保护快照并清理过期 blob。",
     "error": "工作区维护失败：{error}",

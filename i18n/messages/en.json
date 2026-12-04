@@ -54884,6 +54884,19 @@
       "summaryOverwritten": "Overwritten",
       "summaryPetConflict": "Pet not replaced",
       "summaryPetConflictDetail": "This backup holds a different pet, {incomingName} (level {incomingLevel}). {localName} (level {localLevel}) was kept.",
+      "summaryPetMissing": "{count, plural, one {# pet appearance asset is missing} other {# pet appearance assets are missing}}",
+      "summaryPetMissingKind": {
+        "live2d": "Live2D model",
+        "mediaPack": "Media Pack",
+        "spritePack": "Sprite atlas"
+      },
+      "summaryPetMissingOpen": "Open Pet appearance",
+      "summaryPetMissingReason": {
+        "bytes-incomplete": "its files were incomplete or damaged",
+        "invalid": "its files are not a valid asset",
+        "not-in-backup": "not in this backup"
+      },
+      "summaryPetMissingRecovery": "The pet shows its built-in look until you import these again.",
       "summaryPetUnnamed": "an unhatched pet",
       "summaryRetrievalKeys": "{count, plural, =1 {Restored retrieval key for 1 profile} other {Restored retrieval keys for # profiles}}",
       "summarySkipped": "Skipped",

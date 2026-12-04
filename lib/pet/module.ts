@@ -49,6 +49,9 @@ export default defineHostModule({
   // lifecycle events reach installed Bots through `bot-dispatch` when a bot
   // module provides it.
   requires: ["speech?", "bot-dispatch?"],
+  // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in
+  // a stream backup, for the kernel's backup writer and restorer (ADR-0058 D20).
+  provides: [{ port: "pet-assets-backup", load: () => import("./backup/port") }],
   // What other modules use: which window this is (account gates, appearance,
   // the tray), revealing the pet (island, tray panel), the pet's view and care
   // condition (tray, glance), its paired-phone client and request ids (glance,

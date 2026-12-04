@@ -36,7 +36,8 @@ export type SessionAssetBackupRecord =
   | { section: "sessionAssets"; rows: SessionAsset[] }
   | { section: "sessionAssetSourceChunks"; rows: SessionAssetSourceChunk[] }
 
-async function* encodeSourceChunks(
+/** Encode `blob` as ordered base64 chunks of at most 48 KiB each (shared by every binary section). */
+export async function* encodeSourceChunks(
   blob: Blob,
   contentHash: string,
   chunkBytes: number
@@ -233,19 +234,44 @@ export async function prepareSessionAssetBackup(
   return { assets, sources }
 }
 
+export interface BackupSourceCollectorOptions {
+  /**
+   * What a chunk below the bytes already collected for its hash means.
+   * `reject` (the default): a malformed stream, since session assets and
+   * message media carry each hash once. `skip`: a later item repeating bytes an
+   * earlier one carried, as the pet's appearance files do (ADR-0058 D20): each
+   * asset carries all of its own bytes so a streaming restore can write it
+   * from its own chunks. Skipped bytes are verified by their hash like any.
+   */
+  repeatedSources?: "reject" | "skip"
+}
+
 /** Incremental binary consumer: base64 text is released after each bounded record. */
 export class BackupSourceCollector {
   private pieces = new Map<string, Blob[]>()
   private offsets = new Map<string, number>()
   private totalBytes = 0
 
+  constructor(private readonly options: BackupSourceCollectorOptions = {}) {}
+
   append(chunk: SessionAssetSourceChunk): void {
+    const collected =
+      chunk && typeof chunk === "object" ? (this.offsets.get(chunk.contentHash) ?? 0) : 0
+    if (
+      this.options.repeatedSources === "skip" &&
+      chunk &&
+      typeof chunk === "object" &&
+      Number.isSafeInteger(chunk.offset) &&
+      chunk.offset >= 0 &&
+      chunk.offset < collected
+    )
+      return
     if (
       !chunk ||
       typeof chunk !== "object" ||
       !/^[a-f0-9]{64}$/.test(chunk.contentHash) ||
       !Number.isSafeInteger(chunk.offset) ||
-      chunk.offset !== (this.offsets.get(chunk.contentHash) ?? 0) ||
+      chunk.offset !== collected ||
       typeof chunk.data !== "string" ||
       !chunk.data ||
       chunk.data.length > 65536 ||

@@ -94,6 +94,12 @@ The external `$hatch-pet` workflow produces a fixed v2 contract (`pet.json` plus
 
 The import boundary treats generated files as untrusted: it requires contract version 2, a filesystem-safe stable id, matching path/MIME, the exact atlas dimensions, unique ids, bounded metadata, and a 25 MiB image cap before decoding. Validated blobs and manifest metadata live in the additive Dexie v119 `petSpritePacks` table; `PetSettings.activeSpritePackId` stores only the selected id. A reactive lookup is contained within `sprite-v2-skin.tsx`, so every existing renderer surface gains the skin without duplicating persistence logic. Cognia maps its richer state vocabulary onto the contract's idle/run/wave/jump/failed/waiting/running/review rows and honors pause/reduced-motion preferences. Missing or deleted packs degrade to the built-in SVG skin.
 
+*Amended 2026-12-04 (pet audit F36):* the boundary also accepts Codex v1 pets: nine state rows, a
+`1536×1872` atlas, `spriteVersionNumber` 1 or absent (as `hatch-pet` writes it). The version decides the
+row count and must match the atlas size. A bare `1536×1872` sheet without `pet.json`, the form ChatGPT
+exports, imports as a v1 pet named after its file. A v1 pack has no look rows, so it does not follow the
+pointer.
+
 ### D7 — One governed rendering boundary per WebView
 
 Independent settings previews, console avatars, the widget, and overlay surfaces could each initialize their own timers, object URLs, or WebGL context. Selection was also a free-form string, optional Live2D resources were silently discarded, and Sprite v2's two gaze rows were unused. These were different symptoms of the same ownership problem: no module governed renderer capability, compatibility, or resource lifetime across surfaces.
@@ -396,6 +402,50 @@ finished unread or failed, nor a way to jump to each (pet audit F6/F35).
   writes `taskList` to the pet store only when it changed. The bridge mirrors
   it (`tasks`) and carries a row's place back (`open-task`); both are
   schema-checked, bounded, and carry ids, never URLs.
+
+No Dexie table or version, no plugin contract or wire command change.
+
+### D20 — The stream backup carries the pet's appearance files (2026-12-04)
+
+A device change lost the pet's look: the backup carried Live2D model rows and
+skin settings, but not the model files, Sprite atlases or Media Packs they
+point at, so the restored pet fell back to the built-in skin with nothing
+saying why (pet audit F8/F37).
+
+**Decision**:
+
+- The stream backup (full backup, scheduled backups) carries every Live2D model
+  file (`petModelFiles`), Sprite atlas (`petSpritePacks`) and Media Pack
+  (`petMediaPacks`). Each asset is one descriptor row in the `petAssets`
+  section, followed by its bytes as content-hashed base64 chunks in the
+  `petAssetChunks` binary section, the chunk shape session assets use.
+  Descriptors follow `petModels`. Each asset carries all of its own bytes
+  (identical frames within one Media Pack once), so a streaming restore holds
+  at most one asset (128 MiB at most) in memory; two assets sharing a file
+  repeat it, and the restore's collector skips the repeat.
+- The v3 package (share links, mobile, sync) carries no pet bytes: they are
+  Blobs, which JSON turns into `{}`.
+- The kernel's backup code never imports the pet. It asks the
+  `pet-assets-backup` port (`types/modules/ports/pet-assets-backup.ts`), which
+  the `pet` module provides (`lib/pet/backup/`). With no provider, a backup
+  carries no pet files and a restore reports none.
+- A restore checks every file's size and SHA-256, validates each asset the way
+  an import does (safe paths, the model, atlas and Media Pack limits, the
+  Media Pack manifest), and writes it under the restore's merge strategy like
+  every pet table. Pet files are written outside the main restore transaction,
+  because hashing cannot run inside an IndexedDB transaction: the streaming
+  restore writes each asset as soon as its bytes are in, the package restore
+  after its transaction commits. Once the model rows have landed, Live2D files
+  whose model did not land are removed.
+- A bad or missing asset never fails a restore. The receipt lists every
+  appearance asset the pet references on this device but lacks (a Live2D model
+  with no files, or a model or pack that the skin setting or a character
+  binding selects but is not installed), with the reason (`not-in-backup`,
+  `bytes-incomplete`, `invalid`), and links to Settings → Pet → Appearance to
+  import it again. A backup from before this decision, or a v3 package,
+  restores with that list.
+- An older build refuses a backup carrying `petAssets` as an unsupported
+  section, as with every section added to the stream.
 
 No Dexie table or version, no plugin contract or wire command change.
 

@@ -69,6 +69,8 @@ export const BACKUP_PAYLOAD_DOMAIN: Record<keyof BackupPayloadV3, BackupShareDom
   knowledgeBaseSources: "retrieval",
   knowledgeNotes: "retrieval",
   settings: "settings",
+  // The wallpaper images `settings.wallpapers` points at.
+  wallpaperAssets: "settings",
   providerProfileStore: "settings",
   ttsProviderKeys: "settings",
   workspaceApprovals: "settings",
@@ -109,6 +111,8 @@ export const BACKUP_PAYLOAD_DOMAIN: Record<keyof BackupPayloadV3, BackupShareDom
   petAchievements: "library",
   petInventory: "library",
   petModels: "library",
+  petAssets: "library",
+  petAssetChunks: "library",
   characters: "library",
   skills: "library",
   skillResources: "library",
@@ -239,7 +243,7 @@ function domainOf(field: string): BackupShareDomain | null {
 export function scanBackupForShare(pkg: BackupPackageV3 | EncryptedEnvelopeV1): BackupShareScan {
   if (isEncryptedBackupEnvelope(pkg)) return { kind: "encrypted" }
 
-  const binaryFields = new Set(["sessionAssetSourceChunks", "messageMediaChunks"])
+  const binaryFields = new Set(["sessionAssetSourceChunks", "messageMediaChunks", "petAssetChunks"])
   const binaryHashes = new Set<string>()
   for (const field of binaryFields) {
     const rows = (pkg.payload as Record<string, unknown>)[field]

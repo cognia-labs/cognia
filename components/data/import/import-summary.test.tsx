@@ -94,3 +94,48 @@ it("wraps unbroken imported profile identifiers without removing their content",
   expect(container.firstChild).toHaveClass("[overflow-wrap:anywhere]")
   expect(screen.getByText(new RegExp(id))).toBeInTheDocument()
 })
+
+describe("missing pet appearance assets", () => {
+  const base = { added: {}, overwritten: {}, skipped: {}, builtInsSkipped: {} }
+
+  it("names each asset the device still lacks, why, and where to import it again", () => {
+    render(
+      <ImportSummary
+        summary={{
+          ...base,
+          missingPetAssets: [
+            {
+              kind: "live2d",
+              id: "m1",
+              name: "Hiyori",
+              path: "tex/0.png",
+              reason: "bytes-incomplete",
+            },
+            { kind: "spritePack", id: "pack-a", reason: "not-in-backup" },
+            { kind: "mediaPack", id: "media-b", name: "Rain", reason: "invalid" },
+          ],
+        }}
+      />
+    )
+    const row = screen.getByTestId("import-summary-pet-missing")
+    expect(row).toHaveTextContent("summaryPetMissing:3")
+    const items = row.querySelectorAll("li")
+    expect(items).toHaveLength(3)
+    expect(items[0]).toHaveTextContent("summaryPetMissingKind.live2d:")
+    expect(items[0]).toHaveTextContent("Hiyori (tex/0.png)")
+    expect(items[0]).toHaveTextContent("summaryPetMissingReason.bytes-incomplete")
+    // No display name: the id stands in rather than a blank.
+    expect(items[1]).toHaveTextContent("pack-a")
+    expect(items[1]).toHaveTextContent("summaryPetMissingReason.not-in-backup")
+    expect(items[2]).toHaveTextContent("summaryPetMissingReason.invalid")
+    expect(screen.getByRole("link", { name: "summaryPetMissingOpen" })).toHaveAttribute(
+      "href",
+      "/settings?section=pet&petView=appearance"
+    )
+  })
+
+  it("shows nothing when every asset arrived", () => {
+    render(<ImportSummary summary={{ ...base, missingPetAssets: [] }} />)
+    expect(screen.queryByTestId("import-summary-pet-missing")).not.toBeInTheDocument()
+  })
+})

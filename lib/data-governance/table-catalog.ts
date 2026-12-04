@@ -582,11 +582,14 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // on another machine would be meaningless anyway.
   scheduledTasks: "scheduledTasks",
   // The desktop pet. The profile is a singleton nothing can rebuild, and the
-  // three tables below it are what that pet has earned and been given. The
-  // model files and sprite atlases stay device-local: they are Blobs, which
-  // JSON.stringify turns into `{}`, so a package "carrying" them would restore
-  // empty rows pointing at nothing. `petModels` carries the metadata around
-  // them, which is where the user's own transform tuning lives.
+  // three tables below it are what that pet has earned and been given.
+  // `petModels` carries the metadata around the Live2D files, which is where
+  // the user's own transform tuning lives. The files themselves, Sprite
+  // atlases and Media Packs (`petModelFiles`, `petSpritePacks`,
+  // `petMediaPacks`) are Blobs, which JSON.stringify turns into `{}`, so they
+  // are not payload tables: the stream backup carries them as the pet module's
+  // `petAssets` descriptors and `petAssetChunks` bytes (ADR-0058 D20), the way
+  // it carries message media, and a v3 package leaves them behind.
   petProfile: "petProfile",
   petAchievements: "petAchievements",
   petInventory: "petInventory",

@@ -30,6 +30,19 @@
   "summaryPetConflict": "Pet not replaced",
   "summaryPetConflictDetail": "This backup holds a different pet, {incomingName} (level {incomingLevel}). {localName} (level {localLevel}) was kept.",
   "summaryPetUnnamed": "an unhatched pet",
+  "summaryPetMissing": "{count, plural, one {# pet appearance asset is missing} other {# pet appearance assets are missing}}",
+  "summaryPetMissingKind": {
+    "live2d": "Live2D model",
+    "spritePack": "Sprite atlas",
+    "mediaPack": "Media Pack"
+  },
+  "summaryPetMissingReason": {
+    "not-in-backup": "not in this backup",
+    "bytes-incomplete": "its files were incomplete or damaged",
+    "invalid": "its files are not a valid asset"
+  },
+  "summaryPetMissingRecovery": "The pet shows its built-in look until you import these again.",
+  "summaryPetMissingOpen": "Open Pet appearance",
   "workspaceMaintenance": {
     "description": "Reconcile managed workspaces, reclaim protected snapshots, and expire blobs using the host-owned lifecycle policy.",
     "error": "Workspace maintenance failed: {error}",

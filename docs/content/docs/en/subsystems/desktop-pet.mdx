@@ -144,8 +144,11 @@ normalized duplicates, case-insensitive ambiguity, corrupt images, Cubism 2, and
 before persistence. The official Hiyori and Haru corpus is revision- and SHA-256-pinned in
 `test-fixtures/pet/live2d-public-corpus.json`; binaries are fetched into `.cache`, not committed.
 
-`lib/pet/sprite-v2/import.ts` validates the fixed 1536×2288 atlas contract, and `lib/pet/sprite-v2/asset-bridge.ts`
-projects the active pack from `main` to `overlay`/`popup` windows. Its final two rows provide 16 clockwise
+`lib/pet/sprite-v2/import.ts` validates the Codex atlas contract: 8 columns of 192×208 cells, nine state
+rows (1536×1872) for a v1 pet and two more rows of look directions (1536×2288) for a v2 pet, the version
+matching the atlas size. A bare 1536×1872 sheet without `pet.json` (as ChatGPT exports it) imports as a v1
+pet named after its file. `lib/pet/sprite-v2/asset-bridge.ts` `lib/pet/sprite-v2/asset-bridge.ts`
+projects the active pack from `main` to `overlay`/`popup` windows. A v2 atlas's final two rows provide 16 clockwise
 gaze directions in 22.5° buckets with a dead zone, hysteresis, and stale-input return to idle.
 
 `lib/pet/media-packs/` validates and prepares DSH video packs (`config.jsonc` + WebM clips) and frame packs
@@ -155,6 +158,13 @@ gaze directions in 22.5° buckets with a dead zone, hysteresis, and stale-input 
 Character bindings may inherit the global selection or choose SVG, a Live2D model, a Sprite v2 pack, or a
 Media pack. Legacy `live2dModelId` rows are interpreted lazily as typed Live2D selections. Deleting an asset
 transactionally clears matching references and falls back to SVG only when that skin type is currently active.
+
+The stream backup carries every Live2D model file, Sprite atlas and Media Pack (ADR-0058 D20): one
+`petAssets` descriptor per asset followed by its bytes in the `petAssetChunks` binary section, written and
+restored through the `pet-assets-backup` port (`lib/pet/backup/`), so the kernel's backup code never imports
+the pet. A restore verifies each file's SHA-256, validates the asset as an import would, and lists in its
+receipt every appearance asset the pet references but this device still lacks, with a link to re-import it.
+The v3 package (share links, mobile, sync) carries no pet bytes.
 
 ## Reaching the pet and paired remote care
 
