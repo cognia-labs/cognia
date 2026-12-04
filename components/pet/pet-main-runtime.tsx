@@ -20,6 +20,7 @@ import { usePetSpeak } from "@/hooks/pet/use-pet-speak"
 import { usePetProactive } from "@/hooks/pet/use-pet-proactive"
 import { usePetInsight } from "@/hooks/pet/use-pet-insight"
 import { usePetScheduledReminder } from "@/hooks/pet/use-pet-scheduled-reminder"
+import { usePetFocus } from "@/hooks/pet/use-pet-focus"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
 import { useActiveSpritePack } from "@/hooks/pet/use-active-sprite-pack"
 import { usePetStore } from "@/stores/pet/pet-store"
@@ -66,14 +67,24 @@ export function PetMainRuntime({ settings, activeCharacterId }: PetMainRuntimePr
     }
   }, [settings.mutedBubbles])
 
-  usePetBubbles(speaking, view?.effectiveStats.snark ?? 0)
+  // Focus (ADR-0058 D18): only what a run is waiting on still bubbles, a
+  // reply to the person shows without a voice, and the pet starts nothing on
+  // its own. Starting focus also takes down whatever ambient bubble is up.
+  const { focusing } = usePetFocus(profile)
+  useEffect(() => {
+    if (!focusing) return
+    const { bubble, setBubble } = usePetStore.getState()
+    if (bubble && bubble.action?.kind !== "open-attention") setBubble(null)
+  }, [focusing])
+
+  usePetBubbles(speaking, view?.effectiveStats.snark ?? 0, focusing)
   // Owns every `talked` bubble (LLM side channel + template fallback). Main
   // window only — overlay and popup talk replays here through the bridge.
-  usePetSpeak({ profile, view, enabled: speaking, activeCharacterId })
+  usePetSpeak({ profile, view, enabled: speaking, voiced: !focusing, activeCharacterId })
   // Proactive speech (opt-in): event comments / idle chatter / time greetings.
-  usePetProactive({ profile, view, enabled: speaking })
+  usePetProactive({ profile, view, enabled: speaking && !focusing })
   // Attention Radar: one bubble, with an "open Insights" action, per report.
-  usePetInsight(speaking)
+  usePetInsight(speaking && !focusing)
   // Scheduled-task reminders: flourish + Notification-Center alert when a task
   // is due. Gated only on `enabled` — a reminder is real, not idle chatter.
   usePetScheduledReminder(settings.enabled)

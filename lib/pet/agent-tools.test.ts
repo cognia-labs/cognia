@@ -256,6 +256,19 @@ describe("pet_say", () => {
     expect(said).toEqual([])
   })
 
+  it("stays quiet while the user is focusing, and speaks once focus ends", async () => {
+    profile = { ...makePetProfile(), focusUntil: new Date(NOW + 60_000).toISOString() } as never
+    const res = await runPetBuiltinTool("pet_say", { text: "hello" }, deps())
+    expect(res).toMatchObject({ ok: false, code: "pet_focusing" })
+    expect((res as { error: string }).error).toContain(new Date(NOW + 60_000).toISOString())
+    expect(said).toEqual([])
+
+    profile = { ...makePetProfile(), focusUntil: new Date(NOW).toISOString() } as never
+    expect(await runPetBuiltinTool("pet_say", { text: "hello" }, deps())).toMatchObject({
+      ok: true,
+    })
+  })
+
   it("gives an egg no voice", async () => {
     profile = makePetProfile({ soul: null })
     expect(await runPetBuiltinTool("pet_say", { text: "hi" }, deps())).toMatchObject({

@@ -20,9 +20,18 @@ function setCareAlerts(value: boolean | undefined) {
 
 beforeEach(() => {
   notifyBecameUnwell.mockClear()
-  usePetStore.setState({ careAlert: null })
+  usePetStore.setState({ careAlert: null, profileSnapshot: null })
   setCareAlerts(undefined)
 })
+
+function setSnapshot(focusUntil: string | null, condition: "well" | "unwell") {
+  usePetStore.setState({
+    profileSnapshot: {
+      profile: { focusUntil, care: { condition } } as never,
+      binding: null,
+    },
+  })
+}
 
 describe("usePetCareAlert", () => {
   it("fires the notification when a care alert appears and clears the signal", async () => {
@@ -74,5 +83,31 @@ describe("usePetCareAlert", () => {
     usePetStore.setState({ careAlert: { at: 5, petName: "Pip" } })
     rerender()
     expect(notifyBecameUnwell).toHaveBeenCalledTimes(1)
+  })
+
+  it("holds the notice while focusing and posts it once focus ends (ADR-0058 D18)", async () => {
+    setSnapshot("2999-01-01T00:00:00.000Z", "unwell")
+    const { rerender } = renderHook(() => usePetCareAlert(true))
+    usePetStore.setState({ careAlert: { at: 10, petName: "Pip" } })
+    rerender()
+    expect(notifyBecameUnwell).not.toHaveBeenCalled()
+    expect(usePetStore.getState().careAlert).not.toBeNull()
+
+    setSnapshot(null, "unwell")
+    rerender()
+    await waitFor(() => expect(usePetStore.getState().careAlert).toBeNull())
+    expect(notifyBecameUnwell).toHaveBeenCalledTimes(1)
+  })
+
+  it("drops a held notice when the pet recovered before focus ended", async () => {
+    setSnapshot("2999-01-01T00:00:00.000Z", "unwell")
+    const { rerender } = renderHook(() => usePetCareAlert(true))
+    usePetStore.setState({ careAlert: { at: 11, petName: "Pip" } })
+    rerender()
+
+    setSnapshot(null, "well")
+    rerender()
+    await waitFor(() => expect(usePetStore.getState().careAlert).toBeNull())
+    expect(notifyBecameUnwell).not.toHaveBeenCalled()
   })
 })

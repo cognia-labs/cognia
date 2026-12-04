@@ -226,6 +226,7 @@ export function ShortcutsSection() {
     "pet.toggle-click-through": t("petToggleClickThrough", {
       fallback: "Pet: toggle click-through",
     }),
+    "pet.toggle-focus": t("petToggleFocus", { fallback: "Pet: toggle focus" }),
     "pet.reset-position": t("petResetPosition", { fallback: "Pet: reset position" }),
     "pet.move-up": t("petMoveUp", { fallback: "Pet: move up" }),
     "pet.move-down": t("petMoveDown", { fallback: "Pet: move down" }),

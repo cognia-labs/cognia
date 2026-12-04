@@ -35863,6 +35863,7 @@
       "resetPosition": "重置桌宠位置",
       "sleep": "哄宠物睡觉",
       "toggleClickThrough": "切换桌宠鼠标穿透",
+      "toggleFocus": "切换宠物专注模式",
       "toggleWindow": "切换桌宠",
       "treat": "给宠物吃零食",
       "unavailable": {
@@ -36090,6 +36091,10 @@
         "description": "自由漫游的悬浮伙伴。",
         "title": "桌面宠物"
       },
+      "focus": {
+        "description": "工作时让宠物安静下来。",
+        "title": "专注"
+      },
       "interaction": {
         "description": "气泡、对话与主动闲聊。",
         "title": "互动与说话"
@@ -36255,6 +36260,11 @@
     "quickMenu": {
       "clickThrough": "鼠标穿透",
       "clickThroughDescription": "点击会穿过宠物落到后面的窗口。可在托盘菜单或 设置 → 宠物 → 外观与设置 中关闭。",
+      "focus": {
+        "description": "让宠物安静一小时：不冒气泡、不说话、不放音效、不走动。等待你处理的审批仍会提示。",
+        "end": "专注至 {until} · 结束",
+        "start": "专注 1 小时"
+      },
       "hideDesktopPet": "隐藏桌宠",
       "openAppearance": "外观与设置",
       "openConsole": "打开宠物设置",
@@ -58061,6 +58071,24 @@
         "description": "启用宠物并打开独立的桌面宠物窗口。",
         "label": "启用宠物"
       },
+      "focus": {
+        "activeUntil": "专注至 {until}",
+        "description": "让宠物安静一段时间：不冒气泡、不说话、不放音效、不四处走动，也不做待机动作。运行中等待你审批或输入的提示仍会显示，你主动和它说话时它也会回应。到点自动结束。",
+        "end": "立即结束",
+        "ended": "已结束专注。",
+        "extend": "从现在起重新计时",
+        "failed": "修改专注模式失败，请重试。",
+        "label": "专注模式",
+        "noPet": "宠物还没出现，请先孵化。",
+        "presets": {
+          "fourHours": "4 小时",
+          "halfHour": "30 分钟",
+          "hour": "1 小时",
+          "twoHours": "2 小时"
+        },
+        "start": "专注时长",
+        "started": "专注至 {until}。"
+      },
       "gaze": {
         "description": "仅使用本地指针位置；该数据永远不会被保存或发送。",
         "label": "跟随指针"
@@ -60933,6 +60961,7 @@
       "petResetPosition": "宠物：重置位置",
       "petSleep": "宠物：哄睡",
       "petToggleClickThrough": "宠物：切换鼠标穿透",
+      "petToggleFocus": "宠物：切换专注模式",
       "petToggleWindow": "切换桌宠",
       "petTreat": "宠物：零食",
       "pressKey": "按下任意键…",

@@ -264,7 +264,8 @@
     "unavailable": {
       "body": "在「设置 → 宠物」中开启宠物后即可使用宠物快捷键。",
       "title": "宠物已关闭"
-    }
+    },
+    "toggleFocus": "切换宠物专注模式"
   },
   "condition": {
     "unwell": "需要照顾",
@@ -516,7 +517,11 @@
       "description": "音效与免打扰时段。",
       "title": "声音"
     },
-    "saveFailed": "外观保存失败，请重试。"
+    "saveFailed": "外观保存失败，请重试。",
+    "focus": {
+      "description": "工作时让宠物安静下来。",
+      "title": "专注"
+    }
   },
   "dex": {
     "live2dEmpty": "还没有 Live2D 模型。从「自定义 → 外观」导入后即可在此看到。",
@@ -617,7 +622,12 @@
     "openConsole": "打开宠物设置",
     "showDesktopPet": "显示桌宠",
     "windowActions": "桌宠窗口",
-    "openAppearance": "外观与设置"
+    "openAppearance": "外观与设置",
+    "focus": {
+      "description": "让宠物安静一小时：不冒气泡、不说话、不放音效、不走动。等待你处理的审批仍会提示。",
+      "end": "专注至 {until} · 结束",
+      "start": "专注 1 小时"
+    }
   },
   "rarity": {
     "common": "普通",

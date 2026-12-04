@@ -50,12 +50,15 @@ export interface SfxGateCtx {
   nowHour: number
   /** True when the play originates from a direct user gesture (autoplay safety). */
   isUserGesture: boolean
+  /** True while the pet is focusing (ADR-0058 D18): every cue stays silent. */
+  focusing: boolean
   event: PetSfxEvent
 }
 
 /** Central gate — every reason to stay silent in one pure predicate. */
 export function shouldPlaySfx(settings: PetSoundSettings | undefined, ctx: SfxGateCtx): boolean {
   if (!settings?.enabled) return false
+  if (ctx.focusing) return false
   if (ctx.reducedMotion) return false
   if (isWithinQuietHours(ctx.nowHour, settings.quietHours ?? null)) return false
   // A "touch" cue must ride a real user gesture (browser autoplay policy); the

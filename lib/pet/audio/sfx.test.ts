@@ -12,6 +12,7 @@ describe("playPetSfx", () => {
           reducedMotion: false,
           nowHour: 12,
           isUserGesture: true,
+          focusing: false,
         }
       )
     ).not.toThrow()
@@ -26,6 +27,7 @@ describe("playPetSfx", () => {
           reducedMotion: false,
           nowHour: 12,
           isUserGesture: false,
+          focusing: false,
         }
       )
     ).not.toThrow()

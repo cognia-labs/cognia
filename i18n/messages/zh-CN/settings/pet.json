@@ -419,5 +419,23 @@
       "unsupported": "此处无法导入该格式。请在本机桌面端使用 DSH 视频角色包或 WebP/PNG 帧动画包。",
       "decoderMissing": "视频转换需要支持 VP8/VP9 的 FFmpeg。请安装 FFmpeg，或改为导入 WebP/PNG 帧动画包。"
     }
+  },
+  "focus": {
+    "activeUntil": "专注至 {until}",
+    "description": "让宠物安静一段时间：不冒气泡、不说话、不放音效、不四处走动，也不做待机动作。运行中等待你审批或输入的提示仍会显示，你主动和它说话时它也会回应。到点自动结束。",
+    "end": "立即结束",
+    "ended": "已结束专注。",
+    "extend": "从现在起重新计时",
+    "failed": "修改专注模式失败，请重试。",
+    "label": "专注模式",
+    "noPet": "宠物还没出现，请先孵化。",
+    "presets": {
+      "fourHours": "4 小时",
+      "halfHour": "30 分钟",
+      "hour": "1 小时",
+      "twoHours": "2 小时"
+    },
+    "start": "专注时长",
+    "started": "专注至 {until}。"
   }
 }

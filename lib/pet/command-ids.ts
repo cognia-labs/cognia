@@ -9,10 +9,14 @@
 /** The window toggle's command id (global hotkey, tray, ⌘K). */
 export const PET_WINDOW_COMMAND_ID = "pet.toggle-window"
 
-/** Keyboard-accessible desktop pet window control command ids (F11, F56). */
+/**
+ * Keyboard-accessible desktop pet control command ids (F11, F56), plus the
+ * focus toggle (ADR-0058 D18).
+ */
 export const PET_WINDOW_ACTION_COMMAND_IDS = [
   "pet.open-popup",
   "pet.toggle-click-through",
+  "pet.toggle-focus",
   "pet.reset-position",
   "pet.move-up",
   "pet.move-down",

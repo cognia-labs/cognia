@@ -19,14 +19,22 @@
 "use client"
 
 import { useEffect, useRef, useState, type ComponentType } from "react"
-import { useTranslations } from "next-intl"
-import { EyeOffIcon, HomeIcon, MousePointerClickIcon, SlidersHorizontalIcon } from "lucide-react"
+import { useFormatter, useTranslations } from "next-intl"
+import {
+  EyeOffIcon,
+  FocusIcon,
+  HomeIcon,
+  MousePointerClickIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
 import { startPetSettingsFollower, updateDesktopPetSettings } from "@/lib/pet/settings-sync"
 import { usePet } from "@/hooks/pet/use-pet"
+import { usePetFocus } from "@/hooks/pet/use-pet-focus"
+import { DEFAULT_PET_FOCUS_MS } from "@/lib/pet/focus/focus"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
 import { useActiveSpritePack } from "@/hooks/pet/use-active-sprite-pack"
 import { startOverlayPetBridge, type OverlayPetBridge } from "@/lib/pet/events/cross-window-bridge"
@@ -61,7 +69,9 @@ interface PopupWindowAction {
 
 export function PetPopupView() {
   const t = useTranslations("pet.quickMenu")
+  const format = useFormatter()
   const { profile, view } = usePet(undefined)
+  const { focusing, focusUntil } = usePetFocus(profile)
   const pet = usePetSettingsView((s) => s?.petSettings) ?? DEFAULT_PET_SETTINGS
   const cardRef = useRef<HTMLDivElement>(null)
 
@@ -199,6 +209,16 @@ export function PetPopupView() {
     void closePetPopup()
   }
 
+  // Focus (ADR-0058 D18) is written by the main window, which owns the
+  // profile; this asks for exactly what the button showed, so a stale card
+  // can never flip a session the other way.
+  const onFocus = () => {
+    bridgeRef.current?.sendFocus(
+      focusing ? { action: "end" } : { action: "start", durationMs: DEFAULT_PET_FOCUS_MS }
+    )
+    void closePetPopup()
+  }
+
   // Dispatched by id from the click handler, so the list below stays plain
   // render data and no handler that reads a ref travels through it.
   const runWindowAction = (id: PopupWindowActionId) => {
@@ -252,6 +272,28 @@ export function PetPopupView() {
           data-testid="pet-popup-window-actions"
           className="mt-3 grid grid-cols-2 gap-1 border-t pt-3"
         >
+          {profile ? (
+            <Button
+              size="sm"
+              variant={focusing ? "secondary" : "ghost"}
+              data-testid="pet-popup-focus"
+              data-focusing={focusing || undefined}
+              title={t("focus.description")}
+              aria-description={t("focus.description")}
+              aria-pressed={focusing}
+              className="col-span-2 h-8 min-w-0 justify-start gap-2 px-2 text-xs"
+              onClick={onFocus}
+            >
+              <FocusIcon className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">
+                {focusing && focusUntil !== null
+                  ? t("focus.end", {
+                      until: format.dateTime(new Date(focusUntil), { timeStyle: "short" }),
+                    })
+                  : t("focus.start")}
+              </span>
+            </Button>
+          ) : null}
           {windowActions.map(({ id, label, description, Icon }) => (
             <Button
               key={id}

@@ -35863,6 +35863,7 @@
       "resetPosition": "Reset desktop pet position",
       "sleep": "Put the pet to sleep",
       "toggleClickThrough": "Toggle pet click-through",
+      "toggleFocus": "Toggle pet focus",
       "toggleWindow": "Toggle desktop pet",
       "treat": "Give the pet a treat",
       "unavailable": {
@@ -36090,6 +36091,10 @@
         "description": "The free-roaming overlay companion.",
         "title": "Desktop pet"
       },
+      "focus": {
+        "description": "Quiet the pet while you work.",
+        "title": "Focus"
+      },
       "interaction": {
         "description": "Bubbles, talking, and proactive chatter.",
         "title": "Interaction & speech"
@@ -36255,6 +36260,11 @@
     "quickMenu": {
       "clickThrough": "Click-through",
       "clickThroughDescription": "Clicks pass through the pet to what's behind it. Turn it back off from the tray menu or Settings → Pet → Appearance & settings.",
+      "focus": {
+        "description": "Quiet the pet for an hour: no bubbles, voice, sounds or wandering. Approvals a run is waiting on still show.",
+        "end": "Focusing until {until} · End",
+        "start": "Focus for 1 hour"
+      },
       "hideDesktopPet": "Hide desktop pet",
       "openAppearance": "Appearance & settings",
       "openConsole": "Open pet settings",
@@ -58061,6 +58071,24 @@
         "description": "Enable the pet and open its independent desktop window.",
         "label": "Enable pet"
       },
+      "focus": {
+        "activeUntil": "Focusing until {until}",
+        "description": "Quiet the pet for a while: no bubbles, voice, sound effects, wandering or idle motion. Approvals and input a run is waiting on still show, and the pet still answers when you talk to it. Focus ends on its own.",
+        "end": "End now",
+        "ended": "Focus ended.",
+        "extend": "Focus for a new length from now",
+        "failed": "Couldn't change focus. Try again.",
+        "label": "Focus mode",
+        "noPet": "Your pet isn't here yet. Hatch it first.",
+        "presets": {
+          "fourHours": "4 hours",
+          "halfHour": "30 min",
+          "hour": "1 hour",
+          "twoHours": "2 hours"
+        },
+        "start": "Focus for",
+        "started": "Focusing until {until}."
+      },
       "gaze": {
         "description": "Use only the local pointer position; it is never saved or sent anywhere.",
         "label": "Follow pointer"
@@ -60933,6 +60961,7 @@
       "petResetPosition": "Pet: reset position",
       "petSleep": "Pet: sleep",
       "petToggleClickThrough": "Pet: toggle click-through",
+      "petToggleFocus": "Pet: toggle focus",
       "petToggleWindow": "Toggle desktop pet",
       "petTreat": "Pet: treat",
       "pressKey": "Press any key…",

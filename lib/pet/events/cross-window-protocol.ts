@@ -20,6 +20,7 @@ import type {
 import type { PetProfileSyncRow } from "@/lib/pet/sync/pet-sync"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { isPetConsoleTab, type PetConsoleTab } from "@/lib/pet/console-tabs"
+import { isValidPetFocusDuration } from "@/lib/pet/focus/focus"
 import {
   decodePetBubbleAction,
   type PetBubbleAction,
@@ -147,6 +148,10 @@ const profileSnapshotSchema: z.ZodType<PetBridgeProfileSnapshot> = z.object({
     .nullable(),
 })
 
+/** A secondary window's focus request (ADR-0058 D18). */
+export type PetBridgeFocusRequest =
+  { v: 1; t: "focus"; action: "start"; durationMs: number } | { v: 1; t: "focus"; action: "end" }
+
 /** Discriminated union of every message that can cross the bridge. */
 export type PetBridgeMessage =
   | { v: 1; t: "visual-state"; state: PetVisualState }
@@ -171,6 +176,9 @@ export type PetBridgeMessage =
   // for ordering only — receivers stamp their OWN clock (the overlay's wander
   // gate runs on performance.now(), a different clock domain).
   | { v: 1; t: "activity"; at: number }
+  // Popup/overlay → main: start or end pet focus (ADR-0058 D18). Only the main
+  // window can write the profile, so a secondary window asks.
+  | PetBridgeFocusRequest
   // Main → overlay: a keyboard command moved or reset the OS window so the
   // locomotion engine must adopt the new resting spot instead of snapping back (F56).
   | { v: 1; t: "reposition"; x: number; y: number }
@@ -339,6 +347,13 @@ export function decodePetBridgeMessage(raw: unknown): PetBridgeMessage | null {
         ...(action.fleetAgent ? { fleetAgent: action.fleetAgent } : {}),
       }
     }
+    case "focus":
+      if (raw.action === "end") return { v: 1, t: "focus", action: "end" }
+      return raw.action === "start" &&
+        typeof raw.durationMs === "number" &&
+        isValidPetFocusDuration(raw.durationMs)
+        ? { v: 1, t: "focus", action: "start", durationMs: raw.durationMs }
+        : null
     case "activity":
       return typeof raw.at === "number" && Number.isFinite(raw.at)
         ? { v: 1, t: "activity", at: raw.at }

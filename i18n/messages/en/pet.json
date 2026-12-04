@@ -271,7 +271,8 @@
     "unavailable": {
       "body": "Turn it on in Settings → Pet to use pet shortcuts.",
       "title": "Your pet is switched off"
-    }
+    },
+    "toggleFocus": "Toggle pet focus"
   },
   "condition": {
     "unwell": "Needs care",
@@ -523,7 +524,11 @@
       "description": "Sound effects and quiet hours.",
       "title": "Sound"
     },
-    "saveFailed": "Couldn't save the look. Try again."
+    "saveFailed": "Couldn't save the look. Try again.",
+    "focus": {
+      "description": "Quiet the pet while you work.",
+      "title": "Focus"
+    }
   },
   "dex": {
     "live2dEmpty": "No Live2D models yet. Import one from Customize → Appearance to see it here.",
@@ -627,7 +632,12 @@
     "openConsole": "Open pet settings",
     "showDesktopPet": "Show desktop pet",
     "windowActions": "Desktop pet window",
-    "openAppearance": "Appearance & settings"
+    "openAppearance": "Appearance & settings",
+    "focus": {
+      "description": "Quiet the pet for an hour: no bubbles, voice, sounds or wandering. Approvals a run is waiting on still show.",
+      "end": "Focusing until {until} · End",
+      "start": "Focus for 1 hour"
+    }
   },
   "rarity": {
     "common": "Common",

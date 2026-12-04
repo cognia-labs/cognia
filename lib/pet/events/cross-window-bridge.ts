@@ -76,7 +76,12 @@ export interface MainPetBridgeDeps {
   onOpenConsole?: (tab: PetConsoleTab) => void
   /** Overlay bubble asked to open a specific pending attention item (F6). */
   onOpenAttention?: (target: PetOpenAttentionTarget) => void
+  /** Popup/overlay asked to start or end pet focus (ADR-0058 D18). */
+  onFocus?: (request: PetFocusRequest) => void
 }
+
+/** What a secondary window asks of pet focus; the main window writes it. */
+export type PetFocusRequest = { action: "start"; durationMs: number } | { action: "end" }
 
 /**
  * Start the main-window bridge side. Returns a `dispose()` that tears down both
@@ -191,6 +196,10 @@ export function startMainPetBridge(deps: MainPetBridgeDeps = {}): () => void {
       broadcastSnapshot()
     } else if (msg.t === "open-console") {
       deps.onOpenConsole?.(msg.tab)
+    } else if (msg.t === "focus") {
+      deps.onFocus?.(
+        msg.action === "start" ? { action: "start", durationMs: msg.durationMs } : { action: "end" }
+      )
     } else if (msg.t === "open-attention") {
       deps.onOpenAttention?.({
         kind: "open-attention",
@@ -262,6 +271,8 @@ export interface OverlayPetBridge {
   sendOpenConsole: (tab: PetConsoleTab) => void
   /** Ask the main window to jump directly to a pending attention target (F6). */
   sendOpenAttention: (target: PetOpenAttentionTarget) => void
+  /** Ask the main window to start or end pet focus (ADR-0058 D18). */
+  sendFocus: (request: PetFocusRequest) => void
 }
 
 /**
@@ -277,6 +288,7 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
       sendInteraction: () => {},
       sendOpenConsole: () => {},
       sendOpenAttention: () => {},
+      sendFocus: () => {},
     }
   }
   const store = deps.store ?? usePetStore
@@ -343,6 +355,7 @@ export function startOverlayPetBridge(deps: OverlayPetBridgeDeps = {}): OverlayP
         ...(text && text.trim() ? { text: text.slice(0, 500) } : {}),
       }),
     sendOpenConsole: (tab) => post(channel, { v: 1, t: "open-console", tab }),
+    sendFocus: (request) => post(channel, { v: 1, t: "focus", ...request }),
     sendOpenAttention: (target) =>
       post(channel, {
         v: 1,

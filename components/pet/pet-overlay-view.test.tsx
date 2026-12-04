@@ -18,8 +18,15 @@ jest.mock("@/hooks/pet/use-pet", () => ({ usePet: (id?: string | null) => mockUs
 
 // One-shot animation hook → controllable state for the renderer.
 let animationStateValue = "idle"
+let oneShotValue: string | null = null
 jest.mock("@/hooks/pet/use-pet-animation-state", () => ({
-  usePetAnimationState: () => ({ state: animationStateValue, oneShot: null }),
+  usePetAnimationState: () => ({ state: animationStateValue, oneShot: oneShotValue }),
+}))
+
+// Sound effects edge — the gate itself is tested in lib/pet/audio/sfx-gate.test.ts.
+const playPetSfx = jest.fn()
+jest.mock("@/lib/pet/audio/sfx", () => ({
+  playPetSfx: (...args: unknown[]) => playPetSfx(...args),
 }))
 
 // PetRenderer / PetBubble stubs so we assert props, not SVG internals.
@@ -261,6 +268,9 @@ beforeEach(() => {
   mockIsMacOs = false
   ;(getPetCursorPosition as jest.Mock).mockResolvedValue(null)
   animationStateValue = "idle"
+  oneShotValue = null
+  playPetSfx.mockClear()
+  mockEnqueueOneShot.mockClear()
   revealShowMock.mockClear()
   revealInnerSizeMock.mockClear()
   revealInnerSizeMock.mockResolvedValue({ width: 200, height: 240 })
@@ -1150,6 +1160,52 @@ describe("PetOverlayView", () => {
             }),
           }),
         })
+      )
+    })
+
+    it("holds the pet still and silent while focusing (ADR-0058 D18)", async () => {
+      mockUsePet.mockReturnValue({
+        profile: { ...PROFILE, focusUntil: new Date(Date.now() + 3_600_000).toISOString() },
+        view: VIEW,
+        loading: false,
+      })
+      settingsValue = {
+        petSettings: {
+          ...(settingsValue as { petSettings: Record<string, unknown> }).petSettings,
+          sound: { enabled: true },
+        },
+      }
+      render(<PetOverlayView />)
+      const args = locomotionArgs.mock.calls.at(-1)![0] as { paused: boolean }
+      expect(args.paused).toBe(true)
+      expect(rendererProps).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }))
+
+      // A tap still reacts, but makes no sound.
+      const pet = screen.getByTestId("pet-overlay-pet")
+      await act(async () => {
+        fireEvent.pointerDown(pet, { button: 0, pointerId: 41, screenX: 10, screenY: 10 })
+        fireEvent.pointerUp(pet, { pointerId: 41, screenX: 10, screenY: 10 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(mockEnqueueOneShot).toHaveBeenCalled()
+      expect(playPetSfx).toHaveBeenCalledWith(
+        "touch",
+        { enabled: true },
+        expect.objectContaining({ focusing: true })
+      )
+    })
+
+    it("lets a flourish the person caused play while focusing", () => {
+      oneShotValue = "love"
+      mockUsePet.mockReturnValue({
+        profile: { ...PROFILE, focusUntil: new Date(Date.now() + 3_600_000).toISOString() },
+        view: VIEW,
+        loading: false,
+      })
+      render(<PetOverlayView />)
+      expect(rendererProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ paused: false, oneShot: "love" })
       )
     })
 

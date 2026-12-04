@@ -1,7 +1,8 @@
 // Ephemeral speech bubbles. Subscribes to the pet event bus and, for kinds that
 // have a template, shows a localized bubble for a few seconds. Separate from the
 // controller because it needs the React i18n context and only affects transient
-// UI. Honors the muted preference via `enabled`.
+// UI. Honors the muted preference via `enabled`; while the pet is focusing
+// (ADR-0058 D18) `essentialOnly` keeps only what a run is waiting on.
 
 "use client"
 
@@ -17,7 +18,15 @@ import { usePetSettingsView } from "@/lib/pet/settings"
 
 const BUBBLE_VISIBLE_MS = 4000
 
-export function usePetBubbles(enabled: boolean, snark = 0): void {
+/**
+ * The one kind of bubble focus lets through: a run waiting on the person (an
+ * approval or an input), which would otherwise block work.
+ */
+export function isEssentialPetBubbleEvent(event: { source: string; kind: string }): boolean {
+  return event.source === "attention" && event.kind === "waiting"
+}
+
+export function usePetBubbles(enabled: boolean, snark = 0, essentialOnly = false): void {
   const t = useTranslations("pet")
   const setBubble = usePetStore((s) => s.setBubble)
   const customBubbles = usePetSettingsView((s) => s?.petSettings?.customBubbles)
@@ -29,6 +38,12 @@ export function usePetBubbles(enabled: boolean, snark = 0): void {
   useEffect(() => {
     snarkRef.current = snark
   }, [snark])
+  // Also a ref: a focus session starting or ending must not drop the bubble
+  // already on screen by re-binding the subscription.
+  const essentialOnlyRef = useRef(essentialOnly)
+  useEffect(() => {
+    essentialOnlyRef.current = essentialOnly
+  }, [essentialOnly])
 
   useEffect(() => {
     if (!enabled) return
@@ -36,6 +51,7 @@ export function usePetBubbles(enabled: boolean, snark = 0): void {
       // While proactive speak is enabled it claims its milestone kinds — the
       // LLM hook owns those bubbles (with template fallback on failure).
       if (isClaimed(event.kind)) return
+      if (essentialOnlyRef.current && !isEssentialPetBubbleEvent(event)) return
       const key = pickBubbleKey(event.kind, event.at, { snark: snarkRef.current })
       if (!key) return
       // A user catchphrase sprinkles in over the template ~1/3 of the time.

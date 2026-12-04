@@ -84,6 +84,24 @@ describe("handlePetEvent", () => {
     expect((await getDb().petActivityLog.toArray()).map((r) => r.kind)).toContain("goalComplete")
   })
 
+  it("plays no flourish for work elsewhere while focusing, but still for the person (ADR-0058 D18)", async () => {
+    await upsertPetProfile({
+      ...createDefaultProfile("acct-1", 0),
+      soul: { name: "Boba", personality: "x", hatchDate: "" },
+      stage: "baby",
+      focusUntil: "2999-01-01T00:00:00.000Z",
+    } as never)
+    await handlePetEvent({ source: "goal", kind: "goalComplete", at: 1000 })
+    await whenPetEventsSettled()
+    // Progress still counts; the pet just keeps still.
+    expect((await getPetProfile())?.xp).toBe(25)
+    expect(usePetStore.getState().oneShotQueue).toEqual([])
+
+    await handlePetEvent({ source: "user", kind: "goalComplete", at: 1001 })
+    await whenPetEventsSettled()
+    expect(usePetStore.getState().oneShotQueue).toContain("happy")
+  })
+
   it("does not log zero-XP radar events", async () => {
     await upsertPetProfile(createDefaultProfile("acct-1", 0))
     await handlePetEvent(event("thinking"))

@@ -26,6 +26,7 @@ import { coinMultiplier, computeStreakFromLedger } from "@/lib/pet/economy/strea
 import { CHAOS_BURST_COUNT } from "@/lib/pet/stats/growth-table"
 import { xpForEvent } from "@/lib/pet/xp/award-table"
 import { checkAchievements } from "@/lib/pet/achievements/check"
+import { isPetFocusing } from "@/lib/pet/focus/focus"
 import { getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import {
   assertPetScopeCurrent,
@@ -498,12 +499,15 @@ async function runCommittedEvent(
       restingWithCare(persistProfile.needs, persistProfile.care.condition))
     : reducePetVisualState(event, persistProfile.needs)
   store.setVisualState(visual)
-  for (const shot of oneShots) store.enqueueOneShot(shot)
+  // While the pet is focusing (ADR-0058 D18) only what the person does to it
+  // plays a flourish; a run finishing or a milestone elsewhere stays still.
+  const expressive = event.source === "user" || !isPetFocusing(persistProfile, now)
+  if (expressive) for (const shot of oneShots) store.enqueueOneShot(shot)
   if (grewStats.length) store.setLastGrewStats(grewStats)
   if (becameUnwell) {
     store.setCareAlert({ at: now, petName: persistProfile.soul?.name ?? null })
   }
-  if (recovered) store.enqueueOneShot("happy")
+  if (recovered && expressive) store.enqueueOneShot("happy")
 
   if (opts.emitOnBus) {
     const announced: PetEvent = { ...event, at: now }

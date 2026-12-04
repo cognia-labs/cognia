@@ -43,6 +43,20 @@ describe("cross-window-protocol", () => {
     { v: 1, t: "activity", at: 1717575600000 },
     { v: 1, t: "open-console", tab: "shop" },
     { v: 1, t: "open-console", tab: "achievements" },
+    { v: 1, t: "focus", action: "start", durationMs: 3_600_000 },
+    { v: 1, t: "focus", action: "end" },
+    {
+      v: 1,
+      t: "profile",
+      snapshot: {
+        ...profileSnapshot,
+        profile: {
+          ...profileSnapshot.profile,
+          focusUntil: "2026-12-04T10:00:00.000Z",
+          carePauses: [{ from: "2026-12-04T09:00:00.000Z", until: "2026-12-05T09:00:00.000Z" }],
+        },
+      },
+    },
     { v: 1, t: "appearance", selection: { skinId: "live2d", modelId: "m1" } },
     { v: 1, t: "appearance", selection: { skinId: "media", packId: "mp_whale" } },
     {
@@ -202,6 +216,14 @@ describe("cross-window-protocol", () => {
       ["open-console with unknown tab", { v: 1, t: "open-console", tab: "settings" }],
       ["open-console with non-string tab", { v: 1, t: "open-console", tab: 3 }],
       ["open-console with missing tab", { v: 1, t: "open-console" }],
+      ["focus with an unknown action", { v: 1, t: "focus", action: "pause" }],
+      ["focus start without a length", { v: 1, t: "focus", action: "start" }],
+      ["focus start with a string length", { v: 1, t: "focus", action: "start", durationMs: "60" }],
+      ["focus start with a zero length", { v: 1, t: "focus", action: "start", durationMs: 0 }],
+      [
+        "focus start beyond the longest session",
+        { v: 1, t: "focus", action: "start", durationMs: 13 * 3_600_000 },
+      ],
       ["appearance with unknown skin", { v: 1, t: "appearance", selection: { skinId: "vrm" } }],
       [
         "look-target outside normalized bounds",

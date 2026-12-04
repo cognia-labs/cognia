@@ -40,6 +40,7 @@ import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { usePetLookTarget } from "@/hooks/pet/use-pet-look-target"
 import { usePetLocomotion } from "@/hooks/pet/use-pet-locomotion"
 import { usePetDragGesture } from "@/hooks/pet/use-pet-drag-gesture"
+import { usePetFocus } from "@/hooks/pet/use-pet-focus"
 import { usePetStore } from "@/stores/pet/pet-store"
 import {
   startOverlayPetBridge,
@@ -107,6 +108,9 @@ export function PetOverlayView() {
   const reduced = pet.motion === "reduced" || (pet.motion === "auto" && Boolean(osReduced))
 
   const { profile, view } = usePet(undefined)
+  // Focus (ADR-0058 D18): no wandering, gaze, idle motion or sound. What the
+  // person does to the pet (a drag, a tap's flourish) still shows.
+  const { focusing } = usePetFocus(profile)
   const { state, oneShot } = usePetAnimationState(
     reduced,
     // Cubism motions run longer than the SVG specs — hold shots so they finish.
@@ -208,7 +212,7 @@ export function PetOverlayView() {
   // elsewhere), plus the box's inset (it is centered horizontally and
   // bottom-anchored inside the window's bubble headroom).
   const nativeLookTarget = usePetLookTarget({
-    enabled: pet.gazeFollowing !== false && !reduced,
+    enabled: pet.gazeFollowing !== false && !reduced && !focusing,
     native: true,
     suspended: hidden || nativeSuspended || desktopPet.clickThrough,
     getBounds: () => {
@@ -394,8 +398,9 @@ export function PetOverlayView() {
   })
 
   // Autonomous wandering + drag-throw physics. Pauses while the user drags,
-  // the quick menu is open, a bubble is showing, the window is hidden, or
-  // click-through is on (a wandering pet you cannot grab is disorienting).
+  // the quick menu is open, a bubble is showing, the window is hidden,
+  // click-through is on (a wandering pet you cannot grab is disorienting), or
+  // the pet is focusing.
   const wander = desktopPet.wander ?? DEFAULT_PET_WANDER
   const locomotionPaused =
     pointerDown ||
@@ -403,7 +408,8 @@ export function PetOverlayView() {
     Boolean(bubble) ||
     hidden ||
     nativeSuspended ||
-    desktopPet.clickThrough
+    desktopPet.clickThrough ||
+    focusing
   const { locomotion, beginThrow, settleAt } = usePetLocomotion({
     enabled: !reduced,
     paused: locomotionPaused,
@@ -501,6 +507,7 @@ export function PetOverlayView() {
           reducedMotion: reduced,
           nowHour: new Date().getHours(),
           isUserGesture: true,
+          focusing,
         })
       )
     },
@@ -593,11 +600,12 @@ export function PetOverlayView() {
           reducedMotion: reduced,
           nowHour: new Date().getHours(),
           isUserGesture: false,
+          focusing,
         })
       )
     }
     lastCelebrateRef.current = oneShot
-  }, [oneShot, pet.sound, reduced])
+  }, [oneShot, pet.sound, reduced, focusing])
 
   return (
     <div
@@ -667,8 +675,14 @@ export function PetOverlayView() {
             held={dragging}
             // Pause idle micro-motion while hidden (document OR native window),
             // or click-through (a pet the user can't interact with doesn't
-            // need to keep breathing).
-            paused={hidden || nativeSuspended || desktopPet.clickThrough}
+            // need to keep breathing). Focus holds it still too, except while
+            // the person holds it or a flourish they caused is playing.
+            paused={
+              hidden ||
+              nativeSuspended ||
+              desktopPet.clickThrough ||
+              (focusing && !dragging && oneShot === null)
+            }
           />
         </div>
       ) : null}

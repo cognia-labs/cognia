@@ -97,11 +97,12 @@ describe("PetMainRuntime", () => {
   it("runs every speech producer for the active character", () => {
     renderRuntime({}, "char-9")
     expect(usePetMock).toHaveBeenCalledWith("char-9")
-    expect(usePetBubbles).toHaveBeenCalledWith(true, view.effectiveStats.snark)
+    expect(usePetBubbles).toHaveBeenCalledWith(true, view.effectiveStats.snark, false)
     expect(usePetSpeak).toHaveBeenCalledWith({
       profile,
       view,
       enabled: true,
+      voiced: true,
       activeCharacterId: "char-9",
     })
     expect(usePetProactive).toHaveBeenCalledWith({ profile, view, enabled: true })
@@ -111,11 +112,46 @@ describe("PetMainRuntime", () => {
 
   it("mutes chatter but keeps real reminders when bubbles are muted", () => {
     renderRuntime({ mutedBubbles: true })
-    expect(usePetBubbles).toHaveBeenCalledWith(false, expect.any(Number))
+    expect(usePetBubbles).toHaveBeenCalledWith(false, expect.any(Number), false)
     expect(usePetSpeak).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }))
     expect(usePetProactive).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }))
     expect(usePetInsight).toHaveBeenCalledWith(false)
     expect(usePetScheduledReminder).toHaveBeenCalledWith(true)
+  })
+
+  it("keeps only essential bubbles and a silent reply while focusing (ADR-0058 D18)", () => {
+    const focusing = {
+      ...profile,
+      focusUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    } as PetProfile
+    usePetMock.mockReturnValue({ profile: focusing, view, binding: null })
+    // An ambient bubble on screen goes; one a run is waiting on stays.
+    usePetStore.getState().setBubble({ text: "nice weather", origin: "template" })
+    renderRuntime()
+    expect(usePetStore.getState().bubble).toBeNull()
+    expect(usePetBubbles).toHaveBeenLastCalledWith(true, expect.any(Number), true)
+    expect(usePetSpeak).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, voiced: false })
+    )
+    expect(usePetProactive).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+    expect(usePetInsight).toHaveBeenLastCalledWith(false)
+    expect(usePetScheduledReminder).toHaveBeenLastCalledWith(true)
+  })
+
+  it("leaves an approval bubble up when focus starts", () => {
+    const focusing = {
+      ...profile,
+      focusUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    } as PetProfile
+    usePetMock.mockReturnValue({ profile: focusing, view, binding: null })
+    const waiting = {
+      text: "Needs you",
+      origin: "template" as const,
+      action: { kind: "open-attention" as const, source: "chat" as const, sessionId: "s1" },
+    }
+    usePetStore.getState().setBubble(waiting)
+    renderRuntime()
+    expect(usePetStore.getState().bubble).toEqual(waiting)
   })
 
   it("publishes the SVG appearance when no imported skin can render", () => {

@@ -12,7 +12,14 @@ import {
 const on: PetSoundSettings = { enabled: true, volume: 0.5, quietHours: null }
 
 function ctx(overrides: Partial<SfxGateCtx> = {}): SfxGateCtx {
-  return { reducedMotion: false, nowHour: 12, isUserGesture: true, event: "touch", ...overrides }
+  return {
+    reducedMotion: false,
+    nowHour: 12,
+    isUserGesture: true,
+    focusing: false,
+    event: "touch",
+    ...overrides,
+  }
 }
 
 describe("resolveSfxCue", () => {
@@ -58,6 +65,11 @@ describe("shouldPlaySfx", () => {
 
   it("is false under reduced motion", () => {
     expect(shouldPlaySfx(on, ctx({ reducedMotion: true }))).toBe(false)
+  })
+
+  it("is false while the pet is focusing, even for a gestured touch", () => {
+    expect(shouldPlaySfx(on, ctx({ focusing: true }))).toBe(false)
+    expect(shouldPlaySfx(on, ctx({ event: "levelUp", focusing: true }))).toBe(false)
   })
 
   it("is false inside quiet hours", () => {

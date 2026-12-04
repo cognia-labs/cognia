@@ -72,6 +72,8 @@ lib/pet/
   care/condition.ts            # 由需求推导出的健康状态
   care/evolution-flavor.ts     # 照料历史如何影响进化走向
   care/notify-care.ts  notify-scheduled-due.ts
+  care/pause.ts  set-care-pause.ts   # 照料暂停窗口（ADR-0058 D17）
+  focus/focus.ts  set-focus.ts       # 定时专注（ADR-0058 D18）
   economy/coin-table.ts  item-catalog.ts  shop.ts  streak.ts
   xp/award-table.ts  leveling.ts
   achievements/registry.ts  check.ts
@@ -85,6 +87,8 @@ lib/pet/
 ```
 
 由 `account-id.ts` 播种的 `bones/prng.ts` 让同一账号下宠物的程序化外观保持稳定，而不会每次启动重掷。`pet-controller.ts` 在受 `pet-scope.ts`（账户 epoch 与重置代数）围栏保护的串行队列中，以单个 Dexie 事务原子提交成长、道具消耗、活动日记与成就解锁。
+
+档案上有两个主机侧字段（`types/pet/host-profile.ts`，不在插件契约内），让用户离开时不被模拟惩罚。`carePauses`（D17）记录暂停窗口：窗口内需求不衰减、生病计时停止，窗口触及的每个日历日都不会打断连续照料天数；每个读取方都扣除被覆盖的时段，因此桌面端、配对镜像和托盘无需定时器就能得出一致结果。`focusUntil`（D18）标记一次定时专注；每个窗口通过 `usePetFocus` 从自己的档案副本读取，该 hook 在专注结束时重新渲染一次。
 
 ## 四套受治理渲染器
 
@@ -102,7 +106,7 @@ lib/pet/
 
 ## 触达宠物与配对远程照护
 
-在桌面端，所有召唤路径（全局快捷键、托盘切换、⌘K「切换桌宠」、设置中的悬浮窗开关、agent 的 `pet_show`）都运行 `openDesktopPetWindow()`（`lib/pet/commands.ts`），按已保存的几何位置打开，并启用已关闭的宠物。六个照料命令以及桌面窗口控制命令（`pet.open-popup`、`pet.toggle-click-through`、`pet.reset-position`）均可在「设置 → 快捷键」中绑定，宠物关闭时仍保持注册。待处理的注意力提醒气泡附带「立即查看」直达入口，可直接跳转到对应对话、团队或运行任务；新的注意力雷达报告以 `radarReport` 气泡提供「打开洞察」（D10）。
+在桌面端，所有召唤路径（全局快捷键、托盘切换、⌘K「切换桌宠」、设置中的悬浮窗开关、agent 的 `pet_show`）都运行 `openDesktopPetWindow()`（`lib/pet/commands.ts`），按已保存的几何位置打开，并启用已关闭的宠物。六个照料命令、桌面窗口控制命令（`pet.open-popup`、`pet.toggle-click-through`、`pet.reset-position`）以及专注开关（`pet.toggle-focus`）均可在「设置 → 快捷键」中绑定，宠物关闭时仍保持注册。专注（D18）让宠物在一段时间内保持安静：只有运行中等待用户处理的气泡仍会显示，对用户的回复不出声，音效、走动、视线跟随和待机动作在结束前全部停止。待处理的注意力提醒气泡附带「立即查看」直达入口，可直接跳转到对应对话、团队或运行任务；新的注意力雷达报告以 `radarReport` 气泡提供「打开洞察」（D10）。
 
 在 **Web 与移动端**（ADR-0219），宠物控制台位于 `/me/pet`，通过伴随设备 RPC 与已配对的桌面主机通信：
 

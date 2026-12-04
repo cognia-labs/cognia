@@ -11,6 +11,7 @@ const startMainPetBridge = jest.fn<() => void, [unknown?]>()
 const mainBridgeDispose = jest.fn()
 type PetCommandOpts = {
   windowTitle?: string
+  windowActionTitles?: Record<string, string>
   titles?: Record<string, string>
   onRefused?: (kind: string, refusal: { code: string; reason?: string }) => void
 }
@@ -33,6 +34,12 @@ jest.mock("@/hooks/pet/use-pet-event-bus", () => ({
 }))
 jest.mock("@/lib/pet/commands", () => ({
   registerPetCommands: (opts?: PetCommandOpts) => registerPetCommands(opts),
+}))
+const startPetFocus = jest.fn().mockResolvedValue({ ok: true, focusUntil: 1 })
+const endPetFocus = jest.fn().mockResolvedValue({ ok: true, focusUntil: null })
+jest.mock("@/lib/pet/focus/set-focus", () => ({
+  startPetFocus: (ms: number) => startPetFocus(ms),
+  endPetFocus: () => endPetFocus(),
 }))
 jest.mock("@/lib/pet/access/notify-unavailable", () => ({
   notifyPetInteractionUnavailable: (strings: unknown) => notifyPetInteractionUnavailable(strings),
@@ -383,6 +390,20 @@ describe("PetMount", () => {
     expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petView=appearance")
   })
 
+  it("writes the popup's focus request in this window (ADR-0058 D18)", async () => {
+    settingsValue = ENABLED_SETTINGS
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(true)
+    render(<PetMount />)
+    const deps = startMainPetBridge.mock.calls[0][0] as {
+      onFocus?: (request: { action: "start"; durationMs: number } | { action: "end" }) => void
+    }
+    deps.onFocus?.({ action: "start", durationMs: 1_800_000 })
+    await waitFor(() => expect(startPetFocus).toHaveBeenCalledWith(1_800_000))
+    deps.onFocus?.({ action: "end" })
+    await waitFor(() => expect(endPetFocus).toHaveBeenCalledTimes(1))
+  })
+
   it("routes overlay open-attention bubble actions straight to the target run, team, or fleet session (F6, F34)", async () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
@@ -450,6 +471,9 @@ describe("PetMount", () => {
     isTauri.mockReturnValue(true)
     render(<PetMount />)
     expect(registerPetCommands.mock.calls[0][0]?.windowTitle).toBe("Toggle desktop pet")
+    expect(registerPetCommands.mock.calls[0][0]?.windowActionTitles?.["pet.toggle-focus"]).toBe(
+      "Toggle pet focus"
+    )
     expect(registerPetCommands.mock.calls[0][0]?.titles).toEqual({
       "pet.feed": "Feed the pet",
       "pet.play": "Play with the pet",

@@ -135,6 +135,14 @@ export function PetMount() {
     if (!petEnabled || !isTauri()) return
     const dispose = startMainPetBridge({
       onOpenConsole: (tab) => router.push(petConsoleHref(tab)),
+      // The popup's focus toggle: only this window can write the profile.
+      onFocus: (request) => {
+        void import("@/lib/pet/focus/set-focus")
+          .then(({ endPetFocus, startPetFocus }) =>
+            request.action === "start" ? startPetFocus(request.durationMs) : endPetFocus()
+          )
+          .catch((error) => console.warn("pet focus request failed", error))
+      },
       onOpenAttention: (target) => {
         const navigate = (
           live: readonly AttentionItem[],
@@ -266,6 +274,7 @@ export function PetMount() {
       windowActionTitles: {
         "pet.open-popup": t("commands.openPopup"),
         "pet.toggle-click-through": t("commands.toggleClickThrough"),
+        "pet.toggle-focus": t("commands.toggleFocus"),
         "pet.reset-position": t("commands.resetPosition"),
         "pet.move-up": t("commands.moveUp"),
         "pet.move-down": t("commands.moveDown"),

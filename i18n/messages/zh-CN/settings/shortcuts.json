@@ -132,5 +132,6 @@
     "openEditorKeybindings": "打开编辑器键位",
     "searchPlaceholder": "搜索快捷键…",
     "title": "键盘快捷键"
-  }
+  },
+  "petToggleFocus": "宠物：切换专注模式"
 }

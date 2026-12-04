@@ -4,7 +4,9 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values?.until ? `${key}:${String(values.until)}` : key,
+  useFormatter: () => ({ dateTime: (date: Date) => date.toISOString() }),
 }))
 
 // Pet read model.
@@ -67,10 +69,12 @@ jest.mock("@/lib/pet/commands", () => ({
 const bridgeDispose = jest.fn()
 const bridgeSendInteraction = jest.fn()
 const bridgeSendOpenConsole = jest.fn()
+const bridgeSendFocus = jest.fn()
 const startOverlayPetBridge = jest.fn(() => ({
   dispose: bridgeDispose,
   sendInteraction: bridgeSendInteraction,
   sendOpenConsole: bridgeSendOpenConsole,
+  sendFocus: bridgeSendFocus,
 }))
 jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
   startOverlayPetBridge: () => startOverlayPetBridge(),
@@ -178,6 +182,7 @@ beforeEach(() => {
   bridgeSendInteraction.mockReset()
   startOverlayPetBridge.mockClear()
   bridgeSendOpenConsole.mockClear()
+  bridgeSendFocus.mockClear()
   revealCancel.mockClear()
   scheduleOverlayWindowReveal.mockClear()
   closePetPopup.mockClear()
@@ -424,5 +429,36 @@ describe("PetPopupView", () => {
     render(<PetPopupView />)
     fireEvent.keyDown(window, { key: "a" })
     expect(closePetPopup).not.toHaveBeenCalled()
+  })
+
+  it("asks the main window to start a one-hour focus and closes like a menu item", () => {
+    render(<PetPopupView />)
+    const button = screen.getByTestId("pet-popup-focus")
+    expect(button).toHaveTextContent("focus.start")
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(button)
+    expect(bridgeSendFocus).toHaveBeenCalledWith({ action: "start", durationMs: 3_600_000 })
+    expect(closePetPopup).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers to end a running session, showing when it ends", () => {
+    const until = new Date(Date.now() + 30 * 60_000).toISOString()
+    mockUsePet.mockReturnValue({
+      profile: { ...PROFILE, focusUntil: until },
+      view: VIEW,
+      loading: false,
+    })
+    render(<PetPopupView />)
+    const button = screen.getByTestId("pet-popup-focus")
+    expect(button).toHaveTextContent(`focus.end:${until}`)
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(button)
+    expect(bridgeSendFocus).toHaveBeenCalledWith({ action: "end" })
+  })
+
+  it("offers no focus toggle before the pet profile arrives", () => {
+    mockUsePet.mockReturnValue({ profile: undefined, view: undefined, loading: true })
+    render(<PetPopupView />)
+    expect(screen.queryByTestId("pet-popup-focus")).toBeNull()
   })
 })

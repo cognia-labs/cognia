@@ -319,6 +319,51 @@ came back to a sick pet and a reset streak (pet audit F10/F39).
 
 No Dexie table or version, no plugin contract or wire command change.
 
+### D18 — Focus quiets the pet for a timed stretch (2026-12-04)
+
+Bubbles, voice, sound effects, notifications, motion and click-through each had
+their own switch, so quieting the pet for an hour of work meant flipping several
+settings and remembering to flip them back (pet audit F9/F38).
+
+**Decision**:
+
+- One timed switch, focus, lasting 30 minutes to 4 hours from the presets in a
+  Focus block of Appearance & settings (at most 12 hours), or one hour from the
+  quick menu or the `pet.toggle-focus` command (bindable in Settings →
+  Shortcuts, listed in the tray and ⌘K). It ends on its own; the same places end
+  it early.
+- While focusing:
+  - no ambient bubble shows: template reactions, proactive speech, Attention
+    Radar teasers and the agent's `pet_say` (which refuses with
+    `pet_focusing`) all stay silent;
+  - starting focus takes down whatever ambient bubble is up;
+  - a bubble for a run waiting on the person (an approval or an input,
+    `source: "attention"`, `kind: "waiting"`) still shows, because it blocks
+    work;
+  - a reply to something the person says still shows, without a voice, and a
+    reply already in flight when focus starts stays silent too;
+  - no sound effect plays;
+  - the desktop pet does not wander, follow the cursor or run idle motion;
+  - the controller enqueues no flourish for events from elsewhere, so only
+    what the person does to the pet (a drag, a tap's reaction, a care action)
+    animates;
+  - the "became unwell" notification waits for focus to end, and is dropped
+    then if the pet has already recovered;
+  - scheduled-task reminders stay real and still fire.
+- Focus is one field on the profile row, `focusUntil`, a host-side field beside
+  `carePauses` (`types/pet/host-profile.ts`). Every window reads it from its own
+  profile copy (the bridged projection in the overlay and popup) through
+  `usePetFocus`, which re-renders once at the end time, so nothing writes the
+  profile for focus to lift. Writes (`lib/pet/focus/set-focus.ts`) are one
+  serialized, scope-fenced transaction with a monotonic stamp. The popup asks
+  the main window over the bridge (`focus` message), the only window that
+  writes the profile.
+- Focus is a desktop setting, like the rest of Appearance & settings; the
+  console offers no focus action, so the console capability table needs no
+  entry.
+
+No Dexie table or version, no plugin contract or wire command change.
+
 ## Consequences
 
 - The pet subsystem's real architecture is now discoverable without spelunking through two stale specs and the source tree.

@@ -46,6 +46,7 @@ import type {
 import type { PetOneShot } from "@/types/pet"
 import type { PetAvailability } from "./access/availability"
 import { PET_CONSOLE_DESTINATIONS, isPetConsoleTab, type PetConsoleTab } from "./console-tabs"
+import { focusUntilOf, isPetFocusing } from "./focus/focus"
 
 export const PET_STATUS_TOOL_NAME = "pet_status"
 export const PET_CARE_TOOL_NAME = "pet_care"
@@ -123,7 +124,7 @@ export function buildPetManifestEntries(): ModuleToolEntry[] {
     {
       name: PET_SAY_TOOL_NAME,
       description:
-        "Make the pet say something in its speech bubble, in the pet's voice rather than yours. Good for reacting to what just happened. Shares the user's own speak budget, so it will refuse if the pet has been talking a lot.",
+        "Make the pet say something in its speech bubble, in the pet's voice rather than yours. Good for reacting to what just happened. Shares the user's own speak budget, so it will refuse if the pet has been talking a lot. It also refuses while the user is focusing.",
       jsonSchema: {
         type: "object",
         additionalProperties: false,
@@ -176,6 +177,7 @@ export type PetToolFailureCode =
   | "rate_limited"
   | "item_not_owned"
   | "bubbles_muted"
+  | "pet_focusing"
   | "pii_blocked"
   | "overlay_unavailable"
 
@@ -438,6 +440,13 @@ export async function runPetBuiltinTool(
         }
         if (deps.bubblesMuted()) {
           return fail("bubbles_muted", "The user has muted the pet's speech bubbles.")
+        }
+        if (isPetFocusing(profile, deps.now())) {
+          const until = focusUntilOf(profile)
+          return fail(
+            "pet_focusing",
+            `The user is focusing; the pet stays quiet until ${new Date(until ?? deps.now()).toISOString()}.`
+          )
         }
         const emotionRaw = str(args, "emotion")
         const emotion = EMOTIONS.includes(emotionRaw as PetOneShot)

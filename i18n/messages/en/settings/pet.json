@@ -419,5 +419,23 @@
       "unsupported": "This format cannot be imported here. Use a DSH video pack or a WebP/PNG frame pack on the local desktop.",
       "decoderMissing": "Video conversion needs FFmpeg with VP8/VP9 support. Install FFmpeg or import a WebP/PNG frame pack."
     }
+  },
+  "focus": {
+    "activeUntil": "Focusing until {until}",
+    "description": "Quiet the pet for a while: no bubbles, voice, sound effects, wandering or idle motion. Approvals and input a run is waiting on still show, and the pet still answers when you talk to it. Focus ends on its own.",
+    "end": "End now",
+    "ended": "Focus ended.",
+    "extend": "Focus for a new length from now",
+    "failed": "Couldn't change focus. Try again.",
+    "label": "Focus mode",
+    "noPet": "Your pet isn't here yet. Hatch it first.",
+    "presets": {
+      "fourHours": "4 hours",
+      "halfHour": "30 min",
+      "hour": "1 hour",
+      "twoHours": "2 hours"
+    },
+    "start": "Focus for",
+    "started": "Focusing until {until}."
   }
 }

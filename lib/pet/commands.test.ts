@@ -80,6 +80,11 @@ jest.mock("@/lib/pet/settings-sync", () => ({
   },
 }))
 
+const togglePetFocus = jest.fn()
+jest.mock("@/lib/pet/focus/set-focus", () => ({
+  togglePetFocus: () => togglePetFocus(),
+}))
+
 import { isTauri } from "@/lib/platform/detect"
 import {
   hideDesktopPetWindow,
@@ -96,6 +101,7 @@ import {
   registerPetWindowCommand,
   resetDesktopPetPosition,
   toggleDesktopPetClickThrough,
+  toggleDesktopPetFocus,
   toggleDesktopPetWindow,
 } from "./commands"
 
@@ -343,13 +349,14 @@ describe("openDesktopPetWindow (summon ⇒ enable, ADR-0058 D9)", () => {
 })
 
 describe("registerPetCommands", () => {
-  it("registers all fourteen pet commands under the Pet category", () => {
+  it("registers all fifteen pet commands under the Pet category", () => {
     registerPetCommands()
     const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
     expect(ids).toEqual([
       "pet.toggle-window",
       "pet.open-popup",
       "pet.toggle-click-through",
+      "pet.toggle-focus",
       "pet.reset-position",
       "pet.move-up",
       "pet.move-down",
@@ -415,8 +422,8 @@ describe("registerPetCommands", () => {
     expect(byId["pet.feed"]).toBe("喂宠物")
   })
 
-  it("returns a dispose function that unregisters all fourteen commands", () => {
-    const disposeFns = Array.from({ length: 14 }, () => jest.fn())
+  it("returns a dispose function that unregisters all fifteen commands", () => {
+    const disposeFns = Array.from({ length: 15 }, () => jest.fn())
     let call = 0
     registerCommand.mockImplementation(() => disposeFns[call++])
     const disposeAll = registerPetCommands()
@@ -521,6 +528,33 @@ describe("keyboard desktop pet window actions (F11)", () => {
     expect(registerCommand.mock.calls.map(([reg]) => reg.id)).toEqual([
       ...PET_WINDOW_ACTION_COMMAND_IDS,
     ])
+  })
+})
+
+describe("toggleDesktopPetFocus", () => {
+  beforeEach(() => togglePetFocus.mockReset())
+
+  it("reports whether the pet is focusing after the toggle (ADR-0058 D18)", async () => {
+    togglePetFocus.mockResolvedValueOnce({ ok: true, focusUntil: 123 })
+    expect(await toggleDesktopPetFocus()).toBe(true)
+    togglePetFocus.mockResolvedValueOnce({ ok: true, focusUntil: null })
+    expect(await toggleDesktopPetFocus()).toBe(false)
+    togglePetFocus.mockResolvedValueOnce({ ok: false, reason: "no-profile" })
+    expect(await toggleDesktopPetFocus()).toBe(false)
+  })
+
+  it("leaves a switched-off pet alone", async () => {
+    settingsValue = { petSettings: { enabled: false } }
+    expect(await toggleDesktopPetFocus()).toBe(false)
+    expect(togglePetFocus).not.toHaveBeenCalled()
+  })
+
+  it("is the pet.toggle-focus handler", async () => {
+    togglePetFocus.mockResolvedValue({ ok: true, focusUntil: 1 })
+    registerPetWindowActionCommands()
+    const reg = registerCommand.mock.calls.find(([r]) => r.id === "pet.toggle-focus")?.[0]
+    expect(reg.title).toBe("Toggle pet focus")
+    await expect(reg.handler()).resolves.toBe(true)
   })
 })
 

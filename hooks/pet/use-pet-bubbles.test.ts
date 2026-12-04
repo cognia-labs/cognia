@@ -1,5 +1,5 @@
 import { renderHook, act } from "@testing-library/react"
-import { usePetBubbles } from "./use-pet-bubbles"
+import { isEssentialPetBubbleEvent, usePetBubbles } from "./use-pet-bubbles"
 import {
   getPetEventBus,
   emitPetEvent,
@@ -32,6 +32,38 @@ describe("usePetBubbles", () => {
     expect(usePetStore.getState().bubble).not.toBeNull()
     act(() => jest.advanceTimersByTime(4000))
     expect(usePetStore.getState().bubble).toBeNull()
+  })
+
+  it("keeps only what a run is waiting on while focusing (ADR-0058 D18)", () => {
+    // next-intl hands components a stable `t`; the suite-wide mock builds a new
+    // one per render, which would re-bind the subscription on every rerender.
+    const intl = jest.requireMock<{ useTranslations: (ns?: string) => unknown }>("next-intl")
+    const stableT = intl.useTranslations("pet")
+    const spy = jest.spyOn(intl, "useTranslations").mockReturnValue(stableT)
+    let essentialOnly = true
+    const { rerender } = renderHook(() => usePetBubbles(true, 0, essentialOnly))
+    act(() => emitPetEvent({ source: "user", kind: "fed", at: 5 }))
+    act(() => emitPetEvent({ source: "chat", kind: "review", at: 6 }))
+    expect(usePetStore.getState().bubble).toBeNull()
+
+    act(() => emitPetEvent({ source: "attention", kind: "waiting", at: 7 }))
+    const waiting = usePetStore.getState().bubble
+    expect(waiting).not.toBeNull()
+
+    // Focus ending neither re-binds nor drops the bubble on screen.
+    essentialOnly = false
+    rerender()
+    expect(usePetStore.getState().bubble).toBe(waiting)
+    act(() => jest.advanceTimersByTime(4000))
+    act(() => emitPetEvent({ source: "user", kind: "fed", at: 8 }))
+    expect(usePetStore.getState().bubble).not.toBeNull()
+    spy.mockRestore()
+  })
+
+  it("names an attention wait as the only essential bubble", () => {
+    expect(isEssentialPetBubbleEvent({ source: "attention", kind: "waiting" })).toBe(true)
+    expect(isEssentialPetBubbleEvent({ source: "attention", kind: "review" })).toBe(false)
+    expect(isEssentialPetBubbleEvent({ source: "chat", kind: "waiting" })).toBe(false)
   })
 
   it("ignores silent kinds", () => {

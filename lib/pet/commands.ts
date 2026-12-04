@@ -41,6 +41,7 @@ import { isMacOs } from "@/lib/platform/os"
 import { petSettingsView } from "@/lib/pet/settings"
 import { updateDesktopPetSettings, updatePetSettings } from "@/lib/pet/settings-sync"
 import { broadcastPetReposition } from "@/lib/pet/events/cross-window-bridge"
+import { togglePetFocus } from "@/lib/pet/focus/set-focus"
 import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
 
 export {
@@ -342,6 +343,17 @@ export async function resetDesktopPetPosition(): Promise<boolean> {
   return true
 }
 
+/**
+ * Start a default-length focus session, or end the running one (ADR-0058 D18).
+ * Returns whether the pet is focusing afterwards; a switched-off pet is
+ * already quiet, so this does nothing then.
+ */
+export async function toggleDesktopPetFocus(): Promise<boolean> {
+  if (petSettingsView.get()?.petSettings?.enabled === false) return false
+  const result = await togglePetFocus()
+  return result.ok && result.focusUntil !== null
+}
+
 /** Default CSS-pixel nudge step for global keyboard move commands (F56). */
 export const PET_KEYBOARD_MOVE_STEP_CSS = 32
 
@@ -398,6 +410,7 @@ const WINDOW_ACTION_COMMANDS: ReadonlyArray<{
     title: "Toggle pet click-through",
     handler: toggleDesktopPetClickThrough,
   },
+  { id: "pet.toggle-focus", title: "Toggle pet focus", handler: toggleDesktopPetFocus },
   {
     id: "pet.reset-position",
     title: "Reset desktop pet position",

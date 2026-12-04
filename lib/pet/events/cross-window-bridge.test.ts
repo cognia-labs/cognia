@@ -508,6 +508,34 @@ describe("open-console routing", () => {
     expect(channel.msgs()).toContainEqual({ v: 1, t: "open-console", tab: "achievements" })
   })
 
+  it("routes focus requests from a secondary window to the main side (ADR-0058 D18)", () => {
+    const channel = new FakeChannel()
+    const onFocus = jest.fn()
+    startMainPetBridge({ channel, store: makeStore() as never, emit: jest.fn(), onFocus })
+    channel.deliver({ v: 1, t: "focus", action: "start", durationMs: 1_800_000 })
+    channel.deliver({ v: 1, t: "focus", action: "end" })
+    // A malformed request never reaches the writer.
+    channel.deliver({ v: 1, t: "focus", action: "start", durationMs: -5 })
+    expect(onFocus.mock.calls).toEqual([
+      [{ action: "start", durationMs: 1_800_000 }],
+      [{ action: "end" }],
+    ])
+
+    const overlayChannel = new FakeChannel()
+    const { sendFocus } = startOverlayPetBridge({
+      channel: overlayChannel,
+      store: makeStore() as never,
+    })
+    sendFocus({ action: "start", durationMs: 3_600_000 })
+    sendFocus({ action: "end" })
+    expect(overlayChannel.msgs()).toEqual(
+      expect.arrayContaining([
+        { v: 1, t: "focus", action: "start", durationMs: 3_600_000 },
+        { v: 1, t: "focus", action: "end" },
+      ])
+    )
+  })
+
   it("routes open-attention between overlay and main bridge (F6)", () => {
     const channel = new FakeChannel()
     const store = makeStore()

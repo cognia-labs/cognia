@@ -95,6 +95,8 @@ lib/pet/
   care/condition.ts            # derived health from needs
   care/evolution-flavor.ts     # how care history colours evolution
   care/notify-care.ts  notify-scheduled-due.ts
+  care/pause.ts  set-care-pause.ts   # care pause windows (ADR-0058 D17)
+  focus/focus.ts  set-focus.ts       # timed focus (ADR-0058 D18)
   economy/coin-table.ts  item-catalog.ts  shop.ts  streak.ts
   xp/award-table.ts  leveling.ts
   achievements/registry.ts  check.ts
@@ -111,6 +113,13 @@ lib/pet/
 account instead of re-rolling on every boot. `pet-controller.ts` commits progression, inventory consumption,
 activity ledger entries, and achievement unlocks atomically inside a serialized queue fenced by
 `pet-scope.ts` (account epoch + reset generation).
+
+Two host-side profile fields (`types/pet/host-profile.ts`, outside the plugin contract) let a person step
+away without the simulation punishing them. `carePauses` (D17) records windows in which needs do not decay,
+the unwell timer stands still and every calendar day touched is excused from the daily streak; every reader
+subtracts the covered span, so the desktop, the paired mirror and the tray agree without a timer.
+`focusUntil` (D18) marks a timed focus session; each window reads it from its own profile copy through
+`usePetFocus`, which re-renders once when the session ends.
 
 ## Four governed renderers
 
@@ -151,8 +160,10 @@ transactionally clears matching references and falls back to SVG only when that 
 On the desktop, every summon path — the global hotkey, the tray toggle, ⌘K "Toggle desktop pet", the Settings
 overlay switch, and the agent's `pet_show` — runs `openDesktopPetWindow()` (`lib/pet/commands.ts`), which
 opens at the saved geometry and switches a disabled pet on. The six nurture commands plus desktop window
-actions (`pet.open-popup`, `pet.toggle-click-through`, `pet.reset-position`) are bindable in Settings →
-Shortcuts and stay registered while the pet is off. Work attention bubbles carry a direct "Review now"
+actions (`pet.open-popup`, `pet.toggle-click-through`, `pet.reset-position`) and the focus toggle
+(`pet.toggle-focus`) are bindable in Settings → Shortcuts and stay registered while the pet is off. Focus
+(D18) quiets the pet for a timed stretch: only bubbles for a run waiting on the person still show, replies
+to the person show without a voice, and sound effects, wandering, gaze and idle motion stop until it ends. Work attention bubbles carry a direct "Review now"
 action into the blocking chat, team, or run, and fresh Attention Radar reports arrive as `radarReport`
 bubbles offering "Open Insights" (D10).
 

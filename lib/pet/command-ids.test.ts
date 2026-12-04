@@ -9,10 +9,11 @@ describe("pet command ids", () => {
     expect(PET_WINDOW_COMMAND_ID).toBe("pet.toggle-window")
   })
 
-  it("list keyboard-accessible desktop window action commands (F11, F56)", () => {
+  it("list keyboard-accessible desktop pet control commands (F11, F56, ADR-0058 D18)", () => {
     expect(PET_WINDOW_ACTION_COMMAND_IDS).toEqual([
       "pet.open-popup",
       "pet.toggle-click-through",
+      "pet.toggle-focus",
       "pet.reset-position",
       "pet.move-up",
       "pet.move-down",

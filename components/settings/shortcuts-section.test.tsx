@@ -110,10 +110,11 @@ describe("ShortcutsSection", () => {
     it("renders 'Not set' with no Clear button until the user records one", () => {
       render(<ShortcutsSection />)
       expect(screen.getByText("Toggle desktop pet")).toBeInTheDocument()
-      // The window toggle, 7 window actions, 6 nurture commands, and the chat copilot.
-      expect(screen.getAllByText("Not set")).toHaveLength(15)
+      // The window toggle, 8 desktop pet controls, 6 nurture commands, and the chat copilot.
+      expect(screen.getAllByText("Not set")).toHaveLength(16)
       expect(screen.getByText("Pet: open quick menu")).toBeInTheDocument()
       expect(screen.getByText("Pet: toggle click-through")).toBeInTheDocument()
+      expect(screen.getByText("Pet: toggle focus")).toBeInTheDocument()
       expect(screen.getByText("Pet: reset position")).toBeInTheDocument()
       expect(screen.getByText("Pet: move up")).toBeInTheDocument()
       expect(screen.getByText("Pet: move down")).toBeInTheDocument()
@@ -140,7 +141,7 @@ describe("ShortcutsSection", () => {
       invoke.mockResolvedValue(undefined)
       useShortcutStore.setState({ bindings: { "pet.feed": "ctrl+alt+f" }, hydrated: true })
       render(<ShortcutsSection />)
-      expect(screen.getAllByText("Not set")).toHaveLength(14)
+      expect(screen.getAllByText("Not set")).toHaveLength(15)
       fireEvent.click(screen.getByLabelText("Clear"))
       await act(async () => {
         await Promise.resolve()
@@ -213,8 +214,8 @@ describe("ShortcutsSection", () => {
         hydrated: true,
       })
       render(<ShortcutsSection />)
-      // Only the 7 window actions, 6 nurture rows, and the chat copilot still say so.
-      expect(screen.getAllByText("Not set")).toHaveLength(14)
+      // Only the 8 desktop pet controls, 6 nurture rows, and the chat copilot still say so.
+      expect(screen.getAllByText("Not set")).toHaveLength(15)
       const clearButton = screen.getByLabelText("Clear")
       fireEvent.click(clearButton)
       await act(async () => {

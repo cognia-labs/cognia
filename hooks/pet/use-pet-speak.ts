@@ -98,12 +98,25 @@ export interface UsePetSpeakArgs {
   view: PetView | undefined
   /** Same gate as `usePetBubbles` — pet enabled and bubbles not muted. */
   enabled: boolean
+  /**
+   * Whether a reply may be read aloud (default true). Off while the pet is
+   * focusing (ADR-0058 D18): the reply to what the person said still shows,
+   * silently. Read at the moment of speaking, so a reply already in flight
+   * when focus starts stays silent too.
+   */
+  voiced?: boolean
   /** The active session's bound character id — colours the pet's voice with the
    *  character (and its twin) persona. `null`/`undefined` → no persona layer. */
   activeCharacterId?: string | null
 }
 
-export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePetSpeakArgs): void {
+export function usePetSpeak({
+  profile,
+  view,
+  enabled,
+  voiced = true,
+  activeCharacterId,
+}: UsePetSpeakArgs): void {
   const t = useTranslations("pet")
   const locale = useLocale()
   const setBubble = usePetStore((s) => s.setBubble)
@@ -138,9 +151,9 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
 
   // The bus subscription is long-lived; read the freshest props through a ref
   // so a profile/settings change doesn't churn the subscription.
-  const latest = useRef({ profile, view, appSettings, locale, activeCharacterId })
+  const latest = useRef({ profile, view, appSettings, locale, activeCharacterId, voiced })
   useEffect(() => {
-    latest.current = { profile, view, appSettings, locale, activeCharacterId }
+    latest.current = { profile, view, appSettings, locale, activeCharacterId, voiced }
   })
 
   useEffect(() => {
@@ -292,7 +305,7 @@ export function usePetSpeak({ profile, view, enabled, activeCharacterId }: UsePe
             parsed.cleanText,
             current.activeCharacterId ?? null,
             voiceCache.current,
-            isStillLive,
+            () => isStillLive() && latest.current.voiced,
             () => isPetScopeCurrent(originScope)
           ).catch(() => {})
           if (memoryOn && isStillLive()) {

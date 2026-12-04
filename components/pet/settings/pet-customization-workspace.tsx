@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   BrushIcon,
+  FocusIcon,
   Loader2Icon,
   HeartPulseIcon,
   MessageCircleIcon,
@@ -54,6 +55,7 @@ import { resolveEffectiveSkinSelection } from "../skins/resolve-effective-skin"
 import { PetAppearanceControls } from "./pet-appearance-controls"
 import { PetCareControls } from "./pet-care-controls"
 import { PetCarePauseControls } from "./pet-care-pause-controls"
+import { PetFocusControls } from "./pet-focus-controls"
 import { PetCosmeticControls } from "./pet-cosmetic-controls"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetDesktopControls } from "./pet-desktop-controls"
@@ -209,6 +211,15 @@ export function PetCustomizationWorkspace() {
           description={tc("appearance.description")}
         >
           <PetAppearanceControls pet={pet} patch={patch} />
+        </SettingsBlock>
+
+        <SettingsBlock
+          settingId="pet-focus"
+          icon={<FocusIcon />}
+          title={tc("focus.title")}
+          description={tc("focus.description")}
+        >
+          <PetFocusControls profile={profile} />
         </SettingsBlock>
 
         <SettingsBlock

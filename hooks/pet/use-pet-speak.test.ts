@@ -150,6 +150,41 @@ describe("usePetSpeak", () => {
     expect(speakPetText).toHaveBeenCalledWith("Hehe, hello friend!", undefined)
   })
 
+  it("answers in a bubble without a voice while the pet is focusing (ADR-0058 D18)", async () => {
+    renderHook(() => usePetSpeak({ profile, view, enabled: true, voiced: false }))
+    await emitTalk("hello there")
+    expect(usePetStore.getState().bubble?.text).toBe("Hehe, hello friend!")
+    expect(speakPetText).not.toHaveBeenCalled()
+  })
+
+  it("keeps a reply already in flight silent when focus starts", async () => {
+    // next-intl hands components a stable `t`; the suite-wide mock builds a new
+    // one per render, which would re-bind (and cancel) the subscription.
+    const intl = jest.requireMock<{ useTranslations: (ns?: string) => unknown }>("next-intl")
+    const stableT = intl.useTranslations("pet")
+    const spy = jest.spyOn(intl, "useTranslations").mockReturnValue(stableT)
+    let finish!: (text: string) => void
+    complete.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve
+        })
+    )
+    let voiced = true
+    const { rerender } = renderHook(() => usePetSpeak({ profile, view, enabled: true, voiced }))
+    await emitTalk("hello there")
+    voiced = false
+    rerender()
+    await act(async () => {
+      finish("Hehe, hello friend!")
+      await new Promise((r) => setTimeout(r, 0))
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(usePetStore.getState().bubble?.text).toBe("Hehe, hello friend!")
+    expect(speakPetText).not.toHaveBeenCalled()
+    spy.mockRestore()
+  })
+
   it("speaks in the bound character's voice", async () => {
     resolveCharacterById.mockResolvedValue({
       voiceProfile: { provider: "openai", voiceId: "nova" },
