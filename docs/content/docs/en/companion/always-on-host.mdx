@@ -276,13 +276,19 @@ desktop sends its Update Center channel when it pairs and whenever it changes), 
 the signed release catalog, and when a release is out for it:
 
 1. **Waits until nothing would be cut off**: no run in progress, no background job, no
-   remote worker turn, no change being saved, and nobody administering it.
+   remote worker turn, no change being saved, and nobody administering it. An automatic
+   update also waits while the host's brain is not connected, since nothing could prove
+   the new version; **Update now** still installs, judging the new version on its own.
+   Turning automatic updates off withdraws an automatic update that was waiting.
 2. **Swaps its server and brain together.** The new version is downloaded, checked
    against the signed catalog, unpacked beside the running one, and switched in; the
    service starts it.
 3. **Proves the new version or goes back.** The new version must come up and accept its
-   own brain within ten minutes. If it does not, or it keeps exiting, the host switches
-   back to the version it came from and reports why.
+   own brain within ten minutes; a version that is first ready after that goes back too.
+   If it does not, or it keeps exiting, the host switches back to the version it came
+   from and reports why. Going back counts only once the old version runs and is ready
+   again; until then **Host updates** says the update could not be rolled back, and the
+   host keeps retrying.
 
 Open the host in **Devices** and use **Host updates** to see where it is, what it is
 waiting for and how the last update ended; to change its channel or turn automatic
@@ -294,13 +300,15 @@ the mismatch.
 A container cannot replace its own image, so on a Compose host the swap happens beside
 it. The `host-updates` service in `compose.host-updates.yaml` is Cognia's deploy agent in
 standalone host mode: it holds the Docker socket the server never sees and listens on a
-socket only the server shares. When the server finds an update and is idle, it stops
-taking writes and asks. The agent checks the signed catalog and the rollout itself (the
-server only says which version it expects), pulls the new image by digest, pins it as
-`COGNIA_SERVER_IMAGE` in `.env`, and recreates only `cognia-server`. If the new server
-does not become ready within ten minutes, or refuses its brain, the agent pins the old
-digest again and recreates it. See `deploy/compose/README.md` for what the agent may
-touch.
+socket only the server shares. When the server finds an update and is idle, it asks the
+agent to prepare it while it keeps taking writes: the agent checks the signed catalog and
+the rollout itself (the server only says which version it expects), refuses a recreate
+that would change the service's ports, mounts or environment, and pulls the new image by
+digest. Only then does the server stop taking writes, check it is still idle, and ask the
+agent to switch; the agent pins the image as `COGNIA_SERVER_IMAGE` in `.env` and recreates
+only `cognia-server`. If the new server does not become ready within ten minutes, or
+refuses its brain, the agent pins the old digest again and recreates it. See
+`deploy/compose/README.md` for what the agent may touch.
 
 A host installed before self-update has to be updated by hand once. A host started
 outside its OS service, or run from the unpacked archive, says so in **Host updates**;
@@ -309,7 +317,8 @@ running `cognia-server service install` again fixes both. A Compose host started
 
 The host trusts only releases signed by the keys its build ships with
 (`COGNIA_UPDATE_TRUST_ROOT`), and asks the update service at `COGNIA_UPDATE_URL`
-(default `https://update.cognia.cn`).
+(default `https://update.cognia.cn`). On a Compose host, `compose.host-updates.yaml`
+passes both from `.env` to the server and to the agent alike.
 
 ## What unattended runs may do
 

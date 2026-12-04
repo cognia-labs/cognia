@@ -2808,6 +2808,8 @@ async fn run_serve(
     // ADR-0253 §7: fix this process's boot time before any person brain is
     // told it, so every one of them compares against the same instant.
     cognia_companion::person_partition::host_booted_at_ms();
+    // F05: a production stack runs only digest-pinned images.
+    cognia_server::deployment_images::check_environment()?;
     // ADR-0224 A10: before anything starts, settle a pending update.
     cognia_external_agent::person_workspace::person_workspace_max_bytes()?; // P6d boot validation, even without a brain.
     let execution_setting = match std::env::var("COGNIA_EXECUTION") {

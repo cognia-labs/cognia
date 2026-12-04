@@ -3409,6 +3409,7 @@ dependencies = [
  "cognia-companion",
  "cognia-companion-rpc",
  "cognia-core",
+ "cognia-environment",
  "cognia-exec-sandbox",
  "cognia-external-agent",
  "cognia-file-share",

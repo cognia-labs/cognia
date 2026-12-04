@@ -13,3 +13,8 @@ services:
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: "5", compress: "true" }
+
+  # cognia-server starts only when every image the stack runs is pinned (F05).
+  cognia-server:
+    environment:
+      COGNIA_DEPLOYMENT_IMAGE_CADDY: ${CADDY_IMAGE:?set a digest-pinned CADDY_IMAGE}

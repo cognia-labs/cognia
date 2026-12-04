@@ -43,6 +43,13 @@ services:
     mem_limit: 2g
     logging: *production-logging
 
+  # cognia-server starts only when every image the stack runs is pinned (F05).
+  cognia-server:
+    environment:
+      COGNIA_DEPLOYMENT_IMAGE_LOGTO_POSTGRES: ${POSTGRES_IMAGE:?set a digest-pinned POSTGRES_IMAGE}
+      COGNIA_DEPLOYMENT_IMAGE_LOGTO_REDIS: ${REDIS_IMAGE:?set a digest-pinned REDIS_IMAGE}
+      COGNIA_DEPLOYMENT_IMAGE_LOGTO: ${LOGTO_IMAGE:?set a digest-pinned LOGTO_IMAGE}
+
 secrets:
   logto_db_password:
     file: ${LOGTO_DB_PASSWORD_FILE:?set LOGTO_DB_PASSWORD_FILE}

@@ -1142,8 +1142,13 @@ impl Driver for KubernetesDriver {
         ])
         .await?;
         let taken = parse_stdout_json(
-            self.kubectl(&["get", &format!("volumesnapshot/{snapshot_name}"), "-o", "json"])
-                .await?,
+            self.kubectl(&[
+                "get",
+                &format!("volumesnapshot/{snapshot_name}"),
+                "-o",
+                "json",
+            ])
+            .await?,
         )?;
         append_snapshot_recovery_point(&mut result, &snapshot_name, &source_pvc, &taken)?;
         Ok(result)
@@ -1763,7 +1768,9 @@ fn append_snapshot_recovery_point(
     let status = &snapshot["status"];
     let content = status["boundVolumeSnapshotContentName"]
         .as_str()
-        .ok_or_else(|| DriverError::Command(format!("{snapshot_name} names no snapshot content")))?;
+        .ok_or_else(|| {
+            DriverError::Command(format!("{snapshot_name} names no snapshot content"))
+        })?;
     let created_at = status["creationTime"]
         .as_str()
         .or_else(|| snapshot["metadata"]["creationTimestamp"].as_str())
@@ -1901,18 +1908,17 @@ fn kubernetes_release_commands(release: &AgentRelease) -> [Vec<String>; 2] {
 mod tests {
     use super::{
         agent_bundle_variables, append_snapshot_recovery_point, compose_runtime_override,
-        mounted_data_pvc, quantity_bytes, volume_labels, RESTORE_POINT_LABEL,
         initialize_runtime_override, kubernetes_config_patch, kubernetes_release_commands,
-        maintenance_job_manifest, parse_stdout_json, restore_pvc_manifest,
-        restore_runtime_override, safe_resource_name, validate_dns_name, validate_storage_size,
-        volume_snapshot_manifest, write_runtime_override, ExternalSnapshotCreateResult,
-        ExternalSnapshotRestoreResult, KubernetesDriver, AGENT_BUNDLE_IMAGE_ENV,
-        AGENT_BUNDLE_RETAINED_IMAGES_ENV,
+        maintenance_job_manifest, mounted_data_pvc, parse_stdout_json, quantity_bytes,
+        restore_pvc_manifest, restore_runtime_override, safe_resource_name, validate_dns_name,
+        validate_storage_size, volume_labels, volume_snapshot_manifest, write_runtime_override,
+        ExternalSnapshotCreateResult, ExternalSnapshotRestoreResult, KubernetesDriver,
+        AGENT_BUNDLE_IMAGE_ENV, AGENT_BUNDLE_RETAINED_IMAGES_ENV, RESTORE_POINT_LABEL,
     };
     use crate::KubernetesConfig;
-    use serde_json::Value;
     use cognia_deployment::agent_protocol::AgentRelease;
     use cognia_deployment::DeploymentTarget;
+    use serde_json::Value;
     use std::path::PathBuf;
     use url::Url;
 
@@ -2289,7 +2295,10 @@ mod tests {
                 "volumeClaimTemplates": [{ "metadata": { "name": "data" } }]
             }
         });
-        assert_eq!(mounted_data_pvc(&original, "data-cognia-server-0").unwrap(), "data-cognia-server-0");
+        assert_eq!(
+            mounted_data_pvc(&original, "data-cognia-server-0").unwrap(),
+            "data-cognia-server-0"
+        );
         let mut restored = original.clone();
         restored["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0]["name"] =
             serde_json::json!("data-restore-operation-1");
@@ -2297,9 +2306,13 @@ mod tests {
             "name": "data-restore-operation-1",
             "persistentVolumeClaim": { "claimName": "restore-operation-1" }
         }]);
-        assert_eq!(mounted_data_pvc(&restored, "data-cognia-server-0").unwrap(), "restore-operation-1");
+        assert_eq!(
+            mounted_data_pvc(&restored, "data-cognia-server-0").unwrap(),
+            "restore-operation-1"
+        );
         let mut unmounted = original;
-        unmounted["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = serde_json::json!([]);
+        unmounted["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] =
+            serde_json::json!([]);
         assert!(mounted_data_pvc(&unmounted, "data-cognia-server-0").is_err());
     }
 
@@ -2311,9 +2324,15 @@ mod tests {
                        bare\t\n";
         assert_eq!(
             volume_labels(listing, "cognia-restore-op-1").unwrap(),
-            vec!["dev.cognia.project=cognia", "dev.cognia.restore-point=backup-1"]
+            vec![
+                "dev.cognia.project=cognia",
+                "dev.cognia.restore-point=backup-1"
+            ]
         );
-        assert_eq!(volume_labels(listing, "bare").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            volume_labels(listing, "bare").unwrap(),
+            Vec::<String>::new()
+        );
         assert!(volume_labels(listing, "cognia-restore-op").is_none());
     }
 
@@ -2340,5 +2359,64 @@ mod tests {
         assert!(validate_storage_size("0Gi").is_err());
         assert!(validate_storage_size("100GB").is_err());
         assert!(validate_storage_size("100Gi").is_ok());
+    }
+
+    /// F25: the Role the agent ships with grants every request the
+    /// Kubernetes driver makes, so a deploy, rollback or restore is not
+    /// refused half way.
+    #[test]
+    fn the_shipped_role_grants_what_the_kubernetes_driver_runs() {
+        use serde::Deserialize as _;
+        let manifest = include_str!("../../../deploy/k8s/components/deploy-agent/deployment.yaml");
+        let role = serde_yaml::Deserializer::from_str(manifest)
+            .map(|doc| serde_yaml::Value::deserialize(doc).unwrap())
+            .find(|doc| doc["kind"] == "Role")
+            .expect("a Role");
+        let grants = |group: &str, resource: &str, verb: &str| {
+            role["rules"].as_sequence().unwrap().iter().any(|rule| {
+                let has = |key: &str, want: &str| {
+                    rule[key]
+                        .as_sequence()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item.as_str() == Some(want))
+                };
+                has("apiGroups", group) && has("resources", resource) && has("verbs", verb)
+            })
+        };
+        let needed: &[(&str, &str, &[&str])] = &[
+            // set env / set image / patch / rollout status / logs.
+            ("apps", "statefulsets", &["get", "list", "watch", "patch"]),
+            // kubectl scale.
+            ("apps", "statefulsets/scale", &["get", "patch", "update"]),
+            // The target's config and ingress (apply_target).
+            ("", "configmaps", &["get", "patch"]),
+            ("networking.k8s.io", "ingresses", &["get", "patch"]),
+            // Migration, backup and restore Jobs, waited on and cleaned up.
+            (
+                "batch",
+                "jobs",
+                &["create", "get", "list", "watch", "delete"],
+            ),
+            // wait --for=delete, exec, logs.
+            ("", "pods", &["get", "list", "watch"]),
+            ("", "pods/exec", &["create"]),
+            ("", "pods/log", &["get"]),
+            // The restore PVC, and a retried restore's leftover (F30).
+            ("", "persistentvolumeclaims", &["get", "create", "delete"]),
+            (
+                "snapshot.storage.k8s.io",
+                "volumesnapshots",
+                &["create", "get", "watch"],
+            ),
+        ];
+        for (group, resource, verbs) in needed {
+            for verb in *verbs {
+                assert!(
+                    grants(group, resource, verb),
+                    "the Role does not grant {verb} on {group}/{resource}"
+                );
+            }
+        }
     }
 }

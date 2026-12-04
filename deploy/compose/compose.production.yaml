@@ -2,8 +2,11 @@
 # Usage: docker compose -f docker-compose.yml -f compose.production.yaml --profile server up -d --wait
 # Every *_IMAGE value must be pinned by @sha256: digest. The Ops Controller's
 # production certification (lib/server-ops/deployment-target.ts,
-# `productionCertificationIssues`) refuses a target whose images are not, and
-# the `:?` markers below refuse to start without one.
+# `productionCertificationIssues`) refuses a target whose images are not, the
+# `:?` markers below refuse to start without one, and cognia-server refuses to
+# start while any image named in a COGNIA_DEPLOYMENT_IMAGE_* variable (each
+# production overlay adds its own) or any image it launches is a tag
+# (COGNIA_REQUIRE_PINNED_IMAGES, crates/cognia-server/src/deployment_images.rs).
 services:
   signaling:
     image: ${SIGNALING_IMAGE:?set a digest-pinned SIGNALING_IMAGE}
@@ -64,6 +67,12 @@ services:
       COGNIA_AGENT_BUNDLE_RETAINED_IMAGES: ${COGNIA_AGENT_BUNDLE_RETAINED_IMAGES:-}
       COGNIA_CONFIG_REVISION: ${COGNIA_CONFIG_REVISION:?set COGNIA_CONFIG_REVISION}
       COGNIA_METRICS_OPERATOR_TOKEN_FILE: /run/cognia-secrets/metrics-operator-token
+      # A tag can move under the same files; production starts only on digests.
+      COGNIA_REQUIRE_PINNED_IMAGES: "true"
+      COGNIA_DEPLOYMENT_IMAGE_SIGNALING: ${SIGNALING_IMAGE:?set a digest-pinned SIGNALING_IMAGE}
+      COGNIA_DEPLOYMENT_IMAGE_SHARE: ${SHARE_IMAGE:?set a digest-pinned SHARE_IMAGE}
+      COGNIA_DEPLOYMENT_IMAGE_SERVER: ${COGNIA_SERVER_IMAGE:?set a digest-pinned COGNIA_SERVER_IMAGE}
+      COGNIA_DEPLOYMENT_IMAGE_WEB: ${COGNIA_WEB_IMAGE:?set a digest-pinned COGNIA_WEB_IMAGE}
     volumes:
       - ${COGNIA_SECRET_ROOT:?set COGNIA_SECRET_ROOT}:/run/cognia-secrets:ro
     read_only: true

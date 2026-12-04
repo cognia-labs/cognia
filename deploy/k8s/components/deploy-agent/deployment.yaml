@@ -7,16 +7,33 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: cognia-deploy-agent
+# Exactly what the Kubernetes driver runs (crates/cognia-deploy-agent/src/driver.rs):
+# `set env|image`, `patch`, `rollout status` and `scale` on the server
+# StatefulSet; the target's ConfigMap and Ingress patches; migration, backup
+# and restore Jobs; the restore PVC it creates and, on a retried restore,
+# deletes again (F25).
 rules:
   - apiGroups: [apps]
     resources: [statefulsets, deployments]
     verbs: [get, list, watch, patch, update]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, patch]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [create, get, list, watch, delete]
   - apiGroups: [""]
-    resources: [pods, persistentvolumeclaims]
+    resources: [pods]
     verbs: [get, list, watch, create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, create, delete]
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]

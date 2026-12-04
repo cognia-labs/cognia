@@ -1,3 +1,4 @@
+use crate::store::StoreError;
 use crate::{AppState, Operation, OpsErrorBody, ReleaseBundle};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -21,6 +22,96 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 const AGENT_LEASE_SECONDS: i64 = 60;
+
+/// How long the gateway keeps asking the store to record the result an agent
+/// sent before it records the operation as failed instead. The agent sends a
+/// result once; a store that cannot take it (a malformed result, a database
+/// that stays down) must not hold the target's queue forever (F29).
+const TERMINAL_RECORD_WINDOW: Duration = Duration::from_secs(300);
+
+/// A terminal result the agent sent, kept until the store has recorded it.
+#[derive(Debug, Clone)]
+struct PendingTerminal {
+    operation_id: Uuid,
+    state: OperationState,
+    result: Option<serde_json::Value>,
+    error: Option<OpsErrorBody>,
+    /// `Succeeded` passes through `Verifying` first; set once that is recorded.
+    verified: bool,
+    since: tokio::time::Instant,
+    last_error: Option<String>,
+}
+
+/// What one attempt to record a [`PendingTerminal`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalWrite {
+    /// The operation now holds the result (or the fallback failure).
+    Recorded,
+    /// The operation is no longer this worker's to finish: its lease is gone,
+    /// or it already reached a terminal state (a write that committed before
+    /// its answer was lost reads back this way).
+    Gone,
+    /// Not recorded yet; ask again on the next tick.
+    Pending,
+}
+
+/// Ask the store, through `write`, to record `pending`. Transient failures
+/// keep it pending; after [`TERMINAL_RECORD_WINDOW`] the operation is recorded
+/// as failed with the reason, so the queue moves on.
+async fn record_terminal<W, F>(
+    pending: &mut PendingTerminal,
+    now: tokio::time::Instant,
+    write: W,
+) -> TerminalWrite
+where
+    W: Fn(OperationState, Option<serde_json::Value>, Option<OpsErrorBody>) -> F,
+    F: std::future::Future<Output = Result<Operation, StoreError>>,
+{
+    let mut failure = None;
+    if pending.state == OperationState::Succeeded && !pending.verified {
+        match write(OperationState::Verifying, None, None).await {
+            // Already verifying: an earlier write landed and its answer was lost.
+            Ok(_) | Err(StoreError::InvalidTransition) => pending.verified = true,
+            Err(StoreError::NotFound) => return TerminalWrite::Gone,
+            Err(error) => failure = Some(error),
+        }
+    }
+    if failure.is_none() {
+        match write(pending.state, pending.result.clone(), pending.error.clone()).await {
+            Ok(_) => return TerminalWrite::Recorded,
+            Err(StoreError::InvalidTransition | StoreError::NotFound) => {
+                return TerminalWrite::Gone
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Some(error) = failure {
+        pending.last_error = Some(error.to_string());
+    }
+    if now.duration_since(pending.since) < TERMINAL_RECORD_WINDOW {
+        return TerminalWrite::Pending;
+    }
+    let unrecorded = OpsErrorBody {
+        code: "agent_result_unrecorded".into(),
+        message: format!(
+            "the agent reported {}, but the controller could not record it: {}",
+            serde_json::to_value(pending.state)
+                .ok()
+                .and_then(|state| state.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{:?}", pending.state)),
+            pending.last_error.as_deref().unwrap_or("unknown error"),
+        ),
+        details: None,
+    };
+    match write(OperationState::Failed, None, Some(unrecorded)).await {
+        Ok(_) => TerminalWrite::Recorded,
+        Err(StoreError::InvalidTransition | StoreError::NotFound) => TerminalWrite::Gone,
+        Err(error) => {
+            pending.last_error = Some(error.to_string());
+            TerminalWrite::Pending
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -185,7 +276,26 @@ async fn run_socket(
     }
     let worker_id = format!("{}:{}", identity.agent_id, Uuid::new_v4());
     let mut active_operation: Option<Uuid> = None;
+    let mut pending_terminal: Option<PendingTerminal> = None;
     let mut poll = tokio::time::interval(Duration::from_secs(1));
+    let write_for = |operation_id: Uuid| {
+        let state = state.clone();
+        let tenant_id = identity.tenant_id.clone();
+        let worker_id = worker_id.clone();
+        move |next: OperationState,
+              result: Option<serde_json::Value>,
+              error: Option<OpsErrorBody>| {
+            let state = state.clone();
+            let tenant_id = tenant_id.clone();
+            let worker_id = worker_id.clone();
+            async move {
+                state
+                    .store
+                    .transition_operation(&tenant_id, operation_id, &worker_id, next, result, error)
+                    .await
+            }
+        }
+    };
 
     loop {
         tokio::select! {
@@ -193,7 +303,28 @@ async fn run_socket(
                 if let Some(operation_id) = active_operation {
                     match state.store.heartbeat_operation(&identity.tenant_id, operation_id, &worker_id, AGENT_LEASE_SECONDS).await {
                         Ok(true) => {}
-                        _ => active_operation = None,
+                        // The lease went to someone else: nothing here is ours to record.
+                        Ok(false) => {
+                            active_operation = None;
+                            pending_terminal = None;
+                            continue;
+                        }
+                        // The store did not answer: keep the operation and ask again.
+                        Err(_) => {}
+                    }
+                    // F29: the agent sent its result once; keep asking the store
+                    // to record it rather than holding the lease on it forever.
+                    if let Some(pending) = pending_terminal.as_mut() {
+                        let outcome = record_terminal(
+                            pending,
+                            tokio::time::Instant::now(),
+                            write_for(pending.operation_id),
+                        )
+                        .await;
+                        if outcome != TerminalWrite::Pending {
+                            active_operation = None;
+                            pending_terminal = None;
+                        }
                     }
                     continue;
                 }
@@ -249,31 +380,32 @@ async fn run_socket(
                         if active_operation != Some(operation_id) || !transition.state.is_terminal() {
                             continue;
                         }
+                        if pending_terminal.is_some() {
+                            continue;
+                        }
                         let error = transition.error_code.map(|code| OpsErrorBody {
                             code,
                             message: transition.error_message.unwrap_or_default(),
                             details: None,
                         });
-                        if transition.state == OperationState::Succeeded {
-                            let verified = state.store.transition_operation(
-                                &identity.tenant_id,
-                                operation_id,
-                                &worker_id,
-                                OperationState::Verifying,
-                                None,
-                                None,
-                            ).await;
-                            if verified.is_err() { continue; }
-                        }
-                        let result = state.store.transition_operation(
-                            &identity.tenant_id,
+                        let mut pending = PendingTerminal {
                             operation_id,
-                            &worker_id,
-                            transition.state,
-                            transition.result,
+                            state: transition.state,
+                            result: transition.result,
                             error,
-                        ).await;
-                        if result.is_ok() {
+                            verified: false,
+                            since: tokio::time::Instant::now(),
+                            last_error: None,
+                        };
+                        let outcome = record_terminal(
+                            &mut pending,
+                            tokio::time::Instant::now(),
+                            write_for(operation_id),
+                        )
+                        .await;
+                        if outcome == TerminalWrite::Pending {
+                            pending_terminal = Some(pending);
+                        } else {
                             active_operation = None;
                         }
                     }
@@ -804,5 +936,149 @@ mod tests {
         let mut injected = operation;
         injected.request = json!({ "releaseDigest": "client-controlled" });
         assert!(operation_payload(&injected, None).is_err());
+    }
+
+    /// A store that answers each write from a script and logs what it was
+    /// asked to record.
+    struct ScriptedStore {
+        answers: parking_lot::Mutex<std::collections::VecDeque<Result<(), StoreError>>>,
+        writes: parking_lot::Mutex<Vec<(OperationState, Option<String>)>>,
+    }
+
+    impl ScriptedStore {
+        fn new(answers: Vec<Result<(), StoreError>>) -> Self {
+            Self {
+                answers: parking_lot::Mutex::new(answers.into()),
+                writes: parking_lot::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn write(
+            &self,
+        ) -> impl Fn(
+            OperationState,
+            Option<serde_json::Value>,
+            Option<OpsErrorBody>,
+        ) -> std::future::Ready<Result<Operation, StoreError>>
+               + '_ {
+            move |next, _result, error| {
+                self.writes
+                    .lock()
+                    .push((next, error.map(|error| error.code)));
+                let answer = self.answers.lock().pop_front().unwrap_or(Ok(()));
+                std::future::ready(answer.map(|()| Operation {
+                    id: Uuid::nil(),
+                    tenant_id: "tenant".into(),
+                    target_id: "staging".into(),
+                    kind: OperationKind::Deploy,
+                    state: next,
+                    request: json!({}),
+                    result: None,
+                    error: None,
+                    created_by: "user".into(),
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                }))
+            }
+        }
+    }
+
+    fn succeeded(since: tokio::time::Instant) -> PendingTerminal {
+        PendingTerminal {
+            operation_id: Uuid::nil(),
+            state: OperationState::Succeeded,
+            result: Some(json!({ "ok": true })),
+            error: None,
+            verified: false,
+            since,
+            last_error: None,
+        }
+    }
+
+    fn down() -> Result<(), StoreError> {
+        Err(StoreError::Database("connection refused".into()))
+    }
+
+    /// F29: a result the store could not take the first time is recorded on a
+    /// later tick, verifying only once.
+    #[tokio::test]
+    async fn a_result_the_store_missed_is_recorded_on_a_later_tick() {
+        let start = tokio::time::Instant::now();
+        let store = ScriptedStore::new(vec![Ok(()), down(), down(), Ok(())]);
+        let mut pending = succeeded(start);
+        assert_eq!(
+            record_terminal(&mut pending, start, store.write()).await,
+            TerminalWrite::Pending
+        );
+        assert!(pending.verified);
+        assert_eq!(
+            record_terminal(&mut pending, start + Duration::from_secs(1), store.write()).await,
+            TerminalWrite::Pending
+        );
+        assert_eq!(
+            record_terminal(&mut pending, start + Duration::from_secs(2), store.write()).await,
+            TerminalWrite::Recorded
+        );
+        let states: Vec<OperationState> = store.writes.lock().iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            states,
+            vec![
+                OperationState::Verifying,
+                OperationState::Succeeded,
+                OperationState::Succeeded,
+                OperationState::Succeeded,
+            ]
+        );
+    }
+
+    /// F29: a result the store never takes ends as a failed operation with
+    /// the reason, so the target's queue moves on.
+    #[tokio::test]
+    async fn a_result_the_store_never_takes_fails_the_operation_after_the_window() {
+        let start = tokio::time::Instant::now();
+        let malformed = || Err(StoreError::Database("invalid backup result".into()));
+        let store = ScriptedStore::new(vec![Ok(()), malformed(), malformed(), Ok(())]);
+        let mut pending = succeeded(start);
+        assert_eq!(
+            record_terminal(&mut pending, start, store.write()).await,
+            TerminalWrite::Pending
+        );
+        let late = start + TERMINAL_RECORD_WINDOW;
+        assert_eq!(
+            record_terminal(&mut pending, late, store.write()).await,
+            TerminalWrite::Recorded
+        );
+        let writes = store.writes.lock().clone();
+        assert_eq!(
+            writes.last(),
+            Some(&(
+                OperationState::Failed,
+                Some("agent_result_unrecorded".to_owned())
+            ))
+        );
+    }
+
+    /// An operation already finished (a write whose answer was lost) or no
+    /// longer leased to this worker is let go, not retried.
+    #[tokio::test]
+    async fn a_finished_or_lost_operation_is_let_go() {
+        let start = tokio::time::Instant::now();
+        // Verifying was recorded before; the final write then lands.
+        let store = ScriptedStore::new(vec![Err(StoreError::InvalidTransition), Ok(())]);
+        let mut pending = succeeded(start);
+        assert_eq!(
+            record_terminal(&mut pending, start, store.write()).await,
+            TerminalWrite::Recorded
+        );
+        let store = ScriptedStore::new(vec![Ok(()), Err(StoreError::InvalidTransition)]);
+        assert_eq!(
+            record_terminal(&mut succeeded(start), start, store.write()).await,
+            TerminalWrite::Gone
+        );
+        let store = ScriptedStore::new(vec![Err(StoreError::NotFound)]);
+        assert_eq!(
+            record_terminal(&mut succeeded(start), start, store.write()).await,
+            TerminalWrite::Gone
+        );
     }
 }

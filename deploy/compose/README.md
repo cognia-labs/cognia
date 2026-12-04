@@ -90,7 +90,12 @@ Renamed or removed on 2026-11-23; update dashboards and alerts that read them:
 `compose.production.yaml` hardens the `server` profile for an operator-run
 deployment (read-only root, dropped capabilities, resource limits) and
 **requires** digest-pinned images, `COGNIA_PUBLIC_URL`, `COGNIA_CONFIG_REVISION`
-and S3-compatible object backup. Secrets come from files, never from `.env`:
+and S3-compatible object backup. Each production overlay names the images it
+runs to `cognia-server` (`COGNIA_DEPLOYMENT_IMAGE_<NAME>`) and sets
+`COGNIA_REQUIRE_PINNED_IMAGES=true`; the server refuses to start while any of
+them, or the runner, workspace runtime or agent bundle image it launches, is a
+tag such as `:latest` instead of `@sha256:<digest>`, and names each one.
+Secrets come from files, never from `.env`:
 `COGNIA_SECRET_ROOT` is a host directory mounted read-only at
 `/run/cognia-secrets`, holding
 
@@ -667,25 +672,37 @@ How an update runs:
 
 1. The server finds a release for its channel and platform
    (`COGNIA_HOST_TARGET`, set by the image), waits until nothing is running,
-   stops taking writes, and asks the agent over
-   `/run/cognia-host-updates/agent.sock`. It sends its channel, rollout
-   bucket and the version it expects, never an image.
+   and asks the agent over `/run/cognia-host-updates/agent.sock` (protocol 2)
+   to **prepare** it. It sends its channel, rollout bucket and the version it
+   expects, never an image, and keeps taking writes meanwhile.
 2. The agent checks the signed catalog and the update Worker's rollout gate
    itself, refuses if it finds another version, and confirms that the Compose
-   files take the server image from `COGNIA_SERVER_IMAGE`. Then it pulls
-   `repository@digest`.
-3. It records the old version's failed required runtimes, pins the digest in
-   `.env`, and runs `docker compose up -d --no-deps cognia-server`. It uses the files,
-   working directory and env files Compose recorded on the server container,
-   with a cleared environment, so nothing but your own files decides the
-   result.
-4. It probes `/readyz` from inside the new container. Bootstrap completion,
-   a healthy bridge, and no new required-runtime failures for 30 seconds commit
-   the update. Required failures already present in the old version still make
-   public readiness return 503, but do not block this trial. A refused brain
-   (a server and brain from different builds), or failure to complete the trial
-   within ten minutes, rolls back: the old digest is pinned again and the server
-   recreated. **Host updates** on the owner's device shows the outcome.
+   files take the server image from `COGNIA_SERVER_IMAGE`. It renders the
+   service as it would recreate it and refuses if its ports, mounts or
+   environment keys differ from the running container's (values are never
+   shown), so a recreate cannot quietly move the listener. It records the old
+   version's failed required runtimes and pulls `repository@digest`, then
+   answers with an attempt id.
+3. The server stops taking writes, checks it is still idle and still wants the
+   update, and asks the agent to **activate** that attempt. The agent switches
+   only after its answer reached the server; a server that lost the answer
+   reads the attempt back from `status`, and one that cancels releases it.
+4. The agent records the swap as started before touching anything, pins the
+   digest in `.env`, and runs `docker compose up -d --no-deps cognia-server`.
+   It uses the files, working directory and env files Compose recorded on the
+   server container, with a cleared environment, so nothing but your own files
+   decides the result. An agent restarted mid-swap finishes it.
+5. It probes `/readyz` from inside the new container, counting only a
+   container that runs the new digest. Bootstrap completion, a healthy bridge,
+   and no new required-runtime failures for 30 seconds commit the update.
+   Required failures already present in the old version still make public
+   readiness return 503, but do not block this trial. A refused brain (a server
+   and brain from different builds), or a trial not settled by its ten-minute
+   deadline, rolls back: the old digest is pinned again and the server
+   recreated. A rollback counts only once the old digest runs ready again;
+   until then the agent keeps the swap, retries every five minutes and on
+   restart, and **Host updates** on the owner's device shows it as not rolled
+   back.
 
 Compose healthchecks use `/readyz` to gate `docker compose up --wait`. A failed
 healthcheck does not restart the container: `restart: unless-stopped` reacts to
@@ -710,6 +727,8 @@ What the agent may touch, and why it is safe to leave running:
 
 It trusts the root compiled into its build (`COGNIA_UPDATE_TRUST_ROOT` pins
 another) and asks `COGNIA_UPDATE_URL` (default `https://update.cognia.cn`).
+The overlay passes both to the server as well, which finds updates with them,
+so a self-hosted update source in `.env` reaches both sides.
 Watch it with `docker compose logs -f host-updates`. A Compose file that
 hard-codes the server image cannot be updated this way, and the agent says so
 instead of swapping anything.

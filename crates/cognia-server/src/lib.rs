@@ -6,6 +6,8 @@
 //! entry, and [`tenant_lease`] keeps one server per tenant-owned data volume.
 
 pub mod brain;
+/// A production deployment starts only on digest-pinned images (F05).
+pub mod deployment_images;
 /// `cognia-server recovery` and the server's recovery socket (ADR-0260 §7).
 pub mod recovery_admin;
 pub mod tenant_lease;
