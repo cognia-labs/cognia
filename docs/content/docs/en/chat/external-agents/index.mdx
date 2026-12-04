@@ -24,9 +24,9 @@ description: The third agent runtime — how Cognia drives external CLI agents (
 
 <StatGrid>
   <Stat label="Core size" value="~15.4k LOC" hint="lib/ai/agent/external/ — 14 runtime modules" />
-  <Stat label="Protocols" value="2" hint="ACP (acp-client.ts) · OpenCode (opencode-client.ts), unified by ProtocolAdapter" />
-  <Stat label="Executable presets" value="4" hint="codex · claude-code · gemini-cli · cursor-cli — presets.ts:105" />
-  <Stat label="Ecosystem surfaces" value="10" hint="4 executable · 6 documented-only — ecosystem-adapters.ts:48" />
+  <Stat label="Protocols" value="14" hint="built-in adapters registered in integrations/register.ts, unified by ProtocolAdapter" />
+  <Stat label="Presets" value="44" hint="41 runtimes in the generated protocol/external-agent-runtimes.json" />
+  <Stat label="Ecosystem surfaces" value="42" hint="35 products · 36 executable · 6 documented-only — ecosystem-adapters.ts" />
   <Stat label="Branch reason codes" value="18" hint="ExternalAgentBranchReasonCode — external-agent.ts:36" />
   <Stat label="Branch outcomes" value="5" hint="external · fallback · strict_failure · builtin · blocked" />
 </StatGrid>
@@ -35,15 +35,17 @@ description: The third agent runtime — how Cognia drives external CLI agents (
 
 An **external agent** is a third-party coding agent that Cognia does not host in-process. Instead of
 running the Claude Agent SDK inside the bundled Node sidecar, Cognia **spawns the agent's own CLI**
-(or connects to its server) and speaks its wire protocol. Two protocols are implemented:
+(or connects to its server) and speaks its wire protocol. Fourteen protocols are registered
+(`lib/ai/agent/external/integrations/register.ts`), each implemented by its own package under
+`packages/agent-*`:
 
 - **ACP** — the [Agent Client Protocol](https://agentclientprotocol.com), JSON-RPC 2.0 over
-  newline-delimited stdio. This is the path for Codex, Claude Code, Gemini, and Cursor. The client
-  is `acp-client.ts` (2632 lines).
-- **OpenCode** — the official `@opencode-ai/sdk` over HTTP + Server-Sent Events. The client is
-  `opencode-client.ts` (1659 lines).
+  newline-delimited stdio. Most of the catalog speaks it (29 of the 41 runtimes).
+- **Native protocols** — the Codex app-server (and its sign-in-with-ChatGPT variant), OpenCode
+  (the v1 SDK and the v2 service), A2A, the DeepSeek Harness SDK, Pi's RPC, and dedicated adapters
+  for Aider, OpenClaude, Crush, Continue, Rovo Dev and Codebuff.
 
-Both implement one interface, `ProtocolAdapter` (`protocol-adapter.ts:32`), so the manager and
+All of them implement one interface, `ProtocolAdapter` (`protocol-adapter.ts:32`), so the manager and
 everything above it (chat, plugins, Agent Teams) never branch on protocol. The architecture exists
 to satisfy three constraints:
 
@@ -52,9 +54,10 @@ to satisfy three constraints:
    for `fs/read_text_file`, `terminal/create`, and `session/request_permission`
    (`acp-client.ts:1796`). Cognia must answer those as a well-behaved ACP client.
 2. **Static export has no server.** `next.config.ts` forces `output: "export"`; spawning a child
-   process needs Rust. The actual `spawn`/stdin/stdout plumbing is a pure pass-through in
-   `src-tauri/src/external_agent/` (`commands.rs:34`), so external agents only run on the Tauri
-   desktop shell — web/mobile see them as `transport_blocked`.
+   process needs a process host. The desktop's is a pure pass-through in
+   `src-tauri/src/external_agent/`; the `cognia` CLI and the headless Host spawn through Node. A
+   browser or phone paired with a Host runs its turns on that Host (`external_agent_run_turn`) and
+   renders the frames the Host publishes; a shell with neither sees `transport_blocked`.
 3. **Every runtime must look identical downstream.** The chat renderer, the trace dashboard, and the
    permission dialogs cannot care whether a turn came from Claude-SDK or a Codex subprocess. The
    external runtime therefore **normalizes everything** — events, validity, branch decisions — into
@@ -142,7 +145,7 @@ Read the per-module page for line-accurate internals. Each card is one documenta
   <Card title="ACP client" href="./acp-client" description="The Agent Client Protocol over JSON-RPC/stdio: initialize, session/new, the prompt turn, the client-side fs/terminal handlers, the permission bridge, session extensions, and streaming." />
   <Card title="OpenCode adapter" href="./opencode-adapter" description="The OpenCode SDK + SSE client, plus the ProtocolAdapter interface, BaseProtocolAdapter.execute event fold, and the adapter registry that selects ACP vs OpenCode." />
   <Card title="Canonical contract & readiness" href="./canonical-readiness" description="The single validity/branch/outcome projection, the execution-block ladder, ecosystem readiness probing, and the session-extension error taxonomy." />
-  <Card title="Ecosystem & presets" href="./ecosystem-presets" description="The product catalog (4 adapters, 10 surfaces), the 4 executable presets, createAgentFromPreset, plugin-contributed presets, and the codex env overlay." />
+  <Card title="Ecosystem & presets" href="./ecosystem-presets" description="The product catalog (35 products, 42 surfaces), the 44 presets of the generated runtime catalog, createAgentFromPreset, plugin-contributed presets, and the codex env overlay." />
   <Card title="Event translation" href="./translation" description="ACP/OpenCode updates → canonical ExternalAgentEvent → UIMessage parts; the JSON-Schema→Zod tool bridge; result ⇄ SubAgentResult conversion." />
   <Card title="Observability & hooks" href="./observability-hooks" description="The invoke_agent trace span, the two hook systems (plugin System A + settings.json System B via Rust run_agent_hook), and the blocking PreToolUse permission gate." />
   <Card title="Integration seams" href="./integration" description="Where the runtime connects to the rest of the app: chat routing, the plugin ctx.agent.runExternalAgent API, settings UI, the Rust process bridge, and localStorage persistence." />
@@ -191,6 +194,7 @@ how configs persist to `localStorage` (not Dexie).
   protocol, a missing CLI, a denied permission, a dead process — resolves to a branch outcome the
   caller can act on (`fallback`, `blocked`, `builtin`, `strict_failure`) rather than a thrown error
   with no context.
-- **Desktop-only execution.** stdio transport requires Tauri; the execution-block ladder
-  (`config-normalizer.ts:349`) returns `transport_blocked` everywhere else, and the UI surfaces a
-  documented-only or guided state instead of a broken launch.
+- **Execution needs a process host.** The desktop app, the `cognia` CLI and the headless Host
+  spawn agents; a paired browser or phone runs its turns on its Host. Where neither applies, the
+  execution-block ladder (`config-normalizer.ts`) returns `transport_blocked`, and the UI surfaces
+  a documented-only or guided state instead of a broken launch.

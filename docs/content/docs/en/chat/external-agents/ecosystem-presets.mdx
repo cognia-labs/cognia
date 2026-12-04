@@ -1,6 +1,6 @@
 ---
 title: Ecosystem & Presets
-description: The product catalog and out-of-the-box configs — ecosystem-adapters.ts enumerates 9 product adapters and 15 surfaces tagged by support tier, presets.ts derives the 9 executable ACP presets and supports plugin-contributed ones, and env-builder.ts injects the codex subscription env overlay at spawn time.
+description: The product catalog and out-of-the-box configs — ecosystem-adapters.ts enumerates 35 products and 42 surfaces tagged by support tier, config/presets.ts builds the 44 presets of the generated runtime catalog and supports plugin-contributed ones, and env-builder.ts injects the codex subscription env overlay at spawn time.
 ---
 
 # Ecosystem & Presets
@@ -9,12 +9,13 @@ description: The product catalog and out-of-the-box configs — ecosystem-adapte
 
 <TLDR>
   This cluster answers "**which** external agents can a user pick, and how is each launched?"
-  `ecosystem-adapters.ts` is the static product catalog: 9 adapters (**Codex**, **Claude Code**,
-  **Gemini CLI**, **Copilot CLI**, **Kiro**, **Qwen Code**, **Pi**, **Factory Droid**, **Cursor**)
-  exposing 16 surfaces (`:48`), each tagged `executable`, `guided`, or `documented-only`. The 10
-  `executable` surfaces become the built-in **presets** in `presets.ts`: `codex`, `codex-app-server`,
-  `claude-code`, `gemini-cli`, `cursor-cli`, `copilot-cli`, `kiro`, `qwen-code`, `pi`, `droid` —
-  all ACP-over-stdio except the native codex app-server.
+  `ecosystem-adapters.ts` is the static product catalog: 35 products (**Codex**, **Claude Code**,
+  **Gemini CLI**, **Copilot CLI**, **OpenCode**, **Pi**, **Goose**, **Aider**, and more) exposing 42
+  surfaces, each tagged `executable` (36) or `documented-only` (6). The executable surfaces map
+  onto the **presets** in `config/presets.ts`, built from the generated runtime catalog
+  (`protocol/external-agent-runtimes.json`: 41 runtimes, 44 presets, generated from the agent
+  packages' manifests). Most speak ACP over stdio; the rest use one of the native protocols
+  (Codex app-server, OpenCode, Pi RPC, DeepSeek Harness, A2A, and the dedicated CLI/HTTP adapters).
   `createAgentFromPreset` materializes a full `ExternalAgentConfig` from a preset id, and a
   runtime overlay lets plugins register their own presets without touching the closed type union.
   At spawn time, `env-builder.ts` (`:36`) injects the active Codex subscription account's env vars —
@@ -22,10 +23,10 @@ description: The product catalog and out-of-the-box configs — ecosystem-adapte
 </TLDR>
 
 <StatGrid>
-  <Stat label="Product adapters" value="9" hint="codex · claude-code · gemini-cli · copilot-cli · kiro · qwen-code · pi · droid · cursor — ecosystem-adapters.ts:48" />
-  <Stat label="Surfaces" value="16" hint="10 executable · 6 documented-only" />
-  <Stat label="Executable presets" value="10" hint="EXTERNAL_AGENT_PRESETS (+ custom:null)" />
-  <Stat label="All ACP / stdio" value="yes" hint="every executable preset is acp + stdio" />
+  <Stat label="Products" value="35" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS — ecosystem-adapters.ts" />
+  <Stat label="Surfaces" value="42" hint="36 executable · 6 documented-only" />
+  <Stat label="Presets" value="44" hint="41 runtimes — protocol/external-agent-runtimes.json (generated)" />
+  <Stat label="Protocols" value="14" hint="29 runtimes on ACP; the rest on native protocols" />
   <Stat label="Default timeout" value="30s" hint="createAgentFromPreset :278 (vs config-normalizer 300s)" />
   <Stat label="Env overlay" value="codex only" hint="env-builder.ts:62 — subscription-backed" />
 </StatGrid>

@@ -33,7 +33,7 @@ description: types/agent/external-agent.ts（2168 行）—— 外部 Agent 运�
 | 类型 | 行 | 成员 | 备注 |
 | --- | --- | --- | --- |
 | `ExternalAgentProtocol` | 16 | `acp` · `opencode` · `a2a` · `http` · `websocket` · `custom` | 今天只有 `acp` 与 `opencode` 可执行（见 [就绪度](./canonical-readiness)）；其余保留。 |
-| `ExternalAgentTransport` | 27 | `stdio` · `http` · `websocket` · `sse` | `stdio` 仅桌面（需 Tauri 拉起桥）。 |
+| `ExternalAgentTransport` | 27 | `stdio` · `http` · `websocket` · `sse` | `stdio` 需要进程宿主：桌面端的 Tauri 拉起桥，或 `cognia` CLI 与 headless Host 中的 Node。 |
 | `ExternalAgentStatus` | 305 | `idle` · `initializing` · `ready` · `executing` · `waiting_permission` · `paused` · `completed` · `failed` · `cancelled` · `timeout` | 驱动 `EXTERNAL_AGENT_STATUS_CONFIG`（`:1931`）的 UI 标签/颜色/图标。 |
 | `ExternalAgentConnectionStatus` | 295 | `disconnected` · `connecting` · `connected` · `reconnecting` · `error` | 驱动 `EXTERNAL_AGENT_CONNECTION_STATUS_CONFIG`（`:1955`）。 |
 

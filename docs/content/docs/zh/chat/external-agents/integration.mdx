@@ -12,7 +12,7 @@ description: 外部 Agent 运行时与 Cognia 的集成方式，包括聊天路�
   `useAgentRuntimeStore.runtime === "external"` 时才路由到它——在 `use-claude-chat.ts:744` 检查，在 `:782`
   经 `executeOnExternalAgent` 派发。Agent Teams 经一个 composite streamer 驱动它（`workspace/page.tsx:137`）。
   插件经 `ctx.agent.runExternalAgent`（`context.ts:662`）抵达它，由 `agent:dispatch-external` 权限把守
-  （`:668`）。执行本身仅在桌面发生：Rust `external_agent` 模块作为纯 stdio 透传拉起 CLI（`commands.rs:34`），
+  （`:668`）。执行发生在有进程宿主的地方：桌面端由 Rust `external_agent` 模块作为纯 stdio 透传拉起 CLI，`cognia` CLI 与 headless Host 经 Node 拉起，配对的浏览器或手机在其 Host 上运行对话；
   而 `run_agent_hook`（`hooks/commands.rs:55`）运行 settings.json hooks。配置持久化到 **`localStorage`**
   （键 `cognia-external-agents`），而非 Dexie，并在启动时重水化进 Manager。
 </TLDR>
@@ -46,7 +46,7 @@ flowchart TB
     INIT["external-agent-initializer.tsx<br/>启动时重水化"]
   end
 
-  subgraph RUST["src-tauri（仅桌面）"]
+  subgraph RUST["src-tauri（桌面进程宿主）"]
     SPAWN["external_agent::spawn_external_agent<br/>commands.rs:34"]
     HOOK["hooks::run_agent_hook<br/>commands.rs:55"]
   end
@@ -94,7 +94,7 @@ Team 对话走另一条路：`app/(app)/agent-teams/workspace/page.tsx` 从 `use
 
 ## 2 · 插件 API
 
-插件经 `ctx.agent.runExternalAgent` 派发到外部 Agent——仅桌面，定义在 `lib/plugin/core/context.ts`（`:662`）：
+插件经 `ctx.agent.runExternalAgent` 派发到外部 Agent——在任何运行 Agent 的宿主上（桌面应用、`cognia` CLI、headless Host），定义在 `lib/plugin/core/context.ts`（`:662`）：
 
 ```mermaid
 flowchart LR
@@ -128,7 +128,7 @@ flowchart LR
 
 ### 贡献新协议（`external-agent-adapter` 能力）
 
-预设只配置**如何启动**一个说四种内置协议（`acp` / `codex-app-server` / `opencode` / `a2a`）之一的 Agent。要接入说**全新协议**的 Agent，插件需贡献一个*协议适配器*——预设的「针对性行为」孪生：
+预设只配置**如何启动**一个说 14 种内置协议（`acp`、`codex-app-server`、`opencode-v2`、`a2a`、`pi-rpc` 等，见 `integrations/register.ts`）之一的 Agent。要接入说**全新协议**的 Agent，插件需贡献一个*协议适配器*——预设的「针对性行为」孪生：
 
 - 在 manifest 声明 `externalAgentAdapters: [{ id, label, entry, export }]`（或在 activate 时调用 `ctx.agent.registerExternalAgentAdapter(id, factory)`）。`entry`/`export` 指向一个导出 `() => ProtocolAdapter` 工厂的渲染端模块。
 - **Python 承载**的适配器（`python` 插件中不带 `entry`/`export` 的条目，或声明 `backend: "python"` 的条目）改由插件 Python 代码中的 `@cognia.contribution("<id>")` 实现。桥为每个外部 Agent **配置**各建一个渲染端包装器，该包装器发出的每次调用都携带自己的实例 id（`__cognia_dispatch_contribution__` 信封的第 5 个元素）。装饰一个**类**时，每个配置得到自己的 Python 对象：在该配置首次调用时构建，`disconnect` 后释放，因此同一适配器背后的两个配置永不共享状态。装饰一个**现成对象**则只有一个共享实例：它同一时间只服务一个配置，宿主会以报错拒绝第二个配置，并提示作者改为装饰类。
@@ -150,7 +150,7 @@ Bot 运行之外的 `runExternalAgent` 不再只检查权限，而是走准入�
 
 ## 4 · Rust 进程桥
 
-外部 Agent 仅在 Tauri 桌面壳执行。有**两个** Rust 面：
+桌面端的 Agent 经这座桥执行（`cognia` CLI 与 headless Host 则经 Node 拉起）。有**两个** Rust 面：
 
 - **进程桥** —— `src-tauri/src/external_agent/`（`mod` 在 `lib.rs:14`），一个不解析任何东西的纯 stdio 透传。`spawn_external_agent`（`commands.rs`）启动 CLI；`send_to_external_agent`、`kill_external_agent` 驱动它。stdout/stderr/exit 经 `ExternalAgentEventSink` **事件驱动**转发（每进程 reader + supervisor 任务发出 `external-agent://{stdout,stderr,exit,state-change}`——没有轮询循环，也没有 `receive_*` 拉取命令）。spawn 先把程序名按 PATH × `PATHEXT` 解析（`command_resolver.rs`），使以 Windows `.cmd`/`.bat` 垫片形式存在的裸预设命令（`npx`、`opencode`、`cursor-agent`）真正能启动——且 `check_command_exists`（就绪探针）共用该解析器，故被判 `executable` 的预设必然能 spawn。ACP 终端子协议（`acp_terminal_create`、`_output`、`_kill`、`_write`…）支撑 [ACP 客户端的终端处理器](./acp-client)。app 退出时两个管理器的 `kill_all()` 在 `RunEvent::Exit` 处理器（`lib.rs`）中运行，使自动拉起的服务器与终端不会变成孤儿。
 - **Hook 运行时** —— `crates/cognia-hooks/src/commands.rs`：`run_agent_hook`（`:55`，登记于 `lib.rs:308`）为一个外部 Agent 生命周期事件运行一个 settings.json hook（工具或会话作用域），`set_trusted_workspaces`（`:102`）是 project/local 信任闸门。TS 调用方是 [`agent-hooks.ts:54`](./observability-hooks)。

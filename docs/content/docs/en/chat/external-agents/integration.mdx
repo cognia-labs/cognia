@@ -13,8 +13,9 @@ description: Where the external-agent runtime connects to the rest of Cognia —
   "external"` — checked at `use-claude-chat.ts:744`, dispatched at `:782` via `executeOnExternalAgent`.
   Agent Teams drive it through a composite streamer (`workspace/page.tsx:137`). Plugins reach it
   through `ctx.agent.runExternalAgent` (`context.ts:662`), gated by the `agent:dispatch-external`
-  permission (`:668`). Execution itself only happens on the desktop: the Rust `external_agent` module
-  spawns the CLI (`commands.rs:34`) as a pure stdio pass-through, and `run_agent_hook`
+  permission (`:668`). Execution runs wherever a process host does: on the desktop the Rust
+  `external_agent` module spawns the CLI as a pure stdio pass-through, the `cognia` CLI and the
+  headless Host spawn through Node, and a paired browser or phone runs its turns on its Host, and `run_agent_hook`
   (`hooks/commands.rs:55`) runs settings.json hooks. Configs persist to **`localStorage`** (key
   `cognia-external-agents`), not Dexie, and are rehydrated into the manager at startup.
 </TLDR>
@@ -48,7 +49,7 @@ flowchart TB
     INIT["external-agent-initializer.tsx<br/>rehydrate on startup"]
   end
 
-  subgraph RUST["src-tauri (desktop only)"]
+  subgraph RUST["src-tauri (desktop process host)"]
     SPAWN["external_agent::spawn_external_agent<br/>commands.rs:34"]
     HOOK["hooks::run_agent_hook<br/>commands.rs:55"]
   end
@@ -121,7 +122,8 @@ becomes a team member — its result is converted to a `SubAgentResult` by the
 
 ## 2 · The Plugin API
 
-Plugins dispatch to external agents through `ctx.agent.runExternalAgent` — desktop-only, defined in
+Plugins dispatch to external agents through `ctx.agent.runExternalAgent` — on any host that runs
+agents (desktop app, `cognia` CLI, headless Host), defined in
 `lib/plugin/core/context.ts` (`:662`):
 
 ```mermaid
@@ -159,8 +161,9 @@ See [Ecosystem & presets](./ecosystem-presets).
 
 ### Contributing a new protocol (the `external-agent-adapter` capability)
 
-A preset only configures **how to launch** an agent that speaks one of the four built-in
-protocols (`acp` / `codex-app-server` / `opencode` / `a2a`). To integrate an agent that speaks a
+A preset only configures **how to launch** an agent that speaks one of the fourteen built-in
+protocols (`acp`, `codex-app-server`, `opencode-v2`, `a2a`, `pi-rpc`, … — see
+`integrations/register.ts`). To integrate an agent that speaks a
 **genuinely new protocol**, a plugin contributes a *protocol adapter* — the targeted-behaviour twin
 of a preset:
 
@@ -219,7 +222,8 @@ hosts the runtime selector. The card component is
 
 ## 4 · The Rust Process Bridge
 
-External agents only execute on the Tauri desktop shell. There are **two** Rust surfaces:
+On the desktop, agents execute through this bridge (the `cognia` CLI and the headless Host spawn
+through Node instead). There are **two** Rust surfaces:
 
 - **Process bridge** — `src-tauri/src/external_agent/` (`mod` at `lib.rs:14`), a pure stdio
   pass-through that parses nothing. `spawn_external_agent` (`commands.rs`) starts the CLI;

@@ -1,6 +1,6 @@
 ---
 title: 生态与预设
-description: 产品目录与预设配置：ecosystem-adapters.ts 定义 9 个产品适配器和 16 个标有支持层级的接入方式；presets.ts 派生 10 个可执行预设并支持插件贡献；env-builder.ts 在启动时注入 codex 订阅环境变量覆盖项。
+description: 产品目录与预设配置：ecosystem-adapters.ts 定义 35 个产品和 42 个标有支持层级的接入方式；config/presets.ts 由生成的运行时目录构建 44 个预设并支持插件贡献；env-builder.ts 在启动时注入 codex 订阅环境变量覆盖项。
 ---
 
 # 生态与预设
@@ -8,22 +8,22 @@ description: 产品目录与预设配置：ecosystem-adapters.ts 定义 9 个产
 <Status variant="stable" />
 
 <TLDR>
-  这一簇回答"用户能挑**哪些**外部 Agent，每个又如何拉起？" `ecosystem-adapters.ts` 是静态产品目录：9 个
-  适配器（**Codex**、**Claude Code**、**Gemini CLI**、**Copilot CLI**、**Kiro**、**Qwen Code**、**Pi**、
-  **Factory Droid**、**Cursor**）暴露 16 个面（`:48`），每个打标
-  `executable`、`guided` 或 `documented-only`。10 个 `executable` 面成为 `presets.ts`
-  里的内置**预设**：`codex`、`codex-app-server`、`claude-code`、`gemini-cli`、`cursor-cli`、
-  `copilot-cli`、`kiro`、`qwen-code`、`pi`、`droid`——除原生 codex app-server 外全为 ACP-走-stdio。
+  这一簇回答"用户能挑**哪些**外部 Agent，每个又如何拉起？" `ecosystem-adapters.ts` 是静态产品目录：35 个
+  产品（**Codex**、**Claude Code**、**Gemini CLI**、**Copilot CLI**、**OpenCode**、**Pi**、**Goose**、
+  **Aider** 等）暴露 42 个面，每个打标 `executable`（36 个）或 `documented-only`（6 个）。可执行面对应
+  `config/presets.ts` 里的**预设**，它们由生成的运行时目录构建（`protocol/external-agent-runtimes.json`：
+  41 个运行时、44 个预设，由各 Agent 包的 manifest 生成）。大多数走 ACP-over-stdio，其余走原生协议
+  （Codex app-server、OpenCode、Pi RPC、DeepSeek Harness、A2A，以及专用的 CLI/HTTP 适配器）。
   `createAgentFromPreset` 从一个预设 id 物化出完整 `ExternalAgentConfig`，一个运行时叠加层让插件
   无需触碰封闭类型联合即可注册自己的预设。拉起时，`env-builder.ts`（`:36`）注入活跃 Codex 订阅账户的环境
   变量——那是唯一一个需要超出普通 API key 的凭据的预设。
 </TLDR>
 
 <StatGrid>
-  <Stat label="产品适配器" value="9" hint="codex · claude-code · gemini-cli · copilot-cli · kiro · qwen-code · pi · droid · cursor —— ecosystem-adapters.ts:48" />
-  <Stat label="面" value="16" hint="10 可执行 · 6 仅文档" />
-  <Stat label="可执行预设" value="10" hint="EXTERNAL_AGENT_PRESETS（+ custom:null）" />
-  <Stat label="全为 ACP / stdio" value="是" hint="每个可执行预设都是 acp + stdio" />
+  <Stat label="产品" value="35" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS —— ecosystem-adapters.ts" />
+  <Stat label="面" value="42" hint="36 可执行 · 6 仅文档" />
+  <Stat label="预设" value="44" hint="41 个运行时 —— protocol/external-agent-runtimes.json（生成）" />
+  <Stat label="协议" value="14" hint="29 个运行时走 ACP；其余走原生协议" />
   <Stat label="默认超时" value="30s" hint="createAgentFromPreset :278（对比 config-normalizer 300s）" />
   <Stat label="环境叠加" value="仅 codex" hint="env-builder.ts:62 —— 订阅支撑" />
 </StatGrid>

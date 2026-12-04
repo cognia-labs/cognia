@@ -22,24 +22,24 @@ description: 第三种 Agent 运行时——Cognia 如何把外部 CLI Agent（C
 
 <StatGrid>
   <Stat label="核心体量" value="约 1.54 万行" hint="lib/ai/agent/external/ —— 14 个运行时模块" />
-  <Stat label="协议" value="2" hint="ACP (acp-client.ts) · OpenCode (opencode-client.ts)，由 ProtocolAdapter 统一" />
-  <Stat label="可执行预设" value="4" hint="codex · claude-code · gemini-cli · cursor-cli —— presets.ts:105" />
-  <Stat label="生态面" value="10" hint="4 可执行 · 6 仅文档 —— ecosystem-adapters.ts:48" />
+  <Stat label="协议" value="14" hint="integrations/register.ts 注册的内置适配器，由 ProtocolAdapter 统一" />
+  <Stat label="预设" value="44" hint="生成目录 protocol/external-agent-runtimes.json 中的 41 个运行时" />
+  <Stat label="生态面" value="42" hint="35 个产品 · 36 可执行 · 6 仅文档 —— ecosystem-adapters.ts" />
   <Stat label="分支原因码" value="18" hint="ExternalAgentBranchReasonCode —— external-agent.ts:36" />
   <Stat label="分支结果" value="5" hint="external · fallback · strict_failure · builtin · blocked" />
 </StatGrid>
 
 ## 它是什么
 
-**外部 Agent** 是 Cognia 不在进程内托管的第三方编码 Agent。Cognia 不在打包的 Node sidecar 里跑 Claude Agent SDK，而是**拉起该 Agent 自己的 CLI**（或连到它的服务端）并讲它的线缆协议。已实现两种协议：
+**外部 Agent** 是 Cognia 不在进程内托管的第三方编码 Agent。Cognia 不在打包的 Node sidecar 里跑 Claude Agent SDK，而是**拉起该 Agent 自己的 CLI**（或连到它的服务端）并讲它的线缆协议。共注册 14 种协议（`lib/ai/agent/external/integrations/register.ts`），各由 `packages/agent-*` 下自己的包实现：
 
-- **ACP**——[Agent Client Protocol](https://agentclientprotocol.com)，JSON-RPC 2.0 走换行分隔的 stdio。这是 Codex、Claude Code、Gemini、Cursor 走的路。客户端是 `acp-client.ts`（2632 行）。
-- **OpenCode**——官方 `@opencode-ai/sdk`，走 HTTP + Server-Sent Events。客户端是 `opencode-client.ts`（1659 行）。
+- **ACP**——[Agent Client Protocol](https://agentclientprotocol.com)，JSON-RPC 2.0 走换行分隔的 stdio。目录中大多数运行时走它（41 个中的 29 个）。
+- **原生协议**——Codex app-server（及其 ChatGPT 登录变体）、OpenCode（v1 SDK 与 v2 服务）、A2A、DeepSeek Harness SDK、Pi RPC，以及 Aider、OpenClaude、Crush、Continue、Rovo Dev、Codebuff 的专用适配器。
 
-两者都实现 `ProtocolAdapter` 接口（`protocol-adapter.ts:32`），因此 Manager 及上层的聊天、插件和 Agent Teams 不按协议分别实现。这套架构满足以下三条约束：
+它们都实现 `ProtocolAdapter` 接口（`protocol-adapter.ts:32`），因此 Manager 及上层的聊天、插件和 Agent Teams 不按协议分别实现。这套架构满足以下三条约束：
 
 1. **Agent 是一个外来进程。** 它的文件系统、终端、权限模型都归它自己；Cognia 是*客户端*。ACP 反转了通常的方向——Agent 反过来调**进** Cognia 来执行 `fs/read_text_file`、`terminal/create`、`session/request_permission`（`acp-client.ts:1796`）。Cognia 必须作为一个守规矩的 ACP 客户端来应答。
-2. **静态导出没有服务端。** `next.config.ts` 强制 `output: "export"`；拉起子进程需要 Rust。真正的 `spawn`/stdin/stdout 管道是 `src-tauri/src/external_agent/`（`commands.rs:34`）里的纯透传，所以外部 Agent 只在 Tauri 桌面壳里运行——web/mobile 看到的是 `transport_blocked`。
+2. **静态导出没有服务端。** `next.config.ts` 强制 `output: "export"`；拉起子进程需要进程宿主。桌面端是 `src-tauri/src/external_agent/` 里的纯透传；`cognia` CLI 与 headless Host 经 Node 拉起。与 Host 配对的浏览器或手机在该 Host 上运行对话（`external_agent_run_turn`），并渲染 Host 发布的帧；两者都没有的壳看到的是 `transport_blocked`。
 3. **每种运行时在下游都必须长得一样。** 聊天渲染器、trace 仪表盘、权限弹窗都不能关心一次对话来自 Claude-SDK 还是 Codex 子进程。于是外部运行时**把一切归一化**——事件、有效性、分支判定——成内置 Agent 已经在产出的相同形状。
 
 ## 架构总览
@@ -123,7 +123,7 @@ flowchart TB
   <Card title="ACP 客户端" href="./acp-client" description="Agent Client Protocol 走 JSON-RPC/stdio：initialize、session/new、prompt turn、客户端侧 fs/terminal 处理器、权限桥、会话扩展与流式。" />
   <Card title="OpenCode 适配器" href="./opencode-adapter" description="OpenCode SDK + SSE 客户端，外加 ProtocolAdapter 接口、BaseProtocolAdapter.execute 事件折叠，以及选择 ACP vs OpenCode 的适配器注册表。" />
   <Card title="规范契约与就绪度" href="./canonical-readiness" description="单一的有效性/分支/结果投影、执行阻断阶梯、生态就绪度探测，以及会话扩展错误分类法。" />
-  <Card title="生态与预设" href="./ecosystem-presets" description="产品目录（4 个适配器、10 个面）、4 个可执行预设、createAgentFromPreset、插件贡献预设，以及 codex 环境变量叠加。" />
+  <Card title="生态与预设" href="./ecosystem-presets" description="产品目录（35 个产品、42 个面）、生成运行时目录中的 44 个预设、createAgentFromPreset、插件贡献预设，以及 codex 环境变量叠加。" />
   <Card title="事件翻译" href="./translation" description="ACP/OpenCode 更新 → 规范 ExternalAgentEvent → UIMessage parts；JSON-Schema→Zod 工具桥；result ⇄ SubAgentResult 转换。" />
   <Card title="可观测性与 Hooks" href="./observability-hooks" description="invoke_agent trace span、两套 Hook 系统（插件 System A + settings.json System B 经 Rust run_agent_hook），以及阻塞式 PreToolUse 权限闸门。" />
   <Card title="集成接缝" href="./integration" description="运行时与应用其余部分的连接处：聊天路由、插件 ctx.agent.runExternalAgent API、设置 UI、Rust 进程桥，以及 localStorage 持久化。" />
@@ -156,4 +156,4 @@ flowchart TB
 - **一条规范事件流。** 无论 Agent 讲什么（ACP `session/update` 通知或 OpenCode SSE），都在别的任何东西看到之前被翻译成同一个 `ExternalAgentEvent` 联合。渲染器、trace 桥、result 构建器都消费这一个形状。
 - **一个规范有效性契约。** `normalizeExternalAgentValiditySnapshot`（`canonical-contract.ts:172`）是*唯一*把部分快照变成完整快照的地方——Manager 里每次状态变化都汇入它（`manager.ts:928`），所以原因码、恢复提示、分支结果都被一致地计算。
 - **失败时倒向内置 Agent。** 任何阻断外部对话的东西——不支持的协议、缺失的 CLI、被拒的权限、死掉的进程——都解析成调用方可据以行动的分支结果（`fallback`、`blocked`、`builtin`、`strict_failure`），而非一个没有上下文的抛错。
-- **仅桌面执行。** stdio 传输需要 Tauri；执行阻断阶梯（`config-normalizer.ts:349`）在别处返回 `transport_blocked`，UI 据此呈现仅文档或引导态，而不是一个坏掉的启动。
+- **执行需要进程宿主。** 桌面应用、`cognia` CLI 与 headless Host 拉起 Agent；配对的浏览器或手机在其 Host 上运行对话。两者都不适用时，执行阻断阶梯（`config-normalizer.ts`）返回 `transport_blocked`，UI 据此呈现仅文档或引导态，而不是一个坏掉的启动。

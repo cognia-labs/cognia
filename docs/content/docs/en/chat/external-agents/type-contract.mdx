@@ -36,7 +36,7 @@ They are declared first because every other type depends on them.
 | Type | Line | Members | Notes |
 | --- | --- | --- | --- |
 | `ExternalAgentProtocol` | 16 | `acp` · `opencode` · `a2a` · `http` · `websocket` · `custom` | Only `acp` and `opencode` are executable today (see [readiness](./canonical-readiness)); the rest are reserved. |
-| `ExternalAgentTransport` | 27 | `stdio` · `http` · `websocket` · `sse` | `stdio` is desktop-only (needs the Tauri spawn bridge). |
+| `ExternalAgentTransport` | 27 | `stdio` · `http` · `websocket` · `sse` | `stdio` needs a process host: the desktop's Tauri spawn bridge, or Node in the `cognia` CLI and headless Host. |
 | `ExternalAgentStatus` | 305 | `idle` · `initializing` · `ready` · `executing` · `waiting_permission` · `paused` · `completed` · `failed` · `cancelled` · `timeout` | Drives `EXTERNAL_AGENT_STATUS_CONFIG` (`:1931`) for UI label/color/icon. |
 | `ExternalAgentConnectionStatus` | 295 | `disconnected` · `connecting` · `connected` · `reconnecting` · `error` | Drives `EXTERNAL_AGENT_CONNECTION_STATUS_CONFIG` (`:1955`). |
 
