@@ -7,9 +7,13 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
-const switchToDm = jest.fn()
-jest.mock("@/components/shell/use-shell-nav", () => ({
-  useShellNav: () => ({ switchToDm }),
+const push = jest.fn()
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace: jest.fn() }),
+}))
+const setSelectedGuild = jest.fn()
+jest.mock("@/stores/ui", () => ({
+  useUIStore: { getState: () => ({ setSelectedGuild }) },
 }))
 let mockAvailability: { state: string } = { state: "available" }
 jest.mock("@/hooks/collab/use-shared-chat-enabled", () => ({
@@ -92,10 +96,15 @@ describe("SharedWorkspaceConversations (F30)", () => {
         client,
         orgId: "org_a",
         sharedSessionId: "s1",
-        switchToDm,
+        switchToDm: expect.any(Function),
       })
     )
     expect(toast.error).not.toHaveBeenCalled()
+    // Its focus step lands on the chat workspace.
+    const [{ switchToDm }] = openShared.mock.calls[0] as [{ switchToDm: () => void }]
+    switchToDm()
+    expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
+    expect(push).toHaveBeenCalledWith("/")
   })
 
   it("says so when opening fails", async () => {

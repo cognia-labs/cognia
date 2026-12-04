@@ -11,12 +11,12 @@
  * Nothing is offered while shared chat is not: the section says so instead.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useFormatter, useTranslations } from "next-intl"
 import { MessagesSquareIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { useShellNav } from "@/components/shell/use-shell-nav"
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -25,6 +25,7 @@ import { useSharedChatAvailability } from "@/hooks/collab/use-shared-chat-enable
 import { openAcceptedSharedSession } from "@/lib/collab/open-shared-session"
 import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
 import { listAndCacheSharedSessions } from "@/lib/collab/shared-chat-sync"
+import { useUIStore } from "@/stores/ui"
 import type { SharedSession } from "@cognia/agent-config-types"
 
 export interface SharedWorkspaceConversationsProps {
@@ -42,7 +43,14 @@ export function SharedWorkspaceConversations({
   const t = useTranslations("workspace.shared")
   const format = useFormatter()
   const availability = useSharedChatAvailability()
-  const { switchToDm } = useShellNav()
+  const router = useRouter()
+  // The chat workspace, from a page that is not it: the DM guild, then home.
+  // What the shell's own "switch to DM" does, without this module reaching
+  // into the shell.
+  const switchToDm = useCallback(() => {
+    useUIStore.getState().setSelectedGuild({ kind: "dm" })
+    router.push("/")
+  }, [router])
   const [attempt, setAttempt] = useState(0)
   const [listing, setListing] = useState<Listing | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
