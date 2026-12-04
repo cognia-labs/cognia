@@ -99,6 +99,11 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
 
+    # A tagged release ships only the plugin set this checkout pins:
+    # staging refuses any other (scripts/build/stage-plugin-artifacts.mjs).
+    env:
+      COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE: ${{ inputs.tagName != '' && '1' || '' }}
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

@@ -18,6 +18,7 @@ import { PLUGIN_ARTIFACT_MANIFEST, PLUGIN_ARTIFACT_SECTIONS } from "./plugin-art
 import {
   LOCAL_ARTIFACT_DIR,
   PLUGIN_ARTIFACTS_ENV,
+  PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV,
   PLUGIN_ARTIFACTS_SOURCE_ENV,
   WEB_SECTIONS,
   readPluginArtifactSet,
@@ -78,6 +79,9 @@ const WORKER_DIGEST = createHash("sha256").update(WORKER).digest("hex")
 const WORKER_PATH = `builtin-plugins/_shared/pdf.worker.${WORKER_DIGEST}.mjs`
 const stagePluginArtifacts = (options) =>
   stage({
+    // Sets staged without a pin are labelled unreleased; tests that check the
+    // label pass their own log.
+    log: () => {},
     profile: PROFILE,
     authoring: AUTHORING,
     contractCatalog: {
@@ -494,9 +498,26 @@ test("reads the set named by the environment variable", async (t) => {
     env: { [PLUGIN_ARTIFACTS_ENV]: set },
     produce: noProduce,
   })
-  assert.equal(resolved.dir, set)
+  assert.equal(resolved.dir, fs.realpathSync(set))
   assert.equal(resolved.source, "external")
   assert.equal(resolved.sections.manifestBytes.equals(fs.readFileSync(path.join(set, PLUGIN_ARTIFACT_MANIFEST))), true)
+})
+
+test("an explicit set named through a link is read from its target; a linked manifest is still refused", async (t) => {
+  const root = tempDir(t, "host-")
+  const set = writeSet(tempDir(t, "set-"))
+  const link = path.join(tempDir(t, "links-"), "current")
+  fs.symlinkSync(set, link)
+  const resolved = await resolvePluginArtifactSet({ root, from: link, env: {}, produce: noProduce, log: () => {} })
+  assert.equal(resolved.dir, fs.realpathSync(set))
+  assert.ok(resolved.sections.builtinChunks.has(`alpha/${CHUNK_DIGEST}.cjs`))
+  const manifest = path.join(set, PLUGIN_ARTIFACT_MANIFEST)
+  fs.renameSync(manifest, `${manifest}.real`)
+  fs.symlinkSync(`${manifest}.real`, manifest)
+  await assert.rejects(
+    resolvePluginArtifactSet({ root, from: link, env: {}, produce: noProduce, log: () => {} }),
+    /Symlink in plugin artifact set root\/manifest/
+  )
 })
 
 test("an explicit set wins over plugin sources in the checkout", async (t) => {
@@ -512,15 +533,21 @@ test("the source lane, asked for by option or environment, produces from plugins
     const root = tempDir(t, "host-")
     fs.mkdirSync(path.join(root, "plugins"))
     const calls = []
+    const messages = []
     const resolved = await resolvePluginArtifactSet({
       root,
       ...ask,
       fetchRelease: () => assert.fail("fetched a release"),
+      log: (message) => messages.push(message),
       produce: async (options) => {
         calls.push(options)
         writeSet(options.outDir)
       },
     })
+    assert.equal(resolved.release, null)
+    assert.deepEqual(messages, [
+      "unreleased plugin set: the set produced from plugins/ is not a pinned release (No plugin release pin: integrations/cognia-plugins.json does not exist): built from test/plugins@1111111111, source tree 666666666666",
+    ])
     assert.deepEqual(calls, [
       {
         root,
@@ -1171,4 +1198,57 @@ test("after the cache is cleaned, pinning A again over staged B downloads and sh
     "/v1.1.0/cognia-plugin-artifacts-v1.1.0.tar.gz",
     "/v1.0.0/cognia-plugin-artifacts-v1.0.0.tar.gz",
   ])
+})
+
+test("a set that is not the pinned release is labelled with its sources, and refused when the build requires the release", async (t) => {
+  const root = tempDir(t, "host-unreleased-")
+  const pinnedSet = writeSet(tempDir(t, "set-pinned-"))
+  const { pin } = releaseOfSet(pinnedSet, { tag: "v1.0.0" })
+  pinRelease(root, pin)
+  const receipt = () => JSON.parse(fs.readFileSync(host(root, ".cache/plugin-artifact-access/receipt.json"), "utf8"))
+  const messages = []
+  const log = (message) => messages.push(message)
+
+  // The pinned release given explicitly (a Docker context, a CI artifact) is that release.
+  const pinned = await stagePluginArtifacts({ root, from: pinnedSet, env: { [PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV]: "1" }, log })
+  assert.equal(pinned.releaseTag, "v1.0.0")
+  assert.deepEqual(messages, [])
+  assert.equal(receipt().release, "v1.0.0")
+  assert.deepEqual(receipt().source, { repository: SOURCE.repository, revision: SOURCE.revision, sourceTreeSha256: SOURCE.sourceTreeSha256 })
+
+  // Another set, built from other sources: labelled, staged, and recorded as unreleased.
+  const tree = "a".repeat(64)
+  const other = writeSet(tempDir(t, "set-other-"), SET_B_CHANGES, { source: { ...SOURCE, revision: "2".repeat(40), sourceTreeSha256: tree } })
+  const staged = await stagePluginArtifacts({ root, from: other, env: {}, log })
+  assert.equal(staged.releaseTag, null)
+  assert.deepEqual(messages, [
+    `unreleased plugin set: the set at ${fs.realpathSync(other)} is not the pinned release cognia-labs/cognia-plugins@v1.0.0: built from test/plugins@2222222222, source tree aaaaaaaaaaaa`,
+  ])
+  assert.equal(receipt().release, null)
+  assert.equal(receipt().source.sourceTreeSha256, tree)
+
+  // A release build refuses it before changing anything.
+  await stagePluginArtifacts({ root, from: pinnedSet, env: {}, log })
+  const before = snapshotHost(root)
+  await assert.rejects(
+    stagePluginArtifacts({ root, from: other, env: { [PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV]: "1" }, log }),
+    /the set at .* is not the pinned release cognia-labs\/cognia-plugins@v1\.0\.0: built from test\/plugins@2222222222, source tree aaaaaaaaaaaa\. This build ships only the pinned release \(COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1\)\./
+  )
+  assert.deepEqual(snapshotHost(root), before)
+  assert.equal(receipt().release, "v1.0.0")
+  // So does it refuse the source lane's set, unless that is byte for byte the
+  // release, and any set when there is no pin to compare with.
+  fs.mkdirSync(path.join(root, "plugins"))
+  const required = { [PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV]: "1" }
+  await assert.rejects(
+    resolvePluginArtifactSet({ root, source: true, env: required, produce: async (options) => writeSet(options.outDir, {}, { source: { ...SOURCE, sourceTreeSha256: tree } }), log }),
+    /the set produced from plugins\/ is not the pinned release .*This build ships only the pinned release/
+  )
+  const same = await resolvePluginArtifactSet({ root, source: true, env: required, produce: async (options) => writeSet(options.outDir), log })
+  assert.equal(same.release, "v1.0.0")
+  fs.rmSync(path.join(root, PLUGIN_RELEASE_PIN))
+  await assert.rejects(
+    resolvePluginArtifactSet({ root, from: pinnedSet, env: { [PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV]: "1" }, log }),
+    /is not a pinned release \(No plugin release pin: integrations\/cognia-plugins\.json does not exist\)/
+  )
 })

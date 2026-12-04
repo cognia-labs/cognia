@@ -29,6 +29,12 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Release builds ship only the plugin set this checkout pins; staging refuses
+# any other (scripts/build/stage-plugin-artifacts.mjs). Reusable workflows do
+# not inherit this: build-tauri.yml sets it itself for a tagged build.
+env:
+  COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE: "1"
+
 jobs:
   # Run quality checks first
   quality:

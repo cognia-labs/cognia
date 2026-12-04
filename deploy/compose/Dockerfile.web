@@ -115,6 +115,10 @@ COPY . .
 # this checkout's product profile and authoring identity before staging.
 COPY --from=plugin-artifacts / /plugin-artifacts/
 ENV COGNIA_PLUGIN_ARTIFACTS=/plugin-artifacts
+# The image ships only the release integrations/cognia-plugins.json pins;
+# staging refuses any other set. A local trial of an unreleased set passes
+# --build-arg COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=0.
+ARG COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1
 # The `build` script sets its own 16 GB V8 heap (cross-env), so an outer
 # NODE_OPTIONS would be overridden. Peak RSS is ~17 GB: on a 16 GB host the
 # build needs swap (images.yml grows the runner's before this job builds).

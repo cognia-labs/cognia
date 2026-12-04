@@ -93,12 +93,33 @@ async function serve(t, releases) {
 
 const verifySet = () => {}
 const quiet = () => {}
+/** A stand-in for staging; `pinPluginRelease` stages the release it pinned. */
+const stage = async () => ({ changed: [] })
 
 test("pins a published release with its digests and the exact unpacked size and file count", async (t) => {
   const root = host(t)
   const v020 = release("v0.2.0")
   const { apiBase, env } = await serve(t, { "v0.2.0": v020 })
-  const pin = await pinPluginRelease({ root, tag: "v0.2.0", apiBase, env, verifySet, log: quiet })
+  const staged = []
+  const { pin, catalogs } = await pinPluginRelease({
+    root,
+    tag: "v0.2.0",
+    apiBase,
+    env,
+    verifySet,
+    log: quiet,
+    stage: async (options) => {
+      staged.push(options.root)
+      // Staging reads the pin just written.
+      assert.equal(readPluginReleasePin(options.root).tag, "v0.2.0")
+      return { changed: ["builtinChunks", "builtinIndex", "desktopCatalog"] }
+    },
+  })
+  assert.deepEqual(staged, [root])
+  assert.deepEqual(catalogs, [
+    "lib/plugin/core/browser-builtin-assets.generated.json",
+    "lib/plugin/distribution/bundled-plugins.generated.json",
+  ])
   const archive = v020.assets["cognia-plugin-artifacts-v0.2.0.tar.gz"]
   assert.deepEqual(pin, {
     repository: "cognia-labs/cognia-plugins",
@@ -134,7 +155,7 @@ test("refuses drafts and releases built for another kit or profile, before writi
     ["v1.0.2", /v1\.0\.2 was produced for product profile 000000000000/],
   ]) {
     const root = host(t)
-    await assert.rejects(pinPluginRelease({ root, tag, apiBase, env, verifySet, log: quiet }), expected, tag)
+    await assert.rejects(pinPluginRelease({ root, tag, apiBase, env, verifySet, stage, log: quiet }), expected, tag)
     assert.equal(fs.existsSync(path.join(root, PLUGIN_RELEASE_PIN)), false, tag)
   }
 })
@@ -153,9 +174,29 @@ test("refuses a release.json that does not match its digest, its tag or the arch
     ["v2.0.2", /does not describe the archive the release carries/],
     ["v2.0.3", /does not state the SHA-256 of release\.json/],
   ])
-    await assert.rejects(pinPluginRelease({ root: host(t), tag, apiBase, env, verifySet, log: quiet }), expected, tag)
+    await assert.rejects(pinPluginRelease({ root: host(t), tag, apiBase, env, verifySet, stage, log: quiet }), expected, tag)
   await assert.rejects(pinPluginRelease({ root: host(t), tag: "latest", apiBase, env, verifySet }), /Release tags look like v1\.2\.3/)
   await assert.rejects(pinPluginRelease({ root: host(t), tag: "v3.0.0", apiBase, env, verifySet }), /answered HTTP 404/)
+})
+
+test("a staging failure leaves the verified pin written and says what to run", async (t) => {
+  const root = host(t)
+  const { apiBase, env } = await serve(t, { "v0.2.0": release("v0.2.0") })
+  await assert.rejects(
+    pinPluginRelease({
+      root,
+      tag: "v0.2.0",
+      apiBase,
+      env,
+      verifySet,
+      log: quiet,
+      stage: async () => {
+        throw new Error("artifact_in_use: active compilation")
+      },
+    }),
+    /Pinned cognia-labs\/cognia-plugins@v0\.2\.0 in integrations\/cognia-plugins\.json, but staging it failed: artifact_in_use: active compilation\. Fix that, then run `pnpm plugin:builtin:build`/
+  )
+  assert.equal(readPluginReleasePin(root).tag, "v0.2.0")
 })
 
 test("an anonymous request the API refuses suggests a token", async (t) => {

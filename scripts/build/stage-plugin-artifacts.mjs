@@ -24,6 +24,12 @@
 // None of them falls back to another: a set that cannot be had stops the
 // build and says how to provide one.
 //
+// A set from 1 or 2 is usually not a release: unless its manifest is the
+// pinned release's, staging labels it with the sources it was built from
+// (repository, revision, source tree digest), on the console and in the
+// receipt. With `COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1` (release builds
+// and images) such a set is refused instead.
+//
 // Every file is verified against the set's manifest before anything is
 // written, so a truncated or tampered set changes nothing in the host tree.
 
@@ -49,6 +55,9 @@ export const PLUGIN_ARTIFACTS_ENV = "COGNIA_PLUGIN_ARTIFACTS"
 /** Environment variable that selects the source lane when set to `1`. */
 export const PLUGIN_ARTIFACTS_SOURCE_ENV = "COGNIA_PLUGIN_ARTIFACTS_SOURCE"
 
+/** Environment variable that, set to `1`, refuses every set but the pinned release. */
+export const PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV = "COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE"
+
 /** Where the source lane writes its set. */
 export const LOCAL_ARTIFACT_DIR = path.join(".cache", "plugin-artifacts")
 
@@ -62,7 +71,9 @@ function sha256(bytes) {
 /**
  * Decide where the set comes from and read it (the order is in the header).
  * Returns the verified bytes as `sections`; everything after this reads those
- * buffers, never the set directory again. `pin` is set for the pinned release.
+ * buffers, never the set directory again. `pin` is set for the pinned release
+ * lane; `release` is the pinned tag whenever the set is that release, from
+ * any lane, and `null` for a set that is not.
  *
  * `cachedOnly` (a JavaScript-only CLI build) builds and downloads nothing:
  * the pinned release must already be in the cache, the source lane's set
@@ -80,16 +91,23 @@ export async function resolvePluginArtifactSet({
   fetchRelease,
   log,
 } = {}) {
-  const explicit = from ?? env[PLUGIN_ARTIFACTS_ENV]
-  if (explicit) {
-    const dir = path.resolve(root, explicit)
-    return { dir, source: "external", sections: readPluginArtifactSet(dir) }
-  }
-  if (source) return producePluginArtifactSet({ root, cachedOnly, produce })
   // Imported here, never statically: the fetcher imports this module for its
   // set reader, and an import back would leave its command's top-level await
   // waiting on itself.
   const release = await import("./fetch-plugin-artifacts.mjs")
+  const explicit = from ?? env[PLUGIN_ARTIFACTS_ENV]
+  if (explicit) {
+    // A link to a set, such as .cache/plugin-artifact-releases/current, names
+    // its target; links inside the set are still refused by the reader.
+    const named = path.resolve(root, explicit)
+    const dir = fs.existsSync(named) ? fs.realpathSync(named) : named
+    const resolved = { dir, source: "external", sections: readPluginArtifactSet(dir) }
+    return { ...resolved, release: admitUnpinnedSet({ root, env, release, resolved, log: log ?? warn }) }
+  }
+  if (source) {
+    const resolved = await producePluginArtifactSet({ root, cachedOnly, produce })
+    return { ...resolved, release: admitUnpinnedSet({ root, env, release, resolved, log: log ?? warn }) }
+  }
   let pin
   try {
     pin = release.readPluginReleasePin(root)
@@ -114,7 +132,32 @@ export async function resolvePluginArtifactSet({
       sections = readPluginArtifactSet(directory)
     },
   })
-  return { dir, source: "pinned", pin, sections: sections ?? readPluginArtifactSet(dir) }
+  return { dir, source: "pinned", pin, release: pin.tag, sections: sections ?? readPluginArtifactSet(dir) }
+}
+
+/**
+ * An explicit or produced set: the pinned tag when its manifest is the pinned
+ * release's, otherwise `null` after labelling it with the sources it was built
+ * from, or refusing it when the build requires the release.
+ */
+function admitUnpinnedSet({ root, env, release, resolved, log }) {
+  let pin
+  let pinProblem
+  try {
+    pin = release.readPluginReleasePin(root)
+  } catch (error) {
+    pinProblem = error.message
+  }
+  if (pin && sha256(resolved.sections.manifestBytes) === pin.set.manifestSha256) return pin.tag
+  const { repository, revision, sourceTreeSha256 } = resolved.sections.manifest.source ?? {}
+  const where = resolved.source === "produced" ? "the set produced from plugins/" : `the set at ${resolved.dir}`
+  const label =
+    `${where} is not ${pin ? `the pinned release ${pin.repository}@${pin.tag}` : `a pinned release (${pinProblem})`}: ` +
+    `built from ${repository}@${String(revision).slice(0, 10)}, source tree ${String(sourceTreeSha256).slice(0, 12)}`
+  if (env[PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV] === "1")
+    throw new Error(`${label}. This build ships only the pinned release (${PLUGIN_ARTIFACTS_REQUIRE_RELEASE_ENV}=1).`)
+  log(`unreleased plugin set: ${label}`)
+  return null
 }
 
 /** The source lane: produce from `plugins/`, or with `cachedOnly` read what it last produced. */
@@ -590,7 +633,9 @@ export async function stagePluginArtifacts({
     const receiptPath = path.join(accessDirectory, RECEIPT)
     const previous = fs.existsSync(receiptPath) ? JSON.parse(fs.readFileSync(receiptPath, "utf8")) : undefined
     const stagedSections = [...new Set([...(previous?.artifactSha256 === artifactSha256 ? previous.sections : []), ...only])].sort()
-    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/") }) + "\n")
+    // Which release this is, or (`release: null`) the sources an unreleased set was built from.
+    const { repository, revision, sourceTreeSha256 } = manifest.source ?? {}
+    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/"), release: resolved.release ?? null, source: { repository, revision, sourceTreeSha256 } }) + "\n")
     if (!fs.existsSync(receiptPath) || !fs.readFileSync(receiptPath).equals(receipt)) {
       // The receipt lands last, so it never names copies that are not in place.
       prepared.push({ target: receiptPath, staging: `${receiptPath}${STAGING_SUFFIX}` })
@@ -601,7 +646,7 @@ export async function stagePluginArtifacts({
     throw error
   }
   if (prepared.length) commitSwaps(root, accessDirectory, artifactSha256, prepared)
-  return { dir, immutableDir, source: resolved.source, ...(pin ? { pin } : {}), changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
+  return { dir, immutableDir, source: resolved.source, ...(pin ? { pin } : {}), releaseTag: resolved.release ?? null, changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
   })
 }
 
@@ -612,14 +657,14 @@ function argument(name) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { dir, source, pin, changed } = await stagePluginArtifacts({
+    const { dir, source, pin, releaseTag, changed } = await stagePluginArtifacts({
       from: argument("--from"),
       ...(process.argv.includes("--source") ? { source: true } : {}),
       ...(process.argv.includes("--web-only") ? { sections: WEB_SECTIONS } : {}),
       ...(process.argv.includes("--mobile") ? MOBILE_STAGING : {}),
     })
     console.log(
-      `[plugin-artifacts] staged ${pin ? `${pin.repository}@${pin.tag}` : `${source} set ${path.relative(repoRoot, dir) || dir}`}` +
+      `[plugin-artifacts] staged ${pin ? `${pin.repository}@${pin.tag}` : `${source} set ${path.relative(repoRoot, dir) || dir} (${releaseTag ? `the pinned ${releaseTag}` : "unreleased"})`}` +
         (changed.length ? ` (updated: ${changed.join(", ")})` : " (unchanged)")
     )
   } catch (error) {

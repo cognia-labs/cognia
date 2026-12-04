@@ -306,6 +306,10 @@ RUN pnpm sidecar:codeserver-agent:build
 # this checkout's product profile and authoring identity before staging.
 COPY --from=plugin-artifacts / /plugin-artifacts/
 ENV COGNIA_PLUGIN_ARTIFACTS=/plugin-artifacts
+# The image ships only the release integrations/cognia-plugins.json pins;
+# staging refuses any other set. A local trial of an unreleased set passes
+# --build-arg COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=0.
+ARG COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1
 RUN NODE_OPTIONS=--max-old-space-size=8192 node scripts/build/build-cli-binary.mjs --layout-only
 
 # Pinned managed Pro IDE binary. The release digest is selected per BuildKit

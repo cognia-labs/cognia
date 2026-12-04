@@ -735,4 +735,6 @@ P3–P5 未开始；真实 Tauri、Capacitor、配对 Host 与安装包上的 st
 
 **过程问题：** WP2 初版让 staging 静态导入 fetch 模块，而 fetch 的命令行入口又经顶层 await 惰性导入 staging，`node scripts/build/fetch-plugin-artifacts.mjs` 以 13 退出（未落定的顶层 await）。改为在 pin 分支内惰性导入，并加一个以真实子进程运行该命令的测试（恢复静态导入时该测试失败）。
 
+**补齐的两处（同日）：** 显式集合或 source lane 的集合若不是 pin 的 Release（manifest 摘要不同），staging 标明其 repository、revision 与源码树摘要（控制台与 receipt 的 `release`/`source` 字段）；`COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1` 时拒绝（`release.yml`、打 tag 的 `build-tauri.yml`、两个 Dockerfile 默认开启，本地镜像试用传 `--build-arg ...=0`），对应 §8 的 “dirty artifact 标明 source-tree digest，release lane 拒绝”。`cognia-plugins:pin` 写入 pin 后立即 stage 并列出改动的已提交 catalog，staging 失败时保留 pin 并说明。显式集合的路径是链接时（如 `.cache/plugin-artifact-releases/current`）按其目标读取，集合内部的链接仍拒绝。真实数据：重新 pin `v0.2.1` 后 catalog 不变；`current` 作为显式集合被识别为 `v0.2.1`；Host `plugins/` 经 source lane 产出的集合被标为未发布，要求 Release 时被拒绝。
+
 **未完成（P4 验收）：** 删除 `plugins/` 的检出中完整运行 `pnpm build`、`tauri build`、`mobile:prepare` 与完整 `cli:build`；Docker server/web 镜像构建；新 CI job 与镜像 workflow 的远端运行（开发阶段不跟进远端 CI）。静态核查：应用、CLI、sidecar 的运行时源码没有导入 `plugins/`，prebuild/predev 链中只有 staging 脚本引用它，`next build` 跳过 tsc。

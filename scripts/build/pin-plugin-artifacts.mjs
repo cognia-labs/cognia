@@ -13,16 +13,18 @@
 // 4. Fetches and verifies the set through fetch-plugin-artifacts.mjs, then
 //    records the archive's exact unpacked size and file count as the limits
 //    the pin allows.
-// 5. Writes integrations/cognia-plugins.json. Staging picks the set up from
-//    there. Then `pnpm cognia-plugins:sync-mirror` copies the release's
-//    sources into plugins/; commit the pin with that copy and any catalog the
-//    staging regenerates.
+// 5. Writes integrations/cognia-plugins.json and stages the release, which
+//    regenerates the catalogs this repository commits. A staging failure
+//    leaves the pin written and says so.
+// Then `pnpm cognia-plugins:sync-mirror` copies the release's sources into
+// plugins/; commit the pin with that copy and the regenerated catalogs.
 
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { gunzipSync } from "node:zlib"
+import { PLUGIN_ARTIFACT_SECTIONS } from "./plugin-artifact-format.mjs"
 import {
   AUTHORING_KIT_PIN,
   readProductProfile,
@@ -57,7 +59,14 @@ async function getBytes(url, fetchImpl, headers = {}) {
   return Buffer.from(await response.arrayBuffer())
 }
 
-/** Pin `tag` and return the pin written to integrations/cognia-plugins.json. */
+/** The committed catalogs among staged `sections`. */
+const catalogsOf = (sections) =>
+  sections.filter((name) => PLUGIN_ARTIFACT_SECTIONS[name]?.kind === "file").map((name) => PLUGIN_ARTIFACT_SECTIONS[name].host)
+
+/**
+ * Pin `tag` and stage it. Returns the pin written to
+ * integrations/cognia-plugins.json and the committed catalogs staging changed.
+ */
 export async function pinPluginRelease({
   root = repoRoot,
   tag,
@@ -66,6 +75,7 @@ export async function pinPluginRelease({
   fetchImpl = fetch,
   apiBase = "https://api.github.com",
   verifySet,
+  stage,
   log = (message) => console.log(`[plugin-artifacts] ${message}`),
 } = {}) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag ?? "")) throw new Error(`Release tags look like v1.2.3, got ${tag}`)
@@ -139,16 +149,28 @@ export async function pinPluginRelease({
   validatePluginReleasePin(pin)
   fs.mkdirSync(path.join(root, path.dirname(PLUGIN_RELEASE_PIN)), { recursive: true })
   fs.writeFileSync(path.join(root, PLUGIN_RELEASE_PIN), `${JSON.stringify(pin, null, 2)}\n`)
-  return pin
+  stage ??= (await import("./stage-plugin-artifacts.mjs")).stagePluginArtifacts
+  let staged
+  try {
+    staged = await stage({ root, env, log })
+  } catch (error) {
+    throw new Error(
+      `Pinned ${repository}@${tag} in ${PLUGIN_RELEASE_PIN}, but staging it failed: ${error.message}. Fix that, then run \`pnpm plugin:builtin:build\``
+    )
+  }
+  return { pin, catalogs: catalogsOf(staged.changed) }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const tag = process.argv[2]
   try {
-    const pin = await pinPluginRelease({ root: repoRoot, tag })
+    const { pin, catalogs } = await pinPluginRelease({ root: repoRoot, tag })
     console.log(
-      `[plugin-artifacts] pinned ${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}, ${pin.archive.files} files) in ${PLUGIN_RELEASE_PIN}; ` +
-        "next: `pnpm cognia-plugins:sync-mirror`, stage, then commit the pin, the mirrored sources and any regenerated catalog together"
+      `[plugin-artifacts] pinned and staged ${pin.repository}@${pin.tag} (${pin.archive.sha256.slice(0, 12)}, ${pin.archive.files} files) in ${PLUGIN_RELEASE_PIN}; ` +
+        (catalogs.length ? `regenerated ${catalogs.join(", ")}` : "the committed catalogs are unchanged")
+    )
+    console.log(
+      "[plugin-artifacts] next: `pnpm cognia-plugins:sync-mirror`, then commit the pin, the mirrored sources and any regenerated catalog together"
     )
   } catch (error) {
     console.error(`[plugin-artifacts] ${error.message}`)
