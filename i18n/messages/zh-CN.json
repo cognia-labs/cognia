@@ -58269,7 +58269,7 @@
         "options": {
           "live2d": "Live2D 模型",
           "media": "视频 / 帧动画",
-          "sprite-v2": "AI 精灵图（v2）",
+          "sprite-v2": "AI 精灵图",
           "svg": "矢量吉祥物"
         }
       },
@@ -58298,7 +58298,7 @@
         "skins": {
           "live2d": "Live2D 模型",
           "media": "视频 / 帧动画",
-          "sprite-v2": "AI 精灵图（v2）",
+          "sprite-v2": "AI 精灵图",
           "svg": "矢量吉祥物"
         },
         "unknownResource": "未知资源"
@@ -58333,20 +58333,20 @@
         "createDescription": "使用已安装的 hatch-pet skill 准备智能体任务草稿；请在聊天中确认并发送，以继续生成和质量检查。",
         "createTitle": "AI 外观孵化室",
         "delete": "删除 {name}",
-        "empty": "还没有安装 v2 精灵图宠物。",
+        "empty": "还没有安装精灵图宠物。",
         "error": {
-          "alreadyInstalled": "该 v2 精灵图宠物已安装。",
-          "badDimensions": "精灵图必须是 1536×2288（11 行 v2）或 1536×1872（9 行 ChatGPT 网页端）图集，请按支持的尺寸重新导出。",
+          "alreadyInstalled": "该精灵图宠物已安装。",
+          "badDimensions": "精灵图与 pet.json 声明的版本不符。v1 宠物（未写 spriteVersionNumber 或为 1）需要 1536×1872 图集，v2 宠物（spriteVersionNumber 为 2）需要 1536×2288。",
           "badFormat": "精灵图必须是非空的 PNG 或 WebP，且与清单中的路径一致。",
-          "badManifest": "pet.json 清单无效。请检查其 id、名称、版本与精灵图路径。",
+          "badManifest": "pet.json 清单无效。请检查其 id、名称、描述、版本（1、2 或不写）与精灵图路径。",
           "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png）。",
-          "invalid": "这不是有效的 Codex 兼容 v2 宠物包。请检查清单、图片格式与图集尺寸。",
+          "invalid": "这不是有效的 Codex 兼容宠物包。请检查清单、图片格式与图集尺寸。",
           "tooLarge": "精灵图超过 25 MiB 限制，请压缩或重新导出。"
         },
         "hatchSkillMissing": "未在本地技能库检测到 hatch-pet 技能。请确认所选对话智能体支持 $hatch-pet，并在生成后于下方导入产出的 pet.json 与精灵图。",
         "hatchSkillReady": "已检测到本地 hatch-pet 技能。生成完成后请在下方导入产出的 pet.json 与精灵图。",
-        "import": "导入 v2 精灵图宠物",
-        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png。安装前 Cognia 会校验清单以及 1536×2288（11 行）或 1536×1872（9 行）图集。",
+        "import": "导入精灵图宠物",
+        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png。Cognia 支持 Codex v1 宠物（1536×1872，9 行动画）和 v2 宠物（1536×2288，另含注视方向），安装前会按清单校验图集。",
         "installed": "精灵图宠物已安装并启用。",
         "storageUsage": "{count} 个包 · {size}"
       },

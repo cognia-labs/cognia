@@ -168,7 +168,7 @@ describe("spriteV2Skin", () => {
     expect(screen.getByTestId("pet-sprite-v2")).toBeInTheDocument()
   })
 
-  it("scales 9-row ChatGPT web atlases to 9 rows and skips gaze rows 9-10 (F36)", async () => {
+  it("scales v1 atlases to 9 rows and skips the v2 gaze rows 9-10 (F36)", async () => {
     const lookTarget = { x: 0.8, y: 0.2, updatedAt: Date.now(), source: "window" as const }
     expect(resolveSpriteAnimation({ ...props, lookTarget }, 11).row).toBeGreaterThanOrEqual(9)
     expect(resolveSpriteAnimation({ ...props, lookTarget }, 9).row).toBe(0)
@@ -176,7 +176,6 @@ describe("spriteV2Skin", () => {
     loadSpriteSkinAsset.mockResolvedValueOnce({
       id: "momo",
       spriteVersionNumber: 1,
-      atlasRows: 9,
       spritesheet: new Blob(["atlas-9"], { type: "image/webp" }),
     })
     render(<>{spriteV2Skin.render({ ...props, lookTarget })}</>)

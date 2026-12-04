@@ -9,8 +9,7 @@ import {
 } from "react"
 import type { PetSkin, PetSkinRenderProps } from "@/types/pet"
 import { PET_SKIN_CAPABILITIES, quantizeSpriteLookDirection } from "@/lib/pet/skin-governance"
-import { resolveSpriteAtlasRows } from "@/lib/db/pet-sprite-packs"
-import type { SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
+import { spriteAtlasRowsFor, type SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
 import { loadSpriteSkinAsset } from "@/lib/pet/skin-assets"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { svgSkin } from "./svg-skin"
@@ -56,7 +55,7 @@ export function resolveSpriteAnimation(
   if (props.locomotion?.mode === "falling") return ROWS[4]
 
   // Gaze rows 9–10 exist only on 11-row (1536×2288) atlases; 9-row (1536×1872)
-  // ChatGPT web sheets stay on row 0 idle instead of indexing past the image (F36).
+  // v1 atlases stay on row 0 idle instead of indexing past the image (F36).
   if (
     atlasRows === 11 &&
     props.state === "idle" &&
@@ -208,7 +207,7 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
           packId,
           retryGeneration,
           url: runtime.objectUrl(assetKey, pack.spritesheet),
-          atlasRows: resolveSpriteAtlasRows(pack),
+          atlasRows: spriteAtlasRowsFor(pack.spriteVersionNumber),
         })
       })
       .catch(() => {

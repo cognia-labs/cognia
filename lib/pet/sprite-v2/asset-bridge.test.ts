@@ -124,12 +124,11 @@ describe("sprite-v2 asset bridge (F28)", () => {
     host.dispose()
   })
 
-  it("mirrors 9-row ChatGPT web packs (v1 / atlasRows: 9) to secondary windows (F36)", async () => {
+  it("mirrors 9-row v1 packs to secondary windows with their version (F36)", async () => {
     const [mainWire, overlayWire] = pairChannels()
     const webPack: PetSpritePackRow = {
       ...makePack("chatgpt-pet", "atlas-9row"),
       spriteVersionNumber: 1,
-      atlasRows: 9,
     }
     const host = startMainSpriteAssets({
       channel: mainWire,
@@ -145,10 +144,9 @@ describe("sprite-v2 asset bridge (F28)", () => {
     expect(mirror.metas.get("chatgpt-pet")).toMatchObject({
       id: "chatgpt-pet",
       spriteVersionNumber: 1,
-      atlasRows: 9,
     })
     const fetched = await mirror.request("chatgpt-pet")
-    expect(fetched).toMatchObject({ id: "chatgpt-pet", spriteVersionNumber: 1, atlasRows: 9 })
+    expect(fetched).toMatchObject({ id: "chatgpt-pet", spriteVersionNumber: 1 })
 
     mirror.dispose()
     host.dispose()

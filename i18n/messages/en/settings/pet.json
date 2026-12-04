@@ -279,7 +279,7 @@
     "label": "Skin",
     "options": {
       "live2d": "Live2D model",
-      "sprite-v2": "AI sprite (v2)",
+      "sprite-v2": "AI sprite",
       "svg": "Vector mascot",
       "media": "Video / frame animation"
     }
@@ -308,7 +308,7 @@
     "retry": "Retry",
     "skins": {
       "live2d": "Live2D model",
-      "sprite-v2": "AI sprite (v2)",
+      "sprite-v2": "AI sprite",
       "svg": "Vector mascot",
       "media": "Video / frame animation"
     },
@@ -346,18 +346,18 @@
     "hatchSkillMissing": "No local hatch-pet skill was detected. Make sure the chat agent you pick supports $hatch-pet, then import the generated pet.json and spritesheet below.",
     "hatchSkillReady": "Local hatch-pet skill detected. After generation finishes, import the resulting pet.json and spritesheet below.",
     "delete": "Delete {name}",
-    "empty": "No v2 sprite pets installed yet.",
+    "empty": "No sprite pets installed yet.",
     "error": {
-      "alreadyInstalled": "This v2 sprite pet is already installed.",
-      "badDimensions": "The spritesheet must be a 1536×2288 (11-row v2) or 1536×1872 (9-row ChatGPT web) atlas. Re-export it at a supported size.",
+      "alreadyInstalled": "This sprite pet is already installed.",
+      "badDimensions": "The spritesheet does not match the version in pet.json. A v1 pet (no spriteVersionNumber, or 1) needs a 1536×1872 atlas; a v2 pet (spriteVersionNumber 2) needs 1536×2288.",
       "badFormat": "The spritesheet must be a non-empty PNG or WebP that matches the manifest path.",
-      "badManifest": "The pet.json manifest is invalid. Check its id, name, version, and spritesheet path.",
+      "badManifest": "The pet.json manifest is invalid. Check its id, name, description, version (1, 2 or left out), and spritesheet path.",
       "incomplete": "Select both pet.json and its spritesheet (.webp or .png) together.",
-      "invalid": "This is not a valid Codex-compatible v2 pet package. Check the manifest, image format, and atlas dimensions.",
+      "invalid": "This is not a valid Codex-compatible pet package. Check the manifest, image format, and atlas dimensions.",
       "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it."
     },
-    "import": "Import v2 sprite pet",
-    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia validates the manifest and 1536×2288 (11-row) or 1536×1872 (9-row) atlas before installing.",
+    "import": "Import sprite pet",
+    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia takes Codex v1 pets (1536×1872, nine animation rows) and v2 pets (1536×2288, adding look directions), and checks the atlas against the manifest before installing.",
     "installed": "Sprite pet installed and activated.",
     "storageUsage": "{count} packs · {size}"
   },

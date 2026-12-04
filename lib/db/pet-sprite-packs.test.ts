@@ -7,6 +7,7 @@ import {
 } from "./pet-sprite-packs"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
+import { recordTombstones } from "./tombstones"
 
 const dbFixture = createDbTestFixture()
 
@@ -74,10 +75,10 @@ describe("pet sprite pack CRUD", () => {
 
   it("persists 9-row v1 packs and rejects unsupported versions at the persistence boundary (F36)", async () => {
     const v1 = await addPetSpritePack(
-      { ...pack("web-pet", "Web Pet"), spriteVersionNumber: 1, atlasRows: 9 },
+      { ...pack("web-pet", "Web Pet"), spriteVersionNumber: 1 },
       150
     )
-    expect(v1).toMatchObject({ id: "web-pet", spriteVersionNumber: 1, atlasRows: 9 })
+    expect(v1).toMatchObject({ id: "web-pet", spriteVersionNumber: 1 })
 
     await expect(addPetSpritePack(pack("../momo"), 100)).rejects.toThrow(
       "Invalid pet sprite pack id"
@@ -125,6 +126,25 @@ describe("pet sprite pack CRUD", () => {
       (await getDb().settings.get("singleton"))?.petSettings?.activeSpritePackId
     ).toBeUndefined()
     expect((await getDb().petCharacterBindings.get("sprite-character"))?.skin).toBeUndefined()
+  })
+
+  it("stamps a cleared binding past every binding watermark after a host clock rollback (F43)", async () => {
+    await addPetSpritePack(pack("momo"), 100)
+    // A binding tombstone written before the host clock went back: a paired
+    // phone's cursor already sits at it.
+    const watermark = Date.now() + 60 * 60 * 1000
+    await recordTombstones("petCharacterBindings", ["removed-character"], watermark)
+    await getDb().petCharacterBindings.put({
+      characterId: "sprite-character",
+      skin: { skinId: "sprite-v2", packId: "momo" },
+      updatedAt: new Date(watermark - 1_000).toISOString(),
+    })
+
+    await deletePetSpritePack("momo")
+
+    const binding = await getDb().petCharacterBindings.get("sprite-character")
+    expect(binding?.skin).toBeUndefined()
+    expect(Date.parse(binding!.updatedAt)).toBeGreaterThan(watermark)
   })
 
   it("preserves an active non-sprite skin when deleting a remembered sprite pack (F31)", async () => {

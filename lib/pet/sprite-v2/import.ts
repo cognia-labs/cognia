@@ -1,11 +1,27 @@
+// Codex pet atlases are 8 columns of 192×208 cells. A v1 pet (OpenAI's
+// `hatch-pet` contract, whose `pet.json` omits `spriteVersionNumber`) has the
+// nine state rows idle, running-right, running-left, waving, jumping, failed,
+// waiting, running and review: 1536×1872, the size ChatGPT web also takes. A v2
+// pet keeps those nine rows and adds two rows of sixteen look directions, and
+// says so with `spriteVersionNumber: 2`: 1536×2288. The version decides the row
+// count, so a manifest and an image that disagree are refused (F36).
 export const SPRITE_V2_ATLAS_WIDTH = 1536
 export const SPRITE_V2_ATLAS_HEIGHT = 2288
-/** 8×9 (192×208) ChatGPT web upload layout — identical rows 0–8 without gaze rows 9–10 (F36). */
 export const SPRITE_V1_ATLAS_HEIGHT = 1872
 export const MAX_SPRITE_V2_ATLAS_BYTES = 25 * 1024 * 1024
 
 export type SpriteVersionNumber = 1 | 2
 export type SpriteAtlasRows = 9 | 11
+
+/** The atlas rows a pack of `version` carries: 9 state rows, plus 2 look rows in v2. */
+export function spriteAtlasRowsFor(version: SpriteVersionNumber): SpriteAtlasRows {
+  return version === 1 ? 9 : 11
+}
+
+const ATLAS_HEIGHT_BY_VERSION: Record<SpriteVersionNumber, number> = {
+  1: SPRITE_V1_ATLAS_HEIGHT,
+  2: SPRITE_V2_ATLAS_HEIGHT,
+}
 
 const MAX_ID_LENGTH = 64
 const MAX_DISPLAY_NAME_LENGTH = 100
@@ -47,8 +63,6 @@ export interface SpriteV2InstallPayload {
   displayName: string
   description: string
   spriteVersionNumber: SpriteVersionNumber
-  /** Number of 208px animation rows in the validated atlas (11 for v2, 9 for ChatGPT web v1). */
-  atlasRows?: SpriteAtlasRows
   spritesheet: Blob
 }
 
@@ -94,10 +108,12 @@ function parseManifest(value: unknown): SpriteV2Manifest {
   }
   const displayName = boundedText(raw.displayName, "displayName", MAX_DISPLAY_NAME_LENGTH)
   const description = boundedText(raw.description, "description", MAX_DESCRIPTION_LENGTH)
-  if (raw.spriteVersionNumber !== 1 && raw.spriteVersionNumber !== 2) {
+  // v1 packages written by OpenAI's `hatch-pet` skill carry no version field.
+  const spriteVersionNumber = raw.spriteVersionNumber ?? 1
+  if (spriteVersionNumber !== 1 && spriteVersionNumber !== 2) {
     throw new SpriteV2ImportError(
       "bad-manifest",
-      "Invalid manifest.spriteVersionNumber: expected 1 or 2"
+      "Invalid manifest.spriteVersionNumber: expected 1, 2 or omitted"
     )
   }
   if (raw.spritesheetPath !== "spritesheet.png" && raw.spritesheetPath !== "spritesheet.webp") {
@@ -110,7 +126,7 @@ function parseManifest(value: unknown): SpriteV2Manifest {
     id: raw.id,
     displayName,
     description,
-    spriteVersionNumber: raw.spriteVersionNumber,
+    spriteVersionNumber,
     spritesheetPath: raw.spritesheetPath,
   }
 }
@@ -166,24 +182,11 @@ export async function validateSpriteV2Import(
       "Spritesheet decoder returned invalid dimensions"
     )
   }
-  let atlasRows: SpriteAtlasRows | null = null
-  if (dimensions.width === SPRITE_V2_ATLAS_WIDTH) {
-    if (dimensions.height === SPRITE_V2_ATLAS_HEIGHT && manifest.spriteVersionNumber === 2) {
-      atlasRows = 11
-    } else if (dimensions.height === SPRITE_V1_ATLAS_HEIGHT) {
-      // Accept 1536×1872 (9-row ChatGPT web sheet) for both v1 and v2 manifests
-      // since rows 0–8 share the exact same layout and gaze rows 9–10 are absent (F36).
-      atlasRows = 9
-    }
-  }
-  if (atlasRows === null) {
-    const expected =
-      manifest.spriteVersionNumber === 1
-        ? `${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V1_ATLAS_HEIGHT}`
-        : `${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V2_ATLAS_HEIGHT} or ${SPRITE_V2_ATLAS_WIDTH}x${SPRITE_V1_ATLAS_HEIGHT}`
+  const expectedHeight = ATLAS_HEIGHT_BY_VERSION[manifest.spriteVersionNumber]
+  if (dimensions.width !== SPRITE_V2_ATLAS_WIDTH || dimensions.height !== expectedHeight) {
     throw new SpriteV2ImportError(
       "bad-dimensions",
-      `Invalid spritesheet dimensions ${dimensions.width}x${dimensions.height}; expected ${expected}`
+      `Invalid spritesheet dimensions ${dimensions.width}x${dimensions.height}; a v${manifest.spriteVersionNumber} pet expects ${SPRITE_V2_ATLAS_WIDTH}x${expectedHeight}`
     )
   }
 
@@ -192,7 +195,6 @@ export async function validateSpriteV2Import(
     displayName: manifest.displayName,
     description: manifest.description,
     spriteVersionNumber: manifest.spriteVersionNumber,
-    atlasRows,
     spritesheet: options.spritesheet,
   }
 }
