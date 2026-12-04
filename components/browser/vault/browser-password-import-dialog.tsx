@@ -22,7 +22,9 @@ import {
   importPasswordsFromCsv,
   listPasswordSources,
   PASSWORD_CSV_FORMATS,
+  userPresenceErrorCode,
   type PasswordCsvFormat,
+  type PasswordImportConflictPolicy,
   type PasswordImportResult,
   type PasswordSource,
 } from "@/lib/browser/passwords"
@@ -52,6 +54,14 @@ function ImportResultView({ result }: { result: PasswordImportResult }) {
           <AlertDescription>{t("primaryPasswordSet")}</AlertDescription>
         </Alert>
       )}
+      {(result.conflictsSkipped ?? 0) > 0 && (
+        <p className="text-muted-foreground">
+          {t("conflictsKept", { count: result.conflictsSkipped ?? 0 })}
+        </p>
+      )}
+      {(result.failed ?? 0) > 0 && (
+        <p className="text-destructive">{t("writeFailed", { count: result.failed ?? 0 })}</p>
+      )}
       {otherErrors.length > 0 && (
         <p className="text-destructive">{t("errors", { count: otherErrors.length })}</p>
       )}
@@ -65,9 +75,11 @@ function BrowserImportTab({ onImported }: { onImported: () => void }) {
   const [loadFailed, setLoadFailed] = useState(false)
   const [browser, setBrowser] = useState("")
   const [profile, setProfile] = useState("")
+  const [conflictPolicy, setConflictPolicy] =
+    useState<PasswordImportConflictPolicy>("keep_existing")
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<PasswordImportResult | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [errorKey, setErrorKey] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -113,14 +125,18 @@ function BrowserImportTab({ onImported }: { onImported: () => void }) {
   const run = async () => {
     if (!browser || !profile || running) return
     setRunning(true)
-    setFailed(false)
+    setErrorKey(null)
     setResult(null)
     try {
-      const next = await importPasswordsFromBrowser(browser, profile)
+      const next = await importPasswordsFromBrowser(browser, profile, conflictPolicy)
       setResult(next)
       onImported()
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      const code = userPresenceErrorCode(error)
+      if (code === "user_presence_cancelled") setErrorKey("presence.cancelled")
+      else if (code === "user_presence_denied") setErrorKey("presence.denied")
+      else if (code === "user_presence_unavailable") setErrorKey("presence.unavailable")
+      else setErrorKey("passwords.import.failed")
     } finally {
       setRunning(false)
     }
@@ -175,6 +191,23 @@ function BrowserImportTab({ onImported }: { onImported: () => void }) {
           </NativeSelect>
         </label>
       </div>
+      <label className="grid min-w-0 gap-1.5 text-sm">
+        <span>{t("passwords.import.conflictPolicy")}</span>
+        <NativeSelect
+          value={conflictPolicy}
+          wrapperClassName="w-full"
+          onChange={(event) =>
+            setConflictPolicy(event.target.value as PasswordImportConflictPolicy)
+          }
+        >
+          <NativeSelectOption value="keep_existing">
+            {t("passwords.import.conflictPolicies.keepExisting")}
+          </NativeSelectOption>
+          <NativeSelectOption value="overwrite">
+            {t("passwords.import.conflictPolicies.overwrite")}
+          </NativeSelectOption>
+        </NativeSelect>
+      </label>
       <Button
         size="sm"
         className="justify-self-end"
@@ -183,9 +216,9 @@ function BrowserImportTab({ onImported }: { onImported: () => void }) {
       >
         {running ? t("passwords.import.importing") : t("passwords.import.run")}
       </Button>
-      {failed && (
+      {errorKey && (
         <p role="alert" className="text-sm text-destructive">
-          {t("passwords.import.failed")}
+          {t(errorKey)}
         </p>
       )}
       {result && <ImportResultView result={result} />}
@@ -196,6 +229,8 @@ function BrowserImportTab({ onImported }: { onImported: () => void }) {
 function CsvImportTab({ onImported }: { onImported: () => void }) {
   const t = useTranslations("browserVault")
   const [format, setFormat] = useState<PasswordCsvFormat | "auto">("auto")
+  const [conflictPolicy, setConflictPolicy] =
+    useState<PasswordImportConflictPolicy>("keep_existing")
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<PasswordImportResult | null>(null)
   const [failed, setFailed] = useState(false)
@@ -213,7 +248,11 @@ function CsvImportTab({ onImported }: { onImported: () => void }) {
       if (!path) return
       setRunning(true)
       setResult(null)
-      const next = await importPasswordsFromCsv(path, format === "auto" ? undefined : format)
+      const next = await importPasswordsFromCsv(
+        path,
+        format === "auto" ? undefined : format,
+        conflictPolicy
+      )
       setResult(next)
       onImported()
     } catch {
@@ -240,6 +279,26 @@ function CsvImportTab({ onImported }: { onImported: () => void }) {
           ))}
         </NativeSelect>
       </label>
+      <label className="grid min-w-0 gap-1.5 text-sm">
+        <span>{t("passwords.import.conflictPolicy")}</span>
+        <NativeSelect
+          value={conflictPolicy}
+          wrapperClassName="w-full"
+          onChange={(event) =>
+            setConflictPolicy(event.target.value as PasswordImportConflictPolicy)
+          }
+        >
+          <NativeSelectOption value="keep_existing">
+            {t("passwords.import.conflictPolicies.keepExisting")}
+          </NativeSelectOption>
+          <NativeSelectOption value="overwrite">
+            {t("passwords.import.conflictPolicies.overwrite")}
+          </NativeSelectOption>
+        </NativeSelect>
+      </label>
+      <Alert role="note">
+        <AlertDescription>{t("passwords.import.csvPlaintextNotice")}</AlertDescription>
+      </Alert>
       <Button size="sm" className="justify-self-end" disabled={running} onClick={() => void run()}>
         {running ? <Spinner /> : <FileUpIcon />}
         {running ? t("passwords.import.importing") : t("passwords.import.chooseFile")}
@@ -249,7 +308,12 @@ function CsvImportTab({ onImported }: { onImported: () => void }) {
           {t("passwords.import.failed")}
         </p>
       )}
-      {result && <ImportResultView result={result} />}
+      {result && (
+        <>
+          <ImportResultView result={result} />
+          <p className="text-xs text-muted-foreground">{t("passwords.import.csvCleanupHint")}</p>
+        </>
+      )}
     </div>
   )
 }

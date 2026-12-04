@@ -1245,7 +1245,7 @@ test("cookies: set is privileged and never echoed, list returns metadata only, c
       sameSite: "Strict",
     },
   ])
-  assert.deepEqual(result, { set: 3, skipped: 1 })
+  assert.deepEqual(result, { set: 3, skipped: 1, acceptedIndexes: [0, 1, 3] })
   assert.doesNotMatch(JSON.stringify(result), /top-secret/)
   assert.deepEqual(context.cookieJar[0], {
     name: "sid",
@@ -2954,4 +2954,51 @@ test("human typing and credential fills redact only the affected tab and honor c
     { ok: true, value: 99 }
   )
   assert.equal(chromium.launches.length, 1)
+})
+
+test("clearCookies on a subdomain also removes applicable parent-domain auth cookies (F18)", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "s-sub" })
+  const context = chromium.launches[0].context
+  const set = await service.setCookies("s-sub", [
+    { name: "host", value: "1", domain: "www.github.com", path: "/" },
+    { name: "parent", value: "2", domain: ".github.com", path: "/" },
+    { name: "sibling", value: "3", domain: "gist.github.com", path: "/" },
+    { name: "other", value: "4", domain: ".example.com", path: "/" },
+  ])
+  assert.equal(set.set, 4)
+
+  const cleared = await service.clearCookies("s-sub", { domain: "www.github.com" })
+  assert.equal(cleared.cleared, 2)
+  assert.deepEqual(context.cookieJar.map((c) => c.name).sort(), ["other", "sibling"])
+})
+
+test("fillCredential never leaks raw password text when Playwright fill fails (F15)", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "s-fill" })
+  const secret = "S3cr3t-Password-Never-Leak!"
+  const failingFrame = { url: () => "https://login.example.com/signin" }
+  service.collectLoginForms = async () => [
+    {
+      key: "f0",
+      origin: "https://login.example.com",
+      main: true,
+      usernameRef: "u0",
+      frame: failingFrame,
+    },
+  ]
+  service.resolveLoginElement = async () => ({
+    fill: async (val) => {
+      throw new Error(`ElementHandle.fill: Element is disabled\nCall log:\n  fill("${val}")`)
+    },
+    dispose: async () => {},
+  })
+
+  const outcome = await service.fillCredential("s-fill", {
+    username: "alice",
+    password: secret,
+    origin: "https://login.example.com",
+  })
+  assert.deepEqual(outcome, { filled: false, username: null, reason: "fill_failed" })
+  assert.equal(JSON.stringify(outcome).includes(secret), false)
 })

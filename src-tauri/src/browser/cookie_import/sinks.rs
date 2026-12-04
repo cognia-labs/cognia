@@ -147,6 +147,46 @@ pub(super) fn runtime_injected_count(response: &serde_json::Value, sent: usize) 
         .unwrap_or(sent)
 }
 
+/// Select the exact cookies accepted by the local runtime using its
+/// `acceptedIndexes` list (never assuming a prefix of `cookies` succeeded),
+/// plus the reported `skipped` count (F17). Falls back to count only for older
+/// runtimes that omit `acceptedIndexes`.
+pub(super) fn runtime_accepted_cookies(
+    response: &serde_json::Value,
+    cookies: Vec<ImportedCookie>,
+) -> (Vec<ImportedCookie>, usize) {
+    let total = cookies.len();
+    if let Some(indexes) = response
+        .get("acceptedIndexes")
+        .and_then(serde_json::Value::as_array)
+    {
+        let mut accepted = Vec::with_capacity(indexes.len().min(total));
+        let mut seen = std::collections::HashSet::new();
+        for entry in indexes {
+            if let Some(idx) = entry.as_u64().map(|v| v as usize) {
+                if idx < total && seen.insert(idx) {
+                    accepted.push(cookies[idx].clone());
+                }
+            }
+        }
+        let skipped = response
+            .get("skipped")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or_else(|| total.saturating_sub(accepted.len()));
+        return (accepted, skipped);
+    }
+    let count = runtime_injected_count(response, total);
+    let skipped = response
+        .get("skipped")
+        .and_then(serde_json::Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or_else(|| total.saturating_sub(count));
+    let mut injected = cookies;
+    injected.truncate(count);
+    (injected, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +275,23 @@ mod tests {
         );
         assert_eq!(runtime_injected_count(&serde_json::json!({}), 5), 5);
         assert_eq!(runtime_injected_count(&serde_json::Value::Null, 2), 2);
+    }
+
+    #[test]
+    fn runtime_accepted_cookies_uses_exact_indexes_not_prefix_f17() {
+        let input = vec![
+            cookie(".first.example", SameSite::Lax, None),
+            cookie(".skipped.example", SameSite::Lax, None),
+            cookie(".tail.example", SameSite::Lax, None),
+        ];
+        let resp = serde_json::json!({
+            "set": 2,
+            "skipped": 1,
+            "acceptedIndexes": [0, 2],
+        });
+        let (accepted, skipped) = runtime_accepted_cookies(&resp, input);
+        assert_eq!(skipped, 1);
+        let hosts: Vec<&str> = accepted.iter().map(|c| c.host_key.as_str()).collect();
+        assert_eq!(hosts, vec![".first.example", ".tail.example"]);
     }
 }

@@ -2,7 +2,7 @@
 
 import { KeyRoundIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -70,6 +70,7 @@ async function detectLoginForm(
 }
 
 type PromptState = {
+  contextKey: string
   url: string
   matches: MatchedCredential[]
   selectedId: string
@@ -91,6 +92,7 @@ export function BrowserAutofillPrompt({
   sessionId,
   pageId,
   url,
+  navigationKey,
 }: {
   backend: BrowserBackend
   /** Local runtime session; required for `local-chromium` / `user-chrome`. */
@@ -99,9 +101,23 @@ export function BrowserAutofillPrompt({
   pageId?: string
   /** The URL the page is showing. Detection restarts whenever it changes. */
   url: string
+  /** Optional navigation/reload generation to invalidate same-URL reloads (F30). */
+  navigationKey?: string | number
 }) {
   const t = useTranslations("browserVault.autofill")
   const target = autofillTarget(backend)
+  const contextKey = JSON.stringify([
+    target ?? "",
+    sessionId ?? "",
+    pageId ?? "",
+    url,
+    navigationKey ?? "",
+  ])
+  const contextKeyRef = useRef(contextKey)
+  useEffect(() => {
+    contextKeyRef.current = contextKey
+  }, [contextKey])
+
   const [state, setState] = useState<PromptState | null>(null)
   const [filling, setFilling] = useState(false)
 
@@ -118,7 +134,7 @@ export function BrowserAutofillPrompt({
         found = true
         const matches = await matchCredentials(url)
         if (cancelled || matches.length === 0) return
-        setState({ url, matches, selectedId: matches[0].id, closed: false })
+        setState({ contextKey, url, matches, selectedId: matches[0].id, closed: false })
       } catch {
         // Detection is best-effort: a page mid-navigation or without the
         // helper simply gets no prompt. The next attempt may still succeed.
@@ -129,38 +145,45 @@ export function BrowserAutofillPrompt({
       cancelled = true
       for (const timer of timers) clearTimeout(timer)
     }
-  }, [target, sessionId, pageId, url])
+  }, [contextKey, target, sessionId, pageId, url])
 
-  // State from an earlier URL is stale the moment the page moves on.
-  const current = state && state.url === url && !state.closed ? state : null
+  // F30: bind visibility to target + session + page + url + navigationKey so
+  // switching to another tab on the same URL drops the stale prompt immediately.
+  const current = state && state.contextKey === contextKey && !state.closed ? state : null
   if (!target || !current) return null
 
-  const close = () => setState((previous) => (previous ? { ...previous, closed: true } : previous))
+  const closeForContext = (forContext: string) =>
+    setState((previous) =>
+      previous && previous.contextKey === forContext ? { ...previous, closed: true } : previous
+    )
+  const close = () => closeForContext(contextKey)
 
   const fill = async () => {
     if (filling) return
     setFilling(true)
+    const activeContext = contextKey
+    const selectedId = current.selectedId
+    const matches = current.matches
     try {
       const result = await fillCredential({
         target,
         ...(sessionId ? { sessionId } : {}),
         ...(pageId ? { pageId } : {}),
-        credentialId: current.selectedId,
+        credentialId: selectedId,
         url,
       })
+      if (contextKeyRef.current !== activeContext) return
       if (result.filled) {
         const username =
-          result.username ??
-          current.matches.find((match) => match.id === current.selectedId)?.username ??
-          ""
+          result.username ?? matches.find((match) => match.id === selectedId)?.username ?? ""
         toast.success(t("filled", { username }))
-        close()
+        closeForContext(activeContext)
       } else {
         const reason = FILL_REASONS.find((candidate) => candidate === result.reason)
         toast.error(reason ? t(`reason.${reason}`) : t("failed"))
       }
     } catch {
-      toast.error(t("failed"))
+      if (contextKeyRef.current === activeContext) toast.error(t("failed"))
     } finally {
       setFilling(false)
     }

@@ -413,12 +413,86 @@ function normalizeCookieDomain(domain) {
   return domain.trim().toLowerCase().replace(/^\./, "")
 }
 
+/** Common multi-label public suffixes that must never be treated as a site boundary (F18). */
+const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "net.uk",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "edu.cn",
+  "com.au",
+  "net.au",
+  "org.au",
+  "edu.au",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "go.jp",
+  "ac.jp",
+  "co.kr",
+  "or.kr",
+  "go.kr",
+  "ac.kr",
+  "com.br",
+  "net.br",
+  "org.br",
+  "com.hk",
+  "com.tw",
+  "com.sg",
+  "co.in",
+  "co.nz",
+  "co.za",
+  "com.mx",
+  "com.ar",
+  "com.tr",
+  "com.ua",
+  "com.pl",
+])
+
+function isRegistrableDomainCandidate(host) {
+  const labels = host.split(".").filter(Boolean)
+  if (labels.length < 2) return false
+  if (labels.length === 2 && MULTI_LABEL_PUBLIC_SUFFIXES.has(host)) return false
+  return true
+}
+
 function cookieMatchesDomain(cookieDomain, domain) {
   if (!domain) return true
   const normalized = String(cookieDomain ?? "")
     .toLowerCase()
     .replace(/^\./, "")
   return normalized === domain || normalized.endsWith(`.${domain}`)
+}
+
+/**
+ * Matches cookies applicable when signing out of `domain` (F18): exact host,
+ * subdomains of `domain`, AND applicable parent-domain cookies (e.g.
+ * `.github.com` when signing out of `www.github.com`) whose domain is a valid
+ * registrable site boundary, never a TLD or public suffix.
+ */
+function registrableParentDomains(domain) {
+  const labels = domain.split(".").filter(Boolean)
+  const parents = []
+  for (let i = 1; i < labels.length; i += 1) {
+    const candidate = labels.slice(i).join(".")
+    if (isRegistrableDomainCandidate(candidate)) parents.push(candidate)
+  }
+  return parents
+}
+
+function cookieMatchesClearDomain(cookieDomain, domain) {
+  if (!domain) return true
+  if (cookieMatchesDomain(cookieDomain, domain)) return true
+  const normalized = String(cookieDomain ?? "")
+    .toLowerCase()
+    .replace(/^\./, "")
+  if (!normalized || !isRegistrableDomainCandidate(normalized)) return false
+  return domain.endsWith(`.${normalized}`)
 }
 
 function escapeRegExp(value) {
@@ -3918,22 +3992,26 @@ export class RemoteChromiumService {
     }
     let set = 0
     let skipped = 0
+    const acceptedIndexes = []
     try {
       await session.context.addCookies(normalized)
       set = normalized.length
+      for (let i = 0; i < normalized.length; i += 1) acceptedIndexes.push(i)
     } catch {
       // One malformed cookie rejects the batch; retry individually so every
-      // valid cookie still lands.
-      for (const cookie of normalized) {
+      // valid cookie still lands, and record exact accepted indices without
+      // ever echoing cookie values (F17).
+      for (let i = 0; i < normalized.length; i += 1) {
         try {
-          await session.context.addCookies([cookie])
+          await session.context.addCookies([normalized[i]])
           set += 1
+          acceptedIndexes.push(i)
         } catch {
           skipped += 1
         }
       }
     }
-    return { set, skipped }
+    return { set, skipped, acceptedIndexes }
   }
 
   /** Cookie metadata only — values never leave the runtime. */
@@ -3955,12 +4033,18 @@ export class RemoteChromiumService {
     this.assertKind(session, ["local", "cloud"], "browser.cookies.clear")
     const normalized = normalizeCookieDomain(domain)
     const matching = (await session.context.cookies()).filter((cookie) =>
-      cookieMatchesDomain(cookie.domain, normalized)
+      cookieMatchesClearDomain(cookie.domain, normalized)
     )
     if (normalized) {
-      await session.context.clearCookies({
-        domain: new RegExp(`(^|\\.)${escapeRegExp(normalized)}$`),
-      })
+      // Clear the target domain, its subdomains, AND any applicable registrable
+      // parent-domain cookies (e.g. `.github.com` when signing out of
+      // `www.github.com`) in one case-insensitive RegExp (F18).
+      const parents = registrableParentDomains(normalized)
+      const pattern =
+        parents.length > 0
+          ? `(^|\\.)${escapeRegExp(normalized)}$|^\\.?(?:${parents.map(escapeRegExp).join("|")})$`
+          : `(^|\\.)${escapeRegExp(normalized)}$`
+      await session.context.clearCookies({ domain: new RegExp(pattern, "i") })
     } else {
       await session.context.clearCookies()
       // Every cookie is gone, imported ones included: later sessions on this
@@ -4130,6 +4214,10 @@ export class RemoteChromiumService {
         }
       }
       await passwordElement.fill(password)
+    } catch {
+      // Never rethrow Playwright's ElementHandle.fill error: its Call log can
+      // embed the raw password string (F15).
+      return { filled: false, username: null, reason: "fill_failed" }
     } finally {
       await passwordElement.dispose()
     }

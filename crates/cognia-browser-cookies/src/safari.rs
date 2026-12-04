@@ -182,6 +182,7 @@ pub fn read_cookies(
             .filter(|cookie| filter.admits(&cookie.host_key))
             .collect(),
         skipped_app_bound: 0,
+        skipped_partitioned: 0,
     })
 }
 

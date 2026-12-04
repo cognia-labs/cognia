@@ -131,15 +131,38 @@ it("only prompts for its own session", async () => {
   expect(getPendingSave).not.toHaveBeenCalled()
 })
 
-it("keeps the prompt when resolving fails", async () => {
+it("keeps the prompt on a retryable vault failure, and dismiss still advances the queue (F19)", async () => {
   const user = userEvent.setup()
-  ;(resolvePendingSave as jest.Mock).mockRejectedValue(new Error("expired"))
+  ;(resolvePendingSave as jest.Mock)
+    .mockRejectedValueOnce(new Error("secret_store_locked"))
+    .mockRejectedValueOnce(new Error("pending_not_found"))
   render(<BrowserSavePasswordPrompt />)
   await waitFor(() => expect(localBrowser.onEvent).toHaveBeenCalled())
   await emitAndSettle(submitted())
   await user.click(await screen.findByRole("button", { name: copy.save }))
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.failed))
   expect(screen.getByRole("region")).toBeInTheDocument()
+
+  await user.click(screen.getByRole("button", { name: copy.dismiss }))
+  await waitFor(() => expect(screen.queryByRole("region")).toBeNull())
+})
+
+it("auto-dequeues an expired pending prompt so queued prompts are unblocked (F19)", async () => {
+  const user = userEvent.setup()
+  ;(resolvePendingSave as jest.Mock).mockRejectedValueOnce(new Error("pending_not_found"))
+  render(<BrowserSavePasswordPrompt />)
+  await waitFor(() => expect(localBrowser.onEvent).toHaveBeenCalled())
+  await emitAndSettle(
+    submitted({ pendingId: "p-expired", origin: "https://one.example", username: "first" })
+  )
+  await emitAndSettle(
+    submitted({ pendingId: "p-next", origin: "https://two.example", username: "second" })
+  )
+  expect(await screen.findByText(/first/)).toBeInTheDocument()
+
+  await user.click(screen.getByRole("button", { name: copy.save }))
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.expired))
+  expect(await screen.findByText(/second/)).toBeInTheDocument()
 })
 
 it.each(["unchanged", "suppressed"])(

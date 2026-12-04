@@ -184,6 +184,7 @@ it("leaves the user's own Chrome cookies to Chrome", () => {
   renderAction({ backend: "user-chrome", sessionId: "s1" })
   openDialog()
   expect(screen.getByTestId("browser-cookie-clear-note")).toHaveTextContent("userChromeClear")
+  expect(screen.getByTestId("browser-cookie-import-note")).toHaveTextContent("userChromeImport")
   expect(screen.queryByRole("button", { name: "clear.action" })).toBeNull()
-  expect(screen.getByRole("button", { name: "chooseImport" })).toBeEnabled()
+  expect(screen.queryByRole("button", { name: "chooseImport" })).toBeNull()
 })

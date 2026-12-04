@@ -131,7 +131,7 @@ describe("cookieSinkFor", () => {
   it("routes each backend to its own cookie store", () => {
     expect(cookieSinkFor("embedded")).toBe("embedded")
     expect(cookieSinkFor("local-chromium")).toBe("local")
-    expect(cookieSinkFor("user-chrome")).toBe("local")
+    expect(cookieSinkFor("user-chrome")).toBeNull()
     expect(cookieSinkFor("remote")).toBeNull()
     expect(cookieSinkFor("web-fallback")).toBeNull()
   })
@@ -266,7 +266,7 @@ it("imports all cookies from another browser into a local session", async () => 
 })
 
 it("needs a running local session for the local sink", async () => {
-  renderDialog({ backend: "user-chrome" })
+  renderDialog({ backend: "local-chromium" })
   await screen.findByRole("combobox", { name: copy.browser })
   expect(screen.getByText(copy.sink.localNoSession)).toBeInTheDocument()
   expect(screen.getByRole("button", { name: copy.import })).toBeDisabled()

@@ -176,11 +176,26 @@ pub fn read_cookie_database(
     } else {
         "-1"
     };
-    let origin_filter = if columns.contains("originAttributes") {
+    let has_origin_attrs = columns.contains("originAttributes");
+    let origin_filter = if has_origin_attrs {
         " WHERE COALESCE(originAttributes, '') = ''"
     } else {
         ""
     };
+    let mut skipped_partitioned = 0_usize;
+    if has_origin_attrs {
+        if let Ok(mut attr_stmt) = connection
+            .prepare("SELECT host FROM moz_cookies WHERE COALESCE(originAttributes, '') != ''")
+        {
+            if let Ok(attr_rows) = attr_stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for host in attr_rows.filter_map(Result::ok) {
+                    if filter.admits(&host) {
+                        skipped_partitioned += 1;
+                    }
+                }
+            }
+        }
+    }
     let mut statement = connection
         .prepare(&format!(
             "SELECT host, name, value, path, expiry, isSecure, isHttpOnly, {same_site} FROM moz_cookies{origin_filter}"
@@ -200,7 +215,10 @@ pub fn read_cookie_database(
             })
         })
         .map_err(|_| ImportError::Database)?;
-    let mut batch = CookieBatch::default();
+    let mut batch = CookieBatch {
+        skipped_partitioned,
+        ..CookieBatch::default()
+    };
     for cookie in rows.filter_map(Result::ok) {
         if filter.admits(&cookie.host_key) {
             batch.cookies.push(cookie);

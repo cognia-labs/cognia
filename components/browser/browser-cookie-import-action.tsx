@@ -172,11 +172,15 @@ export function BrowserCookieImportAction({
               <h3 id="browser-cookie-import-heading" className="text-sm font-medium">
                 {t("title")}
               </h3>
-              <p className="text-xs text-muted-foreground">{t("description")}</p>
+              <p className="text-xs text-muted-foreground" data-testid="browser-cookie-import-note">
+                {clearMode === "userChrome" ? tv("userChromeImport") : t("description")}
+              </p>
             </div>
-            <Button size="sm" className="justify-self-end" onClick={openImport}>
-              {tv("chooseImport")}
-            </Button>
+            {clearMode !== "userChrome" && (
+              <Button size="sm" className="justify-self-end" onClick={openImport}>
+                {tv("chooseImport")}
+              </Button>
+            )}
           </section>
 
           <Separator />

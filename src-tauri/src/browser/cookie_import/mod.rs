@@ -67,6 +67,10 @@ pub enum CookieSinkKind {
     Local,
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CookieImportV2Result {
@@ -74,6 +78,10 @@ pub enum CookieImportV2Result {
         injected: usize,
         #[serde(rename = "skippedAppBound")]
         skipped_app_bound: usize,
+        #[serde(rename = "skippedPartitioned", skip_serializing_if = "is_zero")]
+        skipped_partitioned: usize,
+        #[serde(rename = "skippedSink", skip_serializing_if = "is_zero")]
+        skipped_sink: usize,
         domains: Vec<String>,
     },
     PermissionDenied,
@@ -119,8 +127,13 @@ fn result_for_error(error: ImportError) -> Result<CookieImportV2Result, String> 
     }
 }
 
-fn summarize(injected: &[ImportedCookie], skipped_app_bound: usize) -> CookieImportV2Result {
-    if injected.is_empty() && skipped_app_bound == 0 {
+fn summarize(
+    injected: &[ImportedCookie],
+    skipped_app_bound: usize,
+    skipped_partitioned: usize,
+    skipped_sink: usize,
+) -> CookieImportV2Result {
+    if injected.is_empty() && skipped_app_bound == 0 && skipped_partitioned == 0 && skipped_sink == 0 {
         return CookieImportV2Result::NoMatchingCookies;
     }
     let domains = injected
@@ -132,6 +145,8 @@ fn summarize(injected: &[ImportedCookie], skipped_app_bound: usize) -> CookieImp
     CookieImportV2Result::Ok {
         injected: injected.len(),
         skipped_app_bound,
+        skipped_partitioned,
+        skipped_sink,
         domains,
     }
 }
@@ -165,7 +180,8 @@ pub async fn browser_cookie_domains(
 async fn inject_embedded(
     app: &tauri::AppHandle,
     cookies: Vec<ImportedCookie>,
-) -> Result<Vec<ImportedCookie>, String> {
+) -> Result<(Vec<ImportedCookie>, usize), String> {
+    let total = cookies.len();
     if app.get_webview(EMBED_LABEL).is_none() {
         return Err("embedded_not_open".into());
     }
@@ -173,22 +189,26 @@ async fn inject_embedded(
     {
         use cognia_browser_cookies::CookieSink;
         let app = app.clone();
-        tokio::task::spawn_blocking(move || {
+        let accepted = tokio::task::spawn_blocking(move || {
             inject_macos::WkWebviewSink::new(app)
                 .inject(&cookies)
                 .map_err(|error| error.code().to_string())
         })
         .await
-        .map_err(|_| "cookie injection worker failed".to_string())?
+        .map_err(|_| "cookie injection worker failed".to_string())??;
+        let skipped = total.saturating_sub(accepted.len());
+        Ok((accepted, skipped))
     }
     #[cfg(not(target_os = "macos"))]
     {
         let webview = app
             .get_webview(EMBED_LABEL)
             .ok_or_else(|| "embedded_not_open".to_string())?;
-        tokio::task::spawn_blocking(move || sinks::inject_with_tauri(&webview, &cookies))
+        let accepted = tokio::task::spawn_blocking(move || sinks::inject_with_tauri(&webview, &cookies))
             .await
-            .map_err(|_| "cookie injection worker failed".to_string())
+            .map_err(|_| "cookie injection worker failed".to_string())?;
+        let skipped = total.saturating_sub(accepted.len());
+        Ok((accepted, skipped))
     }
 }
 
@@ -196,7 +216,7 @@ async fn inject_local(
     app: &tauri::AppHandle,
     session_id: Option<String>,
     cookies: Vec<ImportedCookie>,
-) -> Result<Vec<ImportedCookie>, String> {
+) -> Result<(Vec<ImportedCookie>, usize), String> {
     let session_id = session_id
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| "session_required".to_string())?;
@@ -206,10 +226,55 @@ async fn inject_local(
     });
     let response =
         crate::browser::local::rpc_privileged(app, "browser.cookies.set", payload).await?;
-    let count = sinks::runtime_injected_count(&response, cookies.len());
-    let mut injected = cookies;
-    injected.truncate(count);
-    Ok(injected)
+    Ok(sinks::runtime_accepted_cookies(&response, cookies))
+}
+
+/// Validate target sink availability, session kind (F16: reject UserChrome
+/// before OS presence or reading source cookies!), and embedded single-site
+/// current-page host binding (F7) up front.
+fn validate_import_target(
+    app: &tauri::AppHandle,
+    scope: &CookieScope,
+    sink: CookieSinkKind,
+    session_id: Option<&str>,
+) -> Result<(), String> {
+    match sink {
+        CookieSinkKind::Embedded => {
+            let webview = app
+                .get_webview(EMBED_LABEL)
+                .ok_or_else(|| "embedded_not_open".to_string())?;
+            if let CookieScope::Site { domain } = scope {
+                let target_site = chromium::registrable_domain(domain)
+                    .map_err(|_| ImportError::InvalidDomain.code().to_string())?;
+                let current_host = webview
+                    .url()
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .ok_or_else(|| ImportError::InvalidDomain.code().to_string())?;
+                let current_site = chromium::registrable_domain(&current_host)
+                    .map_err(|_| ImportError::InvalidDomain.code().to_string())?;
+                if !current_host.eq_ignore_ascii_case(domain) && current_site != target_site {
+                    return Err(ImportError::InvalidDomain.code().to_string());
+                }
+            }
+            Ok(())
+        }
+        CookieSinkKind::Local => {
+            let id = session_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| "session_required".to_string())?;
+            if let Some(local_state) = app.try_state::<crate::browser::local::LocalBrowserState>() {
+                if matches!(
+                    local_state.session_kind(id),
+                    Some(cognia_local_browser::bridge::SessionKind::UserChrome)
+                ) {
+                    return Err("browser_feature_unsupported".to_string());
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Whether an import of `scope` into `sink` must first pass OS user presence:
@@ -255,6 +320,10 @@ pub async fn browser_cookie_import_v2(
     session_id: Option<String>,
 ) -> Result<CookieImportV2Result, String> {
     require_main_window(webview.label())?;
+    // F16 + F7: fail closed on invalid/unsupported destination (e.g. UserChrome,
+    // closed embedded browser, or host mismatch) BEFORE OS presence or reading
+    // source browser cookies.
+    validate_import_target(&app, &scope, sink, session_id.as_deref())?;
     if import_needs_presence(&scope, sink) {
         require_presence(presence_reason(&scope)).await?;
     }
@@ -279,15 +348,21 @@ pub async fn browser_cookie_import_v2(
     let CookieBatch {
         cookies,
         skipped_app_bound,
+        skipped_partitioned,
     } = batch;
     if cookies.is_empty() {
-        return Ok(summarize(&[], skipped_app_bound));
+        return Ok(summarize(&[], skipped_app_bound, skipped_partitioned, 0));
     }
-    let injected = match sink {
+    let (injected, skipped_sink) = match sink {
         CookieSinkKind::Embedded => inject_embedded(&app, cookies).await?,
         CookieSinkKind::Local => inject_local(&app, session_id, cookies).await?,
     };
-    Ok(summarize(&injected, skipped_app_bound))
+    Ok(summarize(
+        &injected,
+        skipped_app_bound,
+        skipped_partitioned,
+        skipped_sink,
+    ))
 }
 
 /// The System Settings pane Safari cookie import needs (Privacy & Security
@@ -349,8 +424,10 @@ fn cookie_belongs_to_site(cookie_domain: &str, site: &str) -> bool {
 #[tauri::command]
 pub async fn browser_cookie_clear(
     app: tauri::AppHandle,
+    webview: Webview,
     domain: String,
 ) -> Result<CookieClearResult, String> {
+    require_main_window(webview.label())?;
     let site = chromium::registrable_domain(&domain).map_err(|error| error.to_string())?;
     let webview = app
         .get_webview(EMBED_LABEL)
@@ -359,7 +436,10 @@ pub async fn browser_cookie_clear(
         .url()
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned));
-    if current_host.as_deref() != Some(domain.as_str()) {
+    if !current_host
+        .as_deref()
+        .is_some_and(|host| host.eq_ignore_ascii_case(&domain))
+    {
         return Err(ImportError::InvalidDomain.to_string());
     }
     let matched_site = site.clone();
@@ -418,7 +498,9 @@ fn is_public_site_cookie(cookie_domain: &str) -> bool {
 #[tauri::command]
 pub async fn browser_cookie_clear_all(
     app: tauri::AppHandle,
+    caller_webview: Webview,
 ) -> Result<CookieClearAllResult, String> {
+    require_main_window(caller_webview.label())?;
     let webview = app
         .get_webview(EMBED_LABEL)
         .or_else(|| app.get_webview("main"))
@@ -442,6 +524,9 @@ pub async fn browser_cookie_clear_all(
     })
     .await
     .map_err(|_| "cookie clear worker failed".to_string())??;
+    // F5: also stop Cognia's local Chromium runtime and erase its persistent
+    // profile cookie/session directories so "Clear all data" clears both sinks.
+    crate::browser::local::clear_local_browser_profiles(&app).await?;
     Ok(CookieClearAllResult { removed })
 }
 
@@ -548,7 +633,7 @@ mod tests {
 
     #[test]
     fn summaries_carry_counts_and_sites_never_values() {
-        assert_eq!(summarize(&[], 0), CookieImportV2Result::NoMatchingCookies);
+        assert_eq!(summarize(&[], 0, 0, 0), CookieImportV2Result::NoMatchingCookies);
         let result = summarize(
             &[
                 imported(".github.com"),
@@ -556,6 +641,8 @@ mod tests {
                 imported("x.org"),
             ],
             2,
+            0,
+            0,
         );
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(
@@ -569,7 +656,7 @@ mod tests {
         );
         assert!(!json.to_string().contains("secret-value"));
         assert_eq!(
-            serde_json::to_value(summarize(&[], 4)).unwrap()["skippedAppBound"],
+            serde_json::to_value(summarize(&[], 4, 0, 0)).unwrap()["skippedAppBound"],
             4
         );
     }

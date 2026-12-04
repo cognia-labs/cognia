@@ -60,6 +60,14 @@
       "appBound": "{count, plural, one {# password was} other {# passwords were}} protected by Chrome's App-Bound Encryption and skipped. Export them from Chrome as CSV (Settings → Passwords → Export) and import that file instead.",
       "browserTab": "From a browser",
       "chooseFile": "Choose CSV file…",
+      "conflictPolicies": {
+        "keepExisting": "Keep existing password (recommended)",
+        "overwrite": "Overwrite with imported password"
+      },
+      "conflictPolicy": "If a password already exists",
+      "conflictsKept": "{count, plural, one {# existing password was kept unchanged.} other {# existing passwords were kept unchanged.}}",
+      "csvCleanupHint": "Delete the plain-text CSV file from your disk now that import is complete.",
+      "csvPlaintextNotice": "CSV password exports are unencrypted plain text. Do not share the file, and delete it after importing.",
       "csvTab": "From a CSV file",
       "description": "Passwords are read on this device and written straight into the secure store. They never pass through this window.",
       "errors": "{count, plural, one {# row could not be imported.} other {# rows could not be imported.}}",
@@ -88,7 +96,8 @@
       "run": "Import passwords",
       "source": "Browser",
       "sourceWithReason": "{label} ({reason})",
-      "title": "Import passwords"
+      "title": "Import passwords",
+      "writeFailed": "{count, plural, one {# password could not be written to the secure store.} other {# passwords could not be written to the secure store.}}"
     },
     "lastUsed": "Last used {date}",
     "loadFailed": "Could not load saved passwords.",
@@ -121,18 +130,19 @@
   },
   "savePrompt": {
     "dismiss": "Not now",
+    "expired": "This save prompt expired and was dismissed.",
     "failed": "Could not save the password.",
     "more": "{count, plural, one {# more waiting} other {# more waiting}}",
     "never": "Never for this site",
     "region": "Save password",
     "save": "Save",
-    "saved": "Password saved.",
     "saveDescription": "Save the password for {username} on {origin}?",
     "saveTitle": "Save password?",
+    "saved": "Password saved.",
     "update": "Update",
     "updateDescription": "Update the saved password for {username} on {origin}?",
-    "updated": "Password updated.",
-    "updateTitle": "Update password?"
+    "updateTitle": "Update password?",
+    "updated": "Password updated."
   },
   "extensions": {
     "cancel": "Cancel",
@@ -270,7 +280,8 @@
     "localClearDescription": "Remove {domain}'s cookies from the local Chromium session.",
     "localCleared": "Cleared {domain}'s cookies and reloaded the page.",
     "localNoSession": "Open a local Chromium session to manage its cookies.",
-    "userChromeClear": "This is your own Chrome profile. Manage its cookies in Chrome's settings."
+    "userChromeClear": "This is your own Chrome profile. Manage its cookies in Chrome's settings.",
+    "userChromeImport": "This is your own Chrome profile, which already holds its own sign-ins. Import into the built-in preview or a local Chromium session instead."
   },
   "localContent": {
     "devServers": "Local dev servers",

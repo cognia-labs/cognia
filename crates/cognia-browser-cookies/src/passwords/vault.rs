@@ -22,12 +22,42 @@ pub const PASSWORD_SERVICE: &str = "cognia.browser.passwords";
 pub const METADATA_SERVICE: &str = "cognia.browser.passwords.meta";
 pub const NEVER_SAVE_SERVICE: &str = "cognia.browser.passwords.never";
 
+/// One atomic mutation inside [`VaultBackend::apply_batch`] (F20).
+#[derive(Clone, Copy, Debug)]
+pub enum VaultMutation<'a> {
+    Set {
+        service: &'a str,
+        account: &'a str,
+        value: &'a str,
+    },
+    Delete {
+        service: &'a str,
+        account: &'a str,
+    },
+}
+
 /// Where vault entries are kept. Production uses [`SecretStoreBackend`].
 pub trait VaultBackend: Send + Sync {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, ImportError>;
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), ImportError>;
     fn delete(&self, service: &str, account: &str) -> Result<(), ImportError>;
     fn list_accounts(&self, service: &str) -> Result<Vec<String>, ImportError>;
+
+    /// Apply multiple password/metadata writes or deletes atomically so a
+    /// metadata failure can never leave a half-committed credential (F20).
+    fn apply_batch(&self, mutations: &[VaultMutation<'_>]) -> Result<(), ImportError> {
+        for mutation in mutations {
+            match *mutation {
+                VaultMutation::Set {
+                    service,
+                    account,
+                    value,
+                } => self.set(service, account, value)?,
+                VaultMutation::Delete { service, account } => self.delete(service, account)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The `cognia-secrets` encrypted store.
@@ -59,6 +89,28 @@ impl VaultBackend for SecretStoreBackend {
     fn list_accounts(&self, service: &str) -> Result<Vec<String>, ImportError> {
         cognia_secrets::secret_store::list_accounts(service)
             .map_err(|error| store_error("list", error))
+    }
+
+    fn apply_batch(&self, mutations: &[VaultMutation<'_>]) -> Result<(), ImportError> {
+        let converted: Vec<cognia_secrets::secret_store::SecretMutation<'_>> = mutations
+            .iter()
+            .map(|m| match *m {
+                VaultMutation::Set {
+                    service,
+                    account,
+                    value,
+                } => cognia_secrets::secret_store::SecretMutation::Set {
+                    service,
+                    account,
+                    value,
+                },
+                VaultMutation::Delete { service, account } => {
+                    cognia_secrets::secret_store::SecretMutation::Delete { service, account }
+                }
+            })
+            .collect();
+        cognia_secrets::secret_store::apply_batch(&converted)
+            .map_err(|error| store_error("batch", error))
     }
 }
 
@@ -133,11 +185,29 @@ impl SaveOutcome {
     }
 }
 
+/// How password import handles an entry whose `(origin, realm, username)`
+/// already exists with a different password or note (F6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportConflictPolicy {
+    /// Keep existing vault passwords untouched (default, safe non-destructive).
+    #[default]
+    KeepExisting,
+    /// Overwrite existing vault entries when the imported value differs.
+    Overwrite,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ImportTally {
     pub imported: usize,
     pub updated: usize,
     pub skipped: usize,
+    /// Existing entries preserved because of `ImportConflictPolicy::KeepExisting` (F6).
+    pub conflicts_skipped: usize,
+    /// Entries rejected because of invalid origin/format.
+    pub invalid: usize,
+    /// Entries that failed to persist into the secret store (F6: distinct from skipped).
+    pub failed: usize,
 }
 
 pub fn now_ms() -> i64 {
@@ -275,8 +345,20 @@ impl<B: VaultBackend> Vault<B> {
     }
 
     /// Save a credential, updating the one with the same origin, realm and
-    /// username if it exists.
+    /// username if it exists. Password and metadata are written in one atomic
+    /// batch (F20).
     pub fn save(&self, credential: NewCredential, now: i64) -> Result<SaveOutcome, ImportError> {
+        self.save_with_policy(credential, now, ImportConflictPolicy::Overwrite)
+    }
+
+    /// Save a credential using an explicit conflict policy (F6) and atomic
+    /// password+metadata commit (F20).
+    pub fn save_with_policy(
+        &self,
+        credential: NewCredential,
+        now: i64,
+        policy: ImportConflictPolicy,
+    ) -> Result<SaveOutcome, ImportError> {
         let origin = normalize_origin(&credential.origin).ok_or(ImportError::InvalidDomain)?;
         if credential.password.is_empty() {
             return Err(ImportError::InvalidFormat);
@@ -296,15 +378,29 @@ impl<B: VaultBackend> Vault<B> {
             if same_password && !note_changes {
                 return Ok(SaveOutcome::Unchanged(existing));
             }
-            if !same_password {
-                self.backend
-                    .set(PASSWORD_SERVICE, &existing.id, credential.password.expose())?;
+            if policy == ImportConflictPolicy::KeepExisting {
+                return Err(ImportError::CredentialExists);
             }
             if note_changes {
                 existing.note = note;
             }
             existing.updated_at = now;
-            self.write_meta(&existing)?;
+            let meta_json =
+                serde_json::to_string(&existing).map_err(|_| ImportError::InvalidFormat)?;
+            let mut batch = Vec::with_capacity(2);
+            if !same_password {
+                batch.push(VaultMutation::Set {
+                    service: PASSWORD_SERVICE,
+                    account: &existing.id,
+                    value: credential.password.expose(),
+                });
+            }
+            batch.push(VaultMutation::Set {
+                service: METADATA_SERVICE,
+                account: &existing.id,
+                value: &meta_json,
+            });
+            self.backend.apply_batch(&batch)?;
             return Ok(SaveOutcome::Updated(existing));
         }
         let meta = CredentialMeta {
@@ -318,12 +414,19 @@ impl<B: VaultBackend> Vault<B> {
             last_used_at: credential.last_used_at,
             note,
         };
-        self.backend
-            .set(PASSWORD_SERVICE, &meta.id, credential.password.expose())?;
-        if let Err(error) = self.write_meta(&meta) {
-            let _ = self.backend.delete(PASSWORD_SERVICE, &meta.id);
-            return Err(error);
-        }
+        let meta_json = serde_json::to_string(&meta).map_err(|_| ImportError::InvalidFormat)?;
+        self.backend.apply_batch(&[
+            VaultMutation::Set {
+                service: PASSWORD_SERVICE,
+                account: &meta.id,
+                value: credential.password.expose(),
+            },
+            VaultMutation::Set {
+                service: METADATA_SERVICE,
+                account: &meta.id,
+                value: &meta_json,
+            },
+        ])?;
         Ok(SaveOutcome::Created(meta))
     }
 
@@ -346,25 +449,50 @@ impl<B: VaultBackend> Vault<B> {
                 meta.username = username;
             }
         }
-        if let Some(password) = patch.password {
-            if password.is_empty() {
-                return Err(ImportError::InvalidFormat);
+        let new_password = match patch.password {
+            Some(password) => {
+                if password.is_empty() {
+                    return Err(ImportError::InvalidFormat);
+                }
+                Some(password)
             }
-            self.backend.set(PASSWORD_SERVICE, id, password.expose())?;
-        }
+            None => None,
+        };
         if let Some(note) = patch.note {
             meta.note = clean_note(Some(note));
         }
         meta.updated_at = now;
-        self.write_meta(&meta)?;
+        let meta_json = serde_json::to_string(&meta).map_err(|_| ImportError::InvalidFormat)?;
+        let mut batch = Vec::with_capacity(2);
+        if let Some(ref password) = new_password {
+            batch.push(VaultMutation::Set {
+                service: PASSWORD_SERVICE,
+                account: id,
+                value: password.expose(),
+            });
+        }
+        batch.push(VaultMutation::Set {
+            service: METADATA_SERVICE,
+            account: id,
+            value: &meta_json,
+        });
+        self.backend.apply_batch(&batch)?;
         Ok(meta)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), ImportError> {
         let _guard = self.lock();
         self.require(id)?;
-        self.backend.delete(PASSWORD_SERVICE, id)?;
-        self.backend.delete(METADATA_SERVICE, id)
+        self.backend.apply_batch(&[
+            VaultMutation::Delete {
+                service: PASSWORD_SERVICE,
+                account: id,
+            },
+            VaultMutation::Delete {
+                service: METADATA_SERVICE,
+                account: id,
+            },
+        ])
     }
 
     pub fn mark_used(&self, id: &str, now: i64) -> Result<CredentialMeta, ImportError> {
@@ -390,23 +518,46 @@ impl<B: VaultBackend> Vault<B> {
         Ok(matching)
     }
 
-    /// Save every imported credential, counting new, updated and unchanged
-    /// (or invalid) ones.
+    /// Save every imported credential with explicit conflict handling and
+    /// distinct tallies for unchanged, conflicts skipped, invalid rows, and
+    /// secret-store write failures (F6).
+    pub fn import_with_policy(
+        &self,
+        credentials: Vec<ImportedCredential>,
+        source: &str,
+        now: i64,
+        policy: ImportConflictPolicy,
+    ) -> ImportTally {
+        let mut tally = ImportTally::default();
+        for credential in credentials {
+            match self.save_with_policy(NewCredential::from_imported(credential, source), now, policy) {
+                Ok(SaveOutcome::Created(_)) => tally.imported += 1,
+                Ok(SaveOutcome::Updated(_)) => tally.updated += 1,
+                Ok(SaveOutcome::Unchanged(_)) => tally.skipped += 1,
+                Err(ImportError::CredentialExists) => {
+                    tally.conflicts_skipped += 1;
+                    tally.skipped += 1;
+                }
+                Err(ImportError::InvalidDomain | ImportError::InvalidFormat) => {
+                    tally.invalid += 1;
+                    tally.skipped += 1;
+                }
+                Err(_) => {
+                    tally.failed += 1;
+                }
+            }
+        }
+        tally
+    }
+
+    /// Save every imported credential, overwriting conflicts.
     pub fn import(
         &self,
         credentials: Vec<ImportedCredential>,
         source: &str,
         now: i64,
     ) -> ImportTally {
-        let mut tally = ImportTally::default();
-        for credential in credentials {
-            match self.save(NewCredential::from_imported(credential, source), now) {
-                Ok(SaveOutcome::Created(_)) => tally.imported += 1,
-                Ok(SaveOutcome::Updated(_)) => tally.updated += 1,
-                Ok(SaveOutcome::Unchanged(_)) | Err(_) => tally.skipped += 1,
-            }
-        }
-        tally
+        self.import_with_policy(credentials, source, now, ImportConflictPolicy::Overwrite)
     }
 
     /// Every credential as a Chrome-format CSV
@@ -500,6 +651,7 @@ pub(crate) mod test_support {
     pub struct MemoryBackend {
         pub entries: Mutex<BTreeMap<(String, String), String>>,
         pub fail_meta_writes: std::sync::atomic::AtomicBool,
+        pub fail_meta_deletes: std::sync::atomic::AtomicBool,
     }
 
     impl VaultBackend for MemoryBackend {
@@ -544,6 +696,46 @@ pub(crate) mod test_support {
                 .filter(|(entry_service, _)| entry_service == service)
                 .map(|(_, account)| account.clone())
                 .collect())
+        }
+
+        fn apply_batch(&self, mutations: &[VaultMutation<'_>]) -> Result<(), ImportError> {
+            for mutation in mutations {
+                match *mutation {
+                    VaultMutation::Set { service, .. }
+                        if service == METADATA_SERVICE
+                            && self
+                                .fail_meta_writes
+                                .load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        return Err(ImportError::SecretStore);
+                    }
+                    VaultMutation::Delete { service, .. }
+                        if service == METADATA_SERVICE
+                            && self
+                                .fail_meta_deletes
+                                .load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        return Err(ImportError::SecretStore);
+                    }
+                    _ => {}
+                }
+            }
+            let mut entries = self.entries.lock().unwrap();
+            for mutation in mutations {
+                match *mutation {
+                    VaultMutation::Set {
+                        service,
+                        account,
+                        value,
+                    } => {
+                        entries.insert((service.to_owned(), account.to_owned()), value.to_owned());
+                    }
+                    VaultMutation::Delete { service, account } => {
+                        entries.remove(&(service.to_owned(), account.to_owned()));
+                    }
+                }
+            }
+            Ok(())
         }
     }
 }
@@ -833,7 +1025,10 @@ mod tests {
             ImportTally {
                 imported: 1,
                 updated: 1,
-                skipped: 2
+                skipped: 2,
+                conflicts_skipped: 0,
+                invalid: 1,
+                failed: 0,
             }
         );
         let c = vault
@@ -914,5 +1109,149 @@ mod tests {
             .any(|entry| entry.id == meta.id));
         vault.delete(&meta.id).unwrap();
         assert_eq!(vault.get(&meta.id).unwrap(), None);
+    }
+
+    #[test]
+    fn failed_update_and_delete_leave_no_half_committed_state_f20() {
+        let vault = Vault::new(MemoryBackend::default());
+        let created = vault
+            .save(
+                NewCredential {
+                    origin: "https://example.com".into(),
+                    realm: None,
+                    username: "alice".into(),
+                    password: SecretString::from("original-pass".to_string()),
+                    source: "manual".into(),
+                    note: None,
+                    created_at: None,
+                    last_used_at: None,
+                },
+                100,
+            )
+            .unwrap()
+            .into_meta();
+
+        vault
+            .backend
+            .fail_meta_writes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(
+            vault.update(
+                &created.id,
+                CredentialPatch {
+                    username: Some("alice-renamed".into()),
+                    password: Some(SecretString::from("new-pass".to_string())),
+                    note: None,
+                },
+                200,
+            ),
+            Err(ImportError::SecretStore)
+        );
+        assert_eq!(vault.password(&created.id).unwrap().expose(), "original-pass");
+        assert_eq!(vault.list().unwrap()[0].username, "alice");
+
+        assert_eq!(
+            vault.save(
+                NewCredential {
+                    origin: "https://example.com".into(),
+                    realm: None,
+                    username: "alice".into(),
+                    password: SecretString::from("imported-new-pass".to_string()),
+                    source: "chrome".into(),
+                    note: None,
+                    created_at: None,
+                    last_used_at: None,
+                },
+                300,
+            ),
+            Err(ImportError::SecretStore)
+        );
+        assert_eq!(vault.password(&created.id).unwrap().expose(), "original-pass");
+
+        vault
+            .backend
+            .fail_meta_writes
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        vault
+            .backend
+            .fail_meta_deletes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(vault.delete(&created.id), Err(ImportError::SecretStore));
+        assert_eq!(vault.password(&created.id).unwrap().expose(), "original-pass");
+        assert_eq!(vault.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_with_policy_preserves_conflicts_by_default_and_separates_write_failures_f6() {
+        let vault = Vault::new(MemoryBackend::default());
+        let saved = vault
+            .save(
+                NewCredential {
+                    origin: "https://example.com".into(),
+                    realm: None,
+                    username: "alice".into(),
+                    password: SecretString::from("keep-me".to_string()),
+                    source: "manual".into(),
+                    note: None,
+                    created_at: None,
+                    last_used_at: None,
+                },
+                100,
+            )
+            .unwrap()
+            .into_meta();
+
+        let tally = vault.import_with_policy(
+            vec![
+                ImportedCredential {
+                    origin: "https://example.com".into(),
+                    realm: None,
+                    username: "alice".into(),
+                    password: SecretString::from("different-pass".to_string()),
+                    created_at: None,
+                    last_used_at: None,
+                    note: None,
+                },
+                ImportedCredential {
+                    origin: "https://other.example".into(),
+                    realm: None,
+                    username: "bob".into(),
+                    password: SecretString::from("bob-pass".to_string()),
+                    created_at: None,
+                    last_used_at: None,
+                    note: None,
+                },
+            ],
+            "csv",
+            200,
+            ImportConflictPolicy::KeepExisting,
+        );
+        assert_eq!(tally.imported, 1);
+        assert_eq!(tally.updated, 0);
+        assert_eq!(tally.conflicts_skipped, 1);
+        assert_eq!(tally.failed, 0);
+        assert_eq!(vault.password(&saved.id).unwrap().expose(), "keep-me");
+
+        vault
+            .backend
+            .fail_meta_writes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let fail_tally = vault.import_with_policy(
+            vec![ImportedCredential {
+                origin: "https://fail.example".into(),
+                realm: None,
+                username: "carol".into(),
+                password: SecretString::from("carol-pass".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            }],
+            "csv",
+            300,
+            ImportConflictPolicy::KeepExisting,
+        );
+        assert_eq!(fail_tally.failed, 1);
+        assert_eq!(fail_tally.skipped, 0);
     }
 }

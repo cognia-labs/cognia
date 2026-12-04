@@ -126,7 +126,18 @@ impl PasswordVaultState {
         id
     }
 
-    fn take(&self, id: &str) -> Option<PendingSave> {
+    fn peek(&self, id: &str) -> Option<PendingSave> {
+        let mut pending = lock_pending(&self.inner);
+        prune(&mut pending, Instant::now());
+        pending.get(id).map(|entry| PendingSave {
+            origin: entry.origin.clone(),
+            username: entry.username.clone(),
+            password: SecretString::from(entry.password.expose().to_string()),
+            created: entry.created,
+        })
+    }
+
+    fn remove(&self, id: &str) -> Option<PendingSave> {
         let mut pending = lock_pending(&self.inner);
         prune(&mut pending, Instant::now());
         pending.remove(id)
@@ -190,6 +201,8 @@ pub struct PasswordImportResult {
     imported: usize,
     updated: usize,
     skipped: usize,
+    conflicts_skipped: usize,
+    failed: usize,
     skipped_app_bound: usize,
     errors: Vec<String>,
 }
@@ -313,8 +326,12 @@ pub async fn browser_password_import_browser(
     state: State<'_, PasswordVaultState>,
     browser: Browser,
     profile: String,
+    conflict_policy: Option<cognia_browser_cookies::passwords::vault::ImportConflictPolicy>,
 ) -> Result<PasswordImportResult, String> {
     require_main_window(webview.label())?;
+    // F7: require OS user presence before importing saved passwords from another browser profile.
+    require_presence("import saved passwords from another browser").await?;
+    let policy = conflict_policy.unwrap_or_default();
     let inner = state.inner.clone();
     blocking(move || {
         let keychain = host_keychain();
@@ -337,11 +354,13 @@ pub async fn browser_password_import_browser(
         };
         let tally = inner
             .vault
-            .import(batch.credentials, browser.id(), now_ms());
+            .import_with_policy(batch.credentials, browser.id(), now_ms(), policy);
         Ok(PasswordImportResult {
             imported: tally.imported,
             updated: tally.updated,
             skipped: tally.skipped + batch.skipped,
+            conflicts_skipped: tally.conflicts_skipped,
+            failed: tally.failed,
             skipped_app_bound: batch.skipped_app_bound,
             errors: batch.errors,
         })
@@ -368,8 +387,10 @@ pub async fn browser_password_import_csv(
     state: State<'_, PasswordVaultState>,
     path: String,
     format: Option<CsvFormat>,
+    conflict_policy: Option<cognia_browser_cookies::passwords::vault::ImportConflictPolicy>,
 ) -> Result<PasswordImportResult, String> {
     require_main_window(webview.label())?;
+    let policy = conflict_policy.unwrap_or_default();
     let inner = state.inner.clone();
     blocking(move || {
         let metadata = std::fs::metadata(&path).map_err(|_| "file_unreadable".to_string())?;
@@ -385,11 +406,13 @@ pub async fn browser_password_import_csv(
         let batch = import_csv(text, format).map_err(code)?;
         let tally = inner
             .vault
-            .import(batch.credentials, &csv_source(format), now_ms());
+            .import_with_policy(batch.credentials, &csv_source(format), now_ms(), policy);
         Ok(PasswordImportResult {
             imported: tally.imported,
             updated: tally.updated,
             skipped: tally.skipped + batch.skipped,
+            conflicts_skipped: tally.conflicts_skipped,
+            failed: tally.failed,
             skipped_app_bound: 0,
             errors: batch.errors,
         })
@@ -707,11 +730,17 @@ pub async fn browser_password_pending_resolve(
     action: PendingAction,
 ) -> Result<Option<CredentialMeta>, String> {
     require_main_window(webview.label())?;
-    let Some(pending) = state.take(&pending_id) else {
+    if action == PendingAction::Dismiss {
+        let _ = state.remove(&pending_id);
+        return Ok(None);
+    }
+    let Some(pending) = state.peek(&pending_id) else {
         return Err("pending_not_found".into());
     };
     let inner = state.inner.clone();
-    blocking(move || resolve_pending(&inner.vault, pending, action)).await
+    let result = blocking(move || resolve_pending(&inner.vault, pending, action)).await?;
+    let _ = state.remove(&pending_id);
+    Ok(result)
 }
 
 fn resolve_pending(
@@ -929,7 +958,10 @@ pub async fn browser_credential_fill(
             let script = embedded_fill_script(&meta.username, password.expose(), &expected_origin)?;
             let result = crate::browser::embedded::eval_json_in_embedded(&app, &script).await;
             drop(script);
-            fill_outcome(&result?)
+            match result {
+                Ok(value) => fill_outcome(&value),
+                Err(_) => Err("fill_failed"),
+            }
         }
         FillTarget::Local => {
             let payload = local_fill_payload(
@@ -941,8 +973,11 @@ pub async fn browser_credential_fill(
             );
             let response =
                 crate::browser::local::rpc_privileged(&app, "browser.credential.fill", payload)
-                    .await?;
-            fill_outcome(&response)
+                    .await;
+            match response {
+                Ok(value) => fill_outcome(&value),
+                Err(_) => Err("fill_failed"),
+            }
         }
     };
     drop(password);
@@ -1105,9 +1140,9 @@ mod tests {
         let state = PasswordVaultState::default();
         let id = state.stash("https://a.com".into(), "me".into(), "pw".into());
         assert_eq!(id.len(), 32);
-        let taken = state.take(&id).unwrap();
+        let taken = state.remove(&id).unwrap();
         assert_eq!(taken.password.expose(), "pw");
-        assert!(state.take(&id).is_none());
+        assert!(state.remove(&id).is_none());
 
         let mut pending = HashMap::new();
         let old = Instant::now()
@@ -1204,7 +1239,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap(),
-            serde_json::json!({ "imported": 1, "updated": 0, "skipped": 0, "skippedAppBound": 2, "errors": [] })
+            serde_json::json!({ "imported": 1, "updated": 0, "skipped": 0, "conflictsSkipped": 0, "failed": 0, "skippedAppBound": 2, "errors": [] })
         );
         assert_eq!(
             serde_json::to_value(PendingSaveInfo {

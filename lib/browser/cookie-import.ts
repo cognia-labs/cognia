@@ -70,7 +70,14 @@ export type CookieImportScope =
 export type CookieImportSink = "embedded" | "local"
 
 export type CookieImportV2Result =
-  | { kind: "ok"; injected: number; skippedAppBound: number; domains: string[] }
+  | {
+      kind: "ok"
+      injected: number
+      skippedAppBound: number
+      skippedPartitioned?: number
+      skippedSink?: number
+      domains: string[]
+    }
   | { kind: "permission_denied" }
   | { kind: "full_disk_access_required" }
   | { kind: "no_profile" }

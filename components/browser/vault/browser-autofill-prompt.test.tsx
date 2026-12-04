@@ -192,3 +192,42 @@ it.each([
   expect(localBrowser.rpc).not.toHaveBeenCalled()
   expect(screen.queryByRole("region")).toBeNull()
 })
+
+it("drops a stale prompt immediately when switching to another tab on the same URL (F30)", async () => {
+  ;(localBrowser.rpc as jest.Mock).mockResolvedValueOnce({ forms: [{ id: "f1" }] })
+  ;(matchCredentials as jest.Mock).mockResolvedValue([
+    {
+      id: "cred-1",
+      origin: "https://github.com",
+      realm: null,
+      username: "octocat",
+      source: "saved",
+      createdAt: 1,
+      updatedAt: 1,
+      lastUsedAt: null,
+      note: null,
+    },
+  ])
+
+  const { rerender } = render(
+    <BrowserAutofillPrompt
+      backend="local-chromium"
+      sessionId="s1"
+      pageId="page-1"
+      url="https://github.com/login"
+    />
+  )
+  await advance(400)
+  expect(screen.getByRole("region")).toBeInTheDocument()
+
+  ;(localBrowser.rpc as jest.Mock).mockResolvedValue({ forms: [] })
+  rerender(
+    <BrowserAutofillPrompt
+      backend="local-chromium"
+      sessionId="s1"
+      pageId="page-2"
+      url="https://github.com/login"
+    />
+  )
+  expect(screen.queryByRole("region")).toBeNull()
+})

@@ -172,6 +172,13 @@ impl LocalBrowserState {
         self.sessions.lock().drain().collect()
     }
 
+    pub(crate) fn session_kind(&self, session_id: &str) -> Option<bridge::SessionKind> {
+        self.sessions
+            .lock()
+            .get(session_id)
+            .map(|session| session.kind)
+    }
+
     fn record_destroy_hook(&self, window_label: &str) -> bool {
         self.destroy_hooked_windows
             .lock()
@@ -997,6 +1004,28 @@ pub async fn browser_local_start(
 ) -> Result<LocalBrowserStatus, String> {
     ensure_started(&app, state.inner()).await?;
     Ok(status(&app, state.inner()))
+}
+
+/// Stop any running local Chromium runtime and wipe Cognia's persistent
+/// local browser profile directories (`<app_data>/browser/profiles`) so
+/// "Clear all data" never leaves local Chromium sign-ins behind (F5). Leaves
+/// the Chromium binary and the user's real Chrome profile untouched.
+pub(crate) async fn clear_local_browser_profiles(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<LocalBrowserState>() {
+        stop_runtime(app, state.inner()).await;
+    }
+    let root = browser_root(app)?;
+    let profiles_dir = root.join("profiles");
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if !profiles_dir.exists() {
+            return Ok(());
+        }
+        std::fs::remove_dir_all(&profiles_dir)
+            .map_err(|error| format!("local browser profiles could not be removed: {error}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "local browser clear worker failed".to_string())?
 }
 
 #[tauri::command]

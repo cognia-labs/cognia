@@ -25,6 +25,8 @@ use crate::{chromium, firefox, safari, ImportError, ImportedCookie};
 pub struct CookieBatch {
     pub cookies: Vec<ImportedCookie>,
     pub skipped_app_bound: usize,
+    /// Partitioned (CHIPS) or non-default browser container cookies excluded from import (F7).
+    pub skipped_partitioned: usize,
 }
 
 impl fmt::Debug for CookieBatch {
@@ -32,6 +34,7 @@ impl fmt::Debug for CookieBatch {
         f.debug_struct("CookieBatch")
             .field("cookies", &self.cookies.len())
             .field("skipped_app_bound", &self.skipped_app_bound)
+            .field("skipped_partitioned", &self.skipped_partitioned)
             .finish()
     }
 }
@@ -458,7 +461,7 @@ mod tests {
         assert_eq!(secrets.calls.borrow().as_slice(), ["dpapi"]);
         assert_eq!(
             format!("{batch:?}"),
-            "CookieBatch { cookies: 1, skipped_app_bound: 1 }"
+            "CookieBatch { cookies: 1, skipped_app_bound: 1, skipped_partitioned: 0 }"
         );
     }
 

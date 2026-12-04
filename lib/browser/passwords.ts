@@ -21,10 +21,14 @@ export type PasswordSource = {
   reason: string | null
 }
 
+export type PasswordImportConflictPolicy = "keep_existing" | "overwrite"
+
 export type PasswordImportResult = {
   imported: number
   updated: number
   skipped: number
+  conflictsSkipped?: number
+  failed?: number
   skippedAppBound: number
   /** Machine-readable codes, e.g. `primary_password_set`. */
   errors: string[]
@@ -118,18 +122,25 @@ export function listPasswordSources(): Promise<PasswordSource[]> {
 
 export function importPasswordsFromBrowser(
   browser: string,
-  profile: string
+  profile: string,
+  conflictPolicy?: PasswordImportConflictPolicy
 ): Promise<PasswordImportResult> {
-  return call<PasswordImportResult>("browser_password_import_browser", { browser, profile })
+  return call<PasswordImportResult>("browser_password_import_browser", {
+    browser,
+    profile,
+    ...(conflictPolicy ? { conflictPolicy } : {}),
+  })
 }
 
 export function importPasswordsFromCsv(
   path: string,
-  format?: PasswordCsvFormat
+  format?: PasswordCsvFormat,
+  conflictPolicy?: PasswordImportConflictPolicy
 ): Promise<PasswordImportResult> {
   return call<PasswordImportResult>("browser_password_import_csv", {
     path,
     format: format ?? null,
+    ...(conflictPolicy ? { conflictPolicy } : {}),
   })
 }
 

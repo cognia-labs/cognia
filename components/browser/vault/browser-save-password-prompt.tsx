@@ -132,13 +132,23 @@ export function BrowserSavePasswordPrompt({
   const resolve = async (action: SaveAction) => {
     if (busy) return
     setBusy(true)
+    const pendingId = current.pendingId
+    const dequeue = () =>
+      replaceQueue(queueRef.current.filter((item) => item.pendingId !== pendingId))
     try {
-      await resolvePendingSave(current.pendingId, action)
+      await resolvePendingSave(pendingId, action)
       if (action === "save") toast.success(t("saved"))
       if (action === "update") toast.success(t("updated"))
-      replaceQueue(queueRef.current.filter((item) => item.pendingId !== current.pendingId))
-    } catch {
-      toast.error(t("failed"))
+      dequeue()
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      const isTerminal = action === "dismiss" || /pending_not_found|expired/i.test(msg)
+      if (isTerminal) {
+        dequeue()
+        if (action !== "dismiss") toast.error(t("expired"))
+      } else {
+        toast.error(t("failed"))
+      }
     } finally {
       setBusy(false)
     }

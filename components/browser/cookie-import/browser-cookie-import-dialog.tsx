@@ -54,7 +54,7 @@ const FULL_DISK_ACCESS = "full_disk_access_required"
  */
 export function cookieSinkFor(backend: BrowserBackend): Sink | null {
   if (backend === "embedded") return "embedded"
-  if (backend === "local-chromium" || backend === "user-chrome") return "local"
+  if (backend === "local-chromium") return "local"
   return null
 }
 

@@ -83,7 +83,7 @@ it("picks the first usable browser, labels unavailable ones, and imports", async
   await selectOption(profile, "Profile 1")
   await user.click(screen.getByRole("button", { name: copy.run }))
   await waitFor(() =>
-    expect(importPasswordsFromBrowser).toHaveBeenCalledWith("chrome", "Profile 1")
+    expect(importPasswordsFromBrowser).toHaveBeenCalledWith("chrome", "Profile 1", "keep_existing")
   )
   const result = await screen.findByTestId("password-import-result")
   expect(result).toHaveTextContent("Imported 5, updated 1, skipped 2.")
@@ -107,7 +107,7 @@ it("explains a Firefox primary password and counts other row errors", async () =
   const result = await screen.findByTestId("password-import-result")
   expect(result).toHaveTextContent(copy.primaryPasswordSet)
   expect(result).toHaveTextContent(/^.*1 row/)
-  expect(importPasswordsFromBrowser).toHaveBeenCalledWith("firefox", "abc.default")
+  expect(importPasswordsFromBrowser).toHaveBeenCalledWith("firefox", "abc.default", "keep_existing")
 })
 
 it("says when no browser has passwords", async () => {
@@ -151,7 +151,7 @@ it("imports a CSV file with the chosen format, or auto-detects", async () => {
   await selectOption(format, "bitwarden")
   await user.click(screen.getByRole("button", { name: copy.chooseFile }))
   await waitFor(() =>
-    expect(importPasswordsFromCsv).toHaveBeenCalledWith("/tmp/bw.csv", "bitwarden")
+    expect(importPasswordsFromCsv).toHaveBeenCalledWith("/tmp/bw.csv", "bitwarden", "keep_existing")
   )
   expect(openDialog).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -165,7 +165,11 @@ it("imports a CSV file with the chosen format, or auto-detects", async () => {
   await selectOption(format, "auto")
   await user.click(screen.getByRole("button", { name: copy.chooseFile }))
   await waitFor(() =>
-    expect(importPasswordsFromCsv).toHaveBeenLastCalledWith("/tmp/any.csv", undefined)
+    expect(importPasswordsFromCsv).toHaveBeenLastCalledWith(
+      "/tmp/any.csv",
+      undefined,
+      "keep_existing"
+    )
   )
 })
 
@@ -178,4 +182,26 @@ it("does nothing when the CSV picker is cancelled", async () => {
   await waitFor(() => expect(openDialog).toHaveBeenCalled())
   expect(importPasswordsFromCsv).not.toHaveBeenCalled()
   expect(screen.queryByRole("alert")).toBeNull()
+})
+
+it("shows conflict-kept, write-failed counts and CSV plaintext cleanup guidance (F6)", async () => {
+  const user = userEvent.setup()
+  ;(openDialog as jest.Mock).mockResolvedValueOnce("/tmp/export.csv")
+  ;(importPasswordsFromCsv as jest.Mock).mockResolvedValueOnce({
+    imported: 1,
+    updated: 0,
+    skipped: 1,
+    conflictsSkipped: 1,
+    failed: 2,
+    skippedAppBound: 0,
+    errors: [],
+  })
+  renderDialog()
+  await user.click(screen.getByRole("tab", { name: copy.csvTab }))
+  expect(screen.getByRole("note")).toHaveTextContent(/plain text/i)
+  await user.click(screen.getByRole("button", { name: copy.chooseFile }))
+  const result = await screen.findByTestId("password-import-result")
+  expect(result).toHaveTextContent(/1 existing password.*kept unchanged/i)
+  expect(result).toHaveTextContent(/2 passwords could not be written/i)
+  expect(screen.getByText(/delete the plain-text csv/i)).toBeInTheDocument()
 })

@@ -146,11 +146,26 @@ pub fn read_cookie_database(
     } else {
         "''"
     };
-    let partition_filter = if columns.contains("top_frame_site_key") {
+    let has_partition_col = columns.contains("top_frame_site_key");
+    let partition_filter = if has_partition_col {
         " WHERE COALESCE(top_frame_site_key, '') = ''"
     } else {
         ""
     };
+    let mut skipped_partitioned = 0_usize;
+    if has_partition_col {
+        if let Ok(mut part_stmt) = connection
+            .prepare("SELECT host_key FROM cookies WHERE COALESCE(top_frame_site_key, '') != ''")
+        {
+            if let Ok(part_rows) = part_stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for host in part_rows.filter_map(Result::ok) {
+                    if filter.admits(&host) {
+                        skipped_partitioned += 1;
+                    }
+                }
+            }
+        }
+    }
     let mut statement = connection
         .prepare(&format!(
             "SELECT host_key,name,encrypted_value,path,expires_utc,is_secure,is_httponly,samesite,{value_column} \
@@ -173,7 +188,10 @@ pub fn read_cookie_database(
         })
         .map_err(|_| ImportError::Database)?;
 
-    let mut batch = CookieBatch::default();
+    let mut batch = CookieBatch {
+        skipped_partitioned,
+        ..CookieBatch::default()
+    };
     for row in rows {
         let Ok((
             host_key,
