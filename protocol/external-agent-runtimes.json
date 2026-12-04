@@ -874,7 +874,7 @@
         "parser": "semver-anywhere",
         "timeoutMs": 10000
       },
-      "supportedRange": ">=0.33.0 <0.34.0",
+      "supportedRange": ">=0.33.0 <0.38.0",
       "certifiedVersions": [],
       "distributions": [],
       "sandbox": {

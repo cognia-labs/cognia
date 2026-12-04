@@ -60,7 +60,12 @@ export const openClaudeManifest: AgentIntegrationManifest = Object.freeze({
       systemCommand: "openclaude",
       launchArgs: [],
       versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
-      supportedRange: ">=0.33.0 <0.34.0",
+      // The adapter's whole surface (14 CLI flags and the stream-json control
+      // subtypes initialize, interrupt, set_model, set_permission_mode,
+      // can_use_tool) is unchanged from v0.33.0 through v0.37.0
+      // (src/main.tsx, src/cli/print.ts, src/cli/structuredIO.ts at both tags).
+      // Uncertified: a version in range still asks for consent once.
+      supportedRange: ">=0.33.0 <0.38.0",
       certifiedVersions: [],
       distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
