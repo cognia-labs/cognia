@@ -1,4 +1,5 @@
 import {
+  bareSpritesheetManifest,
   MAX_SPRITE_V2_ATLAS_BYTES,
   SPRITE_V1_ATLAS_HEIGHT,
   SPRITE_V2_ATLAS_HEIGHT,
@@ -262,5 +263,66 @@ describe("validateSpriteV2Import", () => {
         readImageDimensions: readValidDimensions,
       })
     ).rejects.toMatchObject({ code: "too-large" })
+  })
+})
+
+describe("bareSpritesheetManifest", () => {
+  const base = {
+    mimeType: "image/webp",
+    existingIds: [] as string[],
+    fallbackName: "Imported pet",
+    description: "Imported from a sprite sheet.",
+  }
+
+  it("names a lone sheet after its file and reads it as a v1 pet (F36)", () => {
+    expect(bareSpritesheetManifest({ ...base, fileName: "My_Clay Fox.webp" })).toEqual({
+      id: "my-clay-fox",
+      displayName: "My Clay Fox",
+      description: "Imported from a sprite sheet.",
+      spriteVersionNumber: 1,
+      spritesheetPath: "spritesheet.webp",
+    })
+    expect(
+      bareSpritesheetManifest({ ...base, fileName: "pet.png", mimeType: "image/png" })
+        .spritesheetPath
+    ).toBe("spritesheet.png")
+  })
+
+  it("never collides with an installed id and falls back for an unusable name", () => {
+    expect(
+      bareSpritesheetManifest({ ...base, fileName: "momo.webp", existingIds: ["momo", "momo-2"] })
+        .id
+    ).toBe("momo-3")
+    expect(bareSpritesheetManifest({ ...base, fileName: "宠物.webp" })).toMatchObject({
+      id: "pet",
+      displayName: "宠物",
+    })
+    expect(bareSpritesheetManifest({ ...base, fileName: "---.webp" })).toMatchObject({
+      id: "pet",
+      displayName: "Imported pet",
+    })
+  })
+
+  it("installs only through the v1 size check", async () => {
+    const sheet = new Blob(["sheet"], { type: "image/webp" })
+    const manifest = bareSpritesheetManifest({ ...base, fileName: "pebble.webp" })
+    await expect(
+      validateSpriteV2Import({
+        manifest,
+        spritesheet: sheet,
+        readImageDimensions: async () => ({
+          width: SPRITE_V2_ATLAS_WIDTH,
+          height: SPRITE_V1_ATLAS_HEIGHT,
+        }),
+      })
+    ).resolves.toMatchObject({ id: "pebble", spriteVersionNumber: 1 })
+    // A lone 1536x2288 sheet is a v2 export missing its manifest, not a v1 pet.
+    await expect(
+      validateSpriteV2Import({
+        manifest,
+        spritesheet: sheet,
+        readImageDimensions: readValidDimensions,
+      })
+    ).rejects.toMatchObject({ code: "bad-dimensions" })
   })
 })

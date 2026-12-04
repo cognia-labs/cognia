@@ -352,13 +352,16 @@
       "badDimensions": "精灵图与 pet.json 声明的版本不符。v1 宠物（未写 spriteVersionNumber 或为 1）需要 1536×1872 图集，v2 宠物（spriteVersionNumber 为 2）需要 1536×2288。",
       "badFormat": "精灵图必须是非空的 PNG 或 WebP，且与清单中的路径一致。",
       "badManifest": "pet.json 清单无效。请检查其 id、名称、描述、版本（1、2 或不写）与精灵图路径。",
-      "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png）。",
+      "badSheetDimensions": "不带 pet.json 的单张精灵图必须正好是 1536×1872（v1 宠物）。1536×2288 的 v2 宠物请同时选择它的 pet.json。",
+      "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png），或只选一张精灵图。",
       "invalid": "这不是有效的 Codex 兼容宠物包。请检查清单、图片格式与图集尺寸。",
       "tooLarge": "精灵图超过 25 MiB 限制，请压缩或重新导出。"
     },
     "import": "导入精灵图宠物",
-    "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png。Cognia 支持 Codex v1 宠物（1536×1872，9 行动画）和 v2 宠物（1536×2288，另含注视方向），安装前会按清单校验图集。",
+    "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png；也可以只选一张 1536×1872 的精灵图（例如从 ChatGPT 下载的宠物），按 Codex v1 宠物读取。Cognia 支持 v1 宠物（1536×1872，9 行动画）和 v2 宠物（1536×2288，另含注视方向），安装前会按清单校验图集。",
     "installed": "精灵图宠物已安装并启用。",
+    "sheetDescription": "从单张精灵图导入。",
+    "sheetFallbackName": "导入的宠物",
     "storageUsage": "{count} 个包 · {size}"
   },
   "title": "宠物",

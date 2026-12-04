@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/pet-sprite-packs"
 import { listSkills } from "@/lib/db/skills"
 import {
+  bareSpritesheetManifest,
   validateSpriteV2Import,
   SpriteV2ImportError,
   type SpriteV2ImportErrorCode,
@@ -85,6 +86,9 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
   const [concept, setConcept] = useState("")
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<SpriteImportStatus>("idle")
+  // A lone sprite sheet (no pet.json) can only be a 1536×1872 v1 pet, so its
+  // size error names that size instead of a manifest version.
+  const [importedSheetOnly, setImportedSheetOnly] = useState(false)
   const [hatchSkillDetected, setHatchSkillDetected] = useState<boolean | null>(null)
   const desktop = isTauri()
 
@@ -112,21 +116,39 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
   async function importFiles(files: FileList | File[]) {
     const selected = Array.from(files)
     const manifestFile = selected.find((file) => file.name.toLowerCase() === "pet.json")
-    const spritesheet = selected.find((file) => /^spritesheet\.(?:png|webp)$/i.test(file.name))
-    if (!manifestFile || !spritesheet) {
+    const images = selected.filter((file) => /\.(?:png|webp)$/i.test(file.name))
+    // A package is pet.json plus its spritesheet; without pet.json, exactly one
+    // image is a bare sheet (how ChatGPT web takes and returns a pet).
+    const spritesheet = manifestFile
+      ? images.find((file) => /^spritesheet\.(?:png|webp)$/i.test(file.name))
+      : images.length === 1 && selected.length === 1
+        ? images[0]
+        : undefined
+    if (!spritesheet) {
       setStatus("incomplete")
       return
     }
+    const sheetOnly = !manifestFile
 
     setBusy(true)
     setStatus("idle")
+    setImportedSheetOnly(sheetOnly)
     try {
-      const manifest = JSON.parse(await manifestFile.text()) as unknown
+      const existingIds = packs.map((pack) => pack.id)
+      const manifest = manifestFile
+        ? (JSON.parse(await manifestFile.text()) as unknown)
+        : bareSpritesheetManifest({
+            fileName: spritesheet.name,
+            mimeType: spritesheet.type,
+            existingIds,
+            fallbackName: t("sheetFallbackName"),
+            description: t("sheetDescription"),
+          })
       const payload = await validateSpriteV2Import({
         manifest,
         spritesheet,
         readImageDimensions,
-        existingIds: packs.map((pack) => pack.id),
+        existingIds,
       })
       const installed = await addPetSpritePack(payload)
       onPatch({ skinId: "sprite-v2", activeSpritePackId: installed.id })
@@ -169,7 +191,10 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
     }
   }
 
-  const errorMessageKey = IMPORT_ERROR_KEY[status]
+  const errorMessageKey =
+    status === "bad-dimensions" && importedSheetOnly
+      ? "error.badSheetDimensions"
+      : IMPORT_ERROR_KEY[status]
 
   return (
     <FieldGroup data-testid="pet-sprite-pack-manager">

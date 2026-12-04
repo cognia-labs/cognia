@@ -101,12 +101,68 @@ describe("PetSpritePackManager", () => {
   })
 
   it("rejects an incomplete package before validation", () => {
+    const manifest = {
+      name: "pet.json",
+      type: "application/json",
+      text: () => Promise.resolve("{}"),
+    } as File
+    const { unmount } = render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
+    // pet.json without its spritesheet.
+    fireEvent.change(screen.getByLabelText("import"), { target: { files: [manifest] } })
+    expect(screen.getByRole("alert")).toHaveTextContent("error.incomplete")
+    unmount()
+
+    // Two images and no pet.json: neither is a bare sheet.
     render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
     fireEvent.change(screen.getByLabelText("import"), {
-      target: { files: [new File(["atlas"], "spritesheet.webp", { type: "image/webp" })] },
+      target: {
+        files: [
+          new File(["a"], "a.webp", { type: "image/webp" }),
+          new File(["b"], "b.png", { type: "image/png" }),
+        ],
+      },
     })
     expect(screen.getByRole("alert")).toHaveTextContent("error.incomplete")
     expect(validateSpriteV2Import).not.toHaveBeenCalled()
+  })
+
+  it("installs a lone sprite sheet as a v1 pet named after its file (F36)", async () => {
+    const patch = jest.fn()
+    listPetSpritePacks.mockReturnValue([{ id: "pebble" }])
+    const sheet = new File(["sheet"], "Pebble.webp", { type: "image/webp" })
+    const payload = { id: "pebble-2", displayName: "Pebble", spritesheet: sheet }
+    validateSpriteV2Import.mockResolvedValue(payload)
+    addPetSpritePack.mockResolvedValue(payload)
+
+    render(<PetSpritePackManager settings={{} as never} onPatch={patch} />)
+    fireEvent.change(screen.getByLabelText("import"), { target: { files: [sheet] } })
+
+    await waitFor(() => expect(addPetSpritePack).toHaveBeenCalledWith(payload))
+    expect(validateSpriteV2Import).toHaveBeenCalledWith(
+      expect.objectContaining({
+        spritesheet: sheet,
+        existingIds: ["pebble"],
+        manifest: {
+          id: "pebble-2",
+          displayName: "Pebble",
+          description: "sheetDescription",
+          spriteVersionNumber: 1,
+          spritesheetPath: "spritesheet.webp",
+        },
+      })
+    )
+    expect(patch).toHaveBeenCalledWith({ skinId: "sprite-v2", activeSpritePackId: "pebble-2" })
+  })
+
+  it("names the v1 size when a lone sprite sheet has the wrong dimensions (F36)", async () => {
+    validateSpriteV2Import.mockRejectedValue(
+      new SpriteV2ImportError("bad-dimensions", "a v1 pet expects 1536x1872")
+    )
+    render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
+    fireEvent.change(screen.getByLabelText("import"), {
+      target: { files: [new File(["sheet"], "big.png", { type: "image/png" })] },
+    })
+    expect(await screen.findByRole("alert")).toHaveTextContent("error.badSheetDimensions")
   })
 
   it("surfaces a specific message for a typed validator error code", async () => {

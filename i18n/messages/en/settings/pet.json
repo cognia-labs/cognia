@@ -352,13 +352,16 @@
       "badDimensions": "The spritesheet does not match the version in pet.json. A v1 pet (no spriteVersionNumber, or 1) needs a 1536×1872 atlas; a v2 pet (spriteVersionNumber 2) needs 1536×2288.",
       "badFormat": "The spritesheet must be a non-empty PNG or WebP that matches the manifest path.",
       "badManifest": "The pet.json manifest is invalid. Check its id, name, description, version (1, 2 or left out), and spritesheet path.",
-      "incomplete": "Select both pet.json and its spritesheet (.webp or .png) together.",
+      "badSheetDimensions": "A sprite sheet without pet.json must be exactly 1536×1872 (a v1 pet). For a 1536×2288 v2 pet, select its pet.json too.",
+      "incomplete": "Select pet.json together with its spritesheet (.webp or .png), or a single sprite sheet on its own.",
       "invalid": "This is not a valid Codex-compatible pet package. Check the manifest, image format, and atlas dimensions.",
       "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it."
     },
     "import": "Import sprite pet",
-    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together. Cognia takes Codex v1 pets (1536×1872, nine animation rows) and v2 pets (1536×2288, adding look directions), and checks the atlas against the manifest before installing.",
+    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together, or a single 1536×1872 sheet on its own (such as a pet downloaded from ChatGPT), which is read as a Codex v1 pet. Cognia takes v1 pets (1536×1872, nine animation rows) and v2 pets (1536×2288, adding look directions), and checks the atlas against the manifest before installing.",
     "installed": "Sprite pet installed and activated.",
+    "sheetDescription": "Imported from a sprite sheet.",
+    "sheetFallbackName": "Imported pet",
     "storageUsage": "{count} packs · {size}"
   },
   "title": "Pet",

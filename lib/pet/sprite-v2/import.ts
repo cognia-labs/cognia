@@ -80,6 +80,57 @@ export function isValidSpritePackId(id: string): boolean {
   return id.length <= MAX_ID_LENGTH && /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(id)
 }
 
+const SPRITESHEET_PATH_BY_MIME: Record<string, SpriteV2Manifest["spritesheetPath"]> = {
+  "image/png": "spritesheet.png",
+  "image/webp": "spritesheet.webp",
+}
+
+export interface BareSpritesheetManifestInput {
+  /** The picked file's name, e.g. `Pebble.webp`; it names the pack. */
+  fileName: string
+  /** The picked file's MIME type; it picks `spritesheetPath`. */
+  mimeType: string
+  /** Installed pack ids, so the derived id never collides. */
+  existingIds: Iterable<string>
+  /** Display name when the file name yields none (translated by the caller). */
+  fallbackName: string
+  /** The pack description, which a bare sheet does not carry (translated by the caller). */
+  description: string
+}
+
+/**
+ * The manifest a sprite sheet picked WITHOUT a `pet.json` installs under: a
+ * single image, as ChatGPT web takes and hands back, read as a v1 pet (OpenAI's
+ * 8×9 `hatch-pet` layout, the only one published for that size). The result
+ * goes through `validateSpriteV2Import` like any other manifest, so the image
+ * must still be exactly 1536×1872.
+ */
+export function bareSpritesheetManifest(input: BareSpritesheetManifestInput): SpriteV2Manifest {
+  const stem = input.fileName.replace(/\.[^.]*$/, "")
+  const base =
+    stem
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, MAX_ID_LENGTH - 4)
+      .replace(/-+$/, "") || "pet"
+  const taken = new Set(input.existingIds)
+  let id = base
+  for (let n = 2; taken.has(id); n += 1) id = `${base}-${n}`
+  const displayName =
+    stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_DISPLAY_NAME_LENGTH) ||
+    input.fallbackName
+  return {
+    id,
+    displayName,
+    description: input.description.slice(0, MAX_DESCRIPTION_LENGTH),
+    spriteVersionNumber: 1,
+    // An unsupported type maps to the PNG path, and validation then refuses it
+    // as `bad-format` with the same message a mismatched package gets.
+    spritesheetPath: SPRITESHEET_PATH_BY_MIME[input.mimeType] ?? "spritesheet.png",
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new SpriteV2ImportError("bad-manifest", "Pet sprite manifest must be an object")
