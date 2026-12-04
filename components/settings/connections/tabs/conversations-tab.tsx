@@ -36,6 +36,10 @@ import { getDb } from "@/lib/db/schema"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { parseConversationKey } from "@/types/connectors/event"
+import {
+  useConversationStandings,
+  type ConversationStanding,
+} from "@/hooks/connectors/use-conversation-standings"
 
 export function ConversationsTab() {
   const t = useTranslations("settings.connections.conversations")
@@ -97,14 +101,23 @@ export function ConversationsTab() {
     }
   })()
 
-  // Cross-cutting safety overview — count of conversations with
-  // Computer-Use opt-ins, HITL off, or custom skill allowlists. Surfaced
-  // above the list so operators see the blast-radius footprint without
-  // scrolling row by row.
+  // What each conversation actually allows, through the bot's ceiling, the
+  // character and the bot's defaults — not the raw switches on the row.
+  const standings = useConversationStandings(overrides)
+
+  // Cross-cutting safety overview — count of conversations where Computer Use
+  // takes effect (and where a request is held back), where writes run
+  // unconfirmed, or with a custom skill allowlist. Surfaced above the list so
+  // operators see the blast-radius footprint without scrolling row by row.
+  const rows = overrides ?? []
   const safetyCounts = {
-    computerUse: (overrides ?? []).filter((r) => r.allowComputerUse === true).length,
-    hitlOff: (overrides ?? []).filter((r) => r.requireHitlForWrites === false).length,
-    skillAllowlist: (overrides ?? []).filter(
+    computerUse: rows.filter((r) => standings?.get(r.id)?.computerUse.effective === true).length,
+    computerUseLimited: rows.filter((r) => {
+      const cu = standings?.get(r.id)?.computerUse
+      return cu?.requested === true && !cu.effective
+    }).length,
+    hitlOff: rows.filter((r) => standings?.get(r.id)?.requireHitlForWrites === false).length,
+    skillAllowlist: rows.filter(
       (r) => Array.isArray(r.allowedBuiltInSkillIds) || r.allowedBuiltInSkillIds === "all"
     ).length,
   }
@@ -131,6 +144,16 @@ export function ConversationsTab() {
                 {t("summary.computerUse", { count: safetyCounts.computerUse })}
               </Badge>
             </span>
+            {safetyCounts.computerUseLimited > 0 ? (
+              <span
+                className="inline-flex items-center gap-1"
+                data-testid="conversations-summary-cu-limited"
+              >
+                <Badge variant="outline" className="text-muted-foreground">
+                  {t("summary.computerUseLimited", { count: safetyCounts.computerUseLimited })}
+                </Badge>
+              </span>
+            ) : null}
             <span
               className="inline-flex items-center gap-1"
               data-testid="conversations-summary-hitl"
@@ -229,23 +252,7 @@ export function ConversationsTab() {
                           {t("archivedBadge")}
                         </Badge>
                       )}
-                      {row.allowComputerUse === true && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Badge
-                              variant="outline"
-                              className="text-xs border-amber-400 text-amber-700 dark:text-amber-300"
-                              data-testid={`cu-badge-${row.id}`}
-                            >
-                              <MousePointerClickIcon className="h-2.5 w-2.5 mr-0.5" />
-                              {t("computerUseBadge")}
-                            </Badge>
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-xs text-xs">
-                            {t("computerUseTooltip")}
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
+                      <ComputerUseBadge rowId={row.id} standing={standings?.get(row.id)} />
                     </div>
                   </div>
 
@@ -322,5 +329,59 @@ export function ConversationsTab() {
         />
       )}
     </Card>
+  )
+}
+
+/**
+ * The row's Computer Use as a turn gets it: on, or requested and held back by
+ * the bot's ceiling or the character (with which, in the tooltip). Nothing
+ * while the standing loads, rather than a raw switch that may not hold.
+ */
+function ComputerUseBadge({
+  rowId,
+  standing,
+}: {
+  rowId: string
+  standing: ConversationStanding | undefined
+}) {
+  const t = useTranslations("settings.connections.conversations")
+  const cu = standing?.computerUse
+  if (!cu?.requested) return null
+  if (cu.effective) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge
+            variant="outline"
+            className="text-xs border-amber-400 text-amber-700 dark:text-amber-300"
+            data-testid={`cu-badge-${rowId}`}
+          >
+            <MousePointerClickIcon className="h-2.5 w-2.5 mr-0.5" />
+            {t("computerUseBadge")}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs text-xs">
+          {t("computerUseTooltip")}
+          {cu.managedByTarget ? ` ${t("computerUseTargetManaged")}` : null}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge
+          variant="outline"
+          className="text-xs text-muted-foreground line-through decoration-muted-foreground/60"
+          data-testid={`cu-limited-badge-${rowId}`}
+        >
+          <MousePointerClickIcon className="h-2.5 w-2.5 mr-0.5" />
+          {t("computerUseLimitedBadge")}
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs text-xs" data-testid={`cu-limited-reason-${rowId}`}>
+        {cu.limitedBy.map((limit) => t(`computerUseLimitedBy.${limit}`)).join(" ")}
+      </TooltipContent>
+    </Tooltip>
   )
 }

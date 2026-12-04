@@ -617,6 +617,12 @@
     "characterPrefix": "角色：{id}",
     "computerUseBadge": "CU",
     "computerUseLabel": "计算机操作",
+    "computerUseLimitedBadge": "CU 未生效",
+    "computerUseLimitedBy": {
+      "adapter": "该机器人的能力上限不包含 Computer Use。",
+      "character": "在此回复的角色已关闭 Computer Use。"
+    },
+    "computerUseTargetManaged": "此处由团队或工作流回复，是否使用由其自身的 Agent 决定。",
     "computerUseTooltip": "已为该会话开启 Computer Use 工具（按通道单独授权）。如需关闭，请编辑覆盖。",
     "deleteOverride": "删除覆盖",
     "editAria": "编辑覆盖",
@@ -627,9 +633,10 @@
     "searchNoResults": "没有匹配 \"{query}\" 的覆盖。",
     "searchPlaceholder": "按 conversationKey 或角色 id 搜索",
     "summary": {
-      "computerUse": "已开启 Computer Use：{count}",
+      "computerUse": "Computer Use 已生效：{count}",
+      "computerUseLimited": "已申请 Computer Use 但未生效：{count}",
       "customSkillAllowlist": "自定义 skill 白名单：{count}",
-      "hitlOff": "已关闭 HITL：{count}"
+      "hitlOff": "写入无需确认：{count}"
     },
     "toggleArchive": "切换归档",
     "togglePin": "切换置顶"

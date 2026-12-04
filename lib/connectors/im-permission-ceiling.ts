@@ -5,7 +5,10 @@ import { autonomyAuthorityCap, narrowAuthority } from "@cognia/agent-config-type
 import { OCR_TOOL_NAMES, SCREENSHOT_TOOL_NAMES } from "@/lib/claude/ocr-tool-gate"
 import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
 import { effectiveCapabilitiesForRow } from "@/lib/connectors/effective-capabilities"
-import { resolveImHostCapabilities } from "@/lib/connectors/permission-resolve"
+import {
+  resolveImHostCapabilities,
+  targetAllowsComputerUse,
+} from "@/lib/connectors/permission-resolve"
 import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { SCHEDULER_AGENT_TOOL_NAMES } from "@/lib/scheduler/agent-tool-names"
@@ -36,8 +39,7 @@ export function deriveImPermissionCeiling(input: {
   const host = resolveImHostCapabilities({
     adapter: input.adapter,
     override: input.override,
-    characterComputerUseEnabled:
-      input.target === "direct" ? input.character?.enableComputerUse === true : true,
+    characterComputerUseEnabled: targetAllowsComputerUse(input.target, input.character),
   })
   const denied = new Set<string>()
 

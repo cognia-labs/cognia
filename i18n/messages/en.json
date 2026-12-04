@@ -51712,6 +51712,12 @@
         "characterPrefix": "char:{id}",
         "computerUseBadge": "CU",
         "computerUseLabel": "Computer Use",
+        "computerUseLimitedBadge": "CU held back",
+        "computerUseLimitedBy": {
+          "adapter": "This bot's capability ceiling does not include Computer Use.",
+          "character": "The character that answers here has Computer Use turned off."
+        },
+        "computerUseTargetManaged": "A team or workflow answers here; its own agents decide whether they use it.",
         "computerUseTooltip": "Computer-use tools are allowed on this conversation (a per-channel opt-in). Disable by editing the override.",
         "deleteOverride": "Delete override",
         "editAria": "Edit override",
@@ -51722,9 +51728,10 @@
         "searchNoResults": "No overrides match \"{query}\".",
         "searchPlaceholder": "Search by conversation key or character id",
         "summary": {
-          "computerUse": "Computer Use on: {count}",
+          "computerUse": "Computer Use in effect: {count}",
+          "computerUseLimited": "Computer Use requested but held back: {count}",
           "customSkillAllowlist": "Custom skill allowlist: {count}",
-          "hitlOff": "HITL disabled: {count}"
+          "hitlOff": "Writes without confirmation: {count}"
         },
         "toggleArchive": "Toggle archive",
         "togglePin": "Toggle pin"

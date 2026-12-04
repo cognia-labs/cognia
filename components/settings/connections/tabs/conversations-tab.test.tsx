@@ -55,6 +55,30 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: jest.fn().mockImplementation(() => mockOverrides),
 }))
 
+// What each row actually allows comes from the standings hook (its own suite
+// resolves it through the bot ceiling, character and defaults); here it is set
+// per test so the list's rendering of it is what is under test.
+import type { ConversationStanding } from "@/hooks/connectors/use-conversation-standings"
+let mockStandings: Map<string, ConversationStanding> | undefined
+
+jest.mock("@/hooks/connectors/use-conversation-standings", () => ({
+  useConversationStandings: () => mockStandings,
+}))
+
+function standing(patch: Partial<ConversationStanding["computerUse"]> = {}, hitl = true) {
+  return {
+    computerUse: {
+      requested: false,
+      effective: false,
+      limitedBy: [],
+      managedByTarget: false,
+      ...patch,
+    },
+    requireHitlForWrites: hitl,
+    adapterMissing: false,
+  } satisfies ConversationStanding
+}
+
 // ---------------------------------------------------------------------------
 // Subject + imported mocks
 // ---------------------------------------------------------------------------
@@ -83,6 +107,7 @@ function makeOverride(
 describe("ConversationsTab", () => {
   beforeEach(() => {
     mockOverrides = []
+    mockStandings = undefined
     mockMutateOverride.mockReset().mockResolvedValue(undefined)
     mockPush.mockReset()
   })
@@ -168,10 +193,38 @@ describe("ConversationsTab", () => {
     })
   })
 
-  it("renders the CU badge when allowComputerUse is true (Task 4.2)", () => {
+  it("renders the CU badge when Computer Use takes effect (Task 4.2)", () => {
     mockOverrides = [makeOverride("ov-cu", "telegram:a1:888", { allowComputerUse: true })]
+    mockStandings = new Map([["ov-cu", standing({ requested: true, effective: true })]])
     renderWithTooltipProvider(<ConversationsTab />)
     expect(screen.getByTestId("cu-badge-ov-cu")).toBeInTheDocument()
+    expect(screen.getByTestId("conversations-summary-cu")).toHaveTextContent(
+      "Computer Use in effect: 1"
+    )
+  })
+
+  it("shows a request the bot or character holds back as held back, not on (B07)", () => {
+    mockOverrides = [
+      makeOverride("ov-ceiling", "telegram:a1:1", { allowComputerUse: true }),
+      makeOverride("ov-off", "telegram:a1:2", { requireHitlForWrites: undefined }),
+    ]
+    mockStandings = new Map([
+      ["ov-ceiling", standing({ requested: true, effective: false, limitedBy: ["adapter"] })],
+      // Inherits the bot's "no confirmation" default.
+      ["ov-off", standing({}, false)],
+    ])
+    renderWithTooltipProvider(<ConversationsTab />)
+    expect(screen.queryByTestId("cu-badge-ov-ceiling")).not.toBeInTheDocument()
+    expect(screen.getByTestId("cu-limited-badge-ov-ceiling")).toBeInTheDocument()
+    expect(screen.getByTestId("conversations-summary-cu-limited")).toBeInTheDocument()
+    // The effective count, not the switch: nothing has Computer Use in effect,
+    // and the inherited "off" counts as writes without confirmation.
+    expect(screen.getByTestId("conversations-summary-cu")).toHaveTextContent(
+      "Computer Use in effect: 0"
+    )
+    expect(screen.getByTestId("conversations-summary-hitl")).toHaveTextContent(
+      "Writes without confirmation: 1"
+    )
   })
 
   it("does not render the CU badge when allowComputerUse is unset", () => {
