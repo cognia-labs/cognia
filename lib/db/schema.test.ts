@@ -36,6 +36,41 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v272 indexes saved plugin permission decisions by plugin only (A12)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(272)
+  expect(CURRENT_SCHEMA.pluginPermissions).toBe("[pluginId+permission], pluginId")
+  const name = "cognia-plugin-permission-indexes-v272-upgrade"
+  const previous = new Dexie(name)
+  previous.version(271).stores({
+    ...CURRENT_SCHEMA,
+    pluginPermissions: "[pluginId+permission], pluginId, permission, decision, expiresAt",
+  })
+  await previous.open()
+  await previous.table("pluginPermissions").put({
+    pluginId: "p1",
+    permission: "clipboard:read",
+    decision: "default",
+    revoked: true,
+    grantedAt: 1,
+  })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(current.pluginPermissions.schema.indexes.map((index) => index.name)).toEqual([
+      "pluginId",
+    ])
+    // The saved decision survives the index drop.
+    expect(await current.pluginPermissions.get(["p1", "clipboard:read"])).toMatchObject({
+      revoked: true,
+    })
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v271 keeps browser agent bindings in their own table, apart from the submission history (B09)", () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(271)
   expect(CURRENT_SCHEMA.browserAgentBindings).toBe("&sessionId, deviceId, updatedAt")

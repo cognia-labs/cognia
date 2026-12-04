@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 271
+export const CURRENT_SCHEMA_VERSION = 272
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -495,7 +495,11 @@ const SCHEMA_V240: Record<string, string | null> = {
   twinDrafts: "&id, twinId, jobId, kind, status, [twinId+status], [twinId+kind]",
   twinJobs: "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
   plugins: "id, name, version, status, source, type, enabled, lastUsedAt, *capabilities",
-  pluginPermissions: "[pluginId+permission], pluginId, permission, decision, expiresAt",
+  // v272 — a person's saved plugin-permission decisions are read and deleted
+  // per plugin only (`lib/db/plugin-permissions.ts`); the `permission`,
+  // `decision` and `expiresAt` indexes had no query, and nothing writes
+  // `expiresAt` any more.
+  pluginPermissions: "[pluginId+permission], pluginId",
   pluginReviews: "[pluginId+id], pluginId, rating, createdAt",
   pluginAnalytics: "[pluginId+key], pluginId, key, lastEventAt",
   pluginScheduledJobs: null,
