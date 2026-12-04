@@ -804,22 +804,13 @@ pub(super) async fn dispatch(
                 .mirror
                 .list_pending_waitpoints()
                 .map_err(|error| RpcError::internal(error.to_string()))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
             let approvals: Vec<Value> = rows
                 .into_iter()
-                .filter(|row| row.kind == "approval" || row.kind == "risk_gate")
-                .map(|row| {
-                    json!({
-                        "approvalId": row.id,
-                        "runId": row.run_id,
-                        "workflowId": row.workflow_id,
-                        "stepId": row.step_id,
-                        "title": row.title.unwrap_or_else(|| "Approval required".to_string()),
-                        "message": row.message,
-                        "requestedAt": row.created_at,
-                        "timeoutAt": row.expires_at,
-                        "kind": row.kind,
-                    })
-                })
+                .filter_map(|row| answerable_approval(row, now))
                 .collect();
             Ok(json!({ "approvals": approvals }))
         }
@@ -1558,9 +1549,77 @@ fn bridged_page_result(name: &str, paging: Option<BridgedPaging>, result: Value)
     page.into_value_with(object)
 }
 
+/// One `workflow_approval_list` entry, or `None` for a row nobody can answer.
+///
+/// A pending row past its deadline stays `pending` until the run's waiter wakes
+/// and writes `timed_out`, and a Host that slept through the deadline has no
+/// waiter awake. The decision path already refuses such a row
+/// (`arrivesAfterDeadline`), so listing it would only offer a phone buttons
+/// that cannot work.
+fn answerable_approval(
+    row: cognia_scheduling::workflow::types::WorkflowWaitpointRow,
+    now: i64,
+) -> Option<Value> {
+    if row.kind != "approval" && row.kind != "risk_gate" {
+        return None;
+    }
+    if row.expires_at.is_some_and(|deadline| deadline <= now) {
+        return None;
+    }
+    Some(json!({
+        "approvalId": row.id,
+        "runId": row.run_id,
+        "workflowId": row.workflow_id,
+        "stepId": row.step_id,
+        "title": row.title.unwrap_or_else(|| "Approval required".to_string()),
+        "message": row.message,
+        "requestedAt": row.created_at,
+        "timeoutAt": row.expires_at,
+        "kind": row.kind,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn waitpoint(
+        kind: &str,
+        expires_at: Option<i64>,
+    ) -> cognia_scheduling::workflow::types::WorkflowWaitpointRow {
+        cognia_scheduling::workflow::types::WorkflowWaitpointRow {
+            id: format!("apr_{kind}"),
+            kind: kind.to_string(),
+            status: "pending".to_string(),
+            run_id: "run-1".to_string(),
+            workflow_id: "wf-1".to_string(),
+            step_id: "step-1".to_string(),
+            key: "approval:run-1:step-1".to_string(),
+            correlation_id: None,
+            title: Some("Ship it?".to_string()),
+            message: None,
+            created_at: 1_000,
+            not_before: 1_000,
+            expires_at,
+            resolution: None,
+            notification_sent_at: None,
+            resolution_notification_sent_at: None,
+            updated_at: 1_000,
+        }
+    }
+
+    #[test]
+    fn approval_list_leaves_out_rows_past_their_deadline_and_other_kinds() {
+        let now = 10_000;
+        let live = answerable_approval(waitpoint("approval", Some(now + 1)), now).unwrap();
+        assert_eq!(live["approvalId"], "apr_approval");
+        assert_eq!(live["timeoutAt"], now + 1);
+        assert!(answerable_approval(waitpoint("risk_gate", None), now).is_some());
+        // A Host that slept through the deadline still holds the row as pending.
+        assert!(answerable_approval(waitpoint("approval", Some(now)), now).is_none());
+        assert!(answerable_approval(waitpoint("approval", Some(now - 1)), now).is_none());
+        assert!(answerable_approval(waitpoint("event", None), now).is_none());
+    }
 
     #[tokio::test]
     async fn hms_registration_and_revocation_work_on_a_headless_host() {
