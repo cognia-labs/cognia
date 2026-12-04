@@ -78,12 +78,22 @@ export async function getPendingApproval(id: string): Promise<PendingApproval | 
   return row?.status === "pending" ? toPendingApproval(row) : undefined
 }
 
-export async function listPendingApprovals(): Promise<PendingApproval[]> {
+/**
+ * The approvals a person can still answer, oldest first.
+ *
+ * A row past its deadline stays `pending` until the run's waiter wakes and
+ * writes `timed_out`; a Host that slept through the deadline has none awake.
+ * {@link respondToApproval} refuses such a row (`expired`), so it is left out
+ * here rather than offered with buttons that cannot work. The native mirror's
+ * own list (`workflow_approval_list` in the companion RPC) applies the same rule.
+ */
+export async function listPendingApprovals(now: number = Date.now()): Promise<PendingApproval[]> {
   const rows = [
     ...(await listPendingWorkflowWaitpoints("approval")),
     ...(await listPendingWorkflowWaitpoints("risk_gate")),
   ]
   return rows
+    .filter((row) => row.expiresAt === undefined || row.expiresAt > now)
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
     .map(toPendingApproval)
 }

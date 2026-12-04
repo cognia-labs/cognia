@@ -121,6 +121,11 @@ describe("runApprovalRequest", () => {
     expect(result.decision).toBe("rejected")
     expect(result.output).toMatchObject({ respondedBy: "timeout" })
     await expect(getPendingApproval(id)).resolves.toBeUndefined()
+    // B02: foreground devices are told the question is gone.
+    expect(mockNotifyResolved).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: id }),
+      "timed_out"
+    )
   }, 10_000)
 
   it("times out as a failure when onTimeout is fail", async () => {
@@ -137,6 +142,10 @@ describe("runApprovalRequest", () => {
     ac.abort()
     await expect(promise).rejects.toThrow(/cancelled/)
     await expect(getPendingApproval(id)).resolves.toBeUndefined()
+    expect(mockNotifyResolved).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: id }),
+      "cancelled"
+    )
   })
 
   it("re-arms after resume without re-notifying and keeps the original budget", async () => {

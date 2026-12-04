@@ -222,6 +222,10 @@ export async function applyNodeRiskGate(input: RiskGateInput): Promise<void> {
   // deadline is expired by the wait itself (an unanswered gate is a
   // rejection, never a silent pass).
   const waitpoint = await waitForWorkflowWaitpoint(id, { signal, cancelOnAbort: true })
+  if (waitpoint.status === "timed_out" || waitpoint.status === "cancelled") {
+    // Tell foreground devices the question is gone before the gate refuses.
+    void notifyApprovalResolved(entry, waitpoint.status)
+  }
   if (waitpoint.status === "timed_out") {
     throw new RiskGateRejected(node.id, `Risk gate for ${node.id} timed out unanswered`)
   }

@@ -47,6 +47,21 @@ describe("durable approval registry", () => {
     })
   })
 
+  it("leaves out a pending approval past its deadline, which no answer can decide (B02)", async () => {
+    const now = 50_000
+    await registerPendingApproval(entry({ approvalId: "apr_live", timeoutAt: now + 1 }))
+    await registerPendingApproval(entry({ approvalId: "apr_open" }))
+    // Still `pending` in the store: the waiter that writes `timed_out` slept.
+    await registerPendingApproval(entry({ approvalId: "apr_late", timeoutAt: now }))
+    expect((await listPendingApprovals(now)).map((approval) => approval.approvalId)).toEqual([
+      "apr_live",
+      "apr_open",
+    ])
+    await expect(
+      respondToApproval("apr_late", { decision: "approved", respondedBy: "phone" })
+    ).resolves.toEqual({ ok: false, reason: "expired" })
+  })
+
   it("notifies subscribers on registration and decision", async () => {
     const listener = jest.fn()
     const off = subscribePendingApprovals(listener)

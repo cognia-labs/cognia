@@ -55,6 +55,32 @@ beforeEach(() => {
 })
 
 describe("<PendingApprovalsCard />", () => {
+  it("withdraws an approval at its deadline while the page stays open (B02)", async () => {
+    jest.useFakeTimers({ now: 10_000 })
+    try {
+      mockCall.mockImplementation(async (name: string) =>
+        name === "workflow_approval_list"
+          ? {
+              approvals: [
+                { ...approval, timeoutAt: 15_000 },
+                { ...approval, approvalId: "apr_2", title: "No deadline" },
+              ],
+            }
+          : { ok: true }
+      )
+      render(<PendingApprovalsCard />)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(screen.getByText("Deploy v2?")).toBeInTheDocument()
+      expect(screen.getByText("2 waiting")).toBeInTheDocument()
+      await jest.advanceTimersByTimeAsync(5_000)
+      expect(screen.queryByTestId("approve-apr_1")).toBeNull()
+      expect(screen.getByTestId("approve-apr_2")).toBeInTheDocument()
+      expect(screen.getByText("1 waiting")).toBeInTheDocument()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("renders nothing when no approvals are pending", async () => {
     mockCall.mockResolvedValue({ approvals: [] })
     const { container } = render(<PendingApprovalsCard />)

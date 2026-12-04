@@ -14,9 +14,10 @@ import {
 } from "./risk-gate"
 
 const notifyRequested = jest.fn().mockResolvedValue(undefined)
+const notifyResolved = jest.fn()
 jest.mock("./approval-notify", () => ({
   notifyApprovalRequested: (...a: unknown[]) => notifyRequested(...a),
-  notifyApprovalResolved: jest.fn(),
+  notifyApprovalResolved: (...a: unknown[]) => notifyResolved(...a),
 }))
 
 // Overridable seams for the failure branches. `null` = delegate to the real
@@ -379,6 +380,11 @@ describe("applyNodeRiskGate", () => {
         })
       ).rejects.toThrow(/timed out unanswered/)
       await expect(listPendingApprovals()).resolves.toHaveLength(0)
+      // B02: foreground devices drop the gate instead of offering dead buttons.
+      expect(notifyResolved).toHaveBeenCalledWith(
+        expect.objectContaining({ approvalId: approvalId("r1", "n1") }),
+        "timed_out"
+      )
     })
 
     it("propagates a non-timeout wake error unchanged (e.g. run cancelled)", async () => {

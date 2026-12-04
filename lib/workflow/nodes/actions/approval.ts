@@ -123,8 +123,12 @@ export async function runApprovalRequest(ctx: StepExecutionContext): Promise<Ste
     signal: ctx.signal,
     cancelOnAbort: true,
   })
-  if (waitpoint.status === "timed_out") return timeoutOutcome()
-  if (waitpoint.status === "cancelled") throw new Error("workflow waitpoint: cancelled")
+  if (waitpoint.status === "timed_out" || waitpoint.status === "cancelled") {
+    // Tell foreground devices the question is gone before the step settles.
+    void notifyApprovalResolved(entry, waitpoint.status)
+    if (waitpoint.status === "timed_out") return timeoutOutcome()
+    throw new Error("workflow waitpoint: cancelled")
+  }
   const resolution = waitpoint.resolution
   if (!resolution || (resolution.outcome !== "approved" && resolution.outcome !== "rejected")) {
     throw new Error(`action.approval.request: invalid waitpoint resolution for ${id}`)
