@@ -25198,8 +25198,13 @@
         "replyQuoting": "Quote the triggering message",
         "replyQuotingHint": "In group and thread chats, reply as a quote of the message that triggered the bot so people can tell what it is answering. Only on platforms that support replies; private chats never quote. On by default; inherits the bot's default when left on.",
         "requireHitlForWrites": {
-          "help": "When off, write-tier skills run without the A2UI confirm card. Destructive skills always require HITL regardless. Defaults on.",
-          "label": "Require HITL for write skills"
+          "help": "Without confirmation, write-tier skills run without the A2UI confirm card. Destructive skills always require HITL regardless.",
+          "inherit": "Inherit from the bot",
+          "inheritedOff": "The bot currently runs write skills without confirmation.",
+          "inheritedRequire": "The bot currently requires confirmation for write skills.",
+          "label": "Require HITL for write skills",
+          "off": "Don't require",
+          "require": "Require confirmation"
         },
         "slaResponseMinutes": "Response SLA (minutes)",
         "slaResponseMinutesHint": "When set, this conversation shows a countdown badge and turns Overdue if no reply is sent within this many minutes (quiet hours excluded). Leave empty for no SLA.",
@@ -33228,10 +33233,7 @@
       "yesterday": "Yesterday"
     },
     "center": {
-      "actionAlreadyHandled": "Already handled elsewhere — your choice was not applied.",
-      "actionExpired": "This request expired before your choice arrived.",
       "actionFailed": "Action could not be completed. Try again.",
-      "actionGone": "This item no longer exists.",
       "active": "Inbox",
       "archiveAll": "Archive all",
       "archived": "Archived",

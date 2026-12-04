@@ -25198,8 +25198,13 @@
         "replyQuoting": "引用触发消息",
         "replyQuotingHint": "在群聊 / 话题中，机器人的回复引用触发它的那条消息，方便他人看出在回答什么。仅在支持回复引用的平台生效；私聊从不引用。默认开启；保持开启时继承机器人默认值。",
         "requireHitlForWrites": {
-          "help": "关闭后写入类 skill 无需 A2UI 确认卡片即可执行。破坏性 skill 始终需要 HITL。默认开启。",
-          "label": "写入类 Skill 需要二次确认"
+          "help": "不需要确认时，写入类 skill 无需 A2UI 确认卡片即可执行。破坏性 skill 始终需要 HITL。",
+          "inherit": "沿用机器人设置",
+          "inheritedOff": "机器人当前允许写入类 skill 无需确认直接执行。",
+          "inheritedRequire": "机器人当前要求写入类 skill 先确认。",
+          "label": "写入类 Skill 需要二次确认",
+          "off": "不需要确认",
+          "require": "需要确认"
         },
         "slaResponseMinutes": "响应时限（分钟）",
         "slaResponseMinutesHint": "设置后，该会话会显示倒计时徽章；若在该分钟数内未回复则标记为「已超时」（不计入静默时段）。留空表示不设时限。",
@@ -33228,10 +33233,7 @@
       "yesterday": "昨天"
     },
     "center": {
-      "actionAlreadyHandled": "已在其他地方处理，你的选择未生效。",
-      "actionExpired": "该请求在你的选择送达前已过期。",
       "actionFailed": "操作未能完成，请重试。",
-      "actionGone": "该项目已不存在。",
       "active": "收件箱",
       "archiveAll": "全部归档",
       "archived": "已归档",

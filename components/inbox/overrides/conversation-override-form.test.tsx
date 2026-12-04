@@ -184,7 +184,7 @@ describe("ConversationOverrideForm", () => {
     expect(persisted?.allowedBuiltInSkillIds).toEqual(["lark.calendar.list_events"])
   })
 
-  it("HITL switch defaults on and persists false when turned off", async () => {
+  it("HITL choice starts at inherit and persists an explicit off", async () => {
     const onDone = jest.fn()
     renderForm(
       <ConversationOverrideForm
@@ -194,9 +194,11 @@ describe("ConversationOverrideForm", () => {
         onDone={onDone}
       />
     )
-    // The switch starts in the on (checked) state.
-    expect(screen.getByTestId("conv-override-hitl")).toHaveAttribute("data-state", "checked")
-    fireEvent.click(screen.getByTestId("conv-override-hitl"))
+    expect(screen.getByTestId("conv-override-hitl-inherit")).toHaveAttribute(
+      "data-state",
+      "checked"
+    )
+    fireEvent.click(screen.getByTestId("conv-override-hitl-off"))
     fireEvent.click(screen.getByTestId("conv-override-save"))
     await waitFor(() => expect(onDone).toHaveBeenCalled())
     const persisted = await getDb()
@@ -204,6 +206,77 @@ describe("ConversationOverrideForm", () => {
       .equals("lark:lark-1:oc_hitl")
       .first()
     expect(persisted?.requireHitlForWrites).toBe(false)
+  })
+
+  it("saves an explicit requirement that holds on a bot that turned confirmation off (B15)", async () => {
+    await getDb().adapterInstances.put({
+      id: "lark-1",
+      type: "lark",
+      displayName: "Bot",
+      enabled: true,
+      transportMode: "longpoll",
+      settings: {},
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+      requireHitlForWrites: false,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    const onDone = jest.fn()
+    renderForm(
+      <ConversationOverrideForm
+        adapterId="lark-1"
+        conversationKey="lark:lark-1:oc_hitl_req"
+        sessionId="s_hitl_req"
+        onDone={onDone}
+      />
+    )
+    // Inherit says what it resolves to: this bot does not confirm.
+    await waitFor(() =>
+      expect(screen.getByTestId("conv-override-hitl-inherited")).toHaveTextContent(
+        "The bot currently runs write skills without confirmation."
+      )
+    )
+    fireEvent.click(screen.getByTestId("conv-override-hitl-require"))
+    fireEvent.click(screen.getByTestId("conv-override-save"))
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    const persisted = await getDb()
+      .conversationOverrides.where("conversationKey")
+      .equals("lark:lark-1:oc_hitl_req")
+      .first()
+    expect(persisted?.requireHitlForWrites).toBe(true)
+  })
+
+  it("keeps an explicit requirement through a save that changes something else (B15)", async () => {
+    const initial: ConversationOverrideRow = {
+      id: "co-hitl",
+      conversationKey: "lark:lark-1:oc_hitl_keep",
+      sessionId: "s_hitl_keep",
+      requireHitlForWrites: true,
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    await getDb().conversationOverrides.put(initial)
+    const onDone = jest.fn()
+    renderForm(
+      <ConversationOverrideForm
+        adapterId="lark-1"
+        conversationKey={initial.conversationKey}
+        sessionId={initial.sessionId}
+        initialRow={initial}
+        onDone={onDone}
+      />
+    )
+    expect(screen.getByTestId("conv-override-hitl-require")).toHaveAttribute(
+      "data-state",
+      "checked"
+    )
+    fireEvent.click(screen.getByTestId("conv-override-quiet-enabled"))
+    fireEvent.click(screen.getByTestId("conv-override-save"))
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    expect((await getDb().conversationOverrides.get("co-hitl"))?.requireHitlForWrites).toBe(true)
   })
 
   it("reply-quoting switch defaults on, persists false when turned off and clears when turned back on", async () => {

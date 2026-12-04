@@ -54,6 +54,7 @@ import type {
   TriggerPolicy,
 } from "@/types/connectors/policy"
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
+import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
 import { useInboundRecoveryJobs } from "@/hooks/connectors/use-inbound-recovery-jobs"
@@ -76,6 +77,22 @@ import { MemberVoicesEditor, memberVoicesForTeam } from "./member-voices-editor"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 type SkillAllowMode = "inherit" | "all" | "whitelist"
+
+/**
+ * The conversation's own word on confirming write skills. `inherit` leaves it
+ * to the bot (then the secure default, confirm); `require` and `off` are
+ * explicit, so a conversation can require confirmation on a bot that does not.
+ */
+type HitlMode = "inherit" | "require" | "off"
+
+function deriveHitlMode(value: ConversationOverrideRow["requireHitlForWrites"]): HitlMode {
+  if (value === undefined) return "inherit"
+  return value ? "require" : "off"
+}
+
+function hitlValue(mode: HitlMode): ConversationOverrideRow["requireHitlForWrites"] {
+  return mode === "inherit" ? undefined : mode === "require"
+}
 
 interface QuietHoursDraft {
   enabled: boolean
@@ -363,11 +380,13 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   const [skillInput, setSkillInput] = useState("")
   const [skillIds, setSkillIds] = useState<string[]>(initialSkillIds)
 
-  // HITL on write skills — defaults true if undefined in the row, matching
-  // ADR-0026's safe-by-default contract.
-  const [requireHitlForWrites, setRequireHitlForWrites] = useState<boolean>(
-    initialRow?.requireHitlForWrites ?? true
+  // HITL on write skills, as the row states it: an explicit choice stays
+  // explicit through a save that changes something else.
+  const [hitlMode, setHitlMode] = useState<HitlMode>(() =>
+    deriveHitlMode(initialRow?.requireHitlForWrites)
   )
+  // What `inherit` resolves to right now (the bot's choice, then confirm).
+  const inheritedHitl = resolveRequireHitlForWrites(adapterRow, null)
 
   function addSkillFromInput(): void {
     const raw = skillInput.trim()
@@ -475,7 +494,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
               : modelOverride.trim() || undefined,
           muted: muted ? true : undefined,
           allowedBuiltInSkillIds: resolvedAllowed,
-          requireHitlForWrites: requireHitlForWrites === false ? false : undefined,
+          requireHitlForWrites: hitlValue(hitlMode),
           quietHours: resolvedQuietHours,
           // `undefined` clears the override, which is what "inherit everything"
           // means; `resolveBinding` reads an absent or empty partial the same way.
@@ -559,9 +578,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
             builtInSkillCeiling: resolvedAllowed === "all" ? undefined : resolvedAllowed,
           }
         : {}),
-      ...(initialRow?.requireHitlForWrites !== undefined || !requireHitlForWrites
-        ? { requireHitlForWrites }
-        : {}),
+      ...(hitlMode !== "inherit" ? { requireHitlForWrites: hitlMode === "require" } : {}),
     }
     const changedKeys = Object.keys(patch) as Array<keyof typeof PROMOTION_FIELD_LABELS>
     if (changedKeys.length === 0) return
@@ -1293,23 +1310,57 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                   </p>
                 </div>
 
-                {/* HITL guard on write-tier skills (defaults true). Off makes the
-                 * channel "trusted" so write skills don't pop a confirm card. */}
+                {/* HITL guard on write-tier skills. Inherit follows the bot (then
+                 * the secure default); Require and Off are this conversation's
+                 * own choice, so Require holds even on a bot that turned it off. */}
                 <Alert variant="destructive" className="rounded-none border-x-0 bg-transparent">
                   <ShieldAlertIcon aria-hidden />
                   <AlertDescription>
-                    <div className="flex-1 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <Label htmlFor="conv-override-hitl" className="cursor-pointer">
-                          {t("fields.requireHitlForWrites.label")}
-                        </Label>
-                        <Switch
-                          id="conv-override-hitl"
-                          checked={requireHitlForWrites}
-                          onCheckedChange={setRequireHitlForWrites}
-                          data-testid="conv-override-hitl"
-                        />
-                      </div>
+                    <div className="flex-1 space-y-2">
+                      <Label className="cursor-pointer">
+                        {t("fields.requireHitlForWrites.label")}
+                      </Label>
+                      <RadioGroup
+                        value={hitlMode}
+                        onValueChange={(v) => setHitlMode(v as HitlMode)}
+                        className="flex flex-wrap gap-3 text-xs"
+                        data-testid="conv-override-hitl"
+                      >
+                        <label className="flex items-center gap-1.5">
+                          <RadioGroupItem
+                            value="inherit"
+                            id="conv-override-hitl-inherit"
+                            data-testid="conv-override-hitl-inherit"
+                          />
+                          <span>{t("fields.requireHitlForWrites.inherit")}</span>
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <RadioGroupItem
+                            value="require"
+                            id="conv-override-hitl-require"
+                            data-testid="conv-override-hitl-require"
+                          />
+                          <span>{t("fields.requireHitlForWrites.require")}</span>
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <RadioGroupItem
+                            value="off"
+                            id="conv-override-hitl-off"
+                            data-testid="conv-override-hitl-off"
+                          />
+                          <span>{t("fields.requireHitlForWrites.off")}</span>
+                        </label>
+                      </RadioGroup>
+                      {hitlMode === "inherit" ? (
+                        <p
+                          className="text-xs text-muted-foreground"
+                          data-testid="conv-override-hitl-inherited"
+                        >
+                          {inheritedHitl
+                            ? t("fields.requireHitlForWrites.inheritedRequire")
+                            : t("fields.requireHitlForWrites.inheritedOff")}
+                        </p>
+                      ) : null}
                       <p className="text-xs text-muted-foreground">
                         {t("fields.requireHitlForWrites.help")}
                       </p>
