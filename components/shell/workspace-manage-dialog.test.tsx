@@ -114,6 +114,32 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   }),
 }))
 
+// The removal's data steps are pinned in `lib/db/project-scope.test.ts` and
+// the store's own suite; here only what the dialog does with them.
+jest.mock("@/lib/db/project-scope", () => ({
+  ensureDefaultProject: jest.fn(async () => ({
+    id: "project-default",
+    name: "Default",
+    roots: [],
+    knowledgeBase: [],
+    sessionIds: [],
+    sessionCount: 0,
+    messageCount: 0,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    lastAccessedAt: new Date(0),
+  })),
+  detachProjectContents: jest.fn(async () => "project-default"),
+  deleteProjectCascade: jest.fn(async () => ({ residue: [] })),
+  retryProjectCleanup: jest.fn(async () => []),
+}))
+const planSchedulesMock = jest.fn(async (..._a: unknown[]): Promise<unknown[]> => [])
+const applySchedulesMock = jest.fn(async (..._a: unknown[]): Promise<unknown[]> => [])
+jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
+  planWorkspaceScheduleRebind: (...a: unknown[]) => planSchedulesMock(...a),
+  applyWorkspaceScheduleRebind: (...a: unknown[]) => applySchedulesMock(...a),
+}))
+
 // The removal guard asks which of the workspace's conversations are running.
 const listWorkspaceSessionsMock = jest.fn(
   async (_projectId: string) => [] as { id: string; projectId?: string }[]
@@ -196,6 +222,8 @@ const defaultExportDirMock = (
 const listWorkspaceDirMock = (
   jest.requireMock("@/lib/files/workspace-fs") as { listWorkspaceDir: jest.Mock }
 ).listWorkspaceDir
+const putProjectMock = (jest.requireMock("@/lib/db/projects") as { putProject: jest.Mock })
+  .putProject
 
 beforeEach(() => {
   isTauriMock.mockReturnValue(true)
@@ -207,11 +235,16 @@ beforeEach(() => {
   listWorkspaceSessionsMock.mockReset().mockResolvedValue([])
   assertIssueRunsMock.mockReset().mockResolvedValue(undefined)
   hasActiveSessionMock.mockReset().mockReturnValue(false)
+  planSchedulesMock.mockReset().mockResolvedValue([])
+  applySchedulesMock.mockReset().mockResolvedValue([])
+  putProjectMock.mockReset().mockResolvedValue(undefined)
   act(() => {
+    // Loaded, as the app's boot initializer leaves it: saves report success
+    // only once the (mocked) row write answers.
     useProjectStore.setState({
       projects: [],
       activeProjectId: null,
-      loaded: false,
+      loaded: true,
       deleteProject: originalDeleteProject,
     })
   })
@@ -250,7 +283,7 @@ function addManualRoot(path: string) {
 }
 
 describe("WorkspaceManageDialog", () => {
-  it("opens a draft on 'New' and writes the row only on Create", () => {
+  it("opens a draft on 'New' and writes the row only on Create", async () => {
     renderDialog()
     fireEvent.click(screen.getByTestId("workspace-new"))
     // A draft, not a row: abandoning it used to leave a rootless workspace behind.
@@ -261,7 +294,7 @@ describe("WorkspaceManageDialog", () => {
     expect(screen.queryByTestId("workspace-coordination-stub")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-delete")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
 
     const [created] = useProjectStore.getState().projects
     expect(created.name).toBe("defaultName")
@@ -299,7 +332,7 @@ describe("WorkspaceManageDialog", () => {
     expect(screen.getByLabelText("nameLabel")).toHaveValue("Alpha")
   })
 
-  it("creates with name, description, tags, instructions and roots in one save", () => {
+  it("creates with name, description, tags, instructions and roots in one save", async () => {
     renderDialog()
     fireEvent.click(screen.getByTestId("workspace-new"))
 
@@ -318,7 +351,7 @@ describe("WorkspaceManageDialog", () => {
     expect(screen.getByText("/srv/api")).toBeInTheDocument()
     expect(screen.getByText("/srv/shared")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
 
     const p = useProjectStore.getState().projects[0]
     expect(p.name).toBe("Backend")
@@ -330,7 +363,7 @@ describe("WorkspaceManageDialog", () => {
     expect(p.roots.map((r) => r.path)).toEqual(["/srv/api", "/srv/shared"])
   })
 
-  it("edits a stored workspace's fields through updateProject", () => {
+  it("edits a stored workspace's fields through updateProject", async () => {
     const { id } = renderEditing("Stored")
     fireEvent.change(screen.getByLabelText("instructionsLabel"), {
       target: { value: "Never touch prod." },
@@ -342,7 +375,7 @@ describe("WorkspaceManageDialog", () => {
     fireEvent.change(tagInput, { target: { value: "infra" } })
     fireEvent.blur(tagInput)
 
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
 
     const p = useProjectStore.getState().projects.find((q) => q.id === id)!
     expect(p.customInstructions).toBe("Never touch prod.")
@@ -350,31 +383,54 @@ describe("WorkspaceManageDialog", () => {
     expect(toastSuccess).toHaveBeenCalledWith("saved")
   })
 
-  it("saves and clears the workspace's default agent", () => {
+  it("saves and clears the workspace's default agent", async () => {
     const { id } = renderEditing("Stored")
     const field = screen.getByLabelText("defaultAgentLabel")
     fireEvent.change(field, { target: { value: "char_reviewer" } })
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(useProjectStore.getState().projects.find((q) => q.id === id)?.defaultCharacterId).toBe(
       "char_reviewer"
     )
 
     fireEvent.change(field, { target: { value: "" } })
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(
       useProjectStore.getState().projects.find((q) => q.id === id)?.defaultCharacterId
     ).toBeUndefined()
   })
 
-  it("creates a workspace with a default agent", () => {
+  it("creates a workspace with a default agent", async () => {
     renderDialog()
     fireEvent.click(screen.getByTestId("workspace-new"))
     fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Backend" } })
     fireEvent.change(screen.getByLabelText("defaultAgentLabel"), {
       target: { value: "char_reviewer" },
     })
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(useProjectStore.getState().projects[0]?.defaultCharacterId).toBe("char_reviewer")
+    // One row write, with the agent in it.
+    expect(putProjectMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("says so, and keeps the stored row, when saving fails (F12)", async () => {
+    const { id } = renderEditing("Stored")
+    putProjectMock.mockRejectedValueOnce(new Error("disk full"))
+    fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Renamed" } })
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
+    expect(toastError).toHaveBeenCalledWith("saveFailed")
+    expect(toastSuccess).not.toHaveBeenCalledWith("saved")
+    expect(useProjectStore.getState().projects.find((p) => p.id === id)?.name).toBe("Stored")
+    // The edit is still in the form to retry.
+    expect(screen.getByLabelText("nameLabel")).toHaveValue("Renamed")
+  })
+
+  it("leaves no row behind when creating fails (F12)", async () => {
+    renderDialog()
+    fireEvent.click(screen.getByTestId("workspace-new"))
+    putProjectMock.mockRejectedValueOnce(new Error("disk full"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
+    expect(toastError).toHaveBeenCalledWith("createFailed")
+    expect(useProjectStore.getState().projects).toHaveLength(0)
   })
 
   /**
@@ -382,7 +438,7 @@ describe("WorkspaceManageDialog", () => {
    * instructions ride every turn. Saved, one pasted address would break every
    * conversation in the workspace far from its cause.
    */
-  it("will not save instructions the send gate would refuse, and says why", () => {
+  it("will not save instructions the send gate would refuse, and says why", async () => {
     const { id } = renderEditing("Stored")
     const field = screen.getByLabelText("instructionsLabel")
 
@@ -393,7 +449,7 @@ describe("WorkspaceManageDialog", () => {
 
     fireEvent.change(field, { target: { value: "Page the on-call channel on failure." } })
     expect(screen.queryByTestId("workspace-instructions-pii")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(useProjectStore.getState().projects.find((p) => p.id === id)?.customInstructions).toBe(
       "Page the on-call channel on failure."
     )
@@ -540,7 +596,8 @@ describe("WorkspaceManageDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
     fireEvent.click(screen.getByRole("button", { name: "confirmDetach" }))
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("detached"))
-    expect(useProjectStore.getState().projects).toHaveLength(0)
+    // Gone; the Default it handed its conversations to is what is left.
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(["project-default"])
     // Removing a workspace is not the same decision as destroying what was in
     // it, so the plain confirm must not take the destructive reading.
     expect(removals.at(-1)?.[1]).toBe("detach")
@@ -561,14 +618,15 @@ describe("WorkspaceManageDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
     fireEvent.click(screen.getByRole("button", { name: "confirmDelete" }))
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("deleted"))
-    expect(useProjectStore.getState().projects).toHaveLength(0)
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(["project-default"])
     expect(removals.at(-1)?.[1]).toBe("delete-data")
   })
 
   it("uninstalls the Artifact Apps only when deleting the data, before the delete (ADR-0261)", async () => {
     const order: string[] = []
-    const remove = jest.fn(async (_id: string, mode?: string) => {
+    const remove = jest.fn(async (_id: string, mode?: string): Promise<undefined> => {
       order.push(`delete:${mode}`)
+      return undefined
     })
     uninstallAppsMock.mockImplementation(async () => {
       order.push("uninstall")
@@ -606,8 +664,6 @@ describe("WorkspaceManageDialog", () => {
   })
 
   it("refuses removal while one of the workspace's conversations is running", async () => {
-    const remove = jest.fn(async () => undefined)
-    useProjectStore.setState({ deleteProject: remove })
     const { id } = renderEditing()
     listWorkspaceSessionsMock.mockResolvedValue([
       { id: "s-other" },
@@ -618,17 +674,95 @@ describe("WorkspaceManageDialog", () => {
     fireEvent.click(screen.getByTestId("workspace-delete"))
     await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
 
-    expect(remove).not.toHaveBeenCalled()
+    // The store's admission refused it before anything moved (F27).
+    expect(applySchedulesMock).not.toHaveBeenCalled()
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
     expect(toastError).toHaveBeenCalledWith("deleteRunning")
     // Still armed, so the reader can try again once the turn settles.
     expect(screen.getByTestId("workspace-delete-confirm")).toBeInTheDocument()
   })
 
+  it("refuses removal while a conversation is frozen for a handoff, and says so", async () => {
+    const { id } = renderEditing()
+    listWorkspaceSessionsMock.mockResolvedValue([
+      { id: "s-mine", projectId: id, handoffLock: { ticketId: "t", state: "frozen", at: 1 } },
+    ] as never)
+
+    fireEvent.click(screen.getByTestId("workspace-delete"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+
+    expect(toastError).toHaveBeenCalledWith("deleteLocked")
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
+  })
+
+  it("lists what each mode does to the workspace's schedules before removing (F09)", async () => {
+    planSchedulesMock.mockImplementation(async (_id: unknown, mode: unknown) =>
+      mode === "detach"
+        ? [{ taskId: "t1", name: "Nightly", action: "move", remote: false }]
+        : [
+            { taskId: "t1", name: "Nightly", action: "pause", remote: false },
+            { taskId: "t2", name: "Digest", action: "unbind", remote: false },
+          ]
+    )
+    renderEditing()
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    const notice = await screen.findByTestId("workspace-delete-schedules")
+    expect(notice).toHaveTextContent("detachMove")
+    expect(notice).toHaveTextContent("deletePause")
+    expect(notice).toHaveTextContent("deleteUnbind")
+  })
+
+  it("shows a removal that stopped part way, and retries it in its own mode (F03)", async () => {
+    const remove = jest.fn(async () => undefined)
+    useProjectStore.setState({ deleteProject: remove })
+    const [id] = seed("Half removed")
+    act(() =>
+      useProjectStore.setState((state) => ({
+        projects: state.projects.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                metadata: {
+                  "cognia:removal": {
+                    mode: "delete-data",
+                    startedAt: 1,
+                    done: ["contents"],
+                    schedules: [],
+                    residue: ["vectors"],
+                    failure: { stage: "schedules", message: "scheduler busy", at: 2 },
+                  },
+                },
+              }
+            : p
+        ),
+      }))
+    )
+    renderDialog({ initialId: id })
+
+    expect(screen.getByTestId("workspace-removal-incomplete")).toHaveTextContent("titleDelete")
+    expect(screen.getByTestId("workspace-removal-done")).toHaveTextContent("done")
+    expect(screen.getByTestId("workspace-removal-left")).toHaveTextContent("left")
+    expect(screen.getByTestId("workspace-removal-failure")).toHaveTextContent("failure")
+
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-removal-retry")))
+    expect(remove).toHaveBeenCalledWith(id, "delete-data")
+  })
+
+  it("reports schedules that stayed on another Host when the removal finishes (F34)", async () => {
+    applySchedulesMock.mockResolvedValue([
+      { taskId: "t1", name: "Remote", action: "move", remote: true, outcome: "remote" },
+    ])
+    renderEditing()
+    fireEvent.click(screen.getByTestId("workspace-delete"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    expect(toastSuccess).toHaveBeenCalledWith("detached", {
+      description: "removedRemoteSchedules",
+    })
+  })
+
   it.each(["workspace-delete", "workspace-delete-data"] as const)(
     "refuses removal while an agent works on one of the workspace's issues (%s, X18)",
     async (button) => {
-      const remove = jest.fn(async () => undefined)
-      useProjectStore.setState({ deleteProject: remove })
       const { id } = renderEditing()
       assertIssueRunsMock.mockRejectedValue(new IssueRunActiveError("i1", "r1"))
 
@@ -636,7 +770,7 @@ describe("WorkspaceManageDialog", () => {
       await act(async () => fireEvent.click(screen.getByTestId(button)))
 
       expect(assertIssueRunsMock).toHaveBeenCalledWith(id)
-      expect(remove).not.toHaveBeenCalled()
+      expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
       expect(toastError).toHaveBeenCalledWith("deleteIssueRunning")
       expect(toastError).not.toHaveBeenCalledWith("deleteFailed")
       // Still armed, so the reader can retry once the run is cancelled.
@@ -663,7 +797,7 @@ describe("WorkspaceManageDialog", () => {
     let fail!: (error: Error) => void
     const remove = jest.fn(
       () =>
-        new Promise<void>((_resolve, reject) => {
+        new Promise<undefined>((_resolve, reject) => {
           fail = reject
         })
     )
@@ -715,12 +849,12 @@ describe("WorkspaceManageDialog", () => {
 })
 
 describe("WorkspaceManageDialog archive", () => {
-  it("archives into its own group and restores from there", () => {
+  it("archives into its own group and restores from there", async () => {
     const [keep, shelve] = seed("Keep", "Shelve")
     act(() => useProjectStore.getState().setActiveProject(keep))
     renderDialog({ initialId: shelve })
 
-    fireEvent.click(screen.getByTestId("workspace-archive"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
 
     expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(true)
     expect(toastSuccess).toHaveBeenCalledWith("archived")
@@ -730,12 +864,29 @@ describe("WorkspaceManageDialog archive", () => {
     // An archived workspace cannot be made the working one without restoring it.
     expect(screen.queryByText("setActive")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("workspace-archive"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
     expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
     expect(screen.queryByTestId("workspace-manage-archived")).not.toBeInTheDocument()
   })
 
-  it("hands the active pointer to the most recent other workspace first", () => {
+  it("says so, and leaves the workspace and the pointer alone, when archiving fails (F12)", async () => {
+    const [other, active] = seed("Other", "Active")
+    act(() => {
+      useProjectStore.getState().setActiveProject(other)
+      useProjectStore.getState().setActiveProject(active)
+    })
+    renderDialog()
+    putProjectMock.mockRejectedValueOnce(new Error("disk full"))
+
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+
+    expect(toastError).toHaveBeenCalledWith("archiveFailed")
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(useProjectStore.getState().projects.find((p) => p.id === active)?.isArchived).toBe(false)
+    expect(useProjectStore.getState().activeProjectId).toBe(active)
+  })
+
+  it("hands the active pointer to the most recent other workspace first", async () => {
     const [older, newer, active] = seed("Older", "Newer", "Active")
     act(() => {
       useProjectStore.setState((state) => ({
@@ -748,7 +899,7 @@ describe("WorkspaceManageDialog archive", () => {
     })
     renderDialog()
 
-    fireEvent.click(screen.getByTestId("workspace-archive"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
 
     expect(useProjectStore.getState().activeProjectId).toBe(newer)
     expect(useProjectStore.getState().projects.find((p) => p.id === active)?.isArchived).toBe(true)
@@ -764,7 +915,7 @@ describe("WorkspaceManageDialog archive", () => {
 })
 
 describe("WorkspaceManageDialog draft state", () => {
-  it("keeps Save inert until the draft differs from what is stored", () => {
+  it("keeps Save inert until the draft differs from what is stored", async () => {
     renderEditing()
 
     // Nothing edited yet — offering Save here is an enabled button that does
@@ -776,7 +927,7 @@ describe("WorkspaceManageDialog draft state", () => {
     expect(screen.getByTestId("workspace-save")).toBeEnabled()
     expect(screen.getByTestId("workspace-unsaved")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(screen.getByTestId("workspace-save")).toBeDisabled()
     expect(screen.queryByTestId("workspace-unsaved")).not.toBeInTheDocument()
   })
@@ -830,13 +981,13 @@ describe("WorkspaceManageDialog draft state", () => {
     expect(screen.getByTestId("workspace-row-dirty")).toBeInTheDocument()
   })
 
-  it("drops the last tag on Backspace in an empty tag field", () => {
+  it("drops the last tag on Backspace in an empty tag field", async () => {
     const [id] = seed("Tagged")
     act(() => useProjectStore.getState().updateProject(id, { tags: ["api", "ops"] }))
     renderDialog({ initialId: id })
 
     fireEvent.keyDown(screen.getByLabelText("tagsLabel"), { key: "Backspace" })
-    fireEvent.click(screen.getByTestId("workspace-save"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
 
     expect(useProjectStore.getState().projects.find((p) => p.id === id)?.tags).toEqual(["api"])
   })

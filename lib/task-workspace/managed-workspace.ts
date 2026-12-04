@@ -67,7 +67,7 @@ export interface ManagedWorkspaceDeps {
   writeFile: (path: string, bytes: Uint8Array) => Promise<unknown>
   registerAllowedRoot: (path: string) => Promise<unknown>
   createProject: (rootDir: string, name: string) => { id: string }
-  deleteProject: (projectId: string) => Promise<void>
+  deleteProject: (projectId: string) => Promise<unknown>
   addSessionToProject: (projectId: string, sessionId: string) => unknown
   ensureSubjectPortLease: typeof ensureSubjectPortLease
   getSubjectPortLeases: typeof getSubjectPortLeases

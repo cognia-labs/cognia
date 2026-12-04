@@ -18,7 +18,7 @@ export class SessionHandoffLockedError extends Error {
 }
 
 /** Refuse a write to a session frozen for a cross-host handoff. */
-export function assertSessionNotInHandoff(
+function assertSessionNotInHandoff(
   session: Pick<ChatSession, "id" | "handoffLock"> | null | undefined,
   operation: SessionWriteOperation
 ): void {

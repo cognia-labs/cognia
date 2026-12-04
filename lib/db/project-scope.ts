@@ -16,7 +16,6 @@ import { loggers } from "@cognia/logging"
 import { collectUnreferencedMessageMedia } from "./message-media-refs"
 import { managedGatewayLinksOf } from "@/lib/ai/agent/external/session/session-models"
 import { stampOrganizationalWrite } from "./session-row-stamps"
-import { assertSessionNotInHandoff } from "@/lib/chat/session-write-guard"
 
 export { DEFAULT_PROJECT_ID } from "./project-defaults"
 
@@ -198,6 +197,23 @@ const SYNCED_BY_UPDATED_AT: ReadonlySet<string> = new Set([
   "templateInstances",
   "agentTeams",
 ])
+
+/**
+ * Refuse to move or delete a workspace's conversations while one is frozen for
+ * a cross-host handoff: the row belongs to the handoff until it ends. The same
+ * rule as the session write guard's (`lib/chat/session-write-guard.ts`), kept
+ * here because `lib/db` does not import the chat module.
+ */
+function assertNoHandoffLock(
+  sessions: ReadonlyArray<{ id: string; handoffLock?: { ticketId: string } }>
+): void {
+  const locked = sessions.find((session) => session.handoffLock)
+  if (locked) {
+    throw new Error(
+      `Session ${locked.id} is read-only while handoff ${locked.handoffLock!.ticketId} runs; retry once it ends`
+    )
+  }
+}
 
 /** Re-label one row as `projectId`, moving its sync cursor when it has one. */
 function relabelRow(table: string, row: Record<string, unknown>, projectId: string, now: number) {
@@ -384,7 +400,7 @@ export async function detachProjectContents(projectId: string): Promise<string> 
   const tables = [...PROJECT_SCOPED_TABLES.map((name) => db.table(name)), db.sessionFolders]
   await db.transaction("rw", tables, async () => {
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
-    for (const session of projectSessions) assertSessionNotInHandoff(session, "workspace-move")
+    assertNoHandoffLock(projectSessions)
     const sessionIds = projectSessions.map((session) => session.id)
     for (const name of SESSION_OWNED_TABLES) {
       const { owned, elsewhere } = await partitionSessionOwnedRows(db, name, projectId, sessionIds)
@@ -504,7 +520,7 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     }
     // A conversation frozen for a cross-host handoff is not this device's to
     // delete, the same refusal its own delete makes.
-    for (const session of projectSessions) assertSessionNotInHandoff(session, "delete")
+    assertNoHandoffLock(projectSessions)
     const currentRuns = (await db.agentTeamRuns
       .where("projectId")
       .equals(projectId)

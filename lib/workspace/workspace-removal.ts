@@ -1,0 +1,147 @@
+/**
+ * The durable record of a workspace removal that has not finished (F03, F28).
+ *
+ * Removing a workspace is several commits, not one: its contents move to
+ * Default or are deleted (one transaction), the cleanup a deletion leaves
+ * behind (media bytes, Squad content objects, the remote vector collection),
+ * its schedules, its execution ports, and finally its row. A failure part way
+ * used to leave conversations moved and the workspace still listed, with only
+ * a generic "couldn't remove" to show for it.
+ *
+ * Before the first of those commits the project store writes this marker on
+ * the workspace row, and after each one it records the stage as done. A
+ * removal that stops part way therefore says, in the workspace manager, what
+ * already happened, what is left and why it stopped; Retry runs only what is
+ * left, with the mode the first attempt chose once the contents are settled
+ * (contents moved to Default cannot then be "deleted with the workspace"). The
+ * row goes, and the marker with it, only when every stage is done.
+ *
+ * Kept in `Project.metadata` under {@link REMOVAL_METADATA_KEY}: the row is the
+ * thing being removed and the only record that lives exactly as long as the
+ * removal does, and the plugin contract's `Project` type stays as it is.
+ */
+
+import type { Project } from "@/types"
+import type { ProjectCleanupStep, ProjectRemovalMode } from "@/lib/db/project-scope"
+import type { ScheduleRebindResult, ScheduleRebindStep } from "./rebind-workspace-schedules"
+
+export const REMOVAL_METADATA_KEY = "cognia:removal"
+
+/**
+ * The commits a removal makes, in order. `row` is the last one, the row's own
+ * deletion: it is never recorded as done (the record goes with the row), only
+ * as where an attempt stopped.
+ */
+export const PROJECT_REMOVAL_STAGES = ["contents", "cleanup", "schedules", "ports", "row"] as const
+export type ProjectRemovalStage = (typeof PROJECT_REMOVAL_STAGES)[number]
+
+export interface ProjectRemovalMarker {
+  mode: ProjectRemovalMode
+  startedAt: number
+  /** Stages committed so far. */
+  done: ProjectRemovalStage[]
+  /** What the schedule stage does, decided before the contents were touched. */
+  schedules: ScheduleRebindStep[]
+  /** Each schedule's result, once the stage ran. */
+  scheduleResults?: ScheduleRebindResult[]
+  /** Cleanup a committed deletion left behind; the row stays until it is done. */
+  residue: ProjectCleanupStep[]
+  /** Why the last attempt stopped. */
+  failure?: { stage: ProjectRemovalStage; message: string; at: number }
+}
+
+const MODES: ReadonlySet<string> = new Set(["detach", "delete-data"])
+const STAGES: ReadonlySet<string> = new Set(PROJECT_REMOVAL_STAGES)
+const CLEANUP: ReadonlySet<string> = new Set(["media", "runtime-objects", "vectors"])
+
+/**
+ * The marker on `project`, or `undefined`. Validated field by field: metadata
+ * is plugin-writable, and a malformed marker must read as none rather than
+ * steer a removal.
+ */
+export function readRemovalMarker(
+  project: Pick<Project, "metadata"> | null | undefined
+): ProjectRemovalMarker | undefined {
+  const raw = project?.metadata?.[REMOVAL_METADATA_KEY]
+  if (!raw || typeof raw !== "object") return undefined
+  const value = raw as Record<string, unknown>
+  if (typeof value.mode !== "string" || !MODES.has(value.mode)) return undefined
+  if (typeof value.startedAt !== "number") return undefined
+  if (
+    !Array.isArray(value.done) ||
+    !value.done.every((s) => typeof s === "string" && STAGES.has(s))
+  )
+    return undefined
+  if (!Array.isArray(value.schedules)) return undefined
+  const residue = Array.isArray(value.residue)
+    ? (value.residue.filter((s) => typeof s === "string" && CLEANUP.has(s)) as ProjectCleanupStep[])
+    : []
+  const failure = value.failure as ProjectRemovalMarker["failure"] | undefined
+  return {
+    mode: value.mode as ProjectRemovalMode,
+    startedAt: value.startedAt,
+    done: value.done as ProjectRemovalStage[],
+    schedules: value.schedules as ScheduleRebindStep[],
+    ...(Array.isArray(value.scheduleResults)
+      ? { scheduleResults: value.scheduleResults as ScheduleRebindResult[] }
+      : {}),
+    residue,
+    ...(failure &&
+    typeof failure === "object" &&
+    STAGES.has(failure.stage) &&
+    typeof failure.message === "string"
+      ? { failure }
+      : {}),
+  }
+}
+
+/** `metadata` with the marker set, or removed when `marker` is `undefined`. */
+export function metadataWithRemovalMarker(
+  metadata: Project["metadata"],
+  marker: ProjectRemovalMarker | undefined
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...(metadata ?? {}) }
+  if (marker) next[REMOVAL_METADATA_KEY] = marker
+  else delete next[REMOVAL_METADATA_KEY]
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+/** Why a removal was refused before it changed anything. */
+export type WorkspaceBusyReason = "session-running" | "session-locked"
+
+/**
+ * Refused at the removal's admission (F27): a conversation of the workspace
+ * has a turn in flight, or is frozen for a cross-host handoff. Nothing was
+ * moved or deleted.
+ */
+export class WorkspaceBusyError extends Error {
+  readonly code = "workspace_busy"
+
+  constructor(
+    readonly projectId: string,
+    readonly reason: WorkspaceBusyReason
+  ) {
+    super(`Workspace ${projectId} cannot be removed: ${reason}`)
+    this.name = "WorkspaceBusyError"
+  }
+}
+
+/**
+ * A removal stopped after it had started committing. The workspace row stays,
+ * carrying `marker`; the manager shows it and offers Retry.
+ */
+export class WorkspaceRemovalIncompleteError extends Error {
+  readonly code = "workspace_removal_incomplete"
+
+  constructor(
+    readonly projectId: string,
+    readonly marker: ProjectRemovalMarker,
+    options?: { cause?: unknown }
+  ) {
+    super(
+      `Removal of workspace ${projectId} stopped at ${marker.failure?.stage ?? "cleanup"}`,
+      options
+    )
+    this.name = "WorkspaceRemovalIncompleteError"
+  }
+}

@@ -270,7 +270,43 @@
     "defaultAgentNone": "无——不使用智能体开始",
     "defaultAgentHint": "你在此工作区新建的会话会以该智能体开始。选择一个变体，可让该工作区拥有自己的配置。",
     "defaultAgentMissing": "已缺失的智能体（{id}）",
-    "defaultAgentMissingHint": "该智能体已不存在，新会话将不使用它开始。请另选一个或清除。"
+    "defaultAgentMissingHint": "该智能体已不存在，新会话将不使用它开始。请另选一个或清除。",
+    "saveFailed": "无法保存工作区。你的修改仍在这里，请重试。",
+    "createFailed": "无法创建工作区，请重试。",
+    "archiveFailed": "无法归档工作区，工作区未改变。",
+    "unarchiveFailed": "无法恢复工作区，工作区仍处于归档状态。",
+    "deleteLocked": "此工作区中的一个对话正在移交到另一台设备。请完成或取消移交后再移除工作区。",
+    "deleteInProgress": "此工作区正在移除中。",
+    "removalIncompleteToast": "工作区未完全移除。可在其设置中查看剩余步骤并重试。",
+    "removedRemoteSchedules": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。",
+    "removedMissingSchedules": "{count, plural, other {# 个定时任务}}已不存在。",
+    "removalIncomplete": {
+      "titleDetach": "移除此工作区（保留对话）未完成",
+      "titleDelete": "移除此工作区并删除全部内容未完成",
+      "done": "已完成：{stages}",
+      "left": "剩余：{stages}",
+      "failure": "停在{stage}：{message}",
+      "retry": "重试移除",
+      "stage": {
+        "contentsDetach": "对话已迁到 Default",
+        "contentsDelete": "内容已删除",
+        "cleanup": "清理",
+        "schedules": "定时任务已处理",
+        "ports": "执行端口已释放",
+        "row": "移除工作区"
+      },
+      "residue": {
+        "media": "未使用的媒体文件",
+        "runtime-objects": "已无运行引用的 Agent Team 内容",
+        "vectors": "工作区的远程检索索引"
+      }
+    },
+    "removalSchedules": {
+      "detachMove": "保留对话：{count, plural, other {# 个定时任务}}随对话迁到 Default（{names}）。",
+      "deletePause": "删除内容：{count, plural, other {# 个定时任务}}向这些对话发消息，将被暂停（{names}）。",
+      "deleteUnbind": "删除内容：{count, plural, other {# 个定时任务}}将在所有工作区中显示（{names}）。",
+      "remote": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。"
+    }
   },
   "switcher": {
     "active": "当前工作区：{name}",

@@ -48,7 +48,7 @@ import { Surface } from "@/components/surface/surface"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
-import { useProjectStore } from "@/stores/project/project-store"
+import { pickFallbackActiveProject, useProjectStore } from "@/stores/project/project-store"
 import { WorkspaceKnowledgeSection } from "@/components/shell/workspace-knowledge-section"
 import { WorkspaceCoordinationSection } from "@/components/project-coordinator/workspace-coordination-section"
 import { WorkspaceFolderPicker } from "@/components/shell/workspace-folder-picker"
@@ -58,9 +58,19 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-instructions"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { listWorkspaceSessions } from "@/lib/db/sessions"
-import { assertNoActiveIssueRunsInWorkspace } from "@/lib/db/issue-projects"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
-import { getExecutionBroker } from "@/lib/execution/broker"
+import type { ProjectRemovalMode } from "@/lib/db/project-scope"
+import {
+  planWorkspaceScheduleRebind,
+  type ScheduleRebindStep,
+} from "@/lib/workspace/rebind-workspace-schedules"
+import {
+  readRemovalMarker,
+  WorkspaceBusyError,
+  WorkspaceRemovalIncompleteError,
+  type ProjectRemovalMarker,
+} from "@/lib/workspace/workspace-removal"
+import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { revokeWorkspaceRoot, trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
@@ -186,12 +196,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const t = useTranslations("workspace.manage")
   const projects = useProjectStore((s) => s.projects)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const createProject = useProjectStore((s) => s.createProject)
-  const updateProject = useProjectStore((s) => s.updateProject)
+  const createProjectDurably = useProjectStore((s) => s.createProjectDurably)
+  const updateProjectDurably = useProjectStore((s) => s.updateProjectDurably)
   const deleteProject = useProjectStore((s) => s.deleteProject)
   const setActiveProject = useProjectStore((s) => s.setActiveProject)
-  const archiveProject = useProjectStore((s) => s.archiveProject)
-  const unarchiveProject = useProjectStore((s) => s.unarchiveProject)
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [name, setName] = useState("")
@@ -206,6 +214,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  /** A save, create, archive or restore whose write has not answered yet. */
+  const [writing, setWriting] = useState(false)
   /** What the draft is standing in the way of. Null when nothing waits. */
   const [pending, setPending] = useState<{ kind: "select"; id: string } | { kind: "close" } | null>(
     null
@@ -292,15 +302,12 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const isDefault = editing?.id === DEFAULT_PROJECT_ID
   const isActive = editing ? activeProjectId === editing.id : false
   /** Where the active pointer goes when the active workspace is archived. */
-  const archiveFallback = useMemo(() => {
-    if (!editing) return null
-    return (
-      [...projects]
-        .filter((p) => p.id !== editing.id && !p.isArchived)
-        .sort((a, b) => +new Date(b.lastAccessedAt ?? 0) - +new Date(a.lastAccessedAt ?? 0))[0] ??
-      null
-    )
-  }, [projects, editing])
+  const archiveFallback = useMemo(
+    () => (editing ? pickFallbackActiveProject(projects, editing.id) : null),
+    [projects, editing]
+  )
+  /** A removal of this workspace that stopped part way (F03, F28). */
+  const removal = useMemo(() => readRemovalMarker(editing), [editing])
 
   /**
    * Load per-root trust state for the edited workspace from the Host.
@@ -434,8 +441,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     }
   }
 
-  const handleSave = () => {
-    if (instructionsLeak) return
+  // Success is said only once the row is written; a failed write puts the
+  // stored row back and says so (F12).
+  const handleSave = async () => {
+    if (instructionsLeak || writing) return
     const fields = {
       name: name.trim() || t("defaultName"),
       description: description.trim() || undefined,
@@ -444,43 +453,56 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       roots: normalizeRoots(roots),
       defaultCharacterId: defaultAgentId || undefined,
     }
-    if (creating) {
-      const created = createProject({
-        name: fields.name,
-        description: fields.description,
-        systemPrompt: fields.customInstructions,
-        tags: fields.tags,
-        roots: fields.roots,
-      })
-      if (fields.defaultCharacterId) {
-        updateProject(created.id, { defaultCharacterId: fields.defaultCharacterId })
+    setWriting(true)
+    try {
+      if (creating) {
+        const created = await createProjectDurably({
+          name: fields.name,
+          description: fields.description,
+          systemPrompt: fields.customInstructions,
+          tags: fields.tags,
+          roots: fields.roots,
+          defaultCharacterId: fields.defaultCharacterId,
+        })
+        setSelectedId(created.id)
+        toast.success(t("created"))
+        return
       }
-      setSelectedId(created.id)
-      toast.success(t("created"))
-      return
+      if (!editing) return
+      await updateProjectDurably(editing.id, fields)
+      toast.success(t("saved"))
+    } catch (error) {
+      log.error("workspace.saveFailed", error)
+      toast.error(t(creating ? "createFailed" : "saveFailed"))
+    } finally {
+      setWriting(false)
     }
-    if (!editing) return
-    updateProject(editing.id, fields)
-    toast.success(t("saved"))
   }
 
-  const handleArchive = () => {
-    if (!editing || isDefault) return
-    if (editing.isArchived) {
-      unarchiveProject(editing.id)
-      toast.success(t("unarchived"))
-      return
+  const handleArchive = async () => {
+    if (!editing || isDefault || writing) return
+    setWriting(true)
+    try {
+      if (editing.isArchived) {
+        await updateProjectDurably(editing.id, { isArchived: false })
+        toast.success(t("unarchived"))
+        return
+      }
+      // An archived workspace is out of every picker, so it cannot stay the
+      // one the app is working in. The pointer moves to the most recently used
+      // one once the archive is written, never before.
+      if (isActive && !archiveFallback) return
+      await updateProjectDurably(editing.id, { isArchived: true })
+      if (isActive && archiveFallback) setActiveProject(archiveFallback.id)
+      toast.success(
+        isActive ? t("archivedSwitched", { name: archiveFallback?.name ?? "" }) : t("archived")
+      )
+    } catch (error) {
+      log.error("workspace.archiveFailed", error)
+      toast.error(t(editing.isArchived ? "unarchiveFailed" : "archiveFailed"))
+    } finally {
+      setWriting(false)
     }
-    // An archived workspace is out of every picker, so it cannot stay the one
-    // the app is working in. Hand the pointer to the most recently used one.
-    if (isActive) {
-      if (!archiveFallback) return
-      setActiveProject(archiveFallback.id)
-    }
-    archiveProject(editing.id)
-    toast.success(
-      isActive ? t("archivedSwitched", { name: archiveFallback?.name ?? "" }) : t("archived")
-    )
   }
 
   // What "delete data" would uninstall, asked only while the delete is armed.
@@ -499,39 +521,85 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   )
   const uninstallAppsBeforeDeletion = useUninstallAppsBeforeDeletion()
 
-  const removeWorkspace = async (mode: "detach" | "delete-data") => {
+  // What removing does to the workspace's schedules, in each mode, shown in
+  // the armed confirm before anything is removed (F09).
+  // Keyed by the workspace and conversations it was planned for, so a plan
+  // never shows under another selection or after the confirm is disarmed.
+  const confirmingId = confirmingDelete ? (editing?.id ?? null) : null
+  const sessionKey = (confirmingSessionIds ?? []).join("\n")
+  const planKey = confirmingId ? `${confirmingId}\n${sessionKey}` : null
+  const [plannedSchedules, setPlannedSchedules] = useState<{
+    key: string
+    plans: Record<ProjectRemovalMode, ScheduleRebindStep[]>
+  } | null>(null)
+  const schedulePlans = planKey && plannedSchedules?.key === planKey ? plannedSchedules.plans : null
+  useEffect(() => {
+    if (!confirmingId || !planKey) return
+    let cancelled = false
+    const sessionIds = sessionKey ? sessionKey.split("\n") : []
+    void Promise.all([
+      planWorkspaceScheduleRebind(confirmingId, "detach", sessionIds),
+      planWorkspaceScheduleRebind(confirmingId, "delete-data", sessionIds),
+    ])
+      .then(([detach, deleteData]) => {
+        if (!cancelled) {
+          setPlannedSchedules({ key: planKey, plans: { detach, "delete-data": deleteData } })
+        }
+      })
+      .catch((error: unknown) => {
+        // The confirm still works without the list; it just cannot show it.
+        log.warn("workspace.schedulePlanFailed", { error: String(error) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [confirmingId, planKey, sessionKey])
+
+  const removeWorkspace = async (mode: ProjectRemovalMode) => {
     if (!editing || deleting) return
     const id = editing.id
     setDeleting(true)
     try {
-      // Moving a conversation is refused while it runs, because its cwd cannot
-      // change underneath a turn. Removing its workspace changes more than the
-      // cwd. The broker rather than the chat store: a conversation with no open
-      // pane keeps running in the background.
-      const broker = getExecutionBroker()
-      const sessions = await listWorkspaceSessions(id)
-      if (sessions.some((s) => s.projectId === id && broker.hasActiveSession(s.id))) {
-        toast.error(t("deleteRunning"))
-        return
-      }
-      // Either mode deletes the workspace's issues and their runs. A run an
-      // agent is still on is stopped by its person first, before anything
-      // here or in the store moves or deletes (the catch below says so).
-      await assertNoActiveIssueRunsInWorkspace(id)
+      // Either mode deletes the workspace's issues and their runs, and the
+      // store refuses the removal while a conversation runs, an agent is on an
+      // issue or a handoff holds a conversation (the catch below says which).
       // Deleting the data deletes the workspace's artifacts; the apps that
       // run them are uninstalled first, as the confirm said (ADR-0261 §7).
       if (mode === "delete-data") await uninstallAppsBeforeDeletion(installedAppsAffected)
-      await deleteProject(id, mode)
+      const summary = await deleteProject(id, mode)
       setSelectedId((current) => (current === id ? null : current))
       setConfirmingDelete(false)
-      toast.success(t(mode === "detach" ? "detached" : "deleted"))
+      const results = summary?.schedules ?? []
+      const remote = results.filter((r) => r.outcome === "remote").length
+      const missing = results.filter((r) => r.outcome === "missing").length
+      const notes = [
+        remote > 0 ? t("removedRemoteSchedules", { count: remote }) : null,
+        missing > 0 ? t("removedMissingSchedules", { count: missing }) : null,
+      ].filter((note): note is string => note !== null)
+      const done = t(mode === "detach" ? "detached" : "deleted")
+      if (notes.length > 0) toast.success(done, { description: notes.join(" ") })
+      else toast.success(done)
     } catch (err) {
       if (err instanceof IssueRunActiveError) {
         toast.error(t("deleteIssueRunning"))
         return
       }
+      if (err instanceof WorkspaceBusyError) {
+        toast.error(t(err.reason === "session-running" ? "deleteRunning" : "deleteLocked"))
+        return
+      }
+      if (err instanceof WorkspaceRemovalInProgressError) {
+        toast.error(t("deleteInProgress"))
+        return
+      }
       log.error("workspace.deleteFailed", err)
-      toast.error(t("deleteFailed"))
+      // A removal that started committing left its record on the row; the
+      // editor shows what is done and what is left.
+      toast.error(
+        t(
+          err instanceof WorkspaceRemovalIncompleteError ? "removalIncompleteToast" : "deleteFailed"
+        )
+      )
     } finally {
       setDeleting(false)
     }
@@ -730,6 +798,13 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
             ) : (
               <div className="flex h-full min-h-0 flex-col" data-testid="workspace-editor">
                 <ScrollArea className="min-h-0 flex-1">
+                  {editing && removal ? (
+                    <RemovalIncompleteNote
+                      marker={removal}
+                      busy={deleting}
+                      onRetry={() => void removeWorkspace(removal.mode)}
+                    />
+                  ) : null}
                   {editing?.isArchived ? (
                     <div
                       className="mx-4 mt-4 flex items-center gap-2 rounded-control border border-dashed px-3 py-2 text-xs text-muted-foreground"
@@ -1110,10 +1185,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={handleArchive}
+                        onClick={() => void handleArchive()}
                         // The active workspace needs somewhere to hand the
                         // pointer. There always is one once Default is loaded.
-                        disabled={!editing.isArchived && isActive && !archiveFallback}
+                        disabled={writing || (!editing.isArchived && isActive && !archiveFallback)}
                         className="gap-1"
                         data-testid="workspace-archive"
                       >
@@ -1178,6 +1253,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                             installs={installedAppsAffected}
                             variant="inline"
                           />
+                          {schedulePlans ? <RemovalSchedulesNotice plans={schedulePlans} /> : null}
                         </div>
                       ) : (
                         <Button
@@ -1206,10 +1282,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                     ) : null}
                     <Button
                       type="button"
-                      onClick={handleSave}
+                      onClick={() => void handleSave()}
                       // A draft can always be created, even untouched: it
                       // becomes "New Workspace" with no folders yet.
-                      disabled={instructionsLeak || (!creating && !dirty)}
+                      disabled={writing || instructionsLeak || (!creating && !dirty)}
                       data-testid="workspace-save"
                     >
                       {creating ? t("create") : t("save")}
@@ -1265,3 +1341,106 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
 }
 
 export default WorkspaceManageDialog
+
+/**
+ * A removal of this workspace that stopped part way: what already happened,
+ * what is left, why it stopped, and Retry, which runs only what is left in
+ * the mode the first attempt settled the contents with (F03, F28).
+ */
+function RemovalIncompleteNote({
+  marker,
+  busy,
+  onRetry,
+}: {
+  marker: ProjectRemovalMarker
+  busy: boolean
+  onRetry: () => void
+}) {
+  const t = useTranslations("workspace.manage.removalIncomplete")
+  const stageLabel = (stage: ProjectRemovalMarker["done"][number]) =>
+    stage === "contents"
+      ? t(marker.mode === "detach" ? "stage.contentsDetach" : "stage.contentsDelete")
+      : t(`stage.${stage}`)
+  const left = [
+    ...(["contents", "schedules", "ports"] as const)
+      .filter((stage) => !marker.done.includes(stage))
+      .map(stageLabel),
+    ...marker.residue.map((step) => t(`residue.${step}`)),
+  ]
+  return (
+    <div
+      role="status"
+      className="mx-4 mt-4 space-y-1.5 rounded-control border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs"
+      data-testid="workspace-removal-incomplete"
+    >
+      <p className="font-medium text-destructive">
+        {t(marker.mode === "detach" ? "titleDetach" : "titleDelete")}
+      </p>
+      {marker.done.length > 0 ? (
+        <p className="text-muted-foreground" data-testid="workspace-removal-done">
+          {t("done", { stages: marker.done.map(stageLabel).join(" · ") })}
+        </p>
+      ) : null}
+      {left.length > 0 ? (
+        <p className="text-muted-foreground" data-testid="workspace-removal-left">
+          {t("left", { stages: left.join(" · ") })}
+        </p>
+      ) : null}
+      {marker.failure ? (
+        <p className="break-words text-muted-foreground" data-testid="workspace-removal-failure">
+          {t("failure", {
+            stage:
+              marker.failure.stage === "row" || marker.failure.stage === "cleanup"
+                ? t(`stage.${marker.failure.stage}`)
+                : stageLabel(marker.failure.stage),
+            message: marker.failure.message,
+          })}
+        </p>
+      ) : null}
+      <Button
+        type="button"
+        variant="destructive"
+        size="sm"
+        className="h-7"
+        onClick={onRetry}
+        disabled={busy}
+        data-testid="workspace-removal-retry"
+      >
+        {t("retry")}
+      </Button>
+    </div>
+  )
+}
+
+/** What each removal mode does to the workspace's schedules (F09). */
+function RemovalSchedulesNotice({
+  plans,
+}: {
+  plans: Record<ProjectRemovalMode, ScheduleRebindStep[]>
+}) {
+  const t = useTranslations("workspace.manage.removalSchedules")
+  const local = (steps: ScheduleRebindStep[]) => steps.filter((step) => !step.remote)
+  const moving = local(plans.detach).filter((step) => step.action === "move")
+  const pausing = local(plans["delete-data"]).filter((step) => step.action === "pause")
+  const unbinding = local(plans["delete-data"]).filter((step) => step.action === "unbind")
+  const remote = plans.detach.filter((step) => step.remote).length
+  if (moving.length + pausing.length + unbinding.length + remote === 0) return null
+  const names = (steps: ScheduleRebindStep[]) => steps.map((step) => step.name).join(", ")
+  return (
+    <ul
+      className="w-full list-disc space-y-0.5 pl-4 text-xs text-muted-foreground"
+      data-testid="workspace-delete-schedules"
+    >
+      {moving.length > 0 ? (
+        <li>{t("detachMove", { count: moving.length, names: names(moving) })}</li>
+      ) : null}
+      {pausing.length > 0 ? (
+        <li>{t("deletePause", { count: pausing.length, names: names(pausing) })}</li>
+      ) : null}
+      {unbinding.length > 0 ? (
+        <li>{t("deleteUnbind", { count: unbinding.length, names: names(unbinding) })}</li>
+      ) : null}
+      {remote > 0 ? <li>{t("remote", { count: remote })}</li> : null}
+    </ul>
+  )
+}

@@ -77465,6 +77465,7 @@
       "addRoot": "添加文件夹",
       "addRootManual": "输入绝对路径…",
       "archive": "归档",
+      "archiveFailed": "无法归档工作区，工作区未改变。",
       "archived": "工作区已归档",
       "archivedHeading": "已归档",
       "archivedNote": "已归档：不会出现在任何工作区选择器中。对话会保留，恢复后即可继续在此工作。",
@@ -77475,6 +77476,7 @@
       "confirmDelete": "移除并删除全部内容",
       "confirmDetach": "移除，保留对话",
       "create": "创建工作区",
+      "createFailed": "无法创建工作区，请重试。",
       "created": "工作区已创建",
       "defaultAgentHint": "你在此工作区新建的会话会以该智能体开始。选择一个变体，可让该工作区拥有自己的配置。",
       "defaultAgentLabel": "默认智能体",
@@ -77485,7 +77487,9 @@
       "defaultName": "新工作区",
       "delete": "删除",
       "deleteFailed": "无法移除工作区，工作区仍然保留。请在能够处理其数据及外部 Agent 会话后重试。",
+      "deleteInProgress": "此工作区正在移除中。",
       "deleteIssueRunning": "此工作区中仍有 Agent 正在处理议题。请先取消该运行，再移除工作区。",
+      "deleteLocked": "此工作区中的一个对话正在移交到另一台设备。请完成或取消移交后再移除工作区。",
       "deleteQuestion": "要移除这个工作区吗？",
       "deleteRunning": "此工作区中仍有对话在运行。请先停止，再移除工作区。",
       "deleted": "工作区已删除",
@@ -77582,8 +77586,38 @@
         "up": "前往上一级文件夹",
         "upConfined": "该主机只允许浏览它开放的目录。"
       },
+      "removalIncomplete": {
+        "done": "已完成：{stages}",
+        "failure": "停在{stage}：{message}",
+        "left": "剩余：{stages}",
+        "residue": {
+          "media": "未使用的媒体文件",
+          "runtime-objects": "已无运行引用的 Agent Team 内容",
+          "vectors": "工作区的远程检索索引"
+        },
+        "retry": "重试移除",
+        "stage": {
+          "cleanup": "清理",
+          "contentsDelete": "内容已删除",
+          "contentsDetach": "对话已迁到 Default",
+          "ports": "执行端口已释放",
+          "row": "移除工作区",
+          "schedules": "定时任务已处理"
+        },
+        "titleDelete": "移除此工作区并删除全部内容未完成",
+        "titleDetach": "移除此工作区（保留对话）未完成"
+      },
+      "removalIncompleteToast": "工作区未完全移除。可在其设置中查看剩余步骤并重试。",
+      "removalSchedules": {
+        "deletePause": "删除内容：{count, plural, other {# 个定时任务}}向这些对话发消息，将被暂停（{names}）。",
+        "deleteUnbind": "删除内容：{count, plural, other {# 个定时任务}}将在所有工作区中显示（{names}）。",
+        "detachMove": "保留对话：{count, plural, other {# 个定时任务}}随对话迁到 Default（{names}）。",
+        "remote": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。"
+      },
       "removeRoot": "移除文件夹",
       "removeTag": "移除标签 {tag}",
+      "removedMissingSchedules": "{count, plural, other {# 个定时任务}}已不存在。",
+      "removedRemoteSchedules": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。",
       "revokeRoot": "撤销信任",
       "revokeTrustFailed": "无法撤销对该文件夹的信任。",
       "rootLabelPlaceholder": "文件夹名称（可选）",
@@ -77591,6 +77625,7 @@
       "rootsHint": "挂载一个或多个文件夹。主文件夹即工作目录；其余文件夹可一并读取与编辑。",
       "rootsLabel": "文件夹",
       "save": "保存",
+      "saveFailed": "无法保存工作区。你的修改仍在这里，请重试。",
       "saved": "工作区已保存",
       "searchPlaceholder": "搜索工作区…",
       "selectHint": "选择一个工作区进行编辑，或新建一个。",
@@ -77603,6 +77638,7 @@
       "trustRoot": "信任",
       "trustedBadge": "已信任",
       "unarchive": "恢复",
+      "unarchiveFailed": "无法恢复工作区，工作区仍处于归档状态。",
       "unarchived": "工作区已恢复",
       "unsaved": "有未保存的修改"
     },

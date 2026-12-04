@@ -25,7 +25,8 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 // Schedules live in the scheduler's store; the store's call into it is
 // covered by `project-store.test.ts` and `rebind-workspace-schedules.test.ts`.
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
-  rebindWorkspaceSchedules: jest.fn(async () => 0),
+  planWorkspaceScheduleRebind: jest.fn(async () => []),
+  applyWorkspaceScheduleRebind: jest.fn(async () => []),
 }))
 
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
@@ -119,11 +120,31 @@ describe("load()", () => {
   })
 
   it("keeps + persists an active pointer chosen before hydration", async () => {
+    await getDb().projects.put({
+      id: "pre-load-id",
+      name: "Persisted",
+      roots: [],
+      knowledgeBase: [],
+      sessionIds: [],
+      sessionCount: 0,
+      messageCount: 0,
+      createdAt: new Date(1),
+      updatedAt: new Date(1),
+      lastAccessedAt: new Date(1),
+    })
     useProjectStore.getState().setActiveProject("pre-load-id")
     await useProjectStore.getState().load()
     await settleActivePointerWrites()
     expect(useProjectStore.getState().activeProjectId).toBe("pre-load-id")
     expect(await loadActiveProjectId()).toBe("pre-load-id")
+  })
+
+  it("does not keep a pointer chosen before hydration that names no workspace (F11)", async () => {
+    useProjectStore.getState().setActiveProject("never-existed")
+    await useProjectStore.getState().load()
+    await settleActivePointerWrites()
+    expect(useProjectStore.getState().activeProjectId).toBe(DEFAULT_PROJECT_ID)
+    expect(await loadActiveProjectId()).toBe(DEFAULT_PROJECT_ID)
   })
 })
 

@@ -54,15 +54,29 @@ jest.mock("@/lib/db/issue-projects", () => ({
     assertNoActiveIssueRunsInWorkspace(...args),
 }))
 
+const retryProjectCleanup = jest.fn()
 jest.mock("@/lib/db/project-scope", () => ({
   ensureDefaultProject: (...args: unknown[]) => ensureDefaultProject(...args),
   deleteProjectCascade: (...args: unknown[]) => deleteProjectCascade(...args),
   detachProjectContents: (...args: unknown[]) => detachProjectContents(...args),
+  retryProjectCleanup: (...args: unknown[]) => retryProjectCleanup(...args),
 }))
 
-const rebindWorkspaceSchedules = jest.fn()
+const planWorkspaceScheduleRebind = jest.fn()
+const applyWorkspaceScheduleRebind = jest.fn()
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
-  rebindWorkspaceSchedules: (...args: unknown[]) => rebindWorkspaceSchedules(...args),
+  planWorkspaceScheduleRebind: (...args: unknown[]) => planWorkspaceScheduleRebind(...args),
+  applyWorkspaceScheduleRebind: (...args: unknown[]) => applyWorkspaceScheduleRebind(...args),
+}))
+
+const listWorkspaceSessions = jest.fn()
+jest.mock("@/lib/db/sessions", () => ({
+  listWorkspaceSessions: (...args: unknown[]) => listWorkspaceSessions(...args),
+}))
+
+const hasActiveSession = jest.fn()
+jest.mock("@/lib/execution/broker", () => ({
+  getExecutionBroker: () => ({ hasActiveSession: (id: string) => hasActiveSession(id) }),
 }))
 
 import {
@@ -71,6 +85,8 @@ import {
 } from "@/lib/runtime/runtime-target-context"
 import { useProjectStore } from "./project-store"
 import type { Project } from "@/types"
+import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
+import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
 
 function projectFixture(overrides: Partial<Project> = {}): Project {
   const now = new Date("2026-01-01T00:00:00.000Z")
@@ -108,9 +124,13 @@ beforeEach(() => {
   loadActiveProjectId.mockReset().mockResolvedValue(null)
   persistActiveProjectId.mockReset().mockResolvedValue(undefined)
   ensureDefaultProject.mockReset().mockResolvedValue(projectFixture())
-  deleteProjectCascade.mockReset().mockResolvedValue(undefined)
+  deleteProjectCascade.mockReset().mockResolvedValue({ residue: [] })
   detachProjectContents.mockReset().mockResolvedValue("project-default")
-  rebindWorkspaceSchedules.mockReset().mockResolvedValue(0)
+  retryProjectCleanup.mockReset().mockResolvedValue([])
+  planWorkspaceScheduleRebind.mockReset().mockResolvedValue([])
+  applyWorkspaceScheduleRebind.mockReset().mockResolvedValue([])
+  listWorkspaceSessions.mockReset().mockResolvedValue([])
+  hasActiveSession.mockReset().mockReturnValue(false)
 })
 
 describe("load", () => {
@@ -136,6 +156,76 @@ describe("load", () => {
     expect(useProjectStore.getState().loaded).toBe(true)
     expect(useProjectStore.getState().projects).toEqual([])
     expect(ensureDefaultProject).not.toHaveBeenCalled()
+  })
+})
+
+describe("adoptPersistedProjects", () => {
+  it("drops a row deleted elsewhere but keeps one whose write is in flight (F11)", async () => {
+    await useProjectStore.getState().load()
+    let finish: () => void = () => {}
+    putProject.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)))
+    const fresh = useProjectStore.getState().createProject({ name: "fresh" })
+    const gone = projectFixture({ id: "gone" })
+    useProjectStore.setState((state) => ({ projects: [...state.projects, gone] }))
+
+    useProjectStore.getState().adoptPersistedProjects([projectFixture()])
+    const ids = useProjectStore.getState().projects.map((p) => p.id)
+    expect(ids).toContain(fresh.id)
+    expect(ids).not.toContain("gone")
+
+    finish()
+    await Promise.resolve()
+    await Promise.resolve()
+    useProjectStore.getState().adoptPersistedProjects([projectFixture()])
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(["project-default"])
+  })
+
+  it("moves the active pointer off a workspace deleted or archived elsewhere (F11)", async () => {
+    const other = projectFixture({ id: "other", lastAccessedAt: new Date("2026-02-01") })
+    getAllProjects.mockResolvedValueOnce([projectFixture(), other, projectFixture({ id: "gone" })])
+    loadActiveProjectId.mockResolvedValueOnce("gone")
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().activeProjectId).toBe("gone")
+
+    useProjectStore.getState().adoptPersistedProjects([projectFixture(), other])
+    await Promise.resolve()
+    expect(useProjectStore.getState().activeProjectId).toBe("other")
+    expect(persistActiveProjectId).toHaveBeenLastCalledWith("other")
+
+    useProjectStore
+      .getState()
+      .adoptPersistedProjects([projectFixture(), { ...other, isArchived: true }])
+    await Promise.resolve()
+    expect(useProjectStore.getState().activeProjectId).toBe("project-default")
+  })
+})
+
+describe("load repairs the active pointer", () => {
+  it("does not restore a pointer naming a workspace that no longer exists (F11)", async () => {
+    getAllProjects.mockResolvedValueOnce([projectFixture()])
+    loadActiveProjectId.mockResolvedValueOnce("deleted-elsewhere")
+    await useProjectStore.getState().load()
+    expect(useProjectStore.getState().activeProjectId).toBe("project-default")
+    expect(persistActiveProjectId).toHaveBeenCalledWith("project-default")
+  })
+})
+
+describe("createProjectDurably", () => {
+  it("resolves once the row is written", async () => {
+    await useProjectStore.getState().load()
+    const project = await useProjectStore.getState().createProjectDurably({ name: "Saved" })
+    expect(putProject).toHaveBeenCalledWith(project)
+    expect(dispatchProjectCreate).toHaveBeenCalledWith(project)
+  })
+
+  it("takes the row back out and rejects when the write fails (F12)", async () => {
+    await useProjectStore.getState().load()
+    putProject.mockRejectedValueOnce(new Error("disk full"))
+    await expect(useProjectStore.getState().createProjectDurably({ name: "Lost" })).rejects.toThrow(
+      "disk full"
+    )
+    expect(useProjectStore.getState().projects.some((p) => p.name === "Lost")).toBe(false)
+    expect(dispatchProjectCreate).not.toHaveBeenCalled()
   })
 })
 
@@ -215,13 +305,20 @@ describe("deleteProject dispatch", () => {
   it("retains the lease when project cleanup refuses deletion", async () => {
     const project = projectFixture({ id: "leased-project" })
     useProjectStore.setState({ projects: [project], loaded: true })
-    deleteProjectCascade.mockRejectedValueOnce(new Error("gateway task is active"))
+    const refusal = new Error("gateway task is active")
+    deleteProjectCascade.mockRejectedValueOnce(refusal)
     await expect(
       useProjectStore.getState().deleteProject(project.id, "delete-data")
-    ).rejects.toThrow("gateway task is active")
+    ).rejects.toMatchObject({ code: "workspace_removal_incomplete", cause: refusal })
     expect(releaseProjectPortLeases).not.toHaveBeenCalled()
     expect(deleteProjectRow).not.toHaveBeenCalled()
-    expect(useProjectStore.getState().projects).toContain(project)
+    const kept = useProjectStore.getState().projects.find((p) => p.id === project.id)
+    expect(readRemovalMarker(kept)).toMatchObject({
+      mode: "delete-data",
+      done: [],
+      failure: { stage: "contents", message: "gateway task is active" },
+    })
+    expect(isWorkspaceBeingRemoved(project.id)).toBe(false)
   })
 
   it.each(["detach", "delete-data"] as const)(
@@ -238,13 +335,118 @@ describe("deleteProject dispatch", () => {
       expect(ensureDefaultProject).not.toHaveBeenCalled()
       expect(detachProjectContents).not.toHaveBeenCalled()
       expect(deleteProjectCascade).not.toHaveBeenCalled()
-      expect(rebindWorkspaceSchedules).not.toHaveBeenCalled()
+      expect(applyWorkspaceScheduleRebind).not.toHaveBeenCalled()
       expect(releaseProjectPortLeases).not.toHaveBeenCalled()
       expect(deleteProjectRow).not.toHaveBeenCalled()
+      expect(putProject).not.toHaveBeenCalled()
       expect(dispatchProjectDelete).not.toHaveBeenCalled()
       expect(useProjectStore.getState().projects).toContain(project)
     }
   )
+
+  it.each([
+    ["session-running", { id: "s1", projectId: "busy-project" }, true],
+    [
+      "session-locked",
+      {
+        id: "s1",
+        projectId: "busy-project",
+        handoffLock: { ticketId: "t", state: "frozen", at: 1 },
+      },
+      false,
+    ],
+  ] as const)(
+    "refuses with nothing changed while a conversation is %s (F27)",
+    async (reason, session, running) => {
+      const project = projectFixture({ id: "busy-project" })
+      useProjectStore.setState({ projects: [project], loaded: true })
+      listWorkspaceSessions.mockResolvedValueOnce([session])
+      hasActiveSession.mockReturnValue(running)
+
+      await expect(useProjectStore.getState().deleteProject(project.id)).rejects.toMatchObject({
+        code: "workspace_busy",
+        reason,
+      })
+
+      expect(detachProjectContents).not.toHaveBeenCalled()
+      expect(putProject).not.toHaveBeenCalled()
+      expect(useProjectStore.getState().projects).toContain(project)
+      expect(isWorkspaceBeingRemoved(project.id)).toBe(false)
+    }
+  )
+
+  it("holds the workspace's write fence for the whole removal (F27)", async () => {
+    const project = projectFixture({ id: "fenced" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    const fencedDuring: boolean[] = []
+    detachProjectContents.mockImplementationOnce(async () => {
+      fencedDuring.push(isWorkspaceBeingRemoved("fenced"))
+      return "project-default"
+    })
+    applyWorkspaceScheduleRebind.mockImplementationOnce(async () => {
+      fencedDuring.push(isWorkspaceBeingRemoved("fenced"))
+      return []
+    })
+    await useProjectStore.getState().deleteProject(project.id)
+    expect(fencedDuring).toEqual([true, true])
+    expect(isWorkspaceBeingRemoved("fenced")).toBe(false)
+  })
+
+  it("records each stage, and a retry runs only what is left (F03)", async () => {
+    const project = projectFixture({ id: "half" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    const plan = [{ taskId: "t1", name: "Nightly", action: "move", remote: false }]
+    planWorkspaceScheduleRebind.mockResolvedValueOnce(plan)
+    applyWorkspaceScheduleRebind.mockRejectedValueOnce(new Error("scheduler busy"))
+
+    await expect(useProjectStore.getState().deleteProject(project.id)).rejects.toMatchObject({
+      code: "workspace_removal_incomplete",
+    })
+    const halfway = useProjectStore.getState().projects.find((p) => p.id === "half")
+    expect(readRemovalMarker(halfway)).toMatchObject({
+      mode: "detach",
+      done: ["contents"],
+      schedules: plan,
+      failure: { stage: "schedules", message: "scheduler busy" },
+    })
+    expect(deleteProjectRow).not.toHaveBeenCalled()
+
+    applyWorkspaceScheduleRebind.mockResolvedValueOnce([{ ...plan[0], outcome: "settled" }])
+    // The retry asks for "delete-data", but the contents already went to
+    // Default: the mode the first attempt settled them with stands.
+    await useProjectStore.getState().deleteProject(project.id, "delete-data")
+
+    expect(detachProjectContents).toHaveBeenCalledTimes(1)
+    expect(deleteProjectCascade).not.toHaveBeenCalled()
+    expect(planWorkspaceScheduleRebind).toHaveBeenCalledTimes(1)
+    expect(applyWorkspaceScheduleRebind).toHaveBeenLastCalledWith(plan, "half", "project-default")
+    expect(deleteProjectRow).toHaveBeenCalledWith("half")
+    expect(useProjectStore.getState().projects.some((p) => p.id === "half")).toBe(false)
+  })
+
+  it("keeps the row until cleanup a deletion left behind is finished (F28)", async () => {
+    const project = projectFixture({ id: "residue" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    deleteProjectCascade.mockResolvedValueOnce({ residue: ["vectors"] })
+
+    await expect(
+      useProjectStore.getState().deleteProject(project.id, "delete-data")
+    ).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
+    const kept = useProjectStore.getState().projects.find((p) => p.id === "residue")
+    expect(readRemovalMarker(kept)).toMatchObject({
+      done: ["contents", "schedules", "ports"],
+      residue: ["vectors"],
+      failure: { stage: "cleanup" },
+    })
+    expect(deleteProjectRow).not.toHaveBeenCalled()
+
+    retryProjectCleanup.mockResolvedValueOnce([])
+    await useProjectStore.getState().deleteProject(project.id, "delete-data")
+    expect(retryProjectCleanup).toHaveBeenCalledWith("residue", ["vectors"])
+    expect(deleteProjectCascade).toHaveBeenCalledTimes(1)
+    expect(releaseProjectPortLeases).toHaveBeenCalledTimes(1)
+    expect(deleteProjectRow).toHaveBeenCalledWith("residue")
+  })
 
   it("releases the subject after cleanup and before deleting the durable project row", async () => {
     const project = projectFixture({ id: "leased-project" })
@@ -603,11 +805,12 @@ describe("project-store roots", () => {
     it("retains the project, active pointer and deletion event on native cleanup failure", async () => {
       const project = projectFixture({ id: "p_retry" })
       useProjectStore.setState({ projects: [project], activeProjectId: project.id, loaded: true })
-      deleteProjectCascade.mockRejectedValueOnce(new Error("gateway task is active"))
+      const refusal = new Error("gateway task is active")
+      deleteProjectCascade.mockRejectedValueOnce(refusal)
       await expect(
         useProjectStore.getState().deleteProject(project.id, "delete-data")
-      ).rejects.toThrow("gateway task is active")
-      expect(useProjectStore.getState().projects).toEqual([project])
+      ).rejects.toMatchObject({ cause: refusal })
+      expect(useProjectStore.getState().projects.map((item) => item.id)).toEqual([project.id])
       expect(useProjectStore.getState().activeProjectId).toBe(project.id)
       expect(deleteProjectRow).not.toHaveBeenCalled()
       expect(dispatchProjectDelete).not.toHaveBeenCalled()
@@ -624,11 +827,17 @@ describe("project-store roots", () => {
       useProjectStore.setState({ projects: [project], loaded: true })
       deleteProjectCascade.mockImplementationOnce(async () => {
         useProjectStore.setState({ projects: [{ ...project, name: "Another account" }] })
+        return { residue: [] }
       })
       await expect(
         useProjectStore.getState().deleteProject(project.id, "delete-data")
-      ).rejects.toThrow("Workspace changed")
-      expect(useProjectStore.getState().projects[0].name).toBe("Another account")
+      ).rejects.toMatchObject({
+        cause: new Error("Workspace changed during deletion; retry deletion"),
+      })
+      const [replacement] = useProjectStore.getState().projects
+      expect(replacement.name).toBe("Another account")
+      // The other account's row carries no removal record of this one.
+      expect(readRemovalMarker(replacement)).toBeUndefined()
       expect(deleteProjectRow).not.toHaveBeenCalled()
     })
 
@@ -684,7 +893,7 @@ describe("project-store roots", () => {
 
       expect(useProjectStore.getState().activeProjectId).toBeNull()
       expect(ensureDefaultProject).not.toHaveBeenCalled()
-      expect(rebindWorkspaceSchedules).not.toHaveBeenCalled()
+      expect(applyWorkspaceScheduleRebind).not.toHaveBeenCalled()
       expect(dispatchProjectSwitch).toHaveBeenCalledWith(null, project.id)
     })
 
@@ -713,23 +922,27 @@ describe("project-store roots", () => {
       await useProjectStore.getState().deleteProject("p_a")
       await useProjectStore.getState().deleteProject("p_b", "delete-data")
 
-      expect(rebindWorkspaceSchedules.mock.calls).toEqual([
-        ["p_a", "project-default"],
-        ["p_b", null],
+      expect(planWorkspaceScheduleRebind.mock.calls).toEqual([
+        ["p_a", "detach", []],
+        ["p_b", "delete-data", []],
+      ])
+      expect(applyWorkspaceScheduleRebind.mock.calls).toEqual([
+        [[], "p_a", "project-default"],
+        [[], "p_b", null],
       ])
     })
 
     it("keeps the workspace when its schedules cannot be rebound", async () => {
       const project = projectFixture({ id: "p_sched" })
       useProjectStore.setState({ projects: [project], activeProjectId: project.id, loaded: true })
-      rebindWorkspaceSchedules.mockRejectedValueOnce(new Error("scheduler db closed"))
+      applyWorkspaceScheduleRebind.mockRejectedValueOnce(new Error("scheduler db closed"))
 
-      await expect(useProjectStore.getState().deleteProject(project.id)).rejects.toThrow(
-        "scheduler db closed"
-      )
+      await expect(useProjectStore.getState().deleteProject(project.id)).rejects.toMatchObject({
+        cause: new Error("scheduler db closed"),
+      })
 
       expect(deleteProjectRow).not.toHaveBeenCalled()
-      expect(useProjectStore.getState().projects).toEqual([project])
+      expect(useProjectStore.getState().projects.map((item) => item.id)).toEqual([project.id])
       expect(useProjectStore.getState().activeProjectId).toBe(project.id)
     })
   })

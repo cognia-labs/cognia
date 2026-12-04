@@ -270,7 +270,43 @@
     "defaultAgentNone": "None — start with no agent",
     "defaultAgentHint": "New conversations you start in this workspace begin as this agent. Pick a variant to give this workspace its own configuration.",
     "defaultAgentMissing": "Missing agent ({id})",
-    "defaultAgentMissingHint": "This agent no longer exists, so new conversations start without it. Pick another or clear it."
+    "defaultAgentMissingHint": "This agent no longer exists, so new conversations start without it. Pick another or clear it.",
+    "saveFailed": "Couldn't save the workspace. Your edits are still here; try again.",
+    "createFailed": "Couldn't create the workspace. Try again.",
+    "archiveFailed": "Couldn't archive the workspace. It is unchanged.",
+    "unarchiveFailed": "Couldn't restore the workspace. It is still archived.",
+    "deleteLocked": "A conversation in this workspace is being handed off to another device. Finish or cancel the handoff, then remove the workspace.",
+    "deleteInProgress": "This workspace is already being removed.",
+    "removalIncompleteToast": "The workspace was not fully removed. Its settings show what is left; retry from there.",
+    "removedRemoteSchedules": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stayed as it was.",
+    "removedMissingSchedules": "{count, plural, one {# schedule was} other {# schedules were}} already gone.",
+    "removalIncomplete": {
+      "titleDetach": "Removing this workspace (keeping its conversations) didn't finish",
+      "titleDelete": "Removing this workspace and deleting its contents didn't finish",
+      "done": "Done: {stages}",
+      "left": "Left: {stages}",
+      "failure": "Stopped at {stage}: {message}",
+      "retry": "Retry removal",
+      "stage": {
+        "contentsDetach": "conversations moved to Default",
+        "contentsDelete": "contents deleted",
+        "cleanup": "cleanup",
+        "schedules": "schedules settled",
+        "ports": "execution ports released",
+        "row": "removing the workspace"
+      },
+      "residue": {
+        "media": "unused media files",
+        "runtime-objects": "Agent Team content no run uses",
+        "vectors": "the workspace's remote search index"
+      }
+    },
+    "removalSchedules": {
+      "detachMove": "Keeping conversations: {count, plural, one {# schedule moves} other {# schedules move}} to Default with them ({names}).",
+      "deletePause": "Deleting contents: {count, plural, one {# schedule posts} other {# schedules post}} into these conversations and will be paused ({names}).",
+      "deleteUnbind": "Deleting contents: {count, plural, one {# schedule becomes} other {# schedules become}} visible in every workspace ({names}).",
+      "remote": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stays as it is."
+    }
   },
   "switcher": {
     "active": "Active workspace: {name}",

@@ -77465,6 +77465,7 @@
       "addRoot": "Add folder",
       "addRootManual": "Type an absolute path…",
       "archive": "Archive",
+      "archiveFailed": "Couldn't archive the workspace. It is unchanged.",
       "archived": "Workspace archived",
       "archivedHeading": "Archived",
       "archivedNote": "Archived: hidden from every workspace picker. Its conversations are kept; restore it to work here again.",
@@ -77475,6 +77476,7 @@
       "confirmDelete": "Remove and delete everything",
       "confirmDetach": "Remove, keep conversations",
       "create": "Create workspace",
+      "createFailed": "Couldn't create the workspace. Try again.",
       "created": "Workspace created",
       "defaultAgentHint": "New conversations you start in this workspace begin as this agent. Pick a variant to give this workspace its own configuration.",
       "defaultAgentLabel": "Default agent",
@@ -77485,7 +77487,9 @@
       "defaultName": "New Workspace",
       "delete": "Delete",
       "deleteFailed": "The workspace could not be removed. It is still available; retry after its data and external agent sessions can be processed.",
+      "deleteInProgress": "This workspace is already being removed.",
       "deleteIssueRunning": "An agent is still working on an issue in this workspace. Cancel its run, then remove the workspace.",
+      "deleteLocked": "A conversation in this workspace is being handed off to another device. Finish or cancel the handoff, then remove the workspace.",
       "deleteQuestion": "Remove this workspace?",
       "deleteRunning": "A conversation in this workspace is still running. Stop it, then remove the workspace.",
       "deleted": "Workspace deleted",
@@ -77582,8 +77586,38 @@
         "up": "Go to parent folder",
         "upConfined": "This Host only browses inside its allowed folders."
       },
+      "removalIncomplete": {
+        "done": "Done: {stages}",
+        "failure": "Stopped at {stage}: {message}",
+        "left": "Left: {stages}",
+        "residue": {
+          "media": "unused media files",
+          "runtime-objects": "Agent Team content no run uses",
+          "vectors": "the workspace's remote search index"
+        },
+        "retry": "Retry removal",
+        "stage": {
+          "cleanup": "cleanup",
+          "contentsDelete": "contents deleted",
+          "contentsDetach": "conversations moved to Default",
+          "ports": "execution ports released",
+          "row": "removing the workspace",
+          "schedules": "schedules settled"
+        },
+        "titleDelete": "Removing this workspace and deleting its contents didn't finish",
+        "titleDetach": "Removing this workspace (keeping its conversations) didn't finish"
+      },
+      "removalIncompleteToast": "The workspace was not fully removed. Its settings show what is left; retry from there.",
+      "removalSchedules": {
+        "deletePause": "Deleting contents: {count, plural, one {# schedule posts} other {# schedules post}} into these conversations and will be paused ({names}).",
+        "deleteUnbind": "Deleting contents: {count, plural, one {# schedule becomes} other {# schedules become}} visible in every workspace ({names}).",
+        "detachMove": "Keeping conversations: {count, plural, one {# schedule moves} other {# schedules move}} to Default with them ({names}).",
+        "remote": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stays as it is."
+      },
       "removeRoot": "Remove folder",
       "removeTag": "Remove tag {tag}",
+      "removedMissingSchedules": "{count, plural, one {# schedule was} other {# schedules were}} already gone.",
+      "removedRemoteSchedules": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stayed as it was.",
       "revokeRoot": "Revoke trust",
       "revokeTrustFailed": "Couldn't revoke trust for this folder.",
       "rootLabelPlaceholder": "Folder name (optional)",
@@ -77591,6 +77625,7 @@
       "rootsHint": "Mount one or more folders. The primary folder is the working directory; the rest are readable and editable alongside it.",
       "rootsLabel": "Folders",
       "save": "Save",
+      "saveFailed": "Couldn't save the workspace. Your edits are still here; try again.",
       "saved": "Workspace saved",
       "searchPlaceholder": "Search workspaces…",
       "selectHint": "Select a workspace to edit, or create a new one.",
@@ -77603,6 +77638,7 @@
       "trustRoot": "Trust",
       "trustedBadge": "Trusted",
       "unarchive": "Restore",
+      "unarchiveFailed": "Couldn't restore the workspace. It is still archived.",
       "unarchived": "Workspace restored",
       "unsaved": "Unsaved changes"
     },
