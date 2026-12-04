@@ -2,15 +2,19 @@
 //! plan, then install, pair or uninstall.
 //!
 //! ```text
-//! inspect ── probe → target → existing install (service status --json) → offers
+//! inspect ── probe → target → installed service definition (its data dir,
+//!            port, public URL, mDNS, account) → `current` version →
+//!            existing install (service status --json) → offers
 //!    │
 //! consent ── bound to this inspection and one offered plan
 //!    │
 //! fetch ──── the signed release for the machine's target, downloaded and
-//!            checked here
+//!            checked here: the installed version for a repair, the newest
+//!            on the channel for a fresh install
 //! install ── room → upload (skipped when the remote copy already verifies)
 //!            → remote digest → extract cognia-server → stage → ingress
-//!            → service install → readiness
+//!            → service install (a repair keeps the service's options)
+//!            → readiness of this data dir's server at the installed version
 //! pair ───── pair --json; relay refused → only with tunnel-only consent
 //! uninstall  service uninstall → install root; data only with a typed second
 //!            confirmation
@@ -29,8 +33,11 @@
 use std::time::Duration;
 
 use cognia_host_service::install_home::{CURRENT_LINK, INSTALL_HOME_DIR};
-use cognia_host_service::server::{data_dir_in_home, ServerStatusReport, SERVER_BINARY_IN_INSTALL};
-use cognia_host_service::ServicePlatform;
+use cognia_host_service::server::{
+    data_dir_in_home, server_service_identity, InstalledServerService, ServerStatusReport,
+    SERVER_BINARY_IN_INSTALL,
+};
+use cognia_host_service::{parse_definition, user_definition_in_home, ServicePlatform};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -155,8 +162,10 @@ impl InstallError {
 pub enum PlanKind {
     /// Nothing is installed: install and pair.
     Fresh,
-    /// An install exists: reinstall the selected release over it. Data and
-    /// the master key are kept.
+    /// An install exists: reinstall the version it runs over it, with the
+    /// options its service runs with. Data and the master key are kept, and
+    /// the version never changes here: moving to another one is the Host's
+    /// own update, with its trial (F23).
     Repair,
     /// An install exists: only issue a new pair invitation.
     RePair,
@@ -171,8 +180,16 @@ pub struct Inspection {
     pub id: String,
     pub probe: RemoteProbe,
     pub target: HostTarget,
-    /// The data dir a user-scope install uses on this machine.
+    /// The installed service's data dir, else the one a user-scope install
+    /// uses on this machine.
     pub data_dir: String,
+    /// The installed user service, read back from its definition (F19).
+    pub installed_service: Option<InstalledServerService>,
+    /// The version the install home's `current` names, even when the files
+    /// it points at are gone.
+    pub installed_version: Option<String>,
+    /// What the installed binary reports; `None` when there is no binary that
+    /// runs.
     pub existing: Option<ServerStatusReport>,
     pub offers: Vec<PlanKind>,
     pub notices: Vec<Notice>,
@@ -182,6 +199,21 @@ impl Inspection {
     /// The installed `cognia-server` the service runs.
     pub fn installed_binary(&self) -> String {
         installed_binary(&self.data_dir)
+    }
+
+    /// The version a repair reinstalls: the one `current` names, else the one
+    /// the installed binary reports. `None` for a fresh install, and for an
+    /// install whose version nothing on the machine names any more, which
+    /// takes the newest on the channel.
+    pub fn repair_version(&self, plan: PlanKind) -> Option<&str> {
+        if plan != PlanKind::Repair {
+            return None;
+        }
+        self.installed_version.as_deref().or_else(|| {
+            self.existing
+                .as_ref()
+                .and_then(|status| status.current_version.as_deref())
+        })
     }
 
     /// What the user types to confirm deleting the Host's data: the machine's
@@ -349,6 +381,69 @@ fn installed_binary(data_dir: &str) -> String {
     format!("{data_dir}/{INSTALL_HOME_DIR}/{CURRENT_LINK}/{SERVER_BINARY_IN_INSTALL}")
 }
 
+/// What may be done with what an inspection found. Anything installed (a
+/// service definition, a `current` link, a binary that answers) is never
+/// offered a fresh install, which would write a new service over it (F19).
+/// Re-pairing and uninstalling run the installed binary, so they wait for
+/// one that answers; a repair is what brings it back.
+fn offers_for(
+    has_definition: bool,
+    has_current: bool,
+    existing: Option<&ServerStatusReport>,
+) -> Vec<PlanKind> {
+    let reported =
+        existing.is_some_and(|status| status.installed || status.current_version.is_some());
+    match (
+        has_definition || has_current || reported,
+        existing.is_some(),
+    ) {
+        (false, _) => vec![PlanKind::Fresh],
+        (true, true) => vec![PlanKind::Repair, PlanKind::RePair, PlanKind::Uninstall],
+        (true, false) => vec![PlanKind::Repair],
+    }
+}
+
+/// `service install` for the staged version: a repair keeps the port, public
+/// URL, mDNS choice and account the installed service runs with (F19); a
+/// fresh install takes the defaults and the chosen account.
+fn service_install_request(
+    staged_binary: &str,
+    staged: &str,
+    inspection: &Inspection,
+    options: &InstallOptions,
+    wait: Duration,
+) -> ExecRequest {
+    let kept = inspection.installed_service.as_ref();
+    let mut argv = vec![
+        staged_binary.to_owned(),
+        "service".into(),
+        "install".into(),
+        "--scope".into(),
+        "user".into(),
+        "--install-root".into(),
+        staged.to_owned(),
+        "--data-dir".into(),
+        inspection.data_dir.clone(),
+    ];
+    if let Some(service) = kept {
+        argv.extend(["--port".into(), service.port.to_string()]);
+        if let Some(url) = &service.public_url {
+            argv.extend(["--public-url".into(), url.clone()]);
+        }
+        if !service.mdns {
+            argv.push("--no-mdns".into());
+        }
+    }
+    let mut request = ExecRequest::new(argv, wait);
+    let account = kept
+        .and_then(|service| service.local_account_id.as_ref())
+        .or(options.local_account_id.as_ref());
+    if let Some(account) = account {
+        request = request.env("COGNIA_LOCAL_ACCOUNT_ID", account.as_str());
+    }
+    request
+}
+
 /// Stage-scoped result of an exec.
 fn completed<T>(stage: StageName, outcome: RemoteOutcome<T>) -> Result<T, InstallError> {
     match outcome {
@@ -473,31 +568,108 @@ impl<'a> Session<'a> {
             })
             .await?;
         self.stage(StageName::Plan, async {
-            let data_dir = format!(
-                "{}/{}",
-                probe.home.trim_end_matches('/'),
-                data_dir_in_home(target.platform)
-            );
-            let existing = self.read_status(&data_dir).await?;
-            let installed = existing
-                .as_ref()
-                .is_some_and(|status| status.installed || status.current_version.is_some());
-            let offers = if installed {
-                vec![PlanKind::Repair, PlanKind::RePair, PlanKind::Uninstall]
-            } else {
-                vec![PlanKind::Fresh]
+            let home = probe.home.trim_end_matches('/');
+            let installed_service = self.read_installed_service(home, target.platform).await?;
+            let data_dir = match &installed_service {
+                Some(service) => service.data_dir.to_string_lossy().into_owned(),
+                None => format!("{home}/{}", data_dir_in_home(target.platform)),
             };
+            let installed_version = self.read_current_version(&data_dir).await?;
+            let existing = self.read_status(&data_dir).await?;
+            let offers = offers_for(
+                installed_service.is_some(),
+                installed_version.is_some(),
+                existing.as_ref(),
+            );
             Ok(Inspection {
                 id: format!("{}-{:08x}", self.operation_id, rand::random::<u32>()),
                 notices: target.notices.clone(),
                 probe: probe.clone(),
                 target: target.clone(),
                 data_dir,
+                installed_service,
+                installed_version,
                 existing,
                 offers,
             })
         })
         .await
+    }
+
+    /// The user service a previous install left, read from its definition:
+    /// where it keeps its data and how it runs. Found even when its binary or
+    /// `current` link is gone, so a broken install is never taken for none.
+    async fn read_installed_service(
+        &self,
+        home: &str,
+        platform: ServicePlatform,
+    ) -> Result<Option<InstalledServerService>, InstallError> {
+        let path = format!(
+            "{home}/{}",
+            user_definition_in_home(&server_service_identity(), platform)
+        );
+        let present = completed(StageName::Plan, self.shell.stat(&path).await)?;
+        if !present.is_some_and(|stat| !stat.is_dir) {
+            return Ok(None);
+        }
+        let output = self
+            .exec(
+                StageName::Plan,
+                ExecRequest::new(["cat", "--", path.as_str()], self.deadlines.status),
+            )
+            .await?;
+        if !output.success() {
+            return Err(failure(
+                StageName::Plan,
+                "reading the installed service's definition",
+                &output,
+            ));
+        }
+        let unreadable = |why: String| InstallError::Failed {
+            stage: StageName::Plan,
+            detail: format!(
+                "the installed service's definition at {path} could not be read: {why}"
+            ),
+        };
+        if output.truncated {
+            return Err(unreadable("it is larger than a service definition".into()));
+        }
+        let service = parse_definition(platform, &output.stdout)
+            .and_then(|definition| InstalledServerService::from_definition(&definition))
+            .map_err(unreadable)?;
+        let data_dir = service.data_dir.to_string_lossy();
+        let data_dir = data_dir.trim_end_matches('/');
+        // Uninstalling may delete this directory: never the root or the home.
+        if !service.data_dir.is_absolute() || data_dir.is_empty() || data_dir == home {
+            return Err(unreadable(format!(
+                "it names {data_dir:?} as its data dir, which is not a Host data dir"
+            )));
+        }
+        Ok(Some(service))
+    }
+
+    /// The version `<data dir>/install/current` names. `readlink` reads the
+    /// link itself, so a link whose version directory is gone still answers.
+    async fn read_current_version(&self, data_dir: &str) -> Result<Option<String>, InstallError> {
+        let link = format!("{data_dir}/{INSTALL_HOME_DIR}/{CURRENT_LINK}");
+        let output = self
+            .exec(
+                StageName::Plan,
+                ExecRequest::new(["readlink", "--", link.as_str()], self.deadlines.status),
+            )
+            .await?;
+        // No link: `readlink` exits non-zero.
+        if !output.success() {
+            return Ok(None);
+        }
+        Ok(output
+            .stdout
+            .trim()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|version| !version.is_empty())
+            .map(str::to_owned))
     }
 
     /// `service status --json` from the installed binary, when there is one.
@@ -559,6 +731,7 @@ impl<'a> Session<'a> {
                 source.trust,
                 source.channel,
                 &inspection.target.target,
+                inspection.repair_version(consent.plan),
                 source.now_ms,
             )
             .await?;
@@ -581,6 +754,14 @@ impl<'a> Session<'a> {
         consent.check(inspection, &[PlanKind::Fresh, PlanKind::Repair])?;
         if archive.release.target != inspection.target.target {
             return Err(InstallError::Denied("the archive is for another platform"));
+        }
+        if inspection
+            .repair_version(consent.plan)
+            .is_some_and(|version| version != archive.release.version)
+        {
+            return Err(InstallError::Denied(
+                "a repair reinstalls the installed version, and the archive is another one",
+            ));
         }
         if let Err((free, needed)) = has_room_for(&inspection.probe, archive.len) {
             return Err(InstallError::NotEnoughSpace { free, needed });
@@ -731,23 +912,13 @@ impl<'a> Session<'a> {
                     ));
                 }
             }
-            let mut request = ExecRequest::new(
-                [
-                    staged_binary.as_str(),
-                    "service",
-                    "install",
-                    "--scope",
-                    "user",
-                    "--install-root",
-                    staged.as_str(),
-                    "--data-dir",
-                    inspection.data_dir.as_str(),
-                ],
+            let request = service_install_request(
+                &staged_binary,
+                &staged,
+                inspection,
+                options,
                 self.deadlines.service,
             );
-            if let Some(account) = &options.local_account_id {
-                request = request.env("COGNIA_LOCAL_ACCOUNT_ID", account.as_str());
-            }
             let output = self.exec(StageName::Service, request).await?;
             if !output.success() {
                 return Err(failure(
@@ -756,7 +927,8 @@ impl<'a> Session<'a> {
                     &output,
                 ));
             }
-            self.wait_ready(&inspection.data_dir).await?;
+            self.wait_ready(&inspection.data_dir, &release.version)
+                .await?;
             // The scratch copy is no longer needed; a failure to remove it
             // costs disk, not correctness.
             let _ = self
@@ -810,9 +982,13 @@ impl<'a> Session<'a> {
             })
     }
 
-    /// Poll `service status --json` until the Host answers ready.
-    async fn wait_ready(&self, data_dir: &str) -> Result<(), InstallError> {
+    /// Poll `service status --json` until this data dir's server answers
+    /// ready at `version`. A ready answer from another process on the port,
+    /// or from this one before it restarted into `version`, is not this
+    /// install being ready (F24).
+    async fn wait_ready(&self, data_dir: &str, version: &str) -> Result<(), InstallError> {
         let started = tokio::time::Instant::now();
+        let mut last_seen: Option<String> = None;
         loop {
             if let Some(status) = self
                 .read_status(data_dir)
@@ -826,9 +1002,19 @@ impl<'a> Session<'a> {
                 })?
             {
                 if let Some(readiness) = &status.readiness {
-                    if readiness.ready {
+                    if readiness.ready
+                        && readiness.same_host == Some(true)
+                        && readiness.version.as_deref() == Some(version)
+                    {
                         return Ok(());
                     }
+                    last_seen = readiness.error.clone().or_else(|| {
+                        readiness
+                            .version
+                            .as_deref()
+                            .filter(|seen| *seen != version)
+                            .map(|seen| format!("the Host still runs version {seen}"))
+                    });
                     if let Some(refusal) = &readiness.brain_refusal {
                         // Not a wait: the server and brain come from
                         // different builds.
@@ -840,8 +1026,16 @@ impl<'a> Session<'a> {
                 }
             }
             if started.elapsed() >= self.deadlines.ready {
-                return Err(InstallError::Timeout {
-                    stage: StageName::Service,
+                return Err(match last_seen {
+                    Some(detail) => InstallError::Failed {
+                        stage: StageName::Service,
+                        detail: format!(
+                            "the Host did not answer ready at version {version} in time: {detail}"
+                        ),
+                    },
+                    None => InstallError::Timeout {
+                        stage: StageName::Service,
+                    },
                 });
             }
             tokio::time::sleep(self.deadlines.ready_poll).await;

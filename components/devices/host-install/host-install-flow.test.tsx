@@ -66,6 +66,7 @@ function inspection(overrides: Partial<InspectionView> = {}): InspectionView {
     glibc: "2.35",
     freeBytes: 2048,
     existing: null,
+    repairVersion: null,
     offers: ["fresh"],
     notices: [],
     ...overrides,
@@ -350,6 +351,26 @@ describe("HostInstallFlow", () => {
     expect(removeHost).toHaveBeenCalledWith("host-1")
   })
 
+  // F23: a repair names the installed version it reinstalls; only when the
+  // machine names none does the copy say it takes the newest.
+  it("says which version a repair reinstalls", async () => {
+    mount(makeClient(inspection({ offers: ["repair"], repairVersion: "1.4.0" })))
+    await connect()
+    await userEvent.click(screen.getByTestId("host-install-plan-repair"))
+    const consent = screen.getByTestId("host-install-consent")
+    expect(consent).toHaveTextContent("consent.steps.repair:")
+    expect(consent).toHaveTextContent('"version":"1.4.0"')
+  })
+
+  it("says a repair takes the newest release when nothing names the installed one", async () => {
+    mount(makeClient(inspection({ offers: ["repair"], repairVersion: null })))
+    await connect()
+    await userEvent.click(screen.getByTestId("host-install-plan-repair"))
+    expect(screen.getByTestId("host-install-consent")).toHaveTextContent(
+      "consent.steps.repairNewest"
+    )
+  })
+
   it("lists the offers in a fixed order and re-pairs without installing", async () => {
     const client = makeClient(inspection({ offers: ["uninstall", "re_pair", "repair"] }))
     mount(client)
@@ -392,6 +413,11 @@ describe("HostInstallFlow", () => {
     const failure = await screen.findByTestId("host-install-failure")
     expect(failure).toHaveTextContent("failure.relayUnavailable")
     expect(screen.getByTestId("host-install-failed").dataset.next).toBe("reinspect")
+    // F22: only a route that outlives the installer is offered; pairing
+    // through the installer's own SSH connection is gone.
+    const fallback = screen.getByTestId("host-install-non-relay-fallback")
+    expect(within(fallback).getByTestId("host-install-pair-direct-input")).toBeInTheDocument()
+    expect(within(fallback).getAllByRole("button")).toHaveLength(1)
   })
 
   it("shows the pairing taxonomy when the Host refuses the invitation", async () => {

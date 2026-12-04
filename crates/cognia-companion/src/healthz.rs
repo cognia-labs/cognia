@@ -47,6 +47,15 @@ pub async fn livez_handler() -> Response {
 
 const EXPECTED_CONFIG_REVISION_HEADER: &str = "x-cognia-expected-config-revision";
 
+/// A random id fixed for this process's lifetime. `/readyz` reports it and a
+/// headless Host writes it into its data dir once it listens
+/// (`cognia_host_service::server::ServeMarker`), so a readiness probe can tell
+/// this process's answer from another server's on the same port.
+pub fn boot_id() -> &'static str {
+    static BOOT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BOOT_ID.get_or_init(|| hex::encode(rand::random::<[u8; 16]>()))
+}
+
 pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMap) -> Response {
     let accepting_writes = super::server::is_accepting_writes();
     let actual_revision = std::env::var("COGNIA_CONFIG_REVISION").ok();
@@ -100,6 +109,7 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
     };
     let mut body = json!({
         "status": if ready { "ready" } else { "not_ready" },
+        "bootId": boot_id(),
         "configRevision": actual_revision,
         "checks": checks,
     });
@@ -471,6 +481,9 @@ mod tests {
         assert_eq!(ready_body["status"], "ready");
         assert_eq!(ready_body["checks"]["draining"], false);
         assert_eq!(ready_body["checks"]["acceptingWrites"], true);
+        // F24: the answer names this process, the same id every time.
+        assert_eq!(ready_body["bootId"], boot_id());
+        assert_eq!(boot_id().len(), 32);
 
         crate::server::set_draining_for_test(true);
         let draining = build_router(test_state())

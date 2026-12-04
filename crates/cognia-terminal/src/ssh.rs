@@ -2933,91 +2933,10 @@ pub async fn open_hosted_exec(
     })
 }
 
-/// Handle for an ephemeral loopback TCP forward (`127.0.0.1:<local_port> ->
-/// remote 127.0.0.1:<remote_port>`) opened over an existing [`HostedSshExec`]
-/// connection (e.g. non-Relay Host Installer pairing fallback, D1.5).
-/// Dropping this handle cancels the accept loop and closes the listener.
-pub struct EphemeralLoopbackForward {
-    local_port: u16,
-    cancel: watch::Sender<bool>,
-}
-
-impl EphemeralLoopbackForward {
-    pub fn local_port(&self) -> u16 {
-        self.local_port
-    }
-}
-
-impl Drop for EphemeralLoopbackForward {
-    fn drop(&mut self) {
-        let _ = self.cancel.send(true);
-    }
-}
-
 impl HostedSshExec {
     /// Whether the SSH connection underneath is still up.
     pub fn is_connected(&self) -> bool {
         !self.handle.is_closed() && self.jump_handles.iter().all(|hop| !hop.is_closed())
-    }
-
-    /// Open a temporary loopback-only forward (`127.0.0.1:0` → remote
-    /// `127.0.0.1:<remote_port>`) over this already-authenticated SSH link.
-    pub async fn start_ephemeral_loopback_forward(
-        &self,
-        remote_port: u16,
-    ) -> Result<EphemeralLoopbackForward, String> {
-        if remote_port == 0 {
-            return Err("remote port must be in 1..=65535".into());
-        }
-        let listener = TcpListener::bind((FORWARD_BIND_ADDRESS, 0))
-            .await
-            .map_err(|error| format!("failed to bind ephemeral SSH tunnel port: {error}"))?;
-        let local_port = listener
-            .local_addr()
-            .map_err(|error| format!("failed to read ephemeral tunnel port: {error}"))?
-            .port();
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        let handle = Arc::clone(&self.handle);
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    changed = cancel_rx.changed() => {
-                        if changed.is_err() || *cancel_rx.borrow() {
-                            break;
-                        }
-                    }
-                    accepted = listener.accept() => {
-                        let Ok((mut socket, peer)) = accepted else {
-                            break;
-                        };
-                        let handle = Arc::clone(&handle);
-                        let mut conn_cancel = cancel_rx.clone();
-                        tokio::spawn(async move {
-                            let Ok(channel) = handle
-                                .channel_open_direct_tcpip(
-                                    FORWARD_BIND_ADDRESS,
-                                    u32::from(remote_port),
-                                    FORWARD_BIND_ADDRESS,
-                                    u32::from(peer.port()),
-                                )
-                                .await
-                            else {
-                                return;
-                            };
-                            let mut stream = channel.into_stream();
-                            tokio::select! {
-                                _ = tokio::io::copy_bidirectional(&mut socket, &mut stream) => {}
-                                _ = conn_cancel.changed() => {}
-                            }
-                        });
-                    }
-                }
-            }
-        });
-        Ok(EphemeralLoopbackForward {
-            local_port,
-            cancel: cancel_tx,
-        })
     }
 
     /// Run `command` through the remote login shell, as `ssh host command`

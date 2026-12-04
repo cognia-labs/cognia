@@ -56,7 +56,7 @@ import {
   applyStageEvent,
   failRunningStage,
   initialProgress,
-  nextStepFor,
+  nextStepAfter,
   type NextStep,
   type StageProgress,
   type StageStatus,
@@ -118,7 +118,7 @@ export interface RunChoice {
   connectAfter: boolean
   /** The machine's name, typed, to also delete the Host's data on uninstall. */
   deleteDataConfirmation?: string
-  /** Optional non-Relay pairing path (LAN/DevTunnel URL or ephemeral SSH tunnel, D1.5). */
+  /** Optional non-Relay pairing path (a LAN/DevTunnel URL, D1.5). */
   pairFallback?: PairFallback
 }
 
@@ -149,7 +149,7 @@ export interface HostInstall {
   run: (choice: RunChoice) => Promise<void>
   /** Repeat the step that failed. Only meaningful when `next` is `retry`. */
   retry: () => Promise<void>
-  /** Retry pairing using an explicit non-Relay fallback (LAN/DevTunnel URL or ephemeral SSH tunnel). */
+  /** Retry pairing using an explicit non-Relay fallback (a LAN/DevTunnel URL). */
   pairWithFallback: (fallback: PairFallback) => Promise<void>
   /** The host-switch confirmation `connectAfter` may raise. Render it once. */
   dialog: ReactElement
@@ -219,7 +219,10 @@ export function useHostInstall(
       const running = failRunningStage(progressRef.current)
       const progress = named ? markStages(running, [named], "failed") : running
       setProgress(progress)
-      const next = failure.source === "installer" ? nextStepFor(failure.failure) : "reinspect"
+      const next =
+        failure.source === "installer"
+          ? nextStepAfter(failure.failure, lastRef.current !== null)
+          : "reinspect"
       commit({
         kind: "failed",
         opened: openedRef.current,

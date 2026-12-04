@@ -58,6 +58,7 @@ function inspection(id: string, offers: InspectionView["offers"]): InspectionVie
     glibc: "2.35",
     freeBytes: 10_000_000_000,
     existing: null,
+    repairVersion: null,
     offers,
     notices: [],
   }
@@ -363,6 +364,24 @@ describe("useHostInstall", () => {
     hook.unmount()
     expect(client.unlisten).toHaveBeenCalledTimes(1)
     expect(client.closeSession).toHaveBeenCalledWith("hi-1")
+  })
+
+  // F21: re-inspecting over a dropped connection faults with nothing to
+  // repeat; the next step is a new connection, which then inspects.
+  it("asks for a new connection when reading the machine again faults", async () => {
+    const client = makeClient()
+    const { hook } = setup(client)
+    await act(() => hook.result.current.connect())
+    client.inspectMachine.mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: "fault", stage: "plan", message: "the channel closed" },
+    })
+    await act(() => hook.result.current.reinspect())
+    expect(hook.result.current.phase).toMatchObject({ kind: "failed", next: "reconnect" })
+
+    await act(() => hook.result.current.connect())
+    expect(client.openSsh).toHaveBeenCalledTimes(2)
+    expect(hook.result.current.phase).toMatchObject({ kind: "ready" })
   })
 
   it("closes the previous session before dialling again", async () => {

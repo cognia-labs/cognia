@@ -16956,7 +16956,8 @@
         "steps": {
           "fresh": "这台桌面会下载适用于 {target} 的{channel}发布包并校验签名和摘要，上传后以 {user} 的身份安装为{service}，等待其报告健康，然后与这台桌面配对。",
           "re_pair": "正在运行的 Host 会生成一次性的所有者邀请，由这台桌面兑换。不会安装或重启任何东西。",
-          "repair": "这台桌面会下载适用于 {target} 的{channel}发布包并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，等待其报告健康，然后与这台桌面配对。",
+          "repair": "这台桌面会下载适用于 {target} 的 {version} 版本（即已安装的版本）并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，沿用其端口、地址和账户，等待该 Host 以 {version} 版本报告健康，然后与这台桌面配对。切换到其他版本需通过 Host 自身的更新。",
+          "repairNewest": "机器上已无法确定已安装的版本，因此这台桌面会下载适用于 {target} 的最新{channel}发布包并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，沿用其端口、地址和账户，等待该 Host 报告健康，然后与这台桌面配对。",
           "uninstall": "停止并移除 {user} 的{service}。"
         },
         "title": "将在 {hostname} 上执行的操作"
@@ -17019,7 +17020,8 @@
           "noTrustRoot": "此构建没有发布签名密钥，无法校验任何发布包。",
           "notAnArchive": "适用于这台机器的发布包不是可安装的归档。",
           "unreachable": "无法访问发布目录。",
-          "untrusted": "发布目录的签名校验失败。"
+          "untrusted": "发布目录的签名校验失败。",
+          "versionUnpublished": "这台机器上安装的版本已不再发布，修复无法重新安装它。请更新 Host，或卸载后重新安装。"
         },
         "stale": "做出这个选择之后，机器已被重新检查。",
         "timeout": "这个步骤耗时过长。",
@@ -17035,11 +17037,10 @@
         }
       },
       "fallback": {
-        "description": "可以通过当前 SSH 安装连接建立临时加密隧道完成配对，或填写直连局域网 / DevTunnel HTTPS 地址。",
+        "description": "填写本设备之后仍能连到 Host 的局域网或 DevTunnel HTTPS 地址。安装器自身的 SSH 连接会随安装器关闭，因此不能用于配对。",
         "directUrlAction": "直连配对",
         "directUrlLabel": "直连 Host HTTPS 地址",
         "directUrlPlaceholder": "https://192.168.1.50:27890",
-        "sshTunnel": "通过临时 SSH 隧道配对",
         "title": "无中继直接配对"
       },
       "heading": {
@@ -17868,6 +17869,10 @@
         "hint": "本会话尚未选择外部智能体——请选择一个，或切回内置智能体。",
         "label": "未选择智能体"
       },
+      "externalReplyIncomplete": {
+        "hint": "智能体已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该会话查看。",
+        "label": "回复不完整"
+      },
       "fallbackToBuiltin": {
         "hint": "外部智能体无法承接本回合，已改由内置智能体运行。",
         "label": "已由内置智能体运行"
@@ -17919,6 +17924,10 @@
       "hostUnavailable": {
         "hint": "应当执行本回合的远程主机不可达——请重试，或检查其配置。",
         "label": "远程主机不可用"
+      },
+      "hostUpdateRequired": {
+        "hint": "配对的 Host 版本过旧，无法执行这一轮。请先更新 Host，再重新发送。",
+        "label": "需要更新 Host"
       },
       "initializationFailed": {
         "hint": "智能体进程已启动但始终未完成握手——请检查其启动命令和参数。",

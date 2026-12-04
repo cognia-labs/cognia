@@ -21,8 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cognia_terminal::ssh::{
-    open_hosted_exec, EphemeralLoopbackForward, HostKeyChange, HostKeyStatus, HostedSshExec,
-    SshSpawnRequest, HOST_KEY_CHANGED_CODE,
+    open_hosted_exec, HostKeyChange, HostKeyStatus, SshSpawnRequest, HOST_KEY_CHANGED_CODE,
 };
 use cognia_update_catalog::client::{TrustFile, UpdateNetwork};
 use cognia_update_catalog::verify::RootPayload;
@@ -73,6 +72,9 @@ pub struct InspectionView {
     pub glibc: Option<String>,
     pub free_bytes: Option<u64>,
     pub existing: Option<ExistingView>,
+    /// The version a repair reinstalls (the installed one); `None` when
+    /// nothing on the machine names it, so a repair takes the newest.
+    pub repair_version: Option<String>,
     pub offers: Vec<PlanKind>,
     pub notices: Vec<Notice>,
 }
@@ -104,30 +106,26 @@ pub struct PairView {
     pub invitation: String,
     pub has_relay: bool,
     pub expires_at_ms: i64,
-    /// Set when pairing used an explicit non-Relay fallback (`direct_url` or
-    /// `ephemeral_ssh_tunnel`, D1.5).
+    /// Set when pairing used the explicit non-Relay fallback (`direct_url`,
+    /// D1.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direct_url: Option<String>,
 }
 
-/// Optional non-Relay pairing path when the remote Host cannot reach a public
-/// Signaling Relay (D1.5).
+/// How a device pairs when the remote Host cannot reach a public Signaling
+/// Relay (D1.5). Every mode registers a route that outlives the installer:
+/// a pairing through the installer's own SSH connection would leave the
+/// device with an address that stops answering once the installer closes
+/// (F22), so there is none.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PairFallback {
     Relay,
     /// Pair directly against a user-confirmed HTTPS URL (LAN IP or DevTunnel).
-    DirectUrl { url: String },
-    /// Bind an ephemeral `127.0.0.1:<local_port>` tunnel over the open installer
-    /// SSH connection to remote `127.0.0.1:<remote_port>` (default 27890) and
-    /// pair through it. Kept alive until the installer session closes.
-    EphemeralSshTunnel {
-        #[serde(default)]
-        remote_port: Option<u16>,
+    DirectUrl {
+        url: String,
     },
 }
-
-const DEFAULT_HOST_HTTPS_PORT: u16 = 27890;
 
 fn validate_direct_pair_url(raw: &str) -> Result<String, InstallerFailure> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -192,6 +190,7 @@ pub enum ReleaseCause {
     NoCatalog,
     Untrusted,
     NoRelease,
+    VersionUnpublished,
     NotAnArchive,
     DigestMismatch,
     Io,
@@ -273,6 +272,7 @@ impl From<InstallError> for InstallerFailure {
                     ReleaseError::NoCatalog(_) => ReleaseCause::NoCatalog,
                     ReleaseError::Untrusted(_) => ReleaseCause::Untrusted,
                     ReleaseError::NoRelease { .. } => ReleaseCause::NoRelease,
+                    ReleaseError::VersionUnpublished { .. } => ReleaseCause::VersionUnpublished,
                     ReleaseError::NotAnArchive { .. } => ReleaseCause::NotAnArchive,
                     ReleaseError::DigestMismatch => ReleaseCause::DigestMismatch,
                     ReleaseError::Io(_) => ReleaseCause::Io,
@@ -333,8 +333,6 @@ pub struct InstallChoice {
 
 struct Entry {
     shell: Arc<dyn RemoteShell>,
-    ssh_link: Option<Arc<HostedSshExec>>,
-    ephemeral_forward: parking_lot::Mutex<Option<EphemeralLoopbackForward>>,
     latest: parking_lot::Mutex<Option<Inspection>>,
     busy: tokio::sync::Mutex<()>,
 }
@@ -383,6 +381,9 @@ fn view(inspection: &Inspection) -> InspectionView {
             ready: status.readiness.as_ref().map(|readiness| readiness.ready),
             master_key_present: status.master_key_present,
         }),
+        repair_version: inspection
+            .repair_version(PlanKind::Repair)
+            .map(str::to_owned),
         offers: inspection.offers.clone(),
         notices: inspection.notices.clone(),
     }
@@ -395,21 +396,11 @@ impl InstallerSessions {
 
     /// Register an open shell and return its session id.
     pub fn insert(&self, shell: Arc<dyn RemoteShell>) -> String {
-        self.insert_with_ssh(shell, None)
-    }
-
-    fn insert_with_ssh(
-        &self,
-        shell: Arc<dyn RemoteShell>,
-        ssh_link: Option<Arc<HostedSshExec>>,
-    ) -> String {
         let id = format!("hi-{:032x}", rand::random::<u128>());
         self.entries.lock().insert(
             id.clone(),
             Arc::new(Entry {
                 shell,
-                ssh_link,
-                ephemeral_forward: parking_lot::Mutex::new(None),
                 latest: parking_lot::Mutex::new(None),
                 busy: tokio::sync::Mutex::new(()),
             }),
@@ -440,10 +431,7 @@ impl InstallerSessions {
             HostKeyStatus::Verified => "verified",
         };
         let host_key_fingerprint = connection.host_key_fingerprint.clone();
-        let session_id = self.insert_with_ssh(
-            Arc::new(SshShell::new(Arc::clone(&connection))),
-            Some(connection),
-        );
+        let session_id = self.insert(Arc::new(SshShell::new(connection)));
         Ok(OpenedView {
             session_id,
             host_key_status,
@@ -551,9 +539,8 @@ impl InstallerSessions {
             .await
     }
 
-    /// An owner invitation from the installed Host, supporting explicit
-    /// non-Relay pairing fallback via a direct HTTPS URL (LAN/DevTunnel) or an
-    /// ephemeral loopback SSH tunnel over this session's SSH link (D1.5).
+    /// An owner invitation from the installed Host, with the explicit
+    /// non-Relay fallback of a direct HTTPS URL (LAN/DevTunnel, D1.5).
     pub async fn pair_with_fallback(
         &self,
         session_id: &str,
@@ -572,27 +559,6 @@ impl InstallerSessions {
                 let valid = validate_direct_pair_url(&url)?;
                 consent = consent.with_tunnel_only_pairing();
                 Some(valid)
-            }
-            PairFallback::EphemeralSshTunnel { remote_port } => {
-                let link = entry
-                    .ssh_link
-                    .as_ref()
-                    .ok_or_else(|| InstallerFailure::Denied {
-                        message: "ephemeral SSH tunnel pairing requires an active SSH installer session"
-                            .into(),
-                    })?;
-                let port = remote_port.unwrap_or(DEFAULT_HOST_HTTPS_PORT);
-                let forward = link
-                    .start_ephemeral_loopback_forward(port)
-                    .await
-                    .map_err(|message| InstallerFailure::Fault {
-                        stage: StageName::Pair,
-                        message,
-                    })?;
-                let url = format!("https://127.0.0.1:{}", forward.local_port());
-                *entry.ephemeral_forward.lock() = Some(forward);
-                consent = consent.with_tunnel_only_pairing();
-                Some(url)
             }
         };
         let invitation = Session::new(entry.shell.as_ref(), observer)

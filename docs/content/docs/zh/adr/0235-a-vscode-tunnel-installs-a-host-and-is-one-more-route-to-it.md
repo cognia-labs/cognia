@@ -231,3 +231,10 @@ UI 复用现有组件：
 - **默认开放 Host Installer（`D1.5`）**：`lib/host-installer/feature-flag.ts` 默认开启（可通过 `NEXT_PUBLIC_COGNIA_HOST_INSTALLER=0|false|off` 关闭）。
 - **非 Relay 配对回退（`D1.5`）**：当远端 Host 返回 `relay_unavailable` 时，桌面配对支持局域网直连 URL 核销及临时 `ssh -L` 回环隧道回退（`HostedSshExec::start_ephemeral_loopback_forward`、`crates/cognia-host-installer/src/desktop.rs` 中的 `PairFallback` 与 `HostInstallFlow` 回退控件）。
 - **Dev Tunnels 助手与路由发布（`D1.5`）**：落地封闭 stdio NDJSON 助手 `services/devtunnel-helper`（凭据仅走 stdin）及 Rust 客户端 `crates/cognia-host-installer/src/devtunnel.rs`，并新增 `host.admin` RPC `companion_tunnel_route_{get,set,clear}`，将校验后的 `published_url` 持久化至 `tunnel-ingress.json` 并通过 `companion_endpoints.tunnelBaseUrl` 上报。
+
+## 2026-12-04 修订 — 持久配对路线、按原版本修复与绑定的就绪判断
+
+- **不再经安装器自身的连接配对（`D1.5`）**：移除临时 `ssh -L` 回环回退。经它配对的设备在桌面上登记的是 `127.0.0.1:<port>`，安装器关闭后该地址即不再应答，也无法重建。Host 没有 Relay 时，只能经过比安装器存活更久的路线完成配对，即用户确认的局域网或 Dev Tunnels HTTPS 地址。`crates/cognia-host-installer/src/desktop.rs` 中的 `PairFallback` 只保留 `relay` 与 `direct_url`，`HostedSshExec` 不再开临时转发。
+- **修复保持已安装版本（§3）**：`Repair` 重新安装 `<data dir>/install/current` 指向的版本，先在客户端通道中查找，再查其他通道，任何目录都不再列出时拒绝（`version_unpublished`）。只有机器上已无法确定版本时才取通道最新版本，且同意文案会说明。把 Host 切到其他版本属于 Host 自身的更新，带有试运行和回滚。
+- **检查会读取已安装的服务（§3）**：用 `cognia_host_service::parse_definition` 读回用户服务定义（`~/.config/systemd/user/cognia-server.service`、`~/Library/LaunchAgents/com.cognia.server.plist`）。检查以其中的 `COGNIA_DATA_DIR` 作为数据目录，修复时把原端口、public URL、mDNS 选项和账户传给 `service install`。即使二进制已缺失，存在服务定义或 `current` 链接也算已安装，此时只提供 `Repair`，不会提供 `Fresh`。定义无法读取，或其数据目录是根目录、home 或相对路径时，检查直接失败。
+- **就绪判断只认该数据目录自己的服务（§3）**：`serve` 开始监听后写入 `<data dir>/run/serve.json`（boot id、pid、端口、版本），`/readyz` 返回同一 boot id。`service status` 探测记录的端口，仅当 boot id 一致时才计入；安装器等待的是该服务以已安装版本就绪。`pair` 与各管理命令也默认使用记录的端口。

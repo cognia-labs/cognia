@@ -1090,7 +1090,8 @@
       "title": "将在 {hostname} 上执行的操作",
       "steps": {
         "fresh": "这台桌面会下载适用于 {target} 的{channel}发布包并校验签名和摘要，上传后以 {user} 的身份安装为{service}，等待其报告健康，然后与这台桌面配对。",
-        "repair": "这台桌面会下载适用于 {target} 的{channel}发布包并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，等待其报告健康，然后与这台桌面配对。",
+        "repair": "这台桌面会下载适用于 {target} 的 {version} 版本（即已安装的版本）并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，沿用其端口、地址和账户，等待该 Host 以 {version} 版本报告健康，然后与这台桌面配对。切换到其他版本需通过 Host 自身的更新。",
+        "repairNewest": "机器上已无法确定已安装的版本，因此这台桌面会下载适用于 {target} 的最新{channel}发布包并校验签名和摘要，上传后以 {user} 的身份在现有 Host 上重新安装{service}，沿用其端口、地址和账户，等待该 Host 报告健康，然后与这台桌面配对。",
         "re_pair": "正在运行的 Host 会生成一次性的所有者邀请，由这台桌面兑换。不会安装或重启任何东西。",
         "uninstall": "停止并移除 {user} 的{service}。"
       },
@@ -1179,6 +1180,7 @@
         "noCatalog": "尚未发布发布目录。",
         "untrusted": "发布目录的签名校验失败。",
         "noRelease": "此频道没有适用于这台机器的 Host 发布包。",
+        "versionUnpublished": "这台机器上安装的版本已不再发布，修复无法重新安装它。请更新 Host，或卸载后重新安装。",
         "notAnArchive": "适用于这台机器的发布包不是可安装的归档。",
         "digestMismatch": "下载的发布包与公布的摘要不一致。",
         "io": "无法在这台桌面上保存发布包。"
@@ -1194,8 +1196,7 @@
     },
     "fallback": {
       "title": "无中继直接配对",
-      "description": "可以通过当前 SSH 安装连接建立临时加密隧道完成配对，或填写直连局域网 / DevTunnel HTTPS 地址。",
-      "sshTunnel": "通过临时 SSH 隧道配对",
+      "description": "填写本设备之后仍能连到 Host 的局域网或 DevTunnel HTTPS 地址。安装器自身的 SSH 连接会随安装器关闭，因此不能用于配对。",
       "directUrlLabel": "直连 Host HTTPS 地址",
       "directUrlPlaceholder": "https://192.168.1.50:27890",
       "directUrlAction": "直连配对"

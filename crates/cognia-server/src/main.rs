@@ -437,9 +437,10 @@ enum ServiceCommand {
     Status {
         #[arg(long, value_enum, default_value_t = ServiceScopeArg::System)]
         scope: ServiceScopeArg,
-        /// Port the service was installed with.
-        #[arg(long, default_value_t = cognia_companion::server::DEFAULT_PORT)]
-        port: u16,
+        /// Port to probe. Defaults to the one this data dir's server recorded
+        /// when it started serving, else the default port.
+        #[arg(long)]
+        port: Option<u16>,
         /// Print one JSON object instead of text: the service, its install
         /// home, the master key and readiness. For a remote installer
         /// (ADR-0235), which plans from it.
@@ -736,11 +737,22 @@ fn mdns_instance_name(fingerprint: &str) -> String {
     }
 }
 
-/// The running server `pair` asks: `--port`, else `COGNIA_PORT`, else the
-/// default port.
-fn resolve_pair_port(flag: Option<u16>, env: Option<&str>) -> u16 {
+/// The running server `pair` and the admin commands ask: `--port`, else
+/// `COGNIA_PORT`, else the port the data dir's server recorded when it started
+/// serving (a service installed on another port), else the default port.
+fn resolve_pair_port(flag: Option<u16>, env: Option<&str>, recorded: Option<u16>) -> u16 {
     flag.or_else(|| env.and_then(|value| value.trim().parse().ok()))
+        .or(recorded)
         .unwrap_or(cognia_companion::server::DEFAULT_PORT)
+}
+
+/// [`resolve_pair_port`] from this process's environment and data dir.
+fn running_server_port(flag: Option<u16>) -> u16 {
+    resolve_pair_port(
+        flag,
+        std::env::var("COGNIA_PORT").ok().as_deref(),
+        cognia_host_service::server::read_serve_marker(&data_dir()).map(|marker| marker.port),
+    )
 }
 
 fn resolve_advertise_url(flag: Option<String>, port: u16) -> String {
@@ -952,14 +964,22 @@ async fn run_service_command(
                 .unwrap_or_else(|| server::default_status_data_dir(platform, &ctx));
             let mut report =
                 server::status_report((*scope).into(), platform, &ctx, &SystemIo, &data_dir);
-            report.readiness = Some(probe_readiness(*port).await);
+            report.readiness = Some(probe_own_readiness(&data_dir, *port).await);
             println!(
                 "{}",
                 serde_json::to_string(&report).map_err(|e| e.to_string())?
             );
             Ok(())
         }
-        ServiceCommand::Status { scope, port, .. } => {
+        ServiceCommand::Status {
+            scope,
+            port,
+            data_dir,
+            ..
+        } => {
+            let data_dir = data_dir
+                .clone()
+                .unwrap_or_else(|| server::default_status_data_dir(platform, &ctx));
             let status = cognia_host_service::status(
                 &server::server_service_identity(),
                 (*scope).into(),
@@ -981,7 +1001,10 @@ async fn run_service_command(
                     "not running"
                 }
             );
-            println!("Readiness:  {}", describe(&probe_readiness(*port).await));
+            println!(
+                "Readiness:  {}",
+                describe(&probe_own_readiness(&data_dir, *port).await)
+            );
             Ok(())
         }
     }
@@ -989,9 +1012,27 @@ async fn run_service_command(
 
 use cognia_host_service::server::Readiness;
 
-/// `GET /readyz` on the loopback port. The host's certificate is self-signed,
-/// so the probe skips verification; it only ever talks to 127.0.0.1.
-async fn probe_readiness(port: u16) -> Readiness {
+/// Readiness of the server `data_dir` runs: probed on `port`, else on the
+/// port that server recorded, and counted only when the answer comes from it
+/// (F24: another process on the same port is not this Host).
+async fn probe_own_readiness(data_dir: &Path, port: Option<u16>) -> Readiness {
+    let marker = cognia_host_service::server::read_serve_marker(data_dir);
+    let port = port
+        .or(marker.as_ref().map(|marker| marker.port))
+        .unwrap_or(cognia_companion::server::DEFAULT_PORT);
+    let (mut readiness, boot_id) = probe_readiness(port).await;
+    cognia_host_service::server::bind_readiness(
+        &mut readiness,
+        marker.as_ref(),
+        boot_id.as_deref(),
+    );
+    readiness
+}
+
+/// `GET /readyz` on the loopback port, with the boot id the answer names. The
+/// host's certificate is self-signed, so the probe skips verification; it only
+/// ever talks to 127.0.0.1.
+async fn probe_readiness(port: u16) -> (Readiness, Option<String>) {
     let client = match reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .timeout(std::time::Duration::from_secs(5))
@@ -999,13 +1040,21 @@ async fn probe_readiness(port: u16) -> Readiness {
         .build()
     {
         Ok(client) => client,
-        Err(error) => return Readiness::unanswered(format!("no loopback client: {error}")),
+        Err(error) => {
+            return (
+                Readiness::unanswered(format!("no loopback client: {error}")),
+                None,
+            )
+        }
     };
     let url = format!("https://127.0.0.1:{port}/readyz");
     let response = match client.get(&url).send().await {
         Ok(response) => response,
         Err(error) => {
-            return Readiness::unanswered(format!("no answer on 127.0.0.1:{port} ({error})"))
+            return (
+                Readiness::unanswered(format!("no answer on 127.0.0.1:{port} ({error})")),
+                None,
+            )
         }
     };
     let http_status = response.status();
@@ -1013,7 +1062,8 @@ async fn probe_readiness(port: u16) -> Readiness {
         .json::<serde_json::Value>()
         .await
         .unwrap_or(serde_json::Value::Null);
-    readiness_from(http_status.is_success(), &body)
+    let boot_id = body["bootId"].as_str().map(str::to_owned);
+    (readiness_from(http_status.is_success(), &body), boot_id)
 }
 
 /// A `/readyz` answer as [`Readiness`].
@@ -1039,6 +1089,8 @@ fn readiness_from(ok: bool, body: &serde_json::Value) -> Readiness {
         failing,
         brain_refusal: describe_brain_refusal(body),
         error: None,
+        version: None,
+        same_host: None,
     }
 }
 
@@ -1054,6 +1106,8 @@ fn describe(readiness: &Readiness) -> String {
     }
     let summary = if readiness.ready {
         "ready".to_owned()
+    } else if let Some(error) = &readiness.error {
+        format!("not ready ({error})")
     } else if readiness.failing.is_empty() {
         "not ready".to_owned()
     } else {
@@ -1523,16 +1577,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         CliCommand::Persons { command, port } => {
-            run_persons(command, resolve_pair_port(port, std::env::var("COGNIA_PORT").ok().as_deref())).await
+            run_persons(command, running_server_port(port)).await
         }
         CliCommand::OrgCredentials { command, port } => {
-            org_admin::credentials(command, resolve_pair_port(port, std::env::var("COGNIA_PORT").ok().as_deref())).await
+            org_admin::credentials(command, running_server_port(port)).await
         }
         CliCommand::OrgUsage { command, port } => {
-            org_admin::org_usage(command, resolve_pair_port(port, std::env::var("COGNIA_PORT").ok().as_deref())).await
+            org_admin::org_usage(command, running_server_port(port)).await
         }
         CliCommand::OrgAgents { command, port } => {
-            org_admin::agents(command, resolve_pair_port(port, std::env::var("COGNIA_PORT").ok().as_deref())).await
+            org_admin::agents(command, running_server_port(port)).await
         }
         CliCommand::Pair {
             device_name,
@@ -1543,7 +1597,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             no_qr,
             json,
         } => {
-            let port = resolve_pair_port(port, std::env::var("COGNIA_PORT").ok().as_deref());
+            let port = running_server_port(port);
             let base_url = resolve_advertise_url(advertise_url, port);
             let tenant_id = resolve_tenant(tenant_id);
             let options = PairOptions {
@@ -3189,6 +3243,20 @@ async fn run_serve(
     // path used by CompanionServerState::start in mod.rs).
     set_advertised_port(handle.bound_port);
     cognia_companion::set_bind_loopback_only(bind_loopback);
+    // F24: record which process serves this data dir, so `service status`
+    // counts only this process's answer on the port as this Host's readiness.
+    let serve_marker = cognia_host_service::server::ServeMarker {
+        boot_id: cognia_companion::healthz::boot_id().to_owned(),
+        pid: std::process::id(),
+        port: handle.bound_port,
+        version: host_install.version.clone(),
+    };
+    cognia_host_service::server::write_serve_marker(&data_dir, &serve_marker).map_err(|error| {
+        format!(
+            "could not record this server in {}: {error}",
+            cognia_host_service::server::serve_marker_path(&data_dir).display()
+        )
+    })?;
     let public_url = resolve_advertise_url(advertise_url, handle.bound_port);
     let bind_host = if bind_loopback {
         "127.0.0.1"
@@ -4036,10 +4104,22 @@ mod tests {
     #[test]
     fn pair_asks_the_port_it_was_given_before_cognia_port() {
         let default = cognia_companion::server::DEFAULT_PORT;
-        assert_eq!(super::resolve_pair_port(Some(27990), Some("27991")), 27990);
-        assert_eq!(super::resolve_pair_port(None, Some(" 27991 ")), 27991);
-        assert_eq!(super::resolve_pair_port(None, Some("not-a-port")), default);
-        assert_eq!(super::resolve_pair_port(None, None), default);
+        assert_eq!(
+            super::resolve_pair_port(Some(27990), Some("27991"), Some(27992)),
+            27990
+        );
+        assert_eq!(
+            super::resolve_pair_port(None, Some(" 27991 "), Some(27992)),
+            27991
+        );
+        assert_eq!(
+            super::resolve_pair_port(None, Some("not-a-port"), None),
+            default
+        );
+        assert_eq!(super::resolve_pair_port(None, None, None), default);
+        // F19/F24: a service installed on another port is found by the port
+        // its server recorded.
+        assert_eq!(super::resolve_pair_port(None, None, Some(28890)), 28890);
         let cli = Cli::try_parse_from([
             "cognia-server",
             "pair",
@@ -4271,13 +4351,21 @@ mod tests {
         ])
         .expect("status arguments");
         let CliCommand::Service {
-            command: ServiceCommand::Status { json, data_dir, .. },
+            command:
+                ServiceCommand::Status {
+                    json,
+                    data_dir,
+                    port,
+                    ..
+                },
         } = cli.command
         else {
             panic!("parsed as another command");
         };
         assert!(json);
         assert_eq!(data_dir, Some(std::path::PathBuf::from("/srv/cognia")));
+        // F24: no port means the one the data dir's server recorded.
+        assert_eq!(port, None);
     }
 
     #[test]
@@ -4301,6 +4389,19 @@ mod tests {
         );
         assert!(held.answered && !held.ready);
         assert_eq!(held.failing, vec!["brain".to_string()]);
+        // F24: a healthy answer from another process reads as not ready, why.
+        let mut foreign = super::readiness_from(true, &serde_json::json!({ "checks": {} }));
+        let marker = cognia_host_service::server::ServeMarker {
+            boot_id: "ours".into(),
+            pid: 1,
+            port: 27890,
+            version: "1.5.0".into(),
+        };
+        cognia_host_service::server::bind_readiness(&mut foreign, Some(&marker), Some("theirs"));
+        assert_eq!(
+            super::describe(&foreign),
+            "not ready (the server answering on port 27890 is not the one this data dir runs)"
+        );
     }
 
     #[test]

@@ -241,3 +241,37 @@ The feature is behind a local flag, off by default, until Phase 5 passes its smo
   `host.admin` RPCs `companion_tunnel_route_{get,set,clear}` persisting
   validated `published_url` (`*.devtunnels.ms` / `*.trycloudflare.com`) in
   `tunnel-ingress.json` and reporting it via `companion_endpoints.tunnelBaseUrl`.
+
+## 2026-12-04 amendment — durable pairing routes, exact-version repair, and bound readiness
+
+- **No pairing through the installer's own connection (`D1.5`)**: the
+  ephemeral `ssh -L` loopback fallback is removed. A device paired through it
+  registered `127.0.0.1:<port>` on the desktop, which stops answering once
+  the installer closes, and nothing could rebuild the route. When the Host
+  has no relay, pairing finishes only over a route that outlives the
+  installer: a user-confirmed LAN or Dev Tunnels HTTPS URL. `PairFallback` in
+  `crates/cognia-host-installer/src/desktop.rs` has `relay` and `direct_url`
+  only, and `HostedSshExec` opens no ad-hoc forward.
+- **A repair keeps the installed version (§3)**: `Repair` reinstalls the
+  version `<data dir>/install/current` names, looked up in the client's
+  channel and then the others, and refuses (`version_unpublished`) when no
+  catalog lists it. Only when nothing on the machine names a version does it
+  take the newest on the channel, and the consent copy says so. Moving a Host
+  to another version is its own update, with the trial and rollback that come
+  with it.
+- **Inspection reads the installed service (§3)**: the user service
+  definition (`~/.config/systemd/user/cognia-server.service`,
+  `~/Library/LaunchAgents/com.cognia.server.plist`) is read back with
+  `cognia_host_service::parse_definition`. Its `COGNIA_DATA_DIR` is the data
+  dir the inspection plans for, and a repair passes its port, public URL,
+  mDNS choice and account to `service install`. A definition or a `current`
+  link is an install even when the binary is gone, so such a machine is
+  offered `Repair` only, never `Fresh`. An unreadable definition, or one that
+  names the root, the home or a relative path as its data dir, stops the
+  inspection.
+- **Readiness is the data dir's own server (§3)**: `serve` writes
+  `<data dir>/run/serve.json` (boot id, pid, port, version) once it listens,
+  and `/readyz` reports the same boot id. `service status` probes the
+  recorded port and counts an answer only when its boot id matches; the
+  installer waits for that server at the installed version. `pair` and the
+  admin commands also default to the recorded port.

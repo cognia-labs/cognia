@@ -346,7 +346,11 @@ function PlanChooser({
     channel: t(`channel.${channel}`),
     service: t(`serviceManager.${inspection.serviceManager}`),
     dataDir: inspection.dataDir,
+    version: inspection.repairVersion ?? "",
   }
+  // A repair reinstalls the installed version; only when nothing names it
+  // does it take the newest on the channel (F23).
+  const stepsKey = plan === "repair" && inspection.repairVersion === null ? "repairNewest" : plan
 
   return (
     <div className="space-y-4" data-testid="host-install-ready">
@@ -405,7 +409,7 @@ function PlanChooser({
           <h4 id="host-install-consent-title" className="font-medium">
             {t("consent.title", values)}
           </h4>
-          <p>{t(`consent.steps.${plan}`, values)}</p>
+          <p>{t(`consent.steps.${stepsKey}`, values)}</p>
           {plan === "fresh" || plan === "repair" ? (
             <>
               <p>{t("consent.scope", values)}</p>
@@ -650,16 +654,6 @@ function Failed({
         >
           <p className="text-xs font-medium">{t("fallback.title")}</p>
           <p className="text-xs text-muted-foreground">{t("fallback.description")}</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => void install.pairWithFallback({ mode: "ephemeral_ssh_tunnel" })}
-              data-testid="host-install-pair-ssh-tunnel"
-            >
-              {t("fallback.sshTunnel")}
-            </Button>
-          </div>
           <div className="flex items-center gap-2 pt-1">
             <Input
               value={directUrl}

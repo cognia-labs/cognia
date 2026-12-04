@@ -5,6 +5,7 @@ import {
   failRunningStage,
   failureCopy,
   initialProgress,
+  nextStepAfter,
   nextStepFor,
   orderedOffers,
 } from "./flow"
@@ -73,6 +74,23 @@ describe("nextStepFor", () => {
   })
 })
 
+describe("nextStepAfter", () => {
+  // F21: a fault while reading the machine has no step to repeat, and reading
+  // it again over the same dropped connection is what just failed.
+  it("reconnects when a retry would have nothing to repeat", () => {
+    const fault: InstallerFailure = { kind: "fault", stage: "plan", message: "channel closed" }
+    expect(nextStepAfter(fault, false)).toBe("reconnect")
+    expect(nextStepAfter({ kind: "timeout", stage: "probe" }, false)).toBe("reconnect")
+    expect(nextStepAfter(fault, true)).toBe("retry")
+  })
+
+  it("leaves every other next step as it is", () => {
+    const unknown: InstallerFailure = { kind: "unknown", stage: "plan", message: "dropped" }
+    expect(nextStepAfter(unknown, false)).toBe("reinspect")
+    expect(nextStepAfter({ kind: "connect", message: "auth" }, true)).toBe("reconnect")
+  })
+})
+
 describe("failureCopy", () => {
   it("names each unsupported cause with its values", () => {
     const glibc: InstallerFailure = {
@@ -114,6 +132,10 @@ describe("failureCopy", () => {
     expect(
       failureCopy({ kind: "release", cause: "digest_mismatch", message: "x" }, bytes)
     ).toMatchObject({ key: "release.digestMismatch", stage: "fetch" })
+    // F23: a repair whose installed version is gone says so, never swaps it.
+    expect(
+      failureCopy({ kind: "release", cause: "version_unpublished", message: "x" }, bytes)
+    ).toMatchObject({ key: "release.versionUnpublished", stage: "fetch" })
     expect(
       failureCopy(
         {

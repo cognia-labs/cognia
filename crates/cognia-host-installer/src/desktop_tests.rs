@@ -356,3 +356,22 @@ fn a_changed_host_key_stays_machine_readable() {
         PlanKind::RePair
     );
 }
+
+/// F22: every pairing fallback leaves a route that outlives the installer; a
+/// pairing through the installer's own SSH connection is not one of them.
+#[test]
+fn only_durable_pairing_fallbacks_are_accepted() {
+    assert_eq!(
+        serde_json::from_str::<PairFallback>(
+            r#"{ "mode": "direct_url", "url": "https://192.168.1.50:27890" }"#
+        )
+        .unwrap(),
+        PairFallback::DirectUrl {
+            url: "https://192.168.1.50:27890".into()
+        }
+    );
+    assert!(serde_json::from_str::<PairFallback>(
+        r#"{ "mode": "ephemeral_ssh_tunnel", "remotePort": 27890 }"#
+    )
+    .is_err());
+}

@@ -657,7 +657,8 @@ pub struct Readiness {
     /// Why there was no answer, or why the answer is not this Host's.
     #[serde(default)]
     pub error: Option<String>,
-    /// The version the answering server reports.
+    /// The version this data dir's server runs, once the answer is bound to
+    /// it ([`bind_readiness`]).
     #[serde(default)]
     pub version: Option<String>,
     /// Whether the answer came from the server this data dir runs
@@ -788,22 +789,23 @@ pub fn read_serve_marker(data_dir: &Path) -> Option<ServeMarker> {
     serde_json::from_slice(&std::fs::read(serve_marker_path(data_dir)).ok()?).ok()
 }
 
-/// Bind a loopback answer to this install: `answered_boot_id` and
-/// `answered_version` are what the port said, `marker` what the data dir's
-/// own server wrote. An answer from another process is not this Host's
-/// readiness, however healthy it is.
+/// Bind a loopback answer to this install: `answered_boot_id` is what the
+/// port said, `marker` what the data dir's own server wrote. An answer from
+/// another process is not this Host's readiness, however healthy it is; one
+/// from this data dir's server carries the version that server runs.
 pub fn bind_readiness(
     readiness: &mut Readiness,
     marker: Option<&ServeMarker>,
     answered_boot_id: Option<&str>,
-    answered_version: Option<&str>,
 ) {
     if !readiness.answered {
         return;
     }
-    readiness.version = answered_version.map(str::to_owned);
     let same = marker.map(|marker| answered_boot_id == Some(marker.boot_id.as_str()));
     readiness.same_host = same;
+    readiness.version = marker
+        .filter(|_| same == Some(true))
+        .map(|marker| marker.version.clone());
     if same != Some(true) {
         readiness.ready = false;
         readiness.error = Some(match marker {
@@ -868,7 +870,10 @@ mod tests {
             let installed = InstalledServerService::from_definition(&definition).unwrap();
             assert_eq!(installed.data_dir, PathBuf::from("/srv/cognia"));
             assert_eq!(installed.port, 28890);
-            assert_eq!(installed.public_url.as_deref(), Some("https://host.example"));
+            assert_eq!(
+                installed.public_url.as_deref(),
+                Some("https://host.example")
+            );
             assert!(!installed.mdns);
             assert_eq!(installed.local_account_id.as_deref(), Some("local_acct_b"));
             assert_eq!(installed.program, opts.layout.server_binary());
@@ -879,9 +884,7 @@ mod tests {
             env: BTreeMap::new(),
         };
         assert!(InstalledServerService::from_definition(&definition).is_err());
-        definition
-            .env
-            .insert("COGNIA_DATA_DIR".into(), "/d".into());
+        definition.env.insert("COGNIA_DATA_DIR".into(), "/d".into());
         let installed = InstalledServerService::from_definition(&definition).unwrap();
         assert!(installed.mdns && installed.public_url.is_none());
         definition.args = vec!["serve".into(), "--port".into(), "x".into()];
@@ -913,21 +916,22 @@ mod tests {
             same_host: None,
         };
         let mut ours = answered();
-        bind_readiness(&mut ours, Some(&marker), Some("boot-a"), Some("1.5.0"));
+        bind_readiness(&mut ours, Some(&marker), Some("boot-a"));
         assert!(ours.ready && ours.same_host == Some(true));
         assert_eq!(ours.version.as_deref(), Some("1.5.0"));
 
         let mut other = answered();
-        bind_readiness(&mut other, Some(&marker), Some("boot-b"), Some("1.4.0"));
+        bind_readiness(&mut other, Some(&marker), Some("boot-b"));
         assert!(!other.ready && other.same_host == Some(false));
+        assert_eq!(other.version, None);
         assert!(other.error.unwrap().contains("28890"));
 
         let mut unmarked = answered();
-        bind_readiness(&mut unmarked, None, Some("boot-a"), Some("1.5.0"));
+        bind_readiness(&mut unmarked, None, Some("boot-a"));
         assert!(!unmarked.ready && unmarked.same_host.is_none());
 
         let mut silent = Readiness::unanswered("refused".into());
-        bind_readiness(&mut silent, Some(&marker), None, None);
+        bind_readiness(&mut silent, Some(&marker), None);
         assert_eq!(silent.error.as_deref(), Some("refused"));
     }
 

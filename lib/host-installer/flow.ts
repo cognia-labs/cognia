@@ -87,6 +87,18 @@ export function nextStepFor(failure: InstallerFailure): NextStep {
   }
 }
 
+/**
+ * {@link nextStepFor} where the failure happened. A plain retry repeats the
+ * step that failed, so it is offered only when there is one to repeat: a fault
+ * while reading the machine (connecting or inspecting) has none, and running
+ * the inspection again over the same connection is what just failed, so the
+ * way forward is a new connection (F21).
+ */
+export function nextStepAfter(failure: InstallerFailure, hasStepToRepeat: boolean): NextStep {
+  const next = nextStepFor(failure)
+  return next === "retry" && !hasStepToRepeat ? "reconnect" : next
+}
+
 const UNSUPPORTED_KEYS = {
   windows: "unsupported.windows",
   os: "unsupported.os",
@@ -103,6 +115,7 @@ const RELEASE_KEYS = {
   no_catalog: "release.noCatalog",
   untrusted: "release.untrusted",
   no_release: "release.noRelease",
+  version_unpublished: "release.versionUnpublished",
   not_an_archive: "release.notAnArchive",
   digest_mismatch: "release.digestMismatch",
   io: "release.io",

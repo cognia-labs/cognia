@@ -1,4 +1,4 @@
-//! The release a fresh install takes, and its archive on this machine.
+//! The release an install takes, and its archive on this machine.
 //!
 //! The same owners self-update uses: the channel's signed catalog verified
 //! against the trust root this build ships (`verify_signed_catalog` through a
@@ -8,12 +8,20 @@
 //! user asked for, so it skips the percentage gate the way a manual update
 //! does; the Worker's per-host rollout answer is a question about upgrading an
 //! installed version and is not asked.
+//!
+//! A repair takes exactly the version installed (F23): moving a Host to
+//! another version is its own update, with the trial and rollback that come
+//! with it, never a side effect of repairing it. That version is looked up in
+//! the client's channel first and then in the others, since the Host may have
+//! been updated on another channel than the desktop follows; a version no
+//! catalog lists any more (revoked, or withdrawn) is refused, never swapped
+//! for another.
 
 use std::path::{Path, PathBuf};
 
 use cognia_update_catalog::client::{TrustFile, UpdateNetwork, MAX_ARCHIVE_BYTES};
 use cognia_update_catalog::host_release::{
-    select_host_release, HostArtifact, HostRelease, HostReleaseQuery,
+    host_releases, select_host_release, HostArtifact, HostRelease, HostReleaseQuery,
 };
 use cognia_update_catalog::verify::{verify_signed_catalog, RootPayload};
 
@@ -30,6 +38,9 @@ pub enum ReleaseError {
     Untrusted(String),
     #[error("the {channel} channel has no Host release for {target}")]
     NoRelease { channel: String, target: String },
+    /// A repair keeps the installed version, and no catalog lists it.
+    #[error("version {version} is no longer published for {target}, so it cannot be reinstalled")]
+    VersionUnpublished { version: String, target: String },
     #[error("the {target} release is a container image, not an install archive")]
     NotAnArchive { target: String },
     #[error("the downloaded archive does not match the catalog's sha256")]
@@ -95,26 +106,66 @@ impl VerifiedRelease {
     }
 }
 
-/// Pick the newest release for `target` on `channel` from the verified
-/// catalog. The advanced trust state is saved, as self-update saves it.
+/// The channels a catalog is published for, in the order a repair looks.
+const CHANNELS: [&str; 3] = ["stable", "beta", "canary"];
+
+/// The verified entries of `channel`'s catalog, `None` when none is
+/// published. The advanced trust state is saved, as self-update saves it.
+async fn verified_entries(
+    network: &dyn UpdateNetwork,
+    root: &RootPayload,
+    trust: &TrustFile,
+    channel: &str,
+    now_ms: i64,
+) -> Result<Option<Vec<cognia_update_catalog::verify::CatalogEntry>>, ReleaseError> {
+    let Some(bundle) = network
+        .catalog(channel)
+        .await
+        .map_err(ReleaseError::Unreachable)?
+    else {
+        return Ok(None);
+    };
+    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms).unwrap_or_default();
+    let verified = verify_signed_catalog(&bundle, &trust.load(root), now)
+        .map_err(|error| ReleaseError::Untrusted(error.to_string()))?;
+    trust.save(&verified.trust).map_err(ReleaseError::Io)?;
+    Ok(Some(verified.targets.entries))
+}
+
+/// The release an install takes for `target`: exactly `version` when a
+/// repair names the installed one, else the newest on `channel`.
 pub async fn select_install_release(
     network: &dyn UpdateNetwork,
     root: Option<&RootPayload>,
     trust: &TrustFile,
     channel: &str,
     target: &str,
+    version: Option<&str>,
     now_ms: i64,
 ) -> Result<VerifiedRelease, ReleaseError> {
     let root = root.ok_or(ReleaseError::NoTrustRoot)?;
-    let bundle = network
-        .catalog(channel)
-        .await
-        .map_err(ReleaseError::Unreachable)?
+    if let Some(version) = version {
+        let order = std::iter::once(channel).chain(CHANNELS.into_iter().filter(|c| *c != channel));
+        for looked_in in order {
+            let Some(entries) = verified_entries(network, root, trust, looked_in, now_ms).await?
+            else {
+                continue;
+            };
+            if let Some(release) = host_releases(&entries)
+                .into_iter()
+                .find(|release| release.target == target && release.version == version)
+            {
+                return VerifiedRelease::from_host_release(&release);
+            }
+        }
+        return Err(ReleaseError::VersionUnpublished {
+            version: version.to_owned(),
+            target: target.to_owned(),
+        });
+    }
+    let entries = verified_entries(network, root, trust, channel, now_ms)
+        .await?
         .ok_or_else(|| ReleaseError::NoCatalog(channel.to_owned()))?;
-    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms).unwrap_or_default();
-    let verified = verify_signed_catalog(&bundle, &trust.load(root), now)
-        .map_err(|error| ReleaseError::Untrusted(error.to_string()))?;
-    trust.save(&verified.trust).map_err(ReleaseError::Io)?;
     let query = HostReleaseQuery {
         channel,
         target,
@@ -122,11 +173,9 @@ pub async fn select_install_release(
         bucket: 0,
         manual: true,
     };
-    let release = select_host_release(&verified.targets.entries, &query).ok_or_else(|| {
-        ReleaseError::NoRelease {
-            channel: channel.to_owned(),
-            target: target.to_owned(),
-        }
+    let release = select_host_release(&entries, &query).ok_or_else(|| ReleaseError::NoRelease {
+        channel: channel.to_owned(),
+        target: target.to_owned(),
     })?;
     VerifiedRelease::from_host_release(&release)
 }
@@ -189,6 +238,7 @@ mod tests {
             &trust,
             "stable",
             "linux-x64",
+            None,
             NOW_MS,
         )
         .await
@@ -206,13 +256,94 @@ mod tests {
             &trust,
             "stable",
             "linux-arm64",
+            None,
             NOW_MS,
         )
         .await;
         assert!(matches!(missing, Err(ReleaseError::NoRelease { .. })));
         assert_eq!(
-            select_install_release(&network, None, &trust, "stable", "linux-x64", NOW_MS).await,
+            select_install_release(&network, None, &trust, "stable", "linux-x64", None, NOW_MS)
+                .await,
             Err(ReleaseError::NoTrustRoot)
+        );
+    }
+
+    /// Each channel answers its own catalog.
+    struct Channels(std::collections::BTreeMap<&'static str, serde_json::Value>);
+
+    #[async_trait::async_trait]
+    impl UpdateNetwork for Channels {
+        async fn catalog(&self, channel: &str) -> Result<Option<serde_json::Value>, String> {
+            Ok(self.0.get(channel).cloned())
+        }
+        async fn rollout(
+            &self,
+            _query: &cognia_update_catalog::client::RolloutQuery,
+        ) -> Result<Option<cognia_update_catalog::client::RolloutAnswer>, String> {
+            panic!("an install never asks the rollout question");
+        }
+        async fn download(&self, _url: &str, _to: &Path, _max: u64) -> Result<(), String> {
+            panic!("selection downloads nothing");
+        }
+    }
+
+    fn catalog(releases: &[(&str, &str)]) -> serde_json::Value {
+        use cognia_update_catalog::test_support::{host_release_entries, sign_bundle};
+        let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(NOW_MS).unwrap();
+        let entries = releases
+            .iter()
+            .flat_map(|(version, channel)| {
+                host_release_entries(
+                    version,
+                    channel,
+                    "linux-x64",
+                    json!({ "url": "https://update.cognia.cn/a.tar.gz", "sha256": "a".repeat(64) }),
+                )
+            })
+            .collect();
+        sign_bundle(entries, 3, now)
+    }
+
+    /// F23: a repair takes the installed version, from whichever channel
+    /// lists it, and never another one in its place.
+    #[tokio::test]
+    async fn a_repair_takes_exactly_the_installed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let trust = TrustFile::new(dir.path().join("trust.json"));
+        let network = Channels(
+            [
+                (
+                    "stable",
+                    catalog(&[("1.4.0", "stable"), ("1.5.0", "stable")]),
+                ),
+                ("beta", catalog(&[("1.6.0-beta.1", "beta")])),
+            ]
+            .into(),
+        );
+        let root = root();
+        let select = |version: Option<&'static str>| {
+            select_install_release(
+                &network,
+                Some(&root),
+                &trust,
+                "stable",
+                "linux-x64",
+                version,
+                NOW_MS,
+            )
+        };
+        assert_eq!(select(None).await.unwrap().version, "1.5.0");
+        assert_eq!(select(Some("1.4.0")).await.unwrap().version, "1.4.0");
+        assert_eq!(
+            select(Some("1.6.0-beta.1")).await.unwrap().version,
+            "1.6.0-beta.1"
+        );
+        assert_eq!(
+            select(Some("1.3.0")).await,
+            Err(ReleaseError::VersionUnpublished {
+                version: "1.3.0".into(),
+                target: "linux-x64".into(),
+            })
         );
     }
 
@@ -233,6 +364,7 @@ mod tests {
                 &trust,
                 "stable",
                 "linux-x64",
+                None,
                 NOW_MS
             )
             .await,
@@ -244,10 +376,17 @@ mod tests {
             bundle: Some(bundle("linux-x64", &digest(&bytes))),
             archive: bytes.clone(),
         };
-        let release =
-            select_install_release(&good, Some(&root()), &trust, "stable", "linux-x64", NOW_MS)
-                .await
-                .unwrap();
+        let release = select_install_release(
+            &good,
+            Some(&root()),
+            &trust,
+            "stable",
+            "linux-x64",
+            None,
+            NOW_MS,
+        )
+        .await
+        .unwrap();
         let local = download_verified(&good, &release, dir.path())
             .await
             .unwrap();

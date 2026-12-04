@@ -68,6 +68,8 @@ export interface InspectionView {
   glibc: string | null
   freeBytes: number | null
   existing: ExistingView | null
+  /** The version a repair reinstalls; `null` when nothing names it, so a repair takes the newest. */
+  repairVersion: string | null
   offers: PlanKind[]
   notices: InstallNotice[]
 }
@@ -86,11 +88,11 @@ export interface PairView {
   directUrl?: string
 }
 
-/** Optional non-Relay pairing path when the remote Host cannot reach a Signaling Relay. */
-export type PairFallback =
-  | { mode: "relay" }
-  | { mode: "direct_url"; url: string }
-  | { mode: "ephemeral_ssh_tunnel"; remotePort?: number }
+/**
+ * How a device pairs when the remote Host cannot reach a Signaling Relay. Each
+ * mode leaves a route that outlives the installer (ADR-0235 D1.5).
+ */
+export type PairFallback = { mode: "relay" } | { mode: "direct_url"; url: string }
 
 export type UnsupportedReason =
   | { cause: "windows" }
@@ -107,6 +109,7 @@ export type ReleaseCause =
   | "no_catalog"
   | "untrusted"
   | "no_release"
+  | "version_unpublished"
   | "not_an_archive"
   | "digest_mismatch"
   | "io"

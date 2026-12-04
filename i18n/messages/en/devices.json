@@ -1090,7 +1090,8 @@
       "title": "What happens on {hostname}",
       "steps": {
         "fresh": "This desktop downloads the {channel} release for {target} and checks its signature and digest, uploads it, installs it as {service} for {user}, waits until it reports healthy, then pairs this desktop.",
-        "repair": "This desktop downloads the {channel} release for {target} and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host, waits until it reports healthy, then pairs this desktop.",
+        "repair": "This desktop downloads version {version} for {target}, the version installed, and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host with the port, address and account it runs with, waits until that Host reports healthy at {version}, then pairs this desktop. Moving to another version is the Host's own update.",
+        "repairNewest": "Nothing on the machine names the installed version any more, so this desktop downloads the newest {channel} release for {target} and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host with the port, address and account it runs with, waits until that Host reports healthy, then pairs this desktop.",
         "re_pair": "The running Host mints a one-time owner invitation and this desktop redeems it. Nothing is installed or restarted.",
         "uninstall": "Stops and removes {service} for {user}."
       },
@@ -1179,6 +1180,7 @@
         "noCatalog": "No release catalog is published.",
         "untrusted": "The release catalog's signature did not verify.",
         "noRelease": "No Host release is published for this machine on this channel.",
+        "versionUnpublished": "The version installed on this machine is no longer published, so a repair cannot reinstall it. Update the Host, or uninstall it and install again.",
         "notAnArchive": "The release for this machine is not an installable archive.",
         "digestMismatch": "The downloaded release did not match its published digest.",
         "io": "The release could not be saved on this desktop."
@@ -1194,8 +1196,7 @@
     },
     "fallback": {
       "title": "Pair without the Signaling Relay",
-      "description": "Use a temporary SSH tunnel over this installer connection or specify a direct LAN / DevTunnel HTTPS URL to complete pairing.",
-      "sshTunnel": "Pair via temporary SSH tunnel",
+      "description": "Enter a LAN or DevTunnel HTTPS address this device can keep reaching the Host at. The installer's own SSH connection is not offered: it closes with the installer.",
       "directUrlLabel": "Direct Host HTTPS URL",
       "directUrlPlaceholder": "https://192.168.1.50:27890",
       "directUrlAction": "Pair directly"

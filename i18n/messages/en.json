@@ -16956,7 +16956,8 @@
         "steps": {
           "fresh": "This desktop downloads the {channel} release for {target} and checks its signature and digest, uploads it, installs it as {service} for {user}, waits until it reports healthy, then pairs this desktop.",
           "re_pair": "The running Host mints a one-time owner invitation and this desktop redeems it. Nothing is installed or restarted.",
-          "repair": "This desktop downloads the {channel} release for {target} and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host, waits until it reports healthy, then pairs this desktop.",
+          "repair": "This desktop downloads version {version} for {target}, the version installed, and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host with the port, address and account it runs with, waits until that Host reports healthy at {version}, then pairs this desktop. Moving to another version is the Host's own update.",
+          "repairNewest": "Nothing on the machine names the installed version any more, so this desktop downloads the newest {channel} release for {target} and checks its signature and digest, uploads it, reinstalls {service} for {user} over the existing Host with the port, address and account it runs with, waits until that Host reports healthy, then pairs this desktop.",
           "uninstall": "Stops and removes {service} for {user}."
         },
         "title": "What happens on {hostname}"
@@ -17019,7 +17020,8 @@
           "noTrustRoot": "This build has no release signing key, so no release can be verified.",
           "notAnArchive": "The release for this machine is not an installable archive.",
           "unreachable": "The release catalog could not be reached.",
-          "untrusted": "The release catalog's signature did not verify."
+          "untrusted": "The release catalog's signature did not verify.",
+          "versionUnpublished": "The version installed on this machine is no longer published, so a repair cannot reinstall it. Update the Host, or uninstall it and install again."
         },
         "stale": "The machine was inspected again since this choice was made.",
         "timeout": "The step took too long.",
@@ -17035,11 +17037,10 @@
         }
       },
       "fallback": {
-        "description": "Use a temporary SSH tunnel over this installer connection or specify a direct LAN / DevTunnel HTTPS URL to complete pairing.",
+        "description": "Enter a LAN or DevTunnel HTTPS address this device can keep reaching the Host at. The installer's own SSH connection is not offered: it closes with the installer.",
         "directUrlAction": "Pair directly",
         "directUrlLabel": "Direct Host HTTPS URL",
         "directUrlPlaceholder": "https://192.168.1.50:27890",
-        "sshTunnel": "Pair via temporary SSH tunnel",
         "title": "Pair without the Signaling Relay"
       },
       "heading": {
@@ -17868,6 +17869,10 @@
         "hint": "No external agent is selected for this session — pick one, or switch back to the built-in agent.",
         "label": "No agent selected"
       },
+      "externalReplyIncomplete": {
+        "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
+        "label": "Reply incomplete"
+      },
       "fallbackToBuiltin": {
         "hint": "The external agent couldn't take this turn, so it ran on the built-in agent instead.",
         "label": "Ran on the built-in agent"
@@ -17919,6 +17924,10 @@
       "hostUnavailable": {
         "hint": "The remote host that should run this turn isn't reachable — retry, or check its configuration.",
         "label": "Remote host unavailable"
+      },
+      "hostUpdateRequired": {
+        "hint": "The paired Host is too old for this turn. Update the Host, then send it again.",
+        "label": "Host update required"
       },
       "initializationFailed": {
         "hint": "The agent process started but never completed its handshake — check its command and arguments.",

@@ -10,8 +10,8 @@ use super::*;
 use crate::release::{LocalArchive, VerifiedRelease};
 use crate::shell::{RemoteOutcome, ShellError};
 use crate::test_support::{
-    hex_sha256, linux_host, output, release_bundle, FakeNetwork, FakeShell, DATA, HOME, INSTALLED,
-    NOW_MS,
+    hex_sha256, linux_host, output, release_bundle, rendered_unit, FakeNetwork, FakeShell, DATA,
+    DEFINITION, HOME, INSTALLED, NOW_MS,
 };
 
 const SECRET: &str = "cgnp4|owner-invitation-SECRET";
@@ -333,6 +333,18 @@ async fn an_unknown_exec_is_never_replayed() {
     assert_eq!(ran, 1, "an unknown outcome was replayed");
 }
 
+/// The service a previous install left on the box: another port, a public
+/// URL, no mDNS and its own account.
+fn custom_unit() -> String {
+    rendered_unit(
+        DATA,
+        28890,
+        Some("https://host.example"),
+        false,
+        Some("local_acct_b"),
+    )
+}
+
 #[tokio::test]
 async fn a_repair_keeps_the_existing_master_key_and_data() {
     let dir = tempfile::tempdir().unwrap();
@@ -340,13 +352,21 @@ async fn a_repair_keeps_the_existing_master_key_and_data() {
     {
         let mut machine = shell.machine.lock();
         machine.files.insert(INSTALLED.into(), b"server".to_vec());
-        machine.state.insert("installed".into(), "1.3.0".into());
+        machine
+            .files
+            .insert(DEFINITION.into(), custom_unit().into_bytes());
+        machine.state.insert("installed".into(), "1.4.0".into());
+        machine
+            .state
+            .insert("current".into(), "versions/1.4.0".into());
         machine.state.insert("key".into(), "existing".into());
     }
     let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(fast());
     let inspection = session.inspect().await.unwrap();
     let existing = inspection.existing.as_ref().expect("existing install");
     assert!(existing.master_key_present);
+    assert_eq!(inspection.installed_version.as_deref(), Some("1.4.0"));
+    assert_eq!(inspection.repair_version(PlanKind::Repair), Some("1.4.0"));
     assert_eq!(
         inspection.offers,
         vec![PlanKind::Repair, PlanKind::RePair, PlanKind::Uninstall]
@@ -365,6 +385,12 @@ async fn a_repair_keeps_the_existing_master_key_and_data() {
     assert_eq!(
         shell.machine.lock().state.get("key").map(String::as_str),
         Some("existing")
+    );
+    // F19: the reinstalled service runs as the old one did, so devices find
+    // it where they did.
+    assert_eq!(
+        String::from_utf8(shell.machine.lock().files[DEFINITION].clone()).unwrap(),
+        custom_unit()
     );
     // Nothing in a repair removes the data dir or the key.
     for argv in shell.commands() {
@@ -690,4 +716,134 @@ async fn fetch_takes_the_signed_release_for_the_machine_and_reports_the_stage() 
         session.fetch(&installed, &re_pair, &source).await,
         Err(InstallError::Denied(_))
     ));
+}
+
+/// F19: an install whose binary or `current` link is gone is still an
+/// install. Its service definition names its data dir, and it is never
+/// offered a fresh install that would write a new service over it.
+#[tokio::test]
+async fn a_broken_install_is_found_by_its_service_definition() {
+    let shell = linux_host();
+    let custom = "/srv/cognia-data";
+    {
+        let mut machine = shell.machine.lock();
+        machine.files.insert(
+            DEFINITION.into(),
+            rendered_unit(custom, 28890, None, true, None).into_bytes(),
+        );
+        // `current` names 1.4.0, whose files are gone.
+        machine
+            .state
+            .insert("current".into(), "versions/1.4.0".into());
+    }
+    let inspection = Session::new(shell.as_ref(), &NoObserver)
+        .inspect()
+        .await
+        .unwrap();
+    assert_eq!(inspection.data_dir, custom);
+    assert_eq!(inspection.installed_version.as_deref(), Some("1.4.0"));
+    assert_eq!(inspection.existing, None);
+    let service = inspection.installed_service.as_ref().expect("service");
+    assert_eq!(service.port, 28890);
+    // Only a repair: re-pairing and uninstalling need the binary it brings
+    // back.
+    assert_eq!(inspection.offers, vec![PlanKind::Repair]);
+    assert!(Consent::grant(&inspection, PlanKind::Fresh).is_err());
+
+    // A definition alone, with no link at all, is still not a fresh machine.
+    let shell = linux_host();
+    shell.machine.lock().files.insert(
+        DEFINITION.into(),
+        rendered_unit(DATA, 27890, None, true, None).into_bytes(),
+    );
+    let inspection = Session::new(shell.as_ref(), &NoObserver)
+        .inspect()
+        .await
+        .unwrap();
+    assert_eq!(inspection.offers, vec![PlanKind::Repair]);
+    assert_eq!(inspection.repair_version(PlanKind::Repair), None);
+}
+
+/// F19: a definition the installer cannot read is not guessed around.
+#[tokio::test]
+async fn an_unreadable_service_definition_stops_the_inspection() {
+    let shell = linux_host();
+    shell
+        .machine
+        .lock()
+        .files
+        .insert(DEFINITION.into(), b"[Service]\nExecStart=\n".to_vec());
+    let error = Session::new(shell.as_ref(), &NoObserver)
+        .inspect()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, InstallError::Failed { stage: StageName::Plan, detail } if detail.contains(DEFINITION)),
+        "{error:?}"
+    );
+    // One that names the home itself as its data dir would let an uninstall
+    // delete the home.
+    let shell = linux_host();
+    shell.machine.lock().files.insert(
+        DEFINITION.into(),
+        rendered_unit(HOME, 27890, None, true, None).into_bytes(),
+    );
+    assert!(matches!(
+        Session::new(shell.as_ref(), &NoObserver).inspect().await,
+        Err(InstallError::Failed {
+            stage: StageName::Plan,
+            ..
+        })
+    ));
+}
+
+/// F23: a repair reinstalls the installed version; an archive of another
+/// version is refused before anything is uploaded.
+#[tokio::test]
+async fn a_repair_never_changes_the_installed_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shell, inspection) = installed_host().await;
+    assert_eq!(inspection.repair_version(PlanKind::Repair), Some("1.4.0"));
+    assert_eq!(inspection.repair_version(PlanKind::Fresh), None);
+    let mut newer = local_archive(dir.path());
+    newer.release.version = "1.5.0".into();
+    let consent = Consent::grant(&inspection, PlanKind::Repair).unwrap();
+    let before = shell.commands().len();
+    assert!(matches!(
+        Session::new(shell.as_ref(), &NoObserver)
+            .install(&inspection, &consent, &newer, &InstallOptions::default())
+            .await,
+        Err(InstallError::Denied(_))
+    ));
+    assert_eq!(shell.commands().len(), before);
+}
+
+/// F24: a ready answer from another process on the port, or from this data
+/// dir's server still on the old version, is not this install being ready.
+#[tokio::test]
+async fn only_this_data_dirs_server_at_the_new_version_counts_as_ready() {
+    for (key, value, expected) in [
+        ("foreign", "", "not the one this data dir runs"),
+        ("serving", "1.3.0", "still runs version 1.3.0"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = linux_host();
+        shell.machine.lock().state.insert(key.into(), value.into());
+        let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(fast());
+        let inspection = session.inspect().await.unwrap();
+        let consent = Consent::grant(&inspection, PlanKind::Fresh).unwrap();
+        let error = session
+            .install(
+                &inspection,
+                &consent,
+                &local_archive(dir.path()),
+                &InstallOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, InstallError::Failed { stage: StageName::Service, detail } if detail.contains(expected)),
+            "{key}: {error:?}"
+        );
+    }
 }

@@ -323,7 +323,46 @@ pub const HOME: &str = "/home/ubuntu";
 pub const DATA: &str = "/home/ubuntu/.local/share/cognia-server";
 pub const INSTALLED: &str =
     "/home/ubuntu/.local/share/cognia-server/install/current/bin/cognia-server";
+/// Where `service install --scope user` writes the unit on this box.
+pub const DEFINITION: &str = "/home/ubuntu/.config/systemd/user/cognia-server.service";
 
+/// The unit `service install` writes for these options, rendered by the
+/// same code the real binary uses.
+pub fn rendered_unit(
+    data_dir: &str,
+    port: u16,
+    public_url: Option<&str>,
+    mdns: bool,
+    account: Option<&str>,
+) -> String {
+    use cognia_host_service::server::{
+        server_service_spec, HostLayout, MasterKeyPlacement, ServerServiceOptions,
+    };
+    use cognia_host_service::{ServicePlatform, ServiceScope};
+    let data = std::path::PathBuf::from(data_dir);
+    let options = ServerServiceOptions {
+        layout: HostLayout::new(format!("{data_dir}/install/current")),
+        master_key: MasterKeyPlacement::default_for(
+            ServicePlatform::Linux,
+            ServiceScope::User,
+            &data,
+        ),
+        data_dir: data,
+        port,
+        public_url: public_url.map(str::to_owned),
+        run_as: None,
+        home: Some(HOME.into()),
+        mdns,
+        local_account_id: account.map(str::to_owned),
+    };
+    cognia_host_service::render_systemd_unit(
+        &server_service_spec(&options, ServicePlatform::Linux),
+        ServiceScope::User,
+    )
+}
+
+/// What `service status --json` prints. A ready answer is bound to this data
+/// dir's server at `version`, as the real binary binds it.
 pub fn status_json(installed: bool, version: Option<&str>, ready: bool, key: bool) -> String {
     serde_json::json!({
         "scope": "user",
@@ -342,6 +381,8 @@ pub fn status_json(installed: bool, version: Option<&str>, ready: bool, key: boo
             "failing": if ready { vec![] } else { vec!["brain"] },
             "brainRefusal": null,
             "error": null,
+            "version": if installed { version } else { None },
+            "sameHost": if installed { Some(true) } else { None },
         },
     })
     .to_string()
@@ -404,8 +445,30 @@ pub fn linux_host() -> Arc<FakeShell> {
                 machine.state.insert("ingress".into(), (*port).to_owned());
                 Some(output(0, r#"{"enabled":true}"#))
             }
-            [binary, "service", "install", ..] if binary.contains("/home/versions/") => {
-                machine.state.insert("installed".into(), "1.4.0".into());
+            [binary, "service", "install", rest @ ..] if binary.contains("/home/versions/") => {
+                let flag = |name: &str| {
+                    rest.iter()
+                        .position(|part| *part == name)
+                        .map(|index| rest[index + 1])
+                };
+                let version = flag("--install-root")?.rsplit('/').next()?.to_owned();
+                let data_dir = flag("--data-dir")?;
+                let port = flag("--port").map_or(27890, |port| port.parse().unwrap());
+                let unit = rendered_unit(
+                    data_dir,
+                    port,
+                    flag("--public-url"),
+                    !rest.contains(&"--no-mdns"),
+                    request
+                        .env
+                        .get("COGNIA_LOCAL_ACCOUNT_ID")
+                        .map(String::as_str),
+                );
+                machine.files.insert(DEFINITION.into(), unit.into_bytes());
+                machine
+                    .state
+                    .insert("current".into(), format!("versions/{version}"));
+                machine.state.insert("installed".into(), version);
                 machine
                     .state
                     .entry("key".into())
@@ -413,6 +476,16 @@ pub fn linux_host() -> Arc<FakeShell> {
                 machine.files.insert(INSTALLED.into(), b"server".to_vec());
                 Some(output(0, "Installed"))
             }
+            ["readlink", "--", link] if link.ends_with("/install/current") => {
+                Some(match machine.state.get("current") {
+                    Some(target) => output(0, &format!("{target}\n")),
+                    None => output(1, ""),
+                })
+            }
+            ["cat", "--", path] => Some(match machine.files.get(*path) {
+                Some(bytes) => output(0, &String::from_utf8_lossy(bytes)),
+                None => output(1, ""),
+            }),
             [INSTALLED, "service", "status", ..] => {
                 let polls: u32 = machine
                     .state
@@ -424,18 +497,31 @@ pub fn linux_host() -> Arc<FakeShell> {
                     .insert("polls".into(), (polls + 1).to_string());
                 let installed = machine.state.get("installed").cloned();
                 let ready = !machine.state.contains_key("never-ready") && polls >= 1;
-                Some(output(
-                    0,
-                    &status_json(
-                        installed.is_some(),
-                        installed.as_deref(),
-                        ready,
-                        machine.state.contains_key("key"),
-                    ),
+                let mut status: serde_json::Value = serde_json::from_str(&status_json(
+                    installed.is_some(),
+                    installed.as_deref(),
+                    ready,
+                    machine.state.contains_key("key"),
                 ))
+                .unwrap();
+                // Another process answers the port: not this data dir's server.
+                if machine.state.contains_key("foreign") {
+                    status["readiness"]["ready"] = false.into();
+                    status["readiness"]["sameHost"] = false.into();
+                    status["readiness"]["version"] = serde_json::Value::Null;
+                    status["readiness"]["error"] =
+                        "the server answering on port 27890 is not the one this data dir runs"
+                            .into();
+                }
+                // This data dir's server still runs another version.
+                if let Some(serving) = machine.state.get("serving") {
+                    status["readiness"]["version"] = serving.as_str().into();
+                }
+                Some(output(0, &status.to_string()))
             }
             [INSTALLED, "service", "uninstall", "--scope", "user"] => {
                 machine.state.remove("installed");
+                machine.files.remove(DEFINITION);
                 Some(output(0, "Removed"))
             }
             ["rm", "-rf", "--", path] => {
