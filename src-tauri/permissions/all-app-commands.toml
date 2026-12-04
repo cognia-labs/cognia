@@ -289,6 +289,7 @@ commands.allow = [
   "companion_browser_extension_status",
   "companion_create_browser_enrollment",
   "companion_create_owner_invitation",
+  "companion_create_restricted_invitation",
   "companion_create_worker_enrollment",
   "companion_desktop_write_response",
   "companion_forget_device",

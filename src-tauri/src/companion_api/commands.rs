@@ -128,6 +128,13 @@ pub async fn companion_server_start(
     )
     .map_err(|error| CompanionServerError::Security(error.to_string()))?;
     super::signaling::registration_store::install(Some(Arc::clone(&signaling_store)));
+    // A revocation whose signaling cleanup never finished — a failure, a crash,
+    // or `cognia-server devices revoke-device` beside a stopped Host — left a
+    // registration behind; settle it before the listener accepts anything.
+    let swept = super::device_lifecycle::sweep_stale_signaling_registrations();
+    if swept > 0 {
+        log::info!("removed the signaling registrations of {swept} revoked device(s)");
+    }
 
     // Publish the fingerprint so `whoami` (P0.3) can include it in responses
     // for app-layer attestation against the QR-pinned value.
@@ -1023,6 +1030,47 @@ pub async fn companion_create_owner_invitation(
     state: State<'_, CompanionServerState>,
     app_handle: tauri::AppHandle,
 ) -> Result<OwnerInvitationIssue, String> {
+    let (base_url, fingerprint, app_version, host_id) =
+        invitation_origin(&state, &app_handle)?;
+    issue_owner_invitation(
+        base_url,
+        fingerprint,
+        app_version,
+        host_id,
+        "local-trust-root",
+    )
+    .await
+}
+
+/// The zero-grant pairing payload (ADR-0245): the device it enrols holds no
+/// capability until this desktop grants it a workspace. The desktop twin of the
+/// host-admin arm a paired owner device calls; the renderer reaches it from
+/// Settings → Connectivity through its own IPC, whichever remote Host is
+/// selected (`callHostAdmin("self", …)`).
+#[tauri::command]
+pub async fn companion_create_restricted_invitation(
+    state: State<'_, CompanionServerState>,
+    app_handle: tauri::AppHandle,
+) -> Result<OwnerInvitationIssue, String> {
+    let (base_url, fingerprint, app_version, host_id) =
+        invitation_origin(&state, &app_handle)?;
+    issue_restricted_invitation(
+        base_url,
+        fingerprint,
+        app_version,
+        host_id,
+        "local-trust-root",
+    )
+    .await
+}
+
+/// Where a paired device reaches this desktop and how it pins it, for an
+/// invitation of either kind: the tunnel when one is up, else the bound
+/// listener (its LAN address in LAN mode) with the certificate fingerprint.
+fn invitation_origin(
+    state: &CompanionServerState,
+    app_handle: &tauri::AppHandle,
+) -> Result<(String, String, String, String), String> {
     let port = state.bound_port().unwrap_or(DEFAULT_PORT);
     let (base_url, is_tunnel) = if let Some(info) = state.tunnel.current() {
         (info.public_url, true)
@@ -1040,17 +1088,15 @@ pub async fn companion_create_owner_invitation(
     let fingerprint = if is_tunnel {
         String::new()
     } else {
-        ensure_tls_fingerprint(&app_handle).unwrap_or_default()
+        ensure_tls_fingerprint(app_handle).unwrap_or_default()
     };
     let signing_secret = secret::load_or_generate().map_err(|error| error.to_string())?;
-    issue_owner_invitation(
+    Ok((
         base_url,
         fingerprint,
         app_handle.package_info().version.to_string(),
         super::healthz::derive_server_id(&signing_secret),
-        "local-trust-root",
-    )
-    .await
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1634,17 +1680,43 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .expect("production commands.rs source");
-        let signature = production
-            .split("pub async fn companion_create_owner_invitation(")
-            .nth(1)
-            .expect("the owner invitation command must exist")
-            .split(')')
-            .next()
-            .expect("a parameter list");
-        assert!(
-            !signature.contains("account"),
-            "companion_create_owner_invitation must take no account parameter, got: {signature}"
-        );
+        // The restricted twin (ADR-0245) shares the same rule.
+        for command in [
+            "companion_create_owner_invitation",
+            "companion_create_restricted_invitation",
+        ] {
+            let signature = production
+                .split(&format!("pub async fn {command}("))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{command} must exist"))
+                .split(')')
+                .next()
+                .expect("a parameter list");
+            assert!(
+                !signature.contains("account"),
+                "{command} must take no account parameter, got: {signature}"
+            );
+        }
+    }
+
+    /// The desktop answers the restricted pairing invitation Settings →
+    /// Connectivity asks for through its own IPC (ADR-0245, A05): a Tauri
+    /// command registered in `generate_handler!`, so `callHostAdmin("self", …)`
+    /// reaches it whichever remote Host is selected.
+    #[test]
+    fn restricted_pairing_is_a_desktop_command() {
+        let commands = include_str!("commands.rs");
+        let lib = include_str!("../lib.rs");
+        for command in ["companion_create_restricted_invitation"] {
+            assert!(
+                commands.contains(&format!("#[tauri::command]\npub async fn {command}(")),
+                "{command} must be a Tauri command"
+            );
+            assert!(
+                lib.contains(&format!("companion_api::commands::{command},")),
+                "{command} must be registered in generate_handler!"
+            );
+        }
     }
 
     /// The tenant is resolved from the host binding, not spelled as a literal.
