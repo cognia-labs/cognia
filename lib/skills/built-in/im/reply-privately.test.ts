@@ -3,14 +3,20 @@ jest.mock("@/lib/db/connector-conversation-state", () => ({
   getConnectorConversationState: jest.fn(),
 }))
 jest.mock("@/lib/connectors/lifecycle", () => ({ getRunningAdapter: jest.fn() }))
-const mockInboundJobFirst = jest.fn(async () => undefined)
+interface CapturedInboundJob {
+  conversationKey: string
+  sourceMessageId: string
+  event: { messageId: string; sender: { remoteUserId: string }; conversationRef?: unknown }
+}
+const mockInboundJobs: CapturedInboundJob[] = []
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     connectorInboundJobs: {
       where: () => ({
-        equals: () => ({
-          filter: () => ({
-            first: mockInboundJobFirst,
+        equals: (key: string) => ({
+          filter: (match: (row: CapturedInboundJob) => boolean) => ({
+            first: async () =>
+              mockInboundJobs.find((row) => row.conversationKey === key && match(row)),
           }),
         }),
       }),
@@ -28,7 +34,39 @@ import { getConnectorConversationState } from "@/lib/db/connector-conversation-s
 import { findSessionByConversationKey } from "@/lib/connectors/session-bindings"
 import { enqueueAuthorized } from "@/lib/connectors/delivery-gateway"
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockInboundJobs.length = 0
+})
+
+function groupOf(latestMessageId: string) {
+  return {
+    address: {
+      conversationKey: "lark:l1:oc_group",
+      platform: "lark",
+      adapterId: "l1",
+      scopeKind: "group",
+      containerId: "oc_group",
+    },
+    conversationRef: { platform: "lark", adapterId: "l1", chatId: "oc_group" },
+    sourceMessageId: latestMessageId,
+    refreshedAt: Date.now(),
+  }
+}
+
+function dmOf(user: string) {
+  return {
+    address: {
+      conversationKey: `lark:l1:${user}`,
+      platform: "lark",
+      adapterId: "l1",
+      scopeKind: "private",
+      containerId: user,
+    },
+    conversationRef: { platform: "lark", adapterId: "l1", chatId: `oc_dm_${user}` },
+    refreshedAt: Date.now(),
+  }
+}
 
 describe("im.reply_privately", () => {
   it("delegates group-to-private target resolution to the running adapter and enqueues via delivery-gateway (QQ-03)", async () => {
@@ -164,38 +202,38 @@ describe("im.reply_privately", () => {
     expect(enqueueAuthorized).not.toHaveBeenCalled()
   })
 
-  it("falls back to an existing captured private conversation on platforms without cross-scene passive replies", async () => {
-    const groupTarget = {
-      address: {
+  /** A Lark group whose latest message is Alice's; the bot has DMs with Alice and Mallory. */
+  function larkGroupWithCapturedDms() {
+    const targets: Record<string, unknown> = {
+      "lark:l1:oc_group": groupOf("om_alice_1"),
+      "lark:l1:ou_alice": dmOf("ou_alice"),
+      "lark:l1:ou_mallory": dmOf("ou_mallory"),
+    }
+    mockInboundJobs.push(
+      {
         conversationKey: "lark:l1:oc_group",
-        platform: "lark",
-        adapterId: "l1",
-        scopeKind: "group",
-        containerId: "oc_group",
+        sourceMessageId: "om_bob_0",
+        event: { messageId: "om_bob_0", sender: { remoteUserId: "ou_bob" } },
       },
-      conversationRef: { platform: "lark", adapterId: "l1", chatId: "oc_group" },
-      refreshedAt: Date.now(),
-    }
-    const directTarget = {
-      address: {
-        conversationKey: "lark:l1:ou_alice",
-        platform: "lark",
-        adapterId: "l1",
-        scopeKind: "private",
-        containerId: "ou_alice",
-      },
-      conversationRef: { platform: "lark", adapterId: "l1", chatId: "oc_dm_alice" },
-      refreshedAt: Date.now(),
-    }
+      {
+        conversationKey: "lark:l1:oc_group",
+        sourceMessageId: "om_alice_1",
+        event: { messageId: "om_alice_1", sender: { remoteUserId: "ou_alice" } },
+      }
+    )
     jest.mocked(getRunningAdapter).mockReturnValue({
       adapter: { id: "l1", health: () => ({ state: "running" }) },
     } as never)
-    jest.mocked(getConnectorConversationState).mockImplementation(async (key: string) => {
-      if (key === "lark:l1:oc_group") return { deliveryTarget: groupTarget } as never
-      if (key === "lark:l1:ou_alice") return { deliveryTarget: directTarget } as never
-      return undefined
-    })
+    jest
+      .mocked(getConnectorConversationState)
+      .mockImplementation(async (key: string) =>
+        targets[key] ? ({ deliveryTarget: targets[key] } as never) : undefined
+      )
     jest.mocked(findSessionByConversationKey).mockResolvedValue(undefined)
+  }
+
+  it("falls back to an existing captured private conversation on platforms without cross-scene passive replies", async () => {
+    larkGroupWithCapturedDms()
 
     const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
     const res = await skill.execute(
@@ -211,6 +249,97 @@ describe("im.reply_privately", () => {
       conversationKey: "lark:l1:ou_alice",
       recipientUserId: "ou_alice",
     })
+  })
+
+  it("refuses a fallback recipient who did not send the group message", async () => {
+    larkGroupWithCapturedDms()
+    const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
+    await expect(
+      skill.preflight!(
+        {
+          groupConversationKey: "lark:l1:oc_group",
+          recipientUserId: "ou_mallory",
+          message: "Group-derived detail",
+        },
+        { sessionId: "s-1", executionRunId: "run-1" }
+      )
+    ).rejects.toThrow(/original group message sender/)
+    const res = skill.execute(
+      {
+        groupConversationKey: "lark:l1:oc_group",
+        recipientUserId: "ou_mallory",
+        message: "Group-derived detail",
+      },
+      { sessionId: "s-1", executionRunId: "run-1" }
+    )
+    await expect(res).rejects.toThrow(/original group message sender/)
+    expect(enqueueAuthorized).not.toHaveBeenCalled()
+  })
+
+  it("answers the sender of an explicit earlier message, and defaults the recipient to that sender", async () => {
+    larkGroupWithCapturedDms()
+    jest
+      .mocked(getConnectorConversationState)
+      .mockImplementation(async (key: string) =>
+        key === "lark:l1:oc_group"
+          ? ({ deliveryTarget: { ...groupOf("om_alice_1") } } as never)
+          : key === "lark:l1:ou_bob"
+            ? ({ deliveryTarget: dmOf("ou_bob") } as never)
+            : undefined
+      )
+    mockInboundJobs[0].event.conversationRef = {
+      platform: "lark",
+      adapterId: "l1",
+      chatId: "oc_group",
+    }
+    const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
+    const res = await skill.execute(
+      { groupConversationKey: "lark:l1:oc_group", sourceMessageId: "om_bob_0", message: "Hi Bob" },
+      { sessionId: "s-1", executionRunId: "run-1" }
+    )
+    expect(res).toEqual({
+      status: "queued",
+      conversationKey: "lark:l1:ou_bob",
+      recipientUserId: "ou_bob",
+    })
+  })
+
+  it("fails closed when the group message's sender was not captured", async () => {
+    larkGroupWithCapturedDms()
+    mockInboundJobs.length = 0
+    const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
+    await expect(
+      skill.preflight!(
+        {
+          groupConversationKey: "lark:l1:oc_group",
+          recipientUserId: "ou_alice",
+          message: "Direct follow-up",
+        },
+        { sessionId: "s-1", executionRunId: "run-1" }
+      )
+    ).rejects.toThrow(/sender of group message 'om_alice_1'/)
+  })
+
+  it("keeps a connector-bound run to its own group (any thread of it)", async () => {
+    larkGroupWithCapturedDms()
+    const skill = getSharedBuiltInSkillRegistry().get("im.reply_privately")!
+    const args = {
+      groupConversationKey: "lark:l1:oc_group",
+      recipientUserId: "ou_alice",
+      message: "Direct follow-up",
+    }
+    const bound = (conversationKey: string) => ({
+      sessionId: "s-1",
+      executionRunId: "run-1",
+      imBinding: { adapterId: "l1", platform: "lark" as const, conversationKey },
+    })
+    await expect(skill.preflight!(args, bound("lark:l1:oc_other_group"))).rejects.toThrow(
+      /this conversation's own group/
+    )
+    await expect(skill.preflight!(args, bound("lark:l1:oc_group:omt_thread"))).resolves.toBe(
+      undefined
+    )
+    await expect(skill.preflight!(args, bound("lark:l1:oc_group"))).resolves.toBe(undefined)
   })
 
   it("fails closed when an explicit sourceMessageId is not found instead of targeting the latest sender (QQ-03)", async () => {

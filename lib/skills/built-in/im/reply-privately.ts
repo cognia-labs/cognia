@@ -10,12 +10,17 @@
  * adapter's optional `buildGroupPrivateReplyTarget`, scans content through
  * `hasNoLeakingPiiDeep`, and routes every delivery through `enqueueAuthorized`
  * (ADR-0239).
+ *
+ * The recipient is always the sender of the anchoring group message: the
+ * adapter hook enforces it for its platform, and the captured-private-chat
+ * fallback resolves the sender from the captured inbound message and refuses
+ * anyone else. A connector-bound run may only reply out of its own group.
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
-import type { BuiltInSkill } from "../types"
+import type { BuiltInSkill, BuiltInSkillContext } from "../types"
 import { resolveBuiltInSkillRunScope } from "../context"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { previewText, skillDeliveryAuthorization } from "./_helpers"
@@ -68,6 +73,14 @@ interface ResolvedPrivateReplyTarget {
   recipientUserId: string
 }
 
+async function findCapturedGroupMessage(groupConversationKey: string, messageId: string) {
+  return getDb()
+    .connectorInboundJobs.where("conversationKey")
+    .equals(groupConversationKey)
+    .filter((row) => row.sourceMessageId === messageId || row.event.messageId === messageId)
+    .first()
+}
+
 async function resolveGroupConversationRef(
   groupConversationKey: string,
   sourceMessageId?: string
@@ -82,13 +95,7 @@ async function resolveGroupConversationRef(
     throw new Error("Source conversation must be a group or channel, not a private chat")
   }
   if (sourceMessageId && groupTarget.sourceMessageId !== sourceMessageId) {
-    const job = await getDb()
-      .connectorInboundJobs.where("conversationKey")
-      .equals(groupConversationKey)
-      .filter(
-        (row) => row.sourceMessageId === sourceMessageId || row.event.messageId === sourceMessageId
-      )
-      .first()
+    const job = await findCapturedGroupMessage(groupConversationKey, sourceMessageId)
     if (!job?.event.conversationRef) {
       throw new Error(
         `Source group message '${sourceMessageId}' was not found in captured messages for this group`
@@ -99,14 +106,59 @@ async function resolveGroupConversationRef(
   return { groupTarget, groupRef: groupTarget.conversationRef }
 }
 
-async function resolvePrivateReplyTarget(args: Args): Promise<ResolvedPrivateReplyTarget> {
+/**
+ * A connector-bound run replies privately only out of the group it is bound
+ * to (any thread of it); a desktop run, bound to no chat, may name any
+ * captured group, and its confirmation card shows which.
+ */
+function assertRunMayUseGroup(groupConversationKey: string, ctx: BuiltInSkillContext): void {
+  const bound = ctx.imBinding?.conversationKey
+  if (!bound) return
+  const group = parseConversationKey(groupConversationKey)
+  const own = parseConversationKey(bound)
+  if (
+    group.platform !== own.platform ||
+    group.adapterId !== own.adapterId ||
+    group.remoteChatId !== own.remoteChatId
+  ) {
+    throw new Error("Private reply can only answer a sender in this conversation's own group")
+  }
+}
+
+/** The platform user id of whoever sent the group message the reply answers. */
+async function resolveGroupMessageSender(
+  groupConversationKey: string,
+  groupTarget: ConversationDeliveryTarget,
+  sourceMessageId?: string
+): Promise<string> {
+  const anchorId = sourceMessageId ?? groupTarget.sourceMessageId
+  if (!anchorId) {
+    throw new Error(
+      "Private reply requires a captured group message to identify its sender; pass sourceMessageId"
+    )
+  }
+  const job = await findCapturedGroupMessage(groupConversationKey, anchorId)
+  const sender = job?.event.sender?.remoteUserId?.trim()
+  if (!sender) {
+    throw new Error(
+      `The sender of group message '${anchorId}' is not among the captured messages for this group`
+    )
+  }
+  return sender
+}
+
+async function resolvePrivateReplyTarget(
+  args: Args,
+  ctx: BuiltInSkillContext
+): Promise<ResolvedPrivateReplyTarget> {
+  assertRunMayUseGroup(args.groupConversationKey, ctx)
   const parsed = parseConversationKey(args.groupConversationKey)
   const { getRunningAdapter } = await import("@/lib/connectors/lifecycle")
   const adapter = getRunningAdapter(parsed.adapterId)?.adapter
   if (!adapter || adapter.health().state !== "running") {
     throw new Error("Private reply requires a running connector adapter")
   }
-  const { groupRef } = await resolveGroupConversationRef(
+  const { groupTarget, groupRef } = await resolveGroupConversationRef(
     args.groupConversationKey,
     args.sourceMessageId
   )
@@ -126,26 +178,31 @@ async function resolvePrivateReplyTarget(args: Args): Promise<ResolvedPrivateRep
   }
 
   // Fallback for platforms without cross-scene passive replies: reuse an
-  // already-captured private conversation for the explicitly named recipient.
-  if (args.recipientUserId) {
-    const directKey = buildConversationKey(parsed.platform, parsed.adapterId, args.recipientUserId)
-    const directState = await getConnectorConversationState(directKey)
-    const directSession = await findSessionByConversationKey(directKey)
-    const directTarget =
-      directState?.deliveryTarget ?? directSession?.platformBinding?.deliveryTarget
-    if (directTarget && directTarget.address.conversationKey === directKey) {
-      return {
-        adapterId: adapter.id,
-        conversationKey: directKey,
-        conversationRef: directTarget.conversationRef,
-        deliveryTarget: directTarget,
-        recipientUserId: args.recipientUserId,
-      }
+  // already-captured private conversation with the group message's sender.
+  const sender = await resolveGroupMessageSender(
+    args.groupConversationKey,
+    groupTarget,
+    args.sourceMessageId
+  )
+  if (args.recipientUserId && args.recipientUserId !== sender) {
+    throw new Error("Private reply can only target the original group message sender")
+  }
+  const directKey = buildConversationKey(parsed.platform, parsed.adapterId, sender)
+  const directState = await getConnectorConversationState(directKey)
+  const directSession = await findSessionByConversationKey(directKey)
+  const directTarget = directState?.deliveryTarget ?? directSession?.platformBinding?.deliveryTarget
+  if (directTarget && directTarget.address.conversationKey === directKey) {
+    return {
+      adapterId: adapter.id,
+      conversationKey: directKey,
+      conversationRef: directTarget.conversationRef,
+      deliveryTarget: directTarget,
+      recipientUserId: sender,
     }
   }
 
   throw new Error(
-    "This connector does not support group-to-private reply and has no captured private conversation for the recipient"
+    "This connector does not support group-to-private reply and has no captured private conversation with the sender"
   )
 }
 
@@ -164,8 +221,8 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "opt-in",
   requires: [],
   inputSchema: schema,
-  preflight: async (args) => {
-    await resolvePrivateReplyTarget(args)
+  preflight: async (args, ctx) => {
+    await resolvePrivateReplyTarget(args, ctx)
   },
   hitlSurface: (args) =>
     buildConfirmSurface({
@@ -188,7 +245,7 @@ const skill: BuiltInSkill<typeof schema> = {
         message: "Private reply rejected by the PII gate — redact identifiers and retry.",
       }
     }
-    const target = await resolvePrivateReplyTarget(args)
+    const target = await resolvePrivateReplyTarget(args, ctx)
     ctx.signal?.throwIfAborted()
     const { enqueueAuthorized } = await import("@/lib/connectors/delivery-gateway")
     const runScope = resolveBuiltInSkillRunScope(ctx)
