@@ -239,7 +239,7 @@
     },
     {
       "id": "cline",
-      "version": "3.0.73",
+      "version": "3.0.76",
       "libc": ["glibc"],
       "commands": [{ "name": "cline", "package": "cline", "bin": "cline", "smoke": "version" }]
     },
