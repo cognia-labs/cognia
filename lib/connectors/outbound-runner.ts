@@ -74,6 +74,7 @@ import {
   markDeliveryUnknown,
   markDeadlettered,
   transferReroutedOutboundMetadata,
+  REROUTE_SUPERSEDED_CODE,
   unclaimSending,
   recoverStaleSendingJobs,
   reconcileOutboundJobExecutions,
@@ -656,8 +657,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     mechanism: "failover" | "balanced",
     request: OutboundJobRow["request"],
     adapterCache?: Map<string, AdapterInstanceRow | undefined>,
-    /** This runner already holds the `sending` claim on `job`. */
-    claimed = false
+    /** The `claimedAt` of the `sending` claim this runner already holds on `job`. */
+    claimedAt?: number
   ): Promise<boolean> {
     // A personal grant names the original adapter and conversation exactly.
     if (job.personalDisclosureReceiptId) return false
@@ -702,7 +703,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // A sibling is ready to take this work. Own the original first: another
       // runner may be sending it, and copying it now would send it twice.
       // A claim lost to another runner is that runner's job to finish.
-      if (!claimed && !(await markSending(job.id, now))) return true
+      let claimStamp = claimedAt
+      if (claimStamp === undefined) {
+        if (!(await markSending(job.id, now))) return true
+        claimStamp = now
+      }
       const releaseClaim = () =>
         unclaimSending(
           job.id,
@@ -822,14 +827,33 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // L11: Atomically dead-letter the original job and hand over the unique
       // `notificationOperationKey`, notification intent `outboundJobId`, and
       // card lifecycle metadata to the sibling job.
-      await transferReroutedOutboundMetadata({
+      const handover = await transferReroutedOutboundMetadata({
         oldJobId: job.id,
         newJobId: newJob.id,
+        claimedAt: claimStamp,
         mechanism,
         errorCode: mechanism,
         message: `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
         now,
       })
+      if (handover.kind === "superseded") {
+        // Another runner recovered the original's claim while this one
+        // rerouted it; the original is that runner's to finish. The copy was
+        // cancelled unless a runner had already claimed it too.
+        await appendAudit({
+          adapterId: targetId,
+          kind: "delivery.deadlettered",
+          at: now,
+          conversationKey: newConversationKey,
+          idempotencyKey: newJob.request.metadata.idempotencyKey,
+          reason: REROUTE_SUPERSEDED_CODE,
+          message: handover.replacementCancelled
+            ? `Reroute of ${job.id} cancelled: the original was taken over before it completed`
+            : `Reroute of ${job.id} lost the original, and the copy was already claimed`,
+          fields: { originalJobId: job.id, newJobId: newJob.id },
+        })
+        return true
+      }
       await appendAudit({
         adapterId: job.adapterId,
         kind: mechanism === "failover" ? "delivery.failover" : "delivery.balanced",
@@ -1550,7 +1574,17 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         request.metadata.failoverFromAdapterId === undefined &&
         request.metadata.balancedFromAdapterId === undefined
       ) {
-        if (await rerouteJob(job, adapterRow, "balanced", request, adapterCache, claimed)) return
+        if (
+          await rerouteJob(
+            job,
+            adapterRow,
+            "balanced",
+            request,
+            adapterCache,
+            claimed ? now : undefined
+          )
+        )
+          return
       }
       // Defer retry by 1 second (the lane-completion wake re-tightens the
       // loop's sleep so the runner re-picks once the deferral elapses).

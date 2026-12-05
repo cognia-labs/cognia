@@ -31,6 +31,8 @@ import {
   findDeliveredByIdempotencyKey,
   findOlderActiveOutboundSibling,
   findNextActiveOutboundSibling,
+  transferReroutedOutboundMetadata,
+  REROUTE_SUPERSEDED_CODE,
   OUTBOUND_TERMINAL_RETENTION_MS,
   OUTBOUND_DUE_BATCH_SIZE,
   STALE_SENDING_GRACE_MS,
@@ -1737,6 +1739,92 @@ describe("outbound-jobs", () => {
       expect(term?.reroutedToJobId).toBeUndefined()
     }, 30_000)
   })
+})
+
+describe("transferReroutedOutboundMetadata", () => {
+  async function claimedNotificationJob(claimedAt: number) {
+    const original = await enqueue({
+      adapterId: "adp_1",
+      conversationKey: "telegram:adp_1:chat",
+      request: makeRequest("notif"),
+    })
+    await getDb().outboundQueue.update(original.id, { notificationOperationKey: "op-1" })
+    expect(await markSending(original.id, claimedAt)).toBe(true)
+    const replacement = await enqueue({
+      adapterId: "adp_2",
+      conversationKey: "telegram:adp_2:chat",
+      request: makeRequest("notif:fo:adp_2"),
+    })
+    return { original, replacement }
+  }
+
+  const reroute = (oldJobId: string, newJobId: string, claimedAt: number) =>
+    transferReroutedOutboundMetadata({
+      oldJobId,
+      newJobId,
+      claimedAt,
+      mechanism: "failover",
+      errorCode: "failover",
+      message: "Failed over to adp_2",
+      now: claimedAt + 10,
+    })
+
+  it("hands the operation key to the replacement while the original is still this runner's claim", async () => {
+    const { original, replacement } = await claimedNotificationJob(1_000)
+    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
+      kind: "transferred",
+    })
+    const old = await getDb().outboundQueue.get(original.id)
+    expect(old).toMatchObject({ status: "deadlettered", reroutedToJobId: replacement.id })
+    expect(old?.notificationOperationKey).toBeUndefined()
+    expect((await getDb().outboundQueue.get(replacement.id))?.notificationOperationKey).toBe("op-1")
+  }, 30_000)
+
+  it("cancels the replacement instead of colliding on the unique key when the original was taken over and sent", async () => {
+    const { original, replacement } = await claimedNotificationJob(1_000)
+    // A second runner recovers the claim as stale, re-claims and sends it.
+    await recoverStaleSendingJobs(1_000 + STALE_SENDING_GRACE_MS + 1)
+    expect(await markSending(original.id, 900_000)).toBe(true)
+    await markSent(original.id, "om_original")
+
+    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
+      kind: "superseded",
+      replacementCancelled: true,
+    })
+    const old = await getDb().outboundQueue.get(original.id)
+    expect(old).toMatchObject({ status: "sent", notificationOperationKey: "op-1" })
+    expect(old?.reroutedToJobId).toBeUndefined()
+    const copy = await getDb().outboundQueue.get(replacement.id)
+    expect(copy).toMatchObject({ status: "deadlettered", lastErrorCode: REROUTE_SUPERSEDED_CODE })
+    expect(copy?.notificationOperationKey).toBeUndefined()
+  }, 30_000)
+
+  it("leaves the original with the runner that re-claimed it", async () => {
+    const { original, replacement } = await claimedNotificationJob(1_000)
+    await recoverStaleSendingJobs(1_000 + STALE_SENDING_GRACE_MS + 1)
+    expect(await markSending(original.id, 900_000)).toBe(true)
+
+    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toMatchObject({
+      kind: "superseded",
+    })
+    expect(await getDb().outboundQueue.get(original.id)).toMatchObject({
+      status: "sending",
+      claimedAt: 900_000,
+      notificationOperationKey: "op-1",
+    })
+  }, 30_000)
+
+  it("reports a replacement another runner already claimed without touching it", async () => {
+    const { original, replacement } = await claimedNotificationJob(1_000)
+    await deleteOutboundJob(original.id)
+    expect(await markSending(replacement.id, 2_000)).toBe(true)
+
+    await expect(reroute(original.id, replacement.id, 1_000)).resolves.toEqual({
+      kind: "superseded",
+      replacementCancelled: false,
+    })
+    expect((await getDb().outboundQueue.get(replacement.id))?.status).toBe("sending")
+  }, 30_000)
 })
 
 describe("atomic manual transcript", () => {

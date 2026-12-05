@@ -1830,6 +1830,22 @@ export async function markDeadlettered(
   invalidate()
 }
 
+/** What {@link transferReroutedOutboundMetadata} did with a reroute. */
+export type RerouteHandover =
+  /** The original is dead-lettered and points at the replacement, which now carries the delivery. */
+  | { kind: "transferred" }
+  /**
+   * The runner no longer held the original (its claim was recovered as stale
+   * and the row moved on, or it was removed). The original stays with whoever
+   * holds it; the replacement was cancelled before anything sent it.
+   */
+  | { kind: "superseded"; replacementCancelled: true }
+  /** As `superseded`, but another runner had already claimed the replacement. */
+  | { kind: "superseded"; replacementCancelled: false }
+
+/** Dead-letter code of a replacement whose original the runner no longer held. */
+export const REROUTE_SUPERSEDED_CODE = "reroute_superseded"
+
 /**
  * Atomically dead-letter a rerouted original job and hand over its unique
  * `notificationOperationKey`, notification intent link (`outboundJobId`), and
@@ -1839,44 +1855,66 @@ export async function markDeadlettered(
  * Clearing `notificationOperationKey` on the old row BEFORE stamping it on the
  * new row inside one Dexie transaction preserves the `&notificationOperationKey`
  * unique index without leaving a gap where revocation/expiry checks could miss.
+ *
+ * The hand-over happens only while the original is still the runner's own
+ * `sending` claim (`claimedAt`). Rerouting takes a while (authorization, the
+ * enqueue); another runner may have recovered the claim as stale meanwhile and
+ * sent, failed or re-claimed the original. Then nothing is handed over: the
+ * replacement is dead-lettered unless it is already claimed, so the delivery
+ * is not made twice and the unique key never lands on two rows.
  */
 export async function transferReroutedOutboundMetadata(input: {
   oldJobId: string
   newJobId: string
+  /** The `claimedAt` this runner stamped when it claimed the original. */
+  claimedAt: number
   mechanism: "failover" | "balanced"
   errorCode: string
   message: string
   now?: number
-}): Promise<void> {
+}): Promise<RerouteHandover> {
   const db = getDb()
   const now = input.now ?? Date.now()
-  await db.transaction(
+  const handover = await db.transaction(
     "rw",
     [db.outboundQueue, db.notificationDeliveryIntents, ...jobExecutionTables(db)],
-    async () => {
+    async (): Promise<RerouteHandover> => {
       const queue = db.outboundQueue as Table<OutboundJobRow & OutboundJobCardExtras, string>
       const oldRow = await queue.get(input.oldJobId)
       const newRow = await queue.get(input.newJobId)
-      const opKey = oldRow?.notificationOperationKey
-      const oldLifecycle = readOutboundJobCardLifecycle(oldRow)
 
       if (
-        oldRow &&
-        !oldRow.pendingReceipt &&
-        !isOutboundTerminal(oldRow.status, oldRow.pendingReceipt)
+        !oldRow ||
+        oldRow.status !== "sending" ||
+        oldRow.claimedAt !== input.claimedAt ||
+        oldRow.pendingReceipt
       ) {
-        await queue.update(oldRow.id, {
-          status: "deadlettered",
-          lastErrorCode: input.errorCode,
-          lastError: input.message,
-          updatedAt: now,
-          reroutedToJobId: input.newJobId,
-          reroutedMechanism: input.mechanism,
-          ...(opKey ? { notificationOperationKey: undefined } : {}),
-          ...(oldLifecycle.pendingCardSettlement ? { pendingCardSettlement: undefined } : {}),
-        })
-        await settleOutboundJobExecution(db, oldRow.id)
+        if (newRow && (newRow.status === "pending" || newRow.status === "failed")) {
+          await queue.update(newRow.id, {
+            status: "deadlettered",
+            lastErrorCode: REROUTE_SUPERSEDED_CODE,
+            lastError: "The original delivery was taken over before the reroute completed",
+            updatedAt: now,
+          })
+          await settleOutboundJobExecution(db, newRow.id)
+          return { kind: "superseded", replacementCancelled: true }
+        }
+        return { kind: "superseded", replacementCancelled: false }
       }
+
+      const opKey = oldRow.notificationOperationKey
+      const oldLifecycle = readOutboundJobCardLifecycle(oldRow)
+      await queue.update(oldRow.id, {
+        status: "deadlettered",
+        lastErrorCode: input.errorCode,
+        lastError: input.message,
+        updatedAt: now,
+        reroutedToJobId: input.newJobId,
+        reroutedMechanism: input.mechanism,
+        ...(opKey ? { notificationOperationKey: undefined } : {}),
+        ...(oldLifecycle.pendingCardSettlement ? { pendingCardSettlement: undefined } : {}),
+      })
+      await settleOutboundJobExecution(db, oldRow.id)
 
       if (newRow) {
         const newLifecycle = readOutboundJobCardLifecycle(newRow)
@@ -1916,9 +1954,11 @@ export async function transferReroutedOutboundMetadata(input: {
           })
         }
       }
+      return { kind: "transferred" }
     }
   )
   invalidate()
+  return handover
 }
 
 /**
