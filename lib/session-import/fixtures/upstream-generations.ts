@@ -152,6 +152,33 @@ export function executableGenerationArtifact(
           ],
         }),
       }
+    case "goose":
+      // A Session as Goose serializes it. Schema 17 (1.56) added the system
+      // prompt override; schema 16 (1.52) has no such field.
+      return {
+        name: `${id}.json`,
+        path: `/fixtures/.local/share/goose/sessions/${id}.json`,
+        content: JSON.stringify({
+          id,
+          name: "Fixture",
+          working_dir: "/fixture",
+          session_type: "user",
+          created_at: "2026-10-25T08:00:00Z",
+          updated_at: "2026-10-25T08:01:00Z",
+          message_count: 1,
+          parent_session_id: null,
+          ...(fixture.generation === "current" ? { system_prompt_override: "[redacted]" } : {}),
+          conversation: [
+            {
+              id: "u1",
+              role: "user",
+              created: 1792915200,
+              content: [{ type: "text", text: "fixture prompt" }],
+              metadata: { userVisible: true, agentVisible: true },
+            },
+          ],
+        }),
+      }
     default:
       return {
         name: `${id}.json`,
@@ -375,5 +402,30 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
     ["jsonl-dag", "title", "branch"],
     { type: "session", version: 2, id: "[session]", cwd: "/fixture" },
     "2026-10-06"
+  ),
+  fixture(
+    "goose",
+    "current",
+    "1.56.0",
+    "https://github.com/aaif-goose/goose/blob/v1.56.0/crates/goose/src/session/session_manager.rs",
+    [
+      "sessions-db-schema-17",
+      "json-export",
+      "sub-agent",
+      "hidden-context",
+      "usage",
+      "tool-results",
+    ],
+    { id: "[session]", session_type: "sub_agent", parent_session_id: "[parent]", conversation: [] },
+    "2026-10-25"
+  ),
+  fixture(
+    "goose",
+    "previous",
+    "1.52.0",
+    "https://github.com/aaif-goose/goose/blob/v1.52.0/crates/goose/src/session/session_manager.rs",
+    ["sessions-db-schema-16", "json-export", "sub-agent"],
+    { id: "[session]", session_type: "user", conversation: [] },
+    "2026-12-05"
   ),
 ]
