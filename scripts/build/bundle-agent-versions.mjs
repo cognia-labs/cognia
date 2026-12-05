@@ -294,7 +294,13 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
         if (!SMOKE_KINDS.includes(command.smoke)) {
           problems.push(`${runtime.id}: ${command.name} smoke must be one of ${SMOKE_KINDS.join(", ")}`)
         }
-        const definition = JSON.stringify([command.package, command.bin, command.smoke])
+        if (command.launchEnv !== undefined) checkLaunchEnv(runtime, command, problems)
+        const definition = JSON.stringify([
+          command.package,
+          command.bin,
+          command.smoke,
+          command.launchEnv?.vars ?? null,
+        ])
         const previous = commandDefinitions.get(command.name)
         if (previous && previous !== definition) {
           problems.push(`${runtime.id}: command ${command.name} is defined two different ways`)
@@ -332,6 +338,41 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
     problems.push(`${id} from ${PATHS.catalog} is neither bundled nor marked unavailable`)
   }
   return problems
+}
+
+const LAUNCH_ENV_NAME = /^[A-Z][A-Z0-9_]*$/
+const LAUNCH_ENV_TOKENS = new Set(["{entry}", "{entryDir}"])
+
+/**
+ * A command's `launchEnv` is exported by its shim before the entry runs, with
+ * the reason the image needs it. Values are single-quoted in the shim, so a
+ * quote or line break is refused; `{entry}` and `{entryDir}` expand to the
+ * command's absolute entry path and its directory.
+ */
+function checkLaunchEnv(runtime, command, problems) {
+  const launchEnv = command.launchEnv
+  const at = `${runtime.id}: ${command.name} launchEnv`
+  if (!isRecord(launchEnv) || typeof launchEnv.reason !== "string" || !launchEnv.reason.trim()) {
+    problems.push(`${at} must say why the image sets it`)
+    return
+  }
+  if (!isRecord(launchEnv.vars) || Object.keys(launchEnv.vars).length === 0) {
+    problems.push(`${at}.vars must name at least one variable`)
+    return
+  }
+  for (const [name, value] of Object.entries(launchEnv.vars)) {
+    if (!LAUNCH_ENV_NAME.test(name)) {
+      problems.push(`${at}: ${name} is not an environment variable name`)
+    } else if (typeof value !== "string" || /['\n\r\0]/.test(value)) {
+      problems.push(`${at}: ${name} must be a string without quotes or line breaks`)
+    } else {
+      for (const token of value.match(/\{[^{}]*\}/g) ?? []) {
+        if (!LAUNCH_ENV_TOKENS.has(token) && /^\{[A-Za-z]+\}$/.test(token)) {
+          problems.push(`${at}: ${name} uses unknown token ${token}`)
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -628,20 +669,29 @@ export function isElf(path) {
  * entry gets a shell shim naming the bundled Node by absolute path, so a
  * `#!/usr/bin/env node` never resolves to the project's own Node.
  */
-export function shimFor({ libc, pkg, target, elf, injectionRoot = INJECTION_ROOT }) {
+export function shimFor({ libc, pkg, target, elf, injectionRoot = INJECTION_ROOT, env }) {
   const relativeTarget = `node_modules/${pkg}/${target}`.replace(/\/\.\//g, "/")
   const entry = `${injectionRoot}/${libc}/lib/agents/${relativeTarget}`
+  // A command's launchEnv (validated in checkLaunchEnv): exported before exec,
+  // so a native command carrying one becomes a script instead of a symlink.
+  const exports = Object.entries(env ?? {})
+    .map(([name, value]) => {
+      const expanded = value.replaceAll("{entryDir}", dirname(entry)).replaceAll("{entry}", entry)
+      return `export ${name}='${expanded}'\n`
+    })
+    .join("")
   if (elf) {
     if (libc === "musl") {
       return {
         type: "script",
-        content: `#!/bin/sh\nLD_LIBRARY_PATH="${injectionRoot}/musl/node/lib\${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec ${entry} "$@"\n`,
+        content: `#!/bin/sh\n${exports}LD_LIBRARY_PATH="${injectionRoot}/musl/node/lib\${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec ${entry} "$@"\n`,
       }
     }
+    if (exports) return { type: "script", content: `#!/bin/sh\n${exports}exec ${entry} "$@"\n` }
     return { type: "symlink", target: `../lib/agents/${relativeTarget}` }
   }
   const node = `${injectionRoot}/${libc}/node/bin/node`
-  return { type: "script", content: `#!/bin/sh\nexec ${node} ${entry} "$@"\n` }
+  return { type: "script", content: `#!/bin/sh\n${exports}exec ${node} ${entry} "$@"\n` }
 }
 
 /** Streams `url` to `dest` and returns the file's SHA-256. */
@@ -868,6 +918,7 @@ export async function stage({
       target,
       elf,
       injectionRoot,
+      env: command.launchEnv?.vars,
     })
     const path = join(bin, command.name)
     if (shim.type === "symlink") {

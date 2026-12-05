@@ -157,6 +157,59 @@ describe("check against the repository", () => {
     assert.match(validatePins(vendor).join("\n"), /droid: only an npm runtime can omit/)
   })
 
+  it("pins Qwen Code's launcher to the bundled build: no update check, no staged build", () => {
+    const { pins, lock } = readRepoInputs()
+    const qwen = pins.runtimes
+      .find((runtime) => runtime.id === "qwen-code")
+      .commands.find((command) => command.name === "qwen")
+    const target = binTarget(lock.packages[`node_modules/${qwen.package}`], qwen.bin)
+    for (const libc of ["glibc", "musl"]) {
+      const entry = `/cognia/${libc}/lib/agents/node_modules/${qwen.package}/${target}`
+      const shim = shimFor({ libc, pkg: qwen.package, target, elf: false, env: qwen.launchEnv.vars })
+      assert.ok(shim.content.endsWith(`exec /cognia/${libc}/node/bin/node ${entry} "$@"\n`))
+      const exported = Object.fromEntries(
+        [...shim.content.matchAll(/^export ([A-Z_]+)='([^']*)'$/gm)].map((match) => [match[1], match[2]])
+      )
+      assert.equal(exported.QWEN_CODE_SKIP_UPDATE_CHECK_ONCE, "true")
+      // cli-entry.js honours a pin only for its own realpath and an absolute
+      // update root; version null selects no staged build.
+      const pin = JSON.parse(exported.QWEN_CODE_MANAGED_NPM_PIN)
+      assert.deepEqual(pin, {
+        bootstrap: entry,
+        version: null,
+        updateRoot: `/cognia/${libc}/lib/agents/node_modules/${qwen.package}/.managed-updates`,
+      })
+    }
+  })
+
+  it("refuses a launch environment without a reason, a bad name, a quoted value or an unknown token", () => {
+    const inputs = readRepoInputs()
+    const qwen = (pins) =>
+      pins.runtimes.find((runtime) => runtime.id === "qwen-code").commands[0].launchEnv
+    const cases = [
+      [(env) => (env.reason = " "), /qwen-code: qwen launchEnv must say why the image sets it/],
+      [(env) => (env.vars = {}), /qwen launchEnv\.vars must name at least one variable/],
+      [(env) => (env.vars["lower-case"] = "x"), /lower-case is not an environment variable name/],
+      [(env) => (env.vars.QUOTED = "it's"), /QUOTED must be a string without quotes or line breaks/],
+      [(env) => (env.vars.SPLIT = "a\nb"), /SPLIT must be a string without quotes or line breaks/],
+      [(env) => (env.vars.TOKEN = "{home}/x"), /TOKEN uses unknown token \{home\}/],
+    ]
+    for (const [mutate, expected] of cases) {
+      const changed = clone(inputs)
+      mutate(qwen(changed.pins))
+      assert.match(validatePins(changed).join("\n"), expected)
+    }
+
+    // A command shared by two runtimes must carry the same environment.
+    const diverged = clone(inputs)
+    diverged.pins.runtimes.push({
+      ...clone(inputs.pins.runtimes.find((runtime) => runtime.id === "qwen-code")),
+      id: "qwen-copy",
+    })
+    delete diverged.pins.runtimes.at(-1).commands[0].launchEnv
+    assert.match(validatePins(diverged).join("\n"), /command qwen is defined two different ways/)
+  })
+
   it("finds every installed copy of an omitted package for the selected libc", () => {
     const lock = {
       packages: {
@@ -409,6 +462,52 @@ describe("shims", () => {
         type: "script",
         content:
           '#!/bin/sh\nexec /cognia/glibc/node/bin/node /cognia/glibc/lib/agents/node_modules/@google/gemini-cli/bundle/gemini.js "$@"\n',
+      }
+    )
+  })
+
+  it("exports a command's launch environment, with its entry expanded, before running it", () => {
+    const root = tempDir()
+    mkdirSync(join(root, "glibc/node/bin"), { recursive: true })
+    writeFileSync(
+      join(root, "glibc/node/bin/node"),
+      '#!/bin/sh\nprintf "%s\\n" "$PINNED" "$PLAIN" "$@"\n',
+      { mode: 0o755 }
+    )
+    const shim = shimFor({
+      libc: "glibc",
+      pkg: "@scope/js-cli",
+      target: "dist/cli.js",
+      elf: false,
+      injectionRoot: root,
+      env: { PINNED: '{"bootstrap":"{entry}","root":"{entryDir}/updates"}', PLAIN: "a b $HOME" },
+    })
+    assert.equal(shim.type, "script")
+    const launcher = join(root, "launch")
+    writeFileSync(launcher, shim.content, { mode: 0o755 })
+    const result = spawnSync(launcher, ["--acp", "two words"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: "/home/someone" },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const entry = `${root}/glibc/lib/agents/node_modules/@scope/js-cli/dist/cli.js`
+    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
+      JSON.stringify({ bootstrap: entry, root: `${root}/glibc/lib/agents/node_modules/@scope/js-cli/dist/updates` }),
+      // Single-quoted: the shell expands nothing in a value.
+      "a b $HOME",
+      entry,
+      "--acp",
+      "two words",
+    ])
+  })
+
+  it("wraps a glibc native command in a script when it carries a launch environment", () => {
+    assert.deepEqual(
+      shimFor({ libc: "glibc", pkg: "native-cli", target: "bin/native", elf: true, env: { MODE: "pinned" } }),
+      {
+        type: "script",
+        content:
+          "#!/bin/sh\nexport MODE='pinned'\nexec /cognia/glibc/lib/agents/node_modules/native-cli/bin/native \"$@\"\n",
       }
     )
   })
@@ -782,6 +881,30 @@ describe("stage", () => {
       "omitted node_modules/@scope/js-cli/node_modules/@scope/runtime-linux",
       "smoke-after",
     ])
+  })
+
+  it("writes a command's launch environment into its shim", async () => {
+    const { tree, system, injection } = fixture("glibc")
+    const pins = clone(PINS)
+    pins.runtimes[0].commands[0].launchEnv = { reason: "pinned launcher", vars: { PINNED_ENTRY: "{entry}" } }
+    await stage({
+      pins,
+      libc: "glibc",
+      arch: "amd64",
+      tree,
+      run: () => ({ status: 0, stdout: "", stderr: "" }),
+      fetchImpl: fakeFetch({}),
+      execPath: join(system, "node"),
+      systemLib: { atomicDir: join(system, "usr/lib") },
+      injectionRoot: injection,
+      log: () => {},
+    })
+    const entry = `${injection}/glibc/lib/agents/node_modules/@scope/js-cli/dist/cli.js`
+    assert.equal(
+      readFileSync(join(tree, "bin/js"), "utf8"),
+      `#!/bin/sh\nexport PINNED_ENTRY='${entry}'\nexec ${injection}/glibc/node/bin/node ${entry} "$@"\n`
+    )
+    assert.doesNotMatch(readFileSync(join(tree, "bin/js-acp"), "utf8"), /export/)
   })
 
   it("refuses a tree the injection root does not reach, a bad checksum and a failing smoke", async () => {

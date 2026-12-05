@@ -120,7 +120,14 @@
           "name": "qwen",
           "package": "@qwen-code/qwen-code",
           "bin": "qwen",
-          "smoke": "version"
+          "smoke": "version",
+          "launchEnv": {
+            "reason": "Qwen Code's launcher runs a build its interactive update check or /update downloaded under ~/.qwen/updates/npm instead of its own cli.js, outside the lock and its integrity, once the agent user can write the package (a root sandbox). The first variable stops the automatic check; the managed pin, bound to this exact entry with version null, makes the launcher ignore any staged build and keeps /update staging inside the package.",
+            "vars": {
+              "QWEN_CODE_SKIP_UPDATE_CHECK_ONCE": "true",
+              "QWEN_CODE_MANAGED_NPM_PIN": "{\"bootstrap\":\"{entry}\",\"version\":null,\"updateRoot\":\"{entryDir}/.managed-updates\"}"
+            }
+          }
         }
       ],
       "omitOptionalDependencies": {
