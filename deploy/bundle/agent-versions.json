@@ -199,7 +199,7 @@
     },
     {
       "id": "droid",
-      "version": "0.219.0",
+      "version": "1.28.0",
       "libc": ["glibc"],
       "binary": {
         "$comment": "x64-baseline, not the AVX2 build: a sandbox node's CPU flags are not known when the bundle is built.",
@@ -207,12 +207,12 @@
         "smoke": "version",
         "assets": {
           "glibc-amd64": {
-            "url": "https://downloads.factory.ai/factory-cli/releases/0.219.0/linux/x64-baseline/droid",
-            "sha256": "1f8a3c7b72bf5e7c37e2ac0cc7a7243a9e785536438d0a4ba3473b0186ce2134"
+            "url": "https://downloads.factory.ai/factory-cli/releases/1.28.0/linux/x64-baseline/droid",
+            "sha256": "186a78bc7a31ca229eb9c900f2adda3977dd94f3ee51ee4f3a9658fc81ce7ba8"
           },
           "glibc-arm64": {
-            "url": "https://downloads.factory.ai/factory-cli/releases/0.219.0/linux/arm64/droid",
-            "sha256": "f10338679251b7cee2918f73f631626aba4a7ffd0ea9bbac83af0dbbacdf3a3d"
+            "url": "https://downloads.factory.ai/factory-cli/releases/1.28.0/linux/arm64/droid",
+            "sha256": "3718910e0429a24577381cc76ed31207d60153d6c375b9758e580f04b7595d49"
           }
         }
       }
