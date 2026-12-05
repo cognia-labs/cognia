@@ -226,3 +226,29 @@ flowchart LR
 - 冒烟：[`scripts/smoke/agent.ts`](../../scripts/smoke/agent.ts)（`pnpm smoke:agent`）及 `scripts/smoke/*-smoke.ts`
 - Host 能力标记：[`lib/platform/host-feature-manifest.ts`](../../lib/platform/host-feature-manifest.ts)
 - 用量类型：[`packages/agent-contracts/src/external-agent.ts`](../../packages/agent-contracts/src/external-agent.ts)、[`packages/agent-contracts/src/semantics.ts`](../../packages/agent-contracts/src/semantics.ts)
+
+## 13. 执行记录（A 线）
+
+2026-12-05 执行。所有契约比对都基于上游发布的包、类型声明、文档和变更日志，没有运行任何下载的厂商代码（Q2 选项②未获允许），因此下表"已升级"的各行都不是认证：`certifiedVersions` 一律未改，真实冒烟仍待补。
+
+| 工作包 | 结论                     | 版本                                                          | 提交                                                              | 仍需的真实验证                                                                              |
+| ------ | ------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A1     | 已升级，未认证           | SDK `0.3.336`；镜像 claude-agent-acp `0.114.0`、CLI `2.1.332` | `34d9e3cecb`、`0836b3c32e`；作者工具包 `98ca209517`、`c2af7bc993` | sidecar 真实会话：权限模式回执、PreSkillShellCommand、Interrupt                             |
+| A2     | 已升级，未认证           | app-server `0.172.0`；codex-acp `2.13.0`                      | `294321b858`、`5ea3e4eccc`                                        | `smoke:agent` Codex 两条通道                                                                |
+| A3     | 已升级，未认证           | V1 SDK 与镜像 `1.19.6`；V2 client `2.4.3`                     | `c464d243af`                                                      | V1 ACP 冒烟；V2 已有 2026-12-04 的 2.4.3 冒烟                                               |
+| A4     | 已升级，未认证；OMP 维持 | Pi `1.8.0`、pi-acp `0.0.35`；OMP 不变                         | `2404eed577`                                                      | Pi 真实会话（适配器认证仍为 `1.0.2`，镜像中的 Pi 显示"未认证"）；OMP `19.4.x` 冒烟          |
+| A5     | 维持 `0.2.1-rc.2`        | —                                                             | —                                                                 | 见下                                                                                        |
+| A6     | 维持 `1.0.84`            | —                                                             | —                                                                 | 见下                                                                                        |
+| A7     | 进行中                   | 解析器支持 `0.72` 的 `$patch`；镜像待升 `0.72.0`              | `82b804b33c`                                                      | 维护者运行 `scripts/smoke/gemini-history-smoke.ts`（离线、无账号）后提交镜像与样本          |
+| A8     | 已升级，未认证           | `0.29.3`，镜像剔除未使用的 Bun（约 107 MB/架构）              | `31a604f0cc`                                                      | `smoke:agent qwen-code`                                                                     |
+| A9     | 维持                     | `1.61.1` 已在 `<2.0.0` 内                                     | —                                                                 | 认证新版本需 `goose-acp-smoke.ts`                                                           |
+| A10    | 已升级，未认证           | Cline `3.0.76`；Droid `1.28.0`；Kiro `3.8.2`（默认 V3）       | `ecc35574d2`、`1c1dd2e335`、`94a8d0d520`                          | Cline 账号冒烟；Droid 与 Kiro 无冒烟（Q2），Kiro 的 musl 构建实际运行 V3 还是 V2 需运行确认 |
+| A11    | 未开始                   | 目标 `2.12.x`                                                 | —                                                                 | 见下                                                                                        |
+
+**A5 暂缓原因（用户 2026-12-05 决定）。** 托管渠道本身就是认证：安装器在激活前校验整份渠道认证，没有"镜像先行、认证在后"的余地。升到 `0.2.2-rc.5` 需要同时完成三件事：按新发布刷新全部 295 个包的覆盖表；`dsh-ops` 从 `0.4.4` 升到 `0.5.7` 时，`scripts/build/stage-dsh-ops-runtime.mjs` 按文本锚点打的路径限制补丁要基于新源码重写并重新编译；再跑渠道冒烟与一致性检查（运行厂商代码）。
+
+**A6 暂缓原因（用户 2026-12-05 决定）。** 2026-12-05 静态复查：`1.0.121` 的 `@github/copilot-linuxmusl-arm64` 仍是单个动态链接 musl 的内嵌 Node 二进制，不含 `1.0.84` 那样完整的 JS 分发，上游变更日志也没有 musl ARM64 NAPI 的修复记录。是否修复只能在 musl ARM64 上实际启动确认；确认前维持保留规则。
+
+**A11 范围（执行前复核）。** SDK `2.12.x` 的根入口只导出 v1 稳定类型，unstable 类型移到 `@agentclientprotocol/sdk/unstable`，NES 与 `Did*Document` 通知移到 `experimental/nes`。MCP-over-ACP RFD 已删除 `mcp/connect` 与 `mcp/disconnect`，`mcp/message` 改为按声明的 `serverId` 路由，可选携带 `sessionId`、`toolCallId`，因此 `packages/agent-acp` 的动态 MCP 宿主需要按新语义重写，而不只是改导入。新增 peer 依赖 `@modelcontextprotocol/server ^2.4.0`。`plugin-sdk` 的依赖变化会触发作者工具包重新 pin 和 cognia-plugins 发布。
+
+**顺带发现（未在本轮修复）。** Qwen Code 的启动器会优先运行 `~/.qwen/updates/npm` 中已暂存的自更新版本，交互式运行可能借此绕过镜像固定的版本（`0.24.6` 已存在，非本轮引入）。会话导入的上游世代测试中 `goose` 没有登记世代样本。
