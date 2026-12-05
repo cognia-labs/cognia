@@ -60,7 +60,7 @@
     },
     {
       "id": "codex-acp",
-      "version": "1.13.1",
+      "version": "2.13.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
