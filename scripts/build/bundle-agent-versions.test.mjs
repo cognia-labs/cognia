@@ -75,26 +75,27 @@ describe("check against the repository", () => {
     const inputs = readRepoInputs()
 
     const range = clone(inputs)
-    range.packageJson.dependencies["pi-acp"] = "^0.0.33"
+    range.packageJson.dependencies["@agentclientprotocol/codex-acp"] = "^2.13.0"
     const rangeProblems = validatePins(range).join("\n")
-    assert.match(rangeProblems, /pi-acp is \^0\.0\.33, not an exact version/)
+    assert.match(rangeProblems, /@agentclientprotocol\/codex-acp is \^2\.13\.0, not an exact version/)
     assert.match(rangeProblems, /was not generated from/)
 
     const drift = clone(inputs)
-    drift.lock.packages["node_modules/pi-acp"].version = "0.0.32"
-    assert.match(validatePins(drift).join("\n"), /resolves pi-acp to 0\.0\.32/)
+    drift.lock.packages["node_modules/@agentclientprotocol/codex-acp"].version = "2.12.0"
+    assert.match(validatePins(drift).join("\n"), /resolves @agentclientprotocol\/codex-acp to 2\.12\.0/)
 
     const unverified = clone(inputs)
-    delete unverified.lock.packages["node_modules/pi-acp"].integrity
-    assert.match(validatePins(unverified).join("\n"), /node_modules\/pi-acp has no sha512 integrity/)
+    delete unverified.lock.packages["node_modules/@agentclientprotocol/codex-acp"].integrity
+    assert.match(validatePins(unverified).join("\n"), /node_modules\/@agentclientprotocol\/codex-acp has no sha512 integrity/)
 
     const foreign = clone(inputs)
-    foreign.lock.packages["node_modules/pi-acp"].resolved = "http://mirror.example/pi-acp.tgz"
+    foreign.lock.packages["node_modules/@agentclientprotocol/codex-acp"].resolved =
+      "http://mirror.example/codex-acp.tgz"
     assert.match(validatePins(foreign).join("\n"), /does not resolve from registry\.npmjs\.org/)
 
     const script = clone(inputs)
-    script.pins.installScripts["pi-acp"] = "because"
-    assert.match(validatePins(script).join("\n"), /installScripts\.pi-acp has no install script/)
+    script.pins.installScripts["@agentclientprotocol/codex-acp"] = "because"
+    assert.match(validatePins(script).join("\n"), /installScripts\.@agentclientprotocol\/codex-acp has no install script/)
   })
 
   it("keeps the runtime versions, commands and assets consistent", () => {
@@ -143,13 +144,13 @@ describe("check against the repository", () => {
     )
 
     const shared = clone(inputs)
-    shared.lock.packages["node_modules/pi-acp"].dependencies = {
-      ...shared.lock.packages["node_modules/pi-acp"].dependencies,
+    shared.lock.packages["node_modules/@agentclientprotocol/codex-acp"].dependencies = {
+      ...shared.lock.packages["node_modules/@agentclientprotocol/codex-acp"].dependencies,
       "@oven/bun-linux-x64": "1.4.4",
     }
     assert.match(
       validatePins(shared).join("\n"),
-      /@oven\/bun-linux-x64 cannot be omitted, node_modules\/pi-acp requires it/
+      /@oven\/bun-linux-x64 cannot be omitted, node_modules\/@agentclientprotocol\/codex-acp requires it/
     )
 
     const vendor = clone(inputs)
@@ -356,7 +357,7 @@ describe("runtime selection", () => {
     const selected = selectRuntimes(inputs.pins, "pi, claude-agent-acp,pi")
     assert.deepEqual(selected.runtimes.map(({ id }) => id), ["claude-agent-acp", "pi"])
     assert.deepEqual(commandsFor(selected, "glibc").map(({ name }) => name), [
-      "claude-agent-acp", "claude", "pi", "pi-acp",
+      "claude-agent-acp", "claude", "pi",
     ])
     assert.deepEqual(Object.keys(selected.installScripts), ["@anthropic-ai/claude-code"])
     assert.deepEqual(inputs.pins, before, "selection does not mutate master pins")
@@ -429,8 +430,11 @@ describe("runtime selection", () => {
     const out = tempDir()
     try {
       const bad = clone(inputs)
-      delete bad.lock.packages["node_modules/pi-acp"].integrity
-      assert.throws(() => prepareBundle(bad, { runtimes: "codex-app-server", out }), /pi-acp has no sha512/)
+      delete bad.lock.packages["node_modules/@qwen-code/qwen-code"].integrity
+      assert.throws(
+        () => prepareBundle(bad, { runtimes: "codex-app-server", out }),
+        /@qwen-code\/qwen-code has no sha512/
+      )
       for (const field of ["version", "resolved", "integrity"]) {
         assert.throws(() => prepareBundle(inputs, {
           runtimes: "codex-app-server", out,

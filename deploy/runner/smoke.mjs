@@ -54,7 +54,6 @@ export const FULL_COMMANDS = [
   "kiro-cli",
   "opencode",
   "pi",
-  "pi-acp",
   "qwen",
 ]
 

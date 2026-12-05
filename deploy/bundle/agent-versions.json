@@ -150,12 +150,6 @@
           "package": "@earendil-works/pi-coding-agent",
           "bin": "pi",
           "smoke": "version"
-        },
-        {
-          "name": "pi-acp",
-          "package": "pi-acp",
-          "bin": "pi-acp",
-          "smoke": "syntax"
         }
       ]
     },
