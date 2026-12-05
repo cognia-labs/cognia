@@ -70,7 +70,9 @@ DECLARE
     cur_path text;
     cur_key text;
     parent_id text;
-    folder_id text;
+    -- Not `folder_id`: PL/pgSQL would read the column name in the
+    -- queries below as this variable and refuse them as ambiguous.
+    found_folder_id text;
     seg_name text;
 BEGIN
     FOR rec IN
@@ -86,27 +88,27 @@ BEGIN
             seg_name := segs[i];
             cur_path := CASE WHEN i = 1 THEN seg_name ELSE cur_path || '/' || seg_name END;
             cur_key := lower(cur_path);
-            SELECT id INTO folder_id
+            SELECT id INTO found_folder_id
             FROM team_file_folders
             WHERE org_id = rec.org_id
               AND workspace_id = rec.workspace_id
               AND path_key = cur_key
               AND trashed_at IS NULL
             LIMIT 1;
-            IF folder_id IS NULL THEN
-                folder_id := 'tff_' || md5(rec.org_id || ':' || rec.workspace_id || ':' || cur_key);
+            IF found_folder_id IS NULL THEN
+                found_folder_id := 'tff_' || md5(rec.org_id || ':' || rec.workspace_id || ':' || cur_key);
                 INSERT INTO team_file_folders (
                     id, org_id, workspace_id, parent_folder_id, name, path, path_key,
                     revision, restricted, created_by_user_id, updated_by_user_id,
                     created_at, updated_at
                 ) VALUES (
-                    folder_id, rec.org_id, rec.workspace_id, parent_id, seg_name,
+                    found_folder_id, rec.org_id, rec.workspace_id, parent_id, seg_name,
                     cur_path, cur_key, 1, false, rec.created_by_user_id,
                     rec.created_by_user_id, rec.created_at, rec.updated_at
                 )
                 ON CONFLICT (id) DO NOTHING;
             END IF;
-            parent_id := folder_id;
+            parent_id := found_folder_id;
         END LOOP;
     END LOOP;
 
