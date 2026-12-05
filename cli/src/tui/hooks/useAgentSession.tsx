@@ -1234,22 +1234,29 @@ export function useAgentSession({
       }
       try {
         const handle = executionHandleRef.current
+        let inForce: PermissionMode = mode
         if (session.setPermissionMode) {
           // The session also retains the acknowledged mode for later turns.
-          const appliedLive = await session.setPermissionMode(mode)
-          if (appliedLive === false) {
+          const applied = await session.setPermissionMode(mode)
+          if (applied === null) {
             dispatch({
               type: "NOTICE",
               message: `${mode} takes effect on your next message — this agent cannot change its permission mode while it is running, so its context restarts.`,
             })
-          }
+          } else inForce = applied
         } else if (handle) {
-          await handle.setPermissionMode(mode)
+          inForce = await handle.setPermissionMode(mode)
         } else {
           throw new Error("The runtime cannot change permission mode")
         }
+        if (inForce !== mode) {
+          dispatch({
+            type: "NOTICE",
+            message: `The agent put ${inForce} in force instead of ${mode}.`,
+          })
+        }
         // Never present a rejected or merely-written control frame as effective.
-        dispatch({ type: "SET_MODE", mode })
+        dispatch({ type: "SET_MODE", mode: inForce })
       } catch (error) {
         dispatch({
           type: "NOTICE",

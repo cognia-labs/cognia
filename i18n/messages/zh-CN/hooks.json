@@ -138,6 +138,14 @@
     "PostModelSwitch": {
       "label": "模型切换后",
       "desc": "在切换模型后触发，可为下一次请求补充上下文。"
+    },
+    "Interrupt": {
+      "label": "回合被中断",
+      "desc": "中断结束当前回合时触发一次，只能观察。"
+    },
+    "PreSkillShellCommand": {
+      "label": "技能 Shell 命令前",
+      "desc": "在技能中内嵌的 Shell 命令运行前触发，只能阻止该命令。"
     }
   }
 }

@@ -14,6 +14,9 @@ describe("hookMatchTarget", () => {
     expect(hookMatchTarget("PreCompact", { trigger: "auto" })).toBe("auto")
     expect(hookMatchTarget("FileChanged", { file_path: "/w/a.ts" })).toBe("/w/a.ts")
     expect(hookMatchTarget("Notification", { notification_type: "idle" })).toBe("idle")
+    expect(hookMatchTarget("PreSkillShellCommand", { tool_name: "Bash", command_name: "x" })).toBe(
+      "Bash"
+    )
   })
 
   it("never lets a tool matcher read a non-tool event's fields", () => {
@@ -24,6 +27,7 @@ describe("hookMatchTarget", () => {
     expect(hookMatchTarget("Stop", { tool_name: "Bash" })).toBeNull()
     expect(hookMatchTarget("UserPromptSubmit", { prompt: "x" })).toBeNull()
     expect(hookMatchTarget("SomeFutureEvent", { tool_name: "Bash" })).toBeNull()
+    expect(hookMatchTarget("Interrupt", { source: "user", reason: "stop" })).toBeNull()
   })
 })
 

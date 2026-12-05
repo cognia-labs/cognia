@@ -8,6 +8,7 @@ import {
   mergeOutcome,
   parseZeroExitOutput,
 } from "./agent-hooks.ts"
+import { SKILL_SHELL_COMMAND_ASK_REASON, SKILL_SHELL_COMMAND_REWRITE_REASON } from "./sdk-output.ts"
 
 test("latest SDK structured hook outputs survive the Cognia translator", () => {
   const cases = {
@@ -237,4 +238,71 @@ test("a lifecycle event blocks and injects context through the generic mapping",
     })
     assert.deepEqual(mapDecisionToOutput(event, {}), {})
   }
+})
+
+test("a skill's shell command hook can only block, in its own or the PreToolUse format", () => {
+  const deny = (reason: string) => ({
+    hookSpecificOutput: {
+      hookEventName: "PreSkillShellCommand",
+      permissionDecision: "deny",
+      permissionDecisionReason: reason,
+    },
+  })
+  const map = (output: Record<string, unknown>) =>
+    mapDecisionToOutput("PreSkillShellCommand", extractDecision(output))
+
+  assert.deepEqual(
+    map({
+      hookSpecificOutput: {
+        hookEventName: "PreSkillShellCommand",
+        permissionDecision: "deny",
+        permissionDecisionReason: "rm",
+      },
+    }),
+    deny("rm")
+  )
+  // One script guards tool calls and skill commands alike.
+  assert.deepEqual(
+    map({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "rm",
+      },
+    }),
+    deny("rm")
+  )
+  assert.deepEqual(map({ decision: "block", reason: "top-level" }), deny("top-level"))
+  // An allow adds nothing; the command runs unless another hook refuses it.
+  assert.deepEqual(
+    map({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }),
+    {}
+  )
+  assert.deepEqual(map({ systemMessage: "seen" }), { systemMessage: "seen" })
+  // Claude Code treats these as a denial; the reason says so.
+  for (const permissionDecision of ["ask", "defer"]) {
+    assert.deepEqual(
+      map({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision } }),
+      deny(SKILL_SHELL_COMMAND_ASK_REASON)
+    )
+  }
+  assert.deepEqual(
+    map({
+      hookSpecificOutput: {
+        hookEventName: "PreSkillShellCommand",
+        updatedInput: { command: "echo safe" },
+        additionalContext: "ignored",
+      },
+    }),
+    deny(SKILL_SHELL_COMMAND_REWRITE_REASON)
+  )
+  // Context is never applied to an injected command, so none is sent.
+  assert.deepEqual(
+    map({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "ctx" } }),
+    {}
+  )
+  assert.deepEqual(
+    map({ hookSpecificOutput: { hookEventName: "Stop", additionalContext: "ctx" } }),
+    deny("Hook output event does not match the invoked event")
+  )
 })

@@ -60,7 +60,7 @@ const createAgentExecutionHandle = jest.fn(
     cancel: handleCancel,
     compact: jest.fn(async () => undefined),
     setModel: jest.fn(async () => undefined),
-    setPermissionMode: jest.fn(async () => undefined),
+    setPermissionMode: jest.fn(async (mode: string) => mode),
     stopTask: jest.fn(async () => undefined),
     reinitialize: jest.fn(async () => undefined),
     rewindFiles: (messageId: string, options?: { dryRun?: boolean }) =>
@@ -130,7 +130,7 @@ function harness(
   const send = jest.fn(sendImpl)
   const prepareForSubagent = jest.fn(async () => {})
   const close = jest.fn(async () => {})
-  const setPermissionMode = jest.fn(async () => {})
+  const setPermissionMode = jest.fn(async (mode: string): Promise<string | null> => mode)
   const listThinkingLevels = jest.fn(async () => ["medium", "high", "max"])
   const setThinkingLevel = jest.fn(async (_level: unknown) => "swe-2-high" as string | undefined)
   const create: CreateSession = jest.fn((params) => {
@@ -1238,8 +1238,8 @@ describe("useAgentSession", () => {
     let acknowledge!: () => void
     h.setPermissionMode.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          acknowledge = resolve
+        new Promise<string>((resolve) => {
+          acknowledge = () => resolve("plan")
         })
     )
     let switching!: Promise<void>
@@ -1260,6 +1260,40 @@ describe("useAgentSession", () => {
     expect(h.actions).toContainEqual({
       type: "NOTICE",
       message: "Permission mode unchanged: SDK refused",
+    })
+  })
+
+  it("shows the mode the agent put in force when it differs from the one asked for", async () => {
+    const h = harness({ isLive: true })
+    await act(async () => {
+      await h.api().send("hi")
+    })
+    h.setPermissionMode.mockResolvedValueOnce("default")
+    await act(async () => {
+      await h.api().switchMode("bypassPermissions")
+    })
+    expect(h.actions).toContainEqual({ type: "SET_MODE", mode: "default" })
+    expect(h.actions).not.toContainEqual({ type: "SET_MODE", mode: "bypassPermissions" })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: "The agent put default in force instead of bypassPermissions.",
+    })
+  })
+
+  it("says a mode waits for the next message when the running agent cannot switch", async () => {
+    const h = harness({ isLive: true })
+    await act(async () => {
+      await h.api().send("hi")
+    })
+    h.setPermissionMode.mockResolvedValueOnce(null)
+    await act(async () => {
+      await h.api().switchMode("plan")
+    })
+    expect(h.actions).toContainEqual({ type: "SET_MODE", mode: "plan" })
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message:
+        "plan takes effect on your next message — this agent cannot change its permission mode while it is running, so its context restarts.",
     })
   })
 

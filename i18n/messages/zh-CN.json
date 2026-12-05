@@ -24513,6 +24513,10 @@
         "desc": "加载 CLAUDE.md / 指令时触发。",
         "label": "指令加载"
       },
+      "Interrupt": {
+        "desc": "中断结束当前回合时触发一次，只能观察。",
+        "label": "回合被中断"
+      },
       "MessageDisplay": {
         "desc": "运行时向用户显示消息时触发。",
         "label": "消息显示"
@@ -24556,6 +24560,10 @@
       "PreModelSwitch": {
         "desc": "在切换模型前触发，可允许、拒绝或要求确认。",
         "label": "模型切换前"
+      },
+      "PreSkillShellCommand": {
+        "desc": "在技能中内嵌的 Shell 命令运行前触发，只能阻止该命令。",
+        "label": "技能 Shell 命令前"
       },
       "PreToolUse": {
         "desc": "工具运行前触发；hook 可拦截或改写该调用。",

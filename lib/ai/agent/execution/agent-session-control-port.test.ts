@@ -12,7 +12,7 @@ describe("AgentSessionControlPort", () => {
       compact: async () => undefined,
       resolvePermission: async () => undefined,
       setModel: async () => undefined,
-      setPermissionMode: async () => undefined,
+      setPermissionMode: async (mode) => mode,
       steer: async () => ({ accepted: true }),
       control: async <T>() => undefined as T,
     }

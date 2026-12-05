@@ -1014,7 +1014,7 @@ describe("createExternalAgentSession", () => {
       transcriptFs: memoryTranscript().fs,
     })
     await session.send("go", { gate: async () => ({ decision: "allow" }) })
-    await session.setPermissionMode?.("plan")
+    await expect(session.setPermissionMode?.("plan")).resolves.toBe("plan")
     await session.close()
     await session.close()
 

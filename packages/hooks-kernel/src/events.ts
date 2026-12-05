@@ -39,6 +39,8 @@ export const KNOWN_HOOK_EVENTS: readonly string[] = [
   "MessageDisplay",
   "PreModelSwitch",
   "PostModelSwitch",
+  "Interrupt",
+  "PreSkillShellCommand",
 ]
 
 /**
@@ -71,6 +73,9 @@ export const HOOK_MATCH_FIELDS: Readonly<Record<string, string>> = {
   InstructionsLoaded: "load_reason",
   Elicitation: "mcp_server_name",
   ElicitationResult: "mcp_server_name",
+  // A skill's injected shell command: the tool that would run it, `Bash` or
+  // `PowerShell` (Claude Code 2.1.332+, hooks reference "PreSkillShellCommand").
+  PreSkillShellCommand: "tool_name",
 }
 
 export const HOOK_EVENTS_WITHOUT_MATCHERS: ReadonlySet<string> = new Set([
@@ -88,6 +93,9 @@ export const HOOK_EVENTS_WITHOUT_MATCHERS: ReadonlySet<string> = new Set([
   // canonical provider/model aliases and the unknown-model fallback rule.
   "PreModelSwitch",
   "PostModelSwitch",
+  // The SDK documents no matcher for an interrupt and ignores its output; a
+  // configured matcher is not a filter, so every group runs.
+  "Interrupt",
 ])
 
 /**

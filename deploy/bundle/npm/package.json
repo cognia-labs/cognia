@@ -5,9 +5,9 @@
   "description": "Agent CLIs pinned into the cognia-agent-bundle image (ADR-0183). Versions are exact; see deploy/bundle/agent-versions.json.",
   "license": "UNLICENSED",
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.81.2",
+    "@agentclientprotocol/claude-agent-acp": "0.114.0",
     "@agentclientprotocol/codex-acp": "1.13.1",
-    "@anthropic-ai/claude-code": "2.1.283",
+    "@anthropic-ai/claude-code": "2.1.332",
     "@earendil-works/pi-coding-agent": "1.0.2",
     "@github/copilot": "1.0.84",
     "@google/gemini-cli": "0.61.0",
@@ -18,9 +18,6 @@
     "pi-acp": "0.0.34"
   },
   "overrides": {
-    "@agentclientprotocol/claude-agent-acp": {
-      "zod": "4.6.7"
-    },
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.4"
     },

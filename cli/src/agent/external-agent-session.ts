@@ -2149,14 +2149,14 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
       permissionMode = normalizePermissionMode(mode)
       if (!initialized || !externalSessionId) {
         // Nothing is running yet: the mode folds into `session/new`.
-        return true
+        return permissionMode
       }
       try {
         await manager.setSessionMode(agentId, externalSessionId, permissionMode)
-        return true
+        return permissionMode
       } catch {
         permissionModeStale = true
-        return false
+        return null
       }
     },
     async listModels() {

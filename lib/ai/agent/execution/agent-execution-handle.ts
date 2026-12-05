@@ -74,8 +74,11 @@ export interface AgentExecutionHandle extends AgentSessionControlPort {
    * four of the six, so `dontAsk` and `auto` could be chosen when a session
    * started but never switched to afterwards — a restriction with no runtime
    * basis, since the sidecar forwards the string straight to the SDK.
+   *
+   * Resolves the mode now in force, which the runtime may have chosen in
+   * place of `mode`.
    */
-  setPermissionMode(mode: AgentPermissionMode): Promise<void>
+  setPermissionMode(mode: AgentPermissionMode): Promise<AgentPermissionMode>
   /** Queue PII-gated user guidance into the active streaming query. */
   steer(prompt: SendContent, priority?: "now" | "next"): Promise<{ accepted: true }>
 
@@ -372,7 +375,7 @@ export function createAgentExecutionHandle(
     async setPermissionMode(mode) {
       requireCapability(spec, "permissions.set-mode", "setPermissionMode")
       const commandId = nextCommandId()
-      await runCapabilityCommand("permissions.set-mode", () =>
+      return runCapabilityCommand("permissions.set-mode", () =>
         io.ipc.setSessionMode(sessionId, mode, { commandId })
       )
     },

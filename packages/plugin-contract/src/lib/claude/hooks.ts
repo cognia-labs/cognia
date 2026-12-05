@@ -1,7 +1,7 @@
 /**
  * The plugin contract's share of `lib/ai/agent/execution/hooks/types.ts`, which re-exports these.
  */
-/** Claude Agent SDK 0.3.269 lifecycle events. */
+/** Claude Agent SDK 0.3.336 lifecycle events. */
 export type HookEvent =
   | "PreToolUse"
   | "PostToolUse"
@@ -36,6 +36,8 @@ export type HookEvent =
   | "MessageDisplay"
   | "PreModelSwitch"
   | "PostModelSwitch"
+  | "Interrupt"
+  | "PreSkillShellCommand"
 
 export type HookShell = "bash" | "powershell"
 

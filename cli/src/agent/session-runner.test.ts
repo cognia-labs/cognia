@@ -1707,7 +1707,7 @@ describe("createAgentSession", () => {
 
 describe("createAgentSession.setPermissionMode", () => {
   it("no-ops before the sidecar has spawned (no control message, no throw)", async () => {
-    const setSessionMode = jest.fn().mockResolvedValue(undefined)
+    const setSessionMode = jest.fn().mockResolvedValue("plan")
     const session = createAgentSession({
       config: cfg(),
       sessionId: "s_mode",
@@ -1718,12 +1718,12 @@ describe("createAgentSession.setPermissionMode", () => {
       capture: jest.fn(async () => result("ok")),
       setSessionMode,
     })
-    await session.setPermissionMode!("plan")
+    await expect(session.setPermissionMode!("plan")).resolves.toBe("plan")
     expect(setSessionMode).not.toHaveBeenCalled()
   })
 
   it("sends the control message on a live session without respawning", async () => {
-    const setSessionMode = jest.fn().mockResolvedValue(undefined)
+    const setSessionMode = jest.fn().mockResolvedValue("acceptEdits")
     const bootstrap = jest
       .fn()
       .mockResolvedValue({ transport: {}, shutdown: jest.fn() } as unknown as SidecarBootstrap)
@@ -1742,7 +1742,7 @@ describe("createAgentSession.setPermissionMode", () => {
     await session.send("hi", { gate: createPermissionGate({ yes: true }) })
     expect(bootstrap).toHaveBeenCalledTimes(1)
 
-    await session.setPermissionMode!("acceptEdits")
+    await expect(session.setPermissionMode!("acceptEdits")).resolves.toBe("acceptEdits")
     expect(setSessionMode).toHaveBeenCalledWith("s_mode_live", "acceptEdits")
 
     // A follow-up turn reuses the same sidecar (no respawn) and the cached
@@ -1751,6 +1751,27 @@ describe("createAgentSession.setPermissionMode", () => {
     expect(bootstrap).toHaveBeenCalledTimes(1)
     const followUpOptions = capture.mock.calls[1][2] as SendOptions
     expect(followUpOptions.permissionMode).toBe("acceptEdits")
+  })
+
+  it("keeps the mode the runtime put in force, not the one asked for", async () => {
+    const setSessionMode = jest.fn().mockResolvedValue("default")
+    const capture = jest.fn(async (..._args: unknown[]) => result("ok"))
+    const session = createAgentSession({
+      config: cfg(),
+      sessionId: "s_mode_substituted",
+      home: HOME,
+      transcriptFs: memFs().fsx,
+      bootstrap: jest
+        .fn()
+        .mockResolvedValue({ transport: {}, shutdown: jest.fn() } as unknown as SidecarBootstrap),
+      resolveOptions: async () => ({ model: "m", provider: "anthropic" }) as never,
+      capture,
+      setSessionMode,
+    })
+    await session.send("hi", { gate: createPermissionGate({ yes: true }) })
+    await expect(session.setPermissionMode!("bypassPermissions")).resolves.toBe("default")
+    await session.send("again", { gate: createPermissionGate({ yes: true }) })
+    expect((capture.mock.calls[1][2] as SendOptions).permissionMode).toBe("default")
   })
 })
 

@@ -749,6 +749,7 @@ function applySystemEvent(
     case "memory_recall":
     case "elicitation_complete":
     case "mirror_error":
+    case "session_writes_lost":
     case "informational":
       return { messages, turnComplete: false }
 
@@ -791,11 +792,12 @@ type HandledSystemSubtype =
   | "memory_recall"
   | "elicitation_complete"
   | "mirror_error"
+  | "session_writes_lost"
   | "informational"
 
 /**
  * Compile error the moment the SDK grows a `system` subtype nothing handles.
- * 28 of the 39 union members differ only by subtype, so without this the
+ * 29 of the 40 union members differ only by subtype, so without this the
  * type-level check above would cover barely a quarter of the surface.
  */
 const _everySystemSubtypeIsHandled: Exclude<SdkSystemSubtype, HandledSystemSubtype> extends never

@@ -32,7 +32,8 @@ export interface AgentSessionControlPort {
     }
   ): Promise<void>
   setModel(model: string): Promise<void>
-  setPermissionMode(mode: AgentPermissionMode): Promise<void>
+  /** Resolves the mode now in force, which may differ from `mode`. */
+  setPermissionMode(mode: AgentPermissionMode): Promise<AgentPermissionMode>
   steer(prompt: SendContent, priority?: "now" | "next"): Promise<{ accepted: true }>
   control<T = unknown>(
     method: Exclude<SessionControlMethod, "steer">,

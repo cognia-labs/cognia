@@ -20,7 +20,7 @@ describe("hook runtime capabilities", () => {
     const capabilities = knownHookRuntimeCapabilities("claude")
 
     expect(capabilities.contractVersion).toBe(HOOK_CAPABILITY_CONTRACT_VERSION)
-    expect(capabilities.events).toHaveLength(33)
+    expect(capabilities.events).toHaveLength(35)
     // `plugin` runs an installed plugin's own hook handler through the
     // renderer round-trip. Sidecar-only, which is why the codex/opencode
     // manifests below do not carry it.

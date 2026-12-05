@@ -41,6 +41,7 @@ import type {
   RuntimeSessionStatus,
 } from "@cognia/agent-config-types"
 import {
+  AGENT_PERMISSION_MODES,
   isControlResponseEvent,
   isPluginToolCancelEvent,
   isPluginToolExecEvent,
@@ -962,20 +963,25 @@ async function assertCurrentControlContentPolicy(
  * Anthropic path the sidecar calls the live SDK `Query.setPermissionMode`; on
  * both paths it mutates the session's `sendOptions.permissionMode` so the next
  * tool gate honours the change.
+ *
+ * Resolves the mode now in force, which the runtime may have chosen in place
+ * of `mode` (Claude Code can answer with a different one); a caller shows and
+ * records that one, never the request.
  */
 export async function setSessionMode(
   sessionId: string,
   mode: NonNullable<SendOptions["permissionMode"]>,
   options?: { commandId?: string }
-): Promise<void> {
-  const result = await sessionControl<{ mode: NonNullable<SendOptions["permissionMode"]> }>(
+): Promise<NonNullable<SendOptions["permissionMode"]>> {
+  const result = await sessionControl<{ mode?: unknown }>(
     sessionId,
     "setPermissionMode",
     { mode },
     options
   )
-  if (result?.mode !== mode)
-    throw new Error("Runtime did not acknowledge the requested permission mode")
+  const effective = AGENT_PERMISSION_MODES.find((known) => known === result?.mode)
+  if (!effective) throw new Error("Runtime did not acknowledge a permission mode")
+  return effective
 }
 
 // ---- Live session introspection & control (SDK Query control methods) ----

@@ -1,6 +1,6 @@
 # Hook event catalog (System B)
 
-The 27 lifecycle events the settings.json runtime knows, where they fire, and
+The 35 lifecycle events the settings.json runtime knows, where they fire, and
 whether a hook on them can block. Canonical product metadata lives in
 `lib/ai/agent/execution/hooks/event-catalog.ts`; wire types mirror it in
 `crates/cognia-hooks/src/types.rs`, `cli/src/hooks/types.ts`, and
@@ -24,6 +24,7 @@ dead code.
 | `PostCompact` | `system/compact_boundary` |
 | `TaskCreated` / `TaskCompleted` | `system/task_started` / `task_notification` |
 | `PermissionRequest` / `PermissionDenied` | the permission round-trip |
+| `Interrupt` | SDK, once when an interrupt ends the main turn; output ignored, no matcher |
 
 Relevant lifecycle seams also fire for **external agents** (Claude Code, Codex,
 OpenCode) via the
@@ -36,6 +37,7 @@ TS bridge `lib/ai/agent/external/agent-hooks.ts`, and for the **goal judge** and
 |---|---|---|
 | `PreToolUse` | the `permission_request` path | Deny denies the tool (true suppression in streaming) |
 | `UserPromptSubmit` | before a prompt is sent; goal/team firer pre-call | Deny aborts the prompt / judge / plan |
+| `PreSkillShellCommand` | SDK, before a skill's injected `` !`command` `` runs (Claude Code 2.1.332+); matcher reads `tool_name` | Deny skips the command; `ask` / `defer` / `updatedInput` are mapped to an explicit deny (`sidecar/src/hooks/sdk-output.ts`) |
 
 ## Lit up by the ADR-0040 follow-up (this work) — now firing
 

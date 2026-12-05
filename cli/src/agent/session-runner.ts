@@ -207,9 +207,10 @@ export interface AgentSessionParams {
    * discovered under the cwd + home roots; injected in tests. */
   resolveAgentMode?: () => Promise<AgentModeConfig | null>
   /** Send the `claude_set_mode` control message to mutate the LIVE session's
-   * permission mode without respawning the sidecar. Defaults to the ipc
-   * {@link defaultSetSessionMode}; injected in tests. */
-  setSessionMode?: (sessionId: string, mode: PermissionModeValue) => Promise<void>
+   * permission mode without respawning the sidecar. Resolves the mode the
+   * runtime put in force. Defaults to the ipc {@link defaultSetSessionMode};
+   * injected in tests. */
+  setSessionMode?: (sessionId: string, mode: PermissionModeValue) => Promise<PermissionModeValue>
   /** Close opaque provider memory before rebuilding changed canonical visibility. */
   closeSession?: (sessionId: string) => Promise<void>
   /** Fetch the twin context from the running desktop (only when `config.twin`
@@ -310,11 +311,13 @@ export interface AgentSession {
    * mode switch. A no-op before the sidecar has spawned — the mode then folds
    * into the first `startSession`. Optional for lightweight test doubles.
    *
-   * Resolves whether the new mode is in force NOW. `false` means the running
-   * agent could not be switched and its session has to be recreated for the
-   * change to be real (an external agent that bakes its policy in at spawn), so
-   * the caller can say so instead of showing a mode that is not being enforced. */
-  setPermissionMode?(mode: PermissionModeValue): Promise<boolean>
+   * Resolves the mode in force NOW, which the runtime may have chosen in place
+   * of `mode` (Claude Code can answer with a different one). `null` means the
+   * running agent could not be switched and its session has to be recreated
+   * for the change to be real (an external agent that bakes its policy in at
+   * spawn), so the caller can say so instead of showing a mode that is not
+   * being enforced. */
+  setPermissionMode?(mode: PermissionModeValue): Promise<PermissionModeValue | null>
   /** True once the sidecar has spawned (≥1 `send` happened) — i.e. there is a
    * live session the sidecar knows by `sessionId`, so a manual `/compact` can
    * target it. Optional so lightweight test doubles need not implement it. */
@@ -1149,19 +1152,19 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       // Before the sidecar has spawned there is no live session to mutate — the
       // mode is already in `params.config` and folds into the first
       // `startSession` via the resolver. Do nothing (and never respawn).
-      if (closed || boot === null || turnSequence === 0) return true
-      await setSessionMode(sessionId, mode)
+      if (closed || boot === null || turnSequence === 0) return mode
+      const inForce = await setSessionMode(sessionId, mode)
       // Keep the cached options coherent so a later local read reflects the
       // live mode.
-      sendOptionsOverrideMode = mode
+      sendOptionsOverrideMode = inForce
       const cached = assembler.peek()
       if (cached) {
-        cached.sendOptions.permissionMode = mode
+        cached.sendOptions.permissionMode = inForce
         params.onToolHostStatus?.(publishBuiltinToolHostStatus(cached, "ready"))
       }
       // The sidecar takes it live, every time: this path is the reason the
       // contract can promise "in force now" at all.
-      return true
+      return inForce
     },
     isLive() {
       return boot !== null && turnSequence > 0 && !closed

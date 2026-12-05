@@ -18,9 +18,11 @@ describe("HOOK_EVENTS", () => {
         "MessageDisplay",
         "PreModelSwitch",
         "PostModelSwitch",
+        "Interrupt",
+        "PreSkillShellCommand",
       ])
     )
-    expect(HOOK_EVENTS).toHaveLength(33)
+    expect(HOOK_EVENTS).toHaveLength(35)
     // No duplicates.
     expect(new Set(HOOK_EVENTS).size).toBe(HOOK_EVENTS.length)
   })

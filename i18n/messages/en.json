@@ -24513,6 +24513,10 @@
         "desc": "Fires when CLAUDE.md / instructions are loaded.",
         "label": "Instructions loaded"
       },
+      "Interrupt": {
+        "desc": "Fires once when an interrupt ends the turn. It can only observe.",
+        "label": "Turn interrupted"
+      },
       "MessageDisplay": {
         "desc": "Fires when the runtime displays a message to the user.",
         "label": "Message displayed"
@@ -24556,6 +24560,10 @@
       "PreModelSwitch": {
         "desc": "Fires before a model change and can allow, deny, or ask for confirmation.",
         "label": "Before model switch"
+      },
+      "PreSkillShellCommand": {
+        "desc": "Fires before a shell command embedded in a skill runs. It can only block the command.",
+        "label": "Before skill shell command"
       },
       "PreToolUse": {
         "desc": "Fires before a tool runs; a hook can block or rewrite the call.",

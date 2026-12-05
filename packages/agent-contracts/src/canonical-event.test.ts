@@ -267,6 +267,12 @@ describe("isAgentEventEnvelope", () => {
       },
       { kind: "worker-shutdown", reason: "idle" },
       { kind: "mirror-error", error: "disk full", projectKey: "p" },
+      {
+        kind: "session-writes-lost",
+        errorCode: "ENOSPC",
+        lost: ["transcript", "global_config"],
+        transcriptSessionIds: ["s1"],
+      },
       { kind: "plugin-install", status: "installed", name: "p" },
       { kind: "user-replay", messageId: "m1", preview: "hi" },
     ]

@@ -41,7 +41,7 @@ function makeDeps() {
     ipc: {
       interruptSession: jest.fn().mockResolvedValue(undefined),
       compactSession: jest.fn().mockResolvedValue(undefined),
-      setSessionMode: jest.fn().mockResolvedValue(undefined),
+      setSessionMode: jest.fn().mockResolvedValue("default"),
       setSessionModel: jest.fn().mockResolvedValue(undefined),
       subscribeAgentEvents: jest.fn().mockImplementation(async (cb: (e: unknown) => void) => {
         makeDeps.lastSubscriber = cb
@@ -99,7 +99,8 @@ describe("createAgentExecutionHandle", () => {
     await handle.interrupt()
     await handle.compact("focus")
     await handle.resolvePermission("req-1", "allow", { message: "ok" })
-    await handle.setPermissionMode("plan")
+    // The runtime's answer, not the request, is the mode in force.
+    await expect(handle.setPermissionMode("plan")).resolves.toBe("default")
     await handle.cancel()
 
     expect(deps.ipc.interruptSession).toHaveBeenCalledWith("s1", expect.stringMatching(/^cmd-\d+-/))

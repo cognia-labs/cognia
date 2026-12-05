@@ -2379,7 +2379,7 @@ export const SDK_MESSAGE_TYPES = [
 export type SdkMessageType = (typeof SDK_MESSAGE_TYPES)[number]
 
 /**
- * Every `subtype` of a `type: "system"` message. 28 of the 39 union members
+ * Every `subtype` of a `type: "system"` message. 29 of the 40 union members
  * differ only here, which is why the type-level vocabulary needs both halves.
  *
  * `hook_fire` is deliberately absent: it is synthesized by the Rust hook
@@ -2408,6 +2408,7 @@ export const SDK_SYSTEM_SUBTYPES = [
   "permission_denied",
   "plugin_install",
   "session_state_changed",
+  "session_writes_lost",
   "status",
   "task_notification",
   "task_progress",

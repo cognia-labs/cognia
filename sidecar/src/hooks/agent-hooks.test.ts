@@ -222,7 +222,7 @@ test("every SDK lifecycle event can be configured, not just the three tool ones"
   // Before this, `SUPPORTED_EVENTS` was a hand-written list of three. The other
   // 28 could be written into settings.json and would never run — no error, no
   // log, just a hook that silently did nothing.
-  assert.equal(SUPPORTED_EVENTS.length, 33)
+  assert.equal(SUPPORTED_EVENTS.length, 35)
 
   const config = Object.fromEntries(
     SUPPORTED_EVENTS.map((e) => [e, [{ hooks: [{ type: "command", command: "true" }] }]])

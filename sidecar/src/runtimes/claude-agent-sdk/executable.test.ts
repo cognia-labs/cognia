@@ -17,7 +17,7 @@ test("runtime version diagnostics never expose executable stdout or stderr", asy
   try {
     for (const source of [
       "#!/bin/sh\necho 'private-version-output' >&2\nexit 1\n",
-      "#!/bin/sh\necho '2.1.304 private-version-output'\n",
+      "#!/bin/sh\necho '2.1.331 private-version-output'\n",
       "#!/bin/sh\necho 'private-version-output'\n",
     ]) {
       writeFileSync(executable, source)
@@ -29,7 +29,7 @@ test("runtime version diagnostics never expose executable stdout or stderr", asy
         ),
         (error: Error) => {
           assert.doesNotMatch(error.message, /private-version-output/)
-          assert.match(error.message, /Claude Code runtime version|Claude Code >=2.1.305/)
+          assert.match(error.message, /Claude Code runtime version|Claude Code >=2.1.332/)
           return true
         }
       )
@@ -40,23 +40,24 @@ test("runtime version diagnostics never expose executable stdout or stderr", asy
 })
 
 test("runtime policy compatibility refuses older, prerelease and unproven CLI versions", async () => {
-  for (const version of ["2.1.304", "2.0.999", "unknown", "2.1.305-beta.1"])
+  // 2.1.326 reads MCP servers over stdin but never calls PreSkillShellCommand.
+  for (const version of ["2.1.304", "2.1.326", "2.1.331", "2.0.999", "unknown", "2.1.332-beta.1"])
     assert.equal(supportsClaudeRuntimePolicies(version), false)
-  for (const version of ["2.1.305", "2.1.305 (Claude Code)", "2.1.306", "3.0.0"])
+  for (const version of ["2.1.332", "2.1.336 (Claude Code)", "2.2.0", "3.0.0"])
     assert.equal(supportsClaudeRuntimePolicies(version), true)
   const root = mkdtempSync(join(tmpdir(), "cognia-claude-version-"))
   const executable = join(root, "claude")
   try {
-    writeFileSync(executable, "#!/bin/sh\necho '2.1.304 (Claude Code)'\n")
+    writeFileSync(executable, "#!/bin/sh\necho '2.1.331 (Claude Code)'\n")
     chmodSync(executable, 0o700)
     await assert.rejects(
       ensureClaudeRuntimePolicyCompatibility(
         { pathToClaudeCodeExecutable: executable, env: {} },
         new AbortController().signal
       ),
-      />=2.1.305.*2.1.304/
+      />=2.1.332.*2.1.331/
     )
-    writeFileSync(executable, "#!/bin/sh\necho '2.1.305 (Claude Code)'\n")
+    writeFileSync(executable, "#!/bin/sh\necho '2.1.332 (Claude Code)'\n")
     await ensureClaudeRuntimePolicyCompatibility(
       { pathToClaudeCodeExecutable: executable, env: {} },
       new AbortController().signal

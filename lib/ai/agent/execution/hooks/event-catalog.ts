@@ -40,6 +40,8 @@ const EVENT_META: Record<HookEvent, { category: HookEventCategory; dormant?: boo
   PostToolUse: { category: "tools" },
   PostToolBatch: { category: "tools" },
   PostToolUseFailure: { category: "tools" },
+  // Before a skill's injected shell command runs; it can only be blocked.
+  PreSkillShellCommand: { category: "tools" },
   // session
   SessionStart: { category: "session" },
   SessionEnd: { category: "session" },
@@ -51,6 +53,8 @@ const EVENT_META: Record<HookEvent, { category: HookEventCategory; dormant?: boo
   MessageDisplay: { category: "session" },
   PreModelSwitch: { category: "session" },
   PostModelSwitch: { category: "session" },
+  // Once, when an interrupt ends the main turn; its output is ignored.
+  Interrupt: { category: "session" },
   // permissions
   PermissionRequest: { category: "permissions" },
   PermissionDenied: { category: "permissions" },

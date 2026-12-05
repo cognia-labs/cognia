@@ -276,6 +276,19 @@ function map_mirror_error(evt: Record<string, unknown>): CanonicalEvent[] {
     }),
   ]
 }
+function map_session_writes_lost(evt: Record<string, unknown>): CanonicalEvent[] {
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []
+  const sessions = strings(evt.transcript_session_ids)
+  return [
+    compact({
+      kind: "session-writes-lost",
+      errorCode: String(evt.error_code ?? ""),
+      lost: strings(evt.lost),
+      transcriptSessionIds: sessions.length ? sessions : undefined,
+    }),
+  ]
+}
 function map_informational(evt: Record<string, unknown>): CanonicalEvent[] {
   return [
     compact({
@@ -395,6 +408,7 @@ const SYSTEM_HANDLERS: Record<
   elicitation_complete: map_elicitation_complete,
   permission_denied: map_permission_denied,
   mirror_error: map_mirror_error,
+  session_writes_lost: map_session_writes_lost,
   informational: map_informational,
   hook_audit: map_hook_audit,
   hook_fire: map_hook_fire,

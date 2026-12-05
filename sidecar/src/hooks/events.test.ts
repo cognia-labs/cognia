@@ -13,6 +13,10 @@ test("hookMatchTarget reads each event's own discriminator", () => {
   assert.equal(hookMatchTarget("PreCompact", { trigger: "auto" }), "auto")
   assert.equal(hookMatchTarget("FileChanged", { file_path: "/w/a.ts" }), "/w/a.ts")
   assert.equal(hookMatchTarget("Notification", { notification_type: "idle" }), "idle")
+  assert.equal(
+    hookMatchTarget("PreSkillShellCommand", { tool_name: "PowerShell", command_name: "deploy" }),
+    "PowerShell"
+  )
   // A tool matcher must not accidentally read a non-tool event's fields.
   assert.equal(hookMatchTarget("SessionStart", { tool_name: "Bash" }), "")
 })
@@ -21,4 +25,5 @@ test("an event without matcher support ignores configured matchers", () => {
   // Claude Code ignores matcher configuration for these lifecycle events.
   // Returning null tells runGroups to execute the group unconditionally.
   assert.equal(hookMatchTarget("Stop", { tool_name: "Bash" }), null)
+  assert.equal(hookMatchTarget("Interrupt", { source: "user", reason: "stop" }), null)
 })

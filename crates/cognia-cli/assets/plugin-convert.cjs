@@ -6688,7 +6688,9 @@ var KNOWN_FRONTMATTER_KEYS = /* @__PURE__ */ new Set([
   "author",
   "license",
   "disable-model-invocation",
-  "allow_implicit_invocation"
+  "allow_implicit_invocation",
+  "context",
+  "agent"
 ]);
 var KNOWN_BUT_UNMODELLED_KEYS = /* @__PURE__ */ new Set([
   "priority",
@@ -6719,6 +6721,8 @@ function serializeSkill(skill) {
   if (skill.invocationPolicy) metadata["cognia.invocation-policy"] = skill.invocationPolicy;
   if (Object.keys(metadata).length > 0) data.metadata = metadata;
   if (skill.invocationPolicy === "explicit") data["disable-model-invocation"] = true;
+  if (skill.context === "fork") data.context = "fork";
+  if (skill.agent?.trim()) data.agent = skill.agent.trim();
   if (skill.license?.trim()) data.license = skill.license.trim();
   const body = skill.content.endsWith("\n") ? skill.content : `${skill.content}
 `;
@@ -6767,6 +6771,12 @@ function parseSkillMarkdown(text, opts = {}) {
   const invocationMetadata = metadata?.["cognia.invocation-policy"];
   const explicitByVendor = fm["disable-model-invocation"] === true || fm.allow_implicit_invocation === false;
   const invocationPolicy = explicitByVendor || invocationMetadata === "explicit" ? "explicit" : invocationMetadata === "implicit" ? "implicit" : void 0;
+  const contextRaw = stringOrUndef(fm.context)?.toLowerCase();
+  const context = contextRaw === "fork" ? "fork" : contextRaw === "inline" ? "inline" : void 0;
+  if (contextRaw && !context) {
+    warnings.push(`Unknown context "${contextRaw}" \u2014 falling back to "inline".`);
+  }
+  const agent = stringOrUndef(fm.agent);
   const displayName = metadata?.["cognia.display-name"]?.trim() || portableName;
   const slug = deriveSkillSlug({ id: `skill-${portableName}`, name: portableName });
   if (!isValidSkillSlug(portableName)) {
@@ -6809,6 +6819,8 @@ function parseSkillMarkdown(text, opts = {}) {
       author: author ?? metadata?.author,
       license,
       invocationPolicy,
+      ...context ? { context } : {},
+      ...agent ? { agent } : {},
       frontmatterExtensions: Object.keys(frontmatterExtensions).length > 0 ? frontmatterExtensions : void 0
     },
     warnings,
@@ -7182,6 +7194,7 @@ function serializeMarkdownAgent(id, def) {
   if (def.maxTurns) data.maxTurns = def.maxTurns;
   if (def.tools?.length) data.tools = [...def.tools];
   if (def.disallowedTools?.length) data.disallowedTools = [...def.disallowedTools];
+  if (def.skills?.length) data.skills = [...def.skills];
   if (def.color) data.color = def.color;
   const body = def.prompt.endsWith("\n") ? def.prompt : `${def.prompt}
 `;
@@ -7240,6 +7253,8 @@ function parseMarkdownAgent(id, content) {
   }
   const mcpServerIds = normalizeToolList(data.mcpServerIds ?? data["mcp-server-ids"]);
   if (mcpServerIds) def.mcpServerIds = mcpServerIds;
+  const skills = normalizeToolList(data.skills ?? data.skillIds ?? data["skill-ids"]);
+  if (skills) def.skills = skills;
   const allowNesting = data.allowNesting ?? data["allow-nesting"];
   if (allowNesting === true || allowNesting === "true") def.allowNesting = true;
   const maxDepth = data.maxDepth ?? data["max-depth"];
@@ -7255,7 +7270,6 @@ function parseMarkdownAgent(id, content) {
   const color = normalizeAgentColor(data.color);
   if (color) def.color = color;
   const unsupportedFields = [
-    "skills",
     "memory",
     "background",
     "isolation",
@@ -7283,6 +7297,8 @@ var EVENT_META = {
   PostToolUse: { category: "tools" },
   PostToolBatch: { category: "tools" },
   PostToolUseFailure: { category: "tools" },
+  // Before a skill's injected shell command runs; it can only be blocked.
+  PreSkillShellCommand: { category: "tools" },
   // session
   SessionStart: { category: "session" },
   SessionEnd: { category: "session" },
@@ -7294,6 +7310,8 @@ var EVENT_META = {
   MessageDisplay: { category: "session" },
   PreModelSwitch: { category: "session" },
   PostModelSwitch: { category: "session" },
+  // Once, when an interrupt ends the main turn; its output is ignored.
+  Interrupt: { category: "session" },
   // permissions
   PermissionRequest: { category: "permissions" },
   PermissionDenied: { category: "permissions" },

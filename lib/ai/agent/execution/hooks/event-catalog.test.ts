@@ -17,6 +17,7 @@ const ALL_EVENTS: HookEvent[] = [
   "PostToolUse",
   "PostToolBatch",
   "PostToolUseFailure",
+  "PreSkillShellCommand",
   "SessionStart",
   "SessionEnd",
   "UserPromptSubmit",
@@ -27,6 +28,7 @@ const ALL_EVENTS: HookEvent[] = [
   "MessageDisplay",
   "PreModelSwitch",
   "PostModelSwitch",
+  "Interrupt",
   "PermissionRequest",
   "PermissionDenied",
   "Elicitation",
@@ -51,8 +53,8 @@ const ALL_EVENTS: HookEvent[] = [
 const DORMANT_EVENTS: HookEvent[] = []
 
 describe("HOOK_EVENT_CATALOG", () => {
-  it("tracks the complete Claude Agent SDK 0.3.269 lifecycle surface", () => {
-    expect(HOOK_EVENTS).toHaveLength(33)
+  it("tracks the complete Claude Agent SDK 0.3.336 lifecycle surface", () => {
+    expect(HOOK_EVENTS).toHaveLength(35)
     expect(HOOK_EVENTS).toEqual(
       expect.arrayContaining([
         "Setup",
@@ -61,6 +63,8 @@ describe("HOOK_EVENT_CATALOG", () => {
         "MessageDisplay",
         "PreModelSwitch",
         "PostModelSwitch",
+        "Interrupt",
+        "PreSkillShellCommand",
       ])
     )
   })
@@ -107,12 +111,13 @@ describe("hookEventsByCategory", () => {
     const grouped = hookEventsByCategory()
     const total = HOOK_EVENT_CATEGORIES.reduce((sum, cat) => sum + grouped[cat].length, 0)
     expect(total).toBe(ALL_EVENTS.length)
-    // tools bucket holds the four tool events.
+    // tools bucket holds the five tool events.
     expect(grouped.tools.map((m) => m.event)).toEqual([
       "PreToolUse",
       "PostToolUse",
       "PostToolBatch",
       "PostToolUseFailure",
+      "PreSkillShellCommand",
     ])
   })
 

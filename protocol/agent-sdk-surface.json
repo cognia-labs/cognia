@@ -1,7 +1,7 @@
 {
   "$schema": "./agent-sdk-surface.schema.json",
   "schemaVersion": 1,
-  "sdkVersion": "0.3.305",
+  "sdkVersion": "0.3.336",
   "generatedBy": "pnpm check:sdk-surface:write",
   "surface": {
     "options": {
@@ -132,6 +132,10 @@
       "mcpServers": {
         "status": "supported",
         "capability": "mcp"
+      },
+      "mcpServersDelivery": {
+        "status": "host-only",
+        "note": "left at the SDK default 'initialize', so MCP server env and headers stay off the command line; needs Claude Code >= 2.1.326, which the 2.1.332 floor in runtimes/claude-agent-sdk/executable.ts and the bundled CLI satisfy"
       },
       "model": {
         "status": "supported",
@@ -626,6 +630,14 @@
         },
         "canonical": ["session-state"]
       },
+      "SDKSessionWritesLostMessage": {
+        "status": "supported",
+        "wire": {
+          "type": "system",
+          "subtypes": ["session_writes_lost"]
+        },
+        "canonical": ["session-writes-lost"]
+      },
       "SDKStatusMessage": {
         "status": "supported",
         "wire": {
@@ -757,6 +769,11 @@
         "capability": "hooks.lifecycle",
         "note": "Configured lifecycle handlers run through the SDK-native bridge; structured per-event outputs are preserved."
       },
+      "Interrupt": {
+        "status": "supported",
+        "capability": "hooks.lifecycle",
+        "note": "Observe only: Claude Code ignores its output, and it documents no matcher, so every group runs."
+      },
       "MessageDisplay": {
         "status": "supported",
         "capability": "hooks.lifecycle",
@@ -811,6 +828,11 @@
         "status": "supported",
         "capability": "hooks.lifecycle",
         "note": "Configured lifecycle handlers run through the SDK-native bridge; structured per-event outputs are preserved."
+      },
+      "PreSkillShellCommand": {
+        "status": "supported",
+        "capability": "hooks.lifecycle",
+        "note": "Block only, matched on tool_name; ask, defer and a rewritten input are sent as an explicit deny (sidecar/src/hooks/sdk-output.ts)."
       },
       "PreToolUse": {
         "status": "supported",
@@ -907,6 +929,7 @@
       "ConfigScope",
       "CwdChangedHookInput",
       "CwdChangedHookSpecificOutput",
+      "DeniedModelsMatch",
       "DirectoryAddedHookInput",
       "EXIT_REASONS",
       "EffortLevel",
@@ -937,6 +960,7 @@
       "InMemorySessionStore",
       "InferShape",
       "InstructionsLoadedHookInput",
+      "InterruptHookInput",
       "JsonSchemaOutputFormat",
       "LEGACY_TOOL_NAME_ALIASES",
       "ListSessionsOptions",
@@ -992,6 +1016,8 @@
       "PreCompactHookInput",
       "PreModelSwitchHookInput",
       "PreModelSwitchHookSpecificOutput",
+      "PreSkillShellCommandHookInput",
+      "PreSkillShellCommandHookSpecificOutput",
       "PreToolUseHookInput",
       "PreToolUseHookSpecificOutput",
       "ProvenanceEntry",
@@ -1024,6 +1050,7 @@
       "SDKControlRequest",
       "SDKControlRequestProgressMessage",
       "SDKControlResponse",
+      "SDKControlSetPermissionModeResponse",
       "SDKConversationResetMessage",
       "SDKDeferredToolUse",
       "SDKElicitationCompleteMessage",
@@ -1056,6 +1083,7 @@
       "SDKResultSuccess",
       "SDKSessionInfo",
       "SDKSessionStateChangedMessage",
+      "SDKSessionWritesLostMessage",
       "SDKSettingsParseError",
       "SDKStartupFailureReason",
       "SDKStatus",
@@ -1131,6 +1159,7 @@
       "WorktreeCreateHookInput",
       "WorktreeCreateHookSpecificOutput",
       "WorktreeRemoveHookInput",
+      "archiveSession",
       "createSdkMcpServer",
       "deleteSession",
       "filterEscalatingDefaultMode",
@@ -1142,13 +1171,15 @@
       "importSessionToStore",
       "listSessions",
       "listSubagents",
+      "matchDeniedModels",
       "prewarm",
       "query",
       "renameSession",
       "resolveSettings",
       "startup",
       "tagSession",
-      "tool"
+      "tool",
+      "unarchiveSession"
     ]
   }
 }

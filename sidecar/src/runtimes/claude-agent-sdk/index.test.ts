@@ -210,7 +210,7 @@ test("an incompatible actual CLI cannot start a policy invocation", async () => 
     { claudeAgentSdk: { version: 1, unattendedRetry: { maxWaitMs: 60000 } } },
     {
       ensurePolicyCompatibility: async () => {
-        throw new Error("Claude Code >=2.1.305 is required (found 2.1.304)")
+        throw new Error("Claude Code >=2.1.332 is required (found 2.1.331)")
       },
     }
   )
@@ -218,7 +218,7 @@ test("an incompatible actual CLI cannot start a policy invocation", async () => 
   assert.equal(captured.stats().spawned, 0)
   assert.match(
     String(captured.frames.find((frame) => frame.type === "session_ended")!.error),
-    /2.1.304/
+    /2.1.331/
   )
 })
 

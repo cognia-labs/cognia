@@ -132,6 +132,20 @@ const VALID_PERMISSION_MODES = new Set([
   "auto",
 ])
 
+/**
+ * The mode the SDK says is now in force, which can differ from the one asked
+ * for (SDK 0.3.336 `setPermissionMode` resolves `{ mode }`). Our own tool gate
+ * reads `sendOptions.permissionMode` on every call, so recording the request
+ * instead would let it auto-allow what Claude Code means to ask about. An
+ * answer that names no mode, or one outside the set, leaves the request as the
+ * best guess, as the SDK documents.
+ */
+export function effectivePermissionMode(receipt: unknown, requested: string): string {
+  const mode =
+    receipt && typeof receipt === "object" ? (receipt as { mode?: unknown }).mode : undefined
+  return typeof mode === "string" && VALID_PERMISSION_MODES.has(mode) ? mode : requested
+}
+
 /** A mode is effective only after the owning runtime confirms it. */
 export async function routeSetMode(
   sessionsMap: Map<string, HostSession>,
@@ -148,6 +162,7 @@ export async function routeSetMode(
     .catch(() => {})
     .then(async (): Promise<Outcome> => {
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
+      let effective = mode
       if ((session.sendOptions?.provider ?? "anthropic") === "anthropic") {
         if (typeof session.q?.setPermissionMode !== "function")
           return { ok: false, error: "unsupported_provider" }
@@ -163,11 +178,12 @@ export async function routeSetMode(
           if (outcome.error === "control timed out") routeClose(sessionsMap, { sessionId })
           return outcome
         }
+        effective = effectivePermissionMode(outcome.result, mode)
       }
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
       if (session.sendOptions)
-        session.sendOptions.permissionMode = mode as SendOptions["permissionMode"]
-      return { ok: true, result: { mode } }
+        session.sendOptions.permissionMode = effective as SendOptions["permissionMode"]
+      return { ok: true, result: { mode: effective } }
     })
   session.modeTransition = transition
   return transition

@@ -8,10 +8,10 @@ const SIDECAR = JSON.parse(
 ) as { dependencies: Record<string, string> }
 
 describe("HOOK_RUNTIME_CAPABILITIES", () => {
-  it("pins every runtime to the shared 33-event identity", () => {
+  it("pins every runtime to the shared 35-event identity", () => {
     for (const descriptor of Object.values(HOOK_RUNTIME_CAPABILITIES)) {
       expect(descriptor.events).toEqual(HOOK_EVENTS)
-      expect(descriptor.events).toHaveLength(33)
+      expect(descriptor.events).toHaveLength(35)
     }
   })
 

@@ -4,6 +4,7 @@ import type { HookOutcome, HookOutput, HookSpecificOutput } from "./kernel/types
 
 /** Map an aggregated decision to the SDK's per-event HookJSONOutput. */
 export function mapDecisionToOutput(eventName: string, dec: HookOutcome): HookOutput {
+  if (eventName === "PreSkillShellCommand") return mapSkillShellCommandOutput(dec)
   const preserved = dec.sdkOutput ?? {}
   if (preserved.hookSpecificOutput && preserved.hookSpecificOutput.hookEventName !== eventName) {
     return mapDecisionToOutput(eventName, {
@@ -31,6 +32,54 @@ export function mapDecisionToOutput(eventName: string, dec: HookOutcome): HookOu
     }
   }
   return result
+}
+
+export const SKILL_SHELL_COMMAND_REWRITE_REASON =
+  "A PreSkillShellCommand hook cannot rewrite a skill's shell command, so it was not run"
+export const SKILL_SHELL_COMMAND_ASK_REASON =
+  "A PreSkillShellCommand hook cannot ask about a skill's shell command, so it was not run"
+
+/**
+ * A skill's injected shell command can only be blocked: Claude Code applies no
+ * rewrite or context, and treats `ask`, `defer` and any `updatedInput` as a
+ * denial (hooks reference, "PreSkillShellCommand decision control"). Those
+ * three become an explicit deny here so the reason says why the command did
+ * not run. A hook may answer in the PreToolUse format, so one script can guard
+ * both a tool call and a skill's command.
+ */
+function mapSkillShellCommandOutput(dec: HookOutcome): HookOutput {
+  const eventName = "PreSkillShellCommand"
+  const {
+    hookSpecificOutput: specific,
+    decision: _decision,
+    reason: _reason,
+    ...universal
+  } = dec.sdkOutput ?? {}
+  if (
+    specific?.hookEventName !== undefined &&
+    specific.hookEventName !== eventName &&
+    specific.hookEventName !== "PreToolUse"
+  ) {
+    return mapSkillShellCommandOutput({
+      block: "Hook output event does not match the invoked event",
+    })
+  }
+  const reason =
+    dec.block ??
+    (dec.updatedInput !== undefined
+      ? SKILL_SHELL_COMMAND_REWRITE_REASON
+      : dec.permissionDecision === "ask" || dec.permissionDecision === "defer"
+        ? SKILL_SHELL_COMMAND_ASK_REASON
+        : undefined)
+  if (reason === undefined) return universal
+  return {
+    ...universal,
+    hookSpecificOutput: {
+      hookEventName: eventName,
+      permissionDecision: "deny",
+      permissionDecisionReason: reason,
+    },
+  }
 }
 
 function mapLegacyDecisionToOutput(eventName: string, dec: HookOutcome): HookOutput {

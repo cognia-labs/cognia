@@ -68,6 +68,8 @@ describe("hooks types module", () => {
       "SessionStart",
       "PreModelSwitch",
       "PostModelSwitch",
+      "Interrupt",
+      "PreSkillShellCommand",
     ]
     const config: HooksConfig = {
       PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo" }] }],

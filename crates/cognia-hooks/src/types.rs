@@ -47,6 +47,8 @@ pub enum HookEvent {
     MessageDisplay,
     PreModelSwitch,
     PostModelSwitch,
+    Interrupt,
+    PreSkillShellCommand,
 }
 
 /// One hook block in `settings.json`'s `hooks.{Event}` array.
@@ -457,6 +459,8 @@ mod tests {
             ("MessageDisplay", HookEvent::MessageDisplay),
             ("PreModelSwitch", HookEvent::PreModelSwitch),
             ("PostModelSwitch", HookEvent::PostModelSwitch),
+            ("Interrupt", HookEvent::Interrupt),
+            ("PreSkillShellCommand", HookEvent::PreSkillShellCommand),
         ] {
             let event: HookEvent = serde_json::from_value(Value::String(name.into())).unwrap();
             assert_eq!(event, expected);

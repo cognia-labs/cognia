@@ -71,6 +71,11 @@
     },
     { "event": "Elicitation", "input": { "mcp_server_name": "github" }, "target": "github" },
     { "event": "ElicitationResult", "input": { "mcp_server_name": "github" }, "target": "github" },
+    {
+      "event": "PreSkillShellCommand",
+      "input": { "tool_name": "PowerShell", "command_name": "deploy" },
+      "target": "PowerShell"
+    },
     { "event": "SessionStart", "input": {}, "target": "" },
     { "event": "PreToolUse", "input": { "tool_name": 7 }, "target": "" },
     { "event": "UserPromptSubmit", "input": { "prompt": "Bash" }, "target": null },
@@ -85,6 +90,7 @@
     { "event": "CwdChanged", "input": {}, "target": null },
     { "event": "PreModelSwitch", "input": {}, "target": null },
     { "event": "PostModelSwitch", "input": {}, "target": null },
+    { "event": "Interrupt", "input": { "source": "user", "reason": "stop" }, "target": null },
     { "event": "NotAHookEvent", "input": { "tool_name": "Bash" }, "target": null }
   ],
   "timeouts": [

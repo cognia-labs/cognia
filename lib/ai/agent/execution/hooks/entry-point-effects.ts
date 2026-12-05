@@ -46,6 +46,9 @@ export const HOOK_ENTRY_POINTS: Readonly<Record<string, HookEntryPointEffects>> 
       PostCompact: observe,
       PreModelSwitch: { effects: ["deny", "ask"] },
       PostModelSwitch: { effects: ["inject"] },
+      Interrupt: observe,
+      // Block only: Claude Code reads ask, defer and a rewrite as a denial.
+      PreSkillShellCommand: { effects: ["deny"] },
       Setup: { effects: ["inject"] },
       TeammateIdle: observe,
       TaskCreated: observe,

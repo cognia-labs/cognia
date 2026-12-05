@@ -284,6 +284,31 @@ test("mode switches commit only after SDK acknowledgement and preserve mode on r
   assert.equal(session.sendOptions.permissionMode, "plan")
 })
 
+test("a mode switch records the mode the SDK says is in force, not the one asked for", async () => {
+  let answer: unknown = { mode: "default" }
+  const session: HostSession & { sendOptions: NonNullable<HostSession["sendOptions"]> } = {
+    sendOptions: { provider: "anthropic", permissionMode: "plan" },
+    q: { setPermissionMode: async () => answer },
+  }
+  const sessions = new Map([["s", session]])
+  assert.deepEqual(await routeSetMode(sessions, { sessionId: "s", mode: "bypassPermissions" }), {
+    ok: true,
+    result: { mode: "default" },
+  })
+  assert.equal(session.sendOptions.permissionMode, "default")
+
+  // No payload, or a mode outside the set: the request is the best guess.
+  for (const reply of [undefined, {}, { mode: "yolo" }]) {
+    answer = reply
+    assert.deepEqual(await routeSetMode(sessions, { sessionId: "s", mode: "acceptEdits" }), {
+      ok: true,
+      result: { mode: "acceptEdits" },
+    })
+    assert.equal(session.sendOptions.permissionMode, "acceptEdits")
+    session.sendOptions.permissionMode = "plan"
+  }
+})
+
 test("AI SDK mode acknowledgement commits locally; stale/missing sessions cannot acknowledge", async () => {
   const session: HostSession & { sendOptions: NonNullable<HostSession["sendOptions"]> } = {
     sendOptions: { provider: "deepseek", permissionMode: "default" },

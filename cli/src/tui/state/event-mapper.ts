@@ -68,6 +68,7 @@ export const CANONICAL_TUI_CLASSIFICATION = {
   "rate-limit": "status",
   "worker-shutdown": "audit",
   "mirror-error": "audit",
+  "session-writes-lost": "audit",
   "plugin-install": "interactive",
   "user-replay": "audit",
   "structured-output": "transcript",
@@ -243,6 +244,8 @@ function eventSummary(event: CanonicalAgentEvent): string {
       return event.reason
     case "mirror-error":
       return event.error
+    case "session-writes-lost":
+      return `${event.errorCode}: ${event.lost.join(", ")} not saved`
     case "plugin-install":
       return event.error ?? `${event.name ?? "Plugin"}: ${event.status}`
     case "user-replay":
@@ -278,6 +281,7 @@ function eventLevel(event: CanonicalAgentEvent): "info" | "warning" | "error" {
     event.kind === "warning" ||
     event.kind === "model-refusal" ||
     event.kind === "mirror-error" ||
+    event.kind === "session-writes-lost" ||
     (event.kind === "rate-limit" && event.status !== "allowed")
   ) {
     return "warning"

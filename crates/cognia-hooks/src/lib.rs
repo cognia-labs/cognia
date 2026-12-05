@@ -219,6 +219,7 @@ const HOOK_MATCH_FIELDS: &[(&str, &str)] = &[
     ("InstructionsLoaded", "load_reason"),
     ("Elicitation", "mcp_server_name"),
     ("ElicitationResult", "mcp_server_name"),
+    ("PreSkillShellCommand", "tool_name"),
 ];
 
 /// The string an event's matcher is tested against, read from the hook input

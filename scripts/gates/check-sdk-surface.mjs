@@ -211,7 +211,7 @@ export function buildManifest(surface, previous, sdkVersion, discriminants = {})
 /**
  * The manifest's per-message `wire` / `canonical` triage.
  *
- * `wire` is checked against the `.d.ts` because the union has 39 members but
+ * `wire` is checked against the `.d.ts` because the union has 40 members but
  * only 11 distinct `type` values — a rename that keeps the interface name and
  * changes the discriminant would otherwise pass unnoticed while every consumer
  * silently stopped matching.

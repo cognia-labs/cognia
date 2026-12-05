@@ -1306,10 +1306,13 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                 ).permissionMode!
               : mode
             session.config.permissionMode = effectiveMode
-            if (session.lease.current)
-              await session.lease.current.setPermissionMode?.(effectiveMode)
-            else
-              await setSessionMode(session.id, effectiveMode, { commandId }).catch(() => undefined)
+            // The runtime may put another mode in force; that one is recorded.
+            const inForce = session.lease.current
+              ? await session.lease.current.setPermissionMode?.(effectiveMode)
+              : await setSessionMode(session.id, effectiveMode, { commandId }).catch(
+                  () => undefined
+                )
+            if (inForce) session.config.permissionMode = inForce
             return receipt(commandId)
           })
         )

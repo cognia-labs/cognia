@@ -534,6 +534,23 @@ export type CanonicalAgentEvent =
     }
   | {
       /**
+       * The runtime could not save lines of a transcript, its global config,
+       * or both, because the disk was full (`ENOSPC`) or over quota (`EDQUOT`).
+       * Sent at most once, as the runtime exits after a successful run. Like
+       * `mirror-error`, a durability alarm and never a `failure`: the results
+       * already received stand, but resuming one of `transcriptSessionIds` may
+       * miss part of its conversation.
+       */
+      kind: "session-writes-lost"
+      /** `ENOSPC` or `EDQUOT` today; the SDK says more codes may be added. */
+      errorCode: string
+      /** `transcript` and/or `global_config`; never empty. */
+      lost: string[]
+      /** Present only when `transcript` is lost: whose transcripts lost lines. */
+      transcriptSessionIds?: string[]
+    }
+  | {
+      /**
        * Plugin installation lifecycle. Separate from `resource`, whose
        * `trusted` / `rejected` phases mean a digest was checked against a trust
        * record — installing something is not the same as trusting it, and
@@ -679,6 +696,7 @@ const CANONICAL_EVENT_KINDS: readonly string[] = [
   "rate-limit",
   "worker-shutdown",
   "mirror-error",
+  "session-writes-lost",
   "plugin-install",
   "user-replay",
   "structured-output",

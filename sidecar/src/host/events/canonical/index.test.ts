@@ -141,6 +141,12 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
     key: { projectKey: "p", sessionId: "s" },
   },
   "system:informational": { subtype: "informational", content: "c", level: "notice" },
+  "system:session_writes_lost": {
+    subtype: "session_writes_lost",
+    error_code: "ENOSPC",
+    lost: ["transcript"],
+    transcript_session_ids: ["s"],
+  },
 }
 
 /** Sample for a manifest entry, using its recorded `wire` discriminants. */
@@ -153,7 +159,7 @@ function sampleFor(name: string, wire: { type: string; subtypes: string[] }) {
 
 test("every manifest message maps to the canonical kinds it declares", () => {
   const entries = Object.entries(MANIFEST.surface.messages)
-  assert.equal(entries.length, 39, "the union should still have 39 members")
+  assert.equal(entries.length, 40, "the union should still have 40 members")
 
   const unmapped = []
   for (const [name, entry] of entries) {
@@ -406,6 +412,40 @@ test("mirror_error is a durability alarm, never a turn failure", () => {
   )
   assert.equal(ev!.kind, "mirror-error")
   assert.equal(ev!.subpath, "sub")
+})
+
+test("lost session writes are a durability alarm that names whose transcript lost lines", () => {
+  const [ev] = canonicalEventsFromSdkMessage(
+    {
+      type: "system",
+      subtype: "session_writes_lost",
+      error_code: "EDQUOT",
+      lost: ["transcript", "global_config"],
+      transcript_session_ids: ["earlier", "s"],
+      session_id: "s",
+    },
+    createSdkMappingState()
+  )
+  assert.deepEqual(ev, {
+    kind: "session-writes-lost",
+    errorCode: "EDQUOT",
+    lost: ["transcript", "global_config"],
+    transcriptSessionIds: ["earlier", "s"],
+  })
+  const [configOnly] = canonicalEventsFromSdkMessage(
+    {
+      type: "system",
+      subtype: "session_writes_lost",
+      error_code: "ENOSPC",
+      lost: ["global_config"],
+    },
+    createSdkMappingState()
+  )
+  assert.deepEqual(configOnly, {
+    kind: "session-writes-lost",
+    errorCode: "ENOSPC",
+    lost: ["global_config"],
+  })
 })
 
 test("memory recall records provenance but never the recalled body", () => {

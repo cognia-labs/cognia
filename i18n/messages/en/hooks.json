@@ -138,6 +138,14 @@
     "PostModelSwitch": {
       "label": "After model switch",
       "desc": "Fires after a model change and can add context for the next request."
+    },
+    "Interrupt": {
+      "label": "Turn interrupted",
+      "desc": "Fires once when an interrupt ends the turn. It can only observe."
+    },
+    "PreSkillShellCommand": {
+      "label": "Before skill shell command",
+      "desc": "Fires before a shell command embedded in a skill runs. It can only block the command."
     }
   }
 }

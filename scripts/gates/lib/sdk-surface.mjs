@@ -205,7 +205,7 @@ const sortUnique = (xs) => [...new Set(xs)].sort()
  * Wire discriminants (`type`, plus every `subtype` literal) for one
  * `SDKMessage` union member.
  *
- * The union has 39 members but only 11 distinct `type` values — 28 of them are
+ * The union has 40 members but only 11 distinct `type` values — 29 of them are
  * `type: 'system'`, separated solely by `subtype`. A mapping keyed on interface
  * NAMES would therefore not be checkable against anything that ships on the
  * wire, so the manifest records the discriminants and this reads them back out

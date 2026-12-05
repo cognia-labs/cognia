@@ -222,3 +222,28 @@ it("permission mode waits for matching acknowledgement and rejects runtime refus
   })
   await expect(rejected).rejects.toThrow("SDK refused")
 })
+
+it("permission mode resolves the mode the runtime put in force and refuses an answer with none", async () => {
+  const callSpy = jest.spyOn(transport, "call").mockResolvedValue(undefined)
+  const answer = async (result: unknown) => {
+    await flush()
+    const { requestId } = callSpy.mock.calls.at(-1)![1] as { requestId: string }
+    captured!({
+      type: "control_response",
+      sessionId: "mode-session",
+      requestId,
+      method: "setPermissionMode",
+      ok: true,
+      result,
+    })
+  }
+  const substituted = setSessionMode("mode-session", "bypassPermissions")
+  await answer({ mode: "default" })
+  await expect(substituted).resolves.toBe("default")
+
+  for (const result of [undefined, {}, { mode: "yolo" }]) {
+    const unanswered = setSessionMode("mode-session", "plan")
+    await answer(result)
+    await expect(unanswered).rejects.toThrow("Runtime did not acknowledge a permission mode")
+  }
+})
