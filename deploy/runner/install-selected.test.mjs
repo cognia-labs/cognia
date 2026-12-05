@@ -320,9 +320,16 @@ test("The server's Full installer installs every master pin exactly, without ove
   const root = mkdtempSync(join(tmpdir(), "cognia-runner-full-"))
   try {
     const npmLog = join(root, "npm.log")
-    writeFileSync(join(root, "npm"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COGNIA_TEST_NPM_LOG"\n', {
-      mode: 0o755,
-    })
+    const globalRoot = join(root, "global")
+    writeFileSync(
+      join(root, "npm"),
+      '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COGNIA_TEST_NPM_LOG"\n[ "$1" = root ] && printf "%s\\n" "$COGNIA_TEST_NPM_ROOT"\nexit 0\n',
+      { mode: 0o755 }
+    )
+    const qwenModules = join(globalRoot, "@qwen-code/qwen-code/node_modules")
+    for (const name of ["@oven/bun-linux-x64", "sharp"]) {
+      mkdirSync(join(qwenModules, name), { recursive: true })
+    }
     const inherited = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.endsWith("_VERSION"))
     )
@@ -330,6 +337,7 @@ test("The server's Full installer installs every master pin exactly, without ove
       ...inherited,
       PATH: `${root}:${process.env.PATH}`,
       COGNIA_TEST_NPM_LOG: npmLog,
+      COGNIA_TEST_NPM_ROOT: globalRoot,
       INSTALL_KIRO_CLI: "0",
       INSTALL_DROID_CLI: "0",
       COGNIA_AGENT_SHIM_SCRIPT: "/nonexistent",
@@ -349,6 +357,17 @@ test("The server's Full installer installs every master pin exactly, without ove
       log,
       /rebuild -g --foreground-scripts --allow-scripts=@anthropic-ai\/claude-code,opencode-ai @anthropic-ai\/claude-code opencode-ai/
     )
+    // Reviewed optional dependencies are dropped from under the package that
+    // declared them; its other dependencies stay.
+    assert.equal(existsSync(join(qwenModules, "@oven/bun-linux-x64")), false)
+    assert.equal(existsSync(join(qwenModules, "sharp")), true)
+    // With no global root to resolve against, nothing is removed.
+    const noRoot = spawnSync("bash", ["deploy/runner/install-agents.sh"], {
+      encoding: "utf8",
+      env: { ...env, COGNIA_TEST_NPM_ROOT: "" },
+    })
+    assert.equal(noRoot.status, 1)
+    assert.match(noRoot.stderr, /npm root -g gave no directory/)
     // A mutable pin stops the install before npm runs.
     const mutable = join(root, "package.json")
     writeFileSync(mutable, JSON.stringify({ dependencies: { "@openai/codex": "latest" } }))
@@ -427,7 +446,15 @@ test("The server's Full installer never runs the Cursor installer", () => {
     const inherited = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.endsWith("_VERSION"))
     )
-    writeFileSync(join(root, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    // `npm root -g` answers with an empty global tree for the omitted-dependency step.
+    mkdirSync(join(root, "global"))
+    writeFileSync(
+      join(root, "npm"),
+      `#!/bin/sh\n[ "$1" = root ] && echo "${join(root, "global")}"\nexit 0\n`,
+      {
+        mode: 0o755,
+      }
+    )
     writeFileSync(
       join(root, "curl"),
       '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COGNIA_TEST_CURL_LOG"\nexit 1\n',
@@ -513,7 +540,15 @@ test("Full vendor downloads fail closed on a mismatched canonical SHA256", () =>
     const inherited = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.endsWith("_VERSION"))
     )
-    writeFileSync(join(root, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    // `npm root -g` answers with an empty global tree for the omitted-dependency step.
+    mkdirSync(join(root, "global"))
+    writeFileSync(
+      join(root, "npm"),
+      `#!/bin/sh\n[ "$1" = root ] && echo "${join(root, "global")}"\nexit 0\n`,
+      {
+        mode: 0o755,
+      }
+    )
     writeFileSync(join(root, "curl"), '#!/bin/sh\nprintf "tampered" > "$4"\n', { mode: 0o755 })
     const result = spawnSync("bash", ["deploy/runner/install-agents.sh"], {
       encoding: "utf8",

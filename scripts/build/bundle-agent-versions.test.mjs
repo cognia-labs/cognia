@@ -27,6 +27,7 @@ import {
   fillLockIntegrity,
   findExecutable,
   isElf,
+  omittedInstallPaths,
   parseArgs,
   prepareBundle,
   readRepoInputs,
@@ -119,6 +120,68 @@ describe("check against the repository", () => {
     const floor = clone(inputs)
     byId(floor.pins, "droid").minGlibc = { amd64: "2.17" }
     assert.match(validatePins(floor).join("\n"), /minGlibc\.amd64 2\.17 is not above node\.minGlibc/)
+  })
+
+  it("omits only a reviewed optional dependency of the runtime's own packages", () => {
+    const inputs = readRepoInputs()
+    const byId = (pins, id) => pins.runtimes.find((runtime) => runtime.id === id)
+    const qwen = (pins) => byId(pins, "qwen-code").omitOptionalDependencies
+
+    const unexplained = clone(inputs)
+    qwen(unexplained.pins).reason = " "
+    assert.match(validatePins(unexplained).join("\n"), /qwen-code: omitOptionalDependencies must say why/)
+
+    const repeated = clone(inputs)
+    qwen(repeated.pins).packages.push(qwen(repeated.pins).packages[0])
+    assert.match(validatePins(repeated).join("\n"), /packages must list each package once/)
+
+    const required = clone(inputs)
+    qwen(required.pins).packages = ["undici"]
+    assert.match(
+      validatePins(required).join("\n"),
+      /qwen-code: undici is not an optional dependency of @qwen-code\/qwen-code/
+    )
+
+    const shared = clone(inputs)
+    shared.lock.packages["node_modules/pi-acp"].dependencies = {
+      ...shared.lock.packages["node_modules/pi-acp"].dependencies,
+      "@oven/bun-linux-x64": "1.4.4",
+    }
+    assert.match(
+      validatePins(shared).join("\n"),
+      /@oven\/bun-linux-x64 cannot be omitted, node_modules\/pi-acp requires it/
+    )
+
+    const vendor = clone(inputs)
+    byId(vendor.pins, "droid").omitOptionalDependencies = clone(qwen(inputs.pins))
+    assert.match(validatePins(vendor).join("\n"), /droid: only an npm runtime can omit/)
+  })
+
+  it("finds every installed copy of an omitted package for the selected libc", () => {
+    const lock = {
+      packages: {
+        "": {},
+        "node_modules/@oven/bun-linux-x64": {},
+        "node_modules/@qwen-code/qwen-code/node_modules/@oven/bun-linux-x64": {},
+        "node_modules/@oven/bun-linux-x64-extra": {},
+        "node_modules/sharp": {},
+      },
+    }
+    const pins = {
+      runtimes: [
+        {
+          id: "qwen-code",
+          libc: ["glibc"],
+          commands: [{ package: "@qwen-code/qwen-code" }],
+          omitOptionalDependencies: { reason: "unused", packages: ["@oven/bun-linux-x64"] },
+        },
+      ],
+    }
+    assert.deepEqual(omittedInstallPaths(lock, pins, "glibc"), [
+      "node_modules/@oven/bun-linux-x64",
+      "node_modules/@qwen-code/qwen-code/node_modules/@oven/bun-linux-x64",
+    ])
+    assert.deepEqual(omittedInstallPaths(lock, pins, "musl"), [])
   })
 
   it("holds the Dockerfile ARGs, tools and injection root to the pins", () => {
@@ -659,6 +722,66 @@ describe("stage", () => {
       args: ["--set-rpath", "$ORIGIN/../lib", join(tree, "node/bin/node")],
     })
     assert.deepEqual(calls[1], { command: join(tree, "node/bin/node"), args: ["--version"] })
+  })
+
+  it("drops a runtime's reviewed optional dependencies, hoisted or nested, before the smokes", async () => {
+    const { tree, system, injection } = fixture("glibc")
+    const agents = join(tree, "lib/agents")
+    const installed = [
+      "node_modules/@scope/runtime-linux",
+      "node_modules/@scope/js-cli/node_modules/@scope/runtime-linux",
+      "node_modules/@scope/kept-addon",
+    ]
+    for (const path of installed) {
+      mkdirSync(join(agents, path), { recursive: true })
+      writeFileSync(join(agents, path, "package.json"), "{}")
+    }
+    writeFileSync(
+      join(agents, "package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: Object.fromEntries(
+          [
+            "",
+            "node_modules/@scope/js-cli",
+            ...installed,
+            // Locked for another platform, never installed here.
+            "node_modules/@scope/runtime-darwin",
+          ].map((path) => [path, {}])
+        ),
+      })
+    )
+    const pins = clone(PINS)
+    pins.runtimes[0].omitOptionalDependencies = {
+      reason: "only an interactive renderer uses it",
+      packages: ["@scope/runtime-linux", "@scope/runtime-darwin"],
+    }
+    const order = []
+    await stage({
+      pins,
+      libc: "glibc",
+      arch: "amd64",
+      tree,
+      run: (command, args) => {
+        if (args.includes("--version") && command.endsWith("/bin/js")) {
+          order.push(existsSync(join(agents, installed[0])) ? "smoke-before" : "smoke-after")
+        }
+        return { status: 0 }
+      },
+      fetchImpl: fakeFetch({}),
+      execPath: join(system, "node"),
+      systemLib: { atomicDir: join(system, "usr/lib") },
+      injectionRoot: injection,
+      log: (line) => order.push(line),
+    })
+    assert.equal(existsSync(join(agents, installed[0])), false)
+    assert.equal(existsSync(join(agents, installed[1])), false)
+    assert.equal(existsSync(join(agents, installed[2])), true)
+    assert.deepEqual(order.slice(0, 3), [
+      "omitted node_modules/@scope/runtime-linux",
+      "omitted node_modules/@scope/js-cli/node_modules/@scope/runtime-linux",
+      "smoke-after",
+    ])
   })
 
   it("refuses a tree the injection root does not reach, a bad checksum and a failing smoke", async () => {

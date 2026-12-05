@@ -46,6 +46,37 @@ if [ "${#allowed_scripts[@]}" -gt 0 ]; then
   npm rebuild -g --foreground-scripts --allow-scripts="$allow_policy" "${allowed_scripts[@]}"
 fi
 
+# Optional dependencies the pins drop from every image, each with a reason in
+# agent-versions.json (omitOptionalDependencies). A global install nests them
+# under the package that declared them.
+omitted="$(node -e '
+  const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  const name = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+  for (const runtime of p.runtimes ?? []) {
+    const omit = runtime.omitOptionalDependencies;
+    if (!omit || !runtime.commands) continue;
+    for (const owner of new Set(runtime.commands.map((command) => command.package))) {
+      for (const pkg of omit.packages) {
+        if (!name.test(owner) || !name.test(pkg)) {
+          console.error("install-agents: refusing to omit " + pkg + " from " + owner);
+          process.exit(1);
+        }
+        console.log(owner + "/node_modules/" + pkg);
+      }
+    }
+  }
+' "$pins_json")"
+if [ -n "$omitted" ]; then
+  global_root="$(npm root -g)"
+  if [ -z "$global_root" ] || [ ! -d "$global_root" ]; then
+    echo "install-agents: npm root -g gave no directory" >&2
+    exit 1
+  fi
+  while IFS= read -r relative; do
+    rm -rf "${global_root:?}/${relative}"
+  done <<<"$omitted"
+fi
+
 # Kiro and Droid publish immutable assets with master-pinned SHA256 values.
 # Fail the build on a failed verification or download.
 install_vendor() {

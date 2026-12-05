@@ -17,8 +17,9 @@
  *   manifest    writes bundle-manifest.json for one architecture
  *   fetch-tool  downloads git or ripgrep and verifies the vendor sha256
  *   stage       builds one libc tree inside a Dockerfile stage: the Node
- *               runtime, allowlisted install scripts, command shims, verified
- *               vendor binaries, and a smoke run of every command
+ *               runtime, allowlisted install scripts, reviewed optional
+ *               dependencies dropped, command shims, verified vendor
+ *               binaries, and a smoke run of every command
  *
  * The pins are a bundle lock, not a certification. They never touch
  * `certifiedVersions` in protocol/external-agent-runtimes.json: on a desktop a
@@ -33,6 +34,7 @@ import {
   closeSync,
   copyFileSync,
   createWriteStream,
+  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -299,9 +301,15 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
         }
         commandDefinitions.set(command.name, definition)
       }
+      if (runtime.omitOptionalDependencies !== undefined) {
+        checkOmittedOptionals(runtime, lockPackages, problems)
+      }
       continue
     }
 
+    if (runtime.omitOptionalDependencies !== undefined) {
+      problems.push(`${runtime.id}: only an npm runtime can omit optional dependencies`)
+    }
     const download = runtime.archive ?? runtime.binary
     if (!COMMAND_NAME.test(String(download?.command))) {
       problems.push(`${runtime.id}: command name ${download?.command} is invalid`)
@@ -324,6 +332,66 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
     problems.push(`${id} from ${PATHS.catalog} is neither bundled nor marked unavailable`)
   }
   return problems
+}
+
+/**
+ * `omitOptionalDependencies` names optional dependencies of a runtime's own
+ * npm packages that the image drops after `npm ci`, with the reason they are
+ * never used there. Only an optional edge of the runtime's packages may be
+ * named, and nothing in the lock may require the package, so dropping it
+ * cannot break another install.
+ */
+function checkOmittedOptionals(runtime, lockPackages, problems) {
+  const omit = runtime.omitOptionalDependencies
+  if (!isRecord(omit) || typeof omit.reason !== "string" || !omit.reason.trim()) {
+    problems.push(`${runtime.id}: omitOptionalDependencies must say why the packages are never used`)
+    return
+  }
+  const names = omit.packages
+  if (
+    !Array.isArray(names) ||
+    names.length === 0 ||
+    names.some((name) => typeof name !== "string" || !name) ||
+    new Set(names).size !== names.length
+  ) {
+    problems.push(`${runtime.id}: omitOptionalDependencies.packages must list each package once`)
+    return
+  }
+  const owners = [...new Set(runtime.commands.map((command) => command.package))]
+  for (const name of names) {
+    const owned = owners.some(
+      (owner) => lockPackages[`node_modules/${owner}`]?.optionalDependencies?.[name] !== undefined
+    )
+    if (!owned) {
+      problems.push(`${runtime.id}: ${name} is not an optional dependency of ${owners.join(", ")}`)
+      continue
+    }
+    for (const [path, entry] of Object.entries(lockPackages)) {
+      const requiredPeer =
+        entry.peerDependencies?.[name] !== undefined &&
+        entry.peerDependenciesMeta?.[name]?.optional !== true
+      if (entry.dependencies?.[name] !== undefined || requiredPeer) {
+        problems.push(`${runtime.id}: ${name} cannot be omitted, ${path || "the root"} requires it`)
+      }
+    }
+  }
+}
+
+/**
+ * Lock paths at which a runtime's omitted optional dependencies were
+ * installed: `node_modules/<name>` wherever npm placed it, hoisted or nested.
+ */
+export function omittedInstallPaths(lock, pins, libc) {
+  const names = new Set(
+    (pins.runtimes ?? [])
+      .filter((runtime) => runtime.commands && runtime.libc?.includes(libc))
+      .flatMap((runtime) => runtime.omitOptionalDependencies?.packages ?? [])
+  )
+  if (names.size === 0) return []
+  return Object.keys(lock?.packages ?? {}).filter((path) => {
+    const at = path.lastIndexOf("node_modules/")
+    return at !== -1 && names.has(path.slice(at + "node_modules/".length))
+  })
 }
 
 function sortKeys(object) {
@@ -765,6 +833,19 @@ export async function stage({
       cwd: agents,
       env: { ...process.env, npm_config_ignore_scripts: "false" },
     })
+  }
+
+  // Optional dependencies a runtime never uses in this image (validated in
+  // validatePins), removed before the shims and smokes so the smokes run
+  // without them.
+  if ((pins.runtimes ?? []).some((runtime) => runtime.omitOptionalDependencies)) {
+    const lock = JSON.parse(readFileSync(join(agents, "package-lock.json"), "utf8"))
+    for (const path of omittedInstallPaths(lock, pins, libc)) {
+      const installed = join(agents, path)
+      if (!existsSync(installed)) continue
+      rmSync(installed, { recursive: true, force: true })
+      log(`omitted ${path}`)
+    }
   }
 
   const bin = join(tree, "bin")

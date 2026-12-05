@@ -57,6 +57,7 @@ Staging happens in two steps, because the libc tree can only be chosen after the
 - **musl tree.** Node is patched (`patchelf`) to load the bundled musl loader and C++ runtime from `/cognia/musl/node/lib`. It therefore runs on Alpine base images, which ship no `libstdc++`, whatever musl release they have. Vendor musl binaries are not patched, because some carry payloads that patching would corrupt.
 - **Shims.** JavaScript commands get a shell shim that names the bundled Node by absolute path, so `#!/usr/bin/env node` never picks up the project's own Node. Native commands are relative symlinks.
 - **Install scripts.** `npm ci --ignore-scripts` runs first. Only the packages listed under `installScripts` in `agent-versions.json` are then rebuilt, each with a stated reason.
+- **Omitted optional dependencies.** A runtime's `omitOptionalDependencies` lists optional dependencies of its own npm packages that the image never uses, with the reason. `stage` deletes every installed copy after `npm ci`, before the smoke runs, and the server's global install (`deploy/runner/install-agents.sh`) deletes them from under the declaring package. The check refuses a package that is not an optional dependency of the runtime, or that anything in the lock requires. Qwen Code's Bun runtime is one: Qwen uses it only for its interactive renderer, never with `--acp`.
 - **Integrity.** Every download is checked before use:
   - npm packages against the lock's sha512 integrity;
   - vendor binaries and ripgrep against the vendor-published sha256;
