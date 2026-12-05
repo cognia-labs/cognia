@@ -40,7 +40,7 @@ use crate::store::{
     BootstrapAccount, Invitation, IssuePatch, IssueQuery, MutationGuard, NewInvitation, NewIssue,
     NewPlan, NewPlanStep, NewRun, PlanPatch, PlanQuery, PlanStepProgress, ProvisioningKind,
     ProvisioningOperation, ProvisioningState, RunPatch, RunQuery, Store, StoreError, SubjectRef,
-    Workspace, WorkspaceMember,
+    Workspace, WorkspaceChange, WorkspaceMember, WorkspaceState,
 };
 
 /// How long a minted grant lives.
@@ -343,7 +343,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/orgs/{org_id}/audit-events", get(list_audit_events))
         .route("/v1/orgs/{org_id}/audit-events/export", get(export_audit_events))
-        .route("/v1/orgs/{org_id}/workspaces", get(list_workspaces))
+        .route(
+            "/v1/orgs/{org_id}/workspaces",
+            get(list_workspaces).post(create_shared_workspace),
+        )
+        .route(
+            "/v1/orgs/{org_id}/workspaces/{workspace_id}",
+            patch(change_shared_workspace),
+        )
         .route(
             "/v1/orgs/{org_id}/workspaces/{workspace_id}/members",
             get(list_workspace_members),
@@ -722,6 +729,16 @@ pub(crate) enum Failure {
     Idp(LogtoManagementError),
 }
 
+/// A rule refusal (`StoreError::Refused`): 409 with the rule's name, which
+/// clients key their message on. Every router renders it the same way.
+pub(crate) fn refused_response(reason: &'static str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "error": reason, "reason": reason })),
+    )
+        .into_response()
+}
+
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
@@ -750,11 +767,9 @@ impl IntoResponse for Failure {
             Self::Store(StoreError::OrgSuspended) | Self::Auth(AuthError::Store(StoreError::OrgSuspended)) => {
                 crate::standing::org_suspended_response()
             }
-            Self::Store(StoreError::Refused(reason)) | Self::Auth(AuthError::Store(StoreError::Refused(reason))) => (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": reason, "reason": reason })),
-            )
-                .into_response(),
+            Self::Store(StoreError::Refused(reason)) | Self::Auth(AuthError::Store(StoreError::Refused(reason))) => {
+                refused_response(reason)
+            }
             other => other.into_non_conflict_response(),
         }
     }
@@ -2545,6 +2560,121 @@ async fn set_workspace_seat_expiry(
         .await?;
     crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(&user_id, Some(&workspace_id)));
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// F01: the longest name a shared workspace takes, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 120;
+/// F01: the longest workspace id a caller may choose.
+pub const MAX_WORKSPACE_ID_CHARS: usize = 128;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateWorkspaceBody {
+    /// The local `projectId` the workspace stands for (ADR-0149 §1), when
+    /// there is one; otherwise the server mints an id.
+    id: Option<String>,
+    name: String,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChangeWorkspaceBody {
+    name: Option<String>,
+    state: Option<WorkspaceState>,
+    reason: String,
+}
+
+fn shared_workspace_name(raw: &str) -> Result<String, Failure> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_WORKSPACE_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(Failure::BadRequest(format!(
+            "name must be 1 to {MAX_WORKSPACE_NAME_CHARS} characters without control characters"
+        )));
+    }
+    Ok(name.to_owned())
+}
+
+fn shared_workspace_id(raw: Option<&str>) -> Result<String, Failure> {
+    match raw.map(str::trim).filter(|id| !id.is_empty()) {
+        None => Ok(format!("ws_{}", Uuid::new_v4().simple())),
+        Some(id)
+            if id.len() <= MAX_WORKSPACE_ID_CHARS
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')) =>
+        {
+            Ok(id.to_owned())
+        }
+        Some(_) => Err(Failure::BadRequest(format!(
+            "id must be at most {MAX_WORKSPACE_ID_CHARS} letters, digits, '-', '_', '.' or ':'"
+        ))),
+    }
+}
+
+/// F01: create a shared workspace. The org's owners and admins only (the
+/// store decides again under the membership lock); nobody is seated by it,
+/// since its creator already reaches it through their org role.
+async fn create_shared_workspace(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<CreateWorkspaceBody>,
+) -> Result<(StatusCode, Json<Workspace>), Failure> {
+    let name = shared_workspace_name(&body.name)?;
+    let workspace_id = shared_workspace_id(body.id.as_deref())?;
+    let (claims, _) = authorize_org_management(&state, &org_id, &headers).await?;
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("created a shared workspace")
+        .to_owned();
+    let context = authorization_context(&claims, &headers, reason, (state.now)());
+    let workspace = state
+        .store
+        .create_workspace(&org_id, &workspace_id, &name, context)
+        .await?;
+    crate::feed::publish(
+        &state,
+        &org_id,
+        crate::feed::FeedFrame::invalidate(crate::feed::FeedEntity::Workspace, &workspace.id, &workspace.id, workspace.updated_at),
+    );
+    Ok((StatusCode::CREATED, Json(workspace)))
+}
+
+/// F01: rename, archive, restore or retire a shared workspace. The org's
+/// owners and admins only. Archived and retired workspaces stay readable
+/// and refuse every write; a retired one is purged once its grace passes.
+async fn change_shared_workspace(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeWorkspaceBody>,
+) -> Result<Json<Workspace>, Failure> {
+    if body.reason.trim().is_empty() {
+        return Err(Failure::BadRequest("reason must not be blank".into()));
+    }
+    let name = body.name.as_deref().map(shared_workspace_name).transpose()?;
+    if name.is_none() && body.state.is_none() {
+        return Err(Failure::BadRequest("name or state is required".into()));
+    }
+    let (claims, _) = authorize_org_management(&state, &org_id, &headers).await?;
+    let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), (state.now)());
+    let workspace = state
+        .store
+        .change_workspace(&org_id, &workspace_id, WorkspaceChange { name, state: body.state }, context)
+        .await?;
+    crate::feed::publish(
+        &state,
+        &org_id,
+        crate::feed::FeedFrame::invalidate(crate::feed::FeedEntity::Workspace, &workspace.id, &workspace.id, workspace.updated_at),
+    );
+    Ok(Json(workspace))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -7542,5 +7672,150 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = call(app(store), put_expiry(&cat(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── F01: shared-workspace lifecycle ─────────────────────────────────────
+
+    fn lifecycle_store() -> InMemoryStore {
+        let store = seeded();
+        store.add_user(cat().as_str(), "Cat");
+        store.add_org_member(ORG, cat().as_str(), OrgRole::Admin);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store
+    }
+
+    fn change(workspace: &str, token: &str, body: serde_json::Value) -> Request<Body> {
+        request_with_body("PATCH", &format!("/v1/orgs/{ORG}/workspaces/{workspace}"), token, body)
+    }
+
+    #[tokio::test]
+    async fn only_org_owners_and_admins_create_shared_workspaces() {
+        let store = lifecycle_store();
+        let path = format!("/v1/orgs/{ORG}/workspaces");
+        let (status, _) = call(app(store.clone()), json_post(&path, &token_for(&ada()), serde_json::json!({"name": "Venus"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, created) = call(
+            app(store.clone()),
+            json_post(&path, &token_for(&cat()), serde_json::json!({"id": "proj-2", "name": "  Venus  "})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["id"], "proj-2");
+        assert_eq!(created["name"], "Venus");
+        assert_eq!(created["state"], "active");
+        // Minted id when none is given; a taken id is refused by name.
+        let (status, minted) = call(app(store.clone()), json_post(&path, &token_for(&cat()), serde_json::json!({"name": "Earth"}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(minted["id"].as_str().unwrap().starts_with("ws_"));
+        let (status, body) = call(app(store.clone()), json_post(&path, &token_for(&cat()), serde_json::json!({"id": "proj-2", "name": "Again"}))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "workspace_exists");
+        for bad in [serde_json::json!({"name": "  "}), serde_json::json!({"id": "a b", "name": "x"}), serde_json::json!({"name": "x".repeat(MAX_WORKSPACE_NAME_CHARS + 1)})] {
+            let (status, _) = call(app(store.clone()), json_post(&path, &token_for(&cat()), bad)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        let audit = store.list_authorization_audit(ORG, 20).await.unwrap();
+        let event = audit.iter().find(|event| event.action == "workspace.created" && event.workspace_id.as_deref() == Some("proj-2")).expect("audited");
+        assert_eq!(event.actor_user_id, cat().as_str());
+        assert_eq!(event.source["resourceType"], "workspace");
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspace_is_readable_and_refuses_every_write_until_restored() {
+        let store = lifecycle_store();
+        let issue_id = create_issue_as_ada(&store).await;
+        // A workspace maintainer is not enough; the org's admins decide.
+        let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&ada()), serde_json::json!({"state": "archived", "reason": "done"}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, archived) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "done"}))).await;
+        assert_eq!(status, StatusCode::OK, "{archived}");
+        assert_eq!(archived["state"], "archived");
+        assert_eq!(archived["archivedAt"], 1_000);
+
+        // Readable: the list still shows it, with its state.
+        let (status, listed) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed[0]["state"], "archived");
+        let (status, issues) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/issues?workspaceId=proj-1"), &token_for(&ada()))).await;
+        assert_eq!(status, StatusCode::OK, "{issues}");
+
+        // Writes: new content, edits and new seats are refused by name.
+        let (status, body) = call(app(store.clone()), post(&format!("/v1/orgs/{ORG}/issues"), &token_for(&ada()), create_body())).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")));
+        let (status, body) = call(app(store.clone()), patch_request(&format!("/v1/orgs/{ORG}/issues/{issue_id}"), &token_for(&ada()), serde_json::json!({"title": "Renamed"}))).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")));
+        let (status, body) = call(
+            app(store.clone()),
+            request_with_body("POST", &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob()), &token_for(&cat()), serde_json::json!({"role": "member", "reason": "join"})),
+        )
+        .await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")), "{body}");
+        // A rename is a write too.
+        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"name": "Mars", "reason": "r"}))).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")));
+        // Removing a seat stays possible.
+        let (status, _) = call(
+            app(store.clone()),
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", ada()))
+                .header("authorization", token_for(&cat()))
+                .header("x-cognia-reason", "cleanup")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+
+        // Restore and rename in one change: both apply, in that order.
+        let (status, restored) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "active", "name": "Mars", "reason": "back"}))).await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!((restored["state"].as_str(), restored["name"].as_str()), (Some("active"), Some("Mars")));
+        assert!(restored.get("archivedAt").is_none());
+        let actions: Vec<String> = store.list_authorization_audit(ORG, 50).await.unwrap().into_iter()
+            .filter(|event| event.action.starts_with("workspace.") && !event.action.starts_with("workspace.member"))
+            .map(|event| event.action).collect();
+        for action in ["workspace.archived", "workspace.restored", "workspace.renamed"] {
+            assert!(actions.iter().any(|seen| seen == action), "{action} in {actions:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retiring_sets_the_purge_deadline_and_transitions_are_checked() {
+        let store = lifecycle_store();
+        let (status, retired) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "retired", "reason": "wind down"}))).await;
+        assert_eq!(status, StatusCode::OK, "{retired}");
+        assert_eq!(retired["retiredAt"], 1_000);
+        assert_eq!(retired["purgeAfter"], 1_000 + crate::store::RETIRE_GRACE_MS);
+        let (status, body) = call(app(store.clone()), post(&format!("/v1/orgs/{ORG}/issues"), &token_for(&ada()), create_body())).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_retired")));
+        // Retired cannot be archived; it is restored first.
+        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "r"}))).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("invalid_transition")));
+        // An empty change and a blank reason are refused before the store.
+        for body in [serde_json::json!({"reason": "r"}), serde_json::json!({"state": "active", "reason": " "})] {
+            let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&cat()), body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        let (status, _) = call(app(store.clone()), change("missing", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "r"}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn workspace_changes_follow_the_lifecycle() {
+        use crate::store::{apply_workspace_change, Workspace, WorkspaceChange, WorkspaceState as S};
+        let active = Workspace { id: "w".into(), org_id: ORG.into(), name: "W".into(), created_at: 0, updated_at: 0, state: S::Active, archived_at: None, retired_at: None, purge_after: None };
+        let to = |state| WorkspaceChange { name: None, state: Some(state) };
+        let (archived, actions) = apply_workspace_change(&active, &to(S::Archived), 5).unwrap();
+        assert_eq!((archived.state, archived.archived_at, actions), (S::Archived, Some(5), vec!["workspace.archived"]));
+        let (retired, _) = apply_workspace_change(&archived, &to(S::Retired), 9).unwrap();
+        assert_eq!((retired.retired_at, retired.purge_after), (Some(9), Some(9 + crate::store::RETIRE_GRACE_MS)));
+        assert!(matches!(apply_workspace_change(&retired, &to(S::Archived), 10), Err(StoreError::Refused("invalid_transition"))));
+        let (restored, _) = apply_workspace_change(&retired, &to(S::Active), 11).unwrap();
+        assert_eq!((restored.archived_at, restored.retired_at, restored.purge_after), (None, None, None));
+        // Unchanged is no action at all, and keeps `updated_at`.
+        let (same, actions) = apply_workspace_change(&active, &WorkspaceChange { name: Some("W".into()), state: Some(S::Active) }, 12).unwrap();
+        assert!(actions.is_empty());
+        assert_eq!(same.updated_at, 0);
     }
 }

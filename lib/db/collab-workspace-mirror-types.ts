@@ -25,6 +25,15 @@ export interface CollabWorkspaceMirrorRow {
   name: string
   createdAt: number
   updatedAt: number
+  /**
+   * F01: `active`, `archived` or `retired` as the server reported it. Absent
+   * from rows written before lifecycle, or by a server without it: read it
+   * through `sharedWorkspaceStateOf`, which treats absence as active. Not an
+   * index, so the Dexie schema is unchanged.
+   */
+  state?: "active" | "archived" | "retired"
+  /** F01: when a retired workspace's content is purged. */
+  purgeAfter?: number
   /** When this client last heard it. Drives the stale badge, never a decision. */
   fetchedAt: number
 }

@@ -5,7 +5,9 @@ jest.mock("./refresh", () => ({
 import { refreshCollabPlaneQuietly } from "./refresh"
 import {
   changeOrgRole,
+  changeSharedWorkspace,
   changeWorkspaceRole,
+  createSharedWorkspace,
   inviteToOrg,
   inviteToWorkspace,
   leaveWorkspace,
@@ -42,6 +44,22 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     setOrgMemberRole: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
+    createSharedWorkspace: jest.fn(async () => ({
+      id: "ws_1",
+      orgId: ORG,
+      name: "Venus",
+      createdAt: 1,
+      updatedAt: 1,
+      state: "active" as const,
+    })),
+    changeSharedWorkspace: jest.fn(async () => ({
+      id: "proj_1",
+      orgId: ORG,
+      name: "Mercury",
+      createdAt: 1,
+      updatedAt: 2,
+      state: "archived" as const,
+    })),
     ...overrides,
   }
 }
@@ -100,6 +118,41 @@ describe("membership administration", () => {
       reason: "extend",
     })
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("creates and changes a shared workspace, refreshing after each (F01)", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    const created = await createSharedWorkspace(
+      context(client),
+      { name: "Venus", reason: "new team" },
+      { refresh }
+    )
+    expect(created.id).toBe("ws_1")
+    expect(client.createSharedWorkspace).toHaveBeenCalledWith(ORG, {
+      name: "Venus",
+      reason: "new team",
+    })
+    const changed = await changeSharedWorkspace(
+      context(client),
+      { workspaceId: "proj_1", state: "archived", reason: "done" },
+      { refresh }
+    )
+    expect(changed.state).toBe("archived")
+    expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_1", {
+      state: "archived",
+      reason: "done",
+    })
+    await changeSharedWorkspace(
+      context(client),
+      { workspaceId: "proj_1", name: "Mars", reason: "rename" },
+      { refresh }
+    )
+    expect(client.changeSharedWorkspace).toHaveBeenLastCalledWith(ORG, "proj_1", {
+      name: "Mars",
+      reason: "rename",
+    })
+    expect(refresh).toHaveBeenCalledTimes(3)
   })
 
   it("leaves the expiry to the server when the caller does not choose one", async () => {

@@ -310,13 +310,13 @@ pub(crate) async fn pg_workspace_writable(
 }
 
 /// The audit context of the purge sweeper: nobody acted, the grace ran out.
-fn workspace_purge_context(now: i64) -> AuthorizationContext {
+fn workspace_purge_context(now: i64, workspace_id: &str) -> AuthorizationContext {
     AuthorizationContext {
-        actor_user_id: "system".to_owned(),
-        reason: Some("retirement grace period ended".to_owned()),
-        request_id: None,
+        actor_user_id: "system".into(),
+        reason: "retired workspace grace period ended".into(),
+        request_id: format!("workspace-purge-{now}-{workspace_id}"),
         grant_id: None,
-        source: serde_json::json!({"kind": "workspace_purge"}),
+        source: serde_json::json!({ "trigger": "workspace-purge" }),
         now,
     }
 }
@@ -2406,6 +2406,9 @@ impl Store for InMemoryStore {
         }
         let invitation = input.invitation;
         memory_authorize_invitation(&tables, &invitation, &input.context.actor_user_id)?;
+        if let Some(workspace_id) = &invitation.workspace_id {
+            workspace_refusal(&tables.workspaces, &invitation.org_id, workspace_id)?;
+        }
         tables.invitations.insert(
             invitation.id.clone(),
             (input.token_hash, invitation.clone()),
@@ -2532,6 +2535,10 @@ impl Store for InMemoryStore {
             || invitation.expires_at < input.now
         {
             return Err(StoreError::InvitationUnavailable);
+        }
+        // F01: an archived or retired workspace admits nobody new.
+        if let Some(workspace_id) = &invitation.workspace_id {
+            workspace_refusal(&tables.workspaces, &input.org_id, workspace_id)?;
         }
 
         let identity_key = (
@@ -2942,6 +2949,9 @@ impl Store for InMemoryStore {
         let actor_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), context.actor_user_id.clone())).copied();
         let target_workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, target_workspace, Some(role))?;
+        // F01: seats are granted and changed only in an active workspace;
+        // removing one (or leaving) stays possible in any state.
+        workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
         let key = (
             org_id.to_owned(),
             workspace_id.to_owned(),
@@ -3116,7 +3126,7 @@ impl Store for InMemoryStore {
             Some(&workspace),
             &workspace,
             "workspace.purged",
-            &workspace_purge_context(now),
+            &workspace_purge_context(now, workspace_id),
         ));
         Ok(Some(seats))
     }
@@ -3136,6 +3146,7 @@ impl Store for InMemoryStore {
         let seat = tables.workspace_memberships.get(&key).copied();
         authorize_workspace_role_mutation(actor_org, actor_workspace, seat, seat)?;
         let seat = seat.ok_or(StoreError::NotFound)?;
+        workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
         let previous = match expires_at {
             Some(at) => tables.seat_expiry.insert(key, at),
             None => tables.seat_expiry.remove(&key),
@@ -3314,6 +3325,7 @@ impl Store for InMemoryStore {
 
     async fn create_issue(&self, input: NewIssue) -> Result<Issue, StoreError> {
         let mut tables = self.tables.write();
+        workspace_refusal(&tables.workspaces, &input.org_id, &input.workspace_id)?;
         if let Some(existing) = tables
             .issues
             .values()
@@ -3364,6 +3376,7 @@ impl Store for InMemoryStore {
         if issue.last_operation_id == guard.operation_id {
             return Ok(issue.clone());
         }
+        workspace_refusal(&tables.workspaces, org_id, &issue.workspace_id)?;
         let touched = patch.touched_fields();
         let stamps = tables
             .issue_field_revisions
@@ -3414,6 +3427,14 @@ impl Store for InMemoryStore {
         event: IssueEvent,
     ) -> Result<IssueEvent, StoreError> {
         let mut tables = self.tables.write();
+        if let Some(workspace_id) = tables
+            .issues
+            .get(&event.issue_id)
+            .filter(|issue| issue.org_id == org_id)
+            .map(|issue| issue.workspace_id.clone())
+        {
+            workspace_refusal(&tables.workspaces, org_id, &workspace_id)?;
+        }
         if let Some((_, existing)) = tables
             .events
             .iter()
@@ -3487,6 +3508,7 @@ impl Store for InMemoryStore {
 
     async fn create_plan(&self, input: NewPlan) -> Result<Plan, StoreError> {
         let mut tables = self.tables.write();
+        workspace_refusal(&tables.workspaces, &input.org_id, &input.workspace_id)?;
         if let Some(existing) = tables
             .plans
             .values()
@@ -3555,6 +3577,7 @@ impl Store for InMemoryStore {
         if plan.last_operation_id == guard.operation_id {
             return Ok(plan.clone());
         }
+        workspace_refusal(&tables.workspaces, org_id, &plan.workspace_id)?;
         let touched = patch.touched_fields();
         let stamps = tables
             .plan_field_revisions
@@ -3656,6 +3679,7 @@ impl Store for InMemoryStore {
 
     async fn create_run(&self, input: NewRun) -> Result<Run, StoreError> {
         let mut tables = self.tables.write();
+        workspace_refusal(&tables.workspaces, &input.org_id, &input.workspace_id)?;
         if let Some(existing) = tables
             .runs
             .values()
@@ -3699,6 +3723,7 @@ impl Store for InMemoryStore {
         now: i64,
     ) -> Result<Run, StoreError> {
         let mut tables = self.tables.write();
+        let tables = &mut *tables;
         let run = tables
             .runs
             .get_mut(id)
@@ -3707,6 +3732,7 @@ impl Store for InMemoryStore {
         if run.last_operation_id == guard.operation_id {
             return Ok(run.clone());
         }
+        workspace_refusal(&tables.workspaces, org_id, &run.workspace_id)?;
         if run.revision != guard.base_revision {
             return Err(StoreError::Conflict(
                 serde_json::to_value(run.clone())
@@ -5183,6 +5209,9 @@ impl Store for PgStore {
         // takes, so a concurrent demotion either lands first and refuses this
         // or lands after it and sees the invitation it may then revoke.
         pg_authorize_invitation(&transaction, &invitation, &context.actor_user_id).await?;
+        if let Some(workspace_id) = &invitation.workspace_id {
+            pg_workspace_writable(&transaction, &invitation.org_id, workspace_id).await?;
+        }
         transaction
             .execute(
                 "INSERT INTO organization_invitations \
@@ -5377,6 +5406,10 @@ impl Store for PgStore {
             .map_err(|error| StoreError::Database(error.to_string()))?
             .ok_or(StoreError::InvitationUnavailable)?;
         let invitation = invitation_from_row(&row)?;
+        // F01: an archived or retired workspace admits nobody new.
+        if let Some(workspace_id) = &invitation.workspace_id {
+            pg_workspace_writable(&transaction, &input.org_id, workspace_id).await?;
+        }
 
         let existing = transaction
             .query_opt(
@@ -5983,6 +6016,8 @@ impl Store for PgStore {
         let transaction = self.scoped(&mut client, org_id).await?;
         let old = pg_authorize_workspace_mutation(&transaction, org_id, workspace_id, &context.actor_user_id, user_id, Some(role)).await?
             .map(|role| role.as_str().to_owned());
+        // F01: seats are granted and changed only in an active workspace.
+        pg_workspace_writable(&transaction, org_id, workspace_id).await?;
         transaction
             .execute(
                 "INSERT INTO workspace_memberships \
@@ -6260,7 +6295,7 @@ impl Store for PgStore {
         }
         insert_authorization_audit(
             &transaction,
-            &workspace_audit_event(Some(&workspace), &workspace, "workspace.purged", &workspace_purge_context(now)),
+            &workspace_audit_event(Some(&workspace), &workspace, "workspace.purged", &workspace_purge_context(now, workspace_id)),
         )
         .await?;
         transaction
@@ -6285,6 +6320,7 @@ impl Store for PgStore {
         let seat = pg_authorize_workspace_mutation(&transaction, org_id, workspace_id, &context.actor_user_id, user_id, None)
             .await?
             .ok_or(StoreError::NotFound)?;
+        pg_workspace_writable(&transaction, org_id, workspace_id).await?;
         let previous: Option<i64> = transaction
             .query_one(
                 "SELECT expires_at FROM workspace_memberships WHERE org_id=$1 AND workspace_id=$2 AND user_id=$3",
@@ -6578,6 +6614,7 @@ impl Store for PgStore {
     async fn create_issue(&self, input: NewIssue) -> Result<Issue, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
+        pg_workspace_writable(&transaction, &input.org_id, &input.workspace_id).await?;
         let assignee_kind = input.assignee.as_ref().map(|actor| actor.kind.as_str());
         let assignee_id = input.assignee.as_ref().map(|actor| actor.id.as_str());
         let row = transaction
@@ -6642,6 +6679,7 @@ impl Store for PgStore {
         if existing.last_operation_id == guard.operation_id {
             return Ok(existing);
         }
+        pg_workspace_writable(&transaction, org_id, &existing.workspace_id).await?;
         let touched = patch.touched_fields();
         let mut stamps = read_field_revisions(&transaction, "issues", org_id, id).await?;
         let current = serde_json::to_value(&existing)
@@ -6733,6 +6771,16 @@ impl Store for PgStore {
     ) -> Result<IssueEvent, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, org_id).await?;
+        let issue_workspace = transaction
+            .query_opt(
+                "SELECT workspace_id FROM issues WHERE org_id = $1 AND id = $2",
+                &[&org_id, &event.issue_id],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        if let Some(row) = issue_workspace {
+            pg_workspace_writable(&transaction, org_id, row.get::<_, &str>("workspace_id")).await?;
+        }
         let row = transaction
             .query_one(
                 "INSERT INTO issue_events \
@@ -6854,6 +6902,7 @@ impl Store for PgStore {
     async fn create_plan(&self, input: NewPlan) -> Result<Plan, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
+        pg_workspace_writable(&transaction, &input.org_id, &input.workspace_id).await?;
         let steps: Vec<PlanStep> = input
             .steps
             .iter()
@@ -6956,6 +7005,7 @@ impl Store for PgStore {
             plan.steps = Some(steps);
             return Ok(plan);
         }
+        pg_workspace_writable(&transaction, org_id, &plan.workspace_id).await?;
         let touched = patch.touched_fields();
         let mut stamps = read_field_revisions(&transaction, "plans", org_id, id).await?;
         {
@@ -7112,6 +7162,7 @@ impl Store for PgStore {
     async fn create_run(&self, input: NewRun) -> Result<Run, StoreError> {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
+        pg_workspace_writable(&transaction, &input.org_id, &input.workspace_id).await?;
         let ended_at = ended_at_for(!input.status.is_active(), None, input.now);
         let row = transaction
             .query_one(
@@ -7188,6 +7239,7 @@ impl Store for PgStore {
             run.artifacts = read_run_artifacts(&transaction, org_id, id).await?;
             return Ok(run);
         }
+        pg_workspace_writable(&transaction, org_id, &run.workspace_id).await?;
         if run.revision != guard.base_revision {
             run.artifacts = read_run_artifacts(&transaction, org_id, id).await?;
             return Err(StoreError::Conflict(

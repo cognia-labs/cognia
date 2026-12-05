@@ -297,6 +297,7 @@ impl IntoResponse for CanvasFailure {
                 serde_json::json!({"error":"conflict","authoritative":authoritative}),
             ),
             Self::Store(StoreError::FeatureUnavailable(decision)) => return crate::admission::response(decision),
+            Self::Store(StoreError::Refused(reason)) => return crate::api::refused_response(reason),
             Self::Store(StoreError::Policy(reason)) => (
                 StatusCode::FORBIDDEN,
                 serde_json::json!({"error":"forbidden","reason":reason}),
@@ -1223,10 +1224,15 @@ async fn handle_presence(
 }
 
 async fn send_write_error(state: &AppState, connection: &Connection, outbound: &tokio::sync::mpsc::Sender<CanvasFrame>, error: StoreError) -> bool {
-    let StoreError::FeatureUnavailable(decision) = error else { return false; };
+    let data = match error {
+        StoreError::FeatureUnavailable(decision) => serde_json::json!({"error":"feature_unavailable", "feature":decision.key, "state":decision.state, "reason":decision.reason}),
+        // F01: the workspace was archived or retired under an open editor.
+        StoreError::Refused(reason) => serde_json::json!({"error":reason, "reason":reason}),
+        _ => return false,
+    };
     outbound.send(CanvasFrame {
         kind: "error".into(), session_id: connection.document_id.clone(), participant_id: String::new(),
-        data: serde_json::json!({"error":"feature_unavailable", "feature":decision.key, "state":decision.state, "reason":decision.reason}),
+        data,
         timestamp: (state.now)(),
     }).await.is_ok()
 }
@@ -1277,7 +1283,7 @@ async fn handle_operation(state: &AppState, connection: &Connection, outbound: &
             true
         }
         Err(StoreError::NotFound) => false,
-        Err(error @ StoreError::FeatureUnavailable(_)) => send_write_error(state, connection, outbound, error).await,
+        Err(error @ (StoreError::FeatureUnavailable(_) | StoreError::Refused(_))) => send_write_error(state, connection, outbound, error).await,
         Err(error) => {
             tracing::warn!(error=%error, document=%connection.document_id, "canvas update rejected");
             true

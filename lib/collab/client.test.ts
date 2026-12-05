@@ -1438,6 +1438,40 @@ describe("membership administration (grant routes)", () => {
     expect(JSON.parse(String(seen[1]!.init?.body))).toEqual({ expiresAt: null, reason: "hired" })
   })
 
+  it("creates and changes shared workspaces through the workspace routes (F01)", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      seen.push({ url, init })
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g", userId: ADA, orgId: ORG, expiresAt: 1_000 })
+      }
+      return jsonResponse({
+        id: "proj_2",
+        orgId: ORG,
+        name: "Venus",
+        createdAt: 1,
+        updatedAt: 2,
+        state: "archived",
+        archivedAt: 2,
+      })
+    }
+    const api = client(fetchImpl)
+    const created = await api.createSharedWorkspace(ORG, { id: "proj_2", name: "Venus" })
+    const changed = await api.changeSharedWorkspace(ORG, "proj_2", {
+      state: "archived",
+      reason: "done",
+    })
+    const [create, change] = seen.filter((call) => !call.url.endsWith("/grants"))
+    expect(create!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces`)
+    expect(create!.init?.method).toBe("POST")
+    expect(JSON.parse(String(create!.init?.body))).toEqual({ id: "proj_2", name: "Venus" })
+    expect(change!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj_2`)
+    expect(change!.init?.method).toBe("PATCH")
+    expect(JSON.parse(String(change!.init?.body))).toEqual({ state: "archived", reason: "done" })
+    expect(created.name).toBe("Venus")
+    expect(changed.state).toBe("archived")
+  })
+
   it("reads the org roster from the org members route", async () => {
     const roster = {
       people: [

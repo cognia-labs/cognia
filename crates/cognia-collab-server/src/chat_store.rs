@@ -758,6 +758,46 @@ pub(crate) struct MemoryTables {
     operations: HashMap<(String, String), String>,
 }
 
+/// Drop a shared conversation and everything that hangs off it, as the
+/// `chat_sessions` cascade does: its attachments release their objects
+/// (migration 0021's trigger) at `now`.
+pub(crate) fn memory_drop_session(tables: &mut crate::store::Tables, session_id: &str, now: i64) {
+    let released: Vec<String> = tables
+        .chat.attachments
+        .values()
+        .filter(|(attachment, _)| attachment.session_id == session_id)
+        .filter_map(|(attachment, _)| attachment.object_id.clone())
+        .collect();
+    for object in released {
+        crate::object_layer::memory::delete_object(tables, &object, now);
+    }
+    if let Some(session) = tables.chat.sessions.remove(session_id) {
+        crate::session_files::memory_forget_session(&mut tables.session_files, &session.org_id, session_id);
+    }
+    tables
+        .chat.memberships
+        .retain(|(stored_session, _), _| stored_session != session_id);
+    tables.chat.events.remove(session_id);
+    tables
+        .chat.leases
+        .retain(|_, (lease, _, _, _)| lease.session_id != session_id);
+    tables
+        .chat.invites
+        .retain(|_, (invite, _, _)| invite.session_id != session_id);
+    tables
+        .chat.approvals
+        .retain(|_, (approval, _, _)| approval.session_id != session_id);
+    tables
+        .chat.attachments
+        .retain(|_, (attachment, _)| attachment.session_id != session_id);
+    tables
+        .chat.queue
+        .retain(|_, (item, _, _)| item.session_id != session_id);
+    tables
+        .chat.break_glass
+        .retain(|_, (grant, _, _)| grant.session_id != session_id);
+}
+
 /// The part of accepting an invite both lookups share: the invite is still
 /// usable and, if it names someone, names this caller.
 fn accept_stored_invite(
@@ -1590,39 +1630,7 @@ impl ChatStore for InMemoryChatStore {
         {
             return Err(StoreError::NotFound);
         }
-        // Migration 0021's trigger: a deleted attachment releases its object.
-        let released: Vec<String> = tables
-            .chat.attachments
-            .values()
-            .filter(|(attachment, _)| attachment.session_id == session_id)
-            .filter_map(|(attachment, _)| attachment.object_id.clone())
-            .collect();
-        for object in released {
-            crate::object_layer::memory::delete_object(&mut tables, &object, i64::MIN);
-        }
-        tables.chat.sessions.remove(session_id);
-        tables
-            .chat.memberships
-            .retain(|(stored_session, _), _| stored_session != session_id);
-        tables.chat.events.remove(session_id);
-        tables
-            .chat.leases
-            .retain(|_, (lease, _, _, _)| lease.session_id != session_id);
-        tables
-            .chat.invites
-            .retain(|_, (invite, _, _)| invite.session_id != session_id);
-        tables
-            .chat.approvals
-            .retain(|_, (approval, _, _)| approval.session_id != session_id);
-        tables
-            .chat.attachments
-            .retain(|_, (attachment, _)| attachment.session_id != session_id);
-        tables
-            .chat.queue
-            .retain(|_, (item, _, _)| item.session_id != session_id);
-        tables
-            .chat.break_glass
-            .retain(|_, (grant, _, _)| grant.session_id != session_id);
+        memory_drop_session(&mut tables, session_id, i64::MIN);
         Ok(())
     }
 

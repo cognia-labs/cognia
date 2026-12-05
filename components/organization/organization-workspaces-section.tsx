@@ -1,0 +1,504 @@
+"use client"
+
+/**
+ * Settings → Shared workspaces (F01, ADR-0149 §4).
+ *
+ * The org's owners and admins create a shared workspace, rename it, archive
+ * it (it stays readable; every write is refused), restore it, and retire it
+ * (readable until its grace period ends, then its content is purged). The
+ * server decides each step: the controls follow the lifecycle it publishes
+ * (`workspaceActionsFor`) and a refusal says why. Nothing here stores
+ * workspaces; every change re-reads the list and refreshes the mirror the
+ * switcher and the shared view read.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useFormatter, useTranslations } from "next-intl"
+import { toast } from "sonner"
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  FolderKanbanIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from "lucide-react"
+
+import {
+  SettingsAlert,
+  SettingsCard,
+  SettingsEmptyState,
+  SettingsPageHeader,
+} from "@/components/settings/common/settings-section"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Skeleton } from "@/components/ui/skeleton"
+import {
+  membershipFailureMessage,
+  toMembershipAdminFailure,
+  useMembershipAdmin,
+  type MembershipAdminFailure,
+  type UseMembershipAdminDeps,
+} from "@/hooks/workspace/use-membership-admin"
+import type { CollabWorkspace, CollabWorkspaceState } from "@/lib/collab/client"
+import { sharedWorkspaceStateOf } from "@/lib/collab/shared-workspaces"
+
+/** The server's limit on a workspace name, in characters. */
+export const MAX_SHARED_WORKSPACE_NAME = 120
+
+export type SharedWorkspaceAction = "rename" | "archive" | "retire" | "restore"
+
+/**
+ * What the lifecycle allows from a state: a rename and an archive only while
+ * active, a retire from active or archived, a restore from either before the
+ * purge.
+ */
+export function workspaceActionsFor(state: CollabWorkspaceState): SharedWorkspaceAction[] {
+  switch (state) {
+    case "active":
+      return ["rename", "archive", "retire"]
+    case "archived":
+      return ["restore", "retire"]
+    case "retired":
+      return ["restore"]
+  }
+}
+
+const STATE_ORDER: Record<CollabWorkspaceState, number> = { active: 0, archived: 1, retired: 2 }
+
+/** Active first, then archived, then retired; each by name. */
+export function orderSharedWorkspaces(
+  workspaces: readonly CollabWorkspace[]
+): Array<CollabWorkspace & { state: CollabWorkspaceState }> {
+  return workspaces
+    .map((workspace) => ({ ...workspace, state: sharedWorkspaceStateOf(workspace) }))
+    .sort(
+      (left, right) =>
+        STATE_ORDER[left.state] - STATE_ORDER[right.state] ||
+        left.name.localeCompare(right.name) ||
+        left.id.localeCompare(right.id)
+    )
+}
+
+/** A trimmed name the server takes, or `null`. */
+export function validWorkspaceName(raw: string): string | null {
+  const name = raw.trim()
+  if (!name || [...name].length > MAX_SHARED_WORKSPACE_NAME) return null
+  if (/[\u0000-\u001f\u007f]/.test(name)) return null
+  return name
+}
+
+type ListView =
+  | { status: "idle" | "loading" }
+  | { status: "ready"; workspaces: CollabWorkspace[] }
+  | { status: "error"; failure: MembershipAdminFailure }
+
+type NameDialog = { mode: "create" } | { mode: "rename"; workspace: CollabWorkspace }
+
+const STATE_FOR: Record<Exclude<SharedWorkspaceAction, "rename">, CollabWorkspaceState> = {
+  archive: "archived",
+  retire: "retired",
+  restore: "active",
+}
+
+export interface OrganizationWorkspacesSectionProps {
+  /** Test seam for the admin hook. Production passes nothing. */
+  adminDeps?: UseMembershipAdminDeps
+}
+
+export function OrganizationWorkspacesSection({
+  adminDeps,
+}: OrganizationWorkspacesSectionProps = {}) {
+  const t = useTranslations("organization.workspaces")
+  const tSection = useTranslations("organization.settingsSection.workspaces")
+  const tMembers = useTranslations("workspace.members")
+  const tCommon = useTranslations("common")
+  const format = useFormatter()
+  const admin = useMembershipAdmin(null, adminDeps)
+  const [view, setView] = useState<ListView>({ status: "idle" })
+  const [reload, setReload] = useState(0)
+  const [nameDialog, setNameDialog] = useState<NameDialog | null>(null)
+  const [nameDraft, setNameDraft] = useState("")
+  const [retireTarget, setRetireTarget] = useState<CollabWorkspace | null>(null)
+
+  const contextRef = useRef(admin.context)
+  useEffect(() => {
+    contextRef.current = admin.context
+  })
+  const allowed = admin.status === "ready" && admin.canManageOrg && admin.context !== null
+  const orgId = admin.context?.orgId ?? null
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    const context = contextRef.current
+    if (!context) return
+    setView({ status: "loading" })
+    try {
+      const workspaces = await context.client.listWorkspaces(context.orgId, { signal })
+      if (!signal.aborted) setView({ status: "ready", workspaces })
+    } catch (cause) {
+      if (!signal.aborted) setView({ status: "error", failure: toMembershipAdminFailure(cause) })
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!allowed || !orgId) return
+    const controller = new AbortController()
+    queueMicrotask(() => void load(controller.signal))
+    return () => controller.abort()
+  }, [allowed, orgId, reload, load])
+
+  const workspaces = useMemo(
+    () => (view.status === "ready" ? orderSharedWorkspaces(view.workspaces) : []),
+    [view]
+  )
+
+  const explain = (cause: unknown): string => {
+    const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
+    return tMembers(key, values)
+  }
+  const reread = () => setReload((value) => value + 1)
+
+  const busy = admin.busy
+  const run = async (write: () => Promise<unknown>, success: string): Promise<boolean> => {
+    try {
+      await write()
+      toast.success(success)
+      reread()
+      return true
+    } catch (cause) {
+      toast.error(t("toast.failed"), { description: explain(cause) })
+      return false
+    }
+  }
+
+  const openCreate = () => {
+    setNameDraft("")
+    setNameDialog({ mode: "create" })
+  }
+  const openRename = (workspace: CollabWorkspace) => {
+    setNameDraft(workspace.name)
+    setNameDialog({ mode: "rename", workspace })
+  }
+  const submitName = async () => {
+    const name = validWorkspaceName(nameDraft)
+    if (!nameDialog || !name) return
+    const done =
+      nameDialog.mode === "create"
+        ? await run(
+            () => admin.createSharedWorkspace({ name, reason: t("reason.created") }),
+            t("toast.created", { name })
+          )
+        : await run(
+            () =>
+              admin.changeSharedWorkspace({
+                workspaceId: nameDialog.workspace.id,
+                name,
+                reason: t("reason.renamed"),
+              }),
+            t("toast.renamed", { name })
+          )
+    if (done) setNameDialog(null)
+  }
+  const transition = async (
+    workspace: CollabWorkspace,
+    action: Exclude<SharedWorkspaceAction, "rename">
+  ) => {
+    const done = await run(
+      () =>
+        admin.changeSharedWorkspace({
+          workspaceId: workspace.id,
+          state: STATE_FOR[action],
+          reason: t(`reason.${action}`),
+        }),
+      t(`toast.${action}`, { name: workspace.name })
+    )
+    if (done && action === "retire") setRetireTarget(null)
+  }
+
+  const header = (
+    <SettingsPageHeader
+      icon={<FolderKanbanIcon className="size-4" />}
+      title={tSection("label")}
+      description={tSection("description")}
+      actions={
+        allowed ? (
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={reread}
+              disabled={view.status === "loading"}
+              data-testid="org-workspaces-refresh"
+            >
+              <RefreshCwIcon aria-hidden className="size-3.5" />
+              {t("refresh")}
+            </Button>
+            <Button
+              size="sm"
+              onClick={openCreate}
+              disabled={busy}
+              data-testid="org-workspaces-create"
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+              {t("create")}
+            </Button>
+          </div>
+        ) : null
+      }
+    />
+  )
+
+  if (admin.status === "loading") {
+    return (
+      <div className="flex flex-col gap-4">
+        {header}
+        <Skeleton className="h-24 w-full" data-testid="org-workspaces-loading" />
+      </div>
+    )
+  }
+  if (admin.status === "unavailable") {
+    return (
+      <div className="flex flex-col gap-4" data-testid="org-workspaces-unavailable">
+        {header}
+        <SettingsEmptyState
+          icon={<FolderKanbanIcon />}
+          title={t("unavailableTitle")}
+          description={tMembers(`unavailable.${admin.reason ?? "not-configured"}`)}
+        />
+      </div>
+    )
+  }
+  if (!admin.canManageOrg) {
+    return (
+      <div className="flex flex-col gap-4" data-testid="org-workspaces-not-permitted">
+        {header}
+        <SettingsEmptyState
+          icon={<FolderKanbanIcon />}
+          title={t("notPermittedTitle")}
+          description={t("notPermittedBody")}
+        />
+      </div>
+    )
+  }
+
+  const nameValid = validWorkspaceName(nameDraft) !== null
+  const purgeDate = (workspace: CollabWorkspace) =>
+    workspace.purgeAfter
+      ? format.dateTime(new Date(workspace.purgeAfter), { dateStyle: "medium" })
+      : null
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="org-workspaces">
+      {header}
+      {view.status === "error" ? (
+        <SettingsAlert variant="destructive" title={t("loadFailed")}>
+          {tMembers(
+            membershipFailureMessage(view.failure).key,
+            membershipFailureMessage(view.failure).values
+          )}
+        </SettingsAlert>
+      ) : null}
+      <SettingsCard
+        icon={<FolderKanbanIcon className="size-4" />}
+        title={t("listTitle")}
+        description={
+          view.status === "ready"
+            ? t("listCount", { count: view.workspaces.length })
+            : t("lifecycle")
+        }
+      >
+        {view.status !== "ready" ? (
+          view.status === "error" ? null : (
+            <Skeleton className="h-16 w-full" data-testid="org-workspaces-list-loading" />
+          )
+        ) : workspaces.length === 0 ? (
+          <p className="text-xs text-muted-foreground" data-testid="org-workspaces-empty">
+            {t("empty")}
+          </p>
+        ) : (
+          <ul className="flex flex-col divide-y">
+            {workspaces.map((workspace) => {
+              const actions = workspaceActionsFor(workspace.state)
+              const purge = purgeDate(workspace)
+              return (
+                <li
+                  key={workspace.id}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-sm"
+                  data-testid={`org-workspace-${workspace.id}`}
+                >
+                  <span className="min-w-24 flex-1 truncate font-medium" title={workspace.id}>
+                    {workspace.name || workspace.id}
+                  </span>
+                  <Badge
+                    variant={workspace.state === "active" ? "outline" : "secondary"}
+                    data-testid={`org-workspace-state-${workspace.id}`}
+                  >
+                    {t(`state.${workspace.state}`)}
+                  </Badge>
+                  {workspace.state === "retired" && purge ? (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      data-testid={`org-workspace-purge-${workspace.id}`}
+                    >
+                      {t("purgeOn", { date: purge })}
+                    </span>
+                  ) : null}
+                  {actions.includes("rename") ? (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-7"
+                      disabled={busy}
+                      title={t("action.rename")}
+                      aria-label={t("action.rename")}
+                      onClick={() => openRename(workspace)}
+                      data-testid={`org-workspace-rename-${workspace.id}`}
+                    >
+                      <PencilIcon aria-hidden className="size-3.5" />
+                    </Button>
+                  ) : null}
+                  {actions.includes("archive") ? (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-7"
+                      disabled={busy}
+                      title={t("action.archive")}
+                      aria-label={t("action.archive")}
+                      onClick={() => void transition(workspace, "archive")}
+                      data-testid={`org-workspace-archive-${workspace.id}`}
+                    >
+                      <ArchiveIcon aria-hidden className="size-3.5" />
+                    </Button>
+                  ) : null}
+                  {actions.includes("restore") ? (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-7"
+                      disabled={busy}
+                      title={t("action.restore")}
+                      aria-label={t("action.restore")}
+                      onClick={() => void transition(workspace, "restore")}
+                      data-testid={`org-workspace-restore-${workspace.id}`}
+                    >
+                      <ArchiveRestoreIcon aria-hidden className="size-3.5" />
+                    </Button>
+                  ) : null}
+                  {actions.includes("retire") ? (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-7 text-destructive"
+                      disabled={busy}
+                      title={t("action.retire")}
+                      aria-label={t("action.retire")}
+                      onClick={() => setRetireTarget(workspace)}
+                      data-testid={`org-workspace-retire-${workspace.id}`}
+                    >
+                      <Trash2Icon aria-hidden className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </SettingsCard>
+
+      <Dialog open={nameDialog !== null} onOpenChange={(open) => !open && setNameDialog(null)}>
+        <DialogContent data-testid="org-workspace-name-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {nameDialog?.mode === "rename" ? t("renameTitle") : t("createTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {nameDialog?.mode === "rename" ? t("renameBody") : t("createBody")}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitName()
+            }}
+          >
+            <Label htmlFor="org-workspace-name">{t("nameLabel")}</Label>
+            <Input
+              id="org-workspace-name"
+              value={nameDraft}
+              maxLength={MAX_SHARED_WORKSPACE_NAME}
+              onChange={(event) => setNameDraft(event.target.value)}
+              placeholder={t("namePlaceholder")}
+              data-testid="org-workspace-name-input"
+              autoFocus
+            />
+            <DialogFooter className="mt-2">
+              <Button type="button" variant="outline" onClick={() => setNameDialog(null)}>
+                {tCommon("cancel")}
+              </Button>
+              <Button
+                type="submit"
+                disabled={busy || !nameValid}
+                data-testid="org-workspace-name-submit"
+              >
+                {nameDialog?.mode === "rename" ? t("action.rename") : t("create")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={retireTarget !== null}
+        onOpenChange={(open) => !open && setRetireTarget(null)}
+      >
+        <AlertDialogContent data-testid="org-workspace-retire-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("retireTitle", { name: retireTarget?.name || retireTarget?.id || "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("retireBody")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy}
+              onClick={(event) => {
+                event.preventDefault()
+                if (retireTarget) void transition(retireTarget, "retire")
+              }}
+              data-testid="org-workspace-retire-confirm-action"
+            >
+              {t("action.retire")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
+
+export default OrganizationWorkspacesSection

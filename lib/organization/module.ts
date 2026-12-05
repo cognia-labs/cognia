@@ -6,8 +6,10 @@ import { defineHostModule } from "@/lib/modules/define"
 // every org action hung off a workspace's roster; this module's settings
 // section lists everyone with their org role, every workspace seat and what
 // they own, and changes roles, offboards and hands the org over from there.
-// The writes are the collaboration server's, through the collaboration
-// module's client; nothing here mirrors or stores membership.
+// A second section administers the org's shared workspaces (F01): create,
+// rename, archive (read-only), restore and retire (purged after a grace
+// period). The writes are the collaboration server's, through the
+// collaboration module's client; nothing here mirrors or stores membership.
 export default defineHostModule({
   id: "organization",
   kind: "module",

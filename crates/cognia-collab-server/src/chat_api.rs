@@ -507,6 +507,7 @@ impl IntoResponse for ChatFailure {
                 serde_json::json!({"error":"expired or revoked"}),
             ),
             Self::Store(StoreError::FeatureUnavailable(decision)) => return crate::admission::response(decision),
+            Self::Store(StoreError::Refused(reason)) => return crate::api::refused_response(reason),
             Self::Store(StoreError::Policy(reason)) => (
                 StatusCode::FORBIDDEN,
                 serde_json::json!({"error":"forbidden","reason":reason}),

@@ -515,6 +515,17 @@ describe("membershipFailureMessage", () => {
         reason: "recipient_unverifiable",
       })
     ).toEqual({ key: "errors.recipientUnverifiable" })
+    // F01: each workspace lifecycle refusal has its own sentence.
+    for (const [reason, key] of [
+      ["workspace_archived", "errors.workspaceArchived"],
+      ["workspace_retired", "errors.workspaceRetired"],
+      ["workspace_exists", "errors.workspaceExists"],
+      ["invalid_transition", "errors.invalidTransition"],
+    ] as const) {
+      expect(
+        membershipFailureMessage({ kind: "refused", status: 409, message: reason, reason })
+      ).toEqual({ key })
+    }
     expect(membershipFailureMessage({ kind: "failed", message: "boom" })).toEqual({
       key: "errors.server",
       values: { message: "boom" },

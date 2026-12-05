@@ -644,6 +644,14 @@ pub(crate) struct MemoryFileTables {
     requests: HashMap<String, FileRequest>,
 }
 
+/// What the `chat_sessions` cascade does to a conversation's file sharing,
+/// for the in-memory store.
+pub(crate) fn memory_forget_session(files: &mut MemoryFileTables, org_id: &str, session_id: &str) {
+    files.hosts.remove(&key(org_id, session_id));
+    files.grants.retain(|_, grant| !(grant.org_id == org_id && grant.session_id == session_id));
+    files.requests.retain(|_, request| !(request.org_id == org_id && request.session_id == session_id));
+}
+
 #[derive(Default)]
 pub struct InMemorySessionFileStore {
     tables: Arc<RwLock<crate::store::Tables>>,

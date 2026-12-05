@@ -246,6 +246,10 @@ export async function pullCollabWorkspaces(
       name: workspace.name,
       createdAt: workspace.createdAt,
       updatedAt: workspace.updatedAt,
+      // F01: the lifecycle the shared view and the switcher read; a server
+      // without it sends neither field.
+      ...(workspace.state ? { state: workspace.state } : {}),
+      ...(workspace.purgeAfter !== undefined ? { purgeAfter: workspace.purgeAfter } : {}),
       fetchedAt,
     }))
   await replaceCollabWorkspaces(scope.orgId, rows)

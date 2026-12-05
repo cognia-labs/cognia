@@ -3,6 +3,10 @@
     "people": {
       "label": "People",
       "description": "Everyone in your organization, the workspace seats each holds, and what they own."
+    },
+    "workspaces": {
+      "label": "Shared workspaces",
+      "description": "Create, rename, archive, restore and retire the organization's shared workspaces."
     }
   },
   "people": {
@@ -28,6 +32,53 @@
       "orgRoleChanged": "Organization role changed from the people list",
       "offboarded": "Removed from the organization from the people list",
       "ownershipTransferred": "Ownership transferred from the people list"
+    }
+  },
+  "workspaces": {
+    "refresh": "Refresh",
+    "create": "New workspace",
+    "unavailableTitle": "Shared workspaces are not available",
+    "notPermittedTitle": "Owners and admins only",
+    "notPermittedBody": "Only the organization's owners and admins manage its shared workspaces. Ask one of them if something needs to change.",
+    "loadFailed": "The shared workspaces could not be loaded.",
+    "listTitle": "Workspaces",
+    "listCount": "{count, plural, one {# shared workspace} other {# shared workspaces}}",
+    "lifecycle": "Archived workspaces stay readable and refuse every change. Retired ones stay readable until their content is purged.",
+    "empty": "This organization has no shared workspaces yet.",
+    "state": {
+      "active": "Active",
+      "archived": "Archived (read-only)",
+      "retired": "Retired"
+    },
+    "purgeOn": "Content purged {date}",
+    "action": {
+      "rename": "Rename",
+      "archive": "Archive",
+      "restore": "Restore",
+      "retire": "Retire"
+    },
+    "createTitle": "New shared workspace",
+    "createBody": "Owners and admins reach it at once. Invite people from its members list.",
+    "renameTitle": "Rename workspace",
+    "renameBody": "Everyone who can see the workspace sees the new name.",
+    "nameLabel": "Name",
+    "namePlaceholder": "Workspace name",
+    "retireTitle": "Retire {name}?",
+    "retireBody": "It becomes read-only now. After the grace period its shared conversations, canvases, files, issues, plans, runs, invitations and seats are deleted for good. Restore it before then to keep it.",
+    "reason": {
+      "created": "Shared workspace created from the organization settings",
+      "renamed": "Shared workspace renamed from the organization settings",
+      "archive": "Shared workspace archived from the organization settings",
+      "restore": "Shared workspace restored from the organization settings",
+      "retire": "Shared workspace retired from the organization settings"
+    },
+    "toast": {
+      "created": "Created {name}.",
+      "renamed": "Renamed to {name}.",
+      "archive": "Archived {name}. It is read-only now.",
+      "restore": "Restored {name}.",
+      "retire": "Retired {name}. Its content is purged after the grace period.",
+      "failed": "The workspace could not be changed."
     }
   }
 }

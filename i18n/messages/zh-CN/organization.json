@@ -3,6 +3,10 @@
     "people": {
       "label": "人员",
       "description": "组织中的所有人、每个人持有的工作区席位以及其拥有的内容。"
+    },
+    "workspaces": {
+      "label": "共享工作区",
+      "description": "新建、重命名、归档、恢复和停用组织的共享工作区。"
     }
   },
   "people": {
@@ -28,6 +32,53 @@
       "orgRoleChanged": "从人员列表更改了组织角色",
       "offboarded": "从人员列表移出组织",
       "ownershipTransferred": "从人员列表转让所有权"
+    }
+  },
+  "workspaces": {
+    "refresh": "刷新",
+    "create": "新建工作区",
+    "unavailableTitle": "共享工作区不可用",
+    "notPermittedTitle": "仅限所有者和管理员",
+    "notPermittedBody": "只有组织的所有者和管理员可以管理共享工作区。如需调整，请联系他们。",
+    "loadFailed": "无法加载共享工作区。",
+    "listTitle": "工作区",
+    "listCount": "{count, plural, other {# 个共享工作区}}",
+    "lifecycle": "已归档的工作区仍可查看，但拒绝任何修改。已停用的工作区在内容被清除前仍可查看。",
+    "empty": "这个组织还没有共享工作区。",
+    "state": {
+      "active": "使用中",
+      "archived": "已归档（只读）",
+      "retired": "已停用"
+    },
+    "purgeOn": "内容将于 {date} 清除",
+    "action": {
+      "rename": "重命名",
+      "archive": "归档",
+      "restore": "恢复",
+      "retire": "停用"
+    },
+    "createTitle": "新建共享工作区",
+    "createBody": "所有者和管理员可立即进入。从它的成员列表邀请其他人。",
+    "renameTitle": "重命名工作区",
+    "renameBody": "所有能看到这个工作区的人都会看到新名称。",
+    "nameLabel": "名称",
+    "namePlaceholder": "工作区名称",
+    "retireTitle": "停用 {name}？",
+    "retireBody": "它会立即变为只读。宽限期结束后，其中的共享对话、画布、文件、事项、计划、运行、邀请和席位将被永久删除。在此之前恢复即可保留。",
+    "reason": {
+      "created": "在组织设置中新建共享工作区",
+      "renamed": "在组织设置中重命名共享工作区",
+      "archive": "在组织设置中归档共享工作区",
+      "restore": "在组织设置中恢复共享工作区",
+      "retire": "在组织设置中停用共享工作区"
+    },
+    "toast": {
+      "created": "已新建 {name}。",
+      "renamed": "已重命名为 {name}。",
+      "archive": "已归档 {name}，现在为只读。",
+      "restore": "已恢复 {name}。",
+      "retire": "已停用 {name}，宽限期结束后将清除其内容。",
+      "failed": "无法修改该工作区。"
     }
   }
 }

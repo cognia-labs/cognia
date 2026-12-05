@@ -509,7 +509,11 @@
       "server": "协作服务器返回：{message}",
       "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
       "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
-      "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。"
+      "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
+      "workspaceArchived": "这个工作区已归档，处于只读状态。组织所有者或管理员可以恢复它。",
+      "workspaceRetired": "这个工作区已停用，在内容清除前处于只读状态。组织所有者或管理员可在此之前恢复它。",
+      "workspaceExists": "已存在使用这个 ID 的共享工作区。",
+      "invalidTransition": "已停用的工作区需先恢复，才能归档。"
     },
     "orgRoleAria": "组织角色",
     "orgRole": {

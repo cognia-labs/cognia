@@ -3,11 +3,13 @@
  */
 
 import { listCollabIssues, replaceCollabIssues } from "@/lib/db/collab-issue-mirror"
+import { listCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { sharedWorkspaceStateOf } from "./shared-workspaces"
 
-import { pullCollabIssues, toMirrorRow } from "./sync"
+import { pullCollabIssues, pullCollabWorkspaces, toMirrorRow } from "./sync"
 
-import type { CollabClient, CollabIssue } from "./client"
+import type { CollabClient, CollabIssue, CollabWorkspace } from "./client"
 
 const ORG = "org_acme00000000000000000"
 const ADA = "usr_aaaaaaaaaaaaaaaaaaaaaaaa"
@@ -133,5 +135,42 @@ describe("pullCollabIssues", () => {
     const result = await pullCollabIssues(clientReturning([]), { orgId: ORG }, { now: () => 3 })
     expect(result.count).toBe(0)
     expect(await listCollabIssues({ orgId: ORG })).toEqual([])
+  })
+})
+
+describe("pullCollabWorkspaces", () => {
+  it("mirrors each workspace's lifecycle state where the shared view reads it (F01)", async () => {
+    const workspaces: CollabWorkspace[] = [
+      { id: "proj-a", orgId: ORG, name: "Active", createdAt: 1, updatedAt: 2, state: "active" },
+      {
+        id: "proj-r",
+        orgId: ORG,
+        name: "Retired",
+        createdAt: 1,
+        updatedAt: 3,
+        state: "retired",
+        retiredAt: 3,
+        purgeAfter: 99,
+      },
+      // A server without lifecycle sends no state.
+      { id: "proj-old", orgId: ORG, name: "Old", createdAt: 1, updatedAt: 1 },
+    ]
+    const client = {
+      listWorkspaces: async () => workspaces,
+      listWorkspaceMembers: async () => [],
+    } as unknown as CollabClient
+    await pullCollabWorkspaces(client, { orgId: ORG }, { now: () => 7 })
+
+    const rows = await listCollabWorkspaces(ORG)
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    expect(byId.get("proj-a")).toMatchObject({ state: "active", fetchedAt: 7 })
+    expect(byId.get("proj-r")).toMatchObject({ state: "retired", purgeAfter: 99 })
+    expect(byId.get("proj-old")).not.toHaveProperty("state")
+    expect(byId.get("proj-old")).not.toHaveProperty("purgeAfter")
+    expect(rows.map((row) => [row.id, sharedWorkspaceStateOf(row)]).sort()).toEqual([
+      ["proj-a", "active"],
+      ["proj-old", "active"],
+      ["proj-r", "retired"],
+    ])
   })
 })

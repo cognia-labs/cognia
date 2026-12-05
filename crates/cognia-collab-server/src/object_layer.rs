@@ -484,6 +484,37 @@ pub(crate) mod memory {
 
     /// Delete an object row: usage goes down, its key is queued, and the
     /// attachments pointing at it let go (`ON DELETE SET NULL`).
+    /// F01: what the cascade from a purged workspace does to its objects:
+    /// every object goes (its bytes queued), every unfinished upload's
+    /// backend upload is queued, and the workspace's usage row is dropped.
+    pub(crate) fn purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str, now: i64) {
+        let doomed: Vec<String> = tables
+            .objects
+            .objects
+            .values()
+            .filter(|object| object.org_id == org_id && object.workspace_id == workspace_id)
+            .map(|object| object.id.clone())
+            .collect();
+        for object in doomed {
+            delete_object(tables, &object, now);
+        }
+        let uploads: Vec<ObjectUpload> = tables
+            .objects
+            .uploads
+            .values()
+            .filter(|upload| upload.org_id == org_id && upload.workspace_id == workspace_id)
+            .cloned()
+            .collect();
+        for upload in uploads {
+            tables.objects.uploads.remove(&upload.id);
+            tables.objects.parts.retain(|(upload_id, _), _| *upload_id != upload.id);
+            if matches!(upload.status, UploadStatus::Open | UploadStatus::Completing) {
+                queue_reclaim(&mut tables.objects, &upload.storage_key, Some(&upload.storage_upload_id), now);
+            }
+        }
+        tables.objects.usage.remove(&(org_id.to_owned(), workspace_id.to_owned()));
+    }
+
     pub(crate) fn delete_object(tables: &mut Tables, object_id: &str, now: i64) -> Option<ObjectRecord> {
         let object = tables.objects.objects.remove(object_id)?;
         if object.purpose.counts_toward_quota() {

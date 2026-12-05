@@ -35,4 +35,22 @@ describe("CollabWorkspaceMirrorRow", () => {
     }
     expect(row.id).toBe("proj-1")
   })
+
+  it("carries the lifecycle as optional, unindexed fields (F01)", () => {
+    // Optional: rows from before lifecycle, or from a server without it, have
+    // neither, and `sharedWorkspaceStateOf` reads that as active. Unindexed:
+    // the Dexie schema did not change for them.
+    const retired: CollabWorkspaceMirrorRow = {
+      id: "proj-1",
+      orgId: "org_acme",
+      name: "Mercury",
+      createdAt: 1,
+      updatedAt: 2,
+      state: "retired",
+      purgeAfter: 9,
+      fetchedAt: 3,
+    }
+    expect(retired.state).toBe("retired")
+    expect(retired.purgeAfter).toBe(9)
+  })
 })

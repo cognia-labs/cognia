@@ -30,7 +30,9 @@ import { CollabError } from "@/lib/collab/client"
 import type { RefreshCollabPlaneResult } from "@/lib/collab/refresh"
 import {
   changeOrgRole,
+  changeSharedWorkspace,
   changeWorkspaceRole,
+  createSharedWorkspace,
   inviteToOrg,
   inviteToWorkspace,
   leaveWorkspace,
@@ -41,7 +43,9 @@ import {
   revokeInvitation,
   transferOrgOwnership,
   type ChangeOrgRoleInput,
+  type ChangeSharedWorkspaceInput,
   type ChangeWorkspaceRoleInput,
+  type CreateSharedWorkspaceInput,
   type InviteToOrgInput,
   type InviteToWorkspaceInput,
   type LeaveWorkspaceInput,
@@ -65,6 +69,7 @@ import { UserBindingRegistry } from "@/lib/identity/user-binding"
 import type {
   CollabInvitation,
   CollabInvitationQuery,
+  CollabWorkspace,
   IssuedCollabInvitation,
 } from "@/lib/collab/client"
 import {
@@ -122,6 +127,10 @@ export interface MembershipAdminState {
   changeOrgRole: (input: ChangeOrgRoleInput) => Promise<void>
   offboardFromOrg: (input: OffboardFromOrgInput) => Promise<void>
   transferOwnership: (input: TransferOrgOwnershipInput) => Promise<void>
+  /** Create a shared workspace (F01). The org's owners and admins only. */
+  createSharedWorkspace: (input: CreateSharedWorkspaceInput) => Promise<CollabWorkspace>
+  /** Rename, archive, restore or retire a shared workspace (F01). */
+  changeSharedWorkspace: (input: ChangeSharedWorkspaceInput) => Promise<CollabWorkspace>
   /**
    * One filtered page, read from the server each time: invitations are not
    * mirrored locally. A read is not a write: it neither sets `busy` nor
@@ -199,10 +208,23 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
       if (failure.status === 409 && failure.reason === "recipient_unverifiable") {
         return { key: "errors.recipientUnverifiable" }
       }
+      // F01: the workspace's lifecycle refused the write.
+      if (failure.status === 409 && failure.reason) {
+        const lifecycle = WORKSPACE_LIFECYCLE_REFUSALS[failure.reason]
+        if (lifecycle) return { key: lifecycle }
+      }
       return { key: "errors.server", values: { message: failure.message } }
     case "failed":
       return { key: "errors.server", values: { message: failure.message } }
   }
+}
+
+/** F01: the lifecycle refusals a write can meet, by the server's reason. */
+const WORKSPACE_LIFECYCLE_REFUSALS: Record<string, string> = {
+  workspace_archived: "errors.workspaceArchived",
+  workspace_retired: "errors.workspaceRetired",
+  workspace_exists: "errors.workspaceExists",
+  invalid_transition: "errors.invalidTransition",
 }
 
 /** Which "unavailable" the absence of a context is. */
@@ -411,6 +433,10 @@ export function useMembershipAdmin(
       afterWrite(run((ready) => offboardFromOrg(ready, input, adminDeps))),
     transferOwnership: (input) =>
       afterWrite(run((ready) => transferOrgOwnership(ready, input, adminDeps))),
+    createSharedWorkspace: (input) =>
+      run((ready) => createSharedWorkspace(ready, input, adminDeps)),
+    changeSharedWorkspace: (input) =>
+      run((ready) => changeSharedWorkspace(ready, input, adminDeps)),
     listInvitations: async (query) => {
       if (!context) throw new MembershipAdminError({ kind: "not-available" })
       return listInvitations(context, query)

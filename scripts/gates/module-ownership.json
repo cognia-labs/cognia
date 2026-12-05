@@ -258,7 +258,8 @@
         "lib/collab/refresh.ts",
         "lib/collab/runtime-client.ts",
         "lib/collab/scope-events.ts",
-        "lib/collab/shared-session-access.ts"
+        "lib/collab/shared-session-access.ts",
+        "lib/collab/shared-workspaces.ts"
       ]
     },
     "commands-import": {

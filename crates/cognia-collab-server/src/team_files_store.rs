@@ -941,6 +941,31 @@ fn delete_version(tables: &mut Tables, version_id: &str, now: i64) {
     }
 }
 
+/// F01: what the cascade from a purged workspace does to its team files.
+pub(crate) fn purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str, now: i64) {
+    let in_workspace = |org: &str, workspace: &str| org == org_id && workspace == workspace_id;
+    let entries: Vec<String> = tables
+        .team_files
+        .entries
+        .values()
+        .filter(|entry| in_workspace(&entry.org_id, &entry.workspace_id))
+        .map(|entry| entry.id.clone())
+        .collect();
+    for entry in entries {
+        purge_entry(tables, &entry, now);
+    }
+    let files = &mut tables.team_files;
+    files.folders.retain(|_, folder| !in_workspace(&folder.org_id, &folder.workspace_id));
+    files.grants.retain(|_, grant| !in_workspace(&grant.org_id, &grant.workspace_id));
+    files.access_requests.retain(|_, request| !in_workspace(&request.org_id, &request.workspace_id));
+    files.pins.retain(|_, pin| !in_workspace(&pin.org_id, &pin.workspace_id));
+    files.uploads.retain(|_, upload| !in_workspace(&upload.org_id, &upload.workspace_id));
+    files.settings.retain(|(org, workspace), _| !in_workspace(org, workspace));
+    files.tokens.retain(|_, token| !in_workspace(&token.org_id, &token.workspace_id));
+    files.token_idempotency.retain(|(org, workspace, _, _), _| !in_workspace(org, workspace));
+    files.change_seq.retain(|(org, workspace), _| !in_workspace(org, workspace));
+}
+
 pub(crate) fn purge_entry(tables: &mut Tables, entry_id: &str, now: i64) {
     tables.team_files.entries.remove(entry_id);
     tables

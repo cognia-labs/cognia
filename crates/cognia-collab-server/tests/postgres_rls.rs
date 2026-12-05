@@ -4852,3 +4852,124 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
     admin_task.await.unwrap();
     database.cleanup().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL instance and two database roles"]
+async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
+    use cognia_collab_server::model::{ActorKind, CollabActor, IssuePriority, IssueStatus};
+    use cognia_collab_server::store::{
+        AuthorizationContext, NewIssue, StoreError, WorkspaceChange, WorkspaceState, RETIRE_GRACE_MS,
+    };
+    use cognia_tenant_auth::WorkspaceRole;
+
+    let database = TestDatabase::create().await;
+    let admin_url = database.url.clone();
+    let app_url = TestDatabase::url_for(
+        &std::env::var("COLLAB_RLS_APP_DATABASE_URL")
+            .expect("COLLAB_RLS_APP_DATABASE_URL must name a non-BYPASSRLS application role"),
+        &database.name,
+    );
+    let admin_store = PgStore::connect_admin(&admin_url, 2).await.unwrap();
+    let scope = bootstrap("lifecycle");
+    admin_store.bootstrap_operator(&scope).await.unwrap();
+    // The application role, so migrations 0027 and 0028's finder policies
+    // and the tenant policies are what the sweepers run under.
+    let store = PgStore::connect_with_options(&app_url, 2, PgConnectOptions {
+        migration_database_url: Some(&admin_url),
+        ..PgConnectOptions::default()
+    })
+    .await
+    .unwrap();
+    let org = scope.org_id.as_str();
+    let workspace = scope.workspace_id.as_str();
+    let context = |now: i64| AuthorizationContext {
+        actor_user_id: scope.user_id.clone(),
+        reason: "lifecycle test".into(),
+        request_id: format!("req-{now}"),
+        grant_id: None,
+        source: serde_json::json!({}),
+        now,
+    };
+    let issue = |id: &str| NewIssue {
+        id: id.into(),
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        issue_project_id: "cont-1".into(),
+        title: "Ship it".into(),
+        body: None,
+        status: IssueStatus::Todo,
+        priority: IssuePriority::Medium,
+        board_order: 1.0,
+        assignee: None,
+        created_by: CollabActor::new(ActorKind::Human, scope.user_id.clone(), None).unwrap(),
+        now: 1,
+        operation_id: format!("create-{id}"),
+    };
+
+    // F01 create: the org owner may; a taken id is refused by name.
+    let created = store.create_workspace(org, "proj-new", "New", context(5)).await.unwrap();
+    assert_eq!(created.state, WorkspaceState::Active);
+    assert!(matches!(
+        store.create_workspace(org, "proj-new", "Again", context(6)).await,
+        Err(StoreError::Refused("workspace_exists"))
+    ));
+
+    // F06 seat expiry, found across orgs by the 0027 finder policy.
+    store.set_workspace_member(org, "proj-new", &scope.user_id, WorkspaceRole::Member, context(7)).await.unwrap();
+    store.set_workspace_seat_expiry(org, "proj-new", &scope.user_id, Some(50), context(8)).await.unwrap();
+    assert!(store.lapsed_seats(49, 10).await.unwrap().is_empty());
+    let lapsed = store.lapsed_seats(50, 10).await.unwrap();
+    assert_eq!(lapsed.len(), 1);
+    assert!(store.expire_workspace_seat(&lapsed[0], 50).await.unwrap().is_some());
+    assert_eq!(store.membership(org, &scope.user_id, Some("proj-new")).await.unwrap().workspace_role, None);
+
+    // F01 archive: writes refused by name, under the row's share lock.
+    store
+        .change_workspace(org, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Archived) }, context(10))
+        .await
+        .unwrap();
+    assert!(matches!(store.create_issue(issue("iss-1")).await, Err(StoreError::Refused("workspace_archived"))));
+    assert!(matches!(
+        store
+            .change_workspace(org, workspace, WorkspaceChange { name: Some("Renamed".into()), state: None }, context(11))
+            .await,
+        Err(StoreError::Refused("workspace_archived"))
+    ));
+    let restored = store
+        .change_workspace(
+            org,
+            workspace,
+            WorkspaceChange { name: Some("Renamed".into()), state: Some(WorkspaceState::Active) },
+            context(12),
+        )
+        .await
+        .unwrap();
+    assert_eq!((restored.state, restored.name.as_str(), restored.archived_at), (WorkspaceState::Active, "Renamed", None));
+    store.create_issue(issue("iss-1")).await.unwrap();
+
+    // F01 retire, then purge once the grace passes (0028 finder policy).
+    let retired = store
+        .change_workspace(org, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, context(20))
+        .await
+        .unwrap();
+    let due = 20 + RETIRE_GRACE_MS;
+    assert_eq!(retired.purge_after, Some(due));
+    assert!(store.purgeable_workspaces(due - 1, 10).await.unwrap().is_empty());
+    assert_eq!(store.purgeable_workspaces(due, 10).await.unwrap(), vec![(scope.org_id.clone(), scope.workspace_id.clone())]);
+    let seats = store.purge_workspace(org, workspace, due).await.unwrap().expect("purged");
+    assert_eq!(seats, vec![scope.user_id.clone()]);
+    assert_eq!(store.workspace_state(org, workspace).await.unwrap(), None);
+    assert!(store.get_issue(org, "iss-1").await.unwrap().is_none());
+    assert_eq!(store.workspace_state(org, "proj-new").await.unwrap(), Some(WorkspaceState::Active));
+    assert_eq!(store.purge_workspace(org, workspace, due).await.unwrap(), None);
+    let audit = store.list_authorization_audit(org, 100).await.unwrap();
+    for action in ["workspace.created", "workspace.archived", "workspace.restored", "workspace.renamed", "workspace.retired"] {
+        assert!(audit.iter().any(|event| event.action == action), "{action}");
+    }
+    assert!(audit.iter().any(|event| event.action == "workspace.purged" && event.actor_user_id == "system"));
+    assert!(audit.iter().any(|event| event.action == "workspace.member.expired" && event.actor_user_id == "system"));
+
+    drop(store);
+    drop(admin_store);
+    database.cleanup().await;
+}

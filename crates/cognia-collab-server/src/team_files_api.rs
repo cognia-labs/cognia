@@ -321,6 +321,7 @@ impl IntoResponse for TeamFailure {
             Self::Store(StoreError::FeatureUnavailable(decision)) => {
                 return crate::admission::response(decision)
             }
+            Self::Store(StoreError::Refused(reason)) => return crate::api::refused_response(reason),
             Self::Store(StoreError::Policy(reason)) => {
                 if reason == "unauthorized" {
                     (

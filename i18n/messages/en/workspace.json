@@ -509,7 +509,11 @@
       "server": "The collaboration server answered: {message}",
       "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
       "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
-      "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty."
+      "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
+      "workspaceArchived": "This workspace is archived and read-only. An organization owner or admin can restore it.",
+      "workspaceRetired": "This workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then.",
+      "workspaceExists": "A shared workspace with this id already exists.",
+      "invalidTransition": "A retired workspace is restored before it can be archived."
     },
     "orgRoleAria": "Organization role",
     "orgRole": {

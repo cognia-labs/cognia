@@ -1,0 +1,250 @@
+/** @jest-environment jsdom */
+
+import "fake-indexeddb/auto"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { toast } from "sonner"
+
+import { CollabError, type CollabWorkspace } from "@/lib/collab/client"
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+
+jest.mock("next-intl", () => ({
+  useTranslations: () => {
+    const t = (key: string, values?: Record<string, unknown>) =>
+      values ? `${key}:${Object.values(values).join(",")}` : key
+    t.has = () => true
+    return t
+  },
+  useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
+}))
+
+import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { putOrgMembership } from "@/lib/db/identity"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { __resetOrgCapabilitiesCacheForTesting } from "@/hooks/collab/use-org-capabilities"
+
+import {
+  MAX_SHARED_WORKSPACE_NAME,
+  OrganizationWorkspacesSection,
+  orderSharedWorkspaces,
+  validWorkspaceName,
+  workspaceActionsFor,
+} from "./organization-workspaces-section"
+
+const ORG = "org_acme"
+
+function workspace(overrides: Partial<CollabWorkspace>): CollabWorkspace {
+  return { id: "proj_1", orgId: ORG, name: "Mercury", createdAt: 1, updatedAt: 1, ...overrides }
+}
+
+function list(): CollabWorkspace[] {
+  return [
+    workspace({ id: "proj_r", name: "Apollo", state: "retired", retiredAt: 5, purgeAfter: 9_000 }),
+    workspace({ id: "proj_a", name: "Zeta" }),
+    workspace({ id: "proj_x", name: "Beta", state: "archived", archivedAt: 3 }),
+    // A server without lifecycle sends no state: it reads as active.
+    workspace({ id: "proj_old", name: "Alpha" }),
+  ]
+}
+
+function deps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => null)) {
+  const context: CurrentCollabContext = {
+    localAccountId: getActiveAccountId(),
+    orgId: ORG,
+    userId: "usr_ada",
+    client: client as unknown as CurrentCollabContext["client"],
+  }
+  return {
+    resolveContext: async () => context,
+    registry: { get: async () => ({ userId: "usr_ada", orgId: ORG }) as never },
+    refresh,
+  }
+}
+
+describe("the shared workspace lifecycle helpers", () => {
+  it("offer rename and archive only while active, retire until retired, restore after", () => {
+    expect(workspaceActionsFor("active")).toEqual(["rename", "archive", "retire"])
+    expect(workspaceActionsFor("archived")).toEqual(["restore", "retire"])
+    expect(workspaceActionsFor("retired")).toEqual(["restore"])
+  })
+
+  it("order active, archived, then retired, each by name", () => {
+    expect(orderSharedWorkspaces(list()).map((entry) => [entry.id, entry.state])).toEqual([
+      ["proj_old", "active"],
+      ["proj_a", "active"],
+      ["proj_x", "archived"],
+      ["proj_r", "retired"],
+    ])
+  })
+
+  it("take a trimmed name within the server's limit and without control characters", () => {
+    expect(validWorkspaceName("  Venus ")).toBe("Venus")
+    expect(validWorkspaceName("   ")).toBeNull()
+    expect(validWorkspaceName("x".repeat(MAX_SHARED_WORKSPACE_NAME))).not.toBeNull()
+    expect(validWorkspaceName("x".repeat(MAX_SHARED_WORKSPACE_NAME + 1))).toBeNull()
+    expect(validWorkspaceName("a\u0007b")).toBeNull()
+  })
+})
+
+describe("OrganizationWorkspacesSection", () => {
+  beforeEach(async () => {
+    await getDb().delete()
+    __resetDbForTesting()
+    __resetOrgCapabilitiesCacheForTesting()
+    jest.clearAllMocks()
+  })
+  afterEach(async () => {
+    await getDb().delete()
+    __resetDbForTesting()
+  })
+
+  it("lists the org's workspaces with their state and the actions each state allows", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = { listWorkspaces: jest.fn(async () => list()) }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+
+    await screen.findByTestId("org-workspace-proj_a")
+    expect(client.listWorkspaces).toHaveBeenCalledWith(ORG, expect.objectContaining({}))
+    expect(
+      screen.getAllByTestId(/^org-workspace-proj_[a-z]+$/).map((row) => row.dataset.testid)
+    ).toEqual([
+      "org-workspace-proj_old",
+      "org-workspace-proj_a",
+      "org-workspace-proj_x",
+      "org-workspace-proj_r",
+    ])
+    expect(screen.getByTestId("org-workspace-state-proj_x")).toHaveTextContent("state.archived")
+    expect(screen.getByTestId("org-workspace-purge-proj_r")).toHaveTextContent("purgeOn:date(9000)")
+    // Archived: restore or retire, never rename.
+    const archived = screen.getByTestId("org-workspace-proj_x")
+    expect(within(archived).queryByTestId("org-workspace-rename-proj_x")).not.toBeInTheDocument()
+    expect(within(archived).getByTestId("org-workspace-restore-proj_x")).toBeInTheDocument()
+    expect(within(archived).getByTestId("org-workspace-retire-proj_x")).toBeInTheDocument()
+    // Retired: restore only.
+    expect(screen.queryByTestId("org-workspace-retire-proj_r")).not.toBeInTheDocument()
+    expect(screen.getByTestId("org-workspace-restore-proj_r")).toBeInTheDocument()
+  })
+
+  it("creates a workspace from the dialog, then refreshes and re-reads", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    const client = {
+      listWorkspaces: jest.fn(async () => list()),
+      createSharedWorkspace: jest.fn(async () => workspace({ id: "ws_new", name: "Venus" })),
+    }
+    const refresh = jest.fn(async () => null)
+    render(<OrganizationWorkspacesSection adminDeps={deps(client, refresh)} />)
+
+    fireEvent.click(await screen.findByTestId("org-workspaces-create"))
+    const submit = await screen.findByTestId("org-workspace-name-submit")
+    expect(submit).toBeDisabled()
+    fireEvent.change(screen.getByTestId("org-workspace-name-input"), {
+      target: { value: " Venus " },
+    })
+    fireEvent.click(submit)
+    await waitFor(() =>
+      expect(client.createSharedWorkspace).toHaveBeenCalledWith(ORG, {
+        name: "Venus",
+        reason: "reason.created",
+      })
+    )
+    expect(toast.success).toHaveBeenCalledWith("toast.created:Venus")
+    expect(refresh).toHaveBeenCalled()
+    await waitFor(() => expect(client.listWorkspaces).toHaveBeenCalledTimes(2))
+  })
+
+  it("archives and restores in one click, and renames an active workspace", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listWorkspaces: jest.fn(async () => list()),
+      changeSharedWorkspace: jest.fn(async () => workspace({})),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+
+    fireEvent.click(await screen.findByTestId("org-workspace-archive-proj_a"))
+    await waitFor(() =>
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
+        state: "archived",
+        reason: "reason.archive",
+      })
+    )
+    fireEvent.click(screen.getByTestId("org-workspace-restore-proj_x"))
+    await waitFor(() =>
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_x", {
+        state: "active",
+        reason: "reason.restore",
+      })
+    )
+    fireEvent.click(screen.getByTestId("org-workspace-rename-proj_a"))
+    const input = await screen.findByTestId("org-workspace-name-input")
+    expect(input).toHaveValue("Zeta")
+    fireEvent.change(input, { target: { value: "Zeta Prime" } })
+    fireEvent.click(screen.getByTestId("org-workspace-name-submit"))
+    await waitFor(() =>
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
+        name: "Zeta Prime",
+        reason: "reason.renamed",
+      })
+    )
+  })
+
+  it("retires only after a confirmation that says what the purge deletes", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listWorkspaces: jest.fn(async () => list()),
+      changeSharedWorkspace: jest.fn(async () => workspace({ state: "retired" })),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+
+    fireEvent.click(await screen.findByTestId("org-workspace-retire-proj_a"))
+    expect(await screen.findByTestId("org-workspace-retire-confirm")).toHaveTextContent(
+      "retireBody"
+    )
+    expect(client.changeSharedWorkspace).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("org-workspace-retire-confirm-action"))
+    await waitFor(() =>
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
+        state: "retired",
+        reason: "reason.retire",
+      })
+    )
+    expect(toast.success).toHaveBeenCalledWith("toast.retire:Zeta")
+  })
+
+  it("names the lifecycle refusal when the server turns a change down", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listWorkspaces: jest.fn(async () => list()),
+      changeSharedWorkspace: jest.fn(async () => {
+        throw new CollabError(409, "invalid_transition", "invalid_transition")
+      }),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+
+    fireEvent.click(await screen.findByTestId("org-workspace-archive-proj_a"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("toast.failed", {
+        description: "errors.invalidTransition",
+      })
+    )
+  })
+
+  it("says the page is for owners and admins instead of reading the list", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "member", now: 1 })
+    const client = { listWorkspaces: jest.fn(async () => list()) }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    expect(await screen.findByTestId("org-workspaces-not-permitted")).toBeInTheDocument()
+    expect(client.listWorkspaces).not.toHaveBeenCalled()
+  })
+
+  it("says why when no collaboration server is available", async () => {
+    render(
+      <OrganizationWorkspacesSection
+        adminDeps={{ resolveContext: async () => null, registry: { get: async () => null } }}
+      />
+    )
+    expect(await screen.findByTestId("org-workspaces-unavailable")).toHaveTextContent(
+      "unavailable.not-signed-in"
+    )
+  })
+})

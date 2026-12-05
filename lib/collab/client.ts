@@ -94,6 +94,12 @@ export interface CollabMemberships {
 }
 
 /** A workspace as the plane knows it — ADR-0149 §6. */
+/**
+ * Where a shared workspace stands (F01): `archived` and `retired` stay
+ * readable and refuse every write; a retired one is purged at `purgeAfter`.
+ */
+export type CollabWorkspaceState = "active" | "archived" | "retired"
+
 export interface CollabWorkspace {
   /** The local `projectId`, unchanged. */
   id: string
@@ -101,6 +107,12 @@ export interface CollabWorkspace {
   name: string
   createdAt: number
   updatedAt: number
+  /** F01. A server without workspace lifecycle omits it, which reads as active. */
+  state?: CollabWorkspaceState
+  archivedAt?: number
+  retiredAt?: number
+  /** When a retired workspace's content is purged. */
+  purgeAfter?: number
   /** Included when requested with `?include=teamFiles` (F05). */
   workspaceRole?: WorkspaceRole | null
   /** Included when requested with `?include=teamFiles` (F05). */
@@ -1005,6 +1017,39 @@ export class CollabClient {
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces${query}`,
       options?.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  /**
+   * Create a shared workspace (F01). The org's owners and admins only. `id`
+   * names the local workspace it stands for; without one the server mints it.
+   * A taken id is refused with reason `workspace_exists`.
+   */
+  async createSharedWorkspace(
+    orgId: string,
+    input: { id?: string; name: string; reason?: string }
+  ): Promise<CollabWorkspace> {
+    return this.json<CollabWorkspace>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/workspaces`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    })
+  }
+
+  /**
+   * Rename, archive, restore or retire a shared workspace (F01). The org's
+   * owners and admins only. Refusals carry a reason: `workspace_archived` /
+   * `workspace_retired` (a rename needs an active workspace) and
+   * `invalid_transition` (a retired workspace is restored before archiving).
+   */
+  async changeSharedWorkspace(
+    orgId: string,
+    workspaceId: string,
+    input: { name?: string; state?: CollabWorkspaceState; reason: string }
+  ): Promise<CollabWorkspace> {
+    return this.json<CollabWorkspace>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+      { method: "PATCH", body: JSON.stringify(input) }
     )
   }
 

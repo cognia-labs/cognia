@@ -83,7 +83,10 @@ fn check(policies: Result<&[FeaturePolicy], StoreError>, key: FeatureKey, org: &
 }
 pub(crate) fn memory(tables: &Tables, key: FeatureKey, org: &str, workspace: &str, contract: i32, requirement: Requirement) -> Result<(), StoreError> {
     let policies: Vec<_> = tables.feature_policies.values().cloned().collect();
-    check(Ok(&policies), key, org, workspace, contract, requirement)
+    check(Ok(&policies), key, org, workspace, contract, requirement)?;
+    // F01: an archived or retired workspace takes no new content and no
+    // edits. Recovery (`ContractOnly`) still runs.
+    if matches!(requirement, Requirement::ContractOnly) { Ok(()) } else { crate::store::memory_workspace_writable(tables, org, workspace) }
 }
 pub(crate) fn memory_chat(tables: &Tables, org: &str, session: &str, key: FeatureKey, requirement: Requirement) -> Result<(), StoreError> {
     let session = tables.chat.sessions.get(session).filter(|s| s.org_id == org).ok_or(StoreError::NotFound)?;
@@ -103,9 +106,12 @@ impl PgStore {
         // All deployment features and their transitive prerequisites come
         // from one statement snapshot, taken after the resource-row lock.
         match Self::feature_policies_in(tx).await {
-            Ok(policies) => check(Ok(&policies), key, org, workspace, contract, requirement),
-            Err(error) => check(Err(error), key, org, workspace, contract, requirement),
+            Ok(policies) => check(Ok(&policies), key, org, workspace, contract, requirement)?,
+            Err(error) => check(Err(error), key, org, workspace, contract, requirement)?,
         }
+        // F01: a share lock on the workspace row, so an archive waits for
+        // this write and a write after it sees the new state.
+        crate::store::pg_workspace_writable(tx, org, workspace).await
     }
     pub(crate) async fn admit_chat(&self, tx: &tokio_postgres::Transaction<'_>, org: &str, session: &str, key: FeatureKey, requirement: Requirement) -> Result<(), StoreError> {
         let row = tx.query_opt("SELECT workspace_id, contract_version FROM chat_sessions WHERE org_id=$1 AND id=$2 FOR UPDATE", &[&org, &session]).await.map_err(|e| StoreError::Database(e.to_string()))?.ok_or(StoreError::NotFound)?;
@@ -132,6 +138,23 @@ mod tests {
         scope(Context { client_contract: Some(2), ..Context::default() }, async {
             assert!(matches!(check(Ok(&[]), FeatureKey::SharedChatExecution, "o", "w", 3, Requirement::ContractOnly), Err(StoreError::FeatureUnavailable(d)) if d.key == FeatureKey::SharedChat && d.reason == Some(FeatureReason::ClientContractUnsupported)));
         }).await;
+    }
+    #[test]
+    fn an_archived_or_retired_workspace_refuses_writes_but_not_recovery() {
+        use crate::store::{Workspace, WorkspaceState};
+        let mut tables = Tables::default();
+        for (id, state) in [("w-archived", WorkspaceState::Archived), ("w-retired", WorkspaceState::Retired), ("w-active", WorkspaceState::Active)] {
+            tables.workspaces.insert(("o".into(), id.into()), Workspace {
+                id: id.into(), org_id: "o".into(), name: id.into(), created_at: 0, updated_at: 0, state,
+                archived_at: Some(1), retired_at: (state == WorkspaceState::Retired).then_some(1), purge_after: (state == WorkspaceState::Retired).then_some(2),
+            });
+        }
+        for requirement in [Requirement::New, Requirement::Write] {
+            assert!(matches!(memory(&tables, FeatureKey::SharedChat, "o", "w-archived", 1, requirement), Err(StoreError::Refused("workspace_archived"))));
+            assert!(matches!(memory(&tables, FeatureKey::CanvasCollaboration, "o", "w-retired", 1, requirement), Err(StoreError::Refused("workspace_retired"))));
+            assert!(memory(&tables, FeatureKey::TeamFiles, "o", "w-active", 1, requirement).is_ok());
+        }
+        assert!(memory(&tables, FeatureKey::SharedChat, "o", "w-archived", 1, Requirement::ContractOnly).is_ok());
     }
     use std::{sync::Arc, time::Duration};
     use axum::{body::{Body, to_bytes}, http::Request};

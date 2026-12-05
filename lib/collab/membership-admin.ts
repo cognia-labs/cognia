@@ -25,6 +25,8 @@ import { refreshCollabPlaneQuietly, type RefreshCollabPlaneResult } from "./refr
 import { requestCollabRefresh } from "./refresh-scheduler"
 import type {
   CollabClient,
+  CollabWorkspace,
+  CollabWorkspaceState,
   CollabInvitation,
   CollabInvitationQuery,
   CreateCollabInvitationInput,
@@ -264,6 +266,54 @@ export async function leaveWorkspace(
   await refreshAfter(context, deps)
 }
 
+export interface CreateSharedWorkspaceInput {
+  /** The local workspace it stands for, when there is one (ADR-0149 §1). */
+  id?: string
+  name: string
+  reason?: string
+}
+
+/** F01: create a shared workspace. The org's owners and admins only. */
+export async function createSharedWorkspace(
+  context: CurrentCollabContext,
+  input: CreateSharedWorkspaceInput,
+  deps: MembershipAdminDeps = {}
+): Promise<CollabWorkspace> {
+  const workspace = await context.client.createSharedWorkspace(context.orgId, {
+    ...(input.id ? { id: input.id } : {}),
+    name: input.name,
+    ...(input.reason ? { reason: input.reason } : {}),
+  })
+  await refreshAfter(context, deps)
+  return workspace
+}
+
+export interface ChangeSharedWorkspaceInput {
+  workspaceId: string
+  name?: string
+  state?: CollabWorkspaceState
+  reason: string
+}
+
+/**
+ * F01: rename, archive, restore or retire a shared workspace. Archived and
+ * retired workspaces stay readable and refuse every write; a retired one is
+ * purged once its grace period ends.
+ */
+export async function changeSharedWorkspace(
+  context: CurrentCollabContext,
+  input: ChangeSharedWorkspaceInput,
+  deps: MembershipAdminDeps = {}
+): Promise<CollabWorkspace> {
+  const workspace = await context.client.changeSharedWorkspace(context.orgId, input.workspaceId, {
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.state ? { state: input.state } : {}),
+    reason: input.reason,
+  })
+  await refreshAfter(context, deps)
+  return workspace
+}
+
 /** The client this module needs, for tests that build a bare stub. */
 export type MembershipAdminClient = Pick<
   CollabClient,
@@ -277,4 +327,6 @@ export type MembershipAdminClient = Pick<
   | "setOrgMemberRole"
   | "transferOrgOwnership"
   | "offboardOrgMember"
+  | "createSharedWorkspace"
+  | "changeSharedWorkspace"
 >

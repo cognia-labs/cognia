@@ -835,3 +835,35 @@ audit.
   most one sweep past its end. The roster, the person's own memberships and
   the org roster report the end; the UI shows the link's expiry and the
   seat's end as two dates, and a manager renews a seat from its row.
+- **Shared-workspace lifecycle.** The org's owners and admins create a
+  shared workspace (`POST /v1/orgs/{org}/workspaces`, with the local
+  `projectId` as its id when one exists, otherwise a minted `ws_…`; a taken
+  id is 409 `workspace_exists`) and change it with
+  `PATCH /v1/orgs/{org}/workspaces/{ws}`: rename it, archive it, restore it
+  or retire it. Nobody else may, a workspace maintainer included; the store
+  decides again on the locked org row. A workspace carries `state`
+  (`active`, `archived`, `retired`) and the matching `archivedAt`,
+  `retiredAt`, `purgeAfter`. Archived and retired workspaces stay readable
+  and refuse every write with 409 `workspace_archived` / `workspace_retired`:
+  issues, plans, runs and their events, shared conversations, canvases and
+  team files (through the admission chokepoint, which Postgres backs with a
+  share lock on the workspace row, so an archive waits for writes in flight
+  and every later write sees it), new invitations, redeeming one, and seat
+  grants, role changes and seat ends. Removing a seat, leaving and the seat
+  sweeper still work, and recovery paths run. A rename needs an active
+  workspace; a retired workspace is restored before it can be archived
+  (409 `invalid_transition`). Retiring sets `purgeAfter` 30 days on; a
+  sweeper then purges the workspace in one tenant-scoped transaction under
+  the membership lock (its conversations, canvases, team files with their
+  bytes queued for reclaim, issues, plans, runs, invitations, notifications
+  and seats), records a standing change per seat holder and a
+  `workspace.purged` audit row by `system`, and re-checks the state and the
+  deadline under the row lock, so a restore that wins keeps it. Postgres
+  finds due workspaces across orgs through a read-only policy
+  (`app.workspace_purge_sweep = 'find'`). Each change is audited
+  (`workspace.created`, `.renamed`, `.archived`, `.restored`, `.retired`,
+  filed under resource type `workspace`) and publishes a workspace frame.
+  The directory mirror keeps `state` and `purgeAfter`, which the switcher's
+  "Shared with you" list and the read-only shared view read; Settings →
+  Shared workspaces (the `organization` module's second section) lists the
+  org's workspaces by state and offers the steps each state allows.
