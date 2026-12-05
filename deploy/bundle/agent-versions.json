@@ -73,7 +73,7 @@
     },
     {
       "id": "codex-app-server",
-      "version": "0.157.1",
+      "version": "0.172.0",
       "libc": ["glibc", "musl"],
       "commands": [
         {
