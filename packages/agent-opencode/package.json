@@ -40,8 +40,8 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@opencode-ai/sdk": "^1.18.32",
-    "@opencode/client": "^2.2.7"
+    "@opencode-ai/sdk": "^1.19.6",
+    "@opencode/client": "^2.4.3"
   },
   "engines": {
     "node": ">=20.19.0"

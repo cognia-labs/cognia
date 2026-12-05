@@ -14,7 +14,7 @@
     "@openai/codex": "0.172.0",
     "@qwen-code/qwen-code": "0.24.6",
     "cline": "3.0.73",
-    "opencode-ai": "1.18.32",
+    "opencode-ai": "1.19.6",
     "pi-acp": "0.0.34"
   },
   "overrides": {

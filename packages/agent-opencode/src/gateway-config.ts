@@ -377,7 +377,7 @@ export const opencodeGatewayProfile: GatewayRuntimeProfile = {
     const modelsFor = (v2: boolean) =>
       Object.fromEntries((modelPlan?.models ?? [model]).map((id) => [id, modelEntry(id, v2)]))
     // The bundled ACP executable is OpenCode V1; V2 provider declarations are
-    // explicitly unsupported by its compatibility reader (v1.18.32).
+    // explicitly unsupported by its compatibility reader (seen in v1.18.32).
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify(
       config.protocol !== "opencode-v2"
         ? {

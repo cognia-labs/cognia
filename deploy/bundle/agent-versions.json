@@ -145,7 +145,7 @@
     },
     {
       "id": "opencode",
-      "version": "1.18.32",
+      "version": "1.19.6",
       "libc": ["glibc", "musl"],
       "commands": [
         {
@@ -158,7 +158,7 @@
     },
     {
       "id": "opencode-acp",
-      "version": "1.18.32",
+      "version": "1.19.6",
       "libc": ["glibc", "musl"],
       "commands": [
         {
