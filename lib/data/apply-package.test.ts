@@ -5,7 +5,13 @@
 
 import "fake-indexeddb/auto"
 import { applyBackupPackage } from "./apply-package"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import {
+  captureDatabaseScope,
+  getDb,
+  whenSeeded,
+  __resetDbForTesting,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
 import type { BackupPackageV3, BackupPayloadV3 } from "./types"
 import { buildBackupPackage } from "./build-package"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -580,14 +586,18 @@ describe("settings merge", () => {
         { mirrorToHost: false }
       )
       let active = true
-      const expectedScope = {
+      const captured = captureDatabaseScope()
+      const expectedScope: DatabaseScopeSnapshot = {
+        databaseName: captured.databaseName,
+        databaseEpoch: captured.databaseEpoch,
+        isActive: () => active,
         assertActive() {
           if (!active) throw new Error("account switched during restore")
         },
       }
       const db = getDb()
       const origGet = db.settings.get.bind(db.settings)
-      const spy = jest.spyOn(db.settings, "get").mockImplementationOnce(async (key) => {
+      const spy = jest.spyOn(db.settings, "get").mockImplementationOnce((key) => {
         active = false
         return origGet(key)
       })

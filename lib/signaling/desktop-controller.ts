@@ -260,7 +260,7 @@ export function installDesktopSignalingController(
       })
       const current = provisioner.current()
       if (current.length > 0) {
-        publishProvisionedTurnServers(current, Date.now(), provisioner.expiresAt?.() ?? null)
+        publishProvisionedTurnServers(current, Date.now(), provisioner.expiresAt())
       }
     }
   }

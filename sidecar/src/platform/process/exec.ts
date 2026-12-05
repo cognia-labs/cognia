@@ -157,12 +157,15 @@ export async function spawnInProcessSandbox(
   return spawn(target.command, target.args, {
     ...options,
     cwd: options.cwd ?? context?.cwd,
+    // The root program checks this file too (lib/retrieval/code-search.ts
+    // reaches it) under Next's globals, which declare NODE_ENV required. A
+    // sandboxed child env keeps only allowlisted keys, so it may lack it.
     env: sandboxedProcessEnv(
       options.env ?? process.env,
       context?.scope,
       {},
       await resolveProcessPortEnv(options.cwd)
-    ),
+    ) as NodeJS.ProcessEnv,
   })
 }
 
@@ -262,12 +265,13 @@ async function execFileWithPipedStdio(
     {
       ...options,
       cwd: options.cwd ?? context?.cwd,
+      // NODE_ENV under Next's globals: see spawnInProcessSandbox above.
       env: sandboxedProcessEnv(
         options.env ?? process.env,
         context?.scope,
         {},
         await resolveProcessPortEnv(options.cwd)
-      ),
+      ) as NodeJS.ProcessEnv,
       // Node forwards `stdio` to the spawned child even though ExecFileOptions omits it.
       ...({ stdio: options.stdio ?? ["pipe", "pipe", "pipe"] } as ExecFileOptions),
     },

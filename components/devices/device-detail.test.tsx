@@ -308,6 +308,25 @@ describe("DeviceDetail", () => {
     rerender(<DeviceDetail row={row({ ref: "device:b", label: "Renamed" })} actions={actions} />)
     expect(scroller!.scrollTop).toBe(220)
   })
+
+  /**
+   * A chapter holds per-machine state (a revealed secret, a half-filled form).
+   * Moving to another machine must start every chapter fresh; refreshing the
+   * same machine must not.
+   */
+  it("remounts the chapters for another device and keeps them for the same one", () => {
+    const { rerender } = render(<DeviceDetail row={row()} actions={actions} />)
+    const firstChapter = () => screen.getByTestId("device-detail-chapters").firstElementChild
+    const before = firstChapter()
+    expect(before).not.toBeNull()
+
+    rerender(<DeviceDetail row={row({ ref: "device:b" })} actions={actions} />)
+    const switched = firstChapter()
+    expect(switched).not.toBe(before)
+
+    rerender(<DeviceDetail row={row({ ref: "device:b", label: "Renamed" })} actions={actions} />)
+    expect(firstChapter()).toBe(switched)
+  })
 })
 
 /**

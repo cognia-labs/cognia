@@ -49,7 +49,11 @@ describe("code retrieval domain", () => {
       generation: "gen-1",
       pending: 0,
     })
-    const result = await port.searchRows(scope, undefined, { query: " format ", candidates: 32 })
+    const result = await port.searchRows(scope, undefined, {
+      query: " format ",
+      candidates: 32,
+      topK: 8,
+    })
     expect(searchCodeIndex).toHaveBeenCalledWith(
       { cwd: "/repo/src", sandbox: null, query: "format", limit: 32 },
       undefined
@@ -75,7 +79,7 @@ describe("code retrieval domain", () => {
       status: "unavailable",
       reason: "no SQLite binding",
     })
-    const failure = port.searchRows(scope, undefined, { query: "x", candidates: 20 })
+    const failure = port.searchRows(scope, undefined, { query: "x", candidates: 20, topK: 5 })
     await expect(failure).rejects.toBeInstanceOf(RetrievalDomainUnavailableError)
     await expect(failure).rejects.toThrow("no SQLite binding")
   })
@@ -123,7 +127,11 @@ describe("code retrieval tools", () => {
       generation: "g",
       pending: 0,
     })
-    const { rows } = await port.searchRows(scope, undefined, { query: "format", candidates: 5 })
+    const { rows } = await port.searchRows(scope, undefined, {
+      query: "format",
+      candidates: 5,
+      topK: 5,
+    })
     const described = await tools.describe(
       rows.map((row) => ({ row, score: 1 })),
       scope

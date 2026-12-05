@@ -317,7 +317,7 @@ export function DeviceDetail({
             so it draws no rule of its own. */}
         <div className="flex flex-col divide-y" data-testid="device-detail-chapters">
           {plan.sections.map((section) => (
-            <div key={`${row.id}:${section.id}`} className={CHAPTER}>
+            <div key={`${row.ref}:${section.id}`} className={CHAPTER}>
               <PlannedSection id={section.id} row={row} actions={actions} />
             </div>
           ))}

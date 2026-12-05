@@ -29,6 +29,10 @@ import {
   sleepDeviceForWan,
   wakeDeviceForWan,
 } from "./wan-wake-overrides"
+import {
+  getProvisionedTurnSnapshot,
+  resetProvisionedTurnServersForTests,
+} from "./provisioned-turn-state"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 const mockCall = localTransport.call as jest.Mock
@@ -318,11 +322,15 @@ describe("buildSignalingConfigPatch", () => {
 })
 
 describe("installDesktopSignalingController — TURN provisioner", () => {
-  beforeEach(() => mockCall.mockClear())
+  beforeEach(() => {
+    mockCall.mockClear()
+    resetProvisionedTurnServersForTests()
+  })
 
   it("starts a provisioner, pushes a configure patch with the merged provider servers, and stops on uninstall", async () => {
     const stop = jest.fn()
     let startCount = 0
+    const expiresAt = Date.now() + 60_000
     const uninstall = installDesktopSignalingController({
       isTauriOverride: true,
       // Keeps the read off Dexie, which has no database in the node project.
@@ -334,12 +342,19 @@ describe("installDesktopSignalingController — TURN provisioner", () => {
         }),
       startTurnProvisionerOverride: () => {
         startCount++
-        return { current: () => [{ urls: "turn:prov" }], stop }
+        return { current: () => [{ urls: "turn:prov" }], expiresAt: () => expiresAt, stop }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
 
     expect(startCount).toBe(1)
+    // Servers the provisioner already holds are mirrored with their expiry,
+    // so a paired client drops them once they lapse (F26).
+    expect(getProvisionedTurnSnapshot()).toMatchObject({
+      servers: [{ urls: "turn:prov" }],
+      expiresAt,
+      expired: false,
+    })
     const configureCalls = mockCall.mock.calls.filter(
       (c) => c[0] === "companion_signaling_configure"
     )
@@ -368,7 +383,7 @@ describe("installDesktopSignalingController — TURN provisioner", () => {
         }),
       startTurnProvisionerOverride: ({ onRefresh }) => {
         refresh = onRefresh
-        return { current: () => [], stop: () => {} }
+        return { current: () => [], expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -411,7 +426,7 @@ describe("installDesktopSignalingController — TURN provisioner", () => {
         }),
       startTurnProvisionerOverride: ({ onRefresh }) => {
         refresh = onRefresh
-        return { current: () => [], stop: () => {} }
+        return { current: () => [], expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -441,7 +456,7 @@ describe("installDesktopSignalingController — TURN provisioner", () => {
       getSettingsOverride: async () => settings({ webrtcEnabled: true }),
       startTurnProvisionerOverride: () => {
         startCount++
-        return { current: () => [], stop: () => {} }
+        return { current: () => [], expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))

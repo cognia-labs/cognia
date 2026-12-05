@@ -335,7 +335,7 @@ describe("installCompanionSignalingController — TURN provisioner", () => {
       nowOverride: () => 0,
       startTurnProvisionerOverride: () => {
         startCount++
-        return { current: () => [{ urls: "turn:prov" }], stop }
+        return { current: () => [{ urls: "turn:prov" }], expiresAt: () => null, stop }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -366,7 +366,7 @@ describe("installCompanionSignalingController — TURN provisioner", () => {
       nowOverride: () => 0,
       startTurnProvisionerOverride: () => {
         startCount++
-        return { current: () => [], stop: () => {} }
+        return { current: () => [], expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -712,7 +712,7 @@ describe("installCompanionSignalingController — resilience", () => {
       nowOverride: () => 0,
       startTurnProvisionerOverride: (opts) => {
         onRefresh = opts.onRefresh
-        return { current: () => servers, stop: () => {} }
+        return { current: () => servers, expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -752,7 +752,7 @@ describe("installCompanionSignalingController — resilience", () => {
       nowOverride: () => 0,
       startTurnProvisionerOverride: (opts) => {
         onRefresh = opts.onRefresh
-        return { current: () => [{ urls: "turn:prov" }], stop: () => {} }
+        return { current: () => [{ urls: "turn:prov" }], expiresAt: () => null, stop: () => {} }
       },
     })
     await new Promise((r) => setTimeout(r, 10))

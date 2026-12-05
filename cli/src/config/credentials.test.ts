@@ -16,7 +16,6 @@ import {
 } from "./credentials"
 import fs from "node:fs"
 import os from "node:os"
-import path from "node:path"
 import { credentialsPath } from "./load"
 
 const HOME = "/home/u/.cognia"

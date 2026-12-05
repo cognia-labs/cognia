@@ -94,7 +94,9 @@ function untrustedDecision(): StartupDecision {
 }
 
 /** Read this start's decision from the environment; `null` when it has none. */
-export function readBrainStartup(env: NodeJS.ProcessEnv): BrainStartup | null {
+export function readBrainStartup(
+  env: Readonly<Record<string, string | undefined>>
+): BrainStartup | null {
   const raw = env[STARTUP_DECISION_ENV]
   if (raw === undefined || raw === "") return null
   const recoveryDir = env[RECOVERY_DIR_ENV] || null

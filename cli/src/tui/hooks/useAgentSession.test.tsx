@@ -17,7 +17,7 @@ import {
 import type { HookRunner } from "../runtime/hook-runner"
 import type { TuiAction } from "../state/types"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
-import { realCheckpointFs } from "../runtime/checkpoint-store"
+import { realCheckpointFs, type CheckpointRestoreReport } from "../runtime/checkpoint-store"
 import type {
   AgentEventEnvelope,
   ResolvedAgentExecutionSpec,
@@ -157,7 +157,11 @@ function harness(
   const controlSession = jest.fn(async () => ({}))
   // Inject a fake checkpoint capture so tests never touch the real on-disk store.
   const restore = jest.fn()
-  const restoreVerified = jest.fn(() => ({ restored: [] as string[], conflicts: [], skipped: [] }))
+  const restoreVerified = jest.fn((): CheckpointRestoreReport => ({
+    restored: [],
+    conflicts: [],
+    skipped: [],
+  }))
   const checkpoints = [
     { seq: 1, label: "first prompt", ts: 1, cellCount: 1, files: [{ absPath: "/a" }] },
   ]

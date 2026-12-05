@@ -370,7 +370,7 @@ describe("searchRetrieval — corrective filter", () => {
 })
 
 describe("searchRetrieval — member-ranked domains (D33)", () => {
-  const memoryScope = { workflowRunId: "run-1" }
+  const memoryScope = { workflowRunId: "run-1", executionRunId: "execution:workflow:run-1" }
 
   it("keeps a member's own order and scores when it is searched alone", async () => {
     ranking.set("memory", [])

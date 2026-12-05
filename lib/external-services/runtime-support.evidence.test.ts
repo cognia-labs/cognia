@@ -356,6 +356,7 @@ async function callbackProbe(profile: PluginRuntimeProfile): Promise<RuntimeSupp
       redeemPair: jest.fn(),
       openShareView: jest.fn(),
       openWorkflowRun: jest.fn(),
+      openInvite: jest.fn(),
     })
   expect((await waiter.promise).callback.code).toBe("accepted")
   expect(await acceptCallback({ state: attempt.state, code: "replay" }, "deep-link")).toBe(false)

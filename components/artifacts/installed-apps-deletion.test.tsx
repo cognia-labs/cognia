@@ -50,8 +50,8 @@ function fakePort(installs: InstalledArtifactRef[]): FakePort {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    findInstalls: jest.fn(async () => port.installs),
-    uninstallForDeletion: jest.fn(async () => undefined),
+    findInstalls: jest.fn(async (_query: unknown) => port.installs),
+    uninstallForDeletion: jest.fn(async (_installIds: readonly string[]) => undefined),
     confirmAgentDeletion: jest.fn(),
     requestPublish: jest.fn(),
     emit: () => listeners.forEach((listener) => listener()),
