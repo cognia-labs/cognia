@@ -6,6 +6,7 @@ import {
   createClaudeProcessTracker,
   nestedNamespaceRequested,
   requestNestedNamespaceConsent,
+  requiresClaudeCliVersionFloor,
   unattendedRetryPolicy,
 } from "./runtime-policy.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
@@ -390,4 +391,70 @@ test("throwing cleanup callbacks cannot escape cancellation or a deadline", asyn
     await assert.rejects(next, byDeadline ? /deadline/ : /cancelled/)
     assert.doesNotThrow(() => guarded.finish())
   }
+})
+
+test("requiresClaudeCliVersionFloor probes only an unpinned executable, for skill hooks and stdin MCP servers", () => {
+  const external = { pathToClaudeCodeExecutable: "/opt/claude/bin/claude" }
+  const skillHooks = { PreSkillShellCommand: [{ hooks: [async () => ({})] }] }
+  const stdio = { ext: { command: "node", args: ["srv.js"] } }
+  assert.equal(requiresClaudeCliVersionFloor(external), false)
+  assert.equal(
+    requiresClaudeCliVersionFloor({
+      ...external,
+      mcpServers: { builtin: { type: "sdk", name: "builtin", instance: {} as never } },
+    }),
+    false
+  )
+  assert.equal(
+    requiresClaudeCliVersionFloor({ ...external, mcpServers: stdio, mcpServersDelivery: "argv" }),
+    false
+  )
+  assert.equal(requiresClaudeCliVersionFloor({ ...external, mcpServers: stdio }), true)
+  assert.equal(
+    requiresClaudeCliVersionFloor({
+      ...external,
+      mcpServers: { remote: { type: "http", url: "https://example.test/mcp" } },
+      mcpServersDelivery: "initialize",
+    }),
+    true
+  )
+  assert.equal(requiresClaudeCliVersionFloor({ ...external, hooks: skillHooks }), true)
+  // The SDK's own binary is pinned above the floor: nothing to probe.
+  assert.equal(requiresClaudeCliVersionFloor({ mcpServers: stdio, hooks: skillHooks }), false)
+})
+
+test("abortOnInterrupt: false forwards live interrupts without closing the query", async () => {
+  let interrupted = 0
+  let closed = 0
+  let finish!: () => void
+  const running = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const guarded = createProtectedClaudeQuery({
+    abortOnInterrupt: false,
+    create() {
+      return {
+        async *[Symbol.asyncIterator]() {
+          await running
+          yield { type: "result" }
+        },
+        interrupt() {
+          interrupted++
+        },
+        close() {
+          closed++
+          finish()
+        },
+      }
+    },
+  })
+  const next = guarded.q[Symbol.asyncIterator]().next()
+  await flush()
+  await guarded.q.interrupt()
+  assert.equal(interrupted, 1)
+  assert.equal(closed, 0)
+  finish()
+  assert.deepEqual((await next).value, { type: "result" })
+  guarded.finish()
+  assert.equal(closed, 1)
 })

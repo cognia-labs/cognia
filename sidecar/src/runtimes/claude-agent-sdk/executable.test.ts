@@ -67,6 +67,12 @@ test("runtime policy compatibility refuses older, prerelease and unproven CLI ve
   }
 })
 
+test("the SDK's own pinned Claude Code meets the floor, so a source runtime never probes", async () => {
+  // Without pathToClaudeCodeExecutable the check reads the installed SDK's
+  // claudeCodeVersion; requiresClaudeCliVersionFloor relies on this passing.
+  await ensureClaudeRuntimePolicyCompatibility({}, new AbortController().signal)
+})
+
 test("resolves standalone Claude by environment, then adjacent, then PATH precedence", () => {
   const existing = new Set(["/dist/claude", "/configured/claude", "/usr/local/bin/claude"])
   const options = {

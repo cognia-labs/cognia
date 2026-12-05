@@ -205,20 +205,125 @@ test("retry policy becomes managed env and abortController, never an SDK option 
   assert.ok(captured.options()!.abortController)
 })
 
+/**
+ * Run `body` as a compiled host whose Claude Code comes from
+ * `COGNIA_CLAUDE_EXECUTABLE`, an executable the SDK did not pin. The path is
+ * never run: the tests stub the version probe.
+ */
+async function withExternalClaude(body: () => Promise<void>) {
+  const compiled = globalThis.__COGNIA_COMPILED_HOST__
+  const configured = process.env.COGNIA_CLAUDE_EXECUTABLE
+  globalThis.__COGNIA_COMPILED_HOST__ = true
+  process.env.COGNIA_CLAUDE_EXECUTABLE = process.execPath
+  try {
+    await body()
+  } finally {
+    globalThis.__COGNIA_COMPILED_HOST__ = compiled
+    if (configured === undefined) delete process.env.COGNIA_CLAUDE_EXECUTABLE
+    else process.env.COGNIA_CLAUDE_EXECUTABLE = configured
+  }
+}
+
+const skillShellHooks: SendOptions["hooks"] = {
+  PreSkillShellCommand: [{ hooks: [{ type: "command", command: "true" }] }],
+}
+const stdioMcpServers: SendOptions["mcpServers"] = {
+  external: { command: "node", args: ["server.js"] },
+}
+
 test("an incompatible actual CLI cannot start a policy invocation", async () => {
-  const captured = capture(
+  const cases: SendOptions[] = [
     { claudeAgentSdk: { version: 1, unattendedRetry: { maxWaitMs: 60000 } } },
+    { toolSurface: "full", hooks: skillShellHooks },
+    {
+      toolSurface: "full",
+      mcpServers: stdioMcpServers,
+      claudeAgentSdk: { version: 1, prewarm: { enabled: true } },
+    },
+  ]
+  await withExternalClaude(async () => {
+    for (const sendOptions of cases) {
+      const captured = capture(sendOptions, {
+        ensurePolicyCompatibility: async () => {
+          throw new Error("Claude Code >=2.1.332 is required (found 2.1.331)")
+        },
+      })
+      await flush()
+      assert.deepEqual(captured.stats(), { spawned: 0, claimed: 0, warmed: 0 })
+      assert.match(
+        String(captured.frames.find((frame) => frame.type === "session_ended")!.error),
+        /2.1.331/
+      )
+    }
+  })
+})
+
+test("the SDK's own pinned CLI needs no version probe and keeps its prewarm", async () => {
+  let probed = 0
+  const captured = capture(
+    {
+      toolSurface: "full",
+      hooks: skillShellHooks,
+      mcpServers: stdioMcpServers,
+      claudeAgentSdk: { version: 1, prewarm: { enabled: true } },
+    },
     {
       ensurePolicyCompatibility: async () => {
-        throw new Error("Claude Code >=2.1.332 is required (found 2.1.331)")
+        probed++
       },
     }
   )
   await flush()
-  assert.equal(captured.stats().spawned, 0)
-  assert.match(
-    String(captured.frames.find((frame) => frame.type === "session_ended")!.error),
-    /2.1.331/
+  assert.equal(probed, 0)
+  assert.equal(captured.options()!.pathToClaudeCodeExecutable, undefined)
+  // A warm subprocess was asked for; the pool had none, so it spawned cold.
+  assert.deepEqual(captured.stats(), { spawned: 1, claimed: 1, warmed: 1 })
+})
+
+test("a version-checked ordinary session preserves live multi-turn interrupt semantics", async () => {
+  let interrupted = 0
+  let closed = 0
+  let probed = 0
+  let finish!: () => void
+  const running = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  let captured!: ReturnType<typeof capture>
+  await withExternalClaude(async () => {
+    captured = capture(
+      { toolSurface: "full", hooks: skillShellHooks },
+      {
+        ensurePolicyCompatibility: async () => {
+          probed++
+        },
+        query() {
+          return {
+            async *[Symbol.asyncIterator]() {
+              await running
+              yield { type: "result", subtype: "success" }
+            },
+            interrupt() {
+              interrupted++
+            },
+            close() {
+              closed++
+              finish()
+            },
+          }
+        },
+      }
+    )
+    await flush()
+  })
+  assert.equal(probed, 1)
+  await captured.session.q.interrupt()
+  assert.equal(interrupted, 1)
+  assert.equal(closed, 0)
+  finish()
+  await flush()
+  assert.equal(
+    captured.frames.some((frame) => frame.type === "session_ended"),
+    true
   )
 })
 

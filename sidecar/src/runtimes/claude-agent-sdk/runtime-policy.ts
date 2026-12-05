@@ -102,6 +102,28 @@ export function nestedNamespaceRequested(sendOptions: SendOptions, platform = pr
   return true
 }
 
+/**
+ * True when the SDK will run a Claude Code executable that was not pinned with
+ * it (a compiled host's `COGNIA_CLAUDE_EXECUTABLE`, adjacent or PATH `claude`)
+ * and the options rely on what an older one silently skips: external MCP
+ * servers sent over stdin (2.1.326+) or `PreSkillShellCommand` guard hooks
+ * (2.1.332+). Without `pathToClaudeCodeExecutable` the SDK runs its own
+ * platform binary at its `claudeCodeVersion`, which is above the floor
+ * (`executable.test.ts` pins that), so such a session needs no probe and keeps
+ * its prewarm.
+ */
+export function requiresClaudeCliVersionFloor(options: Options) {
+  if (!options.pathToClaudeCodeExecutable) return false
+  if ((options.hooks?.PreSkillShellCommand?.length ?? 0) > 0) return true
+  if (options.mcpServersDelivery !== "argv") {
+    return Object.values(options.mcpServers ?? {}).some(
+      (server) =>
+        server != null && server.type !== "sdk" && !("instance" in server && server.instance)
+    )
+  }
+  return false
+}
+
 export async function requestNestedNamespaceConsent({
   pendingApprovals,
   sessionId,
@@ -157,11 +179,13 @@ export function createProtectedClaudeQuery({
   beforeStart,
   maxWaitMs,
   onAbort,
+  abortOnInterrupt = true,
 }: {
   create(controller: AbortController): RuntimeQuery | Promise<RuntimeQuery>
   beforeStart?(signal: AbortSignal): Promise<void>
   maxWaitMs?: number
   onAbort?(reason: string): void
+  abortOnInterrupt?: boolean
 }) {
   const controller = new AbortController()
   let raw: RuntimeQuery | undefined
@@ -220,6 +244,7 @@ export function createProtectedClaudeQuery({
     }))
   const target: RuntimeQuery = {
     interrupt() {
+      if (raw && !abortOnInterrupt) return raw.interrupt()
       stop("Claude invocation cancelled")
       // Local abort and close happen before any control RPC, whose promise may
       // never settle while Claude Code waits for a subscription usage reset.

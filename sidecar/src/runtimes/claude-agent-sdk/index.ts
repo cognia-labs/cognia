@@ -46,6 +46,7 @@ import {
   createClaudeProcessTracker,
   nestedNamespaceRequested,
   requestNestedNamespaceConsent,
+  requiresClaudeCliVersionFloor,
   unattendedRetryPolicy,
 } from "./runtime-policy.ts"
 export { enforceAnthropicToolSurface } from "./tool-surface.ts"
@@ -148,7 +149,8 @@ export function dispatchAnthropic(
   // matches — `warmFingerprint` is what decides that, and it declines rather
   // than guesses. A miss is an ordinary cold spawn.
   const pool = runtime.pool ?? warmPool({ log })
-  const protectedInvocation = namespaceRequested || retryPolicy !== undefined
+  const policyInvocation = namespaceRequested || retryPolicy !== undefined
+  const protectedInvocation = policyInvocation || requiresClaudeCliVersionFloor(options)
   let drainRuntimePending = (_reason: string) => {}
   const prewarmEnabled =
     !protectedInvocation && sendOptions.claudeAgentSdk?.prewarm?.enabled === true
@@ -186,13 +188,14 @@ export function dispatchAnthropic(
               })
           : undefined,
         maxWaitMs: retryPolicy?.maxWaitMs,
+        abortOnInterrupt: policyInvocation,
         create: async (controller) => {
           await (runtime.ensurePolicyCompatibility ?? ensureClaudeRuntimePolicyCompatibility)(
             options,
             controller.signal
           )
           if (controller.signal.aborted) throw controller.signal.reason
-          options.abortController = controller
+          if (policyInvocation) options.abortController = controller
           return spawnQuery()
         },
         onAbort: (reason) => {
