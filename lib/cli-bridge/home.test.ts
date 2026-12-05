@@ -6,7 +6,7 @@
  *   - writeCliHomeFile forwards the camelCase args to the Rust command.
  */
 
-import { resolveCliHome, writeCliHomeFile } from "./home"
+import { isCliHomeFileChanged, resolveCliHome, writeCliHomeFile } from "./home"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
@@ -61,8 +61,28 @@ describe("writeCliHomeFile", () => {
     })
   })
 
+  it("passes what the caller read as the checked write's expectation", async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await writeCliHomeFile("credentials.json", "{}", true, { content: null })
+    expect(invoke).toHaveBeenCalledWith("write_cli_home_file", {
+      fileName: "credentials.json",
+      content: "{}",
+      secret: true,
+      expected: { content: null },
+    })
+  })
+
   it("propagates a write failure", async () => {
     invoke.mockRejectedValueOnce(new Error("disk full"))
     await expect(writeCliHomeFile("config.json", "{}", false)).rejects.toThrow("disk full")
+  })
+})
+
+describe("isCliHomeFileChanged", () => {
+  it("recognises the Rust refusal whether Tauri rejects with a string or an Error", () => {
+    expect(isCliHomeFileChanged("cli_home_file_changed: credentials.json changed")).toBe(true)
+    expect(isCliHomeFileChanged(new Error("cli_home_file_changed: x"))).toBe(true)
+    expect(isCliHomeFileChanged("read /x: Permission denied")).toBe(false)
+    expect(isCliHomeFileChanged(undefined)).toBe(false)
   })
 })

@@ -39,14 +39,15 @@ serde_json.workspace = true
 toml_edit = { workspace = true, features = ["serde"] }
 # Per-OS home/config/data roots for the vendor path table.
 dirs.workspace = true
+# `cli_home`: atomic tempfile writes into the CLI home and the CLI-compatible
+# lock token.
+tempfile.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 # `commands.rs` only, behind `tauri-host`: the command attribute stays
 # co-located with its fns (the macro requires it), and the app's
 # `generate_handler!` references them as `agents::commands::…` through the
 # crate alias.
 tauri = { workspace = true, optional = true, features = ["macos-private-api", "macos-proxy", "tray-icon", "image-png", "unstable"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

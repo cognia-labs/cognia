@@ -32,15 +32,44 @@ export async function resolveCliHome(): Promise<string | null> {
 }
 
 /**
+ * What a caller read before it merged: the file's text, or `null` when it read
+ * no file (absent, or the read failed).
+ */
+export interface CliHomeFileExpectation {
+  content: string | null
+}
+
+/**
+ * Error prefix the Rust side uses when a checked write found the file changed
+ * since it was read (`CLI_HOME_FILE_CHANGED` in `crates/cognia-agents/src/cli_home.rs`).
+ */
+export const CLI_HOME_FILE_CHANGED = "cli_home_file_changed"
+
+/** Whether a write was refused because the file changed since it was read. */
+export function isCliHomeFileChanged(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.startsWith(CLI_HOME_FILE_CHANGED)
+}
+
+/**
  * Write `content` to `<cli-home>/<fileName>`, creating the home dir if absent.
  * `fileName` must be a bare filename (the Rust side rejects separators / `..`).
  * When `secret` is true the file is given owner-only (0600) perms on unix —
- * use it for `credentials.json`. Throws on failure so callers can report it.
+ * use it for `credentials.json`. With `expected`, the write happens under the
+ * file's lock only while the file is still what was read; otherwise it is
+ * refused (see {@link isCliHomeFileChanged}). Throws on failure so callers can
+ * report it.
  */
 export async function writeCliHomeFile(
   fileName: string,
   content: string,
-  secret: boolean
+  secret: boolean,
+  expected?: CliHomeFileExpectation
 ): Promise<void> {
-  await invoke("write_cli_home_file", { fileName, content, secret })
+  await invoke("write_cli_home_file", {
+    fileName,
+    content,
+    secret,
+    ...(expected ? { expected } : {}),
+  })
 }

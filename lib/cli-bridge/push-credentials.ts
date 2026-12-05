@@ -24,7 +24,12 @@ import {
   type CodexVaultCredential,
 } from "@/lib/subscription/codex/chat-bridge"
 
-import { resolveCliHome, writeCliHomeFile } from "./home"
+import {
+  isCliHomeFileChanged,
+  resolveCliHome,
+  writeCliHomeFile,
+  type CliHomeFileExpectation,
+} from "./home"
 
 export const CREDENTIALS_FILE_NAME = "credentials.json"
 export const MANAGED_PROVIDERS_FILE_NAME = "desktop-managed-providers.json"
@@ -266,16 +271,28 @@ function defaultJoin(home: string, file: string): string {
   return `${home.replace(/[/\\]+$/, "")}/${file}`
 }
 
-async function readOptionalFile(
-  read: (absPath: string) => Promise<string | null>,
-  absPath: string
-): Promise<string | null> {
+/** How many times a push reads and merges again after the file changed under it. */
+export const PUSH_CREDENTIALS_MAX_ATTEMPTS = 3
+
+interface FileSnapshot {
+  /** What was read, or `null` when no file was read. */
+  content: string | null
+  /** Why the read failed; `content` is then `null` whether or not the file exists. */
+  readError?: string
+}
+
+async function readSnapshot(
+  read: ((absPath: string) => Promise<string | null>) | undefined,
+  absPath: string | null
+): Promise<FileSnapshot> {
+  if (!read || !absPath) return { content: null }
   try {
-    return await read(absPath)
+    return { content: await read(absPath) }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    if (/ENOENT|no such file|not found|cannot find/i.test(msg)) return null
-    return null
+    // Absent or unreadable: the read cannot tell which without parsing the
+    // error text. The write is checked against "no file" either way, so an
+    // existing file that could not be read is never replaced.
+    return { content: null, readError: err instanceof Error ? err.message : String(err) }
   }
 }
 
@@ -283,7 +300,12 @@ export interface PushCredentialsDeps extends GatherCredentialsDeps {
   resolveHome?: () => Promise<string | null>
   read?: (absPath: string) => Promise<string | null>
   join?: (home: string, file: string) => string
-  write?: (fileName: string, content: string, secret: boolean) => Promise<void>
+  write?: (
+    fileName: string,
+    content: string,
+    secret: boolean,
+    expected?: CliHomeFileExpectation
+  ) => Promise<void>
 }
 
 /**
@@ -291,6 +313,13 @@ export interface PushCredentialsDeps extends GatherCredentialsDeps {
  * (0600) while preserving CLI-owned accounts and search credentials, and
  * clearing any previously pushed desktop keys that were deleted (F24).
  * Returns the number of desktop providers pushed, or 0 when none remain.
+ *
+ * Each write is checked against what was read: the CLI changes
+ * `credentials.json` under the same lock, so a file that changed between this
+ * read and this write is read and merged again (up to
+ * {@link PUSH_CREDENTIALS_MAX_ATTEMPTS} times) instead of being overwritten
+ * with a stale merge. A file that exists but could not be read is never
+ * replaced: the push fails with the read error.
  */
 export async function pushCredentialsToCli(
   settings: Pick<AppSettings, "providerSettings">,
@@ -300,23 +329,49 @@ export async function pushCredentialsToCli(
   const home = await (deps.resolveHome ?? resolveCliHome)()
   const join = deps.join ?? defaultJoin
   const read = deps.read ?? (home ? readTextFile : undefined)
-
-  const existingRaw =
-    home && read ? await readOptionalFile(read, join(home, CREDENTIALS_FILE_NAME)) : null
-  const managedRaw =
-    home && read ? await readOptionalFile(read, join(home, MANAGED_PROVIDERS_FILE_NAME)) : null
-
-  const existing = parseExistingCredentials(existingRaw)
-  const previouslyManaged = parseManagedManifest(managedRaw)
-  const { file, nextManaged, pushedCount, shouldWrite } = mergeCredentialsFile(
-    existing,
-    secrets,
-    previouslyManaged
-  )
-  if (!shouldWrite) return 0
-
   const write = deps.write ?? writeCliHomeFile
-  await write(CREDENTIALS_FILE_NAME, JSON.stringify(file, null, 2) + "\n", true)
-  await write(MANAGED_PROVIDERS_FILE_NAME, JSON.stringify(nextManaged, null, 2) + "\n", false)
-  return pushedCount
+  const credentialsPath = home ? join(home, CREDENTIALS_FILE_NAME) : null
+  const managedPath = home ? join(home, MANAGED_PROVIDERS_FILE_NAME) : null
+
+  for (let attempt = 1; ; attempt++) {
+    const credentials = await readSnapshot(read, credentialsPath)
+    const managed = await readSnapshot(read, managedPath)
+
+    const existing = parseExistingCredentials(credentials.content)
+    const previouslyManaged = parseManagedManifest(managed.content)
+    const { file, nextManaged, pushedCount, shouldWrite } = mergeCredentialsFile(
+      existing,
+      secrets,
+      previouslyManaged
+    )
+    if (!shouldWrite) return 0
+
+    // credentials.json first: if the manifest write then fails, the manifest
+    // under-reports desktop slots (a later removal leaves a stale copy), which
+    // never deletes a CLI-owned key the way an over-reporting one could.
+    let pending: FileSnapshot = credentials
+    try {
+      await write(CREDENTIALS_FILE_NAME, JSON.stringify(file, null, 2) + "\n", true, {
+        content: credentials.content,
+      })
+      pending = managed
+      await write(MANAGED_PROVIDERS_FILE_NAME, JSON.stringify(nextManaged, null, 2) + "\n", false, {
+        content: managed.content,
+      })
+      return pushedCount
+    } catch (err) {
+      if (!isCliHomeFileChanged(err)) throw err
+      const fileName = pending === credentials ? CREDENTIALS_FILE_NAME : MANAGED_PROVIDERS_FILE_NAME
+      if (pending.readError !== undefined) {
+        throw new Error(
+          `${fileName}: could not be read (${pending.readError}) — refusing to overwrite CLI credentials`
+        )
+      }
+      if (attempt >= PUSH_CREDENTIALS_MAX_ATTEMPTS) {
+        throw new Error(
+          `${fileName}: kept changing while the desktop pushed credentials — try again`
+        )
+      }
+    }
+  }
 }

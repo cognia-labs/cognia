@@ -1761,6 +1761,7 @@ dependencies = [
  "tauri",
  "tempfile",
  "toml_edit 0.25.16+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]

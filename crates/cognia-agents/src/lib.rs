@@ -7,6 +7,8 @@
 //!   - reads them as raw text + canonical JSON ([`io`] handles JSON / JSONC /
 //!     TOML format quirks)
 //!   - exposes Tauri commands for the frontend ([`commands`])
+//!   - writes the desktop's config, history and credentials into the cognia
+//!     CLI home under the CLI's own lock ([`cli_home`])
 //!
 //! The frontend's `lib/claude/agents/*` adapters consume the canonical JSON
 //! tree and produce one back; this crate is the boundary that knows how they
@@ -19,6 +21,7 @@
 //! / `crate::agents::io::…` call sites in `cli_bridge`, `tray`, `fleet`,
 //! `codeserver` and `files` resolve unchanged.
 
+pub mod cli_home;
 pub mod commands;
 pub mod gateway_config;
 pub mod io;

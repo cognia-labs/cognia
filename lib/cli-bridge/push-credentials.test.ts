@@ -1,4 +1,9 @@
-import { buildCredentialsFile, gatherCredentials, pushCredentialsToCli } from "./push-credentials"
+import {
+  buildCredentialsFile,
+  gatherCredentials,
+  pushCredentialsToCli,
+  PUSH_CREDENTIALS_MAX_ATTEMPTS,
+} from "./push-credentials"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 const isTauriMock = jest.fn(() => true)
@@ -246,6 +251,179 @@ describe("pushCredentialsToCli", () => {
       )
     ).rejects.toThrow(/invalid JSON syntax/)
     expect(write).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * A CLI home that behaves like `write_cli_home_file`: a write carrying
+ * `expected` is refused with `cli_home_file_changed` (rejected as a string,
+ * the way Tauri rejects) unless the file still holds what was read.
+ */
+function fakeCliHome(initial: Record<string, string>, opts: { unreadable?: Set<string> } = {}) {
+  const files = new Map<string, string>(
+    Object.entries(initial).map(([name, text]) => [`/cli-home/${name}`, text])
+  )
+  const beforeWrite: Array<(fileName: string) => void> = []
+  const read = jest.fn(async (absPath: string) => {
+    if (opts.unreadable?.has(absPath)) throw new Error(`read ${absPath}: Permission denied`)
+    const text = files.get(absPath)
+    if (text === undefined) throw new Error(`read ${absPath}: No such file or directory`)
+    return text
+  })
+  const write = jest.fn(
+    async (
+      fileName: string,
+      content: string,
+      _secret: boolean,
+      expected?: { content: string | null }
+    ) => {
+      for (const hook of beforeWrite.splice(0)) hook(fileName)
+      const absPath = `/cli-home/${fileName}`
+      if (expected && (files.get(absPath) ?? null) !== expected.content) {
+        throw `cli_home_file_changed: ${fileName} changed since it was read`
+      }
+      files.set(absPath, content)
+    }
+  )
+  return {
+    files,
+    read,
+    write,
+    /** Run `hook` right before the next write reaches the file. */
+    beforeNextWrite: (hook: (fileName: string) => void) => beforeWrite.push(hook),
+    json: (name: string) => JSON.parse(files.get(`/cli-home/${name}`)!),
+  }
+}
+
+describe("pushCredentialsToCli checked writes", () => {
+  const cliAccounts = JSON.stringify({
+    providers: { openai: { accounts: { work: { apiKey: "sk-cli-work" } } } },
+    searchProviders: { tavily: { apiKey: "tvly-cli" } },
+  })
+
+  it("never replaces an existing credentials.json it could not read", async () => {
+    const home = fakeCliHome(
+      { "credentials.json": cliAccounts },
+      { unreadable: new Set(["/cli-home/credentials.json"]) }
+    )
+    await expect(
+      pushCredentialsToCli(
+        { providerSettings: ps({ openai: { apiKey: "sk-desktop" } }) },
+        {
+          resolveHome: async () => "/cli-home",
+          read: home.read,
+          readAnthropicAuthToken: async () => null,
+          write: home.write,
+        }
+      )
+    ).rejects.toThrow(/credentials\.json: could not be read \(.*Permission denied\)/)
+    expect(home.files.get("/cli-home/credentials.json")).toBe(cliAccounts)
+    expect(home.write).toHaveBeenCalledTimes(1)
+    expect(home.write.mock.calls[0][3]).toEqual({ content: null })
+  })
+
+  it("creates credentials.json when the failed read was a missing file", async () => {
+    const home = fakeCliHome({})
+    const count = await pushCredentialsToCli(
+      { providerSettings: ps({ openai: { apiKey: "sk-desktop" } }) },
+      {
+        resolveHome: async () => "/cli-home",
+        read: home.read,
+        readAnthropicAuthToken: async () => null,
+        write: home.write,
+      }
+    )
+    expect(count).toBe(1)
+    expect(home.json("credentials.json")).toEqual({
+      providers: { openai: { apiKey: "sk-desktop" } },
+    })
+    expect(home.json("desktop-managed-providers.json")).toEqual({ openai: ["apiKey"] })
+  })
+
+  it("merges again when the CLI changes credentials.json between the read and the write", async () => {
+    const home = fakeCliHome({ "credentials.json": cliAccounts })
+    // `cognia-agent auth login --account personal` lands after the desktop read.
+    home.beforeNextWrite(() => {
+      const current = home.json("credentials.json")
+      current.providers.openai.accounts.personal = { apiKey: "sk-cli-personal" }
+      home.files.set("/cli-home/credentials.json", JSON.stringify(current))
+    })
+    const count = await pushCredentialsToCli(
+      { providerSettings: ps({ openai: { apiKey: "sk-desktop" } }) },
+      {
+        resolveHome: async () => "/cli-home",
+        read: home.read,
+        readAnthropicAuthToken: async () => null,
+        write: home.write,
+      }
+    )
+    expect(count).toBe(1)
+    expect(home.json("credentials.json")).toEqual({
+      providers: {
+        openai: {
+          apiKey: "sk-desktop",
+          accounts: {
+            work: { apiKey: "sk-cli-work" },
+            personal: { apiKey: "sk-cli-personal" },
+          },
+        },
+      },
+      searchProviders: { tavily: { apiKey: "tvly-cli" } },
+    })
+    // Refused once, then read and merged again.
+    expect(home.read.mock.calls.filter(([p]) => p.endsWith("credentials.json"))).toHaveLength(2)
+  })
+
+  it("gives up after repeated changes instead of writing a stale merge", async () => {
+    const home = fakeCliHome({ "credentials.json": cliAccounts })
+    let logins = 0
+    const churn = () => {
+      logins += 1
+      const current = home.json("credentials.json")
+      current.providers.openai.accounts[`acct${logins}`] = { apiKey: `sk-${logins}` }
+      home.files.set("/cli-home/credentials.json", JSON.stringify(current))
+      home.beforeNextWrite(churn)
+    }
+    home.beforeNextWrite(churn)
+    await expect(
+      pushCredentialsToCli(
+        { providerSettings: ps({ openai: { apiKey: "sk-desktop" } }) },
+        {
+          resolveHome: async () => "/cli-home",
+          read: home.read,
+          readAnthropicAuthToken: async () => null,
+          write: home.write,
+        }
+      )
+    ).rejects.toThrow(/credentials\.json: kept changing/)
+    expect(home.write).toHaveBeenCalledTimes(PUSH_CREDENTIALS_MAX_ATTEMPTS)
+    expect(home.json("credentials.json").providers.openai.apiKey).toBeUndefined()
+  })
+
+  it("keeps an unreadable manifest and reports it, after a merge that drops no CLI key", async () => {
+    const manifest = JSON.stringify({ openai: ["apiKey"] })
+    const home = fakeCliHome(
+      { "credentials.json": cliAccounts, "desktop-managed-providers.json": manifest },
+      { unreadable: new Set(["/cli-home/desktop-managed-providers.json"]) }
+    )
+    await expect(
+      pushCredentialsToCli(
+        { providerSettings: ps({ openai: { apiKey: "sk-desktop" } }) },
+        {
+          resolveHome: async () => "/cli-home",
+          read: home.read,
+          readAnthropicAuthToken: async () => null,
+          write: home.write,
+        }
+      )
+    ).rejects.toThrow(/desktop-managed-providers\.json: could not be read/)
+    expect(home.files.get("/cli-home/desktop-managed-providers.json")).toBe(manifest)
+    expect(home.json("credentials.json")).toEqual({
+      providers: {
+        openai: { apiKey: "sk-desktop", accounts: { work: { apiKey: "sk-cli-work" } } },
+      },
+      searchProviders: { tavily: { apiKey: "tvly-cli" } },
+    })
   })
 })
 
