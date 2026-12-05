@@ -6,13 +6,23 @@
  * stamped with `queuedAt`. Whenever a slot opens (terminal run commit, run
  * cancellation, or boot recovery), `drainWorkflowRunQueue` atomically promotes
  * the oldest non-cancelled queued row in FIFO order and dispatches it.
+ *
+ * A promoted row (`pending`, no `queuedAt`) holds a slot until its runner
+ * writes it. One whose dispatch ends without that (the runner refused it, the
+ * import failed) is failed here, so a slot is never held by a run nothing is
+ * going to start.
  */
 
 import Dexie from "dexie"
-import { getDb } from "@/lib/db/schema"
+import { getDb, isDatabaseClosedError } from "@/lib/db/schema"
 import type { WorkflowInvocation } from "@/types/workflow/deployment"
 import type { RunStatus, TriggerEvent, WorkflowRunRow } from "@/types/workflow/visual"
 import { countWorkflowRunCapacity } from "./run-admission"
+import { isRunLive } from "./run-cancel-registry"
+import { getExecutorId } from "./run-lease"
+
+/** Error code of a promoted run whose dispatch ended without starting it. */
+export const WORKFLOW_DISPATCH_FAILED_CODE = "workflow_dispatch_failed"
 
 export type WorkflowRunReceiptState = RunStatus | "queued" | "refused"
 
@@ -122,62 +132,161 @@ function triggerFromRun(row: WorkflowRunRow): TriggerEvent {
   }
 }
 
+/**
+ * Fail a run that was admitted but never started: its dispatch, a boot replay
+ * or its own validation gave up before the runner wrote the row. Until then
+ * it counts as active and holds a concurrency slot. A row that is terminal,
+ * that this process is driving, or whose live lease another executor holds is
+ * left alone; with `onlyPending`, so is one that got past `pending`. Returns
+ * the failed row, or `undefined` when nothing changed.
+ */
+export async function failUnstartedWorkflowRun(
+  runId: string,
+  error: { code: string; message: string },
+  options: { onlyPending?: boolean } = {}
+): Promise<WorkflowRunRow | undefined> {
+  const db = getDb()
+  return Dexie.ignoreTransaction(() =>
+    db.transaction("rw", db.workflowRuns, async () => {
+      const row = await db.workflowRuns.get(runId)
+      if (!row || isRunLive(runId)) return undefined
+      if (row.status !== "pending" && (options.onlyPending || row.status !== "running")) {
+        return undefined
+      }
+      if (options.onlyPending && row.queuedAt !== undefined) return undefined
+      const now = Date.now()
+      if (row.lease && row.lease.expiresAt > now && row.lease.ownerId !== getExecutorId()) {
+        return undefined
+      }
+      const failed: WorkflowRunRow = { ...row, status: "failed", completedAt: now, error }
+      delete failed.queuedAt
+      delete failed.lease
+      await db.workflowRuns.put(failed)
+      return failed
+    })
+  )
+}
+
 export interface DrainQueueOptions {
   /** Override dispatch in unit tests to observe promotion without full execution. */
   dispatch?: (row: WorkflowRunRow) => Promise<unknown>
 }
 
-const drainingWorkflows = new Set<string>()
+/** Start a promoted row the way it was admitted. Settles when its run does. */
+async function dispatchPromotedRun(row: WorkflowRunRow): Promise<void> {
+  if (row.executionBinding) {
+    const { resumeAdmittedRun } = await import("./execution-authority")
+    await resumeAdmittedRun(row.id)
+    return
+  }
+  const { runWorkflow } = await import("./orchestrator")
+  await runWorkflow({
+    workflow: row.workflowSnapshot,
+    trigger: triggerFromRun(row),
+    runId: row.id,
+  })
+}
+
+/** Delays before draining again after promotion itself failed. */
+const DRAIN_RETRY_DELAYS_MS = [1_000, 5_000, 30_000] as const
+
+/** A drain in progress for a workflow, and whether a slot opened meanwhile. */
+const activeDrains = new Map<string, { again: boolean }>()
+const drainRetryAttempts = new Map<string, number>()
+
+function scheduleDrainRetry(workflowId: string, options: DrainQueueOptions, error: unknown): void {
+  const attempt = drainRetryAttempts.get(workflowId) ?? 0
+  const delay = DRAIN_RETRY_DELAYS_MS[attempt]
+  if (delay === undefined) {
+    drainRetryAttempts.delete(workflowId)
+    console.error(`Workflow ${workflowId}: queued runs could not be promoted; giving up`, error)
+    return
+  }
+  console.warn(`Workflow ${workflowId}: promoting a queued run failed; retrying`, error)
+  drainRetryAttempts.set(workflowId, attempt + 1)
+  const timer = setTimeout(() => {
+    void drainWorkflowRunQueue(workflowId, options).catch(() => undefined)
+  }, delay)
+  ;(timer as { unref?: () => void }).unref?.()
+}
+
+/**
+ * After a promoted run's dispatch settles: if nothing admitted it, fail it so
+ * its slot frees, and drain again for the slot.
+ */
+async function settlePromotedRun(
+  workflowId: string,
+  runId: string,
+  outcome: { error?: unknown },
+  options: DrainQueueOptions
+): Promise<void> {
+  const reason =
+    outcome.error === undefined
+      ? "the runner did not start it"
+      : outcome.error instanceof Error
+        ? outcome.error.message
+        : String(outcome.error)
+  const failed = await failUnstartedWorkflowRun(
+    runId,
+    {
+      code: WORKFLOW_DISPATCH_FAILED_CODE,
+      message: `Queued run could not be started: ${reason}`,
+    },
+    { onlyPending: true }
+  ).catch(() => undefined)
+  if (failed) await drainWorkflowRunQueue(workflowId, options)
+}
 
 /**
  * Promote and dispatch queued runs for `workflowId` up to its concurrency cap.
  * Non-blocking for dispatched runs: returns the promoted run IDs as soon as
  * they are claimed and started.
+ *
+ * Drains of one workflow never overlap. A call that arrives while one runs
+ * (another slot opened) makes that drain look again before it ends, so a slot
+ * freed after its last capacity check is still filled. It then returns `[]`.
  */
 export async function drainWorkflowRunQueue(
   workflowId: string,
   options: DrainQueueOptions = {}
 ): Promise<string[]> {
-  if (drainingWorkflows.has(workflowId)) return []
-  drainingWorkflows.add(workflowId)
+  const running = activeDrains.get(workflowId)
+  if (running) {
+    running.again = true
+    return []
+  }
+  const state = { again: false }
+  activeDrains.set(workflowId, state)
   const promotedIds: string[] = []
   try {
-    while (true) {
-      let next: WorkflowRunRow | undefined
-      try {
-        next = await promoteNextQueuedRun(workflowId)
-      } catch {
-        // DB may be closed during test teardown — stop draining quietly.
-        break
-      }
-      if (!next) break
-      promotedIds.push(next.id)
-      const dispatch = options.dispatch
-      if (dispatch) {
-        void dispatch(next).catch(() => undefined)
-      } else {
+    do {
+      state.again = false
+      while (true) {
+        let next: WorkflowRunRow | undefined
+        try {
+          next = await promoteNextQueuedRun(workflowId)
+        } catch (error) {
+          // A closed database (account switch, shutdown) has nothing to
+          // drain; anything else is retried a few times, then reported.
+          if (!isDatabaseClosedError(error)) scheduleDrainRetry(workflowId, options, error)
+          return promotedIds
+        }
+        drainRetryAttempts.delete(workflowId)
+        if (!next) break
+        promotedIds.push(next.id)
         const row = next
-        void (async () => {
-          try {
-            if (row.executionBinding) {
-              const { resumeAdmittedRun } = await import("./execution-authority")
-              await resumeAdmittedRun(row.id)
-            } else {
-              const { runWorkflow } = await import("./orchestrator")
-              await runWorkflow({
-                workflow: row.workflowSnapshot,
-                trigger: triggerFromRun(row),
-                runId: row.id,
-              })
-            }
-          } catch {
-            // Execution errors are recorded on the durable run row by the runner.
-          }
-        })()
+        const dispatched = options.dispatch ? options.dispatch(row) : dispatchPromotedRun(row)
+        void dispatched
+          .then(
+            () => ({}),
+            (error: unknown) => ({ error })
+          )
+          .then((outcome) => settlePromotedRun(workflowId, row.id, outcome, options))
+          .catch(() => undefined)
       }
-    }
+    } while (state.again)
     return promotedIds
   } finally {
-    drainingWorkflows.delete(workflowId)
+    activeDrains.delete(workflowId)
   }
 }

@@ -86,7 +86,7 @@ import {
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
-import { drainWorkflowRunQueue } from "./run-queue"
+import { drainWorkflowRunQueue, failUnstartedWorkflowRun } from "./run-queue"
 import type {
   RunWorkflowInput,
   RunWorkflowResult,
@@ -155,6 +155,9 @@ async function releaseRunResources(
     void drainWorkflowRunQueue(drainWorkflowId).catch(() => undefined)
   }
 }
+
+/** Error code of a run whose workflow snapshot no longer validates. */
+export const INVALID_WORKFLOW_CODE = "workflow_invalid"
 
 /** Terminal run statuses — never re-enter execution for these. */
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
@@ -228,8 +231,20 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const validation = validateWorkflow(workflow)
   if (!validation.ok) {
     const message = `Invalid workflow: ${validation.errors.join("; ")}`
+    // A run admitted earlier (a boot replay, a promoted queued run) already
+    // has a row, which would otherwise stay active and hold its concurrency
+    // slot on every boot. A fresh run has none to fail.
+    const failedRow = await failUnstartedWorkflowRun(runId, {
+      code: INVALID_WORKFLOW_CODE,
+      message,
+    })
+    if (failedRow) {
+      await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
+      await ackRunCompleted(runId)
+      void drainWorkflowRunQueue(workflow.id).catch(() => undefined)
+    }
     await logger.runStarted({ trigger })
-    await logger.runFailed({ message })
+    await logger.runFailed({ message, code: INVALID_WORKFLOW_CODE })
     // Notify plugins that this workflow tried to start but failed validation.
     attempt = ((await getDb().workflowRuns.get(runId))?.attempt ?? 0) + 1
     getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name, hookRun())
@@ -240,8 +255,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       undefined,
       hookRun("native", "failed")
     )
-    emitCompletionFanout("failed", { error: { message } })
-    return { runId, status: "failed", error: { message } }
+    emitCompletionFanout("failed", { error: { message, code: INVALID_WORKFLOW_CODE } })
+    return { runId, status: "failed", error: { message, code: INVALID_WORKFLOW_CODE } }
   }
   const validated = validation.workflow as ValidatedVisualWorkflow
 
@@ -421,7 +436,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await logger.runFailed(detail)
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     await ackRunCompleted(runId)
-    await releaseRunResources(runId)
+    await releaseRunResources(runId, undefined, workflow.id)
     getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
     getPluginEventHooks().dispatchWorkflowComplete(
       workflow.id,
@@ -818,7 +833,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         hookRun("native", "failed")
       )
       if (timeoutHandle) clearTimeout(timeoutHandle)
-      await releaseRunResources(runId, leaseFence)
+      await releaseRunResources(runId, leaseFence, workflow.id)
       return { runId, status: "failed", error: { message } }
     }
     const reachable = new Set<string>([scope.startStepId])

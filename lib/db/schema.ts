@@ -2496,7 +2496,7 @@ export function startBlockedYieldRetry(
  * Dexie's "the connection went away under you" rejection. Spelled both ways
  * across Dexie versions, so both are matched.
  */
-function isDatabaseClosedError(err: unknown): boolean {
+export function isDatabaseClosedError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : ""
   if (name === "DatabaseClosedError" || name === "DatabaseClosed") return true
   return err instanceof Error && "cause" in err ? isDatabaseClosedError(err.cause) : false

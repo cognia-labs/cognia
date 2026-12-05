@@ -1,3 +1,11 @@
+jest.mock("./run-admission", () => {
+  const actual = jest.requireActual("./run-admission")
+  return {
+    ...actual,
+    countWorkflowRunCapacity: jest.fn(actual.countWorkflowRunCapacity),
+  }
+})
+
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -6,6 +14,7 @@ import {
   type WorkflowRunRow,
 } from "@/types/workflow/visual"
 import {
+  countWorkflowRunCapacity,
   evaluateWorkflowCapacity,
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
@@ -13,8 +22,10 @@ import {
 import {
   buildWorkflowRunReceipt,
   drainWorkflowRunQueue,
+  failUnstartedWorkflowRun,
   listQueuedWorkflowRuns,
   promoteNextQueuedRun,
+  WORKFLOW_DISPATCH_FAILED_CODE,
 } from "./run-queue"
 
 function makeWorkflow(concurrency = 1, maxQueueDepth = 2): VisualWorkflow {
@@ -56,6 +67,20 @@ function makeRun(
     startedAt: 1000,
     workflowSnapshot: workflow,
     ...overrides,
+  }
+}
+
+async function waitForRun(
+  runId: string,
+  done: (row: WorkflowRunRow) => boolean,
+  timeoutMs = 5_000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const row = await getDb().workflowRuns.get(runId)
+    if (row && done(row)) return
+    if (Date.now() > deadline) throw new Error(`run ${runId} never settled: ${JSON.stringify(row)}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
 
@@ -121,6 +146,82 @@ describe("workflow overflow queue & run receipts (Gap 3)", () => {
     expect(promoted).toEqual(["run_q2"])
     expect(dispatched).toEqual(["run_q2"])
     expect((await getDb().workflowRuns.get("run_q2"))?.queuedAt).toBeUndefined()
+  })
+
+  it("looks again when a slot opens while a drain is already running", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowRuns.bulkPut([
+      makeRun("run_finished", wf, { status: "succeeded", completedAt: 2000 }),
+      makeRun("run_q1", wf, { status: "pending", queuedAt: 1000 }),
+    ])
+    const dispatch = async () => undefined
+    // The running drain's capacity check read the pool before the finished
+    // run's terminal write landed…
+    jest.mocked(countWorkflowRunCapacity).mockResolvedValueOnce({ active: 1, queued: 1 })
+    const first = drainWorkflowRunQueue(wf.id, { dispatch })
+    // …and that run's own drain arrives while the first is still going.
+    expect(await drainWorkflowRunQueue(wf.id, { dispatch })).toEqual([])
+    expect(await first).toEqual(["run_q1"])
+    expect((await getDb().workflowRuns.get("run_q1"))?.queuedAt).toBeUndefined()
+  })
+
+  it("fails a promoted run whose dispatch threw, freeing its slot for the next one", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowRuns.bulkPut([
+      makeRun("run_q1", wf, { status: "pending", queuedAt: 1000 }),
+      makeRun("run_q2", wf, { status: "pending", queuedAt: 2000 }),
+    ])
+    const dispatch = jest.fn(async (row: WorkflowRunRow) => {
+      if (row.id === "run_q1") throw new Error("module failed to load")
+      // The runner admits run_q2.
+      await getDb().workflowRuns.update(row.id, { status: "running" })
+    })
+    expect(await drainWorkflowRunQueue(wf.id, { dispatch })).toEqual(["run_q1"])
+
+    await waitForRun("run_q2", (row) => row.status === "running")
+    expect(await getDb().workflowRuns.get("run_q1")).toMatchObject({
+      status: "failed",
+      error: {
+        code: WORKFLOW_DISPATCH_FAILED_CODE,
+        message: "Queued run could not be started: module failed to load",
+      },
+    })
+    expect(dispatch.mock.calls.map(([row]) => row.id)).toEqual(["run_q1", "run_q2"])
+  })
+
+  it("fails a promoted run its dispatch returned from without admitting", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowRuns.put(makeRun("run_q1", wf, { status: "pending", queuedAt: 1000 }))
+    // e.g. the runner refused the snapshot and wrote nothing.
+    await drainWorkflowRunQueue(wf.id, { dispatch: async () => ({ status: "failed" }) })
+    await waitForRun("run_q1", (row) => row.status === "failed")
+    expect((await getDb().workflowRuns.get("run_q1"))?.error?.message).toBe(
+      "Queued run could not be started: the runner did not start it"
+    )
+  })
+
+  it("leaves runs that are live, leased elsewhere or already past pending alone", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowRuns.bulkPut([
+      makeRun("run_running", wf, { status: "running" }),
+      makeRun("run_leased", wf, {
+        status: "pending",
+        lease: { ownerId: "other-executor", claimedAt: 1, expiresAt: Date.now() + 60_000 },
+      }),
+      makeRun("run_done", wf, { status: "succeeded", completedAt: 5 }),
+    ])
+    const error = { code: "x", message: "y" }
+    expect(
+      await failUnstartedWorkflowRun("run_running", error, { onlyPending: true })
+    ).toBeUndefined()
+    expect(await failUnstartedWorkflowRun("run_leased", error)).toBeUndefined()
+    expect(await failUnstartedWorkflowRun("run_done", error)).toBeUndefined()
+    expect(await failUnstartedWorkflowRun("run_missing", error)).toBeUndefined()
+    // Without `onlyPending`, an unstarted running row (a boot replay) is failed.
+    expect(await failUnstartedWorkflowRun("run_running", error)).toMatchObject({
+      status: "failed",
+      error,
+    })
   })
 
   it("builds unified receipts distinguishing queued, refused, local, and remote host runs", () => {

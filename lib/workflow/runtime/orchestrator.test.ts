@@ -75,7 +75,7 @@ async function flushFanout(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0))
 }
 
-import { runWorkflow } from "./orchestrator"
+import { INVALID_WORKFLOW_CODE, runWorkflow } from "./orchestrator"
 import * as projectScope from "@/lib/db/project-scope"
 import { cancelWorkflowRun } from "./cancel-run"
 import { getDb } from "@/lib/db/schema"
@@ -128,6 +128,36 @@ function buildWorkflow(
     },
   }
 }
+
+describe("runWorkflow — a snapshot that no longer validates", () => {
+  const invalid = { ...buildWorkflow([]), nodes: null } as unknown as VisualWorkflow
+
+  it("fails an admitted run's row instead of leaving it to hold a concurrency slot", async () => {
+    // e.g. a queued run promoted, or a pending run replayed at boot, after an
+    // upgrade tightened validation.
+    await getDb().workflowRuns.put({
+      id: "run_admitted",
+      workflowId: "wf_x",
+      status: "pending",
+      triggerKind: "trigger.manual",
+      triggerPayload: {},
+      startedAt: 1,
+      workflowSnapshot: invalid,
+    })
+    const result = await runWorkflow({ workflow: invalid, trigger, runId: "run_admitted" })
+    expect(result).toMatchObject({ status: "failed", error: { code: INVALID_WORKFLOW_CODE } })
+    expect(await getDb().workflowRuns.get("run_admitted")).toMatchObject({
+      status: "failed",
+      error: { code: INVALID_WORKFLOW_CODE },
+    })
+  })
+
+  it("still writes no row for a fresh run", async () => {
+    const result = await runWorkflow({ workflow: invalid, trigger, runId: "run_fresh" })
+    expect(result.status).toBe("failed")
+    expect(await getDb().workflowRuns.get("run_fresh")).toBeUndefined()
+  })
+})
 
 describe("runWorkflow — end-to-end happy paths", () => {
   it("persists a trace and root lineage for every new run", async () => {
