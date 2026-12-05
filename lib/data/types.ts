@@ -45,7 +45,7 @@ import type {
   PetProfile,
 } from "@/types/pet"
 import type { PetModelRow } from "@/lib/db/pet-models"
-import type { MissingPetAsset, PetAssetBackupRow } from "@/types/modules/ports/pet-assets-backup"
+import type { MissingPetAsset, PetAssetBackupRow } from "@/types/pet/assets-backup"
 import type { MemoryAuditEvent, MemoryEvidence, MemoryJob } from "@/types/memory/governance"
 import type { LocalStorageSnapshot } from "./snapshots/types"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
