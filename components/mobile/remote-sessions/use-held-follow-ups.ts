@@ -18,7 +18,9 @@
  * Nothing here is merged, and what the device still holds is never dropped: a
  * send that fails, a Stop, and leaving the conversation all hand it back to the
  * composer (`onReturn`), the way the desktop puts queued follow-ups back in
- * the box. A message already on the Host is the Host's to run.
+ * the box. A message already on the Host is the Host's to run, and so is one
+ * whose send is still in flight: the Host may already have it, so only the
+ * send failing gives it back, once.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -76,6 +78,14 @@ export function useHeldFollowUps<F>({
     entriesRef.current = entries
   }, [entries])
   const sendingRef = useRef(false)
+  // The entry whose send to a Host that waits for the turn is in flight. It is
+  // still listed (not yet `sent`), but Stop, remove and leaving must not give
+  // it back: the Host may already hold it. The send's own failure returns it.
+  const inFlightIdRef = useRef<string | null>(null)
+  const deviceHolds = useCallback(
+    (entry: HeldFollowUp<F>) => !entry.sent && entry.id !== inFlightIdRef.current,
+    []
+  )
   // Older Hosts: set when a held message goes out, until the turn it started
   // is seen running. Only then can "idle" mean that turn is over; without it
   // the next message could follow before the Host reported the first one's
@@ -106,35 +116,42 @@ export function useHeldFollowUps<F>({
     [shown]
   )
 
-  /** Drop one message the device still holds; one on the Host stays. */
-  const remove = useCallback((id: string) => {
-    setEntries((current) => current.filter((entry) => entry.id !== id || entry.sent))
-  }, [])
+  /** Drop one message the device still holds; one on (or on its way to) the Host stays. */
+  const remove = useCallback(
+    (id: string) => {
+      setEntries((current) => current.filter((entry) => entry.id !== id || !deviceHolds(entry)))
+    },
+    [deviceHolds]
+  )
 
   /** Stop: everything the device still holds goes back to the composer. */
   const returnAll = useCallback(
     (reason: "stopped") => {
-      const unsent = entriesRef.current.filter((entry) => !entry.sent)
+      const unsent = entriesRef.current.filter(deviceHolds)
       if (unsent.length === 0) return
-      const kept = entriesRef.current.filter((entry) => entry.sent)
+      const kept = entriesRef.current.filter((entry) => !deviceHolds(entry))
       entriesRef.current = kept
       setEntries(kept)
       returnStable(unsent, reason)
     },
-    [returnStable]
+    [deviceHolds, returnStable]
   )
 
   const dispatchHead = useCallback(
     (head: HeldFollowUp<F>, keepAsSent: boolean) => {
       if (!keepAsSent) awaitingTurnRef.current = true
+      else inFlightIdRef.current = head.id
       setSending(true)
       if (!keepAsSent) setEntries((current) => current.filter((entry) => entry.id !== head.id))
       void sendStable(head)
         .then(() => {
           if (keepAsSent) {
-            setEntries((current) =>
-              current.map((entry) => (entry.id === head.id ? { ...entry, sent: true } : entry))
-            )
+            const markSent = (list: HeldFollowUp<F>[]) =>
+              list.map((entry) => (entry.id === head.id ? { ...entry, sent: true as const } : entry))
+            // The ref too: `finally` ends the in-flight mark before React
+            // renders, and a Stop in between must already see it as sent.
+            entriesRef.current = markSent(entriesRef.current)
+            setEntries(markSent)
             return
           }
           if (!awaitingTurnRef.current) return
@@ -151,6 +168,7 @@ export function useHeldFollowUps<F>({
           // behind it would most likely fail the same way, so all the device
           // holds goes back to the composer rather than out one failure at a
           // time. Messages already on the Host stay listed.
+          inFlightIdRef.current = null
           const unsent = entriesRef.current.filter(
             (entry) => !entry.sent && entry.id !== head.id
           )
@@ -160,6 +178,7 @@ export function useHeldFollowUps<F>({
           returnStable([head, ...unsent], "failed")
         })
         .finally(() => {
+          if (inFlightIdRef.current === head.id) inFlightIdRef.current = null
           sendingRef.current = false
           setSending(false)
         })
@@ -190,10 +209,10 @@ export function useHeldFollowUps<F>({
   useEffect(
     () => () => {
       if (graceTimerRef.current) clearTimeout(graceTimerRef.current)
-      const unsent = entriesRef.current.filter((entry) => !entry.sent)
+      const unsent = entriesRef.current.filter(deviceHolds)
       if (unsent.length > 0) returnStable(unsent, "closed")
     },
-    [returnStable]
+    [deviceHolds, returnStable]
   )
 
   // A sent message whose row has arrived is no longer waiting. Derived here;

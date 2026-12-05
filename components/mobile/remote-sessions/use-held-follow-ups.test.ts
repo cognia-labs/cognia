@@ -215,4 +215,83 @@ describe("on a Host that holds a message until the running turn ends", () => {
     expect(onReturn).toHaveBeenCalledWith([expect.objectContaining({ text: "refused" })], "failed")
     expect(result.current.held.map((entry) => entry.text)).toEqual(["delivered"])
   })
+
+  describe("while a send is in flight", () => {
+    function deferredSend() {
+      const pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+      const send = jest.fn(
+        (_entry: HeldFollowUp<string>) =>
+          new Promise<void>((resolve, reject) => pending.push({ resolve, reject }))
+      )
+      return { send, pending }
+    }
+
+    it("keeps it through Stop, and lists it as on the Host once the Host takes it", async () => {
+      const { send, pending } = deferredSend()
+      const { result, onReturn } = setup(
+        { streaming: true, offline: false, afterTurnOnHost: true },
+        send
+      )
+      act(() => {
+        result.current.hold({ text: "queued", files: [] }, "last")
+      })
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+
+      act(() => result.current.returnAll("stopped"))
+      expect(onReturn).not.toHaveBeenCalled()
+      expect(result.current.held.map((entry) => entry.text)).toEqual(["queued"])
+
+      await act(async () => pending[0]!.resolve())
+      expect(result.current.held).toEqual([expect.objectContaining({ text: "queued", sent: true })])
+      expect(onReturn).not.toHaveBeenCalled()
+    })
+
+    it("gives it back once when the send fails after a Stop", async () => {
+      const { send, pending } = deferredSend()
+      const { result, onReturn } = setup(
+        { streaming: true, offline: false, afterTurnOnHost: true },
+        send
+      )
+      act(() => {
+        result.current.hold({ text: "queued", files: [] }, "last")
+      })
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+      act(() => result.current.returnAll("stopped"))
+
+      await act(async () => pending[0]!.reject(new Error("control lost")))
+      expect(onReturn).toHaveBeenCalledTimes(1)
+      expect(onReturn).toHaveBeenCalledWith([expect.objectContaining({ text: "queued" })], "failed")
+      expect(result.current.held).toEqual([])
+    })
+
+    it("does not drop it on remove", async () => {
+      const { send, pending } = deferredSend()
+      const { result } = setup({ streaming: true, offline: false, afterTurnOnHost: true }, send)
+      act(() => {
+        result.current.hold({ text: "queued", files: [] }, "last")
+      })
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+      act(() => result.current.remove(result.current.held[0]!.id))
+      expect(result.current.held.map((entry) => entry.text)).toEqual(["queued"])
+      await act(async () => pending[0]!.resolve())
+    })
+
+    it("leaves it to the Host on leaving the conversation, returning only a failed send", async () => {
+      const { send, pending } = deferredSend()
+      const { result, onReturn, unmount } = setup(
+        { streaming: true, offline: false, afterTurnOnHost: true },
+        send
+      )
+      act(() => {
+        result.current.hold({ text: "queued", files: [] }, "last")
+      })
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+      unmount()
+      expect(onReturn).not.toHaveBeenCalled()
+
+      await act(async () => pending[0]!.reject(new Error("control lost")))
+      expect(onReturn).toHaveBeenCalledTimes(1)
+      expect(onReturn).toHaveBeenCalledWith([expect.objectContaining({ text: "queued" })], "failed")
+    })
+  })
 })
