@@ -171,7 +171,7 @@
     },
     {
       "id": "kiro-cli",
-      "version": "2.21.4",
+      "version": "3.8.2",
       "libc": ["glibc", "musl"],
       "archive": {
         "$comment": "Kiro's own installer falls back to the musl archive on glibc hosts, so the static musl build serves both trees and no glibc floor applies.",
@@ -179,20 +179,20 @@
         "smoke": "version",
         "assets": {
           "glibc-amd64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/2.21.4/kirocli-x86_64-linux-musl.tar.gz",
-            "sha256": "3a367d0efdcbff67551cfece3938c9237bd3a0099ddc5ac697a38e20af3eeac3"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux-musl.tar.gz",
+            "sha256": "cad044670aa08ff339d38462fa088c7a95407e782a12913cd5a654449c16bc92"
           },
           "glibc-arm64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/2.21.4/kirocli-aarch64-linux-musl.tar.gz",
-            "sha256": "6eeefad6f3a2ed978d4147396344c9a7bbcde3c8ee173894ba5c97e7ba470eb8"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux-musl.tar.gz",
+            "sha256": "555c45e58de2eb2210719fc0f2138be5c755282f582690be5e5c596d01e9b1be"
           },
           "musl-amd64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/2.21.4/kirocli-x86_64-linux-musl.tar.gz",
-            "sha256": "3a367d0efdcbff67551cfece3938c9237bd3a0099ddc5ac697a38e20af3eeac3"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux-musl.tar.gz",
+            "sha256": "cad044670aa08ff339d38462fa088c7a95407e782a12913cd5a654449c16bc92"
           },
           "musl-arm64": {
-            "url": "https://prod.download.cli.kiro.dev/stable/2.21.4/kirocli-aarch64-linux-musl.tar.gz",
-            "sha256": "6eeefad6f3a2ed978d4147396344c9a7bbcde3c8ee173894ba5c97e7ba470eb8"
+            "url": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux-musl.tar.gz",
+            "sha256": "555c45e58de2eb2210719fc0f2138be5c755282f582690be5e5c596d01e9b1be"
           }
         }
       }
