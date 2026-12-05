@@ -432,6 +432,100 @@ describe("Gemini export detection and replay boundaries", () => {
     expect(parseGeminiChat(`null\n42\n${CONTENT}\n{`, "x").messages).toHaveLength(2)
   })
 
+  describe("Gemini 0.72 $patch records", () => {
+    const row = (id: string, text: string) => ({ id, type: "user", content: [{ text }] })
+    const texts = (records: unknown[]) =>
+      parseGeminiChat(records.map((x) => JSON.stringify(x)).join("\n"), "x").messages.map(
+        (m) => (m.parts[0] as { text?: string }).text
+      )
+
+    it("replaces content and a recorded tool call's result, singly or through updates", () => {
+      const records = [
+        row("u1", "original prompt"),
+        {
+          id: "g1",
+          type: "gemini",
+          content: [{ text: "reading" }],
+          toolCalls: [
+            { id: "c1", name: "read_file", args: {}, result: "full output", status: "success" },
+            { id: "c2", name: "read_file", args: {}, result: "kept", status: "success" },
+          ],
+        },
+        { $patch: { id: "u1", content: [{ text: "masked prompt" }] } },
+        {
+          $patch: {
+            updates: [
+              { id: "g1", toolCalls: [{ id: "c1", result: [{ text: "masked output" }] }] },
+              { id: "missing", content: [{ text: "ignored" }] },
+            ],
+          },
+        },
+      ]
+      const parsed = parseGeminiChat(records.map((x) => JSON.stringify(x)).join("\n"), "x")
+      expect((parsed.messages[0].parts[0] as { text: string }).text).toBe("masked prompt")
+      const tools = (parsed.messages[1].parts as Array<Record<string, unknown>>).filter((p) =>
+        String(p.type).startsWith("tool-")
+      )
+      expect(tools.map((tool) => tool.output)).toEqual(["masked output", "kept"])
+      expect(parsed.messages).toHaveLength(2)
+    })
+
+    it("does not add tool calls a gemini message never recorded or patch user tool calls", () => {
+      const records = [
+        { id: "g1", type: "gemini", content: [{ text: "no tools" }] },
+        { $patch: { id: "g1", toolCalls: [{ id: "c9", result: "invented" }] } },
+      ]
+      const parsed = parseGeminiChat(records.map((x) => JSON.stringify(x)).join("\n"), "x")
+      expect(
+        (parsed.messages[0].parts as Array<{ type: string }>).some((p) =>
+          p.type.startsWith("tool-")
+        )
+      ).toBe(false)
+    })
+
+    it("removes messages and reorders the named ones after an unnamed prefix", () => {
+      expect(
+        texts([
+          row("a", "a"),
+          row("b", "b"),
+          row("c", "c"),
+          row("d", "d"),
+          { $patch: { removeIds: ["b", "unknown", 7], orderIds: ["d", "c", "d", "gone"] } },
+        ])
+      ).toEqual(["a", "d", "c"])
+    })
+
+    it("rewinds through the reordered positions", () => {
+      expect(
+        texts([
+          row("a", "a"),
+          row("b", "b"),
+          row("c", "c"),
+          { $patch: { orderIds: ["c", "a", "b"] } },
+          { $rewindTo: "a" },
+          row("d", "d"),
+        ])
+      ).toEqual(["c", "d"])
+    })
+
+    it("never treats a patch record as metadata or a message", () => {
+      const parsed = parseGeminiChat(
+        [
+          { sessionId: "gem-patch", directories: ["/work"] },
+          row("a", "a"),
+          { $patch: { id: "a", type: "gemini", sessionId: "hijack" } },
+          { $patch: null },
+        ]
+          .map((x) => JSON.stringify(x))
+          .join("\n"),
+        "x"
+      )
+      expect(parsed.originalSessionId).toBe("gem-patch")
+      expect(parsed.messages).toHaveLength(1)
+      expect(parsed.messages[0].role).toBe("user")
+    })
+  })
+
   it("keeps duplicate insertion order, inclusive rewind and checkpoint resets", () => {
     const row = (id: string, text: string) => ({ id, type: "user", content: [{ text }] })
     const records = [

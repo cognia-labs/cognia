@@ -6,9 +6,11 @@
 //   { id, timestamp, content: Part[], type: "user"|"gemini"|"info"|"error",
 //     toolCalls?: [{ id, name, args, result, status }], thoughts?, tokens?, model? }
 // where a Part is { text } | { functionCall:{name,args} } | { functionResponse }.
-// `$set` / `$rewindTo` are replayed with the same insertion-ordered semantics
-// as Gemini's recording service. Official JSON content-array exports are also
-// accepted; unlike JSONL recordings they do not carry resumable metadata.
+// `$set`, `$rewindTo` and `$patch` (Gemini 0.72+: content and tool-result
+// updates, removals and reordering) are replayed with the same
+// insertion-ordered semantics as Gemini's recording service. Official JSON
+// content-array exports are also accepted; unlike JSONL recordings they do not
+// carry resumable metadata.
 
 import { joinPath } from "@/lib/agents/instructions/paths"
 import type { ImportedConversation } from "@/lib/data/importers/types"
@@ -84,6 +86,22 @@ interface GeminiSetRecord {
 
 interface GeminiRewindRecord {
   $rewindTo: string
+}
+
+/** One message's update inside a `$patch` record (Gemini `MessagePatch`). */
+interface GeminiMessagePatch {
+  id?: unknown
+  content?: unknown
+  toolCalls?: unknown
+}
+
+/** Gemini 0.72+ `MessagePatchRecord`: written when the chat history is edited. */
+interface GeminiPatchRecord {
+  $patch: GeminiMessagePatch & {
+    updates?: unknown
+    removeIds?: unknown
+    orderIds?: unknown
+  }
 }
 
 interface GeminiExportContent {
@@ -220,6 +238,41 @@ function isRewindRecord(record: unknown): record is GeminiRewindRecord {
   )
 }
 
+function isPatchRecord(record: unknown): record is GeminiPatchRecord {
+  const patch = record && typeof record === "object" && (record as GeminiPatchRecord).$patch
+  return Boolean(patch && typeof patch === "object")
+}
+
+/**
+ * Apply one message patch the way Gemini's loader does: an unknown id is
+ * ignored, `content` replaces the message content, and a tool-call patch only
+ * replaces the `result` of a tool call the gemini message already records.
+ */
+function patchMessage(existing: GeminiRecord, patch: GeminiMessagePatch): GeminiRecord {
+  let next = existing
+  if ("content" in patch && patch.content !== undefined) next = { ...next, content: patch.content }
+  if (Array.isArray(patch.toolCalls) && next.type === "gemini" && next.toolCalls) {
+    const results = new Map<string, unknown>()
+    for (const toolPatch of patch.toolCalls) {
+      if (toolPatch && typeof toolPatch === "object" && "result" in toolPatch) {
+        const { id, result } = toolPatch as { id?: unknown; result?: unknown }
+        if (typeof id === "string") results.set(id, result)
+      }
+    }
+    if (results.size > 0) {
+      next = {
+        ...next,
+        toolCalls: next.toolCalls.map((call) =>
+          call.id !== undefined && results.has(call.id)
+            ? { ...call, result: results.get(call.id) }
+            : call
+        ),
+      }
+    }
+  }
+  return next
+}
+
 function replayGeminiRecording(content: string): GeminiRecord[] {
   const trimmed = content.trim()
   if (!trimmed) return []
@@ -253,6 +306,49 @@ function replayGeminiRecording(content: string): GeminiRecord[] {
       positions.delete(id)
     }
   }
+  const reindex = () => {
+    positions.clear()
+    orderedIds.forEach((id, index) => positions.set(id, index))
+  }
+  const applyPatch = (patch: GeminiMessagePatch) => {
+    if (typeof patch.id !== "string") return
+    const existing = messages.get(patch.id)
+    if (existing) messages.set(patch.id, patchMessage(existing, patch))
+  }
+  const replayPatch = (patch: GeminiPatchRecord["$patch"]) => {
+    applyPatch(patch)
+    if (Array.isArray(patch.updates)) {
+      for (const update of patch.updates) {
+        if (update && typeof update === "object") applyPatch(update as GeminiMessagePatch)
+      }
+    }
+    if (Array.isArray(patch.removeIds)) {
+      const removed = new Set(
+        patch.removeIds.filter((id): id is string => typeof id === "string" && messages.has(id))
+      )
+      if (removed.size > 0) {
+        for (const id of removed) messages.delete(id)
+        const kept = orderedIds.filter((id) => !removed.has(id))
+        orderedIds.length = 0
+        orderedIds.push(...kept)
+        reindex()
+      }
+    }
+    if (Array.isArray(patch.orderIds)) {
+      // Messages the order does not name keep their place as a prefix; the
+      // named ones follow in the given order (Gemini's loader).
+      const ordered = [
+        ...new Set(
+          patch.orderIds.filter((id): id is string => typeof id === "string" && messages.has(id))
+        ),
+      ]
+      const named = new Set(ordered)
+      const prefix = orderedIds.filter((id) => !named.has(id))
+      orderedIds.length = 0
+      orderedIds.push(...prefix, ...ordered)
+      reindex()
+    }
+  }
   let anonymousIndex = 0
   for (const line of content.split("\n")) {
     const lineText = line.trim()
@@ -266,6 +362,10 @@ function replayGeminiRecording(content: string): GeminiRecord[] {
     if (!record || typeof record !== "object" || Array.isArray(record)) continue
     if (isRewindRecord(record)) {
       truncate(positions.get(record.$rewindTo) ?? 0)
+      continue
+    }
+    if (isPatchRecord(record)) {
+      replayPatch(record.$patch)
       continue
     }
     if (isSetRecord(record)) {
@@ -289,7 +389,7 @@ function replayGeminiRecording(content: string): GeminiRecord[] {
       Object.assign(metadata, value)
     }
   }
-  return [metadata, ...messages.values()]
+  return [metadata, ...orderedIds.map((id) => messages.get(id)!)]
 }
 
 function exportContentsToRecords(contents: GeminiExportContent[]): GeminiRecord[] {
