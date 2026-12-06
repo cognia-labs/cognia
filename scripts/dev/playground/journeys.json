@@ -1,0 +1,655 @@
+{
+  "schemaVersion": 1,
+  "storybookBaseUrl": "http://localhost:6006",
+  "storybookIndexPath": ".cache/storybook-static/index.json",
+  "journeys": [
+    {
+      "id": "web-chat.send-and-restore",
+      "title": "Web Chat: Send, Stream Reply, and Reload Restore",
+      "summary": "Plain browser BYOK chat flow from creating a session through Anthropic mock streaming, encrypted Dexie persistence, and reload recovery.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["anthropic-mock (/v1)", "synthetic account settings"],
+        "boundaries": [
+          "Browser web runtime only; does not prove Tauri IPC, Capacitor native shell, or live LLM providers.",
+          "Storybook states mock ChatPane runtime actions with spies; product E2E exercises real AI SDK + Dexie persistence."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "chat-empty",
+          "storyId": "chat-chatpane--empty-state",
+          "title": "ChatPane / EmptyState",
+          "storyFile": "components/chat/chat-view.stories.tsx",
+          "proves": "Empty welcome surface renders and clicking New chat invokes onCreate spy.",
+          "doesNotProve": "Real route boot, AccountGate, or session creation in Dexie."
+        },
+        {
+          "id": "chat-conversation",
+          "storyId": "chat-chatpane--conversation",
+          "title": "ChatPane / Conversation",
+          "storyFile": "components/chat/chat-view.stories.tsx",
+          "proves": "Seeded conversation bubbles, Shiki code highlighting, and visible composer.",
+          "doesNotProve": "Live streaming transport or reload persistence."
+        },
+        {
+          "id": "chat-error",
+          "storyId": "chat-chatpane--error-state",
+          "title": "ChatPane / ErrorState (429)",
+          "storyFile": "components/chat/chat-view.stories.tsx",
+          "proves": "429 rate-limit alert renders, Retry invokes onRegenerate spy, and alert clears.",
+          "doesNotProve": "End-to-end 429 recovery against real streaming state or Dexie persistence."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "web-chat.send-and-restore",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/web/standalone-chat.spec.ts",
+          "specFileRelative": "web/standalone-chat.spec.ts",
+          "title": "web — standalone chat › @smoke @critical sends, streams, and restores a browser-native turn",
+          "grep": "sends, streams, and restores a browser-native turn",
+          "tags": ["smoke", "critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-chat.send-and-restore",
+          "proves": "Real app boot, New chat composer send, Anthropic mock stream, encrypted Dexie row commit, and reload restore.",
+          "doesNotProve": "429 rate-limit retry path, live Anthropic API, Tauri native shell, or mobile WebView."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "chat-view-unit",
+          "file": "components/chat/chat-view.test.tsx",
+          "proves": "Co-located Jest unit/RTL contract for ChatPane interactions and rendering.",
+          "doesNotProve": "Real browser layout, full Next.js static export boot, or Dexie persistence."
+        }
+      ],
+      "visualTargets": [
+        {
+          "id": "storybook-loading-visual",
+          "source": "storybook",
+          "storyId": "ui-loading--visual",
+          "title": "@visual deterministic loading tokens and primitives",
+          "baselineOwner": "tests/e2e/storybook/workshop.spec.ts (macos-26 Chromium)",
+          "relationship": "related"
+        }
+      ],
+      "checkpoints": [
+        {
+          "id": "open-session",
+          "title": "Open or create a chat session",
+          "precondition": "Authenticated synthetic account with onboarding settled.",
+          "observable": "New chat opens welcome surface and live message composer.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "chat-empty",
+              "relation": "direct",
+              "note": "EmptyState verifies empty layout and onCreate callback spy."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-chat.send-and-restore",
+              "stepTitle": "Open new chat session",
+              "relation": "direct",
+              "note": "Chromium E2E clicks New chat and asserts welcome composer is visible."
+            },
+            {
+              "kind": "jest",
+              "targetId": "chat-view-unit",
+              "relation": "related",
+              "note": "File-level unit coverage when selected by incremental jest-plan."
+            }
+          ]
+        },
+        {
+          "id": "send-and-stream",
+          "title": "Send message and receive streamed reply",
+          "precondition": "Anthropic provider configured against local mock /v1 endpoint.",
+          "observable": "Mock streamed reply renders and Send button returns after durable turn completion.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "chat-conversation",
+              "relation": "related",
+              "note": "Conversation renders static seeded bubbles and composer."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-chat.send-and-restore",
+              "stepTitle": "Send message and wait for streamed reply",
+              "relation": "direct",
+              "note": "Chromium E2E submits prompt and waits for echoed stream and Send button."
+            },
+            {
+              "kind": "jest",
+              "targetId": "chat-view-unit",
+              "relation": "related",
+              "note": "File-level unit coverage when selected by incremental jest-plan."
+            }
+          ]
+        },
+        {
+          "id": "reload-restore",
+          "title": "Persist to Dexie and restore after reload",
+          "precondition": "Completed turn committed to encrypted account Dexie database.",
+          "observable": "Persisted assistant row exists via test bridge and survives navigation reload.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "chat-conversation",
+              "relation": "related",
+              "note": "Visual reference of restored message pane only."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-chat.send-and-restore",
+              "stepTitle": "Reload and restore persisted conversation",
+              "relation": "direct",
+              "note": "Chromium E2E checks Dexie rows and reloads page to verify recovery."
+            }
+          ]
+        },
+        {
+          "id": "rate-limit-retry",
+          "title": "Handle 429 rate-limit error and retry",
+          "precondition": "Turn fails with HTTP 429 rate-limit error.",
+          "observable": "Alert displays 429 message, Retry triggers regeneration, and alert clears.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "chat-error",
+              "relation": "direct",
+              "note": "ErrorState play verifies 429 alert, onRegenerate spy, and alert dismissal."
+            },
+            {
+              "kind": "playwright",
+              "targetId": null,
+              "relation": "unmapped",
+              "note": "No mapped product E2E assertion covers the 429 retry path yet."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mobile-pair.complete-and-expired-invite",
+      "title": "Mobile Pair: Complete Pairing and Expired Invitation Rejection",
+      "summary": "Capacitor-shaped mobile viewport pairing via cgnp3 + DPoP registration against mock companion Host, including persisted secure storage and 401 expired-invitation rollback.",
+      "environment": {
+        "surface": "mobile-viewport",
+        "runner": "mobile-pixel-7",
+        "mocks": ["mock-v2-server (cgnp3 + DPoP)", "Capacitor secureStorage/push mock"],
+        "boundaries": [
+          "Pixel 7 browser viewport emulation with injected Capacitor mock; does not prove signed Android/iOS native WebView, real mDNS, or FCM push delivery.",
+          "Storybook PairFailurePanel/HostRejected renders invitation_consumed (401), whereas E2E proves expired invitation (401) leaves no paired target."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "pair-connected",
+          "storyId": "mobile-pair-pairedstep--connected",
+          "title": "PairedStep / Connected",
+          "storyFile": "components/connectivity/pair/paired-step.stories.tsx",
+          "proves": "Connected post-pairing summary, host diagnostics, and sign-out controls render in narrow viewport.",
+          "doesNotProve": "DPoP keypair generation, Host registration RPC, or secure storage persistence."
+        },
+        {
+          "id": "pair-host-rejected",
+          "storyId": "mobile-pair-pairfailurepanel--host-rejected",
+          "title": "PairFailurePanel / HostRejected (401)",
+          "storyFile": "components/connectivity/pair/pair-failure-panel.stories.tsx",
+          "proves": "HTTP 401 refusal code and actionable recovery remedies render clearly.",
+          "doesNotProve": "Real 401 rejection handling or absence of persisted host entries."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "mobile-pair.complete",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "mobile-pixel-7",
+          "file": "tests/e2e/mobile/pair-flow.spec.ts",
+          "specFileRelative": "mobile/pair-flow.spec.ts",
+          "title": "mobile pair flow — cgnp3 + DPoP round-trip › @smoke @critical happy path pairs and persists the device config",
+          "grep": "happy path pairs and persists the device config",
+          "tags": ["smoke", "critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "mobile-pair.complete",
+          "proves": "cgnp3 registration, DPoP public/private JWK split storage, host_feature_manifest activation, push token registration, and PairedStep transition.",
+          "doesNotProve": "Real Android/iOS Keychain hardware backing or LAN TLS certificate pinning."
+        },
+        {
+          "id": "mobile-pair.expired-invite",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "mobile-pixel-7",
+          "file": "tests/e2e/mobile/pair-flow.spec.ts",
+          "specFileRelative": "mobile/pair-flow.spec.ts",
+          "title": "mobile pair flow — cgnp3 + DPoP round-trip › expired Owner invitation: server returns 401 and leaves no paired target",
+          "grep": "expired Owner invitation: server returns 401 and leaves no paired target",
+          "tags": [],
+          "annotationType": "playground-case",
+          "annotationValue": "mobile-pair.expired-invite",
+          "proves": "Expired invitation returns 401, surfaces recoverable pair-error, keeps user on pair step, and persists zero host credentials.",
+          "doesNotProve": "Native deep-link OS handoff or live Host JWT clock skew."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "paired-step-unit",
+          "file": "components/connectivity/pair/paired-step.test.tsx",
+          "proves": "Co-located Jest assertions for PairedStep state rendering and actions.",
+          "doesNotProve": "Full cgnp3 HTTP registration or DPoP round-trip."
+        },
+        {
+          "id": "pair-failure-panel-unit",
+          "file": "components/connectivity/pair/pair-failure-panel.test.tsx",
+          "proves": "Co-located Jest assertions for failure classification and remedies.",
+          "doesNotProve": "Live Host refusal or secure storage rollback."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "pair-complete-and-persist",
+          "title": "Complete cgnp3 pairing and persist split credentials",
+          "precondition": "Fresh mobile account runtime and live mock companion Host.",
+          "observable": "Transitions to PairedStep and writes public host book separately from private JWKs.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "pair-connected",
+              "relation": "direct",
+              "note": "PairedStep/Connected verifies post-pair connected screen layout."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "mobile-pair.complete",
+              "relation": "direct",
+              "note": "Pixel 7 E2E proves full cgnp3 registration, activation, and split JWK storage."
+            },
+            {
+              "kind": "jest",
+              "targetId": "paired-step-unit",
+              "relation": "related",
+              "note": "Unit assertions for PairedStep."
+            }
+          ]
+        },
+        {
+          "id": "pair-expired-rejected",
+          "title": "Reject expired Owner invitation without persisting target",
+          "precondition": "Mock Host configured to reject invitation with HTTP 401 expired.",
+          "observable": "Pair error surfaces, flow stays on pair step, and secure storage remains clean.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "pair-host-rejected",
+              "relation": "related",
+              "note": "HostRejected shows 401 invitation_consumed UI; distinct scenario from expired JWT."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "mobile-pair.expired-invite",
+              "relation": "direct",
+              "note": "Pixel 7 E2E proves 401 expired invitation leaves no persisted companion host."
+            },
+            {
+              "kind": "jest",
+              "targetId": "pair-failure-panel-unit",
+              "relation": "related",
+              "note": "Unit assertions for PairFailurePanel."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "web-onboarding.first-run",
+      "title": "Web Onboarding: Fresh Install Routing and Recommended Path",
+      "summary": "First-run client-side routing into /onboarding, choice between recommended and custom paths, and express single-screen completion surface.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["fresh synthetic browser DB"],
+        "boundaries": [
+          "Browser web runtime; desktop-only machine scan is skipped on web as expected.",
+          "Storybook StepStepper previews progress indicators in isolation without route redirection."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "onboarding-stepper-browser",
+          "storyId": "onboarding-stepstepper--browser-custom",
+          "title": "StepStepper / BrowserCustom",
+          "storyFile": "components/onboarding/step-stepper.stories.tsx",
+          "proves": "Browser-scoped custom onboarding step sequence renders cleanly.",
+          "doesNotProve": "Client-side first-run redirect gate or persisted onboardingProgress."
+        },
+        {
+          "id": "onboarding-stepper-busy",
+          "storyId": "onboarding-stepstepper--busy",
+          "title": "StepStepper / Busy",
+          "storyFile": "components/onboarding/step-stepper.stories.tsx",
+          "proves": "Busy/disabled stepper state prevents duplicate step jumps.",
+          "doesNotProve": "Real sign-in or provider initialization."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "web-onboarding.fresh-route",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/web/onboarding.spec.ts",
+          "specFileRelative": "web/onboarding.spec.ts",
+          "title": "web — first-run onboarding › @critical routes a fresh install into the flow and forks on the first screen",
+          "grep": "routes a fresh install into the flow and forks on the first screen",
+          "tags": ["critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-onboarding.fresh-route",
+          "proves": "Client-side redirect to /onboarding and visibility of recommended vs custom path CTAs.",
+          "doesNotProve": "Live OAuth sign-in or desktop Tauri environment scan."
+        },
+        {
+          "id": "web-onboarding.recommended-path",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/web/onboarding.spec.ts",
+          "specFileRelative": "web/onboarding.spec.ts",
+          "title": "web — first-run onboarding › @critical the recommended path is one screen, sign-in included",
+          "grep": "the recommended path is one screen, sign-in included",
+          "tags": ["critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-onboarding.recommended-path",
+          "proves": "Clicking recommended CTA opens consolidated express screen without extra wizard steps.",
+          "doesNotProve": "Real cloud identity sign-in."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "onboarding-stepper-unit",
+          "file": "components/onboarding/step-stepper.test.tsx",
+          "proves": "Co-located Jest unit assertions for StepStepper navigation and accessibility.",
+          "doesNotProve": "Next.js static export client routing."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "onboarding-welcome-fork",
+          "title": "Route fresh browser install to onboarding welcome fork",
+          "precondition": "Fresh IndexedDB without settled onboardingProgress record.",
+          "observable": "Redirects to /onboarding and shows primary recommended CTA plus custom option.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "onboarding-stepper-browser",
+              "relation": "related",
+              "note": "StepStepper previews custom flow steps once chosen."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-onboarding.fresh-route",
+              "relation": "direct",
+              "note": "Chromium E2E proves redirect and initial fork controls."
+            },
+            {
+              "kind": "jest",
+              "targetId": "onboarding-stepper-unit",
+              "relation": "related",
+              "note": "Unit coverage for StepStepper."
+            }
+          ]
+        },
+        {
+          "id": "onboarding-express-screen",
+          "title": "Open consolidated recommended express screen",
+          "precondition": "User on /onboarding welcome surface.",
+          "observable": "Recommended CTA transitions directly into onboarding-express surface.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "onboarding-stepper-busy",
+              "relation": "related",
+              "note": "Busy state preview for in-flight transition."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-onboarding.recommended-path",
+              "relation": "direct",
+              "note": "Chromium E2E proves single-screen express path."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "web-files.library-lifecycle",
+      "title": "Web Files Library: Upload, Organize, Trash, Restore, and Delete",
+      "summary": "Browser-owned file library lifecycle covering upload, search, favorite, folder organization, rename, soft-trash, restore, and permanent deletion.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["synthetic browser IndexedDB / OPFS storage"],
+        "boundaries": [
+          "Plain web storage only; workspace task-ledger files remain inert on web (ADR-0223).",
+          "Does not prove remote Host filesystem sync or desktop native file dialogs."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "files-empty-all",
+          "storyId": "files-empty--all",
+          "title": "Files / Empty (All)",
+          "storyFile": "components/files-library/files-empty.stories.tsx",
+          "proves": "Empty library surface and primary upload affordance render cleanly.",
+          "doesNotProve": "Actual file persistence or trash/restore mutations."
+        },
+        {
+          "id": "files-lenses-suggested",
+          "storyId": "files-lenses--suggested",
+          "title": "Files / Lenses (Suggested)",
+          "storyFile": "components/files-library/files-lens-tabs.stories.tsx",
+          "proves": "Lens tab selection and accessible states render cleanly.",
+          "doesNotProve": "Real query filtering across persisted files."
+        },
+        {
+          "id": "files-remote-disconnected",
+          "storyId": "files-remotenotice--disconnected",
+          "title": "Files / RemoteNotice (Disconnected)",
+          "storyFile": "components/files-library/files-remote-notice.stories.tsx",
+          "proves": "Disconnected remote-workspace notice communicates degraded boundary.",
+          "doesNotProve": "Live Host reconnect recovery."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "web-files.library-lifecycle",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/web/files-library.spec.ts",
+          "specFileRelative": "web/files-library.spec.ts",
+          "title": "@smoke files: upload, find, favorite, file, rename, trash, restore and delete for good",
+          "grep": "files: upload, find, favorite, file, rename, trash, restore and delete for good",
+          "tags": ["smoke"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-files.library-lifecycle",
+          "proves": "Full end-to-end browser file CRUD, folder filing, search, favorite, trash, restore, and permanent delete.",
+          "doesNotProve": "Remote Host file streaming or mobile Capacitor filesystem APIs."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "files-empty-unit",
+          "file": "components/files-library/files-empty.test.tsx",
+          "proves": "Co-located Jest unit assertions for FilesEmpty states.",
+          "doesNotProve": "Browser file upload or IndexedDB mutations."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "files-crud-and-trash",
+          "title": "Upload, organize, trash, restore, and permanently delete files",
+          "precondition": "Authenticated web session at /files.",
+          "observable": "Every file lifecycle mutation persists and updates visible library views.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "files-empty-all",
+              "relation": "related",
+              "note": "Empty state and lens tabs verified in Storybook quality matrix."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-files.library-lifecycle",
+              "relation": "direct",
+              "note": "Chromium @smoke E2E proves complete browser file lifecycle."
+            },
+            {
+              "kind": "jest",
+              "targetId": "files-empty-unit",
+              "relation": "related",
+              "note": "Unit assertions for empty states."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "web-bots.control-plane",
+      "title": "Bot Control Plane: Pause, Input Binding, and Capability Refusal",
+      "summary": "Paired browser bot control plane verifying owner-routed pause/resume/cancel mutations, input slot persistence across reload, and refusal when Host lacks automation capability.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["deterministic paired Host control-plane route mock"],
+        "boundaries": [
+          "Deterministic browser route mock for paired Host control plane; does not prove live Feishu/QQ/Telegram bot processes or real Host IPC."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "bots-row-healthy",
+          "storyId": "bots-row--healthy",
+          "title": "Bots / Row (Healthy)",
+          "storyFile": "components/bots/bot-row.stories.tsx",
+          "proves": "Healthy bot status row and controls render with accessible labels.",
+          "doesNotProve": "Owner-routed lease mutation or reload persistence."
+        },
+        {
+          "id": "bots-row-dead-letters",
+          "storyId": "bots-row--dead-letters",
+          "title": "Bots / Row (DeadLetters)",
+          "storyFile": "components/bots/bot-row.stories.tsx",
+          "proves": "Dead-letter count warning badge renders cleanly.",
+          "doesNotProve": "Real dead-letter replay RPC."
+        },
+        {
+          "id": "bots-host-unavailable",
+          "storyId": "bots-runtimenotice--host-unavailable",
+          "title": "Bots / RuntimeNotice (HostUnavailable)",
+          "storyFile": "components/bots/bot-runtime-notice.stories.tsx",
+          "proves": "Host-unavailable notice renders clearly when runtime is absent.",
+          "doesNotProve": "Capability negotiation or button disablement from Host feature manifest."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "web-bots.pause-and-bind",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/bots/control-plane.spec.ts",
+          "specFileRelative": "bots/control-plane.spec.ts",
+          "title": "Bot control plane — paired browser › @critical persists owner-routed pause and input binding across reload",
+          "grep": "persists owner-routed pause and input binding across reload",
+          "tags": ["critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-bots.pause-and-bind",
+          "proves": "Pause/resume/cancel automation mutations, input slot binding across reload, and distinct operationId leases.",
+          "doesNotProve": "Live external IM delivery or multi-host consensus."
+        },
+        {
+          "id": "web-bots.host-feature-refusal",
+          "configId": "product",
+          "configFile": "playwright.config.ts",
+          "project": "chromium",
+          "file": "tests/e2e/bots/control-plane.spec.ts",
+          "specFileRelative": "bots/control-plane.spec.ts",
+          "title": "Bot control plane — paired browser › @critical refuses automation controls when the Host lacks the feature",
+          "grep": "refuses automation controls when the Host lacks the feature",
+          "tags": ["critical"],
+          "annotationType": "playground-case",
+          "annotationValue": "web-bots.host-feature-refusal",
+          "proves": "Pause, cancel, and input slot controls stay disabled when Host feature manifest omits automation support.",
+          "doesNotProve": "Server-side enforcement on a real Host binary."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "bots-row-unit",
+          "file": "components/bots/bot-row.test.tsx",
+          "proves": "Co-located Jest unit assertions for BotRow.",
+          "doesNotProve": "Paired Host mutation lease protocol."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "bots-mutations-persist",
+          "title": "Pause intake, rebind input slot, and persist across reload",
+          "precondition": "Paired browser bot console connected to capable mock Host.",
+          "observable": "Pause, input slot change, resume, and cancel emit distinct leased operations and survive reload.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "bots-row-healthy",
+              "relation": "related",
+              "note": "BotRow visual/interaction states in Storybook."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-bots.pause-and-bind",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves full leased control-plane mutation sequence."
+            },
+            {
+              "kind": "jest",
+              "targetId": "bots-row-unit",
+              "relation": "related",
+              "note": "Unit assertions for BotRow."
+            }
+          ]
+        },
+        {
+          "id": "bots-capability-refusal",
+          "title": "Disable automation controls when Host lacks feature",
+          "precondition": "Mock Host advertises feature manifest without bot automation capability.",
+          "observable": "Pause, cancel, and input slot controls are disabled.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "bots-host-unavailable",
+              "relation": "related",
+              "note": "RuntimeNotice previews Host-unavailable warning banner."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "web-bots.host-feature-refusal",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves disabled controls under missing Host feature."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

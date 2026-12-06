@@ -212,6 +212,7 @@ export const EXEMPTIONS = {
   "plugin-convert:check:test": "covered by scripts:test:plugin",
   "plugin:scaffold:test": "covered by scripts:test:plugin",
   "clean:db:test": "covered by scripts:test:ci",
+  "playground:test": "covered by scripts:test:ci",
   // scripts:test:ci globs scripts/dev/*.test.mjs, and now does the same cargo
   // build this script does. It has to: without the launcher bin, five of the
   // suite's assertions end as a usage error instead of a test, so the aggregate

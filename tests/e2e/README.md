@@ -101,3 +101,20 @@ Bot execution and crash recovery use the separate API-only
 followed by `pnpm test:e2e:bots`. It launches real isolated Host/Brain
 processes without a browser export. Paired UI contracts remain in this
 directory; real external IM acceptance keeps its own credentialed lane.
+
+## Journey Playground
+
+Map a user journey across Storybook states, targeted Playwright runs, Jest
+checks, and PR CI failures using the local read-only workbench:
+
+```sh
+pnpm playground check
+pnpm playground run web-chat.send-and-restore          # headless, archived in .cache/playground/
+pnpm playground run web-chat.send-and-restore --static # fresh NEXT_PUBLIC_E2E=1 build, no server reuse
+pnpm playground debug web-chat.send-and-restore        # Playwright UI Mode (--ui)
+pnpm playground pull --pr <PR_NUMBER>                  # pull CI/CD Pipeline + Storybook evidence via gh
+pnpm playground trace <executionKey> <caseId>          # open native Trace Viewer / HTML report
+pnpm playground open                                   # local loopback workbench
+```
+
+Design and rollout contract: `docs/plans/2026-11-30-journey-playground.md`.

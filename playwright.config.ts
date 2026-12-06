@@ -43,12 +43,17 @@ const iosEnabled = process.env.PLAYWRIGHT_MOBILE_IOS === "1"
 const crossBrowserEnabled = process.env.PLAYWRIGHT_CROSS_BROWSER === "1"
 const staticMode = process.env.PLAYWRIGHT_STATIC === "1"
 const isCI = Boolean(process.env.CI)
+const serverPort = Number(process.env.PLAYWRIGHT_PORT ?? 3000)
+const defaultBaseUrl = `http://localhost:${serverPort}`
+const reuseExistingServer = process.env.PLAYWRIGHT_REUSE_SERVER === "0" ? false : !isCI
+const htmlOutputFolder = process.env.PLAYWRIGHT_HTML_OUTPUT_DIR ?? "playwright-report"
 
 // Native, mobile and component-workshop specs have their own configurations.
 const WEB_PROJECT_IGNORE = [
   "**/tests/e2e/tauri/**",
   "**/tests/e2e/mobile/**",
   "**/tests/e2e/storybook/**",
+  "**/tests/e2e/playground/**",
 ]
 
 // Shared with the dual-host lane: global setup owns the mock fleet and the
@@ -103,13 +108,13 @@ export default defineConfig({
   maxFailures: isCI ? 10 : 0,
   globalTimeout: isCI ? 30 * 60_000 : 0,
   reporter: isCI
-    ? [["list"], ["html", { open: "never", outputFolder: "playwright-report" }], ["github"]]
-    : [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
+    ? [["list"], ["html", { open: "never", outputFolder: htmlOutputFolder }], ["github"]]
+    : [["list"], ["html", { open: "never", outputFolder: htmlOutputFolder }]],
 
   globalSetup: process.env.PLAYWRIGHT_NO_GLOBAL_SETUP ? undefined : tauriHarness.globalSetup,
 
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000",
+    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? defaultBaseUrl,
     trace: "retain-on-failure",
     video: "retain-on-failure",
     screenshot: "only-on-failure",
@@ -123,17 +128,17 @@ export default defineConfig({
       ? {
           // Serves the prebuilt `out/` export — binds in well under a second,
           // so a short startup budget fails fast on a missing/stale build.
-          command: "node scripts/e2e/serve-out.mjs --port 3000 --host 127.0.0.1",
-          url: "http://localhost:3000",
-          reuseExistingServer: !process.env.CI,
+          command: `node scripts/e2e/serve-out.mjs --port ${serverPort} --host 127.0.0.1`,
+          url: defaultBaseUrl,
+          reuseExistingServer,
           timeout: Number(process.env.PLAYWRIGHT_WEBSERVER_TIMEOUT ?? 30_000),
           stdout: "ignore",
           stderr: "pipe",
         }
       : {
-          command: "pnpm dev",
-          url: "http://localhost:3000",
-          reuseExistingServer: !process.env.CI,
+          command: serverPort === 3000 ? "pnpm dev" : `pnpm dev --port ${serverPort}`,
+          url: defaultBaseUrl,
+          reuseExistingServer,
           timeout: Number(process.env.PLAYWRIGHT_WEBSERVER_TIMEOUT ?? 300_000),
           stdout: "ignore",
           stderr: "pipe",
