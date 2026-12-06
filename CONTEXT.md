@@ -153,37 +153,53 @@ _Avoid_: share link (a public snapshot link, ADR-0037), team files (for live acc
 
 ### File work _(ADR-0267)_
 
-**Side panel**:
-The two dock tabs beside a conversation where its files are worked: Changes and Files.
-_Avoid_: Workspace panel, Conversation files panel (both retired), dock (the container that hosts the tabs)
+**File tabs**:
+The dock tabs where a conversation's files are worked, each with one job: Workspace, Conversation changes, Source Control, Conversation files, Project and Pro IDE.
+_Avoid_: side panel (the dock is a multi-tab browser, ADR-0214), Files (the `/files` page)
 
-**Changes tab**:
-The review surface: one diff source at a time, file and hunk actions, the commit box, and comments sent to the agent.
-_Avoid_: Review, Source control panel (the full page stays `/source-control`)
+**Workspace tab**:
+The conversation's workspace on disk: every root as a top-level node of one tree, opening files in the editor or the preview.
+_Avoid_: Files, explorer
+
+**Conversation changes**:
+What the agent did in this conversation, from the task-workspace ledger: this turn, a chosen turn, or the whole conversation as one net diff.
+_Avoid_: Agent changes (the repository-level changeset view in `/source-control`, ADR-0227), Review
 
 **Diff source**:
-What the Changes tab compares: this turn, a chosen turn, uncommitted, a branch, or a commit.
+What a change tab compares. In Conversation changes it is a turn or the whole conversation; in Source Control it is uncommitted, staged, a commit or a branch.
 _Avoid_: scope (in UI copy)
 
-**Files tab**:
-The browser over FileSpace's mounts (workspace roots, `/uploads`, `/artifacts`) with the editor and the preview.
-_Avoid_: explorer, Conversation files
+**Conversation files**:
+What this conversation received and produced: its uploads, its artifacts and their shares. Disk lives in the Workspace tab.
+_Avoid_: attachments (one kind of upload), artifacts tab (retired)
 
 **Revert**:
-Undoing an agent turn's changes through the task-workspace ledger, by turn, file or hunk.
-_Avoid_: discard (throwing away uncommitted working-tree changes through git, whoever made them), checkpoint (the removed SDK mechanism)
+Undoing an agent turn's changes through the ledger, by turn, file or hunk.
+_Avoid_: discard (throwing away uncommitted working-tree changes through git, whoever made them; Source Control only), checkpoint (the removed SDK mechanism)
+
+**Re-apply**:
+Applying a reverted turn, file or hunk again, through the same three-way merge.
+_Avoid_: redo (in UI copy)
+
+**Restore to here**:
+Going back to a message from the message menu, either conversation only or conversation and files. It reverts every later turn's files when chosen.
+_Avoid_: rewind, checkpoint
+
+**Discard changes**:
+Throwing away uncommitted working-tree changes through git, whoever made them. It is offered only in Source Control.
+_Avoid_: revert, undo
 
 **Turn record**:
 The record that a turn changed files: its ledger patch set plus the code-adoption row the turn card reads. A run without one cannot be reverted.
 _Avoid_: checkpoint
 
 **Open in**:
-Opening a file at a line in an editor outside the panel: a local editor when the workspace is on this machine, otherwise the Host's code-server or a Remote-SSH link.
+Opening a file at a line in an editor outside the dock. That is a local editor when the workspace is on this machine; otherwise it is the Host's code-server in the Pro IDE tab or a Remote-SSH link.
 _Avoid_: reveal (showing the file in the system file manager)
 
-**Review batch**:
-Comments on diff lines collected and sent to the agent together, each carrying its code.
-_Avoid_: PR review (comments published to GitHub)
+**Review comment**:
+A comment on lines of a diff or file, staged as a composer chip that carries the code. The composer is the batch: sending the message sends every staged comment.
+_Avoid_: PR review (comments published to GitHub), review queue
 
 ## Decisions
 

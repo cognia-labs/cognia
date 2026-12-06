@@ -286,4 +286,8 @@ collaboration server.
 
 ## Amendment — 2026-12-06 (file work convergence, proposed)
 
-[ADR-0267](./0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home) merges the Conversation files panel into the **Files** tab of the conversation side panel. FileSpace's mounts become that tab's roots, and the workspace tree opens under them, so a folder row no longer hands off to a separate panel. Snapshot links, live network-drive grants and team access are offered from one Share dialog. For each way, the dialog states who can read, whether it is a snapshot or live, when it expires and how to revoke it. The upload and artifact projection in `lib/filespace/sources.ts` is shared with the Files library instead of kept as a second copy.
+[ADR-0267](./0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home) gives each dock tab one job:
+- The Conversation files panel becomes the **Conversation files** tab: this conversation's uploads, artifacts and their shares. It absorbs the artifacts browse tab and stops listing workspace mounts.
+- The workspace mounts become the top-level roots of the **Workspace** tab. A folder row is no longer handed from one tab to another.
+
+Snapshot links, live network-drive grants and team access are offered from one Share dialog. For each way, the dialog states who can read, whether it is a snapshot or live, when it expires and how to revoke it. The upload and artifact projection in `lib/filespace/sources.ts` is shared with the Files library instead of kept as a second copy.

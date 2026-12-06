@@ -268,11 +268,14 @@ apply unchanged.
 ## Amendment — 2026-12-06 (file work convergence, proposed)
 
 [ADR-0267](./0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home) keeps every Files feature and changes how they are presented:
+- The dock shows one conversation and Files finds across all of them. Every item names its source conversation, and a **Kept by me** filter shows favorites, items in folders and tagged items.
 - Files joins the pinned sidebar.
-- Chat file cards and the side panel's Files tab offer **Show in Files**.
+- Chat file cards and the dock's Workspace and Conversation files tabs offer **Show in Files**.
 - **Use in chat** asks whether to use the current conversation or a new one.
 - Tags and smart collections appear in the sidebar once the first one exists, and the five lenses move into one dropdown.
 - The team-files location appears only where the collaboration server advertises `team-files`.
 - The place that holds only canvas documents is renamed to say so.
-- Workspace files join ⌘K and open in their conversation's Files tab.
+- Workspace files join ⌘K and open in their conversation's Workspace tab.
+- The Workspace files place is renamed **Agent-written files**.
+- Deleting a conversation states how many unkept uploads and artifacts go with it and offers to keep them in Files.
 - Share opens the single dialog of ADR-0267 §9.

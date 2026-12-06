@@ -1,6 +1,6 @@
 ---
 title: "0267 — File work happens beside the conversation, and each file capability has one home"
-description: "Cognia's file capabilities are complete but are organized by where the data comes from: a Files library, a Conversation files panel, a Workspace panel with three switch rows, a Source control panel, a task ledger panel and team files. The same file shows up in several of them with different actions, and the most frequent actions are slow or missing. Every capability stays. They are regrouped by how often a person needs them: in the conversation flow, in a conversation side panel with two tabs (Changes and Files), and on full pages (/files, /source-control). The task-workspace ledger becomes the only revert core. Open in an external editor ships on the desktop, and through code-server on the web. Desktop and web reach parity through the Host. One @ picker and one file index serve the composer, ⌘K and ⌘P. Review comments go back to the agent in a batch. Files keeps all its features, moves to the pinned sidebar and shows advanced organization once it is used. Sharing has one entry with three ways. Each duplicated primitive keeps one implementation."
+description: "Cognia's file capabilities are complete but are organized by where the data comes from: a Files library, a Conversation files panel, a Workspace panel with three switch rows, a Source control panel, a task ledger panel and team files. The same file shows up in several of them with different actions, and the most frequent actions are slow or missing. Every capability stays. They are regrouped by how often a person needs them: in the conversation flow, in dock tabs that each do one job (Workspace, Conversation changes, Source Control, Conversation files, Project, Pro IDE), and on full pages (/files, /source-control). The task-workspace ledger becomes the only revert core. Open in an external editor ships on the desktop, and through code-server on the web. Desktop and web reach parity through the Host. One @ picker and one file index serve the composer, ⌘K and ⌘P. Review comments go back to the agent in a batch. Files keeps all its features, moves to the pinned sidebar and shows advanced organization once it is used. Sharing has one entry with three ways. Each duplicated primitive keeps one implementation."
 ---
 
 # ADR 0267 — File work happens beside the conversation, and each file capability has one home
@@ -9,9 +9,10 @@ description: "Cognia's file capabilities are complete but are organized by where
 **Date:** 2026-12-06
 
 **Related:**
-- [ADR-0222](./0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant): FileSpace. Its mount model becomes the root list of the Files tab, and its panel merges into that tab. Amended below.
-- [ADR-0223](./0223-files-is-a-space-you-manage): the Files page. It keeps every feature; its entry, defaults and agent-file handling change. Amended below.
-- [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task): the chat dock that hosts the side panel tabs.
+- [ADR-0222](./0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant): FileSpace. Its panel becomes the Conversation files tab (uploads, artifacts, shares), and its workspace mounts become the roots of the Workspace tab. Amended in that ADR.
+- [ADR-0223](./0223-files-is-a-space-you-manage): the Files page. It keeps every feature; its entry, defaults and agent-file handling change. Amended in that ADR.
+- [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task): the chat dock, a multi-tab browser. It stays one; this ADR gives each file tab one job.
+- [ADR-0227](./0227-agent-changes-integrate-through-one-host-queue): agent changesets and the integration queue. Its repository-level Agent changes view and the per-conversation Conversation changes tab link to each other.
 - [ADR-0255](./0255-runs-that-share-a-directory-keep-their-diffs-and-lose-undo): overlapped runs lose Undo; its §5 write receipts make per-file revert possible in those runs.
 - [ADR-0088](./0088-pro-ide-code-server) and [ADR-0263](./0263-third-party-vsix-extensions-converge-on-code-server): code-server, which becomes the web's external editor.
 - [ADR-0157](./0157-references-and-result-reuse) and [ADR-0181](./0181-what-the-user-staged-is-what-the-model-reads): the @ registry and staged chips the picker and review comments use.
@@ -71,7 +72,7 @@ A browser paired to a desktop or headless Host already reaches file reads, write
 
 ### What mature open-source tools do
 
-**Coding-agent GUIs** put file work in one side panel beside the conversation and hand deep editing to the person's own editor. None has a file library, drive or sharing layer.
+**Coding-agent GUIs** put file work in a tabbed panel beside the conversation (t3code's tabs are diff, files, preview and browser) and hand deep editing to the person's own editor. None has a file library, drive or sharing layer.
 - [t3code](https://github.com/pingdotgg/t3code) v0.1.14 has a Files tab and a diff pane with a source picker (turn, uncommitted, branch, commits). Lines selected in a diff become composer chips. Per-turn checkpoints offer "revert and keep changes" or "revert files too". Its "Open in" registry knows 22 editors.
 - The [Codex app](https://learn.chatgpt.com/docs/code-review) and [opencode](https://github.com/anomalyco/opencode) work the same way.
 - [Zed v1.27](https://github.com/zed-industries/zed/releases/tag/v1.27.0) removed agent checkpoints because they hung on large repositories.
@@ -91,38 +92,57 @@ No file capability is removed. Each one is shown at the layer that matches how o
 
 | Layer | Holds | Aim |
 |---|---|---|
-| **In the conversation** | the turn card (changed files, view, per-file revert, Open in), file cards (open, Open in, show in panel, show in Files), the @ picker | most daily actions without leaving the conversation |
-| **Side panel** | the Changes and Files tabs | everything about the conversation's workspace |
-| **Full pages** | `/files` (every file asset across conversations), `/source-control` (branches, worktrees, conflicts, stacks), Pro IDE | deep work |
+| **In the conversation** | the turn card (changed files, view, per-file revert, Open in), file cards (open, Open in, show in Workspace or Conversation files, show in Files), the @ picker | most daily actions without leaving the conversation |
+| **Dock tabs** | Workspace, Conversation changes, Source Control, Conversation files, Project, Pro IDE, each with one job (§2) | everything about the conversation's workspace and files |
+| **Full pages** | `/files` (every file asset across conversations), `/source-control` (branches, worktrees, conflicts, stacks, agent changesets) | deep work |
 
-Links go both ways: *View changes* (conversation → panel), *Show in Files* and *Open in Source control* (panel → page), *Open in conversation* (page → panel).
+Links go both ways: *View changes* (conversation → tab), *Show in Files* and *Open in Source control* (tab → page), *Open in conversation* (page → tab).
 
 Advanced features stay where they are but do not take space until they are used or turned on (§8, §9).
 
-### 2. The side panel has two tabs: Changes and Files
+### 2. The dock keeps many tabs; each file tab does one job
 
-The Workspace, Project, Source control and Conversation files panels and the ledger panel merge into two dock tabs.
+The dock is a multi-tab browser (ADR-0214), and it stays one. The trouble was never the number of tabs. One tab hid three switch rows, and four tabs showed changes, each with its own implementation. So each mode becomes its own tab, and each tab does one job:
 
-**Changes** is one review surface:
-- A **diff source** picker: this turn, a chosen turn (a ledger run), uncommitted, branch, or a commit. A non-git root offers the ledger sources only.
-- The file list is `ChangesView`. Each file and hunk can be reverted (§3), applied when the run is isolated and not yet applied, staged, or sent to the agent with a comment (§7).
-- Every diff can open the file at the line in the Files tab, or in an external editor (§4).
-- The commit box sits at the bottom when the source is a git working tree.
+| Tab | Its one job | What it replaces |
+|---|---|---|
+| **Workspace** | The conversation's workspace on disk. Every root (the project, extra directories, isolated-run worktrees) is a labeled top-level node of one `ProjectFileTree`; search and ⌘P span all roots. Files open in the Monaco workbench or the shared preview. | Workspace → All workspace → Editor |
+| **Conversation changes** | What the agent did, from the ledger. Source: this turn, a chosen turn, or the whole conversation, which is the net of its turns. Revert or apply by file or hunk; comment on lines. | Workspace → Review and Current task; the ledger panel |
+| **Source Control** | What the repository is, from git: uncommitted, staged, commits, branches, push. Discard lives only here. The full page stays `/source-control`. | the Source control dock panel; the branch and change parts of Project |
+| **Conversation files** | What this conversation received and produced: uploads, artifacts, and their shares. Opening an artifact still opens its own artifact tab. | the Conversation files panel without its workspace mounts; the artifacts browse tab |
+| **Project** | An overview of roots, port leases and conversation counts, plus a one-line branch summary that opens Source Control. | Project, without its embedded change list |
+| **Pro IDE** | code-server. On the web, Open in also lands here (§4). | the Monaco / Pro IDE switch |
 
-**Files** is one browser:
-- Its roots are FileSpace's mounts: the workspace roots, `/uploads` and `/artifacts` (ADR-0222). The tree is `ProjectFileTree`.
-- Files open in the Monaco workbench or in the shared preview. The Monaco workbench keeps all its features: tabs, split groups, quick open, outline, problems, comments, per-file AI, inspect and proposal review. Its entries move from the fifth level to the file and editor context menus, ⌘P and the editor toolbar. The Pro IDE toggle stays.
+- **No mode switches inside a tab.** Only the two change tabs have a source picker.
+- **Monaco keeps all its features:** tabs, split groups, quick open, outline, problems, comments, per-file AI, inspect and proposal review.
+  - Their entries move from the fifth level to the file and editor context menus, ⌘P and the editor toolbar.
+  - *Open in Pro IDE* switches to the Pro IDE tab at the same file and line.
+- **Shared diff components.** Conversation changes and Source Control both list files with `ChangesView` and show diffs with `diff-viewer`. Every diff can open its file at the line in Workspace, or in an external editor (§4).
+- **Non-git roots:** Source Control has nothing to show for them; Conversation changes still works.
+- **Link to changesets.** When this conversation's work has become an ADR-0227 changeset, Conversation changes shows a one-line status that links to it in `/source-control` → Agent changes. That view links back to the conversation.
+- **Reaching the tabs.** The New Tab page lists the six as tiles, by availability. The turn card opens Conversation changes, file cards open Workspace or Conversation files, and Project's branch summary opens Source Control. No tab opens by itself.
+- **"Whole conversation" is new.** The ledger composes the conversation's patch sets into one net diff.
 
 ### 3. The task-workspace ledger is the only revert core
 
-- The turn card, Restore to here and the Changes tab all revert through `ledger::undo`.
+- The turn card, Restore to here and the Conversation changes tab all revert through `ledger::undo`.
 - `ledger::undo` takes a file and hunk selection, as Apply already does (`PatchSelection`). In an overlapped run, a file is reversible only when ADR-0255 §5 receipts explain its whole change; that step of ADR-0255 is a prerequisite here.
-- **Restore to here** is one dialog with two choices: *conversation only*, or *conversation and files*. The files half keeps today's all-or-nothing preflight.
+- **Restore to here** is one dialog with two side-by-side buttons and no default: *conversation only*, and *conversation and files (reverts N files)*.
+  - The second button first lists the turns and files it will revert.
+  - When any of them cannot be reverted, the button is disabled and says why.
+  - The files half keeps today's all-or-nothing preflight. On a conflict it does not start, and it lists the conflicting files.
 - The SDK checkpoint (`rewindFiles`) is removed. The ledger already measures SDK turns.
-- git discard stays, offered only under the *uncommitted* source and labeled as discarding working-tree changes, not as reverting an agent's turn.
+- git discard stays, in the Source Control tab only, labeled as discarding working-tree changes, never as reverting an agent's turn.
 - Squad teammates, scheduled tasks, best-of-n, the harness and connector runs write a turn record whenever they hold a ledger lease, so their turns get a turn card and can be reverted.
 - Adapters that fail capture support (`lib/task-workspace/capture-support.ts`: a2a, network endpoints, unknown adapters) are checked for whether they write to the local workspace at all. If they do not, their turns say file changes do not apply. If they do, they are captured as observed runs.
 - Every ledger call carries the run's origin.
+- **Three words, three places.** Each word means one thing and appears in one place:
+  - **Revert** undoes an agent's turn, file or hunk. It appears on the turn card and in Conversation changes.
+  - **Restore to here** appears only in the message menu.
+  - **Discard changes** appears only in Source Control. Its confirmation says it also throws away the person's own edits.
+- **Reverts can be re-applied.** A reverted turn, file or hunk can be re-applied. The ledger allows *reverted → applied* with the same three-way merge and conflict reporting. Today `ledger::apply` accepts only *ready* or *conflict*.
+- **The agent is told.** After a revert, the composer stages a chip such as "Reverted: turn 3's change to a.ts", and it goes out with the next message. The person can remove it.
+- **Conflicts stay per file.** A turn or file revert reverts every file that merges cleanly. It lists the conflicting files in Conversation changes, where each one is resolved with the ledger's existing resolutions (`RetryMerge`, `ApplyTask`, `KeepCurrent`).
 
 ### 4. Open in an external editor
 
@@ -133,7 +153,7 @@ The Workspace, Project, Source control and Conversation files panels and the led
 
 **When the workspace is on another Host (a browser, or a desktop driving a remote Host):**
 - Cognia never opens the Host's path on the local machine.
-- It opens the Host's code-server at the file and line through the relay. A one-time ticket, bound to the device, Host and workspace root and short-lived, is exchanged for an HttpOnly session cookie scoped to the relay path. An iframe or new tab can therefore load code-server from any machine.
+- It opens the Host's code-server in the Pro IDE tab, at the file and line, through the relay. A one-time ticket, bound to the device, Host and workspace root and short-lived, is exchanged for an HttpOnly session cookie scoped to the relay path. An iframe or new tab can therefore load code-server from any machine.
 - Access follows the device's existing workspace capabilities.
 - When the Host has an SSH binding, VS Code and Cursor Remote-SSH links are offered too.
 
@@ -156,19 +176,24 @@ The Workspace, Project, Source control and Conversation files panels and the led
 
 ### 7. Review comments go back to the agent in a batch
 
-- A person can select lines in any diff and write a comment. The chip carries the code and the comment.
-- Comments collect into one batch and are sent together. The `ReviewFeedbackBundle` model (`types/review.ts`) is generalized beyond GitHub publishing.
+- A person can select lines in any diff, in Conversation changes or Source Control, and write a comment. Each comment becomes a composer chip that carries the code and the comment (the staged chips of ADR-0181).
+- The composer is the batch. Several comments become several chips, and sending the message sends them together. There is no separate review queue, and `ReviewFeedbackBundle` stays a GitHub publishing model.
 - Editor comments carry their code when sent.
-- `/source-control` hunk comments can be sent to the conversation.
+- `/source-control` hunk comments can be sent to the conversation as chips.
 - The three hunk models share one neutral hunk view (`{id, header, range, status, comment?, actions}`). The AI-proposal, git and ledger adapters each supply their own apply.
 
 ### 8. Files keeps everything and moves to the front
 
-- `/files` joins the pinned sidebar. Chat file cards and the Files tab offer **Show in Files**.
+- **The dock shows this conversation; `/files` finds across all conversations.** They are two scopes over the same data, not two copies.
+  - Every `/files` item names its source conversation.
+  - A **Kept by me** filter shows only favorites, items in folders, and tagged items.
+- `/files` joins the pinned sidebar. Chat file cards and the Workspace and Conversation files tabs offer **Show in Files**.
 - Every feature from ADR-0223 and the 2026-11-22 follow-up stays. Tags and smart collections show in the sidebar once the first one exists. The five lenses move into one dropdown.
 - The team-files location and **Save to team files** appear only when the collaboration server advertises `team-files` for a workspace.
 - The place that holds only canvas documents gets a name that says so. PDFs and other documents are no longer hidden under a misleading heading.
-- Workspace files are searchable in ⌘K and open in their conversation's Files tab.
+- Workspace files are searchable in ⌘K and open in their conversation's Workspace tab.
+- The **Workspace files** place is renamed **Agent-written files**: the cross-conversation history of files agents wrote. It is not a disk browser. Opening an item opens its conversation's Workspace tab at the file. The web gets it through the Host once parity lands.
+- **Deleting a conversation says what happens to its files.** The confirmation counts the uploads and artifacts that are not kept and will be deleted with it. It offers **Keep them in Files**. Favorites and items in folders are kept as before.
 
 ### 9. One Share entry, three ways
 
@@ -188,6 +213,7 @@ Each way states who can read, whether it is a snapshot or live, when it expires 
 | Diff | `components/source-control/diff-viewer.tsx` + `components/diff/line-diff-view.tsx` | the other Monaco wrappers and standalone views where they show file diffs |
 | Hunk review | the neutral hunk view (§7) | `review-hunk-item`, `hunk-review-item`, the ledger checkboxes |
 | Preview | `components/file-viewer/file-preview-surface.tsx` | `/files` preview body, workspace preview, skill preview |
+| Conversation artifact list | the Conversation files tab | the artifacts browse tab (`components/artifacts/artifact-list.tsx`), whose filters and context menu move in |
 | Menus | `components/shared/menu-kit.tsx` | `files-menu` |
 | Upload and artifact projection | one projection shared by `lib/files-library` and `lib/filespace` | both |
 | Filename sanitizing, byte formatting, artifact icons | one each | the duplicates |
@@ -211,7 +237,7 @@ Each journey runs on the desktop and in a browser paired to a Host, before and a
 
 ## Consequences
 
-- The dock loses four panel ids and gains two tabs. Sessions that saved retired panel ids reopen without them.
+- The dock adds the Conversation changes and Pro IDE tabs. It retires the Workspace tab's switch rows, the ledger panel and the artifacts browse tab, and re-scopes Workspace, Source Control, Conversation files and Project. Sessions that saved a retired tab id reopen without it.
 - The SDK checkpoint UI, its two flags' checkpoint path and `enableFileCheckpointing` wiring go away.
 - `ledger::undo` gains a selection. Per-file revert in overlapped runs waits for ADR-0255 §5.
 - Squad, scheduler, best-of-n, harness and connector runs write turn records. Their storage grows with the ledger's 30-day retention.
@@ -224,11 +250,20 @@ Each journey runs on the desktop and in a browser paired to a Host, before and a
 - **Shrinking Files and the editor to t3code's size.** The person wants the capability set kept. The problem is organization, not count.
 - **Removing the Files page.** AionUi does this, but cross-conversation retrieval, trash and sharing have no other home.
 - **Keeping the four dock panels and only fixing entries.** The same file would still show in several places with different actions.
-- **Three tabs, with attachments separate.** FileSpace already models uploads and artifacts as mounts, so a third tab repeats the tree.
+- **Two tabs, Changes and Files, for everything.** This was in the first draft of this ADR and was withdrawn. The dock is a multi-tab browser by design. A single Changes tab whose source picker spans the ledger and git would hide two different questions behind one control: what did the agent do, and what state is the repository in.
+- **A Pro IDE switch inside the Workspace tab.** A second IDE behind a toggle is a mode, not a setting.
+- **Workspace mounts inside Conversation files.** Disk belongs to the Workspace tab. Listing it in two tabs is how the two tabs ended up handing folders to each other.
+- **Naming the tabs Files and Agent changes.** Files collides with the `/files` page in the sidebar. Agent changes collides with the repository-level changeset view in `/source-control`.
+- **A separate review queue.** The composer already stages chips, and a second queue is another place to forget comments.
+- **Only kept items in `/files`.** Retrieving last week's upload would require having kept it first. A source label and a Kept-by-me filter answer the clutter complaint without hiding anything.
+- **Deleting a conversation silently, or keeping everything.** Silent deletion loses files people did not know were tied to the conversation. Keeping everything grows the library without anyone asking for it.
+- **One word, "undo", for revert, restore and discard.** Discard also throws away the person's own edits, so it must not share a name with reverting an agent's turn.
+- **No re-apply after a revert.** A mistaken revert could only be redone by asking the agent again.
+- **Telling the agent nothing after a revert.** Its next turn would reason about files that are no longer there.
 - **t3code-style git checkpoints instead of the ledger.** That is a rewrite, it does not work for non-git roots, and the ledger already covers the runtimes that matter.
 - **Keeping the SDK checkpoint as a fallback.** It writes behind the ledger and leaves Undo offered after a rewind.
 - **Remote-SSH links as the only web Open in.** Most paired Hosts have no SSH binding.
-- **No external editor on the web.** Parity would stop at the panel.
+- **No external editor on the web.** Parity would stop at the dock.
 - **Browser polling for live refresh.** It lags and keeps the Host busy.
 - **A separate "My files" picker beside @.** Two pickers for one act.
 - **Three separate share entries.** People cannot tell them apart.
