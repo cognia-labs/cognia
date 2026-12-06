@@ -116,3 +116,109 @@ export function summarizeJUnit(documents, options = {}) {
     slowest,
   }
 }
+
+function normalizeSuiteFile(value) {
+  return String(value ?? "")
+    .replaceAll("\\", "/")
+    .replace(/^\.\//, "")
+    .trim()
+}
+
+function splitAncestors(classname, name, separator) {
+  const raw = String(classname ?? "").trim()
+  if (!raw) return []
+  const parts = raw
+    .split(separator)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (parts.length > 0 && name && parts[parts.length - 1] === name.trim()) {
+    parts.pop()
+  }
+  return parts
+}
+
+function parseTestcasesInFragment(fragment, suiteAttrs, ancestorSeparator) {
+  const cases = []
+  const re = /<testcase\b([^>]*?)(\/)?>/g
+  let match
+  while ((match = re.exec(fragment)) !== null) {
+    const attrs = parseAttributes(match[1])
+    const selfClosing = Boolean(match[2])
+    let body = ""
+    if (!selfClosing) {
+      const end = fragment.indexOf("</testcase>", re.lastIndex)
+      body = end === -1 ? "" : fragment.slice(re.lastIndex, end)
+    }
+
+    let status = "passed"
+    let message = ""
+    const failure = body.match(/<(failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/)
+    if (failure) {
+      status = "failed"
+      const failAttrs = parseAttributes(failure[2] ?? "")
+      message = (failAttrs.message || decodeXml(failure[3] ?? "")).trim()
+    } else if (/<skipped\b/.test(body)) {
+      status = "skipped"
+    }
+
+    const suiteName = suiteAttrs.name ?? ""
+    const file = normalizeSuiteFile(attrs.file || suiteAttrs.file || suiteName)
+    const classname = attrs.classname ?? ""
+    const name = attrs.name ?? ""
+    cases.push({
+      file,
+      suiteName,
+      classname,
+      ancestorTitles: splitAncestors(classname, name, ancestorSeparator),
+      suite: classname || file,
+      name,
+      time: Number(attrs.time ?? 0),
+      status,
+      message,
+    })
+  }
+  return cases
+}
+
+/**
+ * Parse one JUnit XML document while preserving enclosing `<testsuite>`
+ * metadata (notably the file path emitted by `jest-junit` when
+ * `usePathForSuiteName: true` is configured) and structured `ancestorTitles`.
+ * Pure.
+ *
+ * @param {string} xml
+ * @param {{ ancestorSeparator?: string }} [options]
+ */
+export function parseJUnitDetailed(xml, options = {}) {
+  const source = String(xml ?? "")
+  const ancestorSeparator = options.ancestorSeparator ?? " › "
+  const suites = []
+  const cases = []
+
+  const suiteRe = /<testsuite\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testsuite>)/g
+  let match
+  let matchedSuite = false
+  while ((match = suiteRe.exec(source)) !== null) {
+    matchedSuite = true
+    const suiteAttrs = parseAttributes(match[1])
+    const body = match[2] ?? ""
+    const suiteCases = parseTestcasesInFragment(body, suiteAttrs, ancestorSeparator)
+    const file = normalizeSuiteFile(suiteAttrs.file || suiteAttrs.name || "")
+    suites.push({
+      name: suiteAttrs.name ?? "",
+      file,
+      tests: Number(suiteAttrs.tests ?? suiteCases.length),
+      failures: Number(suiteAttrs.failures ?? 0),
+      errors: Number(suiteAttrs.errors ?? 0),
+      skipped: Number(suiteAttrs.skipped ?? 0),
+      time: Number(suiteAttrs.time ?? 0),
+    })
+    cases.push(...suiteCases)
+  }
+
+  if (!matchedSuite) {
+    cases.push(...parseTestcasesInFragment(source, {}, ancestorSeparator))
+  }
+
+  return { suites, cases }
+}

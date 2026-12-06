@@ -12,7 +12,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { decodeXml, parseAttributes, parseJUnit, summarizeJUnit } from "./junit.mjs"
+import {
+  decodeXml,
+  parseAttributes,
+  parseJUnit,
+  parseJUnitDetailed,
+  summarizeJUnit,
+} from "./junit.mjs"
 
 const SHARD_1 = `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="jest tests" tests="4" failures="1" time="9.5">
@@ -136,4 +142,37 @@ test("summarizeJUnit copes with zero shards", () => {
   assert.equal(summary.total, 0)
   assert.deepEqual(summary.failed, [])
   assert.deepEqual(summary.slowest, [])
+})
+
+test("parseJUnitDetailed extracts testsuite file paths and ancestorTitles for jest-junit", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests">
+  <testsuite name="./components/chat/chat-view.test.tsx" tests="2" failures="1" errors="0" skipped="0" time="1.45">
+    <testcase classname="ChatPane › rate limit › shows retry button" name="shows retry button" time="0.80">
+      <failure message="Expected alert to be visible"/>
+    </testcase>
+    <testcase classname="ChatPane › conversation" name="renders streamed markdown" time="0.65"/>
+  </testsuite>
+</testsuites>`
+
+  const { suites, cases } = parseJUnitDetailed(xml)
+  assert.equal(suites.length, 1)
+  assert.equal(suites[0].file, "components/chat/chat-view.test.tsx")
+  assert.equal(cases.length, 2)
+  assert.equal(cases[0].file, "components/chat/chat-view.test.tsx")
+  assert.deepEqual(cases[0].ancestorTitles, ["ChatPane", "rate limit"])
+  assert.equal(cases[0].name, "shows retry button")
+  assert.equal(cases[0].status, "failed")
+  assert.equal(cases[0].message, "Expected alert to be visible")
+  assert.deepEqual(cases[1].ancestorTitles, ["ChatPane", "conversation"])
+  assert.equal(cases[1].status, "passed")
+})
+
+test("parseJUnitDetailed falls back to bare testcases when no testsuite wrapper exists", () => {
+  const xml = `<testcase file="lib/chat/store.test.ts" classname="ChatStore" name="persists row" time="0.1"/>`
+  const { suites, cases } = parseJUnitDetailed(xml)
+  assert.equal(suites.length, 0)
+  assert.equal(cases.length, 1)
+  assert.equal(cases[0].file, "lib/chat/store.test.ts")
+  assert.deepEqual(cases[0].ancestorTitles, ["ChatStore"])
 })

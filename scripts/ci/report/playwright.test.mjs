@@ -17,6 +17,7 @@ import {
   flattenTests,
   isFailure,
   isFlaky,
+  projectPlaywrightTests,
   summarizePlaywright,
 } from "./playwright.mjs"
 
@@ -330,4 +331,93 @@ test("diffPlaywright distinguishes same-titled tests in different projects", () 
     ],
   }
   assert.equal(diffPlaywright(current, base).hasBase, false)
+})
+
+test("projectPlaywrightTests preserves attempts, steps, annotations and attachments", () => {
+  const report = {
+    suites: [
+      {
+        title: "web/standalone-chat.spec.ts",
+        file: "web/standalone-chat.spec.ts",
+        suites: [
+          {
+            title: "web — standalone chat",
+            specs: [
+              {
+                id: "spec-123",
+                title: "@smoke @critical sends, streams, and restores a browser-native turn",
+                ok: true,
+                tags: ["smoke", "critical"],
+                file: "web/standalone-chat.spec.ts",
+                line: 69,
+                column: 3,
+                tests: [
+                  {
+                    projectName: "chromium",
+                    expectedStatus: "passed",
+                    status: "flaky",
+                    annotations: [
+                      { type: "playground-case", description: "web-chat.send-and-restore" },
+                    ],
+                    results: [
+                      {
+                        retry: 0,
+                        status: "failed",
+                        duration: 4200,
+                        startTime: "2026-12-05T01:00:00.000Z",
+                        error: { message: "Expected Send button to be visible" },
+                        steps: [
+                          {
+                            title: "Send message and wait for streamed reply",
+                            duration: 3900,
+                            error: { message: "Expected Send button to be visible" },
+                            steps: [{ title: "Wait for Dexie commit", duration: 1200 }],
+                          },
+                        ],
+                        attachments: [
+                          {
+                            name: "trace",
+                            contentType: "application/zip",
+                            path: "/tmp/run/trace.zip",
+                          },
+                        ],
+                      },
+                      {
+                        retry: 1,
+                        status: "passed",
+                        duration: 2100,
+                        startTime: "2026-12-05T01:00:05.000Z",
+                        steps: [
+                          { title: "Send message and wait for streamed reply", duration: 1500 },
+                        ],
+                        attachments: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+
+  const projected = projectPlaywrightTests(report)
+  assert.equal(projected.length, 1)
+  assert.equal(projected[0].id, "spec-123")
+  assert.equal(projected[0].expectedStatus, "passed")
+  assert.equal(projected[0].status, "flaky")
+  assert.deepEqual(projected[0].annotations, [
+    { type: "playground-case", description: "web-chat.send-and-restore" },
+  ])
+  assert.equal(projected[0].attempts.length, 2)
+  assert.equal(projected[0].attempts[0].retryIndex, 0)
+  assert.equal(projected[0].attempts[0].status, "failed")
+  assert.equal(projected[0].attempts[0].steps[0].title, "Send message and wait for streamed reply")
+  assert.equal(projected[0].attempts[0].steps[0].steps[0].title, "Wait for Dexie commit")
+  assert.equal(projected[0].attempts[0].attachments[0].name, "trace")
+  assert.equal(projected[0].attempts[1].retryIndex, 1)
+  assert.equal(projected[0].attempts[1].status, "passed")
+  assert.deepEqual(projected[0].attempts[1].attachments, [])
 })

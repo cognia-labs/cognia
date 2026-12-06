@@ -23,7 +23,7 @@ name: CI Report
 
 on:
   workflow_run:
-    workflows: ["CI/CD Pipeline"]
+    workflows: ["CI/CD Pipeline", "Storybook"]
     types: [completed]
 
 permissions:
@@ -33,12 +33,16 @@ permissions:
   checks: write
 
 concurrency:
-  group: report-${{ github.event.workflow_run.id }}
-  cancel-in-progress: true
+  # Key by head repository + head SHA rather than pull_requests[0].number, which
+  # is empty for fork PRs during workflow_run trigger evaluation. Serializing
+  # without cancelling guarantees whichever workflow finishes second sees both.
+  group: report-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   report:
     name: Publish CI Report
+    if: github.event.workflow_run.name == 'CI/CD Pipeline'
     runs-on: ubuntu-latest
 
     steps:
@@ -192,3 +196,67 @@ jobs:
       - name: Publish the report to this job's summary
         if: always()
         run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+  playground-index:
+    name: Aggregate Journey Playground Index
+    if: always() && vars.PLAYGROUND_AGGREGATE_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Always execute aggregation scripts from the trusted base branch.
+      - name: Checkout base repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Resolve pull request number
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number="${{ github.event.workflow_run.pull_requests[0].number }}"
+          if [ -z "$number" ]; then
+            number="$(gh pr list --search "${{ github.event.workflow_run.head_sha }}" \
+              --state open --limit 1 --json number --jq '.[0].number // empty')"
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Aggregate Journey Playground index
+        id: playground-aggregate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/report/playground-aggregate.mjs
+          --repo "${{ github.repository }}"
+          --head-sha "${{ github.event.workflow_run.head_sha }}"
+          --pr "${{ steps.pr.outputs.number }}"
+          --trigger-workflow "${{ github.event.workflow_run.name }}"
+          --out-index .cache/ci/playground-index/index.json
+          --out-summary .cache/ci/playground-index/summary.md
+
+      - name: Upload Journey Playground index
+        if: always() && steps.playground-aggregate.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: playground-index
+          path: .cache/ci/playground-index/
+          retention-days: 7
+          overwrite: true

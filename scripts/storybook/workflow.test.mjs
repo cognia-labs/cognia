@@ -22,7 +22,7 @@ test("the PR lane builds the selected workshop before running the real browser g
   assert.ok(pkg.scripts["storybook:test"].includes("playwright.storybook.config.ts"))
   assert.ok(
     job.steps.some(
-      (step) => step.if === "always()" && step.uses.startsWith("actions/upload-artifact@")
+      (step) => step.if === "always()" && step.uses?.startsWith("actions/upload-artifact@")
     )
   )
 })

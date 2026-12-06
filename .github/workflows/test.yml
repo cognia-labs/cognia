@@ -1066,12 +1066,22 @@ jobs:
       - name: Build Next.js static export (E2E)
         run: pnpm test:e2e:build
 
+      - name: Write E2E build stamp
+        run: >-
+          node scripts/ci/report/playground-manifest.mjs build-stamp
+          --out out/.playground-build-stamp.json
+          --tested-sha "$(git rev-parse HEAD)"
+          --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
+
       - name: Upload E2E build
         uses: actions/upload-artifact@v7
         with:
           name: nextjs-build-e2e
           path: out/
           retention-days: 3
+          overwrite: true
 
   e2e:
     name: E2E ${{ matrix.project }} (shard ${{ matrix.shard }}/2)
@@ -1170,10 +1180,36 @@ jobs:
           name: e2e-blob-${{ matrix.project }}-${{ matrix.shard }}
           path: blob-report/
           retention-days: 7
+          overwrite: true
           # Blob reports already contain traces, screenshots, and videos. These
           # payloads are pre-compressed, so avoid duplicating them and spending
           # CPU trying to recompress the archive.
           compression-level: 0
+
+      - name: Write E2E shard metadata
+        if: always()
+        run: >-
+          node scripts/ci/report/playground-manifest.mjs shard-meta
+          --out .cache/ci/e2e-shard-meta/shard-${{ matrix.project }}-${{ matrix.shard }}.json
+          --project "${{ matrix.project }}"
+          --shard "${{ matrix.shard }}"
+          --total-shards 2
+          --build-stamp out/.playground-build-stamp.json
+          --tested-sha "$(git rev-parse HEAD)"
+          --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          --selection-mode "${{ github.event_name == 'pull_request' && 'pr-gate' || 'full' }}"
+          --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
+          --conclusion "${{ job.status }}"
+
+      - name: Upload E2E shard metadata
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-shard-meta-${{ matrix.project }}-${{ matrix.shard }}
+          path: .cache/ci/e2e-shard-meta/
+          retention-days: 7
+          overwrite: true
 
   # The extension lives in its own organization repository. Host-facing changes
   # still exercise the exact pinned consumer and its actual Chromium flows.
@@ -1301,6 +1337,7 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 14
+          overwrite: true
           compression-level: 0
 
       - name: Upload merged Playwright JSON report
@@ -1310,6 +1347,39 @@ jobs:
           name: playwright-json
           path: playwright-json/
           retention-days: 14
+          overwrite: true
+
+      - name: Download E2E shard metadata
+        uses: actions/download-artifact@v8
+        if: always()
+        continue-on-error: true
+        with:
+          pattern: e2e-shard-meta-*
+          path: all-shard-meta/
+          merge-multiple: true
+
+      - name: Build product E2E Playground manifest
+        if: always()
+        run: >-
+          node scripts/ci/report/playground-manifest.mjs e2e-manifest
+          --shard-dir all-shard-meta
+          --out .cache/ci/playground-manifest-product-e2e/manifest.json
+          --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
+          --pr-number "${{ github.event.pull_request.number || '' }}"
+          --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          --tested-sha "$(git rev-parse HEAD)"
+          --conclusion "${{ needs.e2e.result }}"
+          --repository "${{ github.repository }}"
+
+      - name: Upload product E2E Playground manifest
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: playground-manifest-product-e2e
+          path: .cache/ci/playground-manifest-product-e2e/
+          retention-days: 14
+          overwrite: true
 
   e2e-ios-weekly:
     name: E2E iOS (Weekly)

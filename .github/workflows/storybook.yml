@@ -90,6 +90,20 @@ jobs:
       - run: pnpm exec playwright install chromium
       - run: pnpm storybook:quality:build
       - run: pnpm storybook:test
+      - name: Write Storybook Playground manifest
+        if: always()
+        run: >-
+          node scripts/ci/report/playground-manifest.mjs storybook-meta
+          --out .cache/storybook-playwright-report/playground-manifest.json
+          --tested-sha "$(git rev-parse HEAD)"
+          --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          --pr-number "${{ github.event.pull_request.number || '' }}"
+          --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
+          --conclusion "${{ job.status }}"
+          --repository "${{ github.repository }}"
+          --selection-file .storybook/quality-stories.json
+
       - name: Retain test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -100,6 +114,7 @@ jobs:
             .cache/storybook-playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+          overwrite: true
 
   full-catalog:
     name: Full catalog static build

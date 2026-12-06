@@ -1386,3 +1386,61 @@ test("image planning executes against exact Git trees and preserves full publica
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("Journey Playground P2: test.yml and storybook.yml support failed-job reruns and emit manifests", async () => {
+  const testWf = parse(await readWorkflow("test.yml"))
+  const buildSteps = testWf.jobs["build-e2e"].steps
+  assert.ok(buildSteps.some((s) => s.run?.includes("playground-manifest.mjs build-stamp")))
+  const buildUpload = buildSteps.find((s) => s.with?.name === "nextjs-build-e2e")
+  assert.equal(buildUpload.with.overwrite, true)
+
+  const e2eSteps = testWf.jobs.e2e.steps
+  const blobUpload = e2eSteps.find(
+    (s) => s.with?.name === "e2e-blob-${{ matrix.project }}-${{ matrix.shard }}"
+  )
+  assert.equal(blobUpload.with.overwrite, true)
+  const shardMetaUpload = e2eSteps.find(
+    (s) => s.with?.name === "e2e-shard-meta-${{ matrix.project }}-${{ matrix.shard }}"
+  )
+  assert.equal(shardMetaUpload.with.overwrite, true)
+
+  const reportSteps = testWf.jobs["e2e-report"].steps
+  for (const name of ["playwright-report", "playwright-json", "playground-manifest-product-e2e"]) {
+    const upload = reportSteps.find((s) => s.with?.name === name)
+    assert.ok(upload, `expected upload ${name}`)
+    assert.equal(upload.with.overwrite, true, `${name} must set overwrite: true for reruns`)
+  }
+
+  const sbWf = parse(await readWorkflow("storybook.yml"))
+  const sbSteps = sbWf.jobs.quality.steps
+  assert.ok(sbSteps.some((s) => s.run?.includes("playground-manifest.mjs storybook-meta")))
+  const sbUpload = sbSteps.find((s) => s.with?.name === "storybook-quality")
+  assert.equal(sbUpload.with.overwrite, true)
+})
+
+test("Journey Playground P2: report.yml listens to both workflows with fork-safe concurrency and read-only aggregation job", async () => {
+  const reportWf = parse(await readWorkflow("report.yml"))
+  assert.deepEqual(reportWf.on.workflow_run.workflows, ["CI/CD Pipeline", "Storybook"])
+  assert.ok(reportWf.concurrency.group.includes("head_repository.id"))
+  assert.ok(reportWf.concurrency.group.includes("head_sha"))
+  assert.equal(reportWf.concurrency["cancel-in-progress"], false)
+
+  // Existing CI Report job runs only for CI/CD Pipeline without modifying its steps
+  assert.equal(reportWf.jobs.report.if, "github.event.workflow_run.name == 'CI/CD Pipeline'")
+
+  // Dedicated Playground aggregation job stays strictly read-only and non-blocking
+  const pgJob = reportWf.jobs["playground-index"]
+  assert.ok(pgJob, "expected playground-index job")
+  assert.deepEqual(pgJob.permissions, { contents: "read", actions: "read" })
+  assert.ok(pgJob.if.includes("PLAYGROUND_AGGREGATE_ENABLED"))
+
+  const agg = pgJob.steps.find((s) => s.id === "playground-aggregate")
+  assert.ok(agg, "expected playground-aggregate step")
+  assert.equal(agg["continue-on-error"], true)
+  assert.ok(agg.run.includes("scripts/ci/report/playground-aggregate.mjs"))
+
+  const upload = pgJob.steps.find((s) => s.with?.name === "playground-index")
+  assert.ok(upload, "expected playground-index upload")
+  assert.equal(upload["continue-on-error"], true)
+  assert.equal(upload.with.overwrite, true)
+})
