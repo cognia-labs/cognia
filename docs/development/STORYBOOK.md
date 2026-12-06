@@ -420,6 +420,21 @@ acceptance while that gate is blocked.
 影响，不能全部归为无关问题。需按上述契约在干净目标检出中重建、验证 kit 后处理 pin；
 Storybook 构建通过不能替代这项验收。
 
+## Journey Playground / 用户旅程工作台
+
+To inspect Storybook states alongside the corresponding Playwright product E2E
+and Jest evidence for a user journey (starting with `web-chat.send-and-restore`),
+use the local Journey Playground CLI:
+
+```sh
+pnpm playground check
+pnpm playground pull --pr <PR_NUMBER>
+pnpm playground open
+```
+
+需要把组件状态与同一用户旅程的 Playwright 产品 E2E、Jest 证据放在一起排查时，
+可运行上述本地工作台命令；完整设计见 [Journey Playground 方案](../plans/2026-11-30-journey-playground.md)。
+
 ## Sources
 
 - [Storybook tags and selective Autodocs](https://storybook.js.org/docs/writing-stories/tags)

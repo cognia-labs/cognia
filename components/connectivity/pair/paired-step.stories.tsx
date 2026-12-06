@@ -31,4 +31,6 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 /** Healthy connection — the state immediately after a successful pair. */
-export const Connected: Story = {}
+export const Connected: Story = {
+  tags: ["quality"],
+}

@@ -35,5 +35,7 @@
   "components/chat/chat-view.stories.tsx",
   "components/chat/renderers/code-block.stories.tsx",
   "components/chat/markdown/reading-surface.stories.tsx",
-  "components/ai-elements/code-block.stories.tsx"
+  "components/ai-elements/code-block.stories.tsx",
+  "components/connectivity/pair/paired-step.stories.tsx",
+  "components/connectivity/pair/pair-failure-panel.stories.tsx"
 ]

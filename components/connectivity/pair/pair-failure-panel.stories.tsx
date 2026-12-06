@@ -34,7 +34,9 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 /** The Host answered but refuses this browser origin — the common CORS case. */
-export const OriginBlocked: Story = {}
+export const OriginBlocked: Story = {
+  tags: ["quality"],
+}
 
 /**
  * A LAN `https://` Host presenting a self-signed certificate. Previously the
@@ -85,6 +87,7 @@ export const ActivationFailed: Story = {
 
 /** A readable HTTP refusal, with the Host's own code preserved. */
 export const HostRejected: Story = {
+  tags: ["quality"],
   args: {
     failure: {
       ...BASE,
