@@ -639,14 +639,49 @@ pub fn forget_device_secrets(device_id: &str) {
 /// `host://secrets-changed` so in-memory provider key overlays invalidate
 /// immediately (F29). Payload carries only metadata (kind/name), never values.
 fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str) {
-    let removed = forget_device_secrets_inner(device_id);
-    if removed.is_empty() {
+    let (removed, host_failed) = match cognia_secrets::host_secrets::forget_device(device_id) {
+        Ok(removed) if removed.is_empty() => (Vec::new(), false),
+        Ok(removed) => {
+            log::info!(
+                "revoked device {device_id}: removed {} host secret(s): {}",
+                removed.len(),
+                removed
+                    .iter()
+                    .map(|(kind, name)| format!("{}/{name}", kind.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            (removed, false)
+        }
+        Err(error) => {
+            log::error!(
+                "revoked device {device_id}: its host secrets could not all be removed: {error}"
+            );
+            (Vec::new(), true)
+        }
+    };
+    let (removed_project, project_failed) =
+        match cognia_secrets::project_secrets::forget_device(device_id) {
+            Ok(list) => (list, false),
+            Err(error) => {
+                log::error!(
+                    "revoked device {device_id}: its project secrets could not all be removed: {error}"
+                );
+                (Vec::new(), true)
+            }
+        };
+    // F29: even if forget_device failed, still publish the revocation event so
+    // in-memory overlays reload or fail closed instead of retaining stale keys.
+    if removed.is_empty() && removed_project.is_empty() && !host_failed && !project_failed {
         return;
     }
-    let entries: Vec<serde_json::Value> = removed
+    let mut entries: Vec<serde_json::Value> = removed
         .iter()
         .map(|(kind, name)| json!({ "kind": kind.as_str(), "name": name }))
         .collect();
+    for name in removed_project {
+        entries.push(json!({ "kind": "project", "name": name }));
+    }
     let payload = json!({
         "action": "revoked",
         "deviceId": device_id,

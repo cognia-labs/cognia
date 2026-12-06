@@ -14,7 +14,6 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
-const DEFAULT_KEYRING_NAMESPACE: &str = "project-environment";
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 // Bootstrap may use up to one hour plus five seconds for cleanup.
 const MAX_TIMEOUT_SECS: u64 = 60 * 60 + 5;
@@ -360,13 +359,6 @@ fn valid_environment_name(value: &str) -> bool {
         })
 }
 
-fn resolve_keyring_ref(value: &str) -> (&str, &str) {
-    value
-        .split_once(':')
-        .filter(|(namespace, credential)| !namespace.is_empty() && !credential.is_empty())
-        .unwrap_or((DEFAULT_KEYRING_NAMESPACE, value))
-}
-
 fn redact(mut value: String, secrets: &[String]) -> String {
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         value = value.replace(secret, "[REDACTED]");
@@ -531,9 +523,13 @@ where
                 reference.variable
             ));
         }
-        let (namespace, credential) = resolve_keyring_ref(&reference.keyring_ref);
-        let secret = cognia_connectors::keyring::get(namespace, credential)?
-            .ok_or_else(|| format!("missing keyring reference: {}", reference.keyring_ref))?;
+        // F4: resolve strictly from the isolated project-secrets namespace with
+        // explicit canonical-workspace authorization; never read connector keyring.
+        let (secret, _revision) = cognia_secrets::project_secrets::resolve_for_workspace(
+            Path::new(&cwd),
+            &reference.keyring_ref,
+        )
+        .map_err(|error| error.to_string())?;
         environment.insert(reference.variable, secret.clone());
         secrets.push(secret);
     }
@@ -758,6 +754,86 @@ pub async fn project_environment_cancel(
         cancelled: true,
         terminated,
     })
+}
+
+/// Value-free listing of project secrets stored on this Host (F3).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn project_environment_secret_list() -> Result<Vec<cognia_secrets::project_secrets::ProjectSecretEntry>, String> {
+    tokio::task::spawn_blocking(cognia_secrets::project_secrets::list)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+/// Value-free preflight status and revision check for a workspace's declared
+/// project secret references (F3, F21). Never returns secret values.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn project_environment_secret_preflight(
+    cwd: String,
+    refs: Vec<String>,
+) -> Result<Vec<cognia_secrets::project_secrets::ProjectSecretPreflightItem>, String> {
+    tokio::task::spawn_blocking(move || {
+        cognia_secrets::project_secrets::preflight_check(Path::new(&cwd), &refs)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Create or rotate a project secret on this Host and bind it to `cwd` when provided (F3, F4).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn project_environment_secret_set(
+    name: String,
+    value: String,
+    cwd: Option<String>,
+) -> Result<cognia_secrets::project_secrets::ProjectSecretEntry, String> {
+    project_environment_secret_set_with_writer(name, value, cwd, None).await
+}
+
+pub async fn project_environment_secret_set_with_writer(
+    name: String,
+    value: String,
+    cwd: Option<String>,
+    writer: Option<cognia_secrets::host_secrets::SecretWriter>,
+) -> Result<cognia_secrets::project_secrets::ProjectSecretEntry, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0);
+    tokio::task::spawn_blocking(move || {
+        cognia_secrets::project_secrets::set(
+            &name,
+            &value,
+            cwd.as_deref().map(Path::new),
+            writer,
+            now_ms,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+/// Authorize `cwd` to read an existing Host project secret (F3, F4).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn project_environment_secret_grant(
+    name: String,
+    cwd: String,
+) -> Result<cognia_secrets::project_secrets::ProjectSecretEntry, String> {
+    tokio::task::spawn_blocking(move || {
+        cognia_secrets::project_secrets::grant_workspace(&name, Path::new(&cwd))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+/// Delete a project secret and its workspace grants from this Host (F3, F4).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn project_environment_secret_delete(name: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || cognia_secrets::project_secrets::delete(&name))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1131,13 +1207,109 @@ mod tests {
         );
     }
 
-    #[test]
-    fn supports_namespaced_and_default_keyring_references() {
-        assert_eq!(resolve_keyring_ref("adapter:token"), ("adapter", "token"));
-        assert_eq!(
-            resolve_keyring_ref("token"),
-            (DEFAULT_KEYRING_NAMESPACE, "token")
+    #[tokio::test]
+    async fn refuses_connector_keyring_references_and_unauthorized_workspaces_f4() {
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+
+        // Store a connector secret in `com.cognia.platforms` and verify project execution refuses it.
+        cognia_connectors::keyring::set("tg-f4", "botToken", "connector-secret").unwrap();
+        let connector_err = execute_on_host(
+            script("echo $BOT_TOKEN".into()),
+            ws_a.path().to_string_lossy().into(),
+            BTreeMap::new(),
+            vec![EnvironmentKeyringReference {
+                variable: "BOT_TOKEN".into(),
+                keyring_ref: "tg-f4:botToken".into(),
+            }],
+            None,
+            None,
+            None,
+            ExecutionHost::Cloud,
+            |_| async { Ok(None) },
+            |_cmd, _policy| async {
+                panic!("command must not spawn when keyring reference is refused")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            connector_err.contains("invalid project secret reference"),
+            "{connector_err}"
         );
+        let _ = cognia_connectors::keyring::delete("tg-f4", "botToken");
+
+        // Store a project secret authorized ONLY for ws_a.
+        let secret_name = format!("f4_exec_secret_{}", std::process::id());
+        cognia_secrets::project_secrets::set(
+            &secret_name,
+            "super-secret-value",
+            Some(ws_a.path()),
+            None,
+            100,
+        )
+        .unwrap();
+
+        // ws_b must be refused before spawning.
+        let unauth_err = execute_on_host(
+            script("echo $API_TOKEN".into()),
+            ws_b.path().to_string_lossy().into(),
+            BTreeMap::new(),
+            vec![EnvironmentKeyringReference {
+                variable: "API_TOKEN".into(),
+                keyring_ref: secret_name.clone(),
+            }],
+            None,
+            None,
+            None,
+            ExecutionHost::Cloud,
+            |_| async { Ok(None) },
+            |_cmd, _policy| async {
+                panic!("unauthorized workspace must not spawn")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            unauth_err.contains("not authorized for this workspace"),
+            "{unauth_err}"
+        );
+
+        // ws_a receives the secret and stdout redacts it.
+        let ok = execute_on_host(
+            script("echo $API_TOKEN".into()),
+            ws_a.path().to_string_lossy().into(),
+            BTreeMap::new(),
+            vec![EnvironmentKeyringReference {
+                variable: "API_TOKEN".into(),
+                keyring_ref: secret_name.clone(),
+            }],
+            None,
+            None,
+            None,
+            ExecutionHost::Cloud,
+            |_| async { Ok(None) },
+            |command, _policy| async move {
+                assert_eq!(
+                    command.env.get("API_TOKEN").map(String::as_str),
+                    Some("super-secret-value")
+                );
+                Ok(cognia_exec_sandbox::types::SandboxResult {
+                    network: Default::default(),
+                    exit_code: 0,
+                    stdout: "got super-secret-value".into(),
+                    stderr: String::new(),
+                    duration: Duration::from_millis(1),
+                    timed_out: false,
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.stdout, "got [REDACTED]");
+        let _ = cognia_secrets::project_secrets::delete(&secret_name);
     }
 
     #[cfg(unix)]

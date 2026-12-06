@@ -1010,6 +1010,11 @@ const KNOWN_COMMANDS: &[&str] = &[
     "fs_write_workspace_file",
     "project_environment_execute",
     "project_environment_cancel",
+    "project_environment_secret_list",
+    "project_environment_secret_preflight",
+    "project_environment_secret_set",
+    "project_environment_secret_grant",
+    "project_environment_secret_delete",
     // Task-scoped resource ledger. File bodies use bounded reads or verified
     // transfer handles; events carry only summaries.
     "task_workspace_status",
@@ -2196,6 +2201,9 @@ const CONTROL_COMMANDS: &[&str] = &[
     "task_workspace_record_tool_event",
     "project_environment_execute",
     "project_environment_cancel",
+    "project_environment_secret_set",
+    "project_environment_secret_grant",
+    "project_environment_secret_delete",
     // File-tree browser writes — mutate the workspace, so remote-control gated.
     "fs_create_workspace_dir",
     "fs_delete_workspace_entry",

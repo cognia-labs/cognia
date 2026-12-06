@@ -16,6 +16,11 @@ pub(super) const COMMANDS: &[&str] = &[
     "fs_write_workspace_file",
     "project_environment_execute",
     "project_environment_cancel",
+    "project_environment_secret_list",
+    "project_environment_secret_preflight",
+    "project_environment_secret_set",
+    "project_environment_secret_grant",
+    "project_environment_secret_delete",
     "task_workspace_status",
     "task_workspace_begin",
     "task_workspace_bundle_begin",
@@ -796,6 +801,51 @@ pub(super) async fn dispatch(
         "project_environment_cancel" => {
             let operation_id: String = required(&args, "operationId")?;
             crate::project_environment::project_environment_cancel(operation_id)
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
+        }
+        "project_environment_secret_list" => {
+            crate::project_environment::project_environment_secret_list()
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
+        }
+        "project_environment_secret_preflight" => {
+            let cwd = authorize_workspace_root(host, required(&args, "cwd")?)?;
+            let refs: Vec<String> = optional(&args, "refs")?.unwrap_or_default();
+            crate::project_environment::project_environment_secret_preflight(cwd, refs)
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
+        }
+        "project_environment_secret_set" => {
+            let name: String = required(&args, "name")?;
+            let value: String = required(&args, "value")?;
+            let cwd = match optional::<String>(&args, "cwd")? {
+                Some(raw) if !raw.trim().is_empty() => Some(authorize_workspace_root(host, raw)?),
+                _ => None,
+            };
+            let writer = (!device_id.is_empty()).then(|| cognia_secrets::host_secrets::SecretWriter {
+                device_id: device_id.to_string(),
+                label: None,
+            });
+            crate::project_environment::project_environment_secret_set_with_writer(name, value, cwd, writer)
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
+        }
+        "project_environment_secret_grant" => {
+            let name: String = required(&args, "name")?;
+            let cwd = authorize_workspace_root(host, required(&args, "cwd")?)?;
+            crate::project_environment::project_environment_secret_grant(name, cwd)
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
+        }
+        "project_environment_secret_delete" => {
+            let name: String = required(&args, "name")?;
+            crate::project_environment::project_environment_secret_delete(name)
                 .await
                 .map_err(RpcError::internal)
                 .and_then(to_json)
