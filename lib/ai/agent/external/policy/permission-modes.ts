@@ -1,6 +1,9 @@
 import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
 import { isCapabilityUsable } from "@cognia/agent-config-types/external-agent-capability"
-import { MODE_RANK } from "./permission-cascade"
+import {
+  clampPermissionModeTo,
+  PERMISSION_MODE_RANK,
+} from "@cognia/agent-contracts/permission-lattice"
 import { externalCapabilityManifest } from "../capability/capability-manifest"
 
 /**
@@ -23,7 +26,7 @@ import { externalCapabilityManifest } from "../capability/capability-manifest"
 
 /**
  * All canonical modes in UX display order (most-common first), independent of
- * the permissiveness {@link MODE_RANK} used for clamping. ACP (Claude Code) is
+ * the authority order (`PERMISSION_MODE_RANK`) used for clamping. ACP (Claude Code) is
  * the reference backend and supports every entry here.
  */
 export const ALL_PERMISSION_MODES: readonly AcpPermissionMode[] = [
@@ -72,7 +75,7 @@ export const PROTOCOL_PERMISSION_MODE_SUPPORT: Record<
   "aider-cli": ["bypassPermissions", "plan"],
   "openclaude-cli": ALL_PERMISSION_MODES,
   "crush-http": ["default"],
-  "continue-cli": ["plan", "bypassPermissions"],
+  "continue-cli": ["bypassPermissions", "plan"],
   "rovo-http": ["default"],
   "codebuff-sdk": ["default"],
   "codex-app-server": ["default", "acceptEdits", "bypassPermissions", "plan"],
@@ -154,7 +157,7 @@ export interface AdaptedPermissionMode {
  * Map a requested mode onto the nearest mode `protocol` can enforce.
  *
  * When the request is already supported it passes through unchanged. Otherwise
- * we clamp to the nearest supported mode whose permissiveness {@link MODE_RANK}
+ * we clamp to the nearest supported mode whose authority (`PERMISSION_MODE_RANK`)
  * is **at or below** the request (rounding toward restriction so we never grant
  * more than asked). If every supported mode is strictly more permissive than the
  * request — e.g. a backend that only offers `default` was asked for read-only
@@ -170,10 +173,9 @@ export function adaptPermissionMode(
     return { mode: requested, requested, adapted: false }
   }
 
-  const requestedRank = MODE_RANK[requested]
-  const ascending = [...supported].sort((a, b) => MODE_RANK[a] - MODE_RANK[b])
-  const atOrBelow = ascending.filter((m) => MODE_RANK[m] <= requestedRank)
-  const chosen = atOrBelow.length > 0 ? atOrBelow[atOrBelow.length - 1] : ascending[0]
+  const chosen =
+    clampPermissionModeTo(requested, supported) ??
+    [...supported].sort((a, b) => PERMISSION_MODE_RANK[a] - PERMISSION_MODE_RANK[b])[0]
 
   return { mode: chosen, requested, adapted: true }
 }

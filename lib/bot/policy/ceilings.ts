@@ -7,15 +7,16 @@
  * the answer is the strictest of them. Nothing here can widen anything, which
  * is why the fold is a fold and not a merge.
  *
- * Authority and autonomy reuse `narrowAuthority` and `narrowAutonomy` from
- * ADR-0117 rather than reimplementing rank comparison, and autonomy feeds
+ * Authority reuses the permission lattice's `meetPermissionMode` (ADR-0268
+ * §8) and autonomy `narrowAutonomy` (ADR-0117) rather than reimplementing
+ * rank comparison, and autonomy feeds
  * `autonomyAuthorityCap` as one more authority ceiling in the same fold, so a
  * Bot cannot ask for `observe` autonomy and `bypassPermissions` authority.
  */
 
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   autonomyAuthorityCap,
-  narrowAuthority,
   narrowAutonomy,
   type AgentAuthority,
   type AutonomyLevel,
@@ -97,7 +98,7 @@ export function resolveBotPolicy(layers: readonly BotPolicyLayer[]): ResolvedBot
       const next = (
         before === undefined
           ? incoming.maxAuthority
-          : narrowAuthority(before, incoming.maxAuthority)
+          : meetPermissionMode(before, incoming.maxAuthority)
       ) as AgentAuthority
       if (before !== undefined && next === before && incoming.maxAuthority !== before) {
         refuse("maxAuthority", name)
@@ -181,7 +182,7 @@ export function resolveBotPolicy(layers: readonly BotPolicyLayer[]): ResolvedBot
   if (policy.maxAutonomy !== undefined) {
     const cap = autonomyAuthorityCap(policy.maxAutonomy)
     if (cap !== undefined) {
-      const capped = narrowAuthority(cap, policy.maxAuthority) as AgentAuthority
+      const capped = meetPermissionMode(cap, policy.maxAuthority) as AgentAuthority
       if (capped !== policy.maxAuthority) {
         policy.maxAuthority = capped
         provenance.maxAuthority = provenance.maxAutonomy

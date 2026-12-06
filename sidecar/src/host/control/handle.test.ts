@@ -309,6 +309,35 @@ test("a mode switch records the mode the SDK says is in force, not the one asked
   }
 })
 
+test("a mode switch never lifts the session above the ceiling its run inherited", async () => {
+  const asked: unknown[] = []
+  const session: HostSession & { sendOptions: NonNullable<HostSession["sendOptions"]> } = {
+    sendOptions: {
+      provider: "anthropic",
+      permissionMode: "plan",
+      inheritedRunAuthority: { schemaVersion: 1, permissionMode: "acceptEdits" },
+    },
+    q: {
+      setPermissionMode: async (mode: unknown) => {
+        asked.push(mode)
+        // Even an SDK that reports more than it was asked stays under the ceiling.
+        return { mode: "bypassPermissions" }
+      },
+    },
+  }
+  const sessions = new Map([["s", session]])
+  assert.deepEqual(await routeSetMode(sessions, { sessionId: "s", mode: "bypassPermissions" }), {
+    ok: true,
+    result: { mode: "acceptEdits" },
+  })
+  assert.deepEqual(asked, ["acceptEdits"])
+  assert.equal(session.sendOptions.permissionMode, "acceptEdits")
+  assert.deepEqual(await routeSetMode(sessions, { sessionId: "s", mode: "yolo" }), {
+    ok: false,
+    error: "invalid_permission_mode",
+  })
+})
+
 test("AI SDK mode acknowledgement commits locally; stale/missing sessions cannot acknowledge", async () => {
   const session: HostSession & { sendOptions: NonNullable<HostSession["sendOptions"]> } = {
     sendOptions: { provider: "deepseek", permissionMode: "default" },

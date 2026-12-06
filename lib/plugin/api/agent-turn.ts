@@ -1,3 +1,4 @@
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
@@ -610,13 +611,11 @@ export async function runPluginAgentTurn(
           if (booking) claimTurnUsage(sessionId, sendOptions.turnId)
         }
         if (request.permissionMode) {
-          const { narrowAuthority } =
-            await import("@cognia/plugin-contract/types/agent-config/agent-composition")
           const { resolveRunAuthority } = await import("@/lib/execution/run-authority")
           const ceiling = (await resolveRunAuthority({ runId: entry.id })).inheritedAuthority
             ?.permissionMode
           sendOptions.permissionMode = ceiling
-            ? narrowAuthority(ceiling, request.permissionMode)
+            ? meetPermissionMode(ceiling, request.permissionMode)
             : request.permissionMode
         }
         const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")

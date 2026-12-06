@@ -8,6 +8,7 @@ import type {
 
 import {
   approvalInput,
+  deliverExternalApproval,
   deliverExternalElicitation,
   EXTERNAL_AGENT_APPROVAL_PREFIX,
   __resetExternalApprovalsForTests,
@@ -499,6 +500,7 @@ describe("elicitationCancelResponse", () => {
 const mockLocalElicitation = jest.fn()
 const mockLocalPermission = jest.fn()
 const mockRemoteElicitation = jest.fn()
+const mockRemotePermission = jest.fn()
 jest.mock("../manager", () => ({
   getExternalAgentManager: () => ({
     respondToElicitation: mockLocalElicitation,
@@ -508,6 +510,7 @@ jest.mock("../manager", () => ({
 jest.mock("../runtimes/remote/remote-run-client", () => ({
   remoteExternalDecisionOrigin: () => ({ kind: "remote", hostId: "host-A" }),
   resolveRemoteElicitation: (...args: unknown[]) => mockRemoteElicitation(...args),
+  resolveRemotePermission: (...args: unknown[]) => mockRemotePermission(...args),
 }))
 
 describe("elicitation delivery failures", () => {
@@ -673,5 +676,55 @@ describe("approvalInput", () => {
 
   it("never returns undefined", () => {
     expect(approvalInput(base)).toEqual({})
+  })
+})
+
+describe("deliverExternalApproval", () => {
+  beforeEach(() => {
+    mockLocalPermission.mockReset().mockResolvedValue(undefined)
+    mockRemotePermission.mockReset()
+  })
+
+  it("answers a local agent through the manager, addressed to the agent's own session", async () => {
+    const approval = registerExternalApproval({
+      agentId: "codex",
+      chatSessionId: "chat",
+      event: event(),
+    })!
+    await expect(deliverExternalApproval(approval.requestId, "deny")).resolves.toBe(true)
+    expect(mockLocalPermission).toHaveBeenCalledWith(
+      "codex",
+      "ext-session",
+      expect.objectContaining({ requestId: "req-1", granted: false })
+    )
+    expect(getExternalApprovalTarget(approval.requestId)).toBeUndefined()
+  })
+
+  it("answers a host-run agent over its decision id and reports an answer the Host did not apply", async () => {
+    mockRemotePermission.mockResolvedValue({ resolved: false, reason: "unknown" })
+    const approval = registerExternalApproval({
+      agentId: "codex",
+      chatSessionId: "chat",
+      event: event(),
+      remoteDecisionId: "rd-1",
+    })!
+    await expect(deliverExternalApproval(approval.requestId, "allow")).resolves.toBe(false)
+    expect(mockRemotePermission).toHaveBeenCalledWith("rd-1", "allow")
+    expect(mockLocalPermission).not.toHaveBeenCalled()
+  })
+
+  it("refuses to treat a wrong-device answer as delivered", async () => {
+    mockRemotePermission.mockResolvedValue({ resolved: false, reason: "wrong-device" })
+    const approval = registerExternalApproval({
+      agentId: "codex",
+      chatSessionId: "chat",
+      event: event(),
+      remoteDecisionId: "rd-2",
+    })!
+    await expect(deliverExternalApproval(approval.requestId, "allow")).rejects.toThrow(
+      "not the one that was asked"
+    )
+    // Left in place for a retry.
+    expect(getExternalApprovalTarget(approval.requestId)).toBeDefined()
   })
 })

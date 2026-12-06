@@ -240,3 +240,55 @@ it("A09: resumes the persisted native externalAgentSession on reload when in-mem
   // The agent was asked whether it still has the session before the turn relied on it.
   expect(canResume).toHaveBeenCalledWith("pi-local", "pi-native-persisted-42")
 })
+
+it("hands the session's permission mode to the agent on a main-thread turn, not only an aside", async () => {
+  ensureExternalAgentReady.mockResolvedValue({ ok: true })
+  executeOnExternalAgentMock.mockReset()
+  getExternalAgentManagerMock.mockReturnValue({
+    getAgent: () => ({ config: { id: "codex", protocol: "codex-app-server" } }),
+    resolveConversationSessionId: () => undefined,
+    canResumeSession: jest.fn(async () => false),
+    getAgentCapabilityProfile: () => ({
+      effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+    }),
+  })
+  executeOnExternalAgentMock.mockResolvedValue({
+    success: true,
+    sessionId: "codex-thread-1",
+    finalResponse: "done",
+    messages: [],
+    steps: [],
+    toolCalls: [],
+    duration: 5,
+  })
+  const coalescer = {
+    commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+    persist: { call: jest.fn(), cancel: jest.fn() },
+  }
+  const { ctx } = lane({
+    isSessionAside: false,
+    sendOptions: { permissionMode: "acceptEdits" } as SendOptions,
+    registry: {
+      get: () => coalescer,
+      release: jest.fn(),
+    } as unknown as SessionCoalescingRegistry,
+    store: {
+      getState: () => ({
+        replaceSessionMessages: jest.fn(),
+        setSessionStatus: jest.fn(),
+        clearApproval: jest.fn(),
+        sessions: { chat: { messages: [earlier, userRow] } },
+      }),
+    } as unknown as typeof useChatStore,
+    session: { id: "chat" } as unknown as ExternalAgentTurnContext["session"],
+  })
+
+  await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+
+  const [, dispatchedOptions] = executeOnExternalAgentMock.mock.calls[0]!
+  expect(dispatchedOptions).toMatchObject({
+    agentId: "codex",
+    permissionMode: "acceptEdits",
+    permissionCeiling: { permissionMode: "acceptEdits" },
+  })
+})

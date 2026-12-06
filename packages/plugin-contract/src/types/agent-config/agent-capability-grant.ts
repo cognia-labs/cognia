@@ -22,8 +22,9 @@
 //   - `permissionProfile` (ADR-0224 A7) is narrow-only per class, and marks
 //     the run unattended: the resolver hands the sidecar the resolved profile.
 
+import { meetPermissionMode, isPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { ValidationResult } from "./agent-execution"
-import { AUTHORITY_RANK, narrowAuthority } from "./agent-composition"
+
 import type { AgentEffortLevel, AgentPermissionMode } from "./agent-modes"
 import {
   narrowPermissionProfile,
@@ -201,10 +202,7 @@ export function validateAgentCapabilityGrant(v: unknown): ValidationResult<Agent
   checkDelta(v.tools, "tools", ["add", "deny", "restrictTo"], errors)
   checkDelta(v.knowledgeBases, "knowledgeBases", ["add"], errors)
   checkDelta(v.subagents, "subagents", ["only"], errors)
-  if (
-    v.permissionMode !== undefined &&
-    !Object.prototype.hasOwnProperty.call(AUTHORITY_RANK, v.permissionMode as string)
-  ) {
+  if (v.permissionMode !== undefined && !isPermissionMode(v.permissionMode)) {
     errors.push("permissionMode must be a known permission mode")
   }
   if (v.permissionProfile !== undefined) {
@@ -332,7 +330,7 @@ export function mergeCapabilityGrants(
   if (subagentsOnly) merged.subagents = { only: subagentsOnly }
 
   if (outer.permissionMode && inner.permissionMode) {
-    merged.permissionMode = narrowAuthority(outer.permissionMode, inner.permissionMode)
+    merged.permissionMode = meetPermissionMode(outer.permissionMode, inner.permissionMode)
   } else if (outer.permissionMode ?? inner.permissionMode) {
     merged.permissionMode = outer.permissionMode ?? inner.permissionMode
   }
@@ -393,5 +391,5 @@ export function capPermissionModeByGrant(
   const cap = grant?.permissionMode
   if (!cap) return resolved
   // No resolved mode means the SDK default, which is `default`.
-  return narrowAuthority(cap, resolved ?? "default")
+  return meetPermissionMode(cap, resolved ?? "default")
 }

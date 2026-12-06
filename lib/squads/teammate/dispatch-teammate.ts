@@ -32,9 +32,9 @@ import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-te
 import type { Character } from "@cognia/agent-config-types"
 import {
   deriveExternalSessionPermission,
-  MODE_RANK,
   teamPermissionCeiling,
 } from "@/lib/ai/agent/external/policy/permission-cascade"
+import { exceedsPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   encodeRemoteWorkerPolicy,
   REMOTE_WORKER_POLICY_CAPABILITY,
@@ -689,8 +689,10 @@ async function runExternalBacked(
       !protocol ||
       !(protocol in PROTOCOL_PERMISSION_MODE_SUPPORT) ||
       ["a2a", "http", "websocket", "custom"].includes(protocol) ||
-      MODE_RANK[adaptPermissionMode(merged.permissionMode, protocol).mode] >
-        MODE_RANK[merged.permissionMode]
+      exceedsPermissionMode(
+        merged.permissionMode,
+        adaptPermissionMode(merged.permissionMode, protocol).mode
+      )
     )
       throw new Error("External teammate cannot enforce the inherited permission mode")
   }

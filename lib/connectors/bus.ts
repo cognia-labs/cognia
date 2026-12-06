@@ -1,3 +1,4 @@
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { connectorRequester, recordAbsorbedRequester } from "@/lib/execution/acting-authority"
@@ -94,7 +95,7 @@ import {
 import { resolveBinding, type ResolvedBinding } from "./policy-resolve"
 import { routeInboundFromComposition, toRouteDecision, type RouteDecision } from "./mode-router"
 import { resolveImEffectiveConfig } from "./effective-config"
-import { narrowAuthority, narrowAutonomy } from "@cognia/agent-config-types/agent-composition"
+import { narrowAutonomy } from "@cognia/agent-config-types/agent-composition"
 import { recordConnectorRouteGovernance } from "@/lib/governance/producers/connector"
 import { findMatchingWorkflows } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
@@ -2547,7 +2548,7 @@ export class ConnectorBus {
         activeSessionId: override?.activeSessionId,
         autonomy: narrowAutonomy(accepted.autonomy.effective, current.autonomy.effective),
         authority: (accepted.authority.effective
-          ? narrowAuthority(accepted.authority.effective, current.authority.effective)
+          ? meetPermissionMode(accepted.authority.effective, current.authority.effective)
           : current.authority.effective) as ConversationOverrideRow["authority"],
         engagement:
           accepted.engagement.effective === "human" || current.engagement.effective === "human"

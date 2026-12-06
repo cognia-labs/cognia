@@ -16,11 +16,8 @@
  *     parent's ceiling.
  */
 
-import {
-  autonomyAuthorityCap,
-  narrowAuthority,
-  narrowAutonomy,
-} from "@cognia/agent-config-types/agent-composition"
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
+import { autonomyAuthorityCap, narrowAutonomy } from "@cognia/agent-config-types/agent-composition"
 import { AGENT_COMPOSITION_SCHEMA_VERSION } from "@cognia/agent-config-types/agent-composition"
 import type {
   AgentCompositionSelectionV1,
@@ -173,7 +170,7 @@ export function resolveComposition(input: ResolveCompositionInput): UndigestedCo
 
   let authority = requestedAuthority
   if (preset.maxAuthority) {
-    const capped = narrowAuthority(preset.maxAuthority, authority)
+    const capped = meetPermissionMode(preset.maxAuthority, authority)
     if (capped !== authority) {
       warnings.push({
         reason: "authority-capped-by-preset",
@@ -188,7 +185,7 @@ export function resolveComposition(input: ResolveCompositionInput): UndigestedCo
   // parent ceiling so a warning names the value the caller actually asked for.
   const autonomyCap = autonomyAuthorityCap(autonomy)
   if (autonomyCap) {
-    const capped = narrowAuthority(autonomyCap, authority)
+    const capped = meetPermissionMode(autonomyCap, authority)
     if (capped !== authority) {
       warnings.push({
         reason: "authority-capped-by-autonomy",
@@ -199,7 +196,7 @@ export function resolveComposition(input: ResolveCompositionInput): UndigestedCo
     }
   }
   if (input.ceiling) {
-    const capped = narrowAuthority(input.ceiling, authority)
+    const capped = meetPermissionMode(input.ceiling, authority)
     if (capped !== authority) {
       warnings.push({
         reason: "authority-capped-by-ceiling",

@@ -1,29 +1,15 @@
 import type { AgentTeamConfig } from "@/types/agent/agent-team"
 import type { AcpCapabilities, AcpPermissionMode } from "@/types/agent/external-agent"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
-import { MODE_RANK } from "@cognia/agent-runtime-kit/permission-modes"
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 
-export { MODE_RANK }
-
-const RANK_TO_MODE = (Object.entries(MODE_RANK) as Array<[AcpPermissionMode, number]>).reduce(
-  (acc, [mode, rank]) => {
-    acc[rank] = mode
-    return acc
-  },
-  {} as Record<number, AcpPermissionMode>
-)
-
+/** An unset side imposes no ceiling; otherwise the lower of the two (ADR-0268 §8). */
 function clampMode(
   parent: AcpPermissionMode | undefined,
   child: AcpPermissionMode | undefined
 ): AcpPermissionMode | undefined {
-  // An unset side imposes no ceiling (rank = Infinity).
-  const parentRank = parent ? MODE_RANK[parent] : Number.POSITIVE_INFINITY
-  const childRank = child ? MODE_RANK[child] : parentRank
-  const effective = Math.min(parentRank, childRank)
-  if (!Number.isFinite(effective)) return undefined
-  return RANK_TO_MODE[effective]
+  return meetPermissionMode(parent, child)
 }
 
 function intersectAllow(

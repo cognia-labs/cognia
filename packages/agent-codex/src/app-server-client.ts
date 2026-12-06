@@ -16,7 +16,7 @@
  *   {@link JsonRpcPeer}, here with `omitJsonRpcVersion: true` because the
  *   app-server omits the `"jsonrpc":"2.0"` field on the wire.
  * - credential env injection reuses `buildAgentEnv` (the codex overlay).
- * - permission-mode ordering reuses `MODE_RANK` from `permission-cascade`.
+ * - permission-mode ordering reuses the shared `PERMISSION_MODE_RANK` (ADR-0268 §8).
  *
  * Because Codex runs commands inside its OWN sandbox and only asks the client
  * for *approval*, this adapter does NOT implement client-side `fs/*` or
@@ -41,7 +41,7 @@ import { assertCodexRequestAllowed, mapCodexConfigRequirements } from "./config-
 import { CODEX_APP_SERVER_EXECUTION_SEMANTICS } from "./manifest"
 import { JsonRpcPeer } from "@cognia/agent-runtime-kit/json-rpc-peer"
 import { spawnReclaimingOrphan } from "@cognia/agent-runtime-kit/spawn-reclaim"
-import { MODE_RANK } from "@cognia/agent-runtime-kit/permission-modes"
+import { PERMISSION_MODE_RANK } from "@cognia/agent-contracts/permission-lattice"
 import {
   createExternalAgentUnsupportedSessionExtensionError,
   isExternalAgentMethodNotFoundError,
@@ -3354,7 +3354,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     // Managed checkpoints outrank bypass modes and configured/saved grants.
     // Modes that cannot ask still deny; every other mode needs a person.
     const auto = requiresHumanApproval
-      ? MODE_RANK[mode] <= MODE_RANK.dontAsk
+      ? PERMISSION_MODE_RANK[mode] <= PERMISSION_MODE_RANK.dontAsk
         ? "decline"
         : undefined
       : this.autoDecision(mode, kind, this.approvalPolicy(this._config, request))
@@ -3418,7 +3418,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
     const mode = session?.permissionMode ?? "default"
     const configured = this.approvalPolicy(this._config, request)
-    if (configured === "ask" && MODE_RANK[mode] <= MODE_RANK.dontAsk) {
+    if (configured === "ask" && PERMISSION_MODE_RANK[mode] <= PERMISSION_MODE_RANK.dontAsk) {
       return this.permissionProfileResponse(pendingBase, { requestId: itemId, granted: false })
     }
     if (
@@ -3431,7 +3431,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         scope: "session",
       })
     }
-    if (MODE_RANK[mode] <= MODE_RANK.dontAsk) {
+    if (PERMISSION_MODE_RANK[mode] <= PERMISSION_MODE_RANK.dontAsk) {
       return this.permissionProfileResponse(pendingBase, { requestId: itemId, granted: false })
     }
 
@@ -3578,13 +3578,14 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   ): CodexCommandDecision | CodexFileChangeDecision | undefined {
     if (mode === "plan") return "decline"
     if (configured === "approve") return "accept"
-    if (configured === "ask") return MODE_RANK[mode] <= MODE_RANK.dontAsk ? "decline" : undefined
+    if (configured === "ask")
+      return PERMISSION_MODE_RANK[mode] <= PERMISSION_MODE_RANK.dontAsk ? "decline" : undefined
     if (mode === "bypassPermissions") return "accept"
     // Workspace edits already run without approval in acceptEdits. A callback
     // means Codex needs an exception (for example outside/protected paths),
     // which must reach the user rather than inherit blanket edit approval.
     // Reuse the shared ordering: anything at or below `dontAsk` auto-declines.
-    if (MODE_RANK[mode] <= MODE_RANK.dontAsk) return "decline"
+    if (PERMISSION_MODE_RANK[mode] <= PERMISSION_MODE_RANK.dontAsk) return "decline"
     return undefined
   }
 

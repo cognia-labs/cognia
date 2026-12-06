@@ -1,4 +1,9 @@
 import { raceDeadline } from "../../shared/deadline.ts"
+import {
+  isPermissionMode,
+  meetPermissionMode,
+  type PermissionMode,
+} from "@cognia/agent-contracts/permission-lattice"
 import type { HostSession, Outcome } from "../sessions/types.ts"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type { McpServerEntry } from "../../mcp/client/types.ts"
@@ -120,17 +125,8 @@ export function runtimeStatus(session: HostSession | undefined) {
 // the SDK `Query` exposes `setPermissionMode` (streaming-input only); on both
 // paths we mutate the session's `sendOptions.permissionMode` so the next tool
 // gate honours the change. Unknown / closed sessions and an invalid mode are a
-// no-op — a mode switch must never fault the host.
-const VALID_PERMISSION_MODES = new Set([
-  "default",
-  "plan",
-  "acceptEdits",
-  "bypassPermissions",
-  // SDK 0.3.x PermissionMode also exposes `dontAsk` (deny anything not
-  // pre-approved, no prompt) and `auto` (model-classifier approve/deny).
-  "dontAsk",
-  "auto",
-])
+// no-op — a mode switch must never fault the host. The six modes and their
+// order are the permission lattice's (ADR-0268 §8).
 
 /**
  * The mode the SDK says is now in force, which can differ from the one asked
@@ -140,10 +136,13 @@ const VALID_PERMISSION_MODES = new Set([
  * answer that names no mode, or one outside the set, leaves the request as the
  * best guess, as the SDK documents.
  */
-export function effectivePermissionMode(receipt: unknown, requested: string): string {
+export function effectivePermissionMode(
+  receipt: unknown,
+  requested: PermissionMode
+): PermissionMode {
   const mode =
     receipt && typeof receipt === "object" ? (receipt as { mode?: unknown }).mode : undefined
-  return typeof mode === "string" && VALID_PERMISSION_MODES.has(mode) ? mode : requested
+  return isPermissionMode(mode) ? mode : requested
 }
 
 /** A mode is effective only after the owning runtime confirms it. */
@@ -155,21 +154,25 @@ export async function routeSetMode(
   const { sessionId, mode } = msg
   const session = sessionsMap.get(sessionId!)
   if (!session) return { ok: false, error: "no_active_session" }
-  if (typeof mode !== "string" || !VALID_PERMISSION_MODES.has(mode))
-    return { ok: false, error: "invalid_permission_mode" }
+  if (!isPermissionMode(mode)) return { ok: false, error: "invalid_permission_mode" }
+  // A switch never lifts the session above the ceiling its run inherited (a
+  // parent run, a capability grant): whoever asks — the composer chip or a
+  // paired device — gets at most that ceiling.
+  const ceiling = session.sendOptions?.inheritedRunAuthority?.permissionMode
+  const requested = meetPermissionMode(mode, ceiling)
   const prior = session.modeTransition ?? Promise.resolve()
   const transition = prior
     .catch(() => {})
     .then(async (): Promise<Outcome> => {
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
-      let effective = mode
+      let effective = requested
       if ((session.sendOptions?.provider ?? "anthropic") === "anthropic") {
         if (typeof session.q?.setPermissionMode !== "function")
           return { ok: false, error: "unsupported_provider" }
         const outcome = await runControlWithTimeout(
           session.q.setPermissionMode,
           session.q,
-          [mode],
+          [requested],
           timeoutMs
         )
         if (!outcome.ok) {
@@ -178,11 +181,10 @@ export async function routeSetMode(
           if (outcome.error === "control timed out") routeClose(sessionsMap, { sessionId })
           return outcome
         }
-        effective = effectivePermissionMode(outcome.result, mode)
+        effective = meetPermissionMode(effectivePermissionMode(outcome.result, requested), ceiling)
       }
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
-      if (session.sendOptions)
-        session.sendOptions.permissionMode = effective as SendOptions["permissionMode"]
+      if (session.sendOptions) session.sendOptions.permissionMode = effective
       return { ok: true, result: { mode: effective } }
     })
   session.modeTransition = transition

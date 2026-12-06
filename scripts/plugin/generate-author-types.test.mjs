@@ -214,7 +214,7 @@ test("SDK author declarations resolve AgentTeam contracts and policies from cano
   )
   for (const [specifier, source] of [
     ["@cognia/agent-orchestration/records", "agent-orchestration/src/records.ts"],
-    ["@cognia/agent-runtime-kit/permission-modes", "agent-runtime-kit/src/permission-modes.ts"],
+    ["@cognia/agent-contracts/permission-lattice", "agent-contracts/src/permission-lattice.ts"],
   ]) {
     const resolved = ts.resolveModuleName(
       specifier,

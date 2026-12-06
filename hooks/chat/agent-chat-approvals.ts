@@ -175,40 +175,14 @@ export async function respondToChatApproval(
   // asking. The remembered choice travels in the agent's own protocol
   // instead (see `toPermissionResponse`).
   {
-    const { isExternalAgentApprovalRequestId, resolveExternalApproval, getExternalApprovalTarget } =
+    const { isExternalAgentApprovalRequestId, deliverExternalApproval } =
       await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     if (isExternalAgentApprovalRequestId(approval.requestId)) {
       let answered = false
       try {
-        // Where the agent actually is decides how the answer travels. A
-        // host-run agent has no adapter in this shell to hand a response
-        // to, so it goes back as an RPC; everything else about the entry —
-        // the card, the decision, the bookkeeping below — is the same.
-        const remoteDecisionId = getExternalApprovalTarget(approval.requestId)?.remoteDecisionId
-        const respond = remoteDecisionId
-          ? async () => {
-              const { resolveRemotePermission } =
-                await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-              const outcome = await resolveRemotePermission(remoteDecisionId, decision)
-              // `wrong-device` cannot happen for the client that started
-              // the run. `unknown` means the host already decided (the
-              // 120s auto-deny, or the run settled): the card comes down,
-              // but this answer was not applied, so it is neither recorded
-              // nor followed up (audit F3).
-              if (!outcome.resolved && outcome.reason === "wrong-device") {
-                throw new Error("This device is not the one that was asked.")
-              }
-              return outcome.resolved
-            }
-          : async (
-              agentId: string,
-              agentSessionId: string,
-              response: import("@/types/agent/external-agent").AcpPermissionResponse
-            ) => {
-              const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-              await getExternalAgentManager().respondToPermission(agentId, agentSessionId, response)
-            }
-        answered = await resolveExternalApproval(approval.requestId, decision, respond)
+        // Where the agent actually is decides how the answer travels; the
+        // card, the decision and the bookkeeping below are the same.
+        answered = await deliverExternalApproval(approval.requestId, decision)
         // An unknown id means the turn already released it (the adapter is
         // gone). Clear the card rather than leaving a dialog the user
         // cannot dismiss.

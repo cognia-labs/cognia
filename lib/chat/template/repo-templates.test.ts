@@ -10,17 +10,18 @@ import {
 describe("demoteRepoLaunchSpec", () => {
   // A checkout asking for `acceptEdits` is asking whoever cloned it to hand
   // write access to whoever last pushed.
-  it("refuses every mode looser than default", () => {
-    for (const permissionMode of ["acceptEdits", "bypassPermissions", "dontAsk", "auto"] as const) {
+  it("refuses every mode with more authority than default", () => {
+    for (const permissionMode of ["acceptEdits", "bypassPermissions", "auto"] as const) {
       expect(demoteRepoLaunchSpec({ permissionMode })).toBeUndefined()
     }
   })
 
+  // `dontAsk` runs only what is pre-approved and asks for nothing, so it can
+  // only take capability away (the permission lattice, ADR-0268 §8).
   it("keeps a mode at or below the ceiling", () => {
-    expect(demoteRepoLaunchSpec({ permissionMode: "plan" })).toEqual({ permissionMode: "plan" })
-    expect(demoteRepoLaunchSpec({ permissionMode: "default" })).toEqual({
-      permissionMode: "default",
-    })
+    for (const permissionMode of ["plan", "dontAsk", "default"] as const) {
+      expect(demoteRepoLaunchSpec({ permissionMode })).toEqual({ permissionMode })
+    }
   })
 
   // A value this build cannot reason about is not a value it can bound.

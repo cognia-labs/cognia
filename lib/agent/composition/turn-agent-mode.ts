@@ -20,6 +20,7 @@
  * ~3,700 lines and async; this decision is worth asserting on directly.
  */
 
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { resolveActiveAgentMode } from "@/lib/agent/resolve-agent-mode"
 import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { compositionForSession } from "@/stores/agent/agent-runtime-store"
@@ -93,23 +94,13 @@ export function resolveTurnAuthority(
   }
 }
 
-/** Rank used only to apply a preset's `maxAuthority` cap. */
-const AUTHORITY_RANK: Record<AgentPermissionMode, number> = {
-  plan: 0,
-  default: 1,
-  acceptEdits: 2,
-  dontAsk: 3,
-  auto: 3,
-  bypassPermissions: 4,
-}
-
+/** A preset's `maxAuthority` caps the request on the one permission lattice. */
 function capAuthority(
   requested: AgentPermissionMode | undefined,
   max: AgentPermissionMode | undefined
 ): AgentPermissionMode | undefined {
   if (!requested) return undefined
-  if (!max) return requested
-  return AUTHORITY_RANK[requested] > AUTHORITY_RANK[max] ? max : requested
+  return meetPermissionMode(requested, max)
 }
 
 export function resolveTurnAgentMode(input: ResolveTurnAgentModeInput = {}): TurnAgentMode {

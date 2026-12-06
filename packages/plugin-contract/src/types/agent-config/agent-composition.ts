@@ -23,6 +23,7 @@
 //     run owes (`lib/policy/risk/ceremony.ts`). It adds no third permission
 //     mechanism of its own.
 
+import { isPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { ValidationResult } from "./agent-execution"
 import type { AgentPermissionMode } from "./agent-modes"
 
@@ -51,47 +52,10 @@ export const AGENT_AUTHORITIES: readonly AgentAuthority[] = [
   "bypassPermissions",
 ]
 
-/**
- * Escalation rank, lowest privilege first. Typed as a total record over
- * {@link AgentPermissionMode} so that adding a seventh SDK permission mode is
- * a compile error here rather than a silently unranked value that
- * {@link narrowAuthority} would treat as maximally privileged.
- *
- * Mirrors the order of `AGENT_PERMISSION_MODES` in `./agent-modes` (a test pins
- * the two together); written out as a total record so that a new mode fails to
- * compile here instead of being ranked by position.
- */
-export const AUTHORITY_RANK: Record<AgentPermissionMode, number> = {
-  plan: 0,
-  default: 1,
-  acceptEdits: 2,
-  dontAsk: 3,
-  auto: 4,
-  bypassPermissions: 5,
-}
-
-/**
- * The less-privileged of two permission modes.
- *
- * This is the whole child-agent rule: a nested execution may narrow its
- * parent's ceiling and may never widen it. Callers pass the parent ceiling
- * first, so an unknown/absent request simply keeps the ceiling.
- */
-export function narrowAuthority(
-  ceiling: AgentPermissionMode,
-  requested: AgentPermissionMode | undefined
-): AgentPermissionMode {
-  if (requested === undefined) return ceiling
-  return AUTHORITY_RANK[requested] < AUTHORITY_RANK[ceiling] ? requested : ceiling
-}
-
-/** Whether `requested` would escalate beyond `ceiling`. */
-export function widensAuthority(
-  ceiling: AgentPermissionMode,
-  requested: AgentPermissionMode
-): boolean {
-  return AUTHORITY_RANK[requested] > AUTHORITY_RANK[ceiling]
-}
+// Ranking and narrowing authority is the permission lattice's job
+// (`@cognia/agent-contracts/permission-lattice`, ADR-0268 §8): a nested
+// execution takes `meetPermissionMode(ceiling, requested)` and may never widen
+// its parent's ceiling.
 
 // ---- Axis 3: tool presentation ---------------------------------------------
 
@@ -199,7 +163,7 @@ export const AUTONOMY_RANK: Record<AutonomyLevel, number> = {
   autopilot: 4,
 }
 
-/** The less autonomous of two levels. Mirrors {@link narrowAuthority}. */
+/** The less autonomous of two levels, as `meetPermissionMode` is for authority. */
 export function narrowAutonomy(
   ceiling: AutonomyLevel,
   requested: AutonomyLevel | undefined
@@ -212,7 +176,7 @@ export function narrowAutonomy(
  * The highest authority a level may resolve to, or `undefined` for uncapped.
  *
  * This is the whole of autonomy's interaction with the permission system: it
- * feeds {@link narrowAuthority} as one more ceiling in the same loop that
+ * feeds `meetPermissionMode` as one more ceiling in the same loop that
  * already applies the preset cap and the parent ceiling. There is no second
  * enforcement point.
  *
@@ -533,7 +497,7 @@ export function validateResolvedAgentComposition(
   if (v.presetSource !== "builtin" && v.presetSource !== "custom" && v.presetSource !== "plugin") {
     errors.push("presetSource must be one of builtin|custom|plugin")
   }
-  if (typeof v.authority !== "string" || !(v.authority in AUTHORITY_RANK)) {
+  if (!isPermissionMode(v.authority)) {
     errors.push("authority must be a known permission mode")
   }
   if (!isToolPresentationMode(v.toolPresentation)) {

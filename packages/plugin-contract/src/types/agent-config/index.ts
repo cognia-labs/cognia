@@ -275,7 +275,6 @@ export const DEFAULT_BUILTIN_TOOLS: BuiltinToolsConfig = {
 }
 
 export {
-  AGENT_PERMISSION_MODES,
   type AgentEffortLevel,
   type AgentPermissionMode,
   type AgentSettingSource,

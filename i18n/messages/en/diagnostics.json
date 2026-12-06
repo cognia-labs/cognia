@@ -161,6 +161,10 @@
       "hint": "The agent for this session could not be started — open its settings to see why, or switch runtime.",
       "label": "Agent could not start"
     },
+    "externalAgentWorkspaceRestricted": {
+      "hint": "This workspace is not trusted, so the agent was not allowed to change files or run commands here. Trust the folder to let it.",
+      "label": "Blocked in an untrusted workspace"
+    },
     "externalReplyIncomplete": {
       "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
       "label": "Reply incomplete"

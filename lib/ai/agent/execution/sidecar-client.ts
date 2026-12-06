@@ -1,3 +1,4 @@
+import { isPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   personalOperationToolIds,
   personalOperationScope,
@@ -41,7 +42,6 @@ import type {
   RuntimeSessionStatus,
 } from "@cognia/agent-config-types"
 import {
-  AGENT_PERMISSION_MODES,
   isControlResponseEvent,
   isPluginToolCancelEvent,
   isPluginToolExecEvent,
@@ -979,7 +979,7 @@ export async function setSessionMode(
     { mode },
     options
   )
-  const effective = AGENT_PERMISSION_MODES.find((known) => known === result?.mode)
+  const effective = isPermissionMode(result?.mode) ? result.mode : undefined
   if (!effective) throw new Error("Runtime did not acknowledge a permission mode")
   return effective
 }

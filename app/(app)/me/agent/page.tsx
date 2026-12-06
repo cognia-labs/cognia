@@ -10,7 +10,7 @@
  * no agent loop / permission modes — decision D2), so the body is wrapped in
  * `<PairedOnly>`. Raising the permission mode toward a more autonomous setting
  * is biometric-gated (decision D4) via `useBiometricGuard` +
- * `isPermissionModeEscalation`.
+ * `escalatesPermissionMode` (the permission lattice, ADR-0268 §8).
  */
 
 import { useTranslations } from "next-intl"
@@ -38,9 +38,9 @@ import { useBiometricPolicyUpdate } from "@/hooks/use-biometric-policy-update"
 import { useSettingsPatch } from "@/hooks/use-settings-patch"
 import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
 import {
-  isPermissionModeEscalation,
+  escalatesPermissionMode,
   type PermissionMode,
-} from "@/lib/settings/permission-mode-escalation"
+} from "@cognia/agent-contracts/permission-lattice"
 import { useSettingsStore } from "@/stores/settings"
 
 const PERMISSION_MODES: PermissionMode[] = [
@@ -107,7 +107,7 @@ function MobileAgentBody() {
     if (!PERMISSION_MODES.includes(next as PermissionMode)) return
     const target = next as PermissionMode
     const gated =
-      (policy.escalatePermissionMode ?? true) && isPermissionModeEscalation(permissionMode, target)
+      (policy.escalatePermissionMode ?? true) && escalatesPermissionMode(permissionMode, target)
     if (gated) {
       // Only writes on a verified biometric; a blocked/cancelled gate leaves
       // the persisted value untouched and the Select reverts on re-render.

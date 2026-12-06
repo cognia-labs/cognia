@@ -46,7 +46,11 @@ import {
   type MessageRunRouteStamp,
 } from "@/lib/chat/message-run-metadata"
 import { closeOpenToolParts } from "@/lib/chat/phantom-run"
-import { markPendingSteersFailed, setSessionExternalLane } from "@/lib/chat/steer-runtime"
+import {
+  isSessionOpen,
+  markPendingSteersFailed,
+  setSessionExternalLane,
+} from "@/lib/chat/steer-runtime"
 import {
   invalidateTranscriptRuntime,
   withTranscriptRuntimeLock,
@@ -339,36 +343,52 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       })
     }
   }
-  let asideExternalPermission:
+  // The session's mode reaches the agent on every local turn, the main
+  // conversation as much as an aside (ADR-0268 §8): before, only asides
+  // passed it and a main Codex thread ran on the agent's configured default
+  // whatever the chip said. A restricted workspace runs read-only and an
+  // enforced outbound policy holds full access at `acceptEdits`, so the
+  // agent's own calls stay under the rules the Claude Code rail applies. An
+  // adapter that cannot attest the mode keeps its own default; `plan` is
+  // always a hard ceiling. A host lane runs under the Host's own policy.
+  let externalTurnPermission:
     | import("@/lib/ai/agent/external/policy/permission-ceiling").PermissionBoundExternalExecutionOptions
     | undefined
-  if (isSessionAside && !hostSelection) {
-    const [{ getExternalAgentManager }, { attestsExternalPermissionMode }] = await Promise.all([
+  let externalWorkspaceRestricted = false
+  if (!hostSelection) {
+    const [
+      { getExternalAgentManager },
+      { resolveExternalTurnPermission },
+      { resolveWorkspaceTrustForSend },
+      { readOutboundAuthorizationMode },
+    ] = await Promise.all([
       import("@/lib/ai/agent/external/manager"),
-      import("@/lib/ai/agent/external/policy/permission-ceiling"),
+      import("@/lib/ai/agent/external/policy/native-call-gate"),
+      import("@/lib/workspace/trust-gate"),
+      import("@/lib/policy/action-review/policy"),
     ])
     const manager = getExternalAgentManager()
     const agent = manager.getAgent(extAgentId)
-    const mode = sendOptions.permissionMode === "auto" ? "default" : sendOptions.permissionMode
-    if (
-      mode &&
-      (mode === "plan" ||
-        (agent &&
-          attestsExternalPermissionMode(
-            agent.config.protocol,
-            agent.capabilities,
-            mode,
-            manager.getAgentCapabilityProfile(extAgentId)
-          )))
-    ) {
-      asideExternalPermission = {
-        permissionMode: mode,
-        permissionCeiling: { permissionMode: mode },
-      }
+    const trustProjectId = session?.projectId ?? executionContext?.projectId
+    externalWorkspaceRestricted = (
+      await resolveWorkspaceTrustForSend(
+        trustProjectId
+          ? useProjectStore.getState().projects.find((candidate) => candidate.id === trustProjectId)
+          : null
+      )
+    ).restricted
+    if (agent) {
+      externalTurnPermission = resolveExternalTurnPermission({
+        sessionMode: sendOptions.permissionMode,
+        protocol: agent.config.protocol,
+        capabilities: agent.capabilities,
+        profile: manager.getAgentCapabilityProfile(extAgentId),
+        workspaceRestricted: externalWorkspaceRestricted,
+        outboundEnforced:
+          readOutboundAuthorizationMode(useSettingsStore.getState().settings, "github") ===
+          "enforce",
+      })
     }
-    // An opaque adapter has no permission override to enforce. After an
-    // explicit unlock it uses this same agent's configured default, just
-    // as the main conversation does. A plan turn always has a hard ceiling.
   }
   // The text sent to the external agent: the PII-filtered prompt when
   // delegated by rule, else the turn as `externalTurnPrompt` reads it —
@@ -587,6 +607,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const { applyExternalAgentEventToParts } =
       await import("@/lib/ai/agent/external/session/event-to-parts")
     const {
+      deliverExternalApproval,
       registerExternalApproval,
       registerExternalElicitation,
       registerExternalQuestionTarget,
@@ -594,6 +615,28 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     } = await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     const { useExternalElicitationStore } =
       await import("@/stores/agent/external-elicitation-store")
+    const { gateExternalNativeCall } =
+      await import("@/lib/ai/agent/external/policy/native-call-gate")
+    const gateNativeCall = (
+      request: import("@/types/agent/external-agent").AcpPermissionRequest,
+      approval: import("@cognia/agent-config-types").PendingApproval
+    ) =>
+      gateExternalNativeCall(
+        {
+          approval,
+          request,
+          workspaceRestricted: externalWorkspaceRestricted,
+          unattended: !isSessionOpen(sessionId),
+          executionRunId,
+        },
+        {
+          deliver: deliverExternalApproval,
+          planOutbound: async (call, options, approve) => {
+            const { planOutboundAsk } = await import("@/lib/policy/action-review/plan-tool-call")
+            return planOutboundAsk(call, options, (decision) => approve(decision))
+          },
+        }
+      )
 
     // Pre-allocate the assistant message so partial deltas land in it
     // without flickering the chat list. Parts start empty and grow as
@@ -900,7 +943,28 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             ? { remoteDecisionId: remoteApprovalDecisionId(remoteRunId, responseRequestId) }
             : {}),
         })
-        if (approval) store.getState().pushApproval(approval)
+        if (!approval) return
+        // Workspace Trust and the outbound policy see the call before a
+        // person does, as the sidecar's PreToolUse gate does on the Claude
+        // Code rail. A gate that fails leaves the call to a person.
+        void gateNativeCall(event.request, approval)
+          .then((verdict) => {
+            if (verdict.kind === "ask") {
+              store.getState().pushApproval({ ...approval, ...verdict.fields })
+            } else if (verdict.kind === "denied") {
+              store.getState().setSessionDiagnostic(
+                sessionId,
+                createDiagnostic("externalAgentWorkspaceRestricted", {
+                  source: "external-agent",
+                  meta: { sessionId, agentId: extAgentId },
+                })
+              )
+            }
+          })
+          .catch((error: unknown) => {
+            console.warn("[external-agent] native call gate failed", error)
+            store.getState().pushApproval(approval)
+          })
         return
       }
       // The other half of the same gap: a Pi `confirm` / `select` /
@@ -1475,7 +1539,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             {
               contentSafety: sendOptions.contentSafety,
               agentId: extAgentId,
-              ...asideExternalPermission,
+              ...externalTurnPermission,
               ...(gatewayController ? { signal: gatewayController.signal } : {}),
               ...(!resetExternalSession && modelSelection.gatewayLink
                 ? { sessionId: modelSelection.gatewayLink }

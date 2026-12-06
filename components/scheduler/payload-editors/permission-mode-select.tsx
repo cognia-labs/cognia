@@ -11,7 +11,7 @@ import {
 import type { SendOptions } from "@cognia/agent-config-types"
 import type { ExternalAgentProtocol } from "@/types/agent/external-agent"
 import { supportedPermissionModes } from "@/lib/ai/agent/external/policy/permission-modes"
-import type { PermissionMode } from "@/lib/settings/permission-mode-escalation"
+import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { permissionRiskMarker } from "@/lib/settings/permission-mode-meta"
 
 const SDK_MODES: NonNullable<SendOptions["permissionMode"]>[] = [

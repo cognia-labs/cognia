@@ -13,6 +13,7 @@
 // Protocol Types
 // ============================================================================
 
+import type { ProtocolPermissionMode } from "./permission-lattice"
 import type {
   ExternalAgentCapabilityId,
   ExternalAgentCapabilityLevel,
@@ -446,12 +447,7 @@ export type ExternalAgentStatus =
  * ACP Permission modes for tool execution
  * @see claude-code-acp PermissionMode
  */
-export type AcpPermissionMode =
-  | "default" // Normal permission flow
-  | "acceptEdits" // Auto-accept file edits
-  | "bypassPermissions" // Skip all permission checks
-  | "plan" // Planning mode (no execution)
-  | "dontAsk" // Don't prompt for permissions, deny if not pre-approved
+export type AcpPermissionMode = ProtocolPermissionMode
 
 /**
  * ACP Stop reasons for prompt turn completion

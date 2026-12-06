@@ -1,3 +1,4 @@
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
 import {
   createExternalAgentUiState,
@@ -190,20 +191,6 @@ import type {
   ExternalAgentSessionExtensionSupport,
   ExternalAgentExtensionSupportStatus,
 } from "@cognia/agent-contracts/external-agent"
-
-/** Return the stricter of two canonical Cognia permission modes. */
-function moreRestrictivePermissionMode(
-  a: AcpPermissionMode,
-  b: AcpPermissionMode
-): AcpPermissionMode {
-  if (a === "plan" || b === "plan") return "plan"
-  if (a === "default" || b === "default") return "default"
-  if (a === b) return a
-  if (a === "bypassPermissions") return b
-  if (b === "bypassPermissions") return a
-  // Mixed acceptEdits vs dontAsk cannot relax either restriction.
-  return "default"
-}
 
 /**
  * Cumulative token counters as ACP reports them — `PromptResponse.usage`
@@ -1690,7 +1677,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const existing = this.pendingModeCeilings.get(sessionId)
     this.pendingModeCeilings.set(
       sessionId,
-      existing ? moreRestrictivePermissionMode(existing, ceiling) : ceiling
+      existing ? meetPermissionMode(existing, ceiling) : ceiling
     )
   }
 
@@ -1714,7 +1701,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
     const ceiling = this.pendingModeCeilings.get(sessionId)
     if (ceiling) {
-      effective = moreRestrictivePermissionMode(effective, ceiling)
+      effective = meetPermissionMode(effective, ceiling)
     }
     return effective
   }
@@ -2380,7 +2367,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     this.log.info("Created session", { sessionId: session.id })
     this.pushPendingModeCeiling(
       session.id,
-      moreRestrictivePermissionMode(
+      meetPermissionMode(
         session.permissionMode ?? "default",
         options?.permissionMode === "plan" ? "plan" : "default"
       )
@@ -3472,7 +3459,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         throw new Error(`${vendor.label} does not advertise permission mode: ${modeId}`)
     }
     const previousMode = this._sessions.get(sessionId)?.permissionMode ?? "default"
-    this.pushPendingModeCeiling(sessionId, moreRestrictivePermissionMode(previousMode, modeId))
+    this.pushPendingModeCeiling(sessionId, meetPermissionMode(previousMode, modeId))
     try {
       if (modeOption) {
         const approval = vendor?.permissionModes?.hostApprovalOption
@@ -3661,10 +3648,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       const requestedCanonical =
         typeof value === "string" ? this.canonicalPermissionMode(value, sessionId) : "default"
       this.assertPermissionModeSupported(requestedCanonical)
-      this.pushPendingModeCeiling(
-        sessionId,
-        moreRestrictivePermissionMode(previousMode, requestedCanonical)
-      )
+      this.pushPendingModeCeiling(sessionId, meetPermissionMode(previousMode, requestedCanonical))
     }
     try {
       const result = await this.sendRequest<{ configOptions: AcpConfigOption[] }>(
@@ -4036,7 +4020,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       this.setExtensionSupport(method, "supported", "ok")
       this.pushPendingModeCeiling(
         forkedSession.id,
-        moreRestrictivePermissionMode(inheritedForkMode, "default")
+        meetPermissionMode(inheritedForkMode, "default")
       )
       try {
         return await this.restoreSessionPermissionMode(forkedSession, effectiveForkOptions)

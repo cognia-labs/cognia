@@ -11,7 +11,7 @@
  * non-localized bits (risk, tone) so it stays framework-agnostic and testable.
  */
 
-import type { PermissionMode } from "./permission-mode-escalation"
+import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 
 /** How much a mode relaxes the approval gate. Drives the warning marker + tone. */
 export type PermissionRisk = "safe" | "elevated" | "danger"

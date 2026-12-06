@@ -322,6 +322,40 @@ export async function resolveExternalApproval(
 }
 
 /**
+ * Answer one external approval wherever its agent runs: a host-run agent has
+ * no adapter in this shell, so the answer goes back as an RPC; a local one
+ * goes to the manager's adapter. Same contract as
+ * {@link resolveExternalApproval}: false when the answer was not applied.
+ * Throws when a paired Host says another device was asked.
+ */
+export async function deliverExternalApproval(
+  requestId: string,
+  decision: ApprovalDecision
+): Promise<boolean> {
+  const remoteDecisionId = targets.get(requestId)?.remoteDecisionId
+  return resolveExternalApproval(
+    requestId,
+    decision,
+    remoteDecisionId
+      ? async () => {
+          const { resolveRemotePermission } = await import("../runtimes/remote/remote-run-client")
+          const outcome = await resolveRemotePermission(remoteDecisionId, decision)
+          // `wrong-device` cannot happen for the client that started the run.
+          // `unknown` means the host already decided (the 120s auto-deny, or
+          // the run settled): this answer was not applied (audit F3).
+          if (!outcome.resolved && outcome.reason === "wrong-device") {
+            throw new Error("This device is not the one that was asked.")
+          }
+          return outcome.resolved
+        }
+      : async (agentId, agentSessionId, response) => {
+          const { getExternalAgentManager } = await import("../manager")
+          await getExternalAgentManager().respondToPermission(agentId, agentSessionId, response)
+        }
+  )
+}
+
+/**
  * Drop every pending target for a chat session.
  *
  * Called when a turn ends or a session closes: the adapter's waiter is gone, so

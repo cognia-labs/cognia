@@ -1,6 +1,7 @@
 /** ADR-0243 identity records and explicitly marked phase-3A run-tree caps. */
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AgentPermissionMode } from "@cognia/plugin-contract/types/agent-config/agent-modes"
-import { narrowAuthority } from "@cognia/plugin-contract/types/agent-config/agent-composition"
+
 import {
   narrowPermissionProfile,
   type UnattendedPermissionProfileV1,
@@ -171,7 +172,7 @@ export function meetRunAuthority(parent: RunAuthorityV1, child: RunAuthorityV1):
   const result: RunAuthorityV1 = { schemaVersion: 1 }
   if (parent.caps || child.caps) result.caps = "explicit-v1"
   const mode = parent.permissionMode ?? child.permissionMode
-  if (mode) result.permissionMode = narrowAuthority(mode, child.permissionMode)
+  if (mode) result.permissionMode = meetPermissionMode(mode, child.permissionMode)
   if (parent.tools || child.tools) {
     result.tools = {}
     const allow = intersect(parent.tools?.allow, child.tools?.allow)

@@ -1,3 +1,4 @@
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk"
 import {
   personalToolDenied,
@@ -14,7 +15,7 @@ import type { OptionsContext } from "./runtime-types.ts"
 
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { narrowAuthority } from "@cognia/agent-config-types/agent-composition"
+
 import { subagentKeyMatches } from "@cognia/agent-config-types/agent-capability-grant"
 import { runAuthorityAllowsMcpServer } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
@@ -96,7 +97,7 @@ export function enforceNativeRunAuthority(options: Options, sendOptions: SendOpt
   if (inherited.maxTurns !== undefined)
     options.maxTurns = Math.min(options.maxTurns ?? Infinity, inherited.maxTurns)
   const mode = inherited.permissionMode
-    ? narrowAuthority(inherited.permissionMode, sendOptions.permissionMode ?? "default")
+    ? meetPermissionMode(inherited.permissionMode, sendOptions.permissionMode ?? "default")
     : undefined
   if (mode) options.permissionMode = mode
   const servers = inherited.mcpServers?.only
@@ -143,7 +144,7 @@ export function enforceNativeRunAuthority(options: Options, sendOptions: SendOpt
         )
         .map(([name, definition]) => {
           const subMode = effective.permissionMode
-            ? narrowAuthority(effective.permissionMode, definition.permissionMode ?? "default")
+            ? meetPermissionMode(effective.permissionMode, definition.permissionMode ?? "default")
             : definition.permissionMode
           const childAllow = normalizeClaudeToolNames(effective.tools?.allow)
           const subDenied = [

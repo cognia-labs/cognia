@@ -1,6 +1,7 @@
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { Character } from "@cognia/agent-config-types"
 import Dexie from "dexie"
-import { autonomyAuthorityCap, narrowAuthority } from "@cognia/agent-config-types/agent-composition"
+import { autonomyAuthorityCap } from "@cognia/agent-config-types/agent-composition"
 
 import { OCR_TOOL_NAMES, SCREENSHOT_TOOL_NAMES } from "@/lib/claude/ocr-tool-gate"
 import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
@@ -74,7 +75,7 @@ export function deriveImPermissionCeiling(input: {
     })
   const cap = autonomyAuthorityCap(composition.autonomy.effective)
   const authority = composition.authority.effective
-  const permissionMode = cap ? narrowAuthority(cap, authority) : authority
+  const permissionMode = cap ? meetPermissionMode(cap, authority) : authority
   return {
     ...(permissionMode
       ? { permissionMode: permissionMode as NonNullable<AgentPermissionCeiling["permissionMode"]> }

@@ -1,4 +1,5 @@
 /** Host-owned run-tree authority resolution (ADR-0243 phase 3A). */
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
   meetRunAuthority,
   inheritableRunAuthority,
@@ -12,7 +13,7 @@ import { runAuthorityAllowsMcpServer } from "@cognia/agent-config-types/claude-a
 import { resolvePermissionProfile } from "@cognia/plugin-contract/types/agent-config/unattended-permission"
 import { finalizeToolSurface } from "@/lib/ai/agent/execution/tool-surface-finalizer"
 import { canonicalJson } from "@cognia/agent"
-import { narrowAuthority } from "@cognia/agent-config-types/agent-composition"
+
 import { subagentKeyMatches } from "@cognia/agent-config-types/agent-capability-grant"
 import { appendRunObservation } from "@/lib/db/execution-runs"
 
@@ -257,7 +258,7 @@ export function applyRunAuthorityToSendOptions(
     permissionProfile: options.permissionProfile,
   })
   if (effective.permissionMode)
-    options.permissionMode = narrowAuthority(
+    options.permissionMode = meetPermissionMode(
       effective.permissionMode,
       options.permissionMode ?? "default"
     )
@@ -324,7 +325,7 @@ export function applyRunAuthorityToSendOptions(
               ...definition,
               ...(effective.permissionMode
                 ? {
-                    permissionMode: narrowAuthority(
+                    permissionMode: meetPermissionMode(
                       effective.permissionMode,
                       definition.permissionMode ?? "default"
                     ),

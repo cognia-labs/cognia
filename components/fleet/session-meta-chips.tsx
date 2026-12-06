@@ -22,7 +22,7 @@ import {
   permissionModeMeta,
   permissionRiskMarker,
 } from "@/lib/settings/permission-mode-meta"
-import type { PermissionMode } from "@/lib/settings/permission-mode-escalation"
+import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { IslandRowDetail } from "@/lib/island/types"
 import { cn } from "@/lib/utils"
 

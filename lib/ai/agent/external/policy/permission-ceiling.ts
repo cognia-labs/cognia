@@ -12,7 +12,8 @@ import {
   isCapabilityUsable,
   type ExternalAgentCapabilityProfileV1,
 } from "@cognia/agent-config-types/external-agent-capability"
-import { deriveExternalSessionPermission, MODE_RANK } from "./permission-cascade"
+import { deriveExternalSessionPermission } from "./permission-cascade"
+import { exceedsPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import { adaptPermissionMode, PROTOCOL_PERMISSION_MODE_SUPPORT } from "./permission-modes"
 
@@ -55,7 +56,7 @@ export function attestsExternalPermissionMode(
 ): boolean {
   if (["a2a", "http", "websocket"].includes(protocol)) return false
   const adapted = adaptPermissionMode(mode, protocol).mode
-  if (MODE_RANK[adapted] > MODE_RANK[mode]) return false
+  if (exceedsPermissionMode(mode, adapted)) return false
   const modeCapability = profile?.effective["permissions.set-mode"]
   // Contributed adapters have no shipped policy implementation to rely on.
   // Their live mode list and negotiated setter must both attest this mode.

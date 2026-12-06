@@ -583,6 +583,15 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "retry" }, { kind: "open-settings", section: "external-bridge" }],
     icon: "plug",
   },
+  // Denied by Workspace Trust, not by a fault: trusting the folder is the fix,
+  // and the turn goes on with the call refused.
+  externalAgentWorkspaceRestricted: {
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "open-settings", section: "workspace-trust" }, { kind: "dismiss" }],
+    icon: "plug",
+  },
   // The agent finished on the Host; only the copy here has holes. No retry:
   // re-running would act a second time on the Host.
   externalReplyIncomplete: {

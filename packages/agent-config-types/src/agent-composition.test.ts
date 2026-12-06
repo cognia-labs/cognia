@@ -2,7 +2,6 @@ import {
   AGENT_AUTHORITIES,
   AGENT_COMPOSITION_SCHEMA_VERSION,
   AGENT_ORCHESTRATION_POLICIES,
-  AUTHORITY_RANK,
   AUTONOMY_LEVELS,
   AUTONOMY_RANK,
   ENGAGEMENT_MODES,
@@ -14,14 +13,12 @@ import {
   isAutonomyLevel,
   isEngagementMode,
   isToolPresentationMode,
-  narrowAuthority,
   narrowAutonomy,
   validateAgentCompositionSelection,
   validateResolvedAgentComposition,
-  widensAuthority,
 } from "./agent-composition"
 import type { AgentCompositionSelectionV1, ResolvedAgentCompositionV1 } from "./agent-composition"
-import { AGENT_PERMISSION_MODES } from "./agent-modes"
+import { PERMISSION_MODES, PERMISSION_MODE_RANK } from "@cognia/agent-contracts/permission-lattice"
 
 const DIGEST_A = `sha256:${"a".repeat(64)}`
 const DIGEST_B = `sha256:${"b".repeat(64)}`
@@ -46,46 +43,17 @@ function resolved(overrides: Partial<ResolvedAgentCompositionV1> = {}): Resolved
   }
 }
 
-describe("authority ranking", () => {
-  it("ranks every SDK permission mode in escalation order", () => {
-    // The rank map is a total record; this pins it to the shared escalation
-    // order so the two cannot drift apart silently.
-    const ranked = [...AGENT_PERMISSION_MODES].sort((a, b) => AUTHORITY_RANK[a] - AUTHORITY_RANK[b])
-    expect(ranked).toEqual([...AGENT_PERMISSION_MODES])
-  })
-
-  it("exposes the user-selectable authorities as a subset of the SDK modes", () => {
+describe("authority", () => {
+  it("exposes the user-selectable authorities as a subset of the lattice's modes, in its order", () => {
     for (const authority of AGENT_AUTHORITIES) {
-      expect(AGENT_PERMISSION_MODES).toContain(authority)
+      expect(PERMISSION_MODES).toContain(authority)
     }
     expect(AGENT_AUTHORITIES).not.toContain("dontAsk" as never)
     expect(AGENT_AUTHORITIES).not.toContain("auto" as never)
-  })
-})
-
-describe("narrowAuthority", () => {
-  it("keeps the ceiling when nothing is requested", () => {
-    expect(narrowAuthority("acceptEdits", undefined)).toBe("acceptEdits")
-  })
-
-  it("narrows to the less privileged request", () => {
-    expect(narrowAuthority("acceptEdits", "plan")).toBe("plan")
-    expect(narrowAuthority("bypassPermissions", "default")).toBe("default")
-  })
-
-  it("refuses to widen past the ceiling", () => {
-    expect(narrowAuthority("plan", "bypassPermissions")).toBe("plan")
-    expect(narrowAuthority("default", "acceptEdits")).toBe("default")
-  })
-
-  it("is idempotent for an equal request", () => {
-    expect(narrowAuthority("default", "default")).toBe("default")
-  })
-
-  it("reports widening separately from applying it", () => {
-    expect(widensAuthority("plan", "default")).toBe(true)
-    expect(widensAuthority("default", "plan")).toBe(false)
-    expect(widensAuthority("default", "default")).toBe(false)
+    const ranked = [...AGENT_AUTHORITIES].sort(
+      (a, b) => PERMISSION_MODE_RANK[a] - PERMISSION_MODE_RANK[b]
+    )
+    expect(ranked).toEqual([...AGENT_AUTHORITIES])
   })
 })
 
@@ -201,7 +169,7 @@ describe("autonomyAuthorityCap", () => {
       const current = caps[i]
       if (previous === undefined) throw new Error("only the last level may be uncapped")
       if (current === undefined) continue
-      expect(AUTHORITY_RANK[current]).toBeGreaterThanOrEqual(AUTHORITY_RANK[previous])
+      expect(PERMISSION_MODE_RANK[current]).toBeGreaterThanOrEqual(PERMISSION_MODE_RANK[previous])
     }
   })
 })

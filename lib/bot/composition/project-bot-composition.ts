@@ -15,8 +15,8 @@
  *      showing a value the user never chose with no explanation.
  */
 
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import {
-  narrowAuthority,
   narrowAutonomy,
   type AgentAuthority,
   type AgentOrchestrationPolicy,
@@ -135,7 +135,7 @@ export function projectBotComposition(input: ProjectBotCompositionInput): BotCom
   const authorityRequested = authorityPick.value
   const authorityEffective: AgentAuthority | undefined =
     policy.maxAuthority !== undefined
-      ? (narrowAuthority(policy.maxAuthority, authorityRequested) as AgentAuthority)
+      ? (meetPermissionMode(policy.maxAuthority, authorityRequested) as AgentAuthority)
       : authorityRequested
   const authority: EffectiveValue<AgentAuthority | undefined, BotCompositionSource> = {
     requested: authorityRequested,

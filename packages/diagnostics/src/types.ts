@@ -398,6 +398,11 @@ export type DiagnosticCode =
   | "externalAgentNotSelected"
   | "externalAgentNotReady"
   /**
+   * An external agent asked to change the workspace or run something in a
+   * workspace the Host restricts; the call was denied (Restricted Mode).
+   */
+  | "externalAgentWorkspaceRestricted"
+  /**
    * A paired Host completed the turn, but frames of it never reached this
    * client. The reply that did arrive is kept; it is not the whole reply.
    */

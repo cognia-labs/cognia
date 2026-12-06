@@ -1,4 +1,4 @@
-import { AUTHORITY_RANK } from "@cognia/plugin-contract/types/agent-config/agent-composition"
+import { PERMISSION_MODES, PERMISSION_MODE_RANK } from "@cognia/agent-contracts/permission-lattice"
 import { PERMISSION_CLASSES } from "@cognia/plugin-contract/types/agent-config/unattended-permission"
 import {
   absorbRequester,
@@ -156,9 +156,7 @@ describe("meetRunAuthority", () => {
   )
   it("is idempotent, commutative, and never widens either input", () => {
     const authorities: RunAuthorityV1[] = [empty]
-    for (const permissionMode of Object.keys(AUTHORITY_RANK) as Array<
-      keyof typeof AUTHORITY_RANK
-    >) {
+    for (const permissionMode of PERMISSION_MODES) {
       for (const allow of [undefined, [], ["a"], ["a", "b"]]) {
         authorities.push({
           schemaVersion: 1,
@@ -168,7 +166,7 @@ describe("meetRunAuthority", () => {
           mcpServers: { only: allow },
           subagents: { only: allow },
           permissionProfile: { workspace: permissionMode === "plan" ? "deny" : "sandbox" },
-          maxTurns: AUTHORITY_RANK[permissionMode] + 1,
+          maxTurns: PERMISSION_MODE_RANK[permissionMode] + 1,
         })
       }
     }
@@ -179,8 +177,8 @@ describe("meetRunAuthority", () => {
         expect(result).toEqual(meetRunAuthority(b, a))
         for (const bound of [a, b]) {
           if (bound.permissionMode)
-            expect(AUTHORITY_RANK[result.permissionMode!]).toBeLessThanOrEqual(
-              AUTHORITY_RANK[bound.permissionMode]
+            expect(PERMISSION_MODE_RANK[result.permissionMode!]).toBeLessThanOrEqual(
+              PERMISSION_MODE_RANK[bound.permissionMode]
             )
           if (bound.maxTurns !== undefined)
             expect(result.maxTurns).toBeLessThanOrEqual(bound.maxTurns)
