@@ -66,52 +66,68 @@ test.describe("web — standalone chat", () => {
     })
   })
 
-  test("@smoke @critical sends, streams, and restores a browser-native turn", async ({ page }) => {
-    // The gate's verdict latches per boot; re-boot so it reads the settled row.
-    await page.goto("about:blank")
-    await page.goto("/", { waitUntil: "domcontentloaded" })
+  test(
+    "@smoke @critical sends, streams, and restores a browser-native turn",
+    { annotation: { type: "playground-case", description: "web-chat.send-and-restore" } },
+    async ({ page }) => {
+      await test.step("Open new chat session", async () => {
+        // The gate's verdict latches per boot; re-boot so it reads the settled row.
+        await page.goto("about:blank")
+        await page.goto("/", { waitUntil: "domcontentloaded" })
 
-    // "New chat" lands on the welcome surface, whose live composer creates the
-    // conversation on its first send — no character pick in between.
-    await page.getByRole("button", { name: "New chat", exact: true }).first().click()
-    await expect(
-      page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
-    ).toBeVisible({ timeout: 30_000 })
-    // Not scoped to the welcome surface: once the first send lands, the
-    // conversation view replaces it and the docked composer takes the role.
-    const composer = page.getByRole("textbox", { name: /message/i }).first()
+        // "New chat" lands on the welcome surface, whose live composer creates the
+        // conversation on its first send — no character pick in between.
+        await page.getByRole("button", { name: "New chat", exact: true }).first().click()
+        await expect(
+          page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
+        ).toBeVisible({ timeout: 30_000 })
+      })
 
-    await composer.fill("ping from ordinary web standalone")
-    await composer.press("Enter")
+      await test.step("Send message and wait for streamed reply", async () => {
+        // Not scoped to the welcome surface: once the first send lands, the
+        // conversation view replaces it and the docked composer takes the role.
+        const composer = page.getByRole("textbox", { name: /message/i }).first()
 
-    await expect(
-      page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
-    ).toBeVisible({ timeout: 30_000 })
-    // The response text can render before the final Dexie transaction commits.
-    // The composer returns from Stop to Send only after turnComplete has awaited
-    // that durable snapshot, so this is the reload-safe terminal state.
-    await expect(page.getByRole("button", { name: "Send", exact: true }).first()).toBeVisible({
-      timeout: 30_000,
-    })
-    await expect
-      .poll(async () => readPersistedChatRows(page))
-      .toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            database: expect.stringMatching(/^cognia-account-/),
-            role: "assistant",
-            text: expect.stringMatching(/mock-anthropic-echo.*ping from ordinary web standalone/i),
-          }),
-        ])
-      )
+        await composer.fill("ping from ordinary web standalone")
+        await composer.press("Enter")
 
-    await page.goto("about:blank")
-    await page.goto("/", { waitUntil: "domcontentloaded" })
-    await expect(page.getByText("ping from ordinary web standalone").first()).toBeVisible({
-      timeout: 20_000,
-    })
-    await expect(
-      page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
-    ).toBeVisible({ timeout: 20_000 })
-  })
+        await expect(
+          page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
+        ).toBeVisible({ timeout: 30_000 })
+        // The response text can render before the final Dexie transaction commits.
+        // The composer returns from Stop to Send only after turnComplete has awaited
+        // that durable snapshot, so this is the reload-safe terminal state.
+        await expect(page.getByRole("button", { name: "Send", exact: true }).first()).toBeVisible({
+          timeout: 30_000,
+        })
+      })
+
+      await test.step("Verify persisted assistant row in Dexie", async () => {
+        await expect
+          .poll(async () => readPersistedChatRows(page))
+          .toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                database: expect.stringMatching(/^cognia-account-/),
+                role: "assistant",
+                text: expect.stringMatching(
+                  /mock-anthropic-echo.*ping from ordinary web standalone/i
+                ),
+              }),
+            ])
+          )
+      })
+
+      await test.step("Reload and restore persisted conversation", async () => {
+        await page.goto("about:blank")
+        await page.goto("/", { waitUntil: "domcontentloaded" })
+        await expect(page.getByText("ping from ordinary web standalone").first()).toBeVisible({
+          timeout: 20_000,
+        })
+        await expect(
+          page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
+        ).toBeVisible({ timeout: 20_000 })
+      })
+    }
+  )
 })

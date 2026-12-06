@@ -49,13 +49,6 @@
       "occurrences": 1,
       "reason": "Opt-in remote streaming performance benchmark requires CHAT_PERF_BENCH=1; functional remote session-control cases still run in the deterministic browser suite.",
       "reviewAfter": "2026-12-31"
-    },
-    {
-      "file": "tests/e2e/share/public-share-view.spec.ts",
-      "rule": "runtime-skip",
-      "occurrences": 2,
-      "reason": "Guest account isolation is asserted against PLAYWRIGHT_STATIC=1 production exports. Development mode intentionally provisions a disposable local account, so these two guest-only assertions cannot represent shipped behavior there; the remaining share tests run in both modes.",
-      "reviewAfter": "2026-12-31"
     }
   ]
 }

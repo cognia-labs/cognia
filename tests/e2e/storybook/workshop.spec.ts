@@ -79,41 +79,43 @@ async function switchStory(page: Page, id: string) {
 }
 
 for (const story of stories) {
-  test(`@smoke @a11y ${story.id} renders, completes play and passes WCAG`, async ({
-    page,
-  }, testInfo) => {
-    const errors: string[] = []
-    const consoleErrors: string[] = []
-    const externalRequests: string[] = []
-    page.on("pageerror", (error) => errors.push(error.message))
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text())
-    })
-    await page.route("**/*", async (route) => {
-      const url = new URL(route.request().url())
-      if (url.protocol.startsWith("http") && url.origin !== "http://127.0.0.1:6007") {
-        externalRequests.push(url.origin)
-        await route.abort()
-      } else {
-        await route.continue()
-      }
-    })
-    await openStory(page, story.id, testInfo.project.metadata)
-    const width = await page.evaluate(() => ({
-      document: document.documentElement.scrollWidth,
-      viewport: window.innerWidth,
-    }))
-    expect(width.document, `${story.id} must fit the preview viewport`).toBeLessThanOrEqual(
-      width.viewport + 1
-    )
-    const result = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze()
-    expect(result.violations).toEqual([])
-    expect(errors).toEqual([])
-    expect(consoleErrors).toEqual([])
-    expect(externalRequests, "Synthetic fixtures must not contact providers or hosts").toEqual([])
-  })
+  test(
+    `@smoke @a11y ${story.id} renders, completes play and passes WCAG`,
+    { annotation: { type: "storybook-id", description: story.id } },
+    async ({ page }, testInfo) => {
+      const errors: string[] = []
+      const consoleErrors: string[] = []
+      const externalRequests: string[] = []
+      page.on("pageerror", (error) => errors.push(error.message))
+      page.on("console", (message) => {
+        if (message.type() === "error") consoleErrors.push(message.text())
+      })
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url())
+        if (url.protocol.startsWith("http") && url.origin !== "http://127.0.0.1:6007") {
+          externalRequests.push(url.origin)
+          await route.abort()
+        } else {
+          await route.continue()
+        }
+      })
+      await openStory(page, story.id, testInfo.project.metadata)
+      const width = await page.evaluate(() => ({
+        document: document.documentElement.scrollWidth,
+        viewport: window.innerWidth,
+      }))
+      expect(width.document, `${story.id} must fit the preview viewport`).toBeLessThanOrEqual(
+        width.viewport + 1
+      )
+      const result = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze()
+      expect(result.violations).toEqual([])
+      expect(errors).toEqual([])
+      expect(consoleErrors).toEqual([])
+      expect(externalRequests, "Synthetic fixtures must not contact providers or hosts").toEqual([])
+    }
+  )
 }
 
 test("@smoke Overview and explicit prop documentation are readable", async ({ page }) => {

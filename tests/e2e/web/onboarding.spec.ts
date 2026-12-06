@@ -18,45 +18,51 @@ test.describe("web — first-run onboarding", () => {
     await resetCogniaDb(page, { onboarding: "fresh" })
   })
 
-  test("@critical routes a fresh install into the flow and forks on the first screen", async ({
-    page,
-  }) => {
-    await page.goto("/", { waitUntil: "domcontentloaded" })
+  test(
+    "@critical routes a fresh install into the flow and forks on the first screen",
+    { annotation: { type: "playground-case", description: "web-onboarding.fresh-route" } },
+    async ({ page }) => {
+      await page.goto("/", { waitUntil: "domcontentloaded" })
 
-    // The gate redirects client-side — there is no middleware in a static export.
-    await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 })
-    await expect(page.getByTestId("onboarding-welcome")).toBeVisible({ timeout: 30_000 })
+      // The gate redirects client-side — there is no middleware in a static export.
+      await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 })
+      await expect(page.getByTestId("onboarding-welcome")).toBeVisible({ timeout: 30_000 })
 
-    // Both paths are offered, and the recommended one is the primary control
-    // rather than a matched card — it is what almost everyone should press.
-    await expect(page.getByTestId("onboarding-welcome-cta")).toBeVisible()
-    await expect(page.getByTestId("onboarding-welcome-customise")).toBeVisible()
+      // Both paths are offered, and the recommended one is the primary control
+      // rather than a matched card — it is what almost everyone should press.
+      await expect(page.getByTestId("onboarding-welcome-cta")).toBeVisible()
+      await expect(page.getByTestId("onboarding-welcome-customise")).toBeVisible()
 
-    // No path is chosen yet, so there is no progress to show.
-    await expect(page.getByTestId("onboarding-stepper")).toHaveCount(0)
-  })
+      // No path is chosen yet, so there is no progress to show.
+      await expect(page.getByTestId("onboarding-stepper")).toHaveCount(0)
+    }
+  )
 
-  test("@critical the recommended path is one screen, sign-in included", async ({ page }) => {
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-    await page.getByTestId("onboarding-welcome-cta").click()
+  test(
+    "@critical the recommended path is one screen, sign-in included",
+    { annotation: { type: "playground-case", description: "web-onboarding.recommended-path" } },
+    async ({ page }) => {
+      await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+      await page.getByTestId("onboarding-welcome-cta").click()
 
-    await expect(page.getByTestId("onboarding-express")).toBeVisible({ timeout: 30_000 })
-    // The scan and sign-in steps are folded into this screen, not queued
-    // behind it — that is what makes the path two screens end to end.
-    await expect(page.getByTestId("onboarding-scan")).toHaveCount(0)
-    await expect(page.getByTestId("onboarding-stepper")).toHaveCount(0)
+      await expect(page.getByTestId("onboarding-express")).toBeVisible({ timeout: 30_000 })
+      // The scan and sign-in steps are folded into this screen, not queued
+      // behind it — that is what makes the path two screens end to end.
+      await expect(page.getByTestId("onboarding-scan")).toHaveCount(0)
+      await expect(page.getByTestId("onboarding-stepper")).toHaveCount(0)
 
-    // A browser has nothing local to bring over, so the plan collapses to the
-    // one thing nobody can do for the user, plus what they will get.
-    await expect(page.getByTestId("onboarding-express-item-sign-in")).toBeVisible()
-    await expect(page.getByTestId("onboarding-express-sign-in")).toBeVisible()
-    await expect(page.getByTestId("onboarding-express-item-capabilities")).toBeVisible()
-    await expect(page.getByTestId("onboarding-express-item-history")).toHaveCount(0)
+      // A browser has nothing local to bring over, so the plan collapses to the
+      // one thing nobody can do for the user, plus what they will get.
+      await expect(page.getByTestId("onboarding-express-item-sign-in")).toBeVisible()
+      await expect(page.getByTestId("onboarding-express-sign-in")).toBeVisible()
+      await expect(page.getByTestId("onboarding-express-item-capabilities")).toBeVisible()
+      await expect(page.getByTestId("onboarding-express-item-history")).toHaveCount(0)
 
-    // And it refuses to run until there is a model behind the first task.
-    await expect(page.getByTestId("onboarding-express-apply")).toBeDisabled()
-    await expect(page.getByTestId("onboarding-express-blocked")).toBeVisible()
-  })
+      // And it refuses to run until there is a model behind the first task.
+      await expect(page.getByTestId("onboarding-express-apply")).toBeDisabled()
+      await expect(page.getByTestId("onboarding-express-blocked")).toBeVisible()
+    }
+  )
 
   test("the step-by-step path skips the machine scan in a browser", async ({ page }) => {
     await page.goto("/onboarding", { waitUntil: "domcontentloaded" })

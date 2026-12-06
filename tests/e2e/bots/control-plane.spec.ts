@@ -200,62 +200,66 @@ async function bootBotConsole(page: Page, supportsAutomation = true) {
 }
 
 test.describe("Bot control plane — paired browser", () => {
-  test("@critical persists owner-routed pause and input binding across reload", async ({
-    page,
-  }) => {
-    const host = await bootBotConsole(page)
-    await page.getByRole("button", { name: "Pause intake", exact: true }).click()
-    await expect.poll(host.mutationReplies).toBe(1)
-    await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toHaveCount(0)
-    host.releaseProjection()
-    await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toBeEnabled()
-    await page.reload({ waitUntil: "domcontentloaded" })
-    await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toBeEnabled()
-    const input = page.getByRole("combobox", { name: "Input account slot for Incoming messages" })
-    await expect(input).toHaveValue("slot-a")
-    await input.selectOption("slot-b")
-    await expect
-      .poll(() => host.mutations.filter((body) => body.operation === "input_slot").length)
-      .toBe(1)
-    await expect(input).toHaveValue("slot-b")
-    await page.reload({ waitUntil: "domcontentloaded" })
-    await expect(input).toHaveValue("slot-b")
-    await page.getByRole("button", { name: "Resume intake", exact: true }).click()
-    await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeEnabled()
-    await page.getByRole("button", { name: "Cancel accepted work", exact: true }).click()
-    await expect.poll(() => host.mutations.length).toBe(4)
-    expect(
-      host.mutations.map(({ operation, action, triggerId, slotId }) => ({
-        operation,
-        action,
-        triggerId,
-        slotId,
-      }))
-    ).toEqual([
-      { operation: "automation", action: "pause" },
-      { operation: "input_slot", triggerId: TRIGGER_ID, slotId: "slot-b" },
-      { operation: "automation", action: "resume" },
-      { operation: "automation", action: "cancel" },
-    ])
-    expect(host.leases).toHaveLength(4)
-    expect(new Set(host.mutations.map((body) => body.operationId)).size).toBe(4)
-  })
+  test(
+    "@critical persists owner-routed pause and input binding across reload",
+    { annotation: { type: "playground-case", description: "web-bots.pause-and-bind" } },
+    async ({ page }) => {
+      const host = await bootBotConsole(page)
+      await page.getByRole("button", { name: "Pause intake", exact: true }).click()
+      await expect.poll(host.mutationReplies).toBe(1)
+      await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeEnabled()
+      await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toHaveCount(0)
+      host.releaseProjection()
+      await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toBeEnabled()
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(page.getByRole("button", { name: "Resume intake", exact: true })).toBeEnabled()
+      const input = page.getByRole("combobox", { name: "Input account slot for Incoming messages" })
+      await expect(input).toHaveValue("slot-a")
+      await input.selectOption("slot-b")
+      await expect
+        .poll(() => host.mutations.filter((body) => body.operation === "input_slot").length)
+        .toBe(1)
+      await expect(input).toHaveValue("slot-b")
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(input).toHaveValue("slot-b")
+      await page.getByRole("button", { name: "Resume intake", exact: true }).click()
+      await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeEnabled()
+      await page.getByRole("button", { name: "Cancel accepted work", exact: true }).click()
+      await expect.poll(() => host.mutations.length).toBe(4)
+      expect(
+        host.mutations.map(({ operation, action, triggerId, slotId }) => ({
+          operation,
+          action,
+          triggerId,
+          slotId,
+        }))
+      ).toEqual([
+        { operation: "automation", action: "pause" },
+        { operation: "input_slot", triggerId: TRIGGER_ID, slotId: "slot-b" },
+        { operation: "automation", action: "resume" },
+        { operation: "automation", action: "cancel" },
+      ])
+      expect(host.leases).toHaveLength(4)
+      expect(new Set(host.mutations.map((body) => body.operationId)).size).toBe(4)
+    }
+  )
 
-  test("@critical refuses automation controls when the Host lacks the feature", async ({
-    page,
-  }) => {
-    const host = await bootBotConsole(page, false)
-    await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeDisabled()
-    await expect(
-      page.getByRole("button", { name: "Cancel accepted work", exact: true })
-    ).toBeDisabled()
-    await expect(
-      page.getByRole("combobox", { name: "Input account slot for Incoming messages" })
-    ).toBeDisabled()
-    await page.reload({ waitUntil: "domcontentloaded" })
-    await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeDisabled()
-    expect(host.mutations).toEqual([])
-    expect(host.leases).toEqual([])
-  })
+  test(
+    "@critical refuses automation controls when the Host lacks the feature",
+    { annotation: { type: "playground-case", description: "web-bots.host-feature-refusal" } },
+    async ({ page }) => {
+      const host = await bootBotConsole(page, false)
+      await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeDisabled()
+      await expect(
+        page.getByRole("button", { name: "Cancel accepted work", exact: true })
+      ).toBeDisabled()
+      await expect(
+        page.getByRole("combobox", { name: "Input account slot for Incoming messages" })
+      ).toBeDisabled()
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(page.getByRole("button", { name: "Pause intake", exact: true })).toBeDisabled()
+      expect(host.mutations).toEqual([])
+      expect(host.leases).toEqual([])
+    }
+  )
 })

@@ -89,7 +89,10 @@ test.describe("mobile pair flow — UI state machine (existing smoke)", () => {
 
 test.describe("mobile pair flow — cgnp3 + DPoP round-trip", () => {
 
-  test("@smoke @critical happy path pairs and persists the device config", async ({
+  test(
+    "@smoke @critical happy path pairs and persists the device config",
+    { annotation: { type: "playground-case", description: "mobile-pair.complete" } },
+    async ({
     page,
   }) => {
     server.setPairScenario({ kind: "ok", serverVersion: "9.9.9" })
@@ -147,7 +150,8 @@ test.describe("mobile pair flow — cgnp3 + DPoP round-trip", () => {
     )
     expect(privateEntries).toHaveLength(2)
     expect(privateEntries.every(([, value]) => JSON.parse(value).d)).toBe(true)
-  })
+    }
+  )
 
   test("discovery is public but the Host manifest requires device proof", async ({ request }) => {
     const health = await request.get(`${server.baseUrl}/healthz`)
@@ -171,7 +175,10 @@ test.describe("mobile pair flow — cgnp3 + DPoP round-trip", () => {
     expect(server.rpcCalls.some((call) => call.command === "host_feature_manifest")).toBe(true)
   })
 
-  test("expired Owner invitation: server returns 401 and leaves no paired target", async ({
+  test(
+    "expired Owner invitation: server returns 401 and leaves no paired target",
+    { annotation: { type: "playground-case", description: "mobile-pair.expired-invite" } },
+    async ({
     page,
   }) => {
     server.setPairScenario({
@@ -196,7 +203,8 @@ test.describe("mobile pair flow — cgnp3 + DPoP round-trip", () => {
       ).__cogniaCapMock.secureStorageSnapshot()
     )
     expect(persisted["cognia.companion.hosts.v2"]).toBeUndefined()
-  })
+    }
+  )
 
   test("Host mismatch is rejected before device registration", async ({
     page,
