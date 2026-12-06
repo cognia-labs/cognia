@@ -1,16 +1,23 @@
+const mockHasHostRuntime = jest.fn(() => true)
+jest.mock("@/lib/platform/capabilities", () => ({
+  hasHostRuntime: () => mockHasHostRuntime(),
+}))
 jest.mock("@/lib/tauri", () => ({
   isTauri: jest.fn(() => true),
   transport: { call: jest.fn() },
 }))
 
-import { transport } from "@/lib/tauri"
+import { isTauri, transport } from "@/lib/tauri"
 import {
+  PROJECT_SECRET_LEASE_OPERATIONS,
   defaultSecretRefForVariable,
+  deleteProjectSecret,
   grantProjectSecret,
   listProjectSecrets,
   looksLikeSecretVariableName,
   parseDotEnv,
   preflightProjectSecrets,
+  requestProjectSecretsLease,
   setProjectSecret,
 } from "./project-secrets"
 
@@ -90,6 +97,86 @@ describe("project-secrets helpers (F3, F21)", () => {
     expect(mockCall).toHaveBeenLastCalledWith("project_environment_secret_grant", {
       name: "npm_token",
       cwd: "/repo",
+    })
+  })
+
+  it("allows paired non-Tauri Host runtimes and rejects web-standalone without a Host", async () => {
+    ;(isTauri as jest.Mock).mockReturnValueOnce(false)
+    mockHasHostRuntime.mockReturnValueOnce(true)
+    mockCall.mockResolvedValueOnce([])
+    await expect(listProjectSecrets()).resolves.toEqual([])
+
+    ;(isTauri as jest.Mock).mockReturnValueOnce(false)
+    mockHasHostRuntime.mockReturnValueOnce(false)
+    await expect(listProjectSecrets()).rejects.toThrow(/desktop or paired Host/i)
+
+    ;(isTauri as jest.Mock).mockReturnValueOnce(false)
+    mockHasHostRuntime.mockReturnValueOnce(false)
+    await expect(preflightProjectSecrets("/repo", ["npm_token"])).rejects.toThrow(
+      /desktop or paired Host/i
+    )
+  })
+
+  it("issues an admin lease on a pinned remote route and forwards adminLease on secret writes (F3, F4)", async () => {
+    const remoteCall = jest.fn()
+    const route = {
+      hostKey: "remote:mini",
+      scopeKey: "remote:mini",
+      cacheable: true,
+      remote: true,
+      reachableAfterSwitch: true,
+      transport: { call: remoteCall },
+      usesDefaultTransport: false,
+      isCurrent: () => true,
+      assertCurrent: jest.fn(),
+      release: jest.fn(),
+    }
+
+    remoteCall.mockResolvedValueOnce({
+      token: "lease-xyz",
+      operations: [...PROJECT_SECRET_LEASE_OPERATIONS],
+      expiresAt: Date.now() + 600_000,
+    })
+    const lease = await requestProjectSecretsLease(route)
+    expect(lease.token).toBe("lease-xyz")
+    expect(remoteCall).toHaveBeenCalledWith("host_admin_lease_issue", {
+      operations: [...PROJECT_SECRET_LEASE_OPERATIONS],
+      ttlSeconds: 600,
+    })
+
+    remoteCall.mockResolvedValueOnce({
+      name: "api_token",
+      revision: "r1",
+      authorizedWorkspaces: ["/repo"],
+    })
+    await setProjectSecret(
+      { name: "api_token", value: "sk-remote", cwd: "/repo", adminLease: lease.token },
+      route
+    )
+    expect(remoteCall).toHaveBeenLastCalledWith("project_environment_secret_set", {
+      name: "api_token",
+      value: "sk-remote",
+      cwd: "/repo",
+      adminLease: "lease-xyz",
+    })
+
+    remoteCall.mockResolvedValueOnce({
+      name: "api_token",
+      revision: "r1",
+      authorizedWorkspaces: ["/repo"],
+    })
+    await grantProjectSecret({ name: "api_token", cwd: "/repo", adminLease: lease.token }, route)
+    expect(remoteCall).toHaveBeenLastCalledWith("project_environment_secret_grant", {
+      name: "api_token",
+      cwd: "/repo",
+      adminLease: "lease-xyz",
+    })
+
+    remoteCall.mockResolvedValueOnce(true)
+    await deleteProjectSecret("api_token", route, lease.token)
+    expect(remoteCall).toHaveBeenLastCalledWith("project_environment_secret_delete", {
+      name: "api_token",
+      adminLease: "lease-xyz",
     })
   })
 })

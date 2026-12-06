@@ -62,6 +62,7 @@ import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   ChevronRightIcon,
   PlusIcon,
+  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   TriangleAlertIcon,
@@ -70,6 +71,7 @@ import {
 } from "lucide-react"
 
 import { CapabilityGate } from "@/components/platform/capability-gate"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -86,6 +88,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useMigrationLease } from "@/hooks/remote-host/use-migration-lease"
 import {
   defaultSecretRefForVariable,
   grantProjectSecret,
@@ -93,6 +96,7 @@ import {
   looksLikeSecretVariableName,
   parseDotEnv,
   preflightProjectSecrets,
+  requestProjectSecretsLease,
   setProjectSecret,
   type ProjectSecretEntry,
   type ProjectSecretPreflightItem,
@@ -106,10 +110,13 @@ import {
 } from "@/lib/db/project-environments"
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
 import {
+  captureEnvironmentHostRoute,
   currentEnvironmentHostKey,
   currentEnvironmentHostScopeKey,
   subscribeEnvironmentHostChange,
+  type EnvironmentHostRoute,
 } from "@/lib/project-environment/host-route"
+import { getActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
 import {
   assertBootstrapEnvironment,
   BootstrapAgentValidationError,
@@ -366,6 +373,7 @@ export function ProjectEnvironmentManager({
   const tRepo = useTranslations("projectEnvironment.repoConfig")
   const tRuntime = useTranslations("projectEnvironment.runtime")
   const tBootstrap = useTranslations("projectEnvironment.bootstrap")
+  const tConsent = useTranslations("devices.alwaysOn.consent")
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   const ids = useId()
@@ -401,24 +409,57 @@ export function ProjectEnvironmentManager({
   const [dotEnvOpen, setDotEnvOpen] = useState(false)
   const [dotEnvText, setDotEnvText] = useState("")
   const [secretOpBusy, setSecretOpBusy] = useState(false)
+  const [awaitingSecretConsent, setAwaitingSecretConsent] = useState<{
+    scopeKey: string
+    run: () => Promise<void>
+  } | null>(null)
+  const secretPreflightGenRef = useRef(0)
+  const secretScopeRef = useRef(`${hostScopeKey}\0${executionRoot}`)
+  const activeHostScopeRef = useRef(hostScopeKey)
+  const leaseRouteRef = useRef<EnvironmentHostRoute | null>(null)
+  const requestSecretLease = useCallback(
+    () => requestProjectSecretsLease(leaseRouteRef.current ?? undefined),
+    []
+  )
+  const secretLease = useMigrationLease(hostScopeKey, { request: requestSecretLease })
+  const secretConsentHostName = useMemo(() => {
+    void hostScopeKey
+    return getActiveRemoteEndpoint()?.remoteHost?.label ?? currentHostKey
+  }, [currentHostKey, hostScopeKey])
+
+  useEffect(() => {
+    activeHostScopeRef.current = hostScopeKey
+  }, [hostScopeKey])
 
   const refreshSecretPreflight = useCallback(
-    async (rows: SecretRow[] = secrets) => {
+    async (rows: SecretRow[] = secrets, pinnedRoute?: EnvironmentHostRoute) => {
       if (!executionRoot.trim()) return
+      const ticket = ++secretPreflightGenRef.current
+      const expectedScope = `${hostScopeKey}\0${executionRoot}`
+      const ownedRoute = pinnedRoute ? null : captureEnvironmentHostRoute()
+      const route = pinnedRoute ?? ownedRoute!
       setCheckingSecrets(true)
       try {
         const refs = [...new Set(rows.map((r) => r.keyringRef.trim()).filter(Boolean))]
         const [items, listed] = await Promise.all([
-          refs.length > 0 ? preflightProjectSecrets(executionRoot, refs).catch(() => []) : [],
-          listProjectSecrets().catch(() => []),
+          refs.length > 0
+            ? preflightProjectSecrets(executionRoot, refs, route).catch(() => [])
+            : [],
+          listProjectSecrets(route).catch(() => []),
         ])
+        if (ticket !== secretPreflightGenRef.current || secretScopeRef.current !== expectedScope) {
+          return
+        }
         setSecretStatusByRef(Object.fromEntries(items.map((item) => [item.keyringRef, item])))
         setHostSecrets(listed)
       } finally {
-        setCheckingSecrets(false)
+        ownedRoute?.release()
+        if (ticket === secretPreflightGenRef.current) {
+          setCheckingSecrets(false)
+        }
       }
     },
-    [executionRoot, secrets]
+    [executionRoot, hostScopeKey, secrets]
   )
 
   const secretRefsKey = secrets
@@ -427,31 +468,88 @@ export function ProjectEnvironmentManager({
     .join("\0")
 
   useEffect(() => {
+    const nextScope = `${hostScopeKey}\0${executionRoot}`
+    const scopeChanged = secretScopeRef.current !== nextScope
+    secretScopeRef.current = nextScope
+    const ticket = ++secretPreflightGenRef.current
+    if (scopeChanged) {
+      // Clear stale Host secret list/preflight immediately on Host or workspace switch (F3/F13).
+      setSecretStatusByRef({})
+      setHostSecrets([])
+    }
     if (!executionRoot.trim()) return
     let cancelled = false
+    const route = captureEnvironmentHostRoute()
     const refs = secretRefsKey ? [...new Set(secretRefsKey.split("\0"))] : []
     void Promise.all([
-      refs.length > 0 ? preflightProjectSecrets(executionRoot, refs).catch(() => []) : [],
-      listProjectSecrets().catch(() => []),
-    ]).then(([items, listed]) => {
-      if (cancelled) return
-      setSecretStatusByRef(Object.fromEntries(items.map((item) => [item.keyringRef, item])))
-      setHostSecrets(listed)
-    })
+      refs.length > 0 ? preflightProjectSecrets(executionRoot, refs, route).catch(() => []) : [],
+      listProjectSecrets(route).catch(() => []),
+    ])
+      .then(([items, listed]) => {
+        if (cancelled || ticket !== secretPreflightGenRef.current) return
+        setSecretStatusByRef(Object.fromEntries(items.map((item) => [item.keyringRef, item])))
+        setHostSecrets(listed)
+      })
+      .finally(() => {
+        route.release()
+      })
     return () => {
       cancelled = true
     }
   }, [executionRoot, hostScopeKey, secretRefsKey])
+
+  /**
+   * Run a project-secret write bound to one captured Host route (F3/F4/F13).
+   * Remote Hosts require an interactive `adminLease`; local desktop calls do
+   * not. Reuses `useMigrationLease` so consent prompts and retries match
+   * `HostSecretsSection`.
+   */
+  const runHostSecretWrite = async (
+    act: (ctx: { route: EnvironmentHostRoute; adminLease?: string }) => Promise<void>
+  ): Promise<void> => {
+    const targetScope = hostScopeKey
+    const route = captureEnvironmentHostRoute()
+    setSecretOpBusy(true)
+    setMessage(null)
+    try {
+      let adminLease: string | undefined
+      if (route.remote) {
+        leaseRouteRef.current = route
+        const token = await secretLease.acquire()
+        if (activeHostScopeRef.current !== targetScope) return
+        if (!token) {
+          setAwaitingSecretConsent({
+            scopeKey: targetScope,
+            run: () => runHostSecretWrite(act),
+          })
+          return
+        }
+        setAwaitingSecretConsent(null)
+        adminLease = token
+      }
+      route.assertCurrent()
+      await act({ route, adminLease })
+    } catch (cause) {
+      if (activeHostScopeRef.current === targetScope) {
+        setMessage({
+          kind: "error",
+          text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+        })
+      }
+    } finally {
+      if (leaseRouteRef.current === route) leaseRouteRef.current = null
+      route.release()
+      if (activeHostScopeRef.current === targetScope) setSecretOpBusy(false)
+    }
+  }
 
   const handleCreateHostSecret = async () => {
     const variable = newSecretVar.trim()
     const name = (newSecretRef.trim() || defaultSecretRefForVariable(variable)).trim()
     const value = newSecretValue
     if (!variable || !name || !value) return
-    setSecretOpBusy(true)
-    setMessage(null)
-    try {
-      await setProjectSecret({ name, value, cwd: executionRoot || undefined })
+    await runHostSecretWrite(async ({ route, adminLease }) => {
+      await setProjectSecret({ name, value, cwd: executionRoot || undefined, adminLease }, route)
       setNewSecretValue("")
       setNewSecretVar("")
       setNewSecretRef("")
@@ -461,34 +559,19 @@ export function ProjectEnvironmentManager({
         { variable, keyringRef: name },
       ]
       setSecrets(nextRows)
-      await refreshSecretPreflight(nextRows)
+      await refreshSecretPreflight(nextRows, route)
       setMessage({ kind: "success", text: t("secretActions.created") })
-    } catch (cause) {
-      setMessage({
-        kind: "error",
-        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
-      })
-    } finally {
-      setSecretOpBusy(false)
-    }
+    })
   }
 
   const handleGrantSecret = async (name: string) => {
     if (!executionRoot.trim() || !name.trim()) return
-    setSecretOpBusy(true)
-    setMessage(null)
-    try {
-      await grantProjectSecret({ name: name.trim(), cwd: executionRoot })
-      await refreshSecretPreflight(secrets)
-      setMessage({ kind: "success", text: t("secretActions.granted", { name: name.trim() }) })
-    } catch (cause) {
-      setMessage({
-        kind: "error",
-        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
-      })
-    } finally {
-      setSecretOpBusy(false)
-    }
+    const trimmedName = name.trim()
+    await runHostSecretWrite(async ({ route, adminLease }) => {
+      await grantProjectSecret({ name: trimmedName, cwd: executionRoot, adminLease }, route)
+      await refreshSecretPreflight(secrets, route)
+      setMessage({ kind: "success", text: t("secretActions.granted", { name: trimmedName }) })
+    })
   }
 
   const handleMovePlainToSecret = async (index: number) => {
@@ -496,47 +579,41 @@ export function ProjectEnvironmentManager({
     if (!row || !row.name.trim() || !row.value.trim()) return
     const variable = row.name.trim()
     const refName = defaultSecretRefForVariable(variable)
-    setSecretOpBusy(true)
-    setMessage(null)
-    try {
-      await setProjectSecret({ name: refName, value: row.value, cwd: executionRoot || undefined })
+    await runHostSecretWrite(async ({ route, adminLease }) => {
+      await setProjectSecret(
+        { name: refName, value: row.value, cwd: executionRoot || undefined, adminLease },
+        route
+      )
       setVariables((current) => current.filter((_, itemIndex) => itemIndex !== index))
       const nextSecrets = [
         ...secrets.filter((item) => item.variable.trim() !== variable),
         { variable, keyringRef: refName },
       ]
       setSecrets(nextSecrets)
-      await refreshSecretPreflight(nextSecrets)
+      await refreshSecretPreflight(nextSecrets, route)
       setMessage({ kind: "success", text: t("secretActions.movedToSecret", { name: variable }) })
-    } catch (cause) {
-      setMessage({
-        kind: "error",
-        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
-      })
-    } finally {
-      setSecretOpBusy(false)
-    }
+    })
   }
 
   const parsedDotEnv = useMemo(() => parseDotEnv(dotEnvText), [dotEnvText])
 
   const handleApplyDotEnv = async () => {
     if (parsedDotEnv.entries.length === 0) return
-    setSecretOpBusy(true)
-    setMessage(null)
-    try {
-      const secretEntries = parsedDotEnv.entries.filter((entry) => entry.looksSecret && entry.value)
-      const plainEntries = parsedDotEnv.entries.filter(
-        (entry) => !entry.looksSecret || !entry.value
-      )
+    const secretEntries = parsedDotEnv.entries.filter((entry) => entry.looksSecret && entry.value)
+    const plainEntries = parsedDotEnv.entries.filter((entry) => !entry.looksSecret || !entry.value)
+    await runHostSecretWrite(async ({ route, adminLease }) => {
       const nextSecrets = [...secrets]
       for (const entry of secretEntries) {
         const refName = defaultSecretRefForVariable(entry.variable)
-        await setProjectSecret({
-          name: refName,
-          value: entry.value,
-          cwd: executionRoot || undefined,
-        })
+        await setProjectSecret(
+          {
+            name: refName,
+            value: entry.value,
+            cwd: executionRoot || undefined,
+            adminLease,
+          },
+          route
+        )
         const existingIdx = nextSecrets.findIndex((item) => item.variable.trim() === entry.variable)
         if (existingIdx >= 0)
           nextSecrets[existingIdx] = { variable: entry.variable, keyringRef: refName }
@@ -556,7 +633,7 @@ export function ProjectEnvironmentManager({
       setSecrets(nextSecrets)
       setDotEnvText("")
       setDotEnvOpen(false)
-      await refreshSecretPreflight(nextSecrets)
+      await refreshSecretPreflight(nextSecrets, route)
       setMessage({
         kind: "success",
         text: t("secretActions.dotEnvImported", {
@@ -564,14 +641,7 @@ export function ProjectEnvironmentManager({
           plain: plainEntries.length,
         }),
       })
-    } catch (cause) {
-      setMessage({
-        kind: "error",
-        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
-      })
-    } finally {
-      setSecretOpBusy(false)
-    }
+    })
   }
   const [isDefault, setIsDefault] = useState(false)
   /** The snapshot the working copy was loaded from; dirty is "differs from this". */
@@ -588,6 +658,13 @@ export function ProjectEnvironmentManager({
     setSeenHostScope(hostScopeKey)
     setMessage(null)
     setRunOutput(null)
+    setAwaitingSecretConsent(null)
+    setCreateSecretOpen(false)
+    setNewSecretVar("")
+    setNewSecretRef("")
+    setNewSecretValue("")
+    setDotEnvOpen(false)
+    setDotEnvText("")
   }
   useEffect(
     () => () => {
@@ -1275,6 +1352,32 @@ export function ProjectEnvironmentManager({
                   </li>
                 ))}
               </ul>
+              {awaitingSecretConsent && awaitingSecretConsent.scopeKey === hostScopeKey ? (
+                <Alert className="mt-2" data-testid="project-secret-consent">
+                  <ShieldAlertIcon className="size-4" />
+                  <AlertTitle>{tConsent("title", { host: secretConsentHostName })}</AlertTitle>
+                  <AlertDescription className="space-y-2">
+                    <p>
+                      {secretLease.awaitingConsent?.code
+                        ? tConsent("body", { host: secretConsentHostName })
+                        : tConsent("bodyNoCode", { host: secretConsentHostName })}
+                    </p>
+                    {secretLease.awaitingConsent?.code ? (
+                      <code className="block w-fit rounded bg-muted px-2 py-1 font-mono text-base tracking-widest">
+                        {secretLease.awaitingConsent.code}
+                      </code>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      disabled={secretLease.requesting || secretOpBusy}
+                      onClick={() => void awaitingSecretConsent.run()}
+                      data-testid="project-secret-consent-continue"
+                    >
+                      {tConsent("continue")}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <div
                 className={cn("flex flex-wrap items-center gap-1.5", secrets.length > 0 && "mt-2")}
               >

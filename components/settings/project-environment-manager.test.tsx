@@ -83,6 +83,16 @@ jest.mock("@/components/platform/capability-gate", () => ({
 }))
 
 import { act } from "react"
+import { HostConsentRequiredError, type HostAdminLease } from "@/lib/tauri/admin-lease"
+const requestProjectSecretsLeaseMock = jest.fn<Promise<HostAdminLease>, unknown[]>(async () => ({
+  token: "lease-remote-1",
+  operations: [
+    "project_environment_secret_set",
+    "project_environment_secret_grant",
+    "project_environment_secret_delete",
+  ],
+  expiresAt: Date.now() + 600_000,
+}))
 const preflightProjectSecretsMock = jest.fn<
   Promise<Array<{ keyringRef: string; status: string; revision?: string }>>,
   unknown[]
@@ -113,6 +123,7 @@ jest.mock("@/lib/project-environment/project-secrets", () => {
     ...actual,
     preflightProjectSecrets: (...args: unknown[]) => preflightProjectSecretsMock(...args),
     listProjectSecrets: (...args: unknown[]) => listProjectSecretsMock(...args),
+    requestProjectSecretsLease: (...args: unknown[]) => requestProjectSecretsLeaseMock(...args),
     setProjectSecret: (...args: unknown[]) => setProjectSecretMock(...args),
     grantProjectSecret: (...args: unknown[]) => grantProjectSecretMock(...args),
   }
@@ -1036,14 +1047,100 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
       fireEvent.click(screen.getByTestId("project-secret-create-submit"))
 
       await waitFor(() =>
-        expect(setProjectSecretMock).toHaveBeenCalledWith({
-          name: "api_token",
-          value: "sk-host-only-value",
-          cwd: "/repo",
-        })
+        expect(setProjectSecretMock).toHaveBeenCalledWith(
+          {
+            name: "api_token",
+            value: "sk-host-only-value",
+            cwd: "/repo",
+            adminLease: undefined,
+          },
+          expect.objectContaining({ remote: false })
+        )
       )
+      expect(requestProjectSecretsLeaseMock).not.toHaveBeenCalled()
     } finally {
       preflightProjectSecretsMock.mockResolvedValue([])
     }
+  })
+
+  it("acquires an interactive adminLease on remote Hosts, handles consent codes, and clears consent on Host switch (F3, F4, F13)", async () => {
+    const remoteTransportA: Transport = {
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+    }
+    const remoteTransportB: Transport = {
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+    }
+    setActiveRemoteTransport(remoteTransportA)
+    setActiveRemoteEndpoint({
+      remoteHost: { id: "host-a", label: "Host A" },
+      baseUrl: "https://a.example",
+      deviceId: "d-a",
+      devicePrivateKeyJwk: { kty: "EC" },
+      deviceKeyThumbprint: "t-a",
+      serverVersion: "4",
+    })
+    requestProjectSecretsLeaseMock
+      .mockReset()
+      .mockRejectedValueOnce(
+        new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED (code P4R9)", "P4R9")
+      )
+      .mockResolvedValueOnce({
+        token: "lease-host-a",
+        operations: [
+          "project_environment_secret_set",
+          "project_environment_secret_grant",
+          "project_environment_secret_delete",
+        ],
+        expiresAt: Date.now() + 600_000,
+      })
+    setProjectSecretMock.mockClear()
+    listMock.mockResolvedValue([stored()])
+
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByTestId("project-secret-create-toggle")
+
+    fireEvent.click(screen.getByTestId("project-secret-create-toggle"))
+    const form = await screen.findByTestId("project-secret-create-form")
+    const inputs = form.querySelectorAll("input")
+    fireEvent.change(inputs[0]!, { target: { value: "REMOTE_TOKEN" } })
+    fireEvent.change(inputs[2]!, { target: { value: "sk-remote-secret" } })
+    fireEvent.click(screen.getByTestId("project-secret-create-submit"))
+
+    const consent = await screen.findByTestId("project-secret-consent")
+    expect(consent).toHaveTextContent("P4R9")
+    expect(setProjectSecretMock).not.toHaveBeenCalled()
+
+    // Continuing after approval retries on the pinned remote route with the granted lease.
+    fireEvent.click(screen.getByTestId("project-secret-consent-continue"))
+    await waitFor(() =>
+      expect(setProjectSecretMock).toHaveBeenCalledWith(
+        {
+          name: "remote_token",
+          value: "sk-remote-secret",
+          cwd: "/repo",
+          adminLease: "lease-host-a",
+        },
+        expect.objectContaining({ remote: true, transport: remoteTransportA })
+      )
+    )
+
+    // A pending consent prompt on Host A clears immediately if the user switches to Host B.
+    requestProjectSecretsLeaseMock.mockRejectedValueOnce(
+      new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED (code Z9X1)", "Z9X1")
+    )
+    act(() => {
+      setActiveRemoteTransport(remoteTransportB)
+      setActiveRemoteEndpoint({
+        remoteHost: { id: "host-b", label: "Host B" },
+        baseUrl: "https://b.example",
+        deviceId: "d-b",
+        devicePrivateKeyJwk: { kty: "EC" },
+        deviceKeyThumbprint: "t-b",
+        serverVersion: "4",
+      })
+    })
+    expect(screen.queryByTestId("project-secret-consent")).not.toBeInTheDocument()
   })
 })
