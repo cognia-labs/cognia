@@ -283,3 +283,7 @@ collaboration server.
 ## Amendment — 2026-11-26 (team files, proposed)
 
 [ADR-0262](./0262-team-files-are-a-files-location-the-collaboration-server-stores) keeps live sharing as it is: members read the current files of an online Host, and nothing persists once the Host is gone. For a persistent copy, live-shared files and the Conversation files panel offer **Save to team files**, which uploads a version to a workspace's team files. Live-share results are never persisted automatically. Host file-request results move onto the collaboration server's shared object layer, but keep their 15-minute lifetime.
+
+## Amendment — 2026-12-06 (file work convergence, proposed)
+
+[ADR-0267](./0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home) merges the Conversation files panel into the **Files** tab of the conversation side panel. FileSpace's mounts become that tab's roots, and the workspace tree opens under them, so a folder row no longer hands off to a separate panel. Snapshot links, live network-drive grants and team access are offered from one Share dialog. For each way, the dialog states who can read, whether it is a snapshot or live, when it expires and how to revoke it. The upload and artifact projection in `lib/filespace/sources.ts` is shared with the Files library instead of kept as a second copy.

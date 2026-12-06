@@ -261,6 +261,7 @@
     "0263-third-party-vsix-extensions-converge-on-code-server",
     "0264-a-delivery-plugin-drives-the-stages-and-the-host-keeps-acceptance",
     "0265-the-update-agent-reaches-docker-through-a-scoped-proxy-and-admits-images-by-provenance",
-    "0266-a-single-host-release-is-one-signed-stack-with-its-recovery-point"
+    "0266-a-single-host-release-is-one-signed-stack-with-its-recovery-point",
+    "0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home"
   ]
 }

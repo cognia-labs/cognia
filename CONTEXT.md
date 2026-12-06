@@ -151,6 +151,40 @@ _Avoid_: blob, attachment (for the stored bytes themselves)
 A member reading the current files of an online Host through the collaboration server. Nothing persists once the Host is gone. Saving to team files makes a persistent copy.
 _Avoid_: share link (a public snapshot link, ADR-0037), team files (for live access)
 
+### File work _(ADR-0267)_
+
+**Side panel**:
+The two dock tabs beside a conversation where its files are worked: Changes and Files.
+_Avoid_: Workspace panel, Conversation files panel (both retired), dock (the container that hosts the tabs)
+
+**Changes tab**:
+The review surface: one diff source at a time, file and hunk actions, the commit box, and comments sent to the agent.
+_Avoid_: Review, Source control panel (the full page stays `/source-control`)
+
+**Diff source**:
+What the Changes tab compares: this turn, a chosen turn, uncommitted, a branch, or a commit.
+_Avoid_: scope (in UI copy)
+
+**Files tab**:
+The browser over FileSpace's mounts (workspace roots, `/uploads`, `/artifacts`) with the editor and the preview.
+_Avoid_: explorer, Conversation files
+
+**Revert**:
+Undoing an agent turn's changes through the task-workspace ledger, by turn, file or hunk.
+_Avoid_: discard (throwing away uncommitted working-tree changes through git, whoever made them), checkpoint (the removed SDK mechanism)
+
+**Turn record**:
+The record that a turn changed files: its ledger patch set plus the code-adoption row the turn card reads. A run without one cannot be reverted.
+_Avoid_: checkpoint
+
+**Open in**:
+Opening a file at a line in an editor outside the panel: a local editor when the workspace is on this machine, otherwise the Host's code-server or a Remote-SSH link.
+_Avoid_: reveal (showing the file in the system file manager)
+
+**Review batch**:
+Comments on diff lines collected and sent to the agent together, each carrying its code.
+_Avoid_: PR review (comments published to GitHub)
+
 ## Decisions
 
 - **D1 — Parity target: both modes equal, standalone (BYOK) is the main line.**

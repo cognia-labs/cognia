@@ -264,3 +264,15 @@ apply unchanged.
 ## Amendment — 2026-11-26 (team files, proposed)
 
 [ADR-0262](./0262-team-files-are-a-files-location-the-collaboration-server-stores) adds a second kind of location: **Team files · ‹workspace›**, which the collaboration server stores. Selecting it mounts a collaboration backend behind the same `FilesBackend` contract, so the page switches backends by location instead of mounting one backend for the whole page. Views keep their meaning inside the location: *Mine* is what I uploaded, *Shared with me* is what others uploaded, and *AI generated* is what an agent tool uploaded. *All*, *Recent* and ⌘K stay with this device's library. §2's 30-day trash also applies to team files, and the server enforces it. Nothing above changes for the local library.
+
+## Amendment — 2026-12-06 (file work convergence, proposed)
+
+[ADR-0267](./0267-file-work-happens-beside-the-conversation-and-each-capability-has-one-home) keeps every Files feature and changes how they are presented:
+- Files joins the pinned sidebar.
+- Chat file cards and the side panel's Files tab offer **Show in Files**.
+- **Use in chat** asks whether to use the current conversation or a new one.
+- Tags and smart collections appear in the sidebar once the first one exists, and the five lenses move into one dropdown.
+- The team-files location appears only where the collaboration server advertises `team-files`.
+- The place that holds only canvas documents is renamed to say so.
+- Workspace files join ⌘K and open in their conversation's Files tab.
+- Share opens the single dialog of ADR-0267 §9.
