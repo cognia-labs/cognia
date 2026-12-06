@@ -10,3 +10,5 @@ export const i18n = defineI18n({
   hideLocale: "never",
   parser: "dir",
 })
+
+export const docsSourceOptions = { baseUrl: "/docs", i18n }

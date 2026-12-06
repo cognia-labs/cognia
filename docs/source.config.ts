@@ -1,6 +1,7 @@
 import { defineDocs, defineConfig } from "fumadocs-mdx/config"
 import { remarkMermaid } from "./lib/remark-mermaid"
 import { remarkLlmUnwrap } from "./lib/remark-llm-unwrap"
+import { docsNavigation } from "./lib/docs-navigation"
 
 export const docs = defineDocs({
   dir: "content/docs",
@@ -17,6 +18,7 @@ export const docs = defineDocs({
 })
 
 export default defineConfig({
+  plugins: [docsNavigation],
   mdxOptions: {
     // Order matters: both plugins rewrite the tree that `remarkLLMs` later
     // stringifies, so they have to run before the postprocess pass.

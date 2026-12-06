@@ -4,6 +4,7 @@ import { source } from "@/lib/source"
 import { baseOptions } from "@/lib/layout.shared"
 import { ReadingProgress } from "@/components/reading-progress"
 import { BackToTop } from "@/components/back-to-top"
+import { StaticDocsLayout } from "@/components/docs-layout"
 
 export default async function Layout({
   params,
@@ -13,13 +14,20 @@ export default async function Layout({
   children: ReactNode
 }) {
   const { lang } = await params
+  const options = baseOptions(lang)
 
   return (
     <>
       <ReadingProgress />
-      <DocsLayout {...baseOptions(lang)} tree={source.getPageTree(lang)}>
-        {children}
-      </DocsLayout>
+      {process.env.NODE_ENV === "development" ? (
+        <DocsLayout {...options} tree={source.getPageTree(lang)}>
+          {children}
+        </DocsLayout>
+      ) : (
+        <StaticDocsLayout lang={lang} options={options}>
+          {children}
+        </StaticDocsLayout>
+      )}
       <BackToTop />
     </>
   )

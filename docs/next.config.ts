@@ -11,6 +11,10 @@ const config: NextConfig = {
   reactStrictMode: true,
   experimental: { useTypeScriptCli: true },
   allowedDevOrigins: ["localhost", "127.0.0.1", "[::1]"],
+  webpack: (config) => {
+    if (process.env.COGNIA_DISABLE_WEBPACK_CACHE === "1") config.cache = false
+    return config
+  },
 }
 
 const withMDX = createMDX()
