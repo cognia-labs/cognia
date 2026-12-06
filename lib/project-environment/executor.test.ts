@@ -52,6 +52,16 @@ jest.mock("@/lib/workspace/trust-gate", () => ({
   isWorkspaceRestricted: async () => restrictedMock,
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: async () => ({}) }))
+let secretPreflightOverrides: Record<string, { status: string; revision?: string }> | null = null
+jest.mock("./project-secrets", () => ({
+  preflightProjectSecrets: async (_cwd: string, refs: readonly string[]) =>
+    refs.map((keyringRef) => {
+      if (secretPreflightOverrides && keyringRef in secretPreflightOverrides) {
+        return { keyringRef, ...secretPreflightOverrides[keyringRef] }
+      }
+      return { keyringRef, status: "bound", revision: "rev-default" }
+    }),
+}))
 
 import { executeProjectEnvironment, resolveEnvironmentScript } from "./executor"
 import { createHash } from "node:crypto"
@@ -92,6 +102,7 @@ beforeEach(() => {
   clearActiveRuntimeTargetContext()
   ensureExecutionPortLease.mockReset().mockResolvedValue(null)
   tauri = true
+  secretPreflightOverrides = null
   callMock.mockReset().mockResolvedValue({
     stdout: "ok",
     stderr: "",
@@ -1221,5 +1232,57 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(result.bypassed).toBe(false)
     expect(result.error).toMatch(/no longer the connected one/)
     expect(callMock).not.toHaveBeenCalled()
+  })
+
+  it("F21: invalidates setup reuse when a referenced Host secret rotates or becomes missing", async () => {
+    let storedEnv: ProjectEnvironment = {
+      ...environment,
+      id: "env-f21",
+      keyringReferences: [{ variable: "API_TOKEN", keyringRef: "api_token" }],
+      setupReuse: { enabled: true, inputs: ["package.json"], outputs: ["node_modules"] },
+    }
+    getEnvironmentMock.mockImplementation(async () => storedEnv)
+    updateInitializationMock.mockImplementation(
+      async (_id: string, record: NonNullable<ProjectEnvironment["lastInitialization"]>) => {
+        storedEnv = {
+          ...storedEnv,
+          lastInitialization: record,
+          initializationHistory: [...(storedEnv.initializationHistory ?? []), record],
+        }
+        return true
+      }
+    )
+    workspaceFiles = { "package.json": '{"name":"demo"}' }
+    workspacePaths = new Set(["node_modules"])
+    secretPreflightOverrides = { api_token: { status: "bound", revision: "rev-v1" } }
+
+    const req = {
+      environment: storedEnv,
+      executionRoot: "/repo-f21",
+      scope: "local" as const,
+      surface: "interactive" as const,
+    }
+    const first = await executeProjectEnvironment(req)
+    expect(first.success).toBe(true)
+    expect(first.reused).toBeUndefined()
+    expect(callMock).toHaveBeenCalledTimes(1)
+
+    // Same secret revision -> reuses setup without invoking Host execute again
+    const second = await executeProjectEnvironment(req)
+    expect(second.reused).toBe(true)
+    expect(callMock).toHaveBeenCalledTimes(1)
+
+    // Rotate secret on Host -> MUST re-run setup instead of reusing
+    secretPreflightOverrides = { api_token: { status: "bound", revision: "rev-v2" } }
+    const third = await executeProjectEnvironment(req)
+    expect(third.reused).toBeUndefined()
+    expect(third.success).toBe(true)
+    expect(callMock).toHaveBeenCalledTimes(2)
+
+    // Delete secret on Host -> MUST NOT reuse
+    secretPreflightOverrides = { api_token: { status: "missing" } }
+    const fourth = await executeProjectEnvironment(req)
+    expect(fourth.reused).toBeUndefined()
+    expect(callMock).toHaveBeenCalledTimes(3)
   })
 })

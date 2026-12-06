@@ -38,6 +38,7 @@ import {
   ExecutionRouteChangedError,
   type EnvironmentHostRoute,
 } from "./host-route"
+import { preflightProjectSecrets } from "./project-secrets"
 import {
   computeSetupFingerprint,
   effectiveSetupReuse,
@@ -371,7 +372,8 @@ async function runSetupCoalesced(
           signature,
           input.executionRoot,
           reuse,
-          reuseIo
+          reuseIo,
+          input.environment.keyringReferences
         ).catch((cause) => {
           if (cause instanceof ExecutionRouteChangedError) throw cause
           return undefined
@@ -452,7 +454,8 @@ async function runSetupOnce(
       signature,
       input.executionRoot,
       reuse,
-      reuseIo
+      reuseIo,
+      input.environment.keyringReferences
     ).catch((cause) => {
       if (cause instanceof ExecutionRouteChangedError) throw cause
       return undefined
@@ -540,6 +543,7 @@ function setupReuseIoFor(route: EnvironmentHostRoute): SetupReuseIo {
       return { exists: stat.exists, size: stat.size, mtimeMs: stat.mtimeMs ?? undefined }
     },
     sha256Hex,
+    preflightSecrets: async (root, refs) => preflightProjectSecrets(root, refs, route),
   }
 }
 
@@ -853,7 +857,8 @@ async function finishNativeResult(
       options.signature,
       input.executionRoot,
       options.reuse,
-      setupReuseIoFor(route)
+      setupReuseIoFor(route),
+      input.environment.keyringReferences
     ).catch(() => undefined)
     if (postFingerprint === options.fingerprint) {
       verifiedFingerprint = postFingerprint

@@ -424,3 +424,37 @@ it("fingerprints enabled bootstrap checks, model and budgets, while disabled set
     )
   }
 })
+
+test("computeSetupFingerprint includes Host secret revisions and fails closed when unbound (F21)", async () => {
+  const sig = setupSignature({
+    ...baseEnvironment,
+    keyringReferences: [{ variable: "NPM_TOKEN", keyringRef: "npm_token" }],
+  })
+  const reuse = { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] }
+  const makeIo = (status: "bound" | "missing" | "unauthorized", revision?: string) => ({
+    readFile: async () => "lock-v1",
+    statFile: async () => ({ exists: true, size: 7, mtimeMs: 1 }),
+    sha256Hex: async (value: string) => `h:${value}`,
+    preflightSecrets: async () => [{ keyringRef: "npm_token", status, revision }],
+  })
+
+  const fp1 = await computeSetupFingerprint(sig, "/repo", reuse, makeIo("bound", "rev-1"), [
+    { variable: "NPM_TOKEN", keyringRef: "npm_token" },
+  ])
+  const fp2 = await computeSetupFingerprint(sig, "/repo", reuse, makeIo("bound", "rev-2"), [
+    { variable: "NPM_TOKEN", keyringRef: "npm_token" },
+  ])
+  expect(fp1).not.toBe(fp2)
+
+  await expect(
+    computeSetupFingerprint(sig, "/repo", reuse, makeIo("missing"), [
+      { variable: "NPM_TOKEN", keyringRef: "npm_token" },
+    ])
+  ).rejects.toThrow(/not bound/)
+
+  await expect(
+    computeSetupFingerprint(sig, "/repo", reuse, makeIo("unauthorized"), [
+      { variable: "NPM_TOKEN", keyringRef: "npm_token" },
+    ])
+  ).rejects.toThrow(/not bound/)
+})

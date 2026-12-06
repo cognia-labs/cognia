@@ -13,9 +13,10 @@ import type {
   ProjectEnvironmentSetupReuse,
 } from "@/types/project-environment"
 import { BootstrapAgentValidationError } from "./bootstrap-agent"
+import type { ProjectSecretPreflightItem } from "./project-secrets"
 
 /** Bumped when the fingerprint's input shape changes, so old records stop matching. */
-const FINGERPRINT_VERSION = 2
+const FINGERPRINT_VERSION = 3
 
 /** Keeps a pathological list from turning every turn into a directory walk. */
 export const MAX_SETUP_REUSE_PATHS = 32
@@ -50,6 +51,15 @@ export interface SetupReuseIo {
     relPath: string
   ) => Promise<{ exists: boolean; size?: number; mtimeMs?: number }>
   sha256Hex: (value: string) => Promise<string>
+  /**
+   * Value-free Host preflight check for referenced project secrets (F21).
+   * Required whenever the environment declares `keyringReferences`: missing,
+   * unauthorized, locked, or rotated secrets must invalidate setup reuse.
+   */
+  preflightSecrets?: (
+    root: string,
+    refs: readonly string[]
+  ) => Promise<ProjectSecretPreflightItem[]>
 }
 
 /**
@@ -180,7 +190,8 @@ export async function computeSetupFingerprint(
   signature: string,
   executionRoot: string,
   reuse: ProjectEnvironmentSetupReuse,
-  io: SetupReuseIo
+  io: SetupReuseIo,
+  keyringReferences: ReadonlyArray<{ variable: string; keyringRef: string }> = []
 ): Promise<string> {
   const inputs = await Promise.all(
     reuse.inputs.map(async (path) => {
@@ -193,7 +204,30 @@ export async function computeSetupFingerprint(
       }
     })
   )
-  return io.sha256Hex(canonicalJson({ signature, inputs }))
+  const uniqueRefs = [
+    ...new Set(
+      keyringReferences.map((ref) => ref.keyringRef.trim()).filter((ref) => ref.length > 0)
+    ),
+  ].sort()
+  if (uniqueRefs.length === 0) {
+    return io.sha256Hex(canonicalJson({ signature, inputs }))
+  }
+  // F21: fail closed when secret revisions cannot be verified or any secret is
+  // missing/unauthorized/locked so setup never short-circuits on a rotated or
+  // invalidated credential.
+  if (!io.preflightSecrets) {
+    throw new Error("secret preflight unavailable for setup reuse")
+  }
+  const checked = await io.preflightSecrets(executionRoot, uniqueRefs)
+  const byRef = new Map(checked.map((item) => [item.keyringRef, item]))
+  const secretRevisions = uniqueRefs.map((keyringRef) => {
+    const item = byRef.get(keyringRef)
+    if (!item || item.status !== "bound" || !item.revision) {
+      throw new Error(`secret ${keyringRef} is not bound (${item?.status ?? "missing"})`)
+    }
+    return { keyringRef, revision: item.revision }
+  })
+  return io.sha256Hex(canonicalJson({ signature, inputs, secretRevisions }))
 }
 
 /** True when every declared output still exists under the root. */

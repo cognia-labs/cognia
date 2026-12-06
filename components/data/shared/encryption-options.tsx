@@ -19,6 +19,8 @@ interface Props {
   passphrase: string
   onPassphraseChange: (next: string) => void
   disabled?: boolean
+  plaintextDisabled?: boolean
+  plaintextDisabledReason?: string
 }
 
 export function EncryptionOptions({
@@ -27,6 +29,8 @@ export function EncryptionOptions({
   passphrase,
   onPassphraseChange,
   disabled,
+  plaintextDisabled,
+  plaintextDisabledReason,
 }: Props) {
   const t = useTranslations("settings.data")
   return (
@@ -40,7 +44,12 @@ export function EncryptionOptions({
         <RadioOption
           value="plaintext"
           title={t("backup.encryption.plaintext.title")}
-          body={t("backup.encryption.plaintext.body")}
+          body={
+            plaintextDisabled && plaintextDisabledReason
+              ? plaintextDisabledReason
+              : t("backup.encryption.plaintext.body")
+          }
+          disabled={Boolean(disabled || plaintextDisabled)}
         />
         <RadioOption
           value="auto-key"
@@ -66,11 +75,28 @@ export function EncryptionOptions({
   )
 }
 
-function RadioOption({ value, title, body }: { value: string; title: string; body: string }) {
+function RadioOption({
+  value,
+  title,
+  body,
+  disabled,
+}: {
+  value: string
+  title: string
+  body: string
+  disabled?: boolean
+}) {
   const id = `enc-mode-${value}`
   return (
-    <label htmlFor={id} className="flex cursor-pointer items-start gap-2 text-sm">
-      <RadioGroupItem id={id} value={value} className="mt-0.5" />
+    <label
+      htmlFor={id}
+      className={
+        disabled
+          ? "flex cursor-not-allowed items-start gap-2 text-sm opacity-60"
+          : "flex cursor-pointer items-start gap-2 text-sm"
+      }
+    >
+      <RadioGroupItem id={id} value={value} disabled={disabled} className="mt-0.5" />
       <span>
         <span className="font-medium">{title}</span>
         <span className="block text-[11px] text-muted-foreground">{body}</span>

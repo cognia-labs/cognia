@@ -86,6 +86,17 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import {
+  defaultSecretRefForVariable,
+  grantProjectSecret,
+  listProjectSecrets,
+  looksLikeSecretVariableName,
+  parseDotEnv,
+  preflightProjectSecrets,
+  setProjectSecret,
+  type ProjectSecretEntry,
+  type ProjectSecretPreflightItem,
+} from "@/lib/project-environment/project-secrets"
 import { useRepoWorkspaceConfig } from "@/hooks/workspace/use-repo-workspace-config"
 import {
   deleteProjectEnvironment,
@@ -378,6 +389,190 @@ export function ProjectEnvironmentManager({
   const [draft, setDraft] = useState<ProjectEnvironment | null>(null)
   const [variables, setVariables] = useState<VariableRow[]>([])
   const [secrets, setSecrets] = useState<SecretRow[]>([])
+  const [hostSecrets, setHostSecrets] = useState<ProjectSecretEntry[]>([])
+  const [secretStatusByRef, setSecretStatusByRef] = useState<
+    Record<string, ProjectSecretPreflightItem>
+  >({})
+  const [checkingSecrets, setCheckingSecrets] = useState(false)
+  const [createSecretOpen, setCreateSecretOpen] = useState(false)
+  const [newSecretVar, setNewSecretVar] = useState("")
+  const [newSecretRef, setNewSecretRef] = useState("")
+  const [newSecretValue, setNewSecretValue] = useState("")
+  const [dotEnvOpen, setDotEnvOpen] = useState(false)
+  const [dotEnvText, setDotEnvText] = useState("")
+  const [secretOpBusy, setSecretOpBusy] = useState(false)
+
+  const refreshSecretPreflight = useCallback(
+    async (rows: SecretRow[] = secrets) => {
+      if (!executionRoot.trim()) return
+      setCheckingSecrets(true)
+      try {
+        const refs = [...new Set(rows.map((r) => r.keyringRef.trim()).filter(Boolean))]
+        const [items, listed] = await Promise.all([
+          refs.length > 0 ? preflightProjectSecrets(executionRoot, refs).catch(() => []) : [],
+          listProjectSecrets().catch(() => []),
+        ])
+        setSecretStatusByRef(Object.fromEntries(items.map((item) => [item.keyringRef, item])))
+        setHostSecrets(listed)
+      } finally {
+        setCheckingSecrets(false)
+      }
+    },
+    [executionRoot, secrets]
+  )
+
+  const secretRefsKey = secrets
+    .map((row) => row.keyringRef.trim())
+    .filter(Boolean)
+    .join("\0")
+
+  useEffect(() => {
+    if (!executionRoot.trim()) return
+    let cancelled = false
+    const refs = secretRefsKey ? [...new Set(secretRefsKey.split("\0"))] : []
+    void Promise.all([
+      refs.length > 0 ? preflightProjectSecrets(executionRoot, refs).catch(() => []) : [],
+      listProjectSecrets().catch(() => []),
+    ]).then(([items, listed]) => {
+      if (cancelled) return
+      setSecretStatusByRef(Object.fromEntries(items.map((item) => [item.keyringRef, item])))
+      setHostSecrets(listed)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [executionRoot, hostScopeKey, secretRefsKey])
+
+  const handleCreateHostSecret = async () => {
+    const variable = newSecretVar.trim()
+    const name = (newSecretRef.trim() || defaultSecretRefForVariable(variable)).trim()
+    const value = newSecretValue
+    if (!variable || !name || !value) return
+    setSecretOpBusy(true)
+    setMessage(null)
+    try {
+      await setProjectSecret({ name, value, cwd: executionRoot || undefined })
+      setNewSecretValue("")
+      setNewSecretVar("")
+      setNewSecretRef("")
+      setCreateSecretOpen(false)
+      const nextRows = [
+        ...secrets.filter((row) => row.variable.trim() !== variable),
+        { variable, keyringRef: name },
+      ]
+      setSecrets(nextRows)
+      await refreshSecretPreflight(nextRows)
+      setMessage({ kind: "success", text: t("secretActions.created") })
+    } catch (cause) {
+      setMessage({
+        kind: "error",
+        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+      })
+    } finally {
+      setSecretOpBusy(false)
+    }
+  }
+
+  const handleGrantSecret = async (name: string) => {
+    if (!executionRoot.trim() || !name.trim()) return
+    setSecretOpBusy(true)
+    setMessage(null)
+    try {
+      await grantProjectSecret({ name: name.trim(), cwd: executionRoot })
+      await refreshSecretPreflight(secrets)
+      setMessage({ kind: "success", text: t("secretActions.granted", { name: name.trim() }) })
+    } catch (cause) {
+      setMessage({
+        kind: "error",
+        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+      })
+    } finally {
+      setSecretOpBusy(false)
+    }
+  }
+
+  const handleMovePlainToSecret = async (index: number) => {
+    const row = variables[index]
+    if (!row || !row.name.trim() || !row.value.trim()) return
+    const variable = row.name.trim()
+    const refName = defaultSecretRefForVariable(variable)
+    setSecretOpBusy(true)
+    setMessage(null)
+    try {
+      await setProjectSecret({ name: refName, value: row.value, cwd: executionRoot || undefined })
+      setVariables((current) => current.filter((_, itemIndex) => itemIndex !== index))
+      const nextSecrets = [
+        ...secrets.filter((item) => item.variable.trim() !== variable),
+        { variable, keyringRef: refName },
+      ]
+      setSecrets(nextSecrets)
+      await refreshSecretPreflight(nextSecrets)
+      setMessage({ kind: "success", text: t("secretActions.movedToSecret", { name: variable }) })
+    } catch (cause) {
+      setMessage({
+        kind: "error",
+        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+      })
+    } finally {
+      setSecretOpBusy(false)
+    }
+  }
+
+  const parsedDotEnv = useMemo(() => parseDotEnv(dotEnvText), [dotEnvText])
+
+  const handleApplyDotEnv = async () => {
+    if (parsedDotEnv.entries.length === 0) return
+    setSecretOpBusy(true)
+    setMessage(null)
+    try {
+      const secretEntries = parsedDotEnv.entries.filter((entry) => entry.looksSecret && entry.value)
+      const plainEntries = parsedDotEnv.entries.filter(
+        (entry) => !entry.looksSecret || !entry.value
+      )
+      const nextSecrets = [...secrets]
+      for (const entry of secretEntries) {
+        const refName = defaultSecretRefForVariable(entry.variable)
+        await setProjectSecret({
+          name: refName,
+          value: entry.value,
+          cwd: executionRoot || undefined,
+        })
+        const existingIdx = nextSecrets.findIndex((item) => item.variable.trim() === entry.variable)
+        if (existingIdx >= 0)
+          nextSecrets[existingIdx] = { variable: entry.variable, keyringRef: refName }
+        else nextSecrets.push({ variable: entry.variable, keyringRef: refName })
+      }
+      if (plainEntries.length > 0) {
+        setVariables((current) => {
+          const next = [...current]
+          for (const entry of plainEntries) {
+            const idx = next.findIndex((item) => item.name.trim() === entry.variable)
+            if (idx >= 0) next[idx] = { name: entry.variable, value: entry.value }
+            else next.push({ name: entry.variable, value: entry.value })
+          }
+          return next
+        })
+      }
+      setSecrets(nextSecrets)
+      setDotEnvText("")
+      setDotEnvOpen(false)
+      await refreshSecretPreflight(nextSecrets)
+      setMessage({
+        kind: "success",
+        text: t("secretActions.dotEnvImported", {
+          secrets: secretEntries.length,
+          plain: plainEntries.length,
+        }),
+      })
+    } catch (cause) {
+      setMessage({
+        kind: "error",
+        text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+      })
+    } finally {
+      setSecretOpBusy(false)
+    }
+  }
   const [isDefault, setIsDefault] = useState(false)
   /** The snapshot the working copy was loaded from; dirty is "differs from this". */
   const [baseline, setBaseline] = useState("")
@@ -962,6 +1157,23 @@ export function ProjectEnvironmentManager({
                     >
                       <Trash2Icon className="size-3.5" />
                     </Button>
+                    {looksLikeSecretVariableName(row.name) && row.value.trim().length > 0 ? (
+                      <div
+                        className="col-span-full flex flex-wrap items-center justify-between gap-2 rounded bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-400"
+                        data-testid={`plain-secret-warning-${index}`}
+                      >
+                        <span>{t("secretActions.plainSecretHint", { name: row.name.trim() })}</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={secretOpBusy}
+                          onClick={() => void handleMovePlainToSecret(index)}
+                        >
+                          {t("secretActions.moveToSecret")}
+                        </Button>
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -1031,20 +1243,222 @@ export function ProjectEnvironmentManager({
                     >
                       <Trash2Icon className="size-3.5" />
                     </Button>
+                    {row.keyringRef.trim() && secretStatusByRef[row.keyringRef.trim()] ? (
+                      <div
+                        className="col-span-full flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                        data-testid={`secret-preflight-status-${index}`}
+                      >
+                        <span
+                          className={
+                            secretStatusByRef[row.keyringRef.trim()]!.status === "bound"
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-amber-700 dark:text-amber-400"
+                          }
+                        >
+                          {t(
+                            `secretActions.status.${secretStatusByRef[row.keyringRef.trim()]!.status}`
+                          )}
+                        </span>
+                        {secretStatusByRef[row.keyringRef.trim()]!.status === "unauthorized" ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={secretOpBusy}
+                            onClick={() => void handleGrantSecret(row.keyringRef)}
+                          >
+                            {t("secretActions.authorizeWorkspace")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>
-              <Button
-                size="sm"
-                variant="ghost"
-                className={cn("-ml-2", secrets.length > 0 && "mt-2")}
-                onClick={() =>
-                  setSecrets((current) => [...current, { variable: "", keyringRef: "" }])
-                }
+              <div
+                className={cn("flex flex-wrap items-center gap-1.5", secrets.length > 0 && "mt-2")}
               >
-                <PlusIcon className="size-3.5" />
-                {t("addSecret")}
-              </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="-ml-2"
+                  onClick={() =>
+                    setSecrets((current) => [...current, { variable: "", keyringRef: "" }])
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                  {t("addSecret")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={secretOpBusy}
+                  onClick={() => {
+                    setCreateSecretOpen((open) => !open)
+                    setDotEnvOpen(false)
+                  }}
+                  data-testid="project-secret-create-toggle"
+                >
+                  {t("secretActions.createButton")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={secretOpBusy}
+                  onClick={() => {
+                    setDotEnvOpen((open) => !open)
+                    setCreateSecretOpen(false)
+                  }}
+                  data-testid="project-secret-dotenv-toggle"
+                >
+                  {t("secretActions.dotEnvButton")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={checkingSecrets || !executionRoot.trim()}
+                  onClick={() => void refreshSecretPreflight(secrets)}
+                  data-testid="project-secret-preflight-button"
+                >
+                  {checkingSecrets ? t("secretActions.checking") : t("secretActions.checkStatus")}
+                </Button>
+              </div>
+              {hostSecrets.length > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-muted-foreground">{t("secretActions.bindExisting")}:</span>
+                  {hostSecrets.slice(0, 8).map((entry) => (
+                    <Button
+                      key={entry.name}
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 font-mono text-[11px]"
+                      disabled={secretOpBusy}
+                      onClick={async () => {
+                        await handleGrantSecret(entry.name)
+                        if (!secrets.some((r) => r.keyringRef.trim() === entry.name)) {
+                          const defaultVar = entry.name
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9_]+/g, "_")
+                            .replace(/^[0-9]+/, "_")
+                          setSecrets((current) => [
+                            ...current,
+                            { variable: defaultVar || "SECRET_VALUE", keyringRef: entry.name },
+                          ])
+                        }
+                      }}
+                    >
+                      {entry.name}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+              {createSecretOpen ? (
+                <div
+                  className="mt-3 space-y-2 rounded-md border p-3"
+                  data-testid="project-secret-create-form"
+                >
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={newSecretVar}
+                      aria-label={t("secretVariable")}
+                      placeholder={t("secretVariable")}
+                      className="font-mono text-xs"
+                      onChange={(event) => {
+                        const nextVar = event.target.value
+                        setNewSecretVar(nextVar)
+                        if (!newSecretRef) setNewSecretRef(defaultSecretRefForVariable(nextVar))
+                      }}
+                    />
+                    <Input
+                      value={newSecretRef}
+                      aria-label={t("secretReference")}
+                      placeholder={t("secretReference")}
+                      className="font-mono text-xs"
+                      onChange={(event) => setNewSecretRef(event.target.value)}
+                    />
+                  </div>
+                  <Input
+                    type="password"
+                    value={newSecretValue}
+                    aria-label={t("secretActions.createValueLabel")}
+                    placeholder={t("secretActions.createValuePlaceholder")}
+                    className="font-mono text-xs"
+                    onChange={(event) => setNewSecretValue(event.target.value)}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setCreateSecretOpen(false)
+                        setNewSecretValue("")
+                      }}
+                    >
+                      {t("secretActions.createCancel")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={secretOpBusy || !newSecretVar.trim() || !newSecretValue}
+                      onClick={() => void handleCreateHostSecret()}
+                      data-testid="project-secret-create-submit"
+                    >
+                      {t("secretActions.createSave")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {dotEnvOpen ? (
+                <div
+                  className="mt-3 space-y-2 rounded-md border p-3"
+                  data-testid="project-secret-dotenv-form"
+                >
+                  <p className="text-xs text-muted-foreground">{t("secretActions.dotEnvHint")}</p>
+                  <Textarea
+                    value={dotEnvText}
+                    aria-label={t("secretActions.dotEnvButton")}
+                    placeholder={t("secretActions.dotEnvPlaceholder")}
+                    className="min-h-24 font-mono text-xs"
+                    onChange={(event) => setDotEnvText(event.target.value)}
+                  />
+                  {parsedDotEnv.entries.length > 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t("secretActions.dotEnvPreview", {
+                        secrets: parsedDotEnv.entries.filter((e) => e.looksSecret && e.value)
+                          .length,
+                        plain: parsedDotEnv.entries.filter((e) => !e.looksSecret || !e.value)
+                          .length,
+                      })}
+                    </p>
+                  ) : null}
+                  {parsedDotEnv.invalidLines.length > 0 ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                      {t("secretActions.dotEnvInvalid", {
+                        lines: parsedDotEnv.invalidLines.join(", "),
+                      })}
+                    </p>
+                  ) : null}
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setDotEnvOpen(false)
+                        setDotEnvText("")
+                      }}
+                    >
+                      {t("secretActions.dotEnvCancel")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={secretOpBusy || parsedDotEnv.entries.length === 0}
+                      onClick={() => void handleApplyDotEnv()}
+                      data-testid="project-secret-dotenv-submit"
+                    >
+                      {t("secretActions.dotEnvApply", { count: parsedDotEnv.entries.length })}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </ProjectEnvironmentSection>
 
             <ProjectEnvironmentSection

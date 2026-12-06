@@ -83,6 +83,40 @@ jest.mock("@/components/platform/capability-gate", () => ({
 }))
 
 import { act } from "react"
+const preflightProjectSecretsMock = jest.fn<
+  Promise<Array<{ keyringRef: string; status: string; revision?: string }>>,
+  unknown[]
+>(async () => [])
+const listProjectSecretsMock = jest.fn<
+  Promise<Array<{ name: string; revision: string; authorizedWorkspaces: string[] }>>,
+  unknown[]
+>(async () => [])
+const setProjectSecretMock = jest.fn<
+  Promise<{ name: string; revision: string; authorizedWorkspaces: string[] }>,
+  unknown[]
+>(async () => ({
+  name: "api_token",
+  revision: "rev-1",
+  authorizedWorkspaces: ["/repo"],
+}))
+const grantProjectSecretMock = jest.fn<
+  Promise<{ name: string; revision: string; authorizedWorkspaces: string[] }>,
+  unknown[]
+>(async () => ({
+  name: "npm_token",
+  revision: "rev-1",
+  authorizedWorkspaces: ["/repo"],
+}))
+jest.mock("@/lib/project-environment/project-secrets", () => {
+  const actual = jest.requireActual("@/lib/project-environment/project-secrets")
+  return {
+    ...actual,
+    preflightProjectSecrets: (...args: unknown[]) => preflightProjectSecretsMock(...args),
+    listProjectSecrets: (...args: unknown[]) => listProjectSecretsMock(...args),
+    setProjectSecret: (...args: unknown[]) => setProjectSecretMock(...args),
+    grantProjectSecret: (...args: unknown[]) => grantProjectSecretMock(...args),
+  }
+})
 import { ProjectEnvironmentManager } from "./project-environment-manager"
 
 beforeEach(() => {
@@ -120,7 +154,7 @@ it("creates a project environment with plain variables and keyring references", 
   fireEvent.change(screen.getAllByLabelText("Variable name")[1], {
     target: { value: "TOKEN" },
   })
-  fireEvent.change(screen.getByLabelText("namespace:credential reference"), {
+  fireEvent.change(screen.getByLabelText("Host secret name"), {
     target: { value: "github:pat" },
   })
   fireEvent.click(screen.getByRole("checkbox", { name: "Use as project default" }))
@@ -485,7 +519,7 @@ describe("bootstrap Agent settings", () => {
     listMock.mockResolvedValue([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
-    fireEvent.change(screen.getByLabelText("namespace:credential reference"), {
+    fireEvent.change(screen.getByLabelText("Host secret name"), {
       target: { value: "provider:updated" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Add variable" }))
@@ -970,5 +1004,46 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     expect(screen.getByTestId("project-environment-last-run")).toHaveTextContent(
       "Setup has not run in this workspace yet."
     )
+  })
+
+  it("shows Host secret preflight status, warns on secret-like plain variables, and creates Host secrets without saving values in Dexie (F3)", async () => {
+    preflightProjectSecretsMock.mockResolvedValue([
+      { keyringRef: "npm_token", status: "unauthorized" },
+    ])
+    listProjectSecretsMock.mockResolvedValue([])
+    setProjectSecretMock.mockClear()
+    try {
+      listMock.mockResolvedValue([
+        stored({
+          variables: { OPENAI_API_KEY: "sk-plain-accident" },
+          keyringReferences: [{ variable: "NPM_TOKEN", keyringRef: "npm_token" }],
+        }),
+      ])
+      render(
+        <ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />
+      )
+
+      expect(await screen.findByTestId("plain-secret-warning-0")).toBeInTheDocument()
+      expect(await screen.findByTestId("secret-preflight-status-0")).toHaveTextContent(
+        "Not authorized for workspace"
+      )
+
+      fireEvent.click(screen.getByTestId("project-secret-create-toggle"))
+      const form = await screen.findByTestId("project-secret-create-form")
+      const inputs = form.querySelectorAll("input")
+      fireEvent.change(inputs[0]!, { target: { value: "API_TOKEN" } })
+      fireEvent.change(inputs[2]!, { target: { value: "sk-host-only-value" } })
+      fireEvent.click(screen.getByTestId("project-secret-create-submit"))
+
+      await waitFor(() =>
+        expect(setProjectSecretMock).toHaveBeenCalledWith({
+          name: "api_token",
+          value: "sk-host-only-value",
+          cwd: "/repo",
+        })
+      )
+    } finally {
+      preflightProjectSecretsMock.mockResolvedValue([])
+    }
   })
 })
