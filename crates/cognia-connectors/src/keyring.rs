@@ -348,7 +348,10 @@ fn capture_user_auth(
 /// `state`: the Host names it by the state's SHA-256, as the TypeScript side
 /// does when it writes the record.
 pub fn lark_oauth_pending_account(adapter_id: &str, state: &str) -> String {
-    account_key(adapter_id, &format!("oauth_pending.{}", token_fingerprint(state)))
+    account_key(
+        adapter_id,
+        &format!("oauth_pending.{}", token_fingerprint(state)),
+    )
 }
 
 /// Publish, refresh or disconnect one person's Lark user authorization on an
@@ -599,8 +602,11 @@ mod tests {
             principal: PERSON.into(),
         })
         .unwrap();
-        pend(adapter, serde_json::json!({"state":"fixture", "ts":chrono::Utc::now().timestamp_millis(),
-                "authorizationEpoch": empty.authorization_epoch}));
+        pend(
+            adapter,
+            serde_json::json!({"state":"fixture", "ts":chrono::Utc::now().timestamp_millis(),
+                "authorizationEpoch": empty.authorization_epoch}),
+        );
         lark_user_auth(LarkUserAuthInput::Authorize {
             adapter_id: adapter.into(),
             principal: PERSON.into(),
@@ -626,8 +632,11 @@ mod tests {
         .unwrap();
         assert!(empty.access_token.is_none());
         // The first person's pending authorization cannot publish the second's.
-        pend(adapter, serde_json::json!({"state":"first", "ts":chrono::Utc::now().timestamp_millis(),
-                "authorizationEpoch": empty.authorization_epoch}));
+        pend(
+            adapter,
+            serde_json::json!({"state":"first", "ts":chrono::Utc::now().timestamp_millis(),
+                "authorizationEpoch": empty.authorization_epoch}),
+        );
         let borrowed = lark_user_auth(LarkUserAuthInput::Authorize {
             adapter_id: adapter.into(),
             principal: other.into(),
@@ -681,7 +690,10 @@ mod tests {
             format!(
                 "{}:{}",
                 get_snapshot(adapter, "appId").unwrap().unwrap().revision,
-                get_snapshot(adapter, "appSecret").unwrap().unwrap().revision
+                get_snapshot(adapter, "appSecret")
+                    .unwrap()
+                    .unwrap()
+                    .revision
             )
         };
         let authorize = |state: &str, epoch: String| {
@@ -762,7 +774,10 @@ mod tests {
             refresh_token: "late-refresh".into(),
         })
         .is_err());
-        pend(adapter, serde_json::json!({"state":"new", "ts":chrono::Utc::now().timestamp_millis(), "authorizationEpoch":disconnected.authorization_epoch}));
+        pend(
+            adapter,
+            serde_json::json!({"state":"new", "ts":chrono::Utc::now().timestamp_millis(), "authorizationEpoch":disconnected.authorization_epoch}),
+        );
         lark_user_auth(LarkUserAuthInput::Authorize {
             adapter_id: adapter.into(),
             principal: PERSON.into(),
@@ -852,7 +867,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(refreshed.authorization_epoch, first.authorization_epoch);
-        pend(adapter, serde_json::json!({"state":"state-b", "ts":chrono::Utc::now().timestamp_millis(), "authorizationEpoch": refreshed.authorization_epoch}));
+        pend(
+            adapter,
+            serde_json::json!({"state":"state-b", "ts":chrono::Utc::now().timestamp_millis(), "authorizationEpoch": refreshed.authorization_epoch}),
+        );
         let changed = lark_user_auth(LarkUserAuthInput::Authorize {
             adapter_id: adapter.into(),
             principal: PERSON.into(),
@@ -898,8 +916,11 @@ mod tests {
     fn pending_authorization_cannot_adopt_an_epoch_created_after_revocation() {
         let adapter = "lark-revoked-pending";
         let first = lark_fixture(adapter);
-        pend(adapter, serde_json::json!({"state":"old-state", "ts":chrono::Utc::now().timestamp_millis(),
-                "authorizationEpoch": first.authorization_epoch}));
+        pend(
+            adapter,
+            serde_json::json!({"state":"old-state", "ts":chrono::Utc::now().timestamp_millis(),
+                "authorizationEpoch": first.authorization_epoch}),
+        );
         delete(adapter, &n("user_token")).unwrap();
         let revoked = lark_user_auth(LarkUserAuthInput::Snapshot {
             adapter_id: adapter.into(),
@@ -953,10 +974,13 @@ mod tests {
             let adapter_name = format!("lark-refresh-aba-{delete_first}-{legacy}");
             let adapter = adapter_name.as_str();
             let first = lark_fixture(adapter);
-            pend(adapter, serde_json::json!({
+            pend(
+                adapter,
+                serde_json::json!({
                     "state": "connect", "ts": chrono::Utc::now().timestamp_millis(),
                     "authorizationEpoch": first.authorization_epoch,
-                }));
+                }),
+            );
             let connected = lark_user_auth(LarkUserAuthInput::Authorize {
                 adapter_id: adapter.into(),
                 principal: PERSON.into(),
@@ -968,21 +992,30 @@ mod tests {
                 scopes: Some("search:docs:read".into()),
             })
             .unwrap();
-            pend(adapter, serde_json::json!({
+            pend(
+                adapter,
+                serde_json::json!({
                     "state": "before-aba", "ts": chrono::Utc::now().timestamp_millis(),
                     "authorizationEpoch": connected.authorization_epoch,
-                }));
+                }),
+            );
             if legacy {
                 // Emulate the captured pre-repair persisted state: markerless
                 // metadata and an index without the refresh-token dependency.
                 let epoch_key = account_key(adapter, &n("user_authorization_epoch"));
-                let mut metadata: serde_json::Value =
-                    serde_json::from_str(&get(adapter, &n("user_authorization_epoch")).unwrap().unwrap()).unwrap();
+                let mut metadata: serde_json::Value = serde_json::from_str(
+                    &get(adapter, &n("user_authorization_epoch"))
+                        .unwrap()
+                        .unwrap(),
+                )
+                .unwrap();
                 metadata.as_object_mut().unwrap().remove("version");
                 secret_store::set(SERVICE, &epoch_key, &metadata.to_string()).unwrap();
                 let index_service = "com.cognia.host-secret-index/v1";
-                let index_account =
-                    format!("connector/{}", account_key(adapter, &n("user_refresh_token")));
+                let index_account = format!(
+                    "connector/{}",
+                    account_key(adapter, &n("user_refresh_token"))
+                );
                 let mut index: serde_json::Value = serde_json::from_str(
                     &secret_store::get(index_service, &index_account)
                         .unwrap()
@@ -1104,7 +1137,10 @@ mod tests {
         for credential in [&n("user_token"), &n("user_refresh_token")] {
             for delete_first in [false, true] {
                 for direct_host in [false, true] {
-                    let adapter = format!("lark-partial-{}-{delete_first}-{direct_host}", &credential[..10]);
+                    let adapter = format!(
+                        "lark-partial-{}-{delete_first}-{direct_host}",
+                        &credential[..10]
+                    );
                     let first = lark_fixture(&adapter);
                     lark_user_auth(LarkUserAuthInput::Refresh {
                         adapter_id: adapter.clone(),

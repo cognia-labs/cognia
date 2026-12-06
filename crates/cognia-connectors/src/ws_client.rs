@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::{client_async_tls, tungstenite::Message};
 use uuid::Uuid;
 
@@ -374,8 +374,8 @@ mod tests {
     async fn open_ws_preserves_event_topics_and_payload_shapes() {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::{
+            protocol::{frame::coding::CloseCode, CloseFrame},
             Message,
-            protocol::{CloseFrame, frame::coding::CloseCode},
         };
 
         proxy_config::apply_current(Default::default()).unwrap();
@@ -486,8 +486,8 @@ mod tests {
 
     #[test]
     fn close_event_payload_carries_code_and_reason() {
-        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
         use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
         let frame = CloseFrame {
             code: CloseCode::Normal,

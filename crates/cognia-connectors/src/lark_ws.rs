@@ -276,10 +276,7 @@ impl Reassembler {
 
         let (prev_len, entry_bytes) = {
             let entry = self.parts.get(msg_id).unwrap();
-            (
-                entry.chunks[seq].as_ref().map_or(0, Vec::len),
-                entry.bytes,
-            )
+            (entry.chunks[seq].as_ref().map_or(0, Vec::len), entry.bytes)
         };
         let next_msg_bytes = entry_bytes
             .saturating_sub(prev_len)
@@ -1236,7 +1233,14 @@ mod tests {
             payload: br#"{"event":"timeout"}"#.to_vec(),
             ..Default::default()
         };
-        handle_frame(&emitter, "handle-nack", timeout_frame, &mut reassembler, &tx).await;
+        handle_frame(
+            &emitter,
+            "handle-nack",
+            timeout_frame,
+            &mut reassembler,
+            &tx,
+        )
+        .await;
         let ack = receive_ack(&mut rx).await;
         assert_eq!(ack.seqid, 22);
         assert_eq!(
@@ -1457,7 +1461,12 @@ mod tests {
         let mut r = Reassembler::default();
         assert!(r.combine("", 0, 2, b"a".to_vec()).is_err());
         assert!(r
-            .combine("too-many-chunks", 0, MAX_REASSEMBLY_CHUNKS + 1, b"a".to_vec())
+            .combine(
+                "too-many-chunks",
+                0,
+                MAX_REASSEMBLY_CHUNKS + 1,
+                b"a".to_vec()
+            )
             .is_err());
         assert!(r.combine("bad-seq", 2, 2, b"a".to_vec()).is_err());
         // Single message exceeding MAX_DECOMPRESSED_BYTES is rejected and evicted.

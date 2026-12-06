@@ -259,7 +259,10 @@ mod tests {
         let (ok_id, ok_rx) = register();
         let response = serde_json::json!({"toast": {"type": "success", "content": "Done"}});
         assert!(respond(&ok_id, response.clone()));
-        assert_eq!(ok_rx.receive_callback().await, CallbackReply::Response(response));
+        assert_eq!(
+            ok_rx.receive_callback().await,
+            CallbackReply::Response(response)
+        );
 
         let (retry_id, retry_rx) = register();
         assert!(respond(

@@ -338,10 +338,7 @@ pub async fn connectors_webhook_inbound_claim(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn connectors_webhook_inbound_ack(
-    adapter_id: String,
-    id: String,
-) -> Result<(), String> {
+pub async fn connectors_webhook_inbound_ack(adapter_id: String, id: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || super::webhook_ingress::acknowledge(&adapter_id, &id))
         .await
         .map_err(|_| "webhook ingress task failed".to_string())?
