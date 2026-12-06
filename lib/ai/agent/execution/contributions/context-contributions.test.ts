@@ -9,6 +9,11 @@ import {
   CONTEXT_SLOTS,
   collectContextContributions,
 } from "./context-contributions"
+import { timeDispatchSegment } from "@/lib/perf/app-timing"
+
+jest.mock("@/lib/perf/app-timing", () => ({
+  timeDispatchSegment: jest.fn((_segment: string, step: () => Promise<unknown>) => step()),
+}))
 
 const ctx: ContextTurnContext = {
   session: null,
@@ -61,6 +66,19 @@ describe("placement", () => {
     expect(CONTEXT_SLOTS).toEqual(["project-goal", "memory", "continuity", "retrieval"])
   })
 
+  it("times each contribution as its own dispatch segment", async () => {
+    jest.mocked(timeDispatchSegment).mockClear()
+    await collectContextContributions(ctx, { cacheOptimization: true }, [
+      entry("alpha", [section("status", "alpha status")]),
+      entry("beta", [section("search", "beta retrieved", { slot: "retrieval" })]),
+    ])
+    expect(
+      jest
+        .mocked(timeDispatchSegment)
+        .mock.calls.map(([segment]) => segment)
+        .sort()
+    ).toEqual(["context:alpha.status", "context:beta.search"])
+  })
 
   it("puts turn sections in the tail by slot order, slot-less last, and module id within one", async () => {
     const entries = [

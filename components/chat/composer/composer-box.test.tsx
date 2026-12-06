@@ -10,6 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { followUpChoiceOf } from "@/lib/chat/follow-up-intent"
 import { ComposerBox, composerNoticeVars, type ComposerBoxProps } from "./composer-box"
 import { resolveComposerSkin, type ComposerSkinId } from "@/lib/chat/composer-skin"
+import { markComposerReady } from "@/lib/perf/app-timing"
 
 // The box is presentational, but its children are not: the attach menus, the
 // char counter and the overlays all reach for the prompt-input controller or a
@@ -60,6 +61,7 @@ jest.mock("./drag-overlay", () => ({
     visible ? <div data-testid="drag-overlay" /> : null,
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+jest.mock("@/lib/perf/app-timing", () => ({ markComposerReady: jest.fn() }))
 
 function props(overrides: Partial<ComposerBoxProps> = {}): ComposerBoxProps {
   return {
@@ -127,6 +129,15 @@ function render(ui: ReactElement) {
 function box() {
   return document.querySelector("[data-composer-layout]") as HTMLElement
 }
+
+it("marks the composer ready only once it can take input", () => {
+  const ready = jest.mocked(markComposerReady)
+  ready.mockClear()
+  const { rerender } = render(<ComposerBox {...props({ disabled: true })} />)
+  expect(ready).not.toHaveBeenCalled()
+  rerender(<ComposerBox {...props({ disabled: false })} />)
+  expect(ready).toHaveBeenCalledTimes(1)
+})
 
 it("renders the Resume action with its accessible label and dispatches the continuation", async () => {
   const input = props({

@@ -17,6 +17,7 @@ import {
   getHistoryPreview,
   setHistoryPreview,
 } from "@/lib/chat/history-preview"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { shareUnchangedMessages } from "@/lib/chat/share-unchanged-messages"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import {
@@ -503,6 +504,7 @@ export function useSessions({
         if (useChatStore.getState().activeSessionId === sessionId) setMessages(shared)
         else useChatStore.getState().setSessionMessages(sessionId, shared)
         clearHistoryPreview(sessionId)
+        chatSwitchPerformance.markFull(sessionId)
       }
       const liveMessagesChanged = () =>
         useChatStore.getState().sessions[sessionId]?.messages !== hydrationBase
@@ -538,6 +540,7 @@ export function useSessions({
               total,
               activeBranchByGroup: session?.activeBranchByGroup ?? {},
             })
+            chatSwitchPerformance.markTail(sessionId)
           })
           .catch((error: unknown) => {
             // The preview is an optimisation; the full read still decides.

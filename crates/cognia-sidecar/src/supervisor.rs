@@ -447,6 +447,11 @@ struct Inner {
     /// What the live child was handed for `run_code`, stamped with its
     /// generation. Set and cleared together with `child`.
     code_sandbox: Option<crate::code_sandbox::CodeSandboxCapability>,
+    /// When the spawn that produced the live child began, until it announces
+    /// ready. Taken by [`SidecarState::note_ready`], which logs the spawn →
+    /// ready time (ADR-0268 §14: the start-up budget's sidecar leg; the
+    /// replay harness reads it from the native log).
+    spawn_started: Option<Instant>,
 }
 
 impl SidecarState {
@@ -941,9 +946,23 @@ impl SidecarState {
     /// Mark the sidecar ready and reset the crash-loop counter. Called when the
     /// reader observes `{"type":"ready"}`.
     async fn note_ready(&self) {
+        self.note_ready_at(Instant::now()).await;
+    }
+
+    /// Returns the spawn → ready time the first time a child announces
+    /// ready, `None` for any later ready frame from the same child.
+    async fn note_ready_at(&self, now: Instant) -> Option<Duration> {
         let mut guard = self.inner.lock().await;
         guard.ready = true;
         guard.backoff.reset();
+        let latency = guard
+            .spawn_started
+            .take()
+            .map(|started| now.saturating_duration_since(started));
+        if let Some(latency) = latency {
+            log::info!("sidecar ready {} ms after spawn", latency.as_millis());
+        }
+        latency
     }
 
     /// Single sink for everything that must happen when the sidecar exits
@@ -1072,6 +1091,7 @@ async fn spawn_with_runtime(
     if state.inner.lock().await.child.is_some() {
         return Ok(());
     }
+    let spawn_started = Instant::now();
 
     // Recovery is holding the sidecar back — either its restart budget ran out
     // or the operator chose "keep off" in the diagnostics shell. Both are
@@ -1290,6 +1310,7 @@ async fn spawn_with_runtime(
         ));
         guard.code_sandbox = Some(code_sandbox.with_generation(my_epoch));
         guard.ready = false;
+        guard.spawn_started = Some(spawn_started);
     }
     // Telemetry goes down stdin before anything else can: `spawn_lock` is still
     // held, so no send reaches this child ahead of its trace configuration. A
@@ -1785,6 +1806,29 @@ pub async fn retire_idle_sidecar_for_proxy(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn ready_measures_the_spawn_to_ready_time_once() {
+        let state = SidecarState::new();
+        let started = Instant::now();
+        // A ready frame with no spawn on record measures nothing.
+        assert_eq!(state.note_ready_at(started).await, None);
+        state.inner.lock().await.spawn_started = Some(started);
+        assert_eq!(
+            state
+                .note_ready_at(started + Duration::from_millis(420))
+                .await,
+            Some(Duration::from_millis(420))
+        );
+        assert!(state.is_ready().await);
+        // A second ready frame from the same child measures nothing new.
+        assert_eq!(
+            state
+                .note_ready_at(started + Duration::from_millis(900))
+                .await,
+            None
+        );
+    }
 
     #[test]
     fn a_trust_check_needs_string_roots() {

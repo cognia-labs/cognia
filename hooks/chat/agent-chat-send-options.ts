@@ -8,6 +8,7 @@ import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import type { AgentPlan } from "@/types/agent/plan"
 import { resolveSendOptions } from "@/lib/claude/build-options"
+import { startDispatchSegment, timeDispatchSegment } from "@/lib/perf/app-timing"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import { useGitStore } from "@/stores/git/git-store"
 import { primaryRootOf } from "@/lib/workspace/roots"
@@ -176,7 +177,7 @@ export async function prepareTranscriptRuntimeSend(
   }
   let session = await getSession(sessionId)
   assertDatabaseCurrent()
-  const canonical = await listMessages(sessionId)
+  const canonical = await timeDispatchSegment("history-read", () => listMessages(sessionId))
   assertDatabaseCurrent()
   const personalHistory = await preparePersonalHistory(
     sessionId,
@@ -843,6 +844,7 @@ export async function buildSendOptions(
     }
   }
 
+  const endResolveTiming = startDispatchSegment("resolve-send-options")
   return resolveSendOptions({
     // Only a turn typed in this chat pane can answer a built-in skill's
     // approval dialog; see `dispatch.interactive`.
@@ -959,5 +961,5 @@ export async function buildSendOptions(
     // same value the send path dispatches on; every other turn reads the
     // session's lane from the store, which is what the send path takes too.
     ...(externalRuntimeId ? { externalRuntimeId } : {}),
-  })
+  }).finally(endResolveTiming)
 }

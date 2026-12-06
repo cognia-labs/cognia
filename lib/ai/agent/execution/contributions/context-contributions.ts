@@ -34,6 +34,7 @@
  * `lib/ai/agent/execution/contributions/context-session-state.ts`.
  */
 
+import { timeDispatchSegment } from "@/lib/perf/app-timing"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { loggers } from "@cognia/logging"
 import { MODULE_CONTEXT_CONTRIBUTIONS } from "@/lib/modules/generated/context"
@@ -271,10 +272,14 @@ export async function collectContextContributions(
   const start = ({ key, contribution }: LoadedContribution): Promise<ContextSection | null> => {
     const known = running.get(key)
     if (known) return known
+    // Each contribution is a dispatch segment of its own: the slowest one
+    // sets when the send can leave (ADR-0268 §14).
     const run = (prior: unknown) =>
-      withDeadline(
-        () => contribution.produce(prior === undefined ? turnCtx : { ...turnCtx, prior }),
-        deadlineOf(contribution, deadlineMs)
+      timeDispatchSegment(`context:${key}`, () =>
+        withDeadline(
+          () => contribution.produce(prior === undefined ? turnCtx : { ...turnCtx, prior }),
+          deadlineOf(contribution, deadlineMs)
+        )
       )
     let pending: Promise<ContextSection | null>
     if (contribution.after === undefined) pending = run(undefined)

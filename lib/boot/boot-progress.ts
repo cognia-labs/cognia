@@ -34,6 +34,8 @@
  * the screen can hide the milestones that came before it.
  */
 
+import { APP_TIMING_MEASURES, measureEpochSpan } from "@/lib/perf/app-timing"
+
 export const BOOT_MILESTONES = ["accounts", "preferences", "interface", "workspace"] as const
 
 export type BootMilestone = (typeof BOOT_MILESTONES)[number]
@@ -206,6 +208,9 @@ export function beginBootMilestone(milestone: BootMilestone, now: number = Date.
       // A step we are past. Keep a measured record; anything still pending or
       // still active (an owner that never unmounted cleanly) is closed now.
       if (record.status === "done") continue
+      if (record.status === "active" && record.startedAt !== null) {
+        measureBootMilestone(other, record.startedAt, now)
+      }
       base[other] =
         record.status === "active"
           ? {
@@ -246,6 +251,7 @@ export function beginBootMilestone(milestone: BootMilestone, now: number = Date.
 export function endBootMilestone(milestone: BootMilestone, now: number = Date.now()): void {
   if (snapshot.active !== milestone) return
   const record = snapshot.milestones[milestone]
+  if (record.startedAt !== null) measureBootMilestone(milestone, record.startedAt, now)
   publish({
     ...snapshot,
     active: null,
@@ -260,6 +266,15 @@ export function endBootMilestone(milestone: BootMilestone, now: number = Date.no
       },
     },
   })
+}
+
+/**
+ * Each milestone's time on screen is also a `boot:<milestone>` measure
+ * (ADR-0268 §14), so the boot budget is read from the performance timeline
+ * by DevTools and the replay harness alike.
+ */
+function measureBootMilestone(milestone: BootMilestone, startedAt: number, endedAt: number): void {
+  measureEpochSpan(APP_TIMING_MEASURES.bootMilestone(milestone), startedAt, endedAt)
 }
 
 /** Called once a loader has started the entrance animation for this page load. */

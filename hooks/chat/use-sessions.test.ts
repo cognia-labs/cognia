@@ -13,6 +13,11 @@ import {
   waitForFullHistory,
 } from "@/lib/chat/history-preview"
 import { clearPaneRowCache } from "@/lib/chat/pane-row-cache"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
+
+jest.mock("@/lib/perf/chat-switch-performance", () => ({
+  chatSwitchPerformance: { begin: jest.fn(), markTail: jest.fn(), markFull: jest.fn() },
+}))
 
 const liveQueryMock = jest.fn()
 let mockRealLiveQuery = false
@@ -558,6 +563,8 @@ describe("useSessions", () => {
     renderHook(() => useSessions())
     await waitFor(() => expect(chatStoreState.setMessages).toHaveBeenCalledWith([{ id: "m1" }]))
     expect(chatStoreState.hydrateSessionActiveBranches).toHaveBeenCalledWith("s1", {})
+    // The switch clock stops when the full history reaches the store.
+    expect(chatSwitchPerformance.markFull).toHaveBeenCalledWith("s1")
   })
 
   it("shows the newest messages of a long conversation until its full history lands", async () => {
@@ -582,6 +589,7 @@ describe("useSessions", () => {
       activeBranchByGroup: { g: "t2" },
     })
     expect(chatStoreState.setMessages).not.toHaveBeenCalled()
+    expect(chatSwitchPerformance.markTail).toHaveBeenCalledWith("s1")
     // A write waits for the full history while the preview is up.
     let written = false
     const write = waitForFullHistory("s1").then(() => (written = true))

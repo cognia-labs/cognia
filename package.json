@@ -30,6 +30,8 @@
     "storybook:quality": "pnpm run storybook:quality:build && pnpm run storybook:test",
     "playground": "node scripts/dev/playground/cli.mjs",
     "playground:test": "node --test scripts/dev/playground/*.test.mjs",
+    "bench:coding-replay": "node scripts/bench/coding-replay/run.mjs",
+    "bench:coding-replay:test": "node --test scripts/bench/coding-replay/lib.test.mjs",
     "playground:e2e": "playwright test --config playwright.playground.config.ts",
     "// 02 \u2500\u2500\u2500 Build & generated assets \u2500\u2500\u2500": "",
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=16384 node scripts/build/with-plugin-artifacts.mjs -- next build --webpack",

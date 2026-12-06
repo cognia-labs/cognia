@@ -1,3 +1,4 @@
+import { timeDispatchSegment } from "@/lib/perf/app-timing"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import {
   preparePersonalHistory,
@@ -4188,7 +4189,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         import("@/lib/tauri"),
       ])
       if (isTauri()) {
-        const settings = await desktop.settingsGet()
+        const settings = await timeDispatchSegment("settings-get", () => desktop.settingsGet())
         computerUseGateTier = settings.perSurface?.computerUse?.tier
       }
     } catch {

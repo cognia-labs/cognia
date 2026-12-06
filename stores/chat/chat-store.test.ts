@@ -42,6 +42,11 @@ import {
   getExecutionBroker,
 } from "@/lib/execution/broker"
 import type { ExecutionLease } from "@/lib/execution/types"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
+
+jest.mock("@/lib/perf/chat-switch-performance", () => ({
+  chatSwitchPerformance: { begin: jest.fn(), markTail: jest.fn(), markFull: jest.fn() },
+}))
 
 it("barrel re-exports useChatStore", () => {
   expect(barrel.useChatStore).toBe(useChatStore)
@@ -202,6 +207,21 @@ describe("useChatStore", () => {
   })
 
   describe("setActiveSession", () => {
+    it("starts the switch clock as a first open or a reopen, and not for a re-focus", () => {
+      const begin = jest.mocked(chatSwitchPerformance.begin)
+      begin.mockClear()
+      const { result } = renderHook(() => useChatStore())
+      act(() => result.current.setActiveSession("switch-a"))
+      act(() => result.current.setActiveSession("switch-b"))
+      act(() => result.current.setActiveSession("switch-a"))
+      act(() => result.current.setActiveSession("switch-a"))
+      expect(begin.mock.calls).toEqual([
+        ["switch-a", "first-open"],
+        ["switch-b", "first-open"],
+        ["switch-a", "reopen"],
+      ])
+    })
+
     it("shows a freshly-focused conversation its own empty draft state", () => {
       const { result } = renderHook(() => useChatStore())
       act(() => {

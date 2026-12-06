@@ -17,6 +17,7 @@ import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble, PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { FollowUpIntent, SteerFallbackReason } from "@/lib/chat/steer"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
+import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { visibleThread } from "@/lib/chat/branch-visibility"
 import {
   beginComputerUsePipRun,
@@ -1112,6 +1113,11 @@ export const useChatStore = create<ChatState>((set) => ({
         return { activeSessionId: null, activeSessionEpoch, ...EMPTY_PROJECTION }
       }
       const existed = Boolean(s.sessions[id])
+      // Start the switch clock here, at the focus itself: everything after
+      // (the pane's render, the history read) is the user's wait.
+      if (id !== s.activeSessionId) {
+        chatSwitchPerformance.begin(id, existed ? "reopen" : "first-open")
+      }
       // A freshly-focused (never-opened) session seeds a loading slice so the
       // history hydration spinner shows; an already-open session keeps its
       // accumulated (possibly mid-stream) slice verbatim.

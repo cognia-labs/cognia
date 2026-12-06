@@ -653,7 +653,6 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       coalesce.persist.cancel()
     }
 
-    chatTurnPerformance.markDispatched(sessionId)
     /**
      * One event handler for both lanes.
      *
@@ -1415,6 +1414,10 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     await externalSessionWrite
     if (externalSessionWriteError) throw externalSessionWriteError
 
+    // The turn reaches the agent here, after the history, the session link
+    // and the personal-visibility checks above (perf audit UI25: marking it
+    // before them counted that preparation as response time).
+    chatTurnPerformance.markDispatched(sessionId)
     // Two executors, one contract. `executeOnRemoteHostAgent` presents
     // the same `(prompt, { onEvent }) => ExternalAgentResult | null`
     // shape over the companion plane, so everything downstream of this

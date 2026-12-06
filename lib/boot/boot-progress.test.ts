@@ -13,6 +13,12 @@ import {
   subscribeBootProgress,
   visibleBootMilestones,
 } from "./boot-progress"
+import { measureEpochSpan } from "@/lib/perf/app-timing"
+
+jest.mock("@/lib/perf/app-timing", () => ({
+  APP_TIMING_MEASURES: { bootMilestone: (milestone: string) => `boot:${milestone}` },
+  measureEpochSpan: jest.fn(),
+}))
 
 describe("boot progress timeline", () => {
   beforeEach(() => __resetBootProgressForTesting())
@@ -271,6 +277,25 @@ describe("boot progress timeline", () => {
         "interface",
         "workspace",
       ])
+    })
+  })
+
+  describe("performance measures", () => {
+    beforeEach(() => jest.mocked(measureEpochSpan).mockClear())
+
+    it("writes a boot measure for each milestone a loader held", () => {
+      beginBootMilestone("accounts", 1000)
+      beginBootMilestone("preferences", 1200)
+      endBootMilestone("preferences", 1500)
+      expect(jest.mocked(measureEpochSpan).mock.calls).toEqual([
+        ["boot:accounts", 1000, 1200],
+        ["boot:preferences", 1200, 1500],
+      ])
+    })
+
+    it("writes nothing for a milestone that was passed over without a loader", () => {
+      beginBootMilestone("workspace", 1000)
+      expect(measureEpochSpan).not.toHaveBeenCalled()
     })
   })
 })

@@ -1,5 +1,6 @@
 import type { RecoverySubsystem } from "@cognia/logging"
 import { RECOVERY_ORDER } from "@cognia/logging"
+import { APP_TIMING_MEASURES, measureSpan, perfNow } from "@/lib/perf/app-timing"
 
 /**
  * Read-only health probes for the six recovery groups (ADR-0102 §4).
@@ -178,9 +179,16 @@ export async function runRecoverySequence(
 
   for (const subsystem of RECOVERY_ORDER.slice(Math.max(0, startIndex))) {
     if (skip.has(subsystem)) continue
+    // Each probe and each checkpoint write is a `boot:` measure: the
+    // recovery gate holds the app back until the whole sequence passes, so
+    // its steps are part of every desktop start (ADR-0268 §14).
+    const probeStartedAt = perfNow()
     const result = await runProbe(probes[subsystem], PROBE_FALLBACK_REASON[subsystem])
+    const checkpointStartedAt = perfNow()
+    measureSpan(APP_TIMING_MEASURES.recoveryProbe(subsystem), probeStartedAt, checkpointStartedAt)
     steps.push({ subsystem, result })
     await onResult(subsystem, result)
+    measureSpan(APP_TIMING_MEASURES.recoveryCheckpoint(subsystem), checkpointStartedAt)
     if (!result.ok) break
   }
 

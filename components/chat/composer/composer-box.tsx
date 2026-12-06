@@ -17,6 +17,7 @@
  * notices follow the input without widening the box's prop surface.
  */
 
+import { useEffect } from "react"
 import type { ChangeEvent, ClipboardEvent, DragEvent, ReactNode, RefObject } from "react"
 import { AnimatePresence, motion, type Transition } from "motion/react"
 import {
@@ -37,6 +38,7 @@ import { toast } from "sonner"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useTouchShell } from "@/hooks/ui/use-pointer"
 import { cn } from "@/lib/utils"
+import { markComposerReady } from "@/lib/perf/app-timing"
 import type { PermissionMode } from "@/stores/chat/chat-store"
 
 import { ComposerLinkPreview } from "@/components/chat/composer/composer-link-preview"
@@ -456,6 +458,12 @@ export function ComposerBox({
     ghostOverlayRef,
     shellDiagnosticOverlayRef,
   ])
+
+  // The first composer that can take input closes the start-up budget
+  // (`app:composer-ready`, ADR-0268 §14). Idempotent per document.
+  useEffect(() => {
+    if (!disabled) markComposerReady()
+  }, [disabled])
 
   // The floating corner controls fill right-to-left from the text's trailing
   // edge: preview toggle, then the bookmark, then the wand. Each is 24px in a

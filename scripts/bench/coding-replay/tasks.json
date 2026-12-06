@@ -1,0 +1,114 @@
+{
+  "$comment": "Coding daily-driver replay set (ADR-0268, plan docs/plans/2026-12-06-coding-daily-driver.md). Each task replays a dev commit from its parent: the prompt says what a user would ask, hidden tests are the reference commit's test files overlaid after the agent finishes. Rust tasks keep their tests in the same file, so they are graded on the agent's own tests plus a scope review.",
+  "tasks": [
+    {
+      "id": "sidecar-verification-batch-stop",
+      "commit": "688c0bdb47",
+      "area": "sidecar",
+      "kind": "fix",
+      "prompt": "In the sidecar's verification_batch tool, once a batch has stopped (fail-fast or deadline), approvals that were still queued behind it keep being requested when commands run concurrently. A command whose approval was still queued when the batch stopped must not ask for approval or run; it should be reported as not executed with the batch's stop reason. Add a regression test.",
+      "scope": ["sidecar/src/tools/builtin/core-files/verification-batch.ts"],
+      "hiddenTests": ["sidecar/src/tools/builtin/core-files/verification-batch.test.ts"],
+      "verify": [
+        "node scripts/test/run-sidecar-tests.mjs sidecar/src/tools/builtin/core-files/verification-batch.test.ts"
+      ]
+    },
+    {
+      "id": "sidecar-lsp-end-ranges",
+      "commit": "c36f14f5fd",
+      "area": "sidecar",
+      "kind": "fix",
+      "prompt": "The sidecar LSP tool drops end positions. When a location spans several lines, format it as `path:line:col-endLine:endCol` (1-based); a single-line location keeps `path:line:col`. Document symbols should show their span as `(L<start>-L<end>)` when they cover more than one line, and add ` @L<n>` when the symbol's selection range starts on a different line than its range. Add tests.",
+      "scope": ["sidecar/src/tools/builtin/lsp/index.ts"],
+      "hiddenTests": ["sidecar/src/tools/builtin/lsp/index.test.ts"],
+      "verify": [
+        "node scripts/test/run-sidecar-tests.mjs sidecar/src/tools/builtin/lsp/index.test.ts"
+      ]
+    },
+    {
+      "id": "scheduler-form-zero-values",
+      "commit": "1fe51fd926",
+      "area": "frontend",
+      "kind": "fix",
+      "prompt": "Editing a scheduled task whose timeout, max retries or retry delay is saved as 0 opens the form with the default values instead, and saving writes the default back. Keep a stored zero when the edit form opens (and when it is filled from a template), and cover the open-and-save round trip with a test.",
+      "scope": ["components/scheduler/task-form.tsx"],
+      "hiddenTests": ["components/scheduler/task-form.test.tsx"],
+      "verify": ["node scripts/test/jest.mjs components/scheduler/task-form.test.tsx"]
+    },
+    {
+      "id": "prompts-effective-preview-parity",
+      "commit": "2773f7f030",
+      "area": "lib",
+      "kind": "fix",
+      "prompt": "The effective chat prompt preview in the Prompt Center doesn't match what a real turn sends: it ignores the workspace root when working out the working directory, doesn't substitute the variables in the mode text, and counts its own reads as prompt usage. Make the preview compute the prompt the way a send does, without recording usage, and report loading while a newly selected agent, mode or workspace is being composed instead of showing the previous selection's preview. Add tests.",
+      "scope": ["hooks/prompts/use-effective-chat-preview.ts"],
+      "hiddenTests": ["hooks/prompts/use-effective-chat-preview.test.ts"],
+      "verify": ["node scripts/test/jest.mjs hooks/prompts/use-effective-chat-preview.test.ts"]
+    },
+    {
+      "id": "session-import-gemini-patch",
+      "commit": "82b804b33c",
+      "area": "lib",
+      "kind": "fix",
+      "prompt": "Importing Gemini CLI 0.72 sessions loses edits: its recorder now writes `$patch` records ({ $patch: { id?, content?, toolCalls?, updates?, removeIds?, orderIds? } }) when the history is edited, and the importer treats them as session metadata. Replay them the way the Gemini loader does: ignore a patch for an unknown id, replace content, only replace the result of a tool call the message already has, delete removeIds, move orderIds behind the messages it does not name, and have a later $rewindTo use the new order. Add tests.",
+      "scope": ["lib/session-import/adapters/gemini-cli.ts"],
+      "hiddenTests": ["lib/session-import/adapters/gemini-cli.test.ts"],
+      "verify": ["node scripts/test/jest.mjs lib/session-import/adapters/gemini-cli.test.ts"]
+    },
+    {
+      "id": "eval-prompt-dependencies-scope",
+      "commit": "b429d1eb28",
+      "area": "lib",
+      "kind": "fix",
+      "prompt": "An eval project's target digest misses prompt changes the run actually applies: nested workflow node params named sortOrder or isFavorite disappear from it, an override in the active workspace is ignored while one in another workspace counts, team task edits are ignored, and an agent variant is read without its base. Only drop presentation and run-state keys at the top level, include team tasks, read agents through the overlay-aware resolver, and count account overrides plus the overrides of the workspace the run is created in (active, else Default); a workflow run counts every agent-scoped override. Add tests.",
+      "scope": ["lib/ai/eval/project-service.ts"],
+      "hiddenTests": ["lib/ai/eval/project-service.test.ts"],
+      "verify": ["node scripts/test/jest.mjs lib/ai/eval/project-service.test.ts"]
+    },
+    {
+      "id": "workspace-delete-folders",
+      "commit": "ac03edcc7c",
+      "area": "lib",
+      "kind": "fix",
+      "prompt": "Deleting a workspace together with its data leaves its conversation folders behind, still pointing at the removed workspace. Delete them in the same transaction, unfile any conversation still filed in one (stamping it as changed), and tombstone each folder so paired devices drop it the way a folder delete does. Add a test.",
+      "scope": ["lib/db/project-scope.ts"],
+      "hiddenTests": ["lib/db/project-scope.test.ts"],
+      "verify": ["node scripts/test/jest.mjs lib/db/project-scope.test.ts"]
+    },
+    {
+      "id": "canvas-attachments-untrusted",
+      "commit": "8b5ba79ac8",
+      "area": "lib",
+      "kind": "fix",
+      "prompt": "Canvas actions append attachment text to the system prompt, which gives a file's contents instruction authority. Put attachments in the user prompt instead, as labelled reference material wrapped with the existing external-content framing, ahead of the content the action applies to, and only add a short note to the system prompt about how to treat them. A request without attachments must stay unchanged. Update the tests.",
+      "scope": ["lib/ai/generation/canvas-actions.ts"],
+      "hiddenTests": [
+        "lib/ai/generation/canvas-actions.test.ts",
+        "hooks/canvas/use-canvas-actions.test.ts"
+      ],
+      "verify": [
+        "node scripts/test/jest.mjs lib/ai/generation/canvas-actions.test.ts hooks/canvas/use-canvas-actions.test.ts"
+      ]
+    },
+    {
+      "id": "rust-companion-expired-approvals",
+      "commit": "e529dad38a",
+      "area": "rust",
+      "kind": "fix",
+      "prompt": "The desktop Host's workflow_approval_list (crates/cognia-companion-rpc) still lists approvals whose expires_at has passed, so the phone shows buttons that can only fail. Only list approval and risk-gate rows whose deadline has not passed, matching what the TypeScript listPendingApprovals already does. Add tests.",
+      "scope": ["crates/cognia-companion-rpc/src/rpc/data_sync.rs"],
+      "hiddenTests": [],
+      "verify": ["cargo test -p cognia-companion-rpc --lib data_sync"]
+    },
+    {
+      "id": "rust-qq-upload-cache-scope",
+      "commit": "00ed597028",
+      "area": "rust",
+      "kind": "fix",
+      "prompt": "The QQ connector's upload cache (crates/cognia-connectors/src/qq_upload.rs) reuses cached file_info across bots and after a credential rotation. Key the cache by a fingerprint of the credential rather than the credential itself, retry transient failures of a chunk upload or of finishing a part a bounded number of times, and name the part and stage in failure messages. Add tests.",
+      "scope": ["crates/cognia-connectors/src/qq_upload.rs"],
+      "hiddenTests": [],
+      "verify": ["cargo test -p cognia-connectors --lib qq_upload"]
+    }
+  ]
+}

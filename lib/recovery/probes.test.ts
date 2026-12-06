@@ -8,6 +8,12 @@ import {
   type RecoveryProbeDeps,
   type RecoveryProbeSet,
 } from "./probes"
+import { measureSpan } from "@/lib/perf/app-timing"
+
+jest.mock("@/lib/perf/app-timing", () => {
+  const actual = jest.requireActual("@/lib/perf/app-timing")
+  return { ...actual, measureSpan: jest.fn() }
+})
 
 function healthyDeps(overrides: Partial<RecoveryProbeDeps> = {}): RecoveryProbeDeps {
   return {
@@ -228,6 +234,20 @@ describe("recovery probes", () => {
       expect(seen).toEqual([...RECOVERY_ORDER])
       expect(steps.map((step) => step.subsystem)).toEqual([...RECOVERY_ORDER])
       expect(steps.every((step) => step.result.ok)).toBe(true)
+    })
+
+    it("measures each probe and each checkpoint write it runs", async () => {
+      jest.mocked(measureSpan).mockClear()
+      const probes = createRecoveryProbes(
+        healthyDeps({ validateManifest: () => ({ valid: false }) })
+      )
+      await runRecoverySequence(probes, () => {})
+      expect(jest.mocked(measureSpan).mock.calls.map(([name]) => name)).toEqual([
+        "boot:recovery:database",
+        "boot:recovery-checkpoint:database",
+        "boot:recovery:plugins",
+        "boot:recovery-checkpoint:plugins",
+      ])
     })
 
     it("stops at the first failure instead of reporting downstream symptoms", async () => {
