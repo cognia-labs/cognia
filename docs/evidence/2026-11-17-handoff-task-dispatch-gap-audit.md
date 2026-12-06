@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-11-17
-- Updated: 2026-12-01
+- Updated: 2026-12-02
 - Related: ADR-0064, ADR-0103, ADR-0137, ADR-0217, ADR-0243, ADR-0252; [probe runner](./2026-11-17-handoff-task-dispatch-gap-audit.probes.mjs); [implementation plan](../plans/2026-11-17-agent-handoff-and-task-dispatch.md)
 - Snapshot: working tree over `d6497e0bf7`, macOS arm64; shared uncommitted changes included.
 
@@ -86,6 +86,9 @@ Basis: where it comes from + scope + date, e.g. "sidecar log 2026-10-21, macOS o
 | O24 | 已取消等待、已停止 Goal 和被重领入站任务分别可产生晚到输出或错终态。                                                                                                                   | Verified    | 2026-12-01，实有等待、Goal、入站队列的合成探针。                                                                                                                                        | O22        |
 | O25 | 跨端计划审批显示、Workflow 回执清理、永久错误和过期按钮分流有不一致。                                                                                                                  | Verified    | 2026-12-01，独立实际调用路径及 fake IndexedDB 探针。                                                                                                                                    | O23        |
 | O26 | 跨会话积压、排队静音、通知期限和发件人转接均可导致出站结果错乱。                                                                                                                       | Verified    | 2026-12-01，独立真实 runner、假时钟或模拟传输验证。                                                                                                                                     | -          |
+| G7  | 在当前 dev 上逐项复查 52 条编号问题与相邻能力缺口。                                                                                                                                    | Agreed      | 2026-12-02 用户要求复查。                                                                                                                                                               | G6         |
+| O27 | 41 条原问题获本轮本地行为证据；其余 11 条仍由当前生产调用链支持；没有确认已修的编号项。                                                                                                | Verified    | 2026-12-02，HEAD 与远端 dev 均为 ada34cfab6；48 个观察性探针及仓库原用例。                                                                                                              | G7         |
+| O28 | 最近的语音委派、账号同步租约、CLI 工具限制和 Issue 数据修复涉及相邻路径，未替代已审查问题的结算或路由入口。                                                                            | Observed    | 2026-12-02，对照提交 diff、生产调用者与定向探针。                                                                                                                                       | G7         |
 
 ## Problem frame
 
@@ -172,6 +175,8 @@ Coverage: which conditions the evidence covers (and which it does not). -->
 | V22 | R9, R10, R11, R12 | 独立复核持久审批、运行取消、入站重领、延迟队列与发件预检。                                                                                 | subagent     | 两位独立 reviewer 核对实际调用链，主轮核对 Goal、工作流节点和入站持久化。                                                                                                                        | 真实代码可达性及触发条件。                                                                                                                      | passed  |
 | V23 | R11, R12          | 隔离注入停止、确认失败、过期清理、lease 竞争、积压和 mute 并运行现有回归。                                                                 | tool         | 主轮 9 个现有套件 375 项通过，主轮 6 个观察性探针及两组各 4 个独立探针均通过。                                                                                                                   | 本地持久层、模型或平台替身。                                                                                                                    | passed  |
 | V24 | R9, R11, R12      | 在真实租户同步操作桌面和 IM、重启 Host、失联窗口及转接发件人。                                                                             | real-env     | 本轮未触发真实投递。                                                                                                                                                                             | 用户看到的状态、实际送达与恢复。                                                                                                                | planned |
+| V25 | R2, R11, R12      | 在远端同基线复跑观察性探针和关键用例，逐条核对其余生产分支。                                                                               | tool         | 48 个探针通过。41 条有当前本地行为证据，另外 11 条有生产源码证据。见 2026-12-02 复查。                                                                                                           | 隔离持久层、受控时钟和平台边界；不覆盖真实 IM 或两 Host。                                                                                       | passed  |
+| V26 | R2, R5, R7        | 定向运行相关仓库原 Jest 套件。                                                                                                             | tool         | 23 个套件，19 通过、4 失败，822 项通过、16 项失败。一个失败套件在模块初始化退出。                                                                                                                | 已有失败；真实平台验收见 V24。                                                                                                                  | failed  |
 
 ## Decisions
 
@@ -193,6 +198,7 @@ Reversal trigger: the new evidence that would reopen this decision. -->
 | D8  | 2026-12-01 | 将单次审批、稳定控制引用和 Host 回执对账加入试点验收，保留现成 Issue 发起与执行入口。                                                                                                                                                      | diagnose | G4, O19, O20, O21                                     | 当前运行或相关源码变动推翻相应探针，或真实租户表现不同。                                        |
 | D9  | 2026-12-01 | 先把等待和晚到决策做成同一任务可查询、可重发、可拒绝的状态，再由接入能力决定采用哪种卡片或执行器。复用现有持久工作流审批作为正例。                                                                                                         | diagnose | G5, O22, O23                                          | 真实端到端证据改变故障边界或用户选择不同的长任务范围。                                          |
 | D10 | 2026-12-01 | 将已确认停止、过期、传输失败和未知结果区别落账，对任务、回执和队列结算增加同代次条件。将跨会话公平和发前重检纳入 IM 试点。                                                                                                                 | diagnose | G6, O24, O25, O26                                     | 更新后的生产路径或真实租户故障注入推翻约束。                                                    |
+| D11 | 2026-12-02 | 保留 52 条问题的开放状态与原优先级。以持久状态转换和取消、审批、投递边界作为修复验收起点。                                                                                                                                                 | diagnose | G7, O27, O28                                          | 修复提交应同时消除对应反例并通过正常路径回归。                                                  |
 
 ## Residual risks
 
@@ -212,6 +218,7 @@ percentages. Status: open | accepted | closed. "accepted" needs the user. -->
 | X8  | 跨 Host、飞书真实卡片及消息顺序效果未实机验证。                                                                                         | V17      | 本轮只用本地合成输入和受控故障。                                                                                                | 两个测试 Host 和受控租户中执行表内的故障注入验收。                                      | open   |
 | X9  | 真实 IM 的发卡过期、灰度权限、客户端晚到回调和网络故障尚未注入。                                                                        | V20      | 仅验证本地拥有的逻辑。                                                                                                          | 在受控租户跑长等待交互和状态对账矩阵。                                                  | open   |
 | X10 | 本地模拟证明正常入口的竞态条件，真实 IM 投递、Host 竞态和平台 UI 尚未验收。                                                             | V24      | 测试使用假时钟、IndexedDB 及合成客户端，部分结果基于源码。                                                                      | 在受控租户和至少两个客户端重复长等待验收旅程。                                          | open   |
+| X11 | 定向既有测试仍有 16 项失败和一次套件模块加载失败。                                                                                      | V26      | 四套件均有前轮同类失效记录，本轮原测试未改动。                                                                                  | 修复相应测试前置条件及循环依赖，结合针对性生产回归重新验证。                            | open   |
 
 ## Outcome
 
@@ -226,6 +233,7 @@ Status: pending | met | not-met | not-measurable -->
 | M4  | 对抗复查找到新问题，校正 IM 功能缺口，并给出可验证修复顺序。                         | 2026-12-01 独立复查、源码、回归和本地探针。                            | 14 项新发现，9 项有本地复现证据。                                                                                                       | met    |
 | M5  | IM 过夜与其他极端情况有可验收的产品预期和优先级。                                    | 2026-12-01，独立复核、现有回归、合成时钟和行业文档。                   | 给出时间边界、明确发现及 16 个场景的验收约定。                                                                                          | met    |
 | M6  | 对抗性复查发现新的长等待缺陷，更新持久审批与取消边界。                               | 2026-12-01 仓内定向回归、隔离探针及独立复核。                          | 13 项新发现，12 项有本地复现，覆盖取消、审批、入站恢复与出站。                                                                          | met    |
+| M7  | 当前基线逐项标明旧问题的证据与状态。                                                 | 2026-12-02 同基线探针复跑、原套件及源码核对。                          | 52 条均有复查记录，暂无确认修复。                                                                                                       | met    |
 
 ## 审计结论
 
@@ -762,3 +770,33 @@ Workflow 的持久回执确实能跨重启，在正常恢复时单次启动。L0
 - 主轮 9 个既有 Jest 套件、375 项通过。4 个隔离套件中 6 个观察性探针通过，覆盖 L01–L04，包括同一缺陷的两个交错。
 - 独立复核分别用真实审批/清理代码和真实出站 runner，配合 fake IndexedDB、受控模型或平台替身。两组各 4 个探针复现 L05–L11、L13。总计 13 项新增发现，12 项有本地复现，L12 由源码确认。尚未执行真实 IM 发送、实机关停和双客户端业务演练。
 - 主轮夹具位于 `.cache/im-long-wait-adversarial-2026-12-01/`，复跑用 `pnpm test --config .cache/im-long-wait-adversarial-2026-12-01/jest.config.ts --runInBand -t 'IM wait stress'`。按用户选择交付本轮本地结果。
+
+## 2026-12-02 编号问题状态复查
+
+> 做一次复查
+
+审查基线为 `dev@ada34cfab67f220e0c2ab06729e7da4b3c670fbb`，`git ls-remote` 核对远端 `refs/heads/dev` 返回同一提交。保留共享工作区的其他工作。对照前轮基线与当前生产入口，复跑保留的诊断夹具，并在忽略的缓存中补跑真实出站 runner、Room 补投与 IndexedDB 的故障场景。
+
+**52 条编号问题均保留。41 条有本轮本地行为证据，11 条由当前源码确认，0 条确认修复。** 本地行为证据包括原反例、定向故障探针和仓库中断言现状的既有用例。同一编号包含多条影响时，探针只证明实际覆盖的边界，其他影响沿用源码或待验收标记。
+
+| 原编号        | 本轮有本地行为证据                                                                | 本轮源码确认                             |
+| ------------- | --------------------------------------------------------------------------------- | ---------------------------------------- |
+| F01–F10       | F01–F10（10 条）。A2A 证据在映射、收集和外部 child 的调用边界。                   | —                                        |
+| D12-01–D12-06 | D12-01、D12-04（2 条）。                                                          | D12-02、D12-03、D12-05、D12-06（4 条）。 |
+| A01–A14       | A01–A08、A12（9 条）。启动和回调探针覆盖到各自执行边界。                          | A09–A11、A13、A14（5 条）。              |
+| W01–W09       | W01–W05、W07–W09（8 条）。其中 W02、W07、W08 由仓库原用例确认。                   | W06（1 条）。                            |
+| L01–L13       | L01–L11、L13（12 条）。L11 的撤销或订阅变更影响、L13 的其他静默类型仍为源码边界。 | L12（1 条）。                            |
+
+### 近期变更的影响
+
+- `0db7dc1189` 新增账号同步执行租约。查到该管理器及测试，当前 Host 派发和 Connector 入站队列仍使用各自的结算路径。A07 的旧 Host 尝试与 L04 的旧入站尝试仍分别复现。 [账号租约](../../lib/account-sync/data/leases.ts#L162) · [Host 结算](../../lib/placement/host-dispatch-runner.ts#L81) · [入站结算](../../lib/db/connector-inbound-jobs.ts#L517)
+- Live Voice 增加普通聊天流对委派父运行的挂接和取消。IM 的固定身份运行升格仍可留下空委派，IM Goal 停止后的晚到输出仍到达投递边界。 [聊天流挂接](../../lib/execution/direct-chat-run.ts#L54) · [IM 委派](../../lib/connectors/commands/delegate.ts#L69) · [Goal 晚到输出](../../lib/scheduler/executors/goal-headless-runner.ts#L463)
+- `249e1b52f6` 给 CLI 子任务增加工具取交集等限制。外部 preset 是否被实际选择、Renderer 控制归属以及外部引擎边界选项仍分别复现。 [CLI 子任务工具限制](../../cli/src/agent/subagent-runner.ts#L149) · [Renderer 控制](../../lib/ai/agent/execution/delegation/dispatch-agent-handler.ts#L61)
+- `b8b71c2680` 修了 Issue 数据层和其他链路。IM 确认仍在创建后清理按钮，并发重复创建仍复现。过期飞书审批的通用模型回退和 Workflow 启动失败后原卡标为 processed 也仍存在于当前回调处理。 [建 Issue 确认](../../lib/issues/im/callback-handler.ts#L354) · [审批卡结算](../../lib/connectors/bus.ts#L4007) · [通用回调](../../lib/connectors/bus.ts#L4693)
+- 上轮的 IM 明确发起入口、统一任务回查、通用子任务控制和桌面客户端生命周期仍作为能力缺口。已有 Voice 委派、Issue 确认和执行能力可作为不同入口的现状证据。 [IM 入口](#当前能力和入口) · [通用能力](#功能缺口与正确保留的限制) · [桌面能力](#desktop-follow-upcodex-app-与-claude-desktop)
+
+### 本轮验证
+
+- **48 个观察性探针全部通过。** 基础分发 15，IM 发起与人工交接 3，首次对抗审查 9，长等待专项 6，长等待取消与入站 6，审批终态 4，出站极端场景 4，Room 补投 1。这里的通过表示再次观察到了缺陷条件。日志、审批、出站及 Room 探针在 `.cache/im-delegation-status-2026-12-02/`。
+- **23 个仓库原套件，19 通过、4 失败。** 822 项通过、16 项失败。失败来自 SDK child-run authority（2）、Bus axis routing（11）、IM dispatch tool（3）。另有 Workflow approval handler 整套在初始化时退出，错误为 `Cannot access 'CONNECTOR_DELIVERY_DENIED_CODE' before initialization`。这些失败在早期审查中已有记录。
+- 本轮只更新审查记录。真实 IM 租户、实机休眠或重启、跨客户端并发及双 Host 断网仍待验收。
