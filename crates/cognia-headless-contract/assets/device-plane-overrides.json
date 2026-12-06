@@ -2542,6 +2542,46 @@
         "additionalProperties": false
       }
     },
+    "companion_device_promote": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "device_id"
+                ]
+              },
+              {
+                "required": [
+                  "deviceId"
+                ]
+              }
+            ]
+          }
+        ],
+        "required": [
+          "adminLease"
+        ]
+      }
+    },
     "companion_push_clear_apns": {
       "inputSchemaSource": "contract",
       "inputSchema": {
