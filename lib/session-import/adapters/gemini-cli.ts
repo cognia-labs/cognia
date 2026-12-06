@@ -653,7 +653,7 @@ export const geminiCliSessionSource: AgentSessionSourceAdapter = {
   labelKey: "gemini-cli",
   // Captured with the official recorder and independently loaded by upstream:
   // scripts/smoke/gemini-history-smoke.ts; fixture kept beside the generation gate.
-  verifiedVersion: "0.61.0",
+  verifiedVersion: "0.72.0",
   verifiedAt: "2026-10-25",
   acceptedExtensions: ACCEPTED,
 

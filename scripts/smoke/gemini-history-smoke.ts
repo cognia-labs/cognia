@@ -11,7 +11,12 @@ async function main() {
   const installedRoot = path.resolve(coreRoot)
   const installed = JSON.parse(fs.readFileSync(path.join(installedRoot, "package.json"), "utf8"))
   assert.equal(installed.name, "@google/gemini-cli-core")
-  assert.equal(installed.version, "0.61.0", "This acceptance certifies the bundled 0.61.0 release")
+  const version = geminiCliSessionSource.verifiedVersion
+  assert.equal(
+    installed.version,
+    version,
+    `This acceptance certifies the bundled ${version} release`
+  )
   const { ChatRecordingService, loadConversationRecord } = await import(
     pathToFileURL(path.join(installedRoot, "dist/src/services/chatRecordingService.js")).href
   )
@@ -27,7 +32,7 @@ async function main() {
   }
   const startedAt = new Date().toISOString()
   const seed = {
-    sessionId: "gemini-0.61.0-acceptance",
+    sessionId: `gemini-${version}-acceptance`,
     projectHash: "public-fixture",
     startTime: startedAt,
     lastUpdated: startedAt,
@@ -77,6 +82,13 @@ async function main() {
       agentId: "fixture-reader",
     },
   ])
+  // An edited history (Gemini masks or drops turns) is written as one `$patch`
+  // record: the first prompt's content is replaced and the note is removed.
+  recording.recordMessage({ id: "note", type: "user", content: [{ text: "temporary note" }] })
+  recording.updateMessagesFromHistory([
+    { id: "user-1", content: { role: "user", parts: [{ text: "Inspect the redacted fixture" }] } },
+    { id: "assistant-1", content: { role: "model", parts: [{ text: "Fixture inspected" }] } },
+  ])
   recording.recordMessage({ id: "discarded", type: "user", content: "discarded turn" })
   recording.rewindTo("discarded")
   recording.saveSummary("Public fixture inspected")
@@ -90,6 +102,23 @@ async function main() {
   assert.equal(parsed.messages.length, upstream.messages.length)
   assert.equal(parsed.messages.length, 2)
   assert.equal(parsed.summary, upstream.summary)
+  assert.ok(content.includes('"$patch"'), "the recorder wrote a $patch record")
+  const firstText = (parts: ReadonlyArray<unknown>) =>
+    (parts.find((part) => (part as { type?: string }).type === "text") as { text?: string })?.text
+  assert.equal(firstText(parsed.messages[0].parts), "Inspect the redacted fixture")
+  assert.deepEqual(
+    upstream.messages.map((message: { content?: unknown }) =>
+      Array.isArray(message.content)
+        ? message.content.map((part: { text?: string }) => part.text ?? "").join("")
+        : String(message.content ?? "")
+    ),
+    parsed.messages.map((message) =>
+      message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => (part as { text: string }).text)
+        .join("")
+    )
+  )
   const [summary] = await geminiCliSessionSource.listSessions({
     home: "",
     pickedFiles: [{ name: "session.jsonl", path: recordedPath, content }],
@@ -104,7 +133,7 @@ async function main() {
   assert.deepEqual(JSON.parse(parsed.memoryScratchpad!), upstream.memoryScratchpad)
   assert.ok(parsed.messages[1].parts.some((part) => part.type === "tool-read_file"))
   assert.ok(parsed.messages[1].parts.some((part) => part.type === "reasoning"))
-  const fixturePath = path.join(runRoot, "gemini-0.61.0-session.jsonl")
+  const fixturePath = path.join(runRoot, `gemini-${version}-session.jsonl`)
   fs.writeFileSync(fixturePath, content)
   console.log(
     JSON.stringify(
