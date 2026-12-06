@@ -24,6 +24,7 @@ pub mod host_secrets;
 pub mod keychain_access;
 pub mod keyring_secrets;
 pub mod password_kdf;
+pub mod project_secrets;
 pub mod secret_store;
 pub mod user_presence;
 
