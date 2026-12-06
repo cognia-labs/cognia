@@ -605,41 +605,15 @@ pub const SECRETS_CHANGED_EVENT: &str = "host://secrets-changed";
 /// is logged, the undeleted entries stay indexed under the device, and the
 /// next revoke sweep (or "Secrets on this host") still finds them. Suspension
 /// keeps them, because resume brings the same device back.
-fn forget_device_secrets_inner(
-    device_id: &str,
-) -> Vec<(cognia_secrets::host_secrets::HostSecretKind, String)> {
-    match cognia_secrets::host_secrets::forget_device(device_id) {
-        Ok(removed) if removed.is_empty() => Vec::new(),
-        Ok(removed) => {
-            log::info!(
-                "revoked device {device_id}: removed {} host secret(s): {}",
-                removed.len(),
-                removed
-                    .iter()
-                    .map(|(kind, name)| format!("{}/{name}", kind.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            removed
-        }
-        Err(error) => {
-            log::error!(
-                "revoked device {device_id}: its host secrets could not all be removed: {error}"
-            );
-            Vec::new()
-        }
-    }
+struct ForgottenDeviceSecrets {
+    host: Vec<(cognia_secrets::host_secrets::HostSecretKind, String)>,
+    project: Vec<String>,
+    host_failed: bool,
+    project_failed: bool,
 }
 
-pub fn forget_device_secrets(device_id: &str) {
-    let _ = forget_device_secrets_inner(device_id);
-}
-
-/// Remove a revoked/forgotten device's host secrets and notify listeners on
-/// `host://secrets-changed` so in-memory provider key overlays invalidate
-/// immediately (F29). Payload carries only metadata (kind/name), never values.
-fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str) {
-    let (removed, host_failed) = match cognia_secrets::host_secrets::forget_device(device_id) {
+fn forget_device_all_secrets(device_id: &str) -> ForgottenDeviceSecrets {
+    let (host, host_failed) = match cognia_secrets::host_secrets::forget_device(device_id) {
         Ok(removed) if removed.is_empty() => (Vec::new(), false),
         Ok(removed) => {
             log::info!(
@@ -660,26 +634,57 @@ fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str)
             (Vec::new(), true)
         }
     };
-    let (removed_project, project_failed) =
-        match cognia_secrets::project_secrets::forget_device(device_id) {
-            Ok(list) => (list, false),
-            Err(error) => {
-                log::error!(
-                    "revoked device {device_id}: its project secrets could not all be removed: {error}"
-                );
-                (Vec::new(), true)
-            }
-        };
+    let (project, project_failed) = match cognia_secrets::project_secrets::forget_device(device_id)
+    {
+        Ok(list) if list.is_empty() => (Vec::new(), false),
+        Ok(list) => {
+            log::info!(
+                "revoked device {device_id}: removed {} project secret(s): {}",
+                list.len(),
+                list.join(", ")
+            );
+            (list, false)
+        }
+        Err(error) => {
+            log::error!(
+                "revoked device {device_id}: its project secrets could not all be removed: {error}"
+            );
+            (Vec::new(), true)
+        }
+    };
+    ForgottenDeviceSecrets {
+        host,
+        project,
+        host_failed,
+        project_failed,
+    }
+}
+
+pub fn forget_device_secrets(device_id: &str) {
+    let _ = forget_device_all_secrets(device_id);
+}
+
+/// Remove a revoked/forgotten device's host and project secrets and notify
+/// listeners on `host://secrets-changed` so in-memory provider key overlays
+/// invalidate immediately (F4/F29). Payload carries only metadata (kind/name),
+/// never values.
+fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str) {
+    let outcome = forget_device_all_secrets(device_id);
     // F29: even if forget_device failed, still publish the revocation event so
     // in-memory overlays reload or fail closed instead of retaining stale keys.
-    if removed.is_empty() && removed_project.is_empty() && !host_failed && !project_failed {
+    if outcome.host.is_empty()
+        && outcome.project.is_empty()
+        && !outcome.host_failed
+        && !outcome.project_failed
+    {
         return;
     }
-    let mut entries: Vec<serde_json::Value> = removed
+    let mut entries: Vec<serde_json::Value> = outcome
+        .host
         .iter()
         .map(|(kind, name)| json!({ "kind": kind.as_str(), "name": name }))
         .collect();
-    for name in removed_project {
+    for name in outcome.project {
         entries.push(json!({ "kind": "project", "name": name }));
     }
     let payload = json!({
@@ -695,9 +700,9 @@ fn forget_device_secrets_and_notify(context: &LifecycleContext, device_id: &str)
     }
 }
 
-/// Forget the host secrets of every writer this host no longer knows as a
-/// live device: revoked, or gone from the store. Returns how many devices
-/// were swept.
+/// Forget the host and project secrets of every writer this host no longer
+/// knows as a live device: revoked, or gone from the store. Returns how many
+/// devices were swept.
 ///
 /// [`apply`] already does this for a revoke it performs. The sweep is for a
 /// revocation another process made: `cognia-server devices revoke-device` run
@@ -708,13 +713,19 @@ pub fn sweep_revoked_device_secrets(tenant_id: &str) -> usize {
     let Some(store) = security_store() else {
         return 0;
     };
-    let writers = match cognia_secrets::host_secrets::writer_device_ids() {
+    let mut writers = match cognia_secrets::host_secrets::writer_device_ids() {
         Ok(writers) => writers,
         Err(error) => {
-            log::warn!("host secret sweep: index unreadable: {error}");
-            return 0;
+            log::warn!("host secret sweep: host index unreadable: {error}");
+            std::collections::BTreeSet::new()
         }
     };
+    match cognia_secrets::project_secrets::writer_device_ids() {
+        Ok(project_writers) => writers.extend(project_writers),
+        Err(error) => {
+            log::warn!("host secret sweep: project index unreadable: {error}");
+        }
+    }
     let mut swept = 0;
     for device_id in writers {
         match store.device_state(tenant_id, &device_id) {
@@ -1867,5 +1878,56 @@ mod tests {
             saw_bus_secrets_changed,
             "event bus must receive host://secrets-changed"
         );
+    }
+
+    #[test]
+    fn forget_device_secrets_removes_project_secrets_alongside_host_secrets() {
+        let _scope = store_scope();
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        let writer = cognia_secrets::host_secrets::SecretWriter {
+            device_id: "phone-offline-rev".into(),
+            label: Some("Phone".into()),
+        };
+        cognia_secrets::host_secrets::set(
+            cognia_secrets::host_secrets::HostSecretKind::Provider,
+            "openai-offline-rev",
+            "sk-offline-rev",
+            Some(writer.clone()),
+            100,
+        )
+        .expect("seed host secret");
+        cognia_secrets::project_secrets::set(
+            "proj_offline_rev",
+            "proj-secret-val",
+            Some(workspace.path()),
+            Some(writer),
+            100,
+        )
+        .expect("seed project secret");
+
+        assert!(cognia_secrets::project_secrets::writer_device_ids()
+            .expect("project writers")
+            .contains("phone-offline-rev"));
+
+        forget_device_secrets("phone-offline-rev");
+
+        assert!(cognia_secrets::host_secrets::get(
+            cognia_secrets::host_secrets::HostSecretKind::Provider,
+            "openai-offline-rev",
+        )
+        .expect("get host secret")
+        .is_none());
+        assert_eq!(
+            cognia_secrets::project_secrets::resolve_for_workspace(
+                workspace.path(),
+                "proj_offline_rev",
+            )
+            .unwrap_err()
+            .code(),
+            "missing"
+        );
+        assert!(!cognia_secrets::project_secrets::writer_device_ids()
+            .expect("project writers after forget")
+            .contains("phone-offline-rev"));
     }
 }

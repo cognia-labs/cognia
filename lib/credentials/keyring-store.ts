@@ -175,16 +175,15 @@ interface ActiveAccountModule {
 
 let activeAccountMod: ActiveAccountModule | null = null
 let activeAccountModPromise: Promise<ActiveAccountModule | null> | null = null
-let accountScopeSubscribed = false
+let unsubscribeAccountScope: (() => void) | null = null
 
 function loadActiveAccountModule(): Promise<ActiveAccountModule | null> {
   if (activeAccountMod) return Promise.resolve(activeAccountMod)
   activeAccountModPromise ??= import("@/lib/accounts/active-account-id")
     .then((mod) => {
       activeAccountMod = mod
-      if (!accountScopeSubscribed) {
-        accountScopeSubscribed = true
-        mod.subscribeAccountScopeChanged(() => {
+      if (!unsubscribeAccountScope) {
+        unsubscribeAccountScope = mod.subscribeAccountScopeChanged(() => {
           const current = mod.getActiveAccountId()
           if (lastObservedAccountId !== null && lastObservedAccountId !== current) {
             purgeOtherAccountFallbacks(current)
@@ -201,13 +200,6 @@ function loadActiveAccountModule(): Promise<ActiveAccountModule | null> {
 async function currentAccountId(): Promise<string> {
   const mod = await loadActiveAccountModule()
   const id = mod?.getActiveAccountId() ?? process.env.COGNIA_LOCAL_ACCOUNT_ID ?? "local_acct_a"
-  lastObservedAccountId = id
-  return id
-}
-
-function currentAccountIdSync(): string {
-  const id =
-    activeAccountMod?.getActiveAccountId() ?? process.env.COGNIA_LOCAL_ACCOUNT_ID ?? "local_acct_a"
   lastObservedAccountId = id
   return id
 }
@@ -240,7 +232,11 @@ function resolveMatchingBrowserVault(accountId: string) {
  * modules cannot collide.
  */
 class BrowserVaultStore implements KeyringStore {
-  constructor(private readonly namespace: string) {}
+  constructor(private readonly namespace: string) {
+    // Warm the dynamic active-account-id loader without adding a static import
+    // cycle (`schema.ts` -> `capture-middleware` -> `keyring-store.ts`).
+    void loadActiveAccountModule()
+  }
 
   private name(keyId: string): string {
     return `keyring:${this.namespace}:${keyId}`
@@ -297,7 +293,20 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   isPersistent(): boolean {
-    return resolveMatchingBrowserVault(currentAccountIdSync()) !== null
+    const vault = getActiveBrowserVault()
+    if (!vault) return false
+    const knownAccountId =
+      activeAccountMod?.getActiveAccountId() ??
+      process.env.COGNIA_LOCAL_ACCOUNT_ID ??
+      lastObservedAccountId
+    if (knownAccountId) {
+      return resolveMatchingBrowserVault(knownAccountId) !== null
+    }
+    // Cold-start before the dynamic active-account-id loader settles: an
+    // unlocked Browser Vault is mounted in this tab, so report persistent
+    // rather than falsely comparing against a hardcoded default account id.
+    void loadActiveAccountModule()
+    return true
   }
 }
 
@@ -306,6 +315,10 @@ export function __resetKeyringStoreForTesting(): void {
   sharedSessionFallbacks.clear()
   sessionFallbackWarned = false
   lastObservedAccountId = null
+  unsubscribeAccountScope?.()
+  unsubscribeAccountScope = null
+  activeAccountMod = null
+  activeAccountModPromise = null
 }
 
 /**

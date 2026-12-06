@@ -35,8 +35,6 @@ export {
 
 /** The event the host publishes after any host secret changes. */
 export const HOST_SECRETS_CHANGED_EVENT = "host://secrets-changed"
-/** Bus event emitted when a paired device lifecycle state changes (F29). */
-export const DEVICE_LIFECYCLE_BUS_EVENT = "security://device-lifecycle"
 /** Tauri renderer event emitted when a paired device lifecycle state changes (F29). */
 export const DEVICE_LIFECYCLE_RENDERER_EVENT = "companion://device-lifecycle"
 /** The host's own command returning the sealed provider keys. */
@@ -77,20 +75,12 @@ export function defaultHostProviderKeyDeps(): HostProviderKeyDeps | null {
       },
       subscribe: async (onChange) => {
         const { transport } = await import("@/lib/tauri")
-        const stopSecrets = await transport.subscribe<unknown>(
-          HOST_SECRETS_CHANGED_EVENT,
-          (payload) => onChange(isRevocationPayload(payload) ? "revoked" : "changed")
+        // `security://device-lifecycle` is a control-plane socket-teardown topic
+        // not delivered to subscribers; revocation reaches headless subscribers
+        // on `host://secrets-changed` with `{ action: "revoked" }` (F29).
+        return transport.subscribe<unknown>(HOST_SECRETS_CHANGED_EVENT, (payload) =>
+          onChange(isRevocationPayload(payload) ? "revoked" : "changed")
         )
-        const stopLifecycle = await transport.subscribe<unknown>(
-          DEVICE_LIFECYCLE_BUS_EVENT,
-          (payload) => {
-            if (isRevocationPayload(payload)) onChange("revoked")
-          }
-        )
-        return () => {
-          stopSecrets()
-          stopLifecycle()
-        }
       },
     }
   }

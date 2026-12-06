@@ -1078,6 +1078,11 @@ test("restartReason: rotating, changing, or clearing providerCredentials forces 
     "deleted/absent credentials must not reuse previous turn credentials"
   )
   assert.equal(
+    restartReason(existing, undefined),
+    "provider credentials changed",
+    "omitted send options must not reuse retained credentials"
+  )
+  assert.equal(
     providerCredentialsDigest({ providerCredentials: { apiKey: "sk-secret" } }).includes(
       "sk-secret"
     ),

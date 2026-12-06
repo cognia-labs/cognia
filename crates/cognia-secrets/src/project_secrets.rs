@@ -431,6 +431,22 @@ pub fn forget_device(device_id: &str) -> Result<Vec<String>, ProjectSecretError>
     Ok(removed)
 }
 
+/// Every paired device id that currently owns at least one project secret on
+/// this Host, so offline revocation sweeps can purge project secrets alongside
+/// host secrets (F4/F29).
+pub fn writer_device_ids() -> Result<BTreeSet<String>, ProjectSecretError> {
+    let _guard = PROJECT_SECRETS_LOCK.lock();
+    let names = secret_store::list_accounts(PROJECT_SECRET_INDEX_SERVICE)
+        .map_err(ProjectSecretError::StoreUnavailable)?;
+    let mut writers = BTreeSet::new();
+    for name in names {
+        if let Some(writer) = read_index_record(&name)?.and_then(|record| record.set_by) {
+            writers.insert(writer.device_id);
+        }
+    }
+    Ok(writers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,8 +563,10 @@ mod tests {
         .unwrap();
         set("host_secret_f4_keep", "val-2", Some(dir.path()), None, 100).unwrap();
 
+        assert!(writer_device_ids().unwrap().contains("phone-revoked-f4"));
         let removed = forget_device("phone-revoked-f4").unwrap();
         assert_eq!(removed, vec!["dev_secret_f4_rev".to_string()]);
+        assert!(!writer_device_ids().unwrap().contains("phone-revoked-f4"));
         assert_eq!(
             resolve_for_workspace(dir.path(), "dev_secret_f4_rev")
                 .unwrap_err()

@@ -249,7 +249,6 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
   // account, changing auth headers/endpoint, or deleting a sealed key forces a
   // clean respawn instead of silently sending a new turn with stale credentials.
   if (
-    options &&
     existing.multiTurn === true &&
     providerCredentialsDigest(options) !== providerCredentialsDigest(existing.sendOptions)
   ) {

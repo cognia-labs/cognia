@@ -426,10 +426,12 @@ function LocalPreviewBody({
     applyViewport,
   ])
 
+  const [autofillNavKey, setAutofillNavKey] = useState(0)
   const go = useCallback(
     async (input: string) => {
       if (!engine) return
       const attempt = ++navigationAttemptRef.current
+      setAutofillNavKey((n) => n + 1)
       const resolved = await resolveBrowserAddress(input, "chromium")
       if (attempt !== navigationAttemptRef.current) return
       if (resolved.kind === "invalid") {
@@ -480,7 +482,10 @@ function LocalPreviewBody({
 
   const run = (work: () => Promise<unknown> | undefined, navigationUrl?: string) => {
     const attempt = navigationUrl ? ++navigationAttemptRef.current : null
-    if (navigationUrl) setNavigationFailure(null)
+    if (navigationUrl) {
+      setNavigationFailure(null)
+      setAutofillNavKey((n) => n + 1)
+    }
     void Promise.resolve(work())
       .then(() => refreshPages())
       .catch((error: unknown) => {
@@ -712,6 +717,7 @@ function LocalPreviewBody({
           sessionId={sessionId ?? undefined}
           pageId={activePage.id}
           url={activePage.url}
+          navigationKey={autofillNavKey}
         />
       )}
       {sessionId && <BrowserSavePasswordPrompt sessionId={sessionId} />}

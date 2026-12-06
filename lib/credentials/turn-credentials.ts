@@ -22,7 +22,7 @@
  *     first use; this path is for local development only.
  */
 
-import { isCapacitor, isTauri, transport } from "@/lib/tauri"
+import { isCapacitor, isTauri, localTransport, transport } from "@/lib/tauri"
 import { makeDefaultLoader } from "@/lib/capacitor/_shared"
 import {
   isMissingSecureStorageItem,
@@ -53,8 +53,13 @@ interface TurnCredentialStore {
 // ---------------------------------------------------------------------------
 
 class TauriKeyringStore implements TurnCredentialStore {
+  // F31: keep TURN credentials on this machine rather than routing them through
+  // a paired remote Host transport when desktop drives another Host.
+  private get local(): Pick<typeof transport, "call"> {
+    return localTransport ?? transport
+  }
   async save(keyId: string, value: TurnCredentialValue): Promise<void> {
-    await transport.call<void>("secret_store_set", {
+    await this.local.call<void>("secret_store_set", {
       input: {
         namespace: KEYRING_NAMESPACE,
         key: keyId,
@@ -63,7 +68,7 @@ class TauriKeyringStore implements TurnCredentialStore {
     })
   }
   async load(keyId: string): Promise<TurnCredentialValue | null> {
-    const raw = await transport.call<string | null>("secret_store_get", {
+    const raw = await this.local.call<string | null>("secret_store_get", {
       input: { namespace: KEYRING_NAMESPACE, key: keyId },
     })
     if (!raw) return null
@@ -78,7 +83,7 @@ class TauriKeyringStore implements TurnCredentialStore {
     }
   }
   async delete(keyId: string): Promise<void> {
-    await transport.call<void>("secret_store_delete", {
+    await this.local.call<void>("secret_store_delete", {
       input: { namespace: KEYRING_NAMESPACE, key: keyId },
     })
   }

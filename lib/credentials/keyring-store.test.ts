@@ -176,6 +176,29 @@ describe("createKeyringStore — encrypted Browser Vault backend", () => {
     expect(await store.load("openai")).toBeNull()
   })
 
+  it("reports isPersistent() truthfully on cold start for a non-default account whose Vault is unlocked (F11)", () => {
+    const prevEnv = process.env.COGNIA_LOCAL_ACCOUNT_ID
+    try {
+      delete process.env.COGNIA_LOCAL_ACCOUNT_ID
+      __resetKeyringStoreForTesting()
+      mockGetActiveBrowserVault.mockReturnValue({
+        localAccountId: "acct_non_default",
+        storeSecret: jest.fn(),
+        loadSecret: jest.fn(),
+        deleteSecret: jest.fn(),
+      })
+      const store = createKeyringStore("tts")
+      expect(store.isPersistent?.()).toBe(true)
+
+      // When the active account env explicitly disagrees with the mounted vault, report false.
+      process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct_other"
+      expect(store.isPersistent?.()).toBe(false)
+    } finally {
+      if (prevEnv === undefined) delete process.env.COGNIA_LOCAL_ACCOUNT_ID
+      else process.env.COGNIA_LOCAL_ACCOUNT_ID = prevEnv
+    }
+  })
+
   it("reports the memory fallback as session-only", () => {
     expect(createKeyringStore("tts").isPersistent?.()).toBe(false)
   })

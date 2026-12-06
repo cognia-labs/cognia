@@ -298,4 +298,9 @@ describe("F26/F31: sealing synced TURN credentials and enforcing expiry", () => 
     const resolved = await resolveTurnServerCredentials(sealed, 10_000)
     expect(resolved).toEqual([{ urls: "turn:live.example:3478", username: "u2", credential: "p2" }])
   })
+
+  it("uses localTransport on Tauri so desktop-driving-remote-Host keeps TURN secrets local (F31)", async () => {
+    const src = await fs.readFile(path.join(__dirname, "turn-credentials.ts"), "utf8")
+    expect(src).toContain("localTransport ?? transport")
+  })
 })

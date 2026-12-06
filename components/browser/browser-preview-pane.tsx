@@ -259,10 +259,12 @@ export function BrowserPreviewPane({
     url: committedUrl,
     navigateNonce: surfaceRequest?.nonce,
   })
+  const [autofillNavKey, setAutofillNavKey] = useState(0)
   const beginLoad = useCallback(
     (url?: string | null) => {
       setLoadingUrl(url ?? committedUrl)
       setLoadError(null)
+      setAutofillNavKey((n) => n + 1)
       startLoad()
     },
     [startLoad, committedUrl]
@@ -972,7 +974,7 @@ export function BrowserPreviewPane({
       {/* Above the reserved region, never over it: the native webview floats
           above React and would hide anything drawn on top of the page. */}
       {nativeReady && currentUrl && /^https?:/i.test(currentUrl) && (
-        <BrowserAutofillPrompt backend="embedded" url={currentUrl} />
+        <BrowserAutofillPrompt backend="embedded" url={currentUrl} navigationKey={autofillNavKey} />
       )}
 
       {/* Below the compact threshold a 320px side rail would leave the page
