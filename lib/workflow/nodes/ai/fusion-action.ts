@@ -83,7 +83,6 @@ export interface FusionNodeOutputTrace {
  * a switched-off surface is not an error, it is the existing path (D37).
  */
 const ISSUE_MESSAGE: Record<string, string> = {
-  modeDormant: "this action is not available in this release",
   workspaceRequired: "the delegate action needs a workspace to work in",
 }
 

@@ -1,5 +1,4 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import { EDITABLE_ACTION_MODES } from "@cognia/router-fusion/settings/action-catalog"
 import { EXECUTABLE_MODES } from "@/lib/router-fusion/api/run-api"
 
 import { __resetBreakerForTesting, recordFusionFault } from "./breaker"
@@ -10,15 +9,12 @@ import {
   delegateDeliveryOf,
   FUSION_ACTION_CHOICES,
   fusionWorkspaceRootOf,
-  fusionActionAvailability,
   fusionActionChoiceOf,
   fusionActionRequested,
   fusionAncestorActive,
   isFusionActionChoice,
-  isWiredFusionActionMode,
   runExplicitAgentFusionTurn,
   validateFusionActionChoice,
-  WIRED_FUSION_ACTION_MODES,
   type ExplicitFusionTurnInput,
 } from "./explicit-run"
 import type { RouterFusionHost } from "./load-engine"
@@ -75,33 +71,10 @@ describe("action choices", () => {
     expect(fusionActionRequested("direct")).toBe(true)
   })
 
-  /**
-   * Rule 7, axis 3. The authority is what this build EXECUTES, not what its
-   * action catalog lets a person edit: a mode the Run API's `EXECUTABLE_MODES`
-   * leaves out is filtered away by the router, so a picker offering it would
-   * be lying. The gate cannot import the host module, so this pin is what
-   * keeps its copy honest — when the two diverge, the constant, the picker's
-   * "Later release" label and this test move together.
-   */
-  it("pins the wired modes against the modes this build executes", () => {
-    expect([...WIRED_FUSION_ACTION_MODES]).toEqual([...EXECUTABLE_MODES])
-    // B4 shipped delegate: editable in the catalog AND executable here.
-    expect(EDITABLE_ACTION_MODES).toContain("delegate")
-    expect(isWiredFusionActionMode("delegate")).toBe(true)
-    expect(FUSION_ACTION_CHOICES).toContain("delegate")
-  })
-
-  it("has nothing dormant left to label", () => {
-    expect(fusionActionAvailability(ON).dormant).toEqual([])
-  })
-
-  it("offers nothing but auto while the surface is off", () => {
-    expect(fusionActionAvailability(OFF)).toEqual({
-      surfaceEnabled: false,
-      allowed: [],
-      dormant: [],
-    })
-    expect(fusionActionAvailability(ON).allowed).toEqual([...WIRED_FUSION_ACTION_MODES])
+  it("offers exactly the modes this build executes", () => {
+    expect(FUSION_ACTION_CHOICES.filter((choice) => choice !== "auto")).toEqual([
+      ...EXECUTABLE_MODES,
+    ])
   })
 })
 
@@ -135,13 +108,6 @@ describe("validateFusionActionChoice", () => {
     expect(
       validateFusionActionChoice({ action: "panel", settings: ON, hasWorkspace: false })
     ).toBeNull()
-  })
-
-  it("reports a mode this build cannot execute as dormant, not as a bad value", () => {
-    // There is none today, so the branch is exercised through the predicate
-    // the picker and the executor both read.
-    expect(isWiredFusionActionMode("delegate")).toBe(true)
-    expect(isWiredFusionActionMode("nonsense")).toBe(false)
   })
 })
 
@@ -188,17 +154,6 @@ describe("runExplicitAgentFusionTurn", () => {
       hasFusionAncestor: false,
       jsonSchema: null,
     })
-  })
-
-  it("refuses a mode this build cannot execute without loading the engine", async () => {
-    const loadHost = jest.fn(hostWith(async () => ANSWER))
-    const outcome = await runExplicitAgentFusionTurn(
-      // Not a mode any picker can produce; the guard exists for a stored value
-      // from a newer build, and for a mode that goes dormant again.
-      turn({ mode: "swarm" as never, loadHost })
-    )
-    expect(outcome).toMatchObject({ kind: "refused", code: "FUSION_MODE_UNAVAILABLE" })
-    expect(loadHost).not.toHaveBeenCalled()
   })
 
   it("runs delegate now that this build executes it", async () => {

@@ -126,16 +126,9 @@ export type RunRoute =
 /**
  * Profiles this host's answer verifier can produce for a Run API run.
  *
- * `code_fixture` is never offered here. It is the profile of two actions:
- * `delegate_code`, whose check is the delegate workflow's own acceptance
- * runner (the router gates it on `sandboxTier` / `acceptanceProfileAvailable`,
- * not on this list), and `cascade_code`, whose check would need a runtime
- * verifier in the answer verifier (`AnswerVerifierPorts.runtimeVerifier`).
- * No host supplies one, so `code_fixture` here could only ever come back
- * inconclusive — and offering it would let `auto` pick `cascade_code` for a
- * request it cannot accept. `cascade_code` is therefore dormant by design:
- * documented here and at `HostCapabilities.verifierProfiles`, labelled "Not
- * chosen yet" in the action catalog, and pinned by `run-route.test.ts`.
+ * `code_fixture` is never offered here: it is a delegate action's profile,
+ * checked by the delegate workflow's own acceptance runner (the router gates
+ * it on `sandboxTier` / `acceptanceProfileAvailable`, not on this list).
  */
 export function runVerifierProfiles(jsonSchema: Record<string, unknown> | null): VerifierProfile[] {
   return [

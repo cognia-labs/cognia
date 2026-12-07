@@ -27,7 +27,7 @@ import {
   type ActionLimits,
   type VerifierProfile,
 } from "../config/types"
-import type { ActionConfig, ExecutionMode } from "../contracts/schemas"
+import { EXECUTION_MODES, type ActionConfig, type ExecutionMode } from "../contracts/schemas"
 import { MoneyError, usdToMicrousd } from "../money/microusd"
 import { SELECTABLE_ROLE_PROMPT_VERSIONS } from "../prompts/roles"
 import { canonicalHash } from "../util/sha256"
@@ -37,33 +37,13 @@ import type { ActionOverride, RouterFusionSettings } from "./settings"
 export const CUSTOM_ACTION_ID_PATTERN = /^[a-z][a-z0-9_]{2,47}$/
 
 /**
- * Modes an action of the user's own may have. B4 added `delegate`: a delegate
- * action runs in a sandboxed worktree against an approved acceptance profile,
- * so the editor offers it like any other mode. A delegate action the router
- * cannot serve — no sandbox tier, no approved profile — is excluded per
- * request with `SANDBOX_UNAVAILABLE` / `ACCEPTANCE_PROFILE_MISSING`, which is a
- * capability answer rather than a catalog one.
- */
-export const EDITABLE_ACTION_MODES: readonly ExecutionMode[] = [
-  "direct",
-  "cascade",
-  "panel",
-  "delegate",
-]
-
-/**
  * The verifier profiles an edited action may pick, per mode. `code_fixture` is
  * B4's runtime verifier (`verify/code-acceptance-host.ts`): a command the
  * project declared and the user approved, run in the strongest sandbox tier
  * this device has. It is the ONLY profile a delegate action may carry, which
  * `config/compile.ts` also enforces, so the two cannot drift.
  *
- * It stays off the cascade list: `cascade_code` would need a runtime verifier
- * in the answer verifier, which no host supplies, so it is dormant by design —
- * `run-route.ts` never offers `code_fixture` to the answer verifier (see
- * `HostCapabilities.verifierProfiles`), and the catalog labels the action
- * "Not chosen yet". A delegate action's `code_fixture` is served by its own
- * acceptance runner instead.
+ * The answer verifier has no `code_fixture` check, so no other mode offers it.
  */
 export const EDITABLE_PROFILES_BY_MODE: Record<ExecutionMode, readonly VerifierProfile[]> = {
   direct: ["text_basic", "text_review", "schema_fixture"],
@@ -74,7 +54,7 @@ export const EDITABLE_PROFILES_BY_MODE: Record<ExecutionMode, readonly VerifierP
 
 export type ActionDraftIssue =
   | { field: "id"; code: "ID_INVALID" | "ID_TAKEN" }
-  | { field: "mode"; code: "MODE_NOT_EDITABLE" }
+  | { field: "mode"; code: "MODE_UNKNOWN" }
   | { field: "roles"; code: "ROLE_MISSING" | "ROLE_UNKNOWN" | "ALIAS_EMPTY"; role: string }
   | { field: "verifier_profile"; code: "PROFILE_NOT_ALLOWED" }
   | { field: "prompt_version"; code: "PROMPT_VERSION_NOT_ALLOWED" }
@@ -136,8 +116,8 @@ export function validateActionDraft(
   else if (isBuiltinActionId(action.id) || takenIds.includes(action.id)) {
     issues.push({ field: "id", code: "ID_TAKEN" })
   }
-  if (!EDITABLE_ACTION_MODES.includes(action.mode)) {
-    issues.push({ field: "mode", code: "MODE_NOT_EDITABLE" })
+  if (!(EXECUTION_MODES as readonly string[]).includes(action.mode)) {
+    issues.push({ field: "mode", code: "MODE_UNKNOWN" })
     return issues
   }
   issues.push(...roleIssues(action.mode, action.roles))

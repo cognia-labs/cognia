@@ -60,16 +60,13 @@ describe("RouterFusionActionCatalog", () => {
       "direct_baseline",
       "direct_economy",
       "cascade_schema",
-      "cascade_code",
       "panel_review",
+      "cascade_review",
     ]) {
       const row = screen.getByTestId(`router-fusion-action-${id}`)
-      expect(row).not.toHaveAttribute("data-dormant")
       expect(row).toHaveTextContent("Built-in")
     }
     const delegate = screen.getByTestId("router-fusion-action-delegate_code")
-    expect(delegate).not.toHaveAttribute("data-dormant")
-    expect(delegate).not.toHaveTextContent("Later release")
     expect(within(delegate).getByRole("switch")).toBeEnabled()
     expect(within(delegate).getByRole("switch")).toBeChecked()
     expect(screen.getByRole("button", { name: "Edit delegate_code" })).toBeEnabled()
@@ -111,31 +108,21 @@ describe("RouterFusionActionCatalog", () => {
     expect(screen.getByTestId("router-fusion-action-hash-cascade_schema").textContent).toBe(hash)
   })
 
-  it("offers only the checks a mode can run, and labels a dormant one", async () => {
+  it("offers only the checks a mode can run", async () => {
     const user = userEvent.setup()
     render(<Harness />)
-    await user.click(screen.getByRole("button", { name: "Edit cascade_code" }))
-    expect(screen.getByTestId("router-fusion-action-check-dormant-cascade_code")).toHaveTextContent(
-      "Not chosen yet"
-    )
-    expect(screen.queryByTestId("router-fusion-action-check-dormant-cascade_schema")).toBeNull()
-    const editor = screen.getByTestId("router-fusion-action-editor-cascade_code")
-    expect(editor).toHaveTextContent("Needs a runtime verifier")
+    await user.click(screen.getByRole("button", { name: "Edit cascade_schema" }))
+    const editor = screen.getByTestId("router-fusion-action-editor-cascade_schema")
     await user.click(within(editor).getByRole("combobox", { name: "Verified by" }))
-    expect(await screen.findByRole("option", { name: "Code tests" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    )
-    await user.click(screen.getByRole("option", { name: "Model review" }))
+    expect(screen.queryByRole("option", { name: "Code tests" })).toBeNull()
+    await user.click(await screen.findByRole("option", { name: "Model review" }))
     expect(store.saved.actionOverrides).toEqual({
-      cascade_code: { verifier_profile: "text_review" },
+      cascade_schema: { verifier_profile: "text_review" },
     })
     expect(editor).toHaveTextContent("A reviewer model checks the answer against the request.")
-    // With a check it can run, the router may choose it again.
-    expect(screen.queryByTestId("router-fusion-action-check-dormant-cascade_code")).toBeNull()
   })
 
-  it("opens a delegate action's editor with its code check described, not dormant", async () => {
+  it("opens a delegate action's editor with its code check described", async () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(screen.getByRole("button", { name: "Edit delegate_code" }))
@@ -146,8 +133,6 @@ describe("RouterFusionActionCatalog", () => {
       "Code tests"
     )
     expect(editor).toHaveTextContent("approved test command in a sandbox")
-    expect(editor).not.toHaveTextContent("Needs a runtime verifier")
-    expect(screen.queryByTestId("router-fusion-action-check-dormant-delegate_code")).toBeNull()
   })
 
   it("sets and clears an action's own run cap", async () => {

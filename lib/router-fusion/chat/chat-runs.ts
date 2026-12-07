@@ -25,7 +25,7 @@ import {
   type RouteDecision,
   type UsageSemantics,
 } from "@cognia/router-fusion"
-import { WIRED_ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
+import { ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
 import type {
   CallAttemptResultEvent,
   CallReserveRequestEvent,
@@ -368,12 +368,12 @@ async function recoverStaleRun(
  * stopping it moves it to `cancelling`, which this sweep then finishes.
  */
 export async function recoverStaleFusionRuns(deps: ChatRunDeps): Promise<number> {
-  const wired = new Set<string>(WIRED_ROUTER_FUSION_SURFACES)
+  const known = new Set<string>(ROUTER_FUSION_SURFACES)
   const store = await deps.store()
   const open = await store.db.fusionRuns
     .where("status")
     .anyOf("queued", "running", "cancelling")
-    .filter((run) => wired.has(run.surface))
+    .filter((run) => known.has(run.surface))
     .toArray()
   let recovered = 0
   for (const run of open) {

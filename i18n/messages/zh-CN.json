@@ -44643,7 +44643,7 @@
           "ID_INVALID": "请使用 3–48 个小写字母、数字或下划线，并以字母开头。",
           "ID_TAKEN": "已存在相同 ID 的动作。",
           "LIMIT_INVALID": "评审团只能有两名或三名成员。",
-          "MODE_NOT_EDITABLE": "此模式暂不可用。",
+          "MODE_UNKNOWN": "不存在此模式。",
           "PANEL_C_REQUIRED": "三人评审团需要设置评审团成员 C 角色。",
           "PROFILE_NOT_ALLOWED": "此模式不支持该检查方式。",
           "PROMPT_VERSION_NOT_ALLOWED": "请选择内置角色提示词或提示词中心的角色提示词。",
@@ -44653,7 +44653,6 @@
         "mode": {
           "delegate": "委派"
         },
-        "notChosen": "暂不会被选中",
         "panelSize": "评审团人数",
         "panelSizeDesc": "三名成员需要设置评审团成员 C 角色。",
         "profile": "验证方式",
@@ -44664,7 +44663,6 @@
           "text_basic": "只检查回答的格式，不验证内容。",
           "text_review": "由复核模型对照请求检查回答。"
         },
-        "profileDormant": "需要运行时验证器，将在后续版本提供；在此之前路由不会选择此动作。",
         "profileValue": {
           "code_fixture": "代码测试",
           "evidence_review": "证据审查",
@@ -44728,8 +44726,6 @@
         "restricted": "受限"
       },
       "desc": "带预算上限、计入账本的路由。默认关闭：关闭时，路由行为与之前完全一致。",
-      "laterRelease": "后续版本",
-      "laterReleaseDesc": "当前版本不可用，此开关不起作用。",
       "master": "启用 Router + Fusion",
       "masterDesc": "总开关。只有同时打开下方某个入口，路由才会发生变化。",
       "migration": {
@@ -45102,7 +45098,6 @@
       }
     },
     "errors": {
-      "modeDormant": "该动作在本版本中尚不可用。",
       "surfaceOff": "Router + Fusion 的智能体与工作流开关已关闭，此处按自动路由执行。可在「设置 → AI 连接 → 路由」中开启。",
       "workspaceRequired": "委派需要改动文件，因此所属项目必须有可工作的文件夹。"
     },
@@ -45115,8 +45110,7 @@
       "delegate": "把工作交给有界的 worker 图，在沙箱中验证其结果；需要工作区。",
       "direct": "一次经路由的模型调用，在账本上预留并结算。",
       "panel": "多个模型分别作答，由裁判比较后返回通过校验的答案。"
-    },
-    "laterRelease": "后续版本"
+    }
   },
   "runEstimate": {
     "confidence": {

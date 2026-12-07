@@ -44643,7 +44643,7 @@
           "ID_INVALID": "Use 3–48 lowercase letters, digits or underscores, starting with a letter.",
           "ID_TAKEN": "An action with this id already exists.",
           "LIMIT_INVALID": "A panel has two or three members.",
-          "MODE_NOT_EDITABLE": "This mode cannot be used yet.",
+          "MODE_UNKNOWN": "This mode does not exist.",
           "PANEL_C_REQUIRED": "A panel of three needs the Panel member C role.",
           "PROFILE_NOT_ALLOWED": "This check is not available for this mode.",
           "PROMPT_VERSION_NOT_ALLOWED": "Choose the shipped role prompts or the Prompt Center's.",
@@ -44653,7 +44653,6 @@
         "mode": {
           "delegate": "Delegate"
         },
-        "notChosen": "Not chosen yet",
         "panelSize": "Panel size",
         "panelSizeDesc": "Three members need the Panel member C role.",
         "profile": "Verified by",
@@ -44664,7 +44663,6 @@
           "text_basic": "The answer is checked for format only; its content is not verified.",
           "text_review": "A reviewer model checks the answer against the request."
         },
-        "profileDormant": "Needs a runtime verifier, which arrives in a later release; the router does not choose this action until then.",
         "profileValue": {
           "code_fixture": "Code tests",
           "evidence_review": "Evidence review",
@@ -44728,8 +44726,6 @@
         "restricted": "Restricted"
       },
       "desc": "Budget-capped, ledgered routing. Off by default: while it is off, routing works exactly as it did before.",
-      "laterRelease": "Later release",
-      "laterReleaseDesc": "Not available in this version. The switch has no effect.",
       "master": "Enable Router + Fusion",
       "masterDesc": "The master switch. Nothing is routed differently until a surface below is also on.",
       "migration": {
@@ -45102,7 +45098,6 @@
       }
     },
     "errors": {
-      "modeDormant": "This action is not available in this release.",
       "surfaceOff": "Router + Fusion is off for agents and workflows, so this runs as Auto. Turn it on in Settings → AI connections → Routing.",
       "workspaceRequired": "Delegate edits files, so it needs a project with a folder to work in."
     },
@@ -45115,8 +45110,7 @@
       "delegate": "Hand the work to a bounded worker graph that proves its result in a sandbox. Needs a workspace.",
       "direct": "One routed model call, reserved and settled on the ledger.",
       "panel": "Several models answer, a judge compares them, and the checked answer is returned."
-    },
-    "laterRelease": "Later release"
+    }
   },
   "runEstimate": {
     "confidence": {

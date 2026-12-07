@@ -64,11 +64,6 @@ import { isChatMiddlewareExecutionEnabled } from "@/lib/plugin/messaging/chat-mi
 import type { ChatMiddlewareRequest } from "@/types/plugin/plugin-chat-middleware"
 import type { PluginMessage } from "@/types/plugin/plugin"
 import { runWithExecutionLease, combineAbortSignals } from "@/lib/execution/admit"
-import {
-  fusionActionRequested,
-  runExplicitAgentFusionTurn,
-} from "@/lib/router-fusion/gate/explicit-run"
-import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import {
   assertExternalRuntimeFeatureSupport,
@@ -317,7 +312,7 @@ export async function runAndCaptureAssistantReply(
   // Admission bypass: a caller that is already governed (or a context with no
   // broker, e.g. some CLI paths) opts out via `execution.skip`.
   if (cap?.execution?.skip) {
-    return runCaptureWithFusionAction(sessionId, prompt, options, cap)
+    return runCaptureWithMiddleware(sessionId, prompt, options, cap)
   }
 
   const info = cap?.execution
@@ -342,99 +337,9 @@ export async function runAndCaptureAssistantReply(
       const effectiveCap: RunAndCaptureOptions | undefined = combined
         ? { ...cap, signal: combined.signal }
         : cap
-      const run = runCaptureWithFusionAction(sessionId, prompt, options, effectiveCap)
+      const run = runCaptureWithMiddleware(sessionId, prompt, options, effectiveCap)
       return combined ? run.finally(combined.cleanup) : run
     }
-  )
-}
-
-/** The turn's prompt as the plain text a fusion run is routed and executed on. */
-export function promptTextOf(prompt: SendContent): string {
-  if (typeof prompt === "string") return prompt
-  return prompt
-    .filter((block): block is { type: "text"; text: string } => block.type === "text")
-    .map((block) => block.text)
-    .join("\n\n")
-}
-
-/**
- * Run the turn as Router + Fusion work when the caller chose a fusion action
- * and the `agentsWorkflows` surface is on; otherwise run the turn exactly as
- * before.
- *
- * `fusionActionRequested` is one property read, so a caller that named no
- * action — every caller today — reaches `runCaptureWithMiddleware` having
- * evaluated nothing else (D37). A chosen mode that the surface cannot serve is
- * reported, never quietly replaced by an ordinary turn (D38): an infrastructure
- * fault surfaces as `RouterFusionUnavailableError` from the guard, and a
- * refusal — no route, no budget, a fusion ancestor — as a
- * `RouterFusionRefusalError` carrying the router's own code.
- */
-async function runCaptureWithFusionAction(
-  sessionId: string,
-  prompt: SendContent,
-  options?: SendOptions,
-  cap?: RunAndCaptureOptions
-): Promise<RunAndCaptureResult> {
-  const request = cap?.fusion
-  if (!request || !fusionActionRequested(request.action)) {
-    return runCaptureWithMiddleware(sessionId, prompt, options, cap)
-  }
-  const settings =
-    request.settings ??
-    (await (
-      await import("@/lib/router-fusion/gate/current-settings")
-    ).currentRouterFusionGateSettings())
-  const system = [options?.systemPrompt, options?.appendSystemPrompt]
-    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
-    .join("\n\n")
-  const text = promptTextOf(prompt)
-  const outcome = await runExplicitAgentFusionTurn({
-    mode: request.action,
-    origin: request.origin ?? "agent",
-    featureId: request.featureId ?? `agent-turn:${sessionId}`,
-    messages: [
-      ...(system ? [{ role: "system" as const, content: system }] : []),
-      { role: "user" as const, content: text.trim() || "(no text)" },
-    ],
-    workspaceId: request.workspaceId ?? null,
-    workspaceRoot: request.workspaceRoot ?? null,
-    scopeId: request.scopeId ?? sessionId,
-    ...(request.hasFusionAncestor !== undefined
-      ? { hasFusionAncestor: request.hasFusionAncestor }
-      : {}),
-    settings,
-    ...(cap?.signal ? { signal: cap.signal } : {}),
-    ...(request.loadHost ? { loadHost: request.loadHost } : {}),
-  })
-  // The surface is off: the turn is the turn it always was.
-  if (outcome.kind === "skipped") {
-    return runCaptureWithMiddleware(sessionId, prompt, options, cap)
-  }
-  if (outcome.kind === "refused") {
-    throw new RouterFusionRefusalError(
-      outcome.code,
-      `Router + Fusion refused this ${request.action} turn: ${outcome.code}`,
-      { reasons: outcome.reasons, ...(outcome.runId ? { runId: outcome.runId } : {}) }
-    )
-  }
-  cap?.onPartial?.(outcome.text)
-  cap?.onEvent?.({ type: "text-delta", delta: outcome.text })
-  return bindPersonalEgressOptions(
-    {
-      text: outcome.text,
-      // A fusion run has no SDK assistant message; its run id is the stable
-      // idempotency key a caller would otherwise take from one.
-      messageId: outcome.runId,
-      a2uiSurfaces: {},
-      a2uiSurfaceOrder: [],
-      usage: {
-        inputTokens: outcome.usage.promptTokens,
-        outputTokens: outcome.usage.completionTokens,
-      },
-      resultSubtype: outcome.qualityStatus === "degraded" ? "degraded" : "success",
-    },
-    { executionRunId: outcome.runId, sessionId }
   )
 }
 

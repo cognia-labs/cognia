@@ -346,23 +346,15 @@ Effects on the main database go through the outbox with idempotent effect ids an
 
 ### Rule 7 dormancy
 
-`chat`, `gatewayRuns`, `gatewayPassthroughLedger`, `utilityLedger`, `agentsWorkflows` and `companion` are wired (`WIRED_ROUTER_FUSION_SURFACES`). As shipped in B1–B3, `companion` stayed dormant until its companion RPC landed; it is now wired. The dormancy mechanism stays in place for future surfaces.
+Every surface (`ROUTER_FUSION_SURFACES`), rule row and execution mode runs, so the per-surface, per-row and per-mode dormancy lists and their "Later release" labels were deleted in the 2026-12-07 revision. `delegate_multifile` still matches only where delegate can really run: its rule also requires a sandbox tier and an approved acceptance profile. In chat, `cascade_verifiable` never matches under Auto, because a chat turn carries no JSON schema; it matches through the Run API and `cognia/auto`, and its description says so.
 
-The `economy_simple`, `cascade_verifiable`, `panel_research` and `delegate_multifile` rule rows are wired (`WIRED_RULE_ROWS`). `delegate_multifile` still matches only where delegate can really run: its rule also requires a sandbox tier and an approved acceptance profile. In chat, `cascade_verifiable` never matches under Auto, because a chat turn carries no JSON schema; it matches through the Run API and `cognia/auto`, and its description says so.
+`cascade_code` was deleted in the same revision: it needed a runtime verifier in the answer verifier that no host ever supplied, so the router never chose it. `code_fixture` is now only a delegate action's profile, checked by its own acceptance runner; the answer verifier treats it as `inconclusive`.
 
-Delegate actions and custom delegate actions are editable (`EDITABLE_ACTION_MODES`). The "Later release" delegate text is gone.
+One part stays dormant: the learned router. A promoted predictor is recorded and shadowed, and changes no routing decision.
 
-Two parts stay dormant:
-
-- `cascade_code` and its `code_fixture` profile in the answer verifier. No host supplies a runtime verifier (`AnswerVerifierPorts.runtimeVerifier`), so `runVerifierProfiles` never offers `code_fixture` and the router never selects `cascade_code`. A delegate action's `code_fixture` is served by its own acceptance runner instead.
-- The learned router. A promoted predictor is recorded and shadowed, and changes no routing decision.
-
-- **Types.** Documented at `HostCapabilities.verifierProfiles` (`routing/action-router.ts`), `EDITABLE_PROFILES_BY_MODE` (`settings/action-catalog.ts`), `runVerifierProfiles` (`routing/run-route.ts`) and `eval/promotion.ts`. Every list is documented at the type (`WIRED_RULE_ROWS`, `EDITABLE_ACTION_MODES`, `EDITABLE_PROFILES_BY_MODE`).
-- **UI.**
-  - `cascade_code` shows "Not chosen yet".
-  - The routing experiment panel labels promotion "Later release": a promoted predictor is recorded and shadowed, and changes no routing decision (`routerFusionEval.promotion.dormant`).
-  - The composer's mode chip renders nothing while chat is off.
-- **Tests.** `run-route.test.ts` and `action-router.test.ts` pin that `cascade_code` is never selected. `shadow-router.test.ts` pins that no routing path imports the evaluation code. `switches.test.ts`, `settings.test.ts`, `action-catalog.test.ts` and the editor's test pin the lists. `switches.test.ts` also fails if any source calls the gate for a dormant surface.
+- **Type.** Documented at `eval/promotion.ts`.
+- **UI.** The routing experiment panel labels promotion "Later release" (`routerFusionEval.promotion.dormant`).
+- **Tests.** `shadow-router.test.ts` pins that no routing path imports the evaluation code.
 
 ## Consequences
 

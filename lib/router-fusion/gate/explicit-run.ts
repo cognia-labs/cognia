@@ -14,10 +14,6 @@
  *   surface off       → `{ kind: "skipped" }` as well (D37).
  *   surface tripped   → `RouterFusionUnavailableError`. Explicitly chosen fusion
  *                       work is never answered by something else (§2.1.3, D38).
- *   dormant mode      → a refusal with `FUSION_MODE_UNAVAILABLE` for a mode
- *                       listed in `FUSION_ACTION_CHOICES` but not in
- *                       `WIRED_FUSION_ACTION_MODES`. There is none today:
- *                       `delegate` has run since WP-D4 wired its sandbox.
  *   otherwise         → the run, through `runExplicitFusion`: an infrastructure
  *                       fault becomes `ROUTER_FUSION_UNAVAILABLE` and counts
  *                       towards the surface breaker; a refusal is a value.
@@ -51,33 +47,8 @@ export const AGENTS_WORKFLOWS_SURFACE = "agentsWorkflows" as const
 /** A choice that asks for a fusion run; `auto` is excluded by construction. */
 export type FusionActionMode = Exclude<FusionActionChoice, "auto">
 
-/**
- * The modes this build can actually execute on the agents / workflows surface.
- *
- * It mirrors the Run API's `EXECUTABLE_MODES` — the list
- * `agents/agent-fusion-run.ts` hands the router — because a mode the router
- * filters out would be refused for want of a route rather than run, and a
- * picker that offered it would be lying. `explicit-run.test.ts` pins the two
- * against each other; the gate cannot import the host module itself, so the
- * test is what keeps the copy honest. A mode that is listed in
- * {@link FUSION_ACTION_CHOICES} but missing here is offered disabled with a
- * "Later release" note (Rule 7), and refused here at runtime.
- */
-export const WIRED_FUSION_ACTION_MODES: readonly FusionActionMode[] = [
-  "direct",
-  "cascade",
-  "panel",
-  "delegate",
-]
-
 export function isFusionActionChoice(value: unknown): value is FusionActionChoice {
   return typeof value === "string" && (FUSION_ACTION_CHOICES as readonly string[]).includes(value)
-}
-
-export function isWiredFusionActionMode(value: unknown): value is FusionActionMode {
-  return (
-    typeof value === "string" && (WIRED_FUSION_ACTION_MODES as readonly string[]).includes(value)
-  )
 }
 
 /** A stored value read back as a choice; anything unknown reads as `auto`. */
@@ -85,45 +56,10 @@ export function fusionActionChoiceOf(value: unknown): FusionActionChoice {
   return isFusionActionChoice(value) ? value : "auto"
 }
 
-/** What the pickers offer, and what a stored choice is validated against. */
-export interface FusionActionAvailability {
-  /** The `agentsWorkflows` surface is on, so a mode other than `auto` can run. */
-  surfaceEnabled: boolean
-  /** Modes this account can execute right now. Empty while the surface is off. */
-  allowed: FusionActionMode[]
-  /** Offered, disabled, labelled "Later release" — dormant on all three axes. */
-  dormant: FusionActionMode[]
-}
-
-/**
- * Which action choices the account's settings allow.
- *
- * With Router + Fusion off — the default — nothing but `auto` is allowed, and
- * a picker shows the whole field as inert rather than pretending a choice
- * would do something. A tripped surface is still "enabled": the breaker is a
- * runtime pause the user re-arms, not a configuration change, and an explicit
- * choice made while it is open is reported rather than silently downgraded.
- */
-export function fusionActionAvailability(
-  settings: RouterFusionGateSettings | null | undefined
-): FusionActionAvailability {
-  const surfaceEnabled = routerFusionGate(settings, AGENTS_WORKFLOWS_SURFACE) !== "off"
-  const dormant = FUSION_ACTION_CHOICES.filter(
-    (choice): choice is FusionActionMode => choice !== "auto" && !isWiredFusionActionMode(choice)
-  )
-  return {
-    surfaceEnabled,
-    allowed: surfaceEnabled ? [...WIRED_FUSION_ACTION_MODES] : [],
-    dormant,
-  }
-}
-
 /** Why a stored action choice cannot run. Each value is an i18n key of `routerFusionModes.errors`. */
 export type FusionActionIssue =
   /** Router + Fusion (or its agents/workflows surface) is switched off. */
   | "surfaceOff"
-  /** The mode exists but this build cannot execute it yet. */
-  | "modeDormant"
   /** `delegate` edits files, so it needs a workspace to edit them in. */
   | "workspaceRequired"
 
@@ -139,12 +75,14 @@ export function validateFusionActionChoice(input: {
 }): FusionActionIssue | null {
   const action = fusionActionChoiceOf(input.action)
   if (action === "auto") return null
-  const availability = fusionActionAvailability(input.settings)
-  if (!availability.surfaceEnabled) return "surfaceOff"
-  if (!isWiredFusionActionMode(action)) return "modeDormant"
+  // A tripped surface still counts as on: the breaker is a runtime pause the
+  // person re-arms, and a choice made while it is open is reported at run time
+  // rather than silently downgraded here.
+  if (routerFusionGate(input.settings, AGENTS_WORKFLOWS_SURFACE) === "off") return "surfaceOff"
   if (action === "delegate" && !input.hasWorkspace) return "workspaceRequired"
   return null
 }
+
 export function delegateDeliveryOf(value: unknown): DelegateDeliveryChoice {
   return value === "workspace_updated" ? "workspace_updated" : "patch_only"
 }
@@ -272,13 +210,6 @@ export async function runExplicitAgentFusionTurn(
   const gate = routerFusionGate(input.settings, AGENTS_WORKFLOWS_SURFACE)
   if (gate === "off") return { kind: "skipped" }
   if (gate === "tripped") throw trippedSurfaceError(AGENTS_WORKFLOWS_SURFACE)
-  if (!isWiredFusionActionMode(input.mode)) {
-    return {
-      kind: "refused",
-      code: "FUSION_MODE_UNAVAILABLE",
-      reasons: [`mode:${input.mode}:not_wired`],
-    }
-  }
   const hasFusionAncestor = input.hasFusionAncestor ?? fusionAncestorActive(input.scopeId)
   const leaveScope = enterScope(input.scopeId)
   try {

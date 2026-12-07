@@ -10,13 +10,8 @@
 // by the package's own validators first, and a rejected edit is explained
 // instead of saved.
 //
-// Every execution mode this build offers — direct, cascade, panel and, since
-// B4, delegate — is editable here; delegate's sandbox and acceptance checks
-// landed with it, so it is no longer labelled "later release". The dormancy
-// mechanism below stays for the next mode or verifier profile a release
-// declares before it wires it: an action whose mode is not in
-// `EDITABLE_ACTION_MODES` is shown, labelled and not editable, and one whose
-// verifier profile its mode cannot run is marked "not chosen" (Rule 7).
+// Every execution mode — direct, cascade, panel and delegate — is editable
+// here, each with the verifier profiles its mode can run.
 
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -38,13 +33,16 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { ROLE_CLASS_ALIASES } from "@cognia/router-fusion/config/builtin-catalog"
-import type { ActionConfig, ExecutionMode } from "@cognia/router-fusion/contracts/schemas"
+import {
+  EXECUTION_MODES,
+  type ActionConfig,
+  type ExecutionMode,
+} from "@cognia/router-fusion/contracts/schemas"
 import {
   actionConfigHash,
   actionExtensionFor,
   builtinAction,
   draftActionFor,
-  EDITABLE_ACTION_MODES,
   EDITABLE_PROFILES_BY_MODE,
   isBuiltinActionId,
   listFusionActions,
@@ -77,7 +75,6 @@ export interface RouterFusionActionCatalogProps {
   persist: (patch: Patch) => void
 }
 
-const ALL_MODES: readonly ExecutionMode[] = ["direct", "cascade", "panel", "delegate"]
 const UNUSED = "__unused__"
 
 /**
@@ -261,20 +258,15 @@ function ActionEditor({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {[...new Set([...profiles, action.verifier_profile])].map((profile) => {
-                const offered = (profiles as readonly string[]).includes(profile)
-                return (
-                  <SelectItem key={profile} value={profile} disabled={!offered}>
-                    {KNOWN_PROFILES.has(profile) ? t(`profileValue.${profile}` as never) : profile}
-                  </SelectItem>
-                )
-              })}
+              {profiles.map((profile) => (
+                <SelectItem key={profile} value={profile}>
+                  {KNOWN_PROFILES.has(profile) ? t(`profileValue.${profile}` as never) : profile}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <p className="text-[11px] text-muted-foreground">
-            {(profiles as readonly string[]).includes(action.verifier_profile)
-              ? t(`profileDesc.${action.verifier_profile}` as never)
-              : t("profileDormant")}
+            {t(`profileDesc.${action.verifier_profile}` as never)}
           </p>
         </div>
 
@@ -487,12 +479,8 @@ function AddActionForm({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {ALL_MODES.map((option) => (
-                <SelectItem
-                  key={option}
-                  value={option}
-                  disabled={!EDITABLE_ACTION_MODES.includes(option)}
-                >
+              {EXECUTION_MODES.map((option) => (
+                <SelectItem key={option} value={option}>
                   {option === "delegate" ? t("mode.delegate") : tMode(option as never)}
                 </SelectItem>
               ))}
@@ -530,7 +518,6 @@ export function RouterFusionActionCatalog({
 }: RouterFusionActionCatalogProps) {
   const t = useTranslations("routerFusion.settings.actions")
   const tRole = useTranslations("routerFusion.runCard.fusion.role")
-  const tSettings = useTranslations("routerFusion.settings")
   const tMode = useTranslations("routerFusion.modePicker")
   const [open, setOpen] = useState<string | null>(null)
   const actions = listFusionActions(settings)
@@ -549,22 +536,14 @@ export function RouterFusionActionCatalog({
       </div>
       <ul className="space-y-1.5">
         {actions.map((action) => {
-          const dormant = !EDITABLE_ACTION_MODES.includes(action.mode)
-          // The router does not choose an action whose check cannot run yet.
-          const checkDormant =
-            !dormant &&
-            !(EDITABLE_PROFILES_BY_MODE[action.mode] as readonly string[]).includes(
-              action.verifier_profile
-            )
           const custom = !isBuiltinActionId(action.id)
           const edited = Boolean(settings.actionOverrides[action.id])
-          const expanded = open === action.id && !dormant
+          const expanded = open === action.id
           return (
             <li
               key={action.id}
               className="rounded-lg border border-transparent bg-muted/50"
               data-testid={`router-fusion-action-${action.id}`}
-              data-dormant={dormant ? "true" : undefined}
             >
               <Collapsible
                 open={expanded}
@@ -587,40 +566,19 @@ export function RouterFusionActionCatalog({
                           {t("edited")}
                         </Badge>
                       ) : null}
-                      {dormant ? (
-                        <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
-                          {tSettings("laterRelease")}
-                        </Badge>
-                      ) : null}
-                      {checkDormant ? (
-                        <Badge
-                          variant="secondary"
-                          className="h-4 px-1 text-[10px] font-normal"
-                          title={t("profileDormant")}
-                          data-testid={`router-fusion-action-check-dormant-${action.id}`}
-                        >
-                          {t("notChosen")}
-                        </Badge>
-                      ) : null}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      {/* The generic dormancy sentence, not delegate's own:
-                          delegate is wired since B4, and the next mode this
-                          branch describes will not be it. */}
-                      {dormant
-                        ? tSettings("laterReleaseDesc")
-                        : Object.entries(action.roles)
-                            .map(
-                              ([role, alias]) =>
-                                `${KNOWN_ROLES.has(role) ? tRole(role as never) : role}: ${alias}`
-                            )
-                            .join(" · ")}
+                      {Object.entries(action.roles)
+                        .map(
+                          ([role, alias]) =>
+                            `${KNOWN_ROLES.has(role) ? tRole(role as never) : role}: ${alias}`
+                        )
+                        .join(" · ")}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <Switch
-                      checked={!dormant && action.enabled}
-                      disabled={dormant}
+                      checked={action.enabled}
                       onCheckedChange={(on) =>
                         persist((current) => {
                           const base = baseActionOf(current, action.id)
@@ -640,7 +598,6 @@ export function RouterFusionActionCatalog({
                         size="sm"
                         variant="ghost"
                         className="h-7 w-7 p-0"
-                        disabled={dormant}
                         aria-label={t("edit", { id: action.id })}
                         data-testid={`router-fusion-action-toggle-${action.id}`}
                       >

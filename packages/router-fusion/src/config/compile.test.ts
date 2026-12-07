@@ -44,12 +44,11 @@ function compileIssues(value: FusionConfigInput): Array<{ pointer: string; messa
 }
 
 describe("builtin catalog", () => {
-  it("ships the six D17 actions with baseline first, then B3's review cascade", () => {
+  it("ships the D17 actions with baseline first, then B3's review cascade", () => {
     expect(BUILTIN_ACTIONS.map((a) => a.id)).toEqual([
       "direct_baseline",
       "direct_economy",
       "cascade_schema",
-      "cascade_code",
       "panel_review",
       "delegate_code",
       "cascade_review",
@@ -90,7 +89,7 @@ describe("builtin catalog", () => {
 describe("compileFusionConfig", () => {
   it("compiles the builtin catalog against the fake tier registry outside production", () => {
     const compiled = compileFusionConfig(input())
-    expect(Object.keys(compiled.actions)).toHaveLength(7)
+    expect(Object.keys(compiled.actions)).toHaveLength(6)
     expect(compiled.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(Object.isFrozen(compiled)).toBe(true)
     expect(Object.isFrozen(compiled.actions.direct_baseline.extension.limits)).toBe(true)
@@ -106,13 +105,13 @@ describe("compileFusionConfig", () => {
 
   it("[ACC:CFG-02] names the exact field of an unresolvable role alias", () => {
     const policy = builtinPolicy()
-    policy.actions[4] = {
-      ...policy.actions[4],
-      roles: { ...policy.actions[4].roles, judge: "missing-tier" },
+    policy.actions[3] = {
+      ...policy.actions[3],
+      roles: { ...policy.actions[3].roles, judge: "missing-tier" },
     }
     const issues = compileIssues(input({ policy }))
     expect(issues).toContainEqual({
-      pointer: "/policy/actions/4/roles/judge",
+      pointer: "/policy/actions/3/roles/judge",
       message: "alias missing-tier does not exist in the registry",
     })
   })
@@ -124,7 +123,7 @@ describe("compileFusionConfig", () => {
       roles: { lead: "powerful" },
       verifier_profile: "vibes",
     }
-    policy.actions[5] = { ...policy.actions[5], verifier_profile: "text_basic" }
+    policy.actions[4] = { ...policy.actions[4], verifier_profile: "text_basic" }
     const registry = fakeTierRegistry()
     registry.aliases.fast = ["nope"]
     registry.deployments = [
@@ -137,7 +136,7 @@ describe("compileFusionConfig", () => {
         "/policy/actions/0/roles/solver",
         "/policy/actions/0/roles/lead",
         "/policy/actions/0/verifier_profile",
-        "/policy/actions/5/verifier_profile",
+        "/policy/actions/4/verifier_profile",
         "/registry/aliases/fast/0",
         "/registry/deployments/0/rateCardId",
       ])
@@ -150,14 +149,14 @@ describe("compileFusionConfig", () => {
       ...extensions.panel_review,
       limits: { ...extensions.panel_review.limits, panel_min_candidates: 3, deadline_ms: 10 },
     }
-    delete (extensions as Record<string, unknown>).cascade_code
+    delete (extensions as Record<string, unknown>).cascade_review
     extensions.ghost = defaultExtension("direct")
     const pointers = compileIssues(input({ extensions })).map((i) => i.pointer)
     expect(pointers).toEqual(
       expect.arrayContaining([
         "/extensions/panel_review/limits/panel_min_candidates",
         "/extensions/panel_review/limits/deadline_ms",
-        "/extensions/cascade_code",
+        "/extensions/cascade_review",
         "/extensions/ghost",
       ])
     )

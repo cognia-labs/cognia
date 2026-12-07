@@ -192,7 +192,6 @@ describe("buildFusionConfig", () => {
       "production"
     )
     expect(Object.keys(config.actions).sort()).toEqual([
-      "cascade_code",
       "cascade_review",
       "cascade_schema",
       "delegate_code",

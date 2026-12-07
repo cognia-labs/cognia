@@ -22,7 +22,7 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import { WIRED_ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
+import { ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
 
 import { recordFusionFault } from "./breaker"
 import { toInfrastructureFault } from "./faults"
@@ -34,11 +34,9 @@ type FusionRetentionReport = Awaited<ReturnType<RouterFusionHost["pruneFusionDat
 /** Retention runs once a day, matching the day resolution of its windows. */
 export const ROUTER_FUSION_RETENTION_INTERVAL_MS = 86_400_000
 
-/** The wired surfaces currently switched on. Empty means nothing to sweep or load. */
+/** The surfaces currently switched on. Empty means nothing to sweep or load. */
 function liveSurfaces(settings: RouterFusionGateSettings | null | undefined) {
-  return WIRED_ROUTER_FUSION_SURFACES.filter(
-    (surface) => routerFusionGate(settings, surface) === "on"
-  )
+  return ROUTER_FUSION_SURFACES.filter((surface) => routerFusionGate(settings, surface) === "on")
 }
 
 /** Seal the runs earlier windows abandoned. Returns how many, or null when nothing ran. */

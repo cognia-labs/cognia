@@ -7,7 +7,6 @@ import { DEFAULT_RULE_ROW_ACTIONS, RULE_ROWS } from "../routing/action-router"
 import {
   DEFAULT_ROUTER_FUSION_SETTINGS,
   ROUTER_FUSION_SURFACES,
-  WIRED_RULE_ROWS,
   effectiveSurface,
   normalizeRouterFusionSettings,
   resolveDataClass,
@@ -46,23 +45,11 @@ describe("router-fusion settings", () => {
     expect(effectiveSurface(null, "chat")).toBe(false)
   })
 
-  it("acts only on rule rows that can propose a running mode; B4 leaves none dormant", () => {
+  it("maps every rule row to built-in actions that exist", () => {
     const modeOf = new Map(BUILTIN_ACTIONS.map((action) => [action.id, action.mode]))
     for (const row of RULE_ROWS) {
-      const modes = DEFAULT_RULE_ROW_ACTIONS[row].map((id) => modeOf.get(id))
-      expect(modes.every((mode) => mode !== undefined)).toBe(true)
-      const runs = modes.some(
-        (mode) => mode === "direct" || mode === "cascade" || mode === "panel" || mode === "delegate"
-      )
-      expect(WIRED_RULE_ROWS.includes(row)).toBe(runs)
+      expect(DEFAULT_RULE_ROW_ACTIONS[row].every((id) => modeOf.has(id))).toBe(true)
     }
-    expect(WIRED_RULE_ROWS).toEqual([
-      "economy_simple",
-      "cascade_verifiable",
-      "panel_research",
-      "delegate_multifile",
-    ])
-    expect(RULE_ROWS.filter((row) => !WIRED_RULE_ROWS.includes(row))).toEqual([])
   })
 
   it("keeps the switch leaf free of imports", () => {

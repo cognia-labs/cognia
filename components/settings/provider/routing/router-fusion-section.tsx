@@ -29,11 +29,9 @@ import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-
 import { RULE_ROWS, type RuleRowId } from "@cognia/router-fusion/routing/action-router"
 import {
   normalizeRouterFusionSettings,
-  WIRED_RULE_ROWS,
   type RouterFusionSettings,
 } from "@cognia/router-fusion/settings/settings"
 import {
-  isRouterFusionSurfaceWired,
   ROUTER_FUSION_SURFACES,
   type RouterFusionSurface,
 } from "@cognia/router-fusion/settings/switches"
@@ -213,7 +211,6 @@ export function RouterFusionSection() {
         </div>
         <ul className="space-y-1.5">
           {ROUTER_FUSION_SURFACES.map((surface) => {
-            const wired = isRouterFusionSurfaceWired(surface)
             const label = t(`surface.${surface}.label` as never)
             const trip = tripOf(surface)
             return (
@@ -221,7 +218,6 @@ export function RouterFusionSection() {
                 key={surface}
                 className="space-y-2 rounded-lg border border-transparent bg-muted/50 px-3 py-2"
                 data-testid={`router-fusion-surface-${surface}`}
-                data-dormant={wired ? undefined : "true"}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 space-y-0.5">
@@ -232,27 +228,22 @@ export function RouterFusionSection() {
                       >
                         {label}
                       </Label>
-                      {wired ? null : (
-                        <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
-                          {t("laterRelease")}
-                        </Badge>
-                      )}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      {wired ? t(`surface.${surface}.desc` as never) : t("laterReleaseDesc")}
+                      {t(`surface.${surface}.desc` as never)}
                     </p>
                   </div>
                   <Switch
                     id={`router-fusion-surface-${surface}-switch`}
-                    checked={wired && settings.surfaces[surface]}
-                    disabled={!wired || !settings.enabled}
+                    checked={settings.surfaces[surface]}
+                    disabled={!settings.enabled}
                     onCheckedChange={(on) =>
                       persist((current) => ({ surfaces: { ...current.surfaces, [surface]: on } }))
                     }
                     aria-label={label}
                   />
                 </div>
-                {wired && trip ? (
+                {trip ? (
                   <div
                     className="flex items-start justify-between gap-2 rounded-md bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-700 dark:text-amber-400"
                     data-testid={`router-fusion-trip-${surface}`}
@@ -444,8 +435,7 @@ export function RouterFusionSection() {
         </div>
         <ul className="space-y-1.5">
           {RULE_ROWS.map((row: RuleRowId) => {
-            const wired = WIRED_RULE_ROWS.includes(row)
-            const approved = wired && settings.approvedRuleRows.includes(row)
+            const approved = settings.approvedRuleRows.includes(row)
             const provenance = settings.ruleRowProvenance[row]
             const label = t(`rules.row.${row}.label` as never)
             return (
@@ -453,18 +443,12 @@ export function RouterFusionSection() {
                 key={row}
                 className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 px-3 py-2"
                 data-testid={`router-fusion-rule-${row}`}
-                data-dormant={wired ? undefined : "true"}
               >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Label className="text-xs" htmlFor={`router-fusion-rule-${row}-switch`}>
                       {label}
                     </Label>
-                    {wired ? null : (
-                      <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
-                        {t("laterRelease")}
-                      </Badge>
-                    )}
                     {approved ? (
                       <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
                         {provenance === "migrated_legacy_auto"
@@ -474,13 +458,12 @@ export function RouterFusionSection() {
                     ) : null}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    {wired ? t(`rules.row.${row}.desc` as never) : t("laterReleaseDesc")}
+                    {t(`rules.row.${row}.desc` as never)}
                   </p>
                 </div>
                 <Switch
                   id={`router-fusion-rule-${row}-switch`}
                   checked={approved}
-                  disabled={!wired}
                   onCheckedChange={(on) =>
                     persist((current) => {
                       const rows = current.approvedRuleRows.filter((id) => id !== row)

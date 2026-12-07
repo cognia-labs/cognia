@@ -33,7 +33,6 @@ describe("routeAction", () => {
       "direct_baseline",
       "direct_economy",
       "cascade_schema",
-      "cascade_code",
       "panel_review",
       "delegate_code",
       "cascade_review",
@@ -108,35 +107,6 @@ describe("routeAction", () => {
       })
     )
     expect(candidate(noSandbox, "delegate_code").exclusion_reasons).toContain("SANDBOX_UNAVAILABLE")
-  })
-
-  it("[Rule 7] keeps cascade_code dormant while no answer verifier offers code_fixture, and delegate running", () => {
-    // What a host with no runtime verifier offers: every profile but code_fixture.
-    const answerProfiles = fixtureRouteRequest().capabilities.verifierProfiles.filter(
-      (profile) => profile !== "code_fixture"
-    )
-    const result = routeAction(
-      config,
-      fixtureRouteRequest({
-        requestedMode: "auto",
-        allowedModes: ["cascade", "delegate"],
-        features: fixtureFeatures({
-          task: "code.debug",
-          scope: "multi_file",
-          verification_kinds: ["code_test"],
-        }),
-        approvedRuleRows: ["cascade_verifiable", "delegate_multifile"],
-        deliversChange: true,
-        capabilities: { ...fixtureRouteRequest().capabilities, verifierProfiles: answerProfiles },
-      })
-    )
-    expect(candidate(result, "cascade_code").exclusion_reasons).toContain("VERIFIER_UNAVAILABLE")
-    expect(result.decision.selected_action_id).not.toBe("cascade_code")
-    // Delegate's code_fixture is its acceptance runner's, gated on the sandbox
-    // and the approved profile — not on the answer verifier's list.
-    expect(candidate(result, "delegate_code").exclusion_reasons).not.toContain(
-      "VERIFIER_UNAVAILABLE"
-    )
   })
 
   it("[ACC:ROUTE-02] excludes the cheapest deployment that cannot read the input modality before comparing cost", () => {
@@ -361,6 +331,25 @@ describe("routeAction", () => {
     expect(quality.decision.selected_action_id).toBe("direct_baseline")
   })
 
+  it("gates delegate on its sandbox and profile, not on the answer verifier's list", () => {
+    // Hosts never offer code_fixture to the answer verifier (run-route.ts).
+    const answerProfiles = fixtureRouteRequest().capabilities.verifierProfiles.filter(
+      (profile) => profile !== "code_fixture"
+    )
+    const result = routeAction(
+      config,
+      fixtureRouteRequest({
+        requestedMode: "delegate",
+        allowedModes: ["delegate"],
+        deliversChange: true,
+        capabilities: { ...fixtureRouteRequest().capabilities, verifierProfiles: answerProfiles },
+      })
+    )
+    expect(candidate(result, "delegate_code").exclusion_reasons).not.toContain(
+      "VERIFIER_UNAVAILABLE"
+    )
+  })
+
   it("refuses fusion modes under a fusion ancestor (INV-09)", () => {
     const result = routeAction(
       config,
@@ -389,19 +378,19 @@ describe("routeAction", () => {
     )
     expect(result.decision.selected_action_id).toBeNull()
 
-    const cascade = routeAction(
+    const delegate = routeAction(
       config,
       fixtureRouteRequest({
         features,
         deliversChange: true,
-        requestedActionId: "cascade_code",
+        requestedActionId: "delegate_code",
         requestedAcceptanceProfile: "text_basic",
       })
     )
-    expect(cascade.decision.selected_action_id).toBe("cascade_code")
-    expect(cascade.acceptanceProfile).toBe("code_fixture")
-    expect(cascade.acceptanceProfileRaised).toBe(true)
-    expect(cascade.decision.reason_codes).toContain("acceptance:raised_to_minimum")
+    expect(delegate.decision.selected_action_id).toBe("delegate_code")
+    expect(delegate.acceptanceProfile).toBe("code_fixture")
+    expect(delegate.acceptanceProfileRaised).toBe(true)
+    expect(delegate.decision.reason_codes).toContain("acceptance:raised_to_minimum")
   })
 
   it("pauses for input instead of guessing when information is missing", () => {

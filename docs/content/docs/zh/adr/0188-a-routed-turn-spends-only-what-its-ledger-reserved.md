@@ -344,23 +344,15 @@ schema 版本 5 共 21 张表（`lib/router-fusion/db/fusion-db.ts`）。
 
 ### 规则 7：未接入部分的标注
 
-已接入的入口是 `chat`、`gatewayRuns`、`gatewayPassthroughLedger`、`utilityLedger`、`agentsWorkflows` 和 `companion`（`WIRED_ROUTER_FUSION_SURFACES`）。B1–B3 交付时，`companion` 在它的 companion RPC 落地前保持未接入；现在已经接入。未接入机制本身保留，供将来的入口使用。
+所有入口（`ROUTER_FUSION_SURFACES`）、规则行和执行模式都已接入，因此 2026-12-07 的修订删除了按入口、规则行和模式划分的未接入清单及其"后续版本"标注。`delegate_multifile` 仍然只在 delegate 真能运行的地方匹配：它的规则还要求有沙箱层级和已批准的验收档位。聊天轮次不带 JSON 结构，因此在自动模式下 `cascade_verifiable` 永远不会匹配；它通过 Run API 和 `cognia/auto` 生效，规则说明中也写明了这一点。
 
-已接入的规则行是 `economy_simple`、`cascade_verifiable`、`panel_research` 和 `delegate_multifile`（`WIRED_RULE_ROWS`）。`delegate_multifile` 仍然只在 delegate 真能运行的地方匹配：它的规则还要求有沙箱层级和已批准的验收档位。聊天轮次不带 JSON 结构，因此在自动模式下 `cascade_verifiable` 永远不会匹配；它通过 Run API 和 `cognia/auto` 生效，规则说明中也写明了这一点。
+同一修订删除了 `cascade_code`：它需要答案验证器中的运行时验证器，而没有任何主机提供过，所以路由器从不选择它。`code_fixture` 现在只是 delegate 动作的档位，由它自己的验收执行器检查；答案验证器把它视为 `inconclusive`。
 
-delegate 动作和 delegate 模式的自定义动作都可以编辑（`EDITABLE_ACTION_MODES`）。委派动作的"后续版本"文案已经移除。
+仍有一部分未接入：学习型路由器。晋升后的预测器会被记录并以影子方式运行，但不改变任何路由决策。
 
-仍有两部分未接入：
-
-- 答案验证器中的 `cascade_code` 及其 `code_fixture` 档位。没有任何主机提供运行时验证器（`AnswerVerifierPorts.runtimeVerifier`），因此 `runVerifierProfiles` 从不提供 `code_fixture`，路由器也从不选择 `cascade_code`。delegate 动作的 `code_fixture` 则由它自己的验收执行器负责。
-- 学习型路由器。晋升后的预测器会被记录并以影子方式运行，但不改变任何路由决策。
-
-- **类型**：在 `HostCapabilities.verifierProfiles`（`routing/action-router.ts`）、`EDITABLE_PROFILES_BY_MODE`（`settings/action-catalog.ts`）、`runVerifierProfiles`（`routing/run-route.ts`）和 `eval/promotion.ts` 处注明。每份清单都在类型处注明（`WIRED_RULE_ROWS`、`EDITABLE_ACTION_MODES`、`EDITABLE_PROFILES_BY_MODE`）。
-- **界面**：
-  - `cascade_code` 显示"暂不会被选中"。
-  - 路由实验面板把晋升标注为"后续版本"：晋升后的预测器会被记录并以影子方式运行，但不改变任何路由决策（`routerFusionEval.promotion.dormant`）。
-  - 聊天入口关闭时，输入框的模式芯片不渲染。
-- **测试**：`run-route.test.ts` 和 `action-router.test.ts` 固定 `cascade_code` 永不被选中；`shadow-router.test.ts` 固定路由路径不导入评估代码；`switches.test.ts`、`settings.test.ts`、`action-catalog.test.ts` 和编辑器的测试固定这些清单；`switches.test.ts` 还会在任何源码为未接入入口调用 gate 时失败。
+- **类型**：在 `eval/promotion.ts` 处注明。
+- **界面**：路由实验面板把晋升标注为"后续版本"（`routerFusionEval.promotion.dormant`）。
+- **测试**：`shadow-router.test.ts` 固定路由路径不导入评估代码。
 
 ## 影响
 

@@ -74,13 +74,10 @@ describe("RouterFusionSection", () => {
     expect(screen.getByRole("switch", { name: "Chat" })).not.toBeChecked()
   })
 
-  it("offers every surface this build wires, and labels none a later release", () => {
+  it("offers every surface", () => {
     withSettings({ routerFusion: { enabled: true, surfaces: { companion: true } } })
     render(<RouterFusionSection />)
-    // Wired in this build (ADR-0188 B1 chat; B2 both gateway lanes, utilities,
-    // agents/workflows and — with the companion RPC, WP-C — companions).
     const companion = screen.getByTestId("router-fusion-surface-companion")
-    expect(companion).not.toHaveTextContent("Later release")
     // A stored "on" for the companion surface now reads as on.
     expect(companion.querySelector('[role="switch"]')).toBeChecked()
     for (const surface of [
@@ -92,8 +89,6 @@ describe("RouterFusionSection", () => {
       "companion",
     ]) {
       const row = screen.getByTestId(`router-fusion-surface-${surface}`)
-      expect(row).not.toHaveAttribute("data-dormant")
-      expect(row).not.toHaveTextContent("Later release")
       expect(row.querySelector('[role="switch"]')).toBeEnabled()
     }
   })
@@ -198,11 +193,9 @@ describe("RouterFusionSection", () => {
     await waitFor(() => expect(saved().runCapUsdByMode.direct).toBe("1.25"))
   })
 
-  it("offers every rule row this build wires, and approves the ones the user turns on", async () => {
+  it("offers every rule row, and approves the ones the user turns on", async () => {
     const user = userEvent.setup()
     const view = render(<RouterFusionSection />)
-    // B4 wired delegate: its rule row is editable like the rest, and nothing
-    // here is labelled a later release any more.
     for (const row of [
       "economy_simple",
       "cascade_verifiable",
@@ -210,8 +203,6 @@ describe("RouterFusionSection", () => {
       "delegate_multifile",
     ]) {
       const element = screen.getByTestId(`router-fusion-rule-${row}`)
-      expect(element).not.toHaveAttribute("data-dormant")
-      expect(element).not.toHaveTextContent("Later release")
       expect(element.querySelector('[role="switch"]')).toBeEnabled()
     }
     await user.click(screen.getByRole("switch", { name: "Economy model for simple text work" }))
@@ -254,11 +245,7 @@ describe("RouterFusionSection", () => {
     })
     render(<RouterFusionSection />)
     expect(screen.getByTestId("router-fusion-actions")).toBeInTheDocument()
-    // The built-in delegate action is editable since B4: it is neither marked
-    // dormant nor labelled a later release.
-    const delegate = screen.getByTestId("router-fusion-action-delegate_code")
-    expect(delegate).not.toHaveAttribute("data-dormant")
-    expect(delegate).not.toHaveTextContent("Later release")
+    expect(screen.getByTestId("router-fusion-action-delegate_code")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Edit delegate_code" })).toBeEnabled()
   })
 

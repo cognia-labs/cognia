@@ -206,8 +206,6 @@
     "surfacesTitle": "入口",
     "surfacesDesc": "每个入口单独开启；某个入口出问题时可以单独关闭。",
     "surfaceNeedsMaster": "请先打开总开关。",
-    "laterRelease": "后续版本",
-    "laterReleaseDesc": "当前版本不可用，此开关不起作用。",
     "surface": {
       "chat": {
         "label": "聊天",
@@ -329,7 +327,6 @@
         "evidence_review": "每条论断都必须有裁判可核查的证据支持。",
         "code_fixture": "改动必须在沙箱中通过项目已批准的测试命令，并以该命令生成的报告作为判定依据。"
       },
-      "profileDormant": "需要运行时验证器，将在后续版本提供；在此之前路由不会选择此动作。",
       "promptVersion": "角色提示词",
       "promptVersionValue": {
         "shipped": "内置（roles-1）",
@@ -352,7 +349,7 @@
       "issue": {
         "ID_INVALID": "请使用 3–48 个小写字母、数字或下划线，并以字母开头。",
         "ID_TAKEN": "已存在相同 ID 的动作。",
-        "MODE_NOT_EDITABLE": "此模式暂不可用。",
+        "MODE_UNKNOWN": "不存在此模式。",
         "ROLE_MISSING": "{role} 角色需要一个模型别名。",
         "ROLE_UNKNOWN": "{role} 不是此模式的角色。",
         "ALIAS_EMPTY": "{role} 角色需要一个模型别名。",
@@ -369,8 +366,7 @@
         "mode": "模式",
         "submit": "添加",
         "added": "已添加动作 {id}。"
-      },
-      "notChosen": "暂不会被选中"
+      }
     }
   },
   "progress": {

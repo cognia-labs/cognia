@@ -12,9 +12,6 @@
  *    run, so every other option is disabled and the field says where to turn
  *    it on rather than letting an author save a choice that silently does
  *    nothing;
- *  - a mode this build cannot execute is offered disabled and labelled
- *    "Later release" (Rule 7). There is none today: every mode in
- *    `WIRED_FUSION_ACTION_MODES` runs;
  *  - `Delegate` edits files, so without a workspace it is disabled with that
  *    reason rather than silently failing at 3 a.m. The workspace is the
  *    project the caller's run is attributed to — the active project for a
@@ -48,7 +45,6 @@ import {
   DELEGATE_DELIVERY_CHOICES,
   FUSION_ACTION_CHOICES,
   delegateDeliveryOf,
-  fusionActionAvailability,
   fusionActionChoiceOf,
   validateFusionActionChoice,
   type DelegateDeliveryChoice,
@@ -90,7 +86,6 @@ export function FusionActionField({
   const settings = useSettingsStore((state) => state.settings)
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   const projects = useProjectStore((state) => state.projects)
-  const availability = fusionActionAvailability(settings)
   const action = fusionActionChoiceOf(value)
   const ownerId = projectId === undefined ? activeProjectId : projectId
   const owner = ownerId ? projects.find((project) => project.id === ownerId) : undefined
@@ -114,12 +109,9 @@ export function FusionActionField({
                 </SelectItem>
               )
             }
-            const dormant = availability.dormant.includes(choice)
             return (
               <SelectItem key={choice} value={choice} disabled={issueOf(choice) !== null}>
-                {dormant
-                  ? `${t(`actions.${choice}`)} — ${t("laterRelease")}`
-                  : t(`actions.${choice}`)}
+                {t(`actions.${choice}`)}
               </SelectItem>
             )
           })}

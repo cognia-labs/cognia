@@ -70,7 +70,6 @@ export interface MemberFusionTurnInput {
 
 /** The refusal code each configuration issue is reported with. */
 const ISSUE_CODE: Record<Exclude<FusionActionIssue, "surfaceOff">, string> = {
-  modeDormant: "FUSION_MODE_UNAVAILABLE",
   workspaceRequired: "WORKSPACE_REQUIRED",
 }
 

@@ -46,7 +46,6 @@ describe("FusionActionField", () => {
     render(<FusionActionField id="f" value="auto" onChange={jest.fn()} />)
     await userEvent.click(screen.getByTestId("fusion-action-trigger"))
     const delegate = screen.getByRole("option", { name: /Delegate/ })
-    expect(delegate).not.toHaveTextContent("Later release")
     expect(delegate).toBeEnabled()
   })
 

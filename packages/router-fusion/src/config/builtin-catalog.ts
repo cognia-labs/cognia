@@ -106,14 +106,6 @@ export const BUILTIN_ACTIONS: readonly ActionConfig[] = [
     enabled: true,
   },
   {
-    id: "cascade_code",
-    mode: "cascade",
-    roles: { cheap: economy, strong: baseline },
-    prompt_version: BUILTIN_PROMPT_VERSION,
-    verifier_profile: "code_fixture",
-    enabled: true,
-  },
-  {
     id: "panel_review",
     mode: "panel",
     roles: { panel_a: economy, panel_b: independent, judge: baseline, synthesizer: baseline },

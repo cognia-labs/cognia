@@ -206,8 +206,6 @@
     "surfacesTitle": "Surfaces",
     "surfacesDesc": "Each surface is switched on on its own and can be switched off alone if it misbehaves.",
     "surfaceNeedsMaster": "Turn on the master switch first.",
-    "laterRelease": "Later release",
-    "laterReleaseDesc": "Not available in this version. The switch has no effect.",
     "surface": {
       "chat": {
         "label": "Chat",
@@ -329,7 +327,6 @@
         "evidence_review": "Every claim must be backed by evidence the judge can check.",
         "code_fixture": "The change must pass the project's approved test command in a sandbox, which produces the report it is judged by."
       },
-      "profileDormant": "Needs a runtime verifier, which arrives in a later release; the router does not choose this action until then.",
       "promptVersion": "Role prompts",
       "promptVersionValue": {
         "shipped": "Shipped (roles-1)",
@@ -352,7 +349,7 @@
       "issue": {
         "ID_INVALID": "Use 3–48 lowercase letters, digits or underscores, starting with a letter.",
         "ID_TAKEN": "An action with this id already exists.",
-        "MODE_NOT_EDITABLE": "This mode cannot be used yet.",
+        "MODE_UNKNOWN": "This mode does not exist.",
         "ROLE_MISSING": "The {role} role needs a model alias.",
         "ROLE_UNKNOWN": "{role} is not a role of this mode.",
         "ALIAS_EMPTY": "The {role} role needs a model alias.",
@@ -369,8 +366,7 @@
         "mode": "Mode",
         "submit": "Add",
         "added": "Action {id} added."
-      },
-      "notChosen": "Not chosen yet"
+      }
     }
   },
   "progress": {

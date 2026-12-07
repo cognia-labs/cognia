@@ -61,7 +61,7 @@ export type RuleRowId = (typeof RULE_ROWS)[number]
 
 export const DEFAULT_RULE_ROW_ACTIONS: Record<RuleRowId, string[]> = {
   economy_simple: ["direct_economy"],
-  cascade_verifiable: ["cascade_schema", "cascade_code"],
+  cascade_verifiable: ["cascade_schema"],
   panel_research: ["panel_review"],
   delegate_multifile: ["delegate_code"],
 }
@@ -97,12 +97,9 @@ export interface HostCapabilities {
    * cascade or panel action. An action whose profile is missing here is
    * excluded with `VERIFIER_UNAVAILABLE`.
    *
-   * `code_fixture` belongs here only once the host supplies a runtime
-   * verifier (`AnswerVerifierPorts.runtimeVerifier`); none does yet, so a
-   * `cascade_code` action is intentionally dormant — the router never selects
-   * it, and the settings catalog labels it "Not chosen yet". A delegate
-   * action is not checked against this list: its `code_fixture` is served by
-   * the delegate workflow's own acceptance runner, gated by
+   * `code_fixture` is never here: only a delegate action carries it, and a
+   * delegate action is not checked against this list. Its `code_fixture` is
+   * served by the delegate workflow's own acceptance runner, gated by
    * {@link sandboxTier} and {@link acceptanceProfileAvailable}.
    */
   verifierProfiles: VerifierProfile[]

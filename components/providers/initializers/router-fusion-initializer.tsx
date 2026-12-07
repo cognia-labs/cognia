@@ -21,10 +21,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 
-import {
-  effectiveSurface,
-  WIRED_ROUTER_FUSION_SURFACES,
-} from "@cognia/router-fusion/settings/switches"
+import { effectiveSurface, ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
 import { recoverRouterFusionRuns, startRouterFusionRetention } from "@/lib/router-fusion/gate/boot"
 import {
   startBreakerPersistence,
@@ -43,9 +40,7 @@ export function RouterFusionInitializer() {
   const t = useTranslations("routerFusion")
   const loaded = useSettingsStore((s) => s.loaded)
   const anyOn = useSettingsStore((s) =>
-    WIRED_ROUTER_FUSION_SURFACES.some((surface) =>
-      effectiveSurface(s.settings?.routerFusion, surface)
-    )
+    ROUTER_FUSION_SURFACES.some((surface) => effectiveSurface(s.settings?.routerFusion, surface))
   )
 
   useEffect(() => {

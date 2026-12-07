@@ -2,7 +2,6 @@
   "field": {
     "label": "Router + Fusion action"
   },
-  "laterRelease": "Later release",
   "actions": {
     "auto": "Auto",
     "direct": "Direct",
@@ -30,7 +29,6 @@
   },
   "errors": {
     "surfaceOff": "Router + Fusion is off for agents and workflows, so this runs as Auto. Turn it on in Settings → AI connections → Routing.",
-    "modeDormant": "This action is not available in this release.",
     "workspaceRequired": "Delegate edits files, so it needs a project with a folder to work in."
   }
 }

@@ -9,10 +9,11 @@
  *   `inconclusive` when there is no schema to check against;
  * - `text_review` — the format checks, then one billed reviewer call whose
  *   verdict counts only when it is itself valid;
- * - `code_fixture` — a runtime verifier the host supplies (a sandboxed test
- *   run, B4); with none, `inconclusive`, never a pass;
  * - `evidence_review` — the panel's own final check; any other mode asking for
  *   it gets `inconclusive`.
+ *
+ * `code_fixture` is a delegate action's profile, served by the delegate
+ * workflow's acceptance runner; an answer asking for it here is `inconclusive`.
  */
 
 import type { Message, VerificationReport } from "../contracts/schemas"
@@ -27,18 +28,8 @@ import {
 import { performDurableCall, type DurableCallPorts } from "./durable-call"
 import { roleMessages, taskContract, untrustedBlock } from "./prompting"
 
-/** A tool-backed verifier for profiles a model cannot satisfy (code_fixture). */
-export interface RuntimeVerifier {
-  verify(input: {
-    runId: string
-    profile: VerifierProfile
-    text: string
-  }): Promise<VerificationReport>
-}
-
 export interface AnswerVerifierPorts extends DurableCallPorts {
   newId: () => string
-  runtimeVerifier?: RuntimeVerifier
 }
 
 export interface AnswerVerificationInput {
@@ -101,15 +92,6 @@ export async function verifyAnswer(
       })
     case "text_review":
       return reviewByModel(ports, input, reportId)
-    case "code_fixture":
-      if (!ports.runtimeVerifier) {
-        return {
-          ...verifyTextBasic({ reportId, text }),
-          status: "inconclusive",
-          level: "tool_verified",
-        }
-      }
-      return ports.runtimeVerifier.verify({ runId: input.runId, profile: input.profile, text })
     default:
       return { ...verifyTextBasic({ reportId, text }), status: "inconclusive", level: "mixed" }
   }

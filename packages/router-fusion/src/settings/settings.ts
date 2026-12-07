@@ -24,29 +24,6 @@ export type { RouterFusionSurface, RouterFusionSwitches } from "./switches"
 export type RuleRowProvenance = "user" | "migrated_legacy_auto"
 
 /**
- * The rule rows this build can act on: those with an action whose mode runs.
- * B4 added `delegate_multifile`, so every row is wired — direct, cascade,
- * panel and delegate all execute.
- *
- * `delegate_multifile` still only ever MATCHES where delegate can really run:
- * its rule additionally requires a sandbox tier and an approved acceptance
- * profile (`capabilities.sandboxTier`, `capabilities.acceptanceProfileAvailable`
- * in `routing/action-router.ts`), which the host computes per request from the
- * project the run names. Approving the row on a machine with no sandbox, or in
- * a project with no approved profile, therefore changes no route — but it is
- * the capability that withholds it, not this list.
- *
- * `settings.test.ts` pins that every row here proposes a mode this build runs,
- * and that nothing is left dormant.
- */
-export const WIRED_RULE_ROWS: readonly RuleRowId[] = [
-  "economy_simple",
-  "cascade_verifiable",
-  "panel_research",
-  "delegate_multifile",
-]
-
-/**
  * What the difficulty judge's settings were when the LLM classifier was first
  * enabled, and which of them were carried over (D18). `autoRouting` itself is
  * never modified, so this is provenance for the settings section, not a restore

@@ -208,12 +208,7 @@ describe("routeRunRequest", () => {
         .flatMap((candidate) =>
           candidate.exclusion_reasons.map((reason) => `${candidate.action_id}:${reason}`)
         )
-      expect(excluded).toEqual(
-        expect.arrayContaining([
-          "cascade_schema:VERIFIER_UNAVAILABLE",
-          "cascade_code:VERIFIER_UNAVAILABLE",
-        ])
-      )
+      expect(excluded).toEqual(expect.arrayContaining(["cascade_schema:VERIFIER_UNAVAILABLE"]))
     }
     // With the review cascade switched off, nothing else can check plain text.
     const noReview = makeHost({
@@ -576,9 +571,7 @@ describe("runVerifierProfiles", () => {
   it("claims a schema check only with a schema, and never a code fixture", () => {
     expect(runVerifierProfiles(null)).toEqual(["text_basic", "text_review", "evidence_review"])
     expect(runVerifierProfiles({})).toContain("schema_fixture")
-    // Rule 7: `cascade_code` is dormant until a host supplies a runtime
-    // verifier. Offering `code_fixture` to the answer verifier would let auto
-    // pick an action whose check can only come back inconclusive.
+    // code_fixture is delegate's, checked by its own acceptance runner.
     expect(runVerifierProfiles(null)).not.toContain("code_fixture")
     expect(runVerifierProfiles({})).not.toContain("code_fixture")
   })
@@ -685,7 +678,7 @@ describe("routeRunRequest for delegate", () => {
     expect(route.acceptanceProfileId).toBe("e2e")
   })
 
-  it("never selects cascade_code, even on a device that can serve delegate", async () => {
+  it("does not gate delegate on the answer verifier's list", async () => {
     const { host } = makeHost({
       settings: { approvedRuleRows: ["cascade_verifiable", "delegate_multifile"] },
     })
@@ -706,11 +699,6 @@ describe("routeRunRequest for delegate", () => {
     )
     const decision = route.decision
     expect(decision).not.toBeNull()
-    const cascadeCode = decision?.candidates.find((c) => c.action_id === "cascade_code")
-    expect(cascadeCode?.eligible).toBe(false)
-    expect(cascadeCode?.exclusion_reasons).toContain("VERIFIER_UNAVAILABLE")
-    if (route.kind === "selected") expect(route.actionId).not.toBe("cascade_code")
-    // The delegate action is not gated on the answer verifier's list.
     const delegate = decision?.candidates.find((c) => c.action_id === "delegate_code")
     expect(delegate?.exclusion_reasons ?? []).not.toContain("VERIFIER_UNAVAILABLE")
   })

@@ -17,10 +17,6 @@ import type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-
 import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-client"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ExecutionLeaseInfo } from "@/lib/execution/types"
-import type {
-  ExplicitFusionTurnInput,
-  FusionActionChoice,
-} from "@/lib/router-fusion/gate/explicit-run"
 import type { ExternalAgentEvent } from "@/types/agent/external-agent"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 
@@ -394,49 +390,9 @@ export interface RunAndCaptureOptions {
    */
   execution?: ExecutionLeaseInfo
   /**
-   * Router + Fusion action for this turn (ADR-0188 B5, master plan D3).
-   *
-   * An agent turn may be run as fusion work instead of as one sidecar turn:
-   * `cascade` re-asks a cheap model and escalates, `panel` runs a review board,
-   * `delegate` hands the work to a bounded worker graph. `auto` — and omitting
-   * the whole object, which is every caller today — is byte-for-byte the
-   * existing path, decided by one property read before anything is loaded.
-   *
-   * The choice runs under the `agentsWorkflows` surface: off, the turn is the
-   * sidecar turn it always was; on, the run is routed, reserved and settled
-   * through the CallLedger and its verified answer becomes this turn's text.
-   */
-  fusion?: FusionTurnRequest
-  /**
    * Set by a host that keeps its own durable transcript and restores provider
    * history itself (the CLI). The send then skips the app's Dexie transcript
    * preparation, which only knows app sessions. See `sendPrompt` in `@/lib/ai/agent/execution/sidecar-client`.
    */
   transcriptRuntime?: "host-owned"
-}
-
-/** What a caller says about this turn's Router + Fusion action. */
-export interface FusionTurnRequest {
-  /** `auto` (or absent) keeps the existing path untouched. */
-  action?: FusionActionChoice
-  /** Which run list the turn appears in; `agent` when omitted. */
-  origin?: ExplicitFusionTurnInput["origin"]
-  /** Stable id of the caller, e.g. `teammate:<id>`. Defaults to the session. */
-  featureId?: string
-  /** The project the turn belongs to; it may raise the data class (D30). */
-  workspaceId?: string | null
-  /** The directory the turn works in; a panel may read files there. */
-  workspaceRoot?: string | null
-  /**
-   * The conversation or run whose turns nest (INV-09). Defaults to the chat
-   * session id, so an agent turn on a session that is already running a chat
-   * fusion turn is refused with `FUSION_RECURSION` rather than nested.
-   */
-  scopeId?: string | null
-  /** Force the ancestor flag; normally derived from {@link scopeId}. */
-  hasFusionAncestor?: boolean
-  /** The account settings the gate reads; read from this host when omitted. */
-  settings?: ExplicitFusionTurnInput["settings"]
-  /** Test seam. */
-  loadHost?: ExplicitFusionTurnInput["loadHost"]
 }

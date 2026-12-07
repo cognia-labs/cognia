@@ -2,7 +2,6 @@
   "field": {
     "label": "Router + Fusion 动作"
   },
-  "laterRelease": "后续版本",
   "actions": {
     "auto": "自动路由",
     "direct": "直接",
@@ -30,7 +29,6 @@
   },
   "errors": {
     "surfaceOff": "Router + Fusion 的智能体与工作流开关已关闭，此处按自动路由执行。可在「设置 → AI 连接 → 路由」中开启。",
-    "modeDormant": "该动作在本版本中尚不可用。",
     "workspaceRequired": "委派需要改动文件，因此所属项目必须有可工作的文件夹。"
   }
 }

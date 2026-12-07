@@ -10,7 +10,7 @@ import {
   type AnswerVerifierPorts,
 } from "./answer-verifier"
 
-function setup(steps: FakeStep[], runtimeVerifier?: AnswerVerifierPorts["runtimeVerifier"]) {
+function setup(steps: FakeStep[]) {
   const ledger = new MemoryCallLedger({
     capMicrousd: 1_000_000,
     maxModelCalls: 24,
@@ -26,7 +26,6 @@ function setup(steps: FakeStep[], runtimeVerifier?: AnswerVerifierPorts["runtime
     clock: { now: () => 0 },
     sleep: async () => undefined,
     newId: () => `55555555-5555-4555-8555-${String(++id).padStart(12, "0")}`,
-    ...(runtimeVerifier ? { runtimeVerifier } : {}),
   }
   return { ports, provider, ledger }
 }
@@ -128,35 +127,11 @@ describe("verifyAnswer", () => {
     })
   })
 
-  it("never passes code_fixture without a runtime verifier, and trusts only the one it has", async () => {
-    const bare = setup([])
-    await expect(
-      verifyAnswer(bare.ports, input({ profile: "code_fixture" }))
-    ).resolves.toMatchObject({
+  it("never passes code_fixture, which only a delegate's acceptance runner checks", async () => {
+    const { ports } = setup([])
+    await expect(verifyAnswer(ports, input({ profile: "code_fixture" }))).resolves.toMatchObject({
       status: "inconclusive",
-      level: "tool_verified",
-    })
-    const verify = jest.fn(async () => ({
-      schema_version: "1.0.0" as const,
-      report_id: "66666666-6666-4666-8666-666666666666",
-      status: "failed" as const,
-      level: "tool_verified" as const,
-      checks: [],
-      revision: "r1",
-      verifier_version: "sandbox-1",
-      artifact_refs: [],
-    }))
-    const tooled = setup([], { verify })
-    await expect(
-      verifyAnswer(tooled.ports, input({ profile: "code_fixture" }))
-    ).resolves.toMatchObject({
-      status: "failed",
-      verifier_version: "sandbox-1",
-    })
-    expect(verify).toHaveBeenCalledWith({
-      runId: "run-1",
-      profile: "code_fixture",
-      text: "an answer",
+      level: "mixed",
     })
   })
 

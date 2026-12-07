@@ -2,12 +2,11 @@ import { BUILTIN_ACTIONS, defaultExtension } from "../config/builtin-catalog"
 import { compileFusionConfig } from "../config/compile"
 import { builtinPolicy } from "../config/builtin-catalog"
 import { fakeTierRegistry } from "../fake/mock-registry"
-import type { ActionConfig } from "../contracts/schemas"
+import { EXECUTION_MODES, type ActionConfig } from "../contracts/schemas"
 import {
   actionConfigHash,
   actionExtensionFor,
   draftActionFor,
-  EDITABLE_ACTION_MODES,
   listFusionActions,
   sanitizeActionOverride,
   sanitizeCustomAction,
@@ -30,7 +29,7 @@ function custom(overrides: Partial<ActionConfig> = {}): ActionConfig {
 
 describe("validateActionDraft", () => {
   it("accepts a draft seeded from the built-in action of its mode", () => {
-    for (const mode of EDITABLE_ACTION_MODES) {
+    for (const mode of EXECUTION_MODES) {
       expect(validateActionDraft(draftActionFor(mode, `my_${mode}`), [])).toEqual([])
     }
   })
@@ -68,8 +67,7 @@ describe("validateActionDraft", () => {
     })
   })
 
-  it("offers delegate now that B4 runs it, and only with the code fixture profile", () => {
-    expect(EDITABLE_ACTION_MODES).toContain("delegate")
+  it("offers delegate only with the code fixture profile", () => {
     const draft = draftActionFor("delegate", "my_delegate")
     expect(draft).toMatchObject({
       mode: "delegate",
@@ -129,10 +127,14 @@ describe("validateOverride", () => {
     })
   })
 
-  it("lets a built-in keep its own profile even when the editor no longer offers it", () => {
-    const cascadeCode = BUILTIN_ACTIONS.find((action) => action.id === "cascade_code")!
-    expect(validateOverride(cascadeCode, { verifier_profile: "code_fixture" })).toEqual([])
-    expect(validateOverride(cascadeCode, { verifier_profile: "evidence_review" })).toContainEqual({
+  it("lets an override pick only a profile its mode can run", () => {
+    const cascade = BUILTIN_ACTIONS.find((action) => action.id === "cascade_schema")!
+    expect(validateOverride(cascade, { verifier_profile: "text_review" })).toEqual([])
+    expect(validateOverride(cascade, { verifier_profile: "code_fixture" })).toContainEqual({
+      field: "verifier_profile",
+      code: "PROFILE_NOT_ALLOWED",
+    })
+    expect(validateOverride(cascade, { verifier_profile: "evidence_review" })).toContainEqual({
       field: "verifier_profile",
       code: "PROFILE_NOT_ALLOWED",
     })
