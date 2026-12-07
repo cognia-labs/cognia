@@ -682,7 +682,6 @@ export async function commitHostStateAction(
       db.chatDrafts,
       db.messages,
       db.messageMediaRefs,
-      db.agentCanonicalSessions,
       db.threadHandoffTickets,
       // A `session.workspace` move re-plans against the destination workspace
       // inside this transaction (and the session's folder, already below),
@@ -1658,20 +1657,6 @@ async function persistBusinessProjection(
         if (refs.length > 0) await db.messageMediaRefs.bulkPut(refs)
       }
       if (messages.length > 0) markSessionDirty(messages[0].sessionId)
-      await db.agentCanonicalSessions.put({
-        canonicalSessionId: canonical.header.canonicalSessionId,
-        sourceRuntime: canonical.header.sourceRuntime,
-        nativeSessionId: canonical.header.runtimeBinding?.nativeSessionId ?? "",
-        ...(canonical.header.title ? { title: canonical.header.title } : {}),
-        turnCount: canonical.header.turnCount,
-        importFidelity: canonical.header.importFidelity,
-        sequenceDigest: canonical.header.sequenceDigest,
-        lossCount: 0,
-        losses: [],
-        rebuilt: false,
-        createdAt: Date.parse(canonical.header.createdAt) || now,
-        updatedAt: Date.parse(canonical.header.updatedAt) || now,
-      })
       return
     }
     // Rename and archive re-apply the handoff gate here as well as in

@@ -36,20 +36,25 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
-it("v273 and v274 drop the optical archive and Best-of-N stores (ADR-0268 P3)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(274)
+it("v273–v275 drop the optical archive, Best-of-N and canonical-header stores (ADR-0268 P3)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(275)
   expect(CURRENT_SCHEMA.opticalArchives).toBeNull()
   expect(CURRENT_SCHEMA.bestOfNRuns).toBeNull()
+  expect(CURRENT_SCHEMA.agentCanonicalSessions).toBeNull()
   const name = "cognia-adr-0268-dropped-stores-upgrade"
   const previous = new Dexie(name)
   previous.version(272).stores({
     ...CURRENT_SCHEMA,
     opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
     bestOfNRuns: "&id, parentSessionId, parentMessageId, updatedAt",
+    agentCanonicalSessions: "&canonicalSessionId, sourceRuntime, nativeSessionId, updatedAt",
   })
   await previous.open()
   await previous.table("opticalArchives").put({ id: "b1", sessionId: "s1", createdAt: 1 })
   await previous.table("bestOfNRuns").put({ id: "g1", updatedAt: 1 })
+  await previous
+    .table("agentCanonicalSessions")
+    .put({ canonicalSessionId: "c1", sourceRuntime: "codex", nativeSessionId: "n1", updatedAt: 1 })
   previous.close()
   const current = new CogniaDB(name)
   try {
@@ -58,6 +63,7 @@ it("v273 and v274 drop the optical archive and Best-of-N stores (ADR-0268 P3)", 
     const tables = current.tables.map((table) => table.name)
     expect(tables).not.toContain("opticalArchives")
     expect(tables).not.toContain("bestOfNRuns")
+    expect(tables).not.toContain("agentCanonicalSessions")
   } finally {
     current.close()
     await Dexie.delete(name)
@@ -2803,16 +2809,6 @@ describe("getDb", () => {
     expect(db.agentCompatibilityRecords.schema.primKey.name).toBe("keyId")
     expect(db.agentCompatibilityRecords.schema.indexes.map((index) => index.name)).toEqual(
       expect.arrayContaining(["bundleId", "deploymentRef"])
-    )
-  })
-
-  it("v124 opens the canonical-session header projection table", async () => {
-    const db = getDb()
-    await db.open()
-    expect(db.verno).toBeGreaterThanOrEqual(124)
-    expect(db.agentCanonicalSessions.schema.primKey.name).toBe("canonicalSessionId")
-    expect(db.agentCanonicalSessions.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["sourceRuntime", "nativeSessionId", "updatedAt"])
     )
   })
 

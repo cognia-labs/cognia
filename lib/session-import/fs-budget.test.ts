@@ -15,11 +15,6 @@ jest.mock("@/lib/data/import-registry", () => ({
     messages: 0,
   })),
 }))
-jest.mock("@/lib/db/agent-canonical-sessions", () => ({
-  headerRowFromCanonical: jest.fn((session: unknown) => session),
-  putCanonicalSessionHeader: jest.fn(async () => undefined),
-}))
-
 import { codexSessionSource } from "./adapters/codex"
 import { importSessions } from "./index"
 import type { SessionFs, SessionRef, SessionScanInput } from "./types"

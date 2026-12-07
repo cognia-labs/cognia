@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 274
+export const CURRENT_SCHEMA_VERSION = 275
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1212,6 +1212,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   opticalArchives: null,
   // v274 (ADR-0268 P3) drops `bestOfNRuns`: Best-of-N is deleted.
   bestOfNRuns: null,
+  // v275 (ADR-0268 P3) drops `agentCanonicalSessions`: a header projection
+  // nothing ever read.
+  agentCanonicalSessions: null,
 }
 
 let databaseConnectionSequence = 0
@@ -1361,12 +1364,6 @@ export class CogniaDB extends Dexie {
   larkWebSessions!: Table<LarkWebSessionRow, string>
   // v123 — Certification projection (ADR-0090 Phase 5). See `lib/db/agent-compatibility.ts`.
   agentCompatibilityRecords!: Table<AgentCompatibilityRecordRow, string>
-  // v124 — Canonical-session header projection (ADR-0090 Phase 8). See
-  // `lib/db/agent-canonical-sessions.ts`.
-  agentCanonicalSessions!: Table<
-    import("./agent-canonical-sessions").AgentCanonicalSessionRow,
-    string
-  >
   // v127 — Marketplace Integration control plane.
   integrationAccounts!: Table<IntegrationAccountRow, string>
   integrationSubscriptions!: Table<IntegrationSubscriptionRow, string>

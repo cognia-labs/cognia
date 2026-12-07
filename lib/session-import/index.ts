@@ -417,28 +417,20 @@ export async function parseSessions(
  * (ids are idempotent + merge-guarded). Returns the total counts written.
  */
 /**
- * Best-effort canonical projection (ADR-0090 Phase 8): convert the imported
- * conversation through the source's codec, persist the HEADER row, and fold
- * the loss report into the per-source aggregate. Never fails the import.
+ * Fold one converted conversation's loss report into the per-source aggregate
+ * the import returns (ADR-0090 Phase 8), which the fidelity report shows.
  */
-async function projectCanonical(
+function foldCanonicalLoss(
   conversion: import("./codec-types").SessionCodecConversion,
   aggregate: Record<
     string,
     import("@cognia/agent-config-types/canonical-session").SessionLossReport
   >,
   sourceId: string
-): Promise<void> {
-  try {
-    const { session, loss } = conversion
-    const bucket = (aggregate[sourceId] ??= { fidelity: loss.fidelity, losses: [] })
-    bucket.losses.push(...loss.losses)
-    const { headerRowFromCanonical, putCanonicalSessionHeader } =
-      await import("@/lib/db/agent-canonical-sessions")
-    await putCanonicalSessionHeader(headerRowFromCanonical(session, loss))
-  } catch {
-    // Projection is an index over the import — never the import itself.
-  }
+): void {
+  const { loss } = conversion
+  const bucket = (aggregate[sourceId] ??= { fidelity: loss.fidelity, losses: [] })
+  bucket.losses.push(...loss.losses)
 }
 
 export async function importSessions(
@@ -496,12 +488,12 @@ export async function importSessions(
     const conversations = parsedRef.conversations
     buffer.push(...conversations)
     if (parsedRef.parsed) onRefParsed?.(ref)
-    // Canonical header projection (top-level conversation only; nested
-    // subagent transcripts are the parent's loss entry, not headers).
+    // Canonical fidelity (top-level conversation only; nested subagent
+    // transcripts are the parent's loss entry, not sessions of their own).
     const source = getSessionSource(ref.sourceId)
     if (parsedRef.canonicalNodes.length > 0) {
       for (const node of parsedRef.canonicalNodes) {
-        await projectCanonical(node, lossBySource, ref.sourceId)
+        foldCanonicalLoss(node, lossBySource, ref.sourceId)
         const { header } = node.session
         details.push({
           sourceId: ref.sourceId,
@@ -518,7 +510,7 @@ export async function importSessions(
     } else if (source?.codec) {
       for (const conversation of conversations) {
         const conversion = source.codec.toCanonical(conversation)
-        await projectCanonical(conversion, lossBySource, ref.sourceId)
+        foldCanonicalLoss(conversion, lossBySource, ref.sourceId)
         const { header } = conversion.session
         details.push({
           sourceId: ref.sourceId,

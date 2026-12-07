@@ -9,7 +9,6 @@
   "accountSyncState": "metadata-only",
   "actionReviewReceipts": "metadata-only",
   "adapterInstances": "metadata-only",
-  "agentCanonicalSessions": "metadata-only",
   "agentCompatibilityRecords": "metadata-only",
   "agentPlanEvents": "metadata-only",
   "agentPlans": "metadata-only",

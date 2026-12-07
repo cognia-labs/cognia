@@ -444,13 +444,7 @@ describe("session-import runner", () => {
     expect(counts.lossBySource["p:plug"].losses).toHaveLength(3)
   })
 
-  it("projects canonical headers + per-source loss for codec-declaring sources (ADR-0090 P8)", async () => {
-    const putHeader = jest.fn()
-    jest.doMock("@/lib/db/agent-canonical-sessions", () => ({
-      putCanonicalSessionHeader: (...a: unknown[]) => putHeader(...a),
-      headerRowFromCanonical: jest.requireActual("@/lib/db/agent-canonical-sessions")
-        .headerRowFromCanonical,
-    }))
+  it("reports per-source loss and session details for codec-declaring sources (ADR-0090 P8)", async () => {
     const { conversationToCanonical } = jest.requireActual("./codec-types")
     const withCodec: AgentSessionSourceAdapter = {
       ...source("codecful", 1),
@@ -477,13 +471,6 @@ describe("session-import runner", () => {
       canonicalSessionId: "canon:codecful:codecful-0",
       loss: { fidelity: "contextual" },
     })
-    expect(putHeader).toHaveBeenCalledWith(
-      expect.objectContaining({
-        canonicalSessionId: "canon:codecful:codecful-0",
-        sourceRuntime: "codecful",
-        importFidelity: "contextual",
-      })
-    )
   })
 
   it("persists nothing when aborted before the first ref", async () => {

@@ -14,7 +14,7 @@ description: 异构成员执行绑定、委派深度、运行预算 governor、�
 
 ## Canonical 会话（Phase 8）
 
-`CanonicalSession`（`packages/agent-config-types/src/canonical-session.ts`）是运行时中立的记录:五级保真度（`native-exact > structured > contextual > summary-only > unsupported`）、完整性校验的序列 digest、每次转换必附的诚实 `SessionLossReport`。claude-code/codex/opencode 导入 adapter 声明 codec;导入把 header 投影进 Dexie v124（`agentCanonicalSessions`,可重建),导入对话框按来源展示保真度报告。
+`CanonicalSession`（`packages/agent-config-types/src/canonical-session.ts`）是运行时中立的记录:五级保真度（`native-exact > structured > contextual > summary-only > unsupported`）、完整性校验的序列 digest、每次转换必附的诚实 `SessionLossReport`。claude-code/codex/opencode 导入 adapter 声明 codec,导入对话框根据转换结果按来源展示保真度报告。导入曾写入的 header 投影（`agentCanonicalSessions`）从未被读取,已在 Dexie v275 删除（ADR-0268）。
 
 R1 spike（`sidecar/dispatch/session-materialize.spike.live.test.mjs`）对真 SDK 钉住结论:**不存在公开 materialize API**、外来 id resume 绝不静默成功、绝不伪造私有 JSONL——因此 claude-code 物化为 `contextual`（重放 prompt 种子新原生会话）。spike 留在套件中作为 SDK 升级绊线。
 

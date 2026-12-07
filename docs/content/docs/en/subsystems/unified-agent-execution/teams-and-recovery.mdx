@@ -31,9 +31,10 @@ root pool. The plugin budget rebases on it.
 is the runtime-neutral record: five fidelity levels
 (`native-exact > structured > contextual > summary-only > unsupported`), an
 integrity-checked sequence digest, and an honest `SessionLossReport` on every
-conversion. Import adapters for claude-code/codex/opencode declare codecs;
-imports project header rows into Dexie v124 (`agentCanonicalSessions`,
-rebuildable) and the import dialog shows a per-source fidelity report.
+conversion. Import adapters for claude-code/codex/opencode declare codecs,
+and the import dialog shows a per-source fidelity report from the conversion.
+The header projection that imports used to write (`agentCanonicalSessions`)
+was never read and is dropped at Dexie v275 (ADR-0268).
 
 The R1 spike (`sidecar/dispatch/session-materialize.spike.live.test.mjs`)
 pins the verdict against the real SDK: **no public materialize API exists**,

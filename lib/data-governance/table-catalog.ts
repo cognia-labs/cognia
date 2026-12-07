@@ -72,7 +72,6 @@ export const CORE_TABLE_NAMES = [
   "accountSyncState",
   "syncFieldClocks",
   "adapterInstances",
-  "agentCanonicalSessions",
   "agentCompatibilityRecords",
   "agentPlanEvents",
   "agentPlans",
@@ -1103,7 +1102,6 @@ const PROJECTION_TABLES = new Set<CoreTableName>([
   // rows they describe, which stay the record. Not rebuildable, but meaningless
   // without them and never backed up.
   "syncFieldClocks",
-  "agentCanonicalSessions",
   // Browser Companion side-notes (v199). A projection, not a record: the
   // session it points at owns the instruction and the page text, and this row
   // holds only what the extension's recent list cannot get from anywhere else.
