@@ -1647,7 +1647,9 @@ export async function handleEvent(
             finishReason: result?.subtype,
             routing: last?.options ? buildRoutingRunMetadata(last.options) : undefined,
             routerFusion: buildRouterFusionRunMetadata(last?.options, routerFusionSummary),
-            agent: turnAgentStamp(sessionId),
+            // An engine-mode Claude Code turn ran without the session's
+            // composition (ADR-0268 §9), so it carries no composition stamp.
+            agent: last?.options?.engineMode ? undefined : turnAgentStamp(sessionId),
             // An addressed turn (`@claude`, a Squad member) names who answered;
             // the send path parked the stamp on the cached send.
             ...(last?.routeStamp ? { route: last.routeStamp } : {}),

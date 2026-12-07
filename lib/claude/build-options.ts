@@ -1912,8 +1912,29 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // `modeId`. `preset` carries the prompt delta and tool set — including for
   // Minimal / Code / Creator, which have no mode record at all — while `mode`
   // stays the legacy record that owns the model / temperature overrides.
+  // Whether this turn runs Claude Code in an engine mode on a person's own
+  // thread (ADR-0268 §2), from the engine the thread names. Such a thread is
+  // engine, model, effort and permission (§9): the composer hides its
+  // composition chip, so the session's stored composition does not shape the
+  // turn either. A caller-owned selection or an explicit mode still applies.
+  const engineModeOtherSurface =
+    supportAgent ||
+    Boolean(asideBinding) ||
+    scratchWorkspace ||
+    Boolean(ctx.dispatchContext) ||
+    Boolean(ctx.isDispatchedSubagent)
+  const sessionCompositionHidden =
+    !ctx.externalRuntimeId &&
+    !ctx.compositionSelection &&
+    claudeCodeEngineMode({
+      runtime: ctx.engine ?? "",
+      session,
+      settings: appSettings,
+      otherSurface: engineModeOtherSurface,
+    }) !== undefined
   const turnMode = resolveTurnAgentMode({
-    explicitMode: ctx.agentMode,
+    explicitMode:
+      ctx.agentMode !== undefined ? ctx.agentMode : sessionCompositionHidden ? null : undefined,
     sessionId: session?.id,
     // A caller-owned selection (the connector's own config stack, a bot's
     // projected composition) beats the session row's own choice.
@@ -2544,12 +2565,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     runtime: turnRuntime,
     session,
     settings: appSettings,
-    otherSurface:
-      supportAgent ||
-      Boolean(asideBinding) ||
-      scratchWorkspace ||
-      Boolean(ctx.dispatchContext) ||
-      Boolean(ctx.isDispatchedSubagent),
+    otherSurface: engineModeOtherSurface,
   })
 
   const providerAccountId = resolveAccountId(

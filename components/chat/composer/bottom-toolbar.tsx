@@ -306,8 +306,13 @@ function GenericBottomToolbar({
   // an external agent. Hiding the chip there hid the only control that could
   // undo it, leaving a conversation permanently routed to a Squad with nothing
   // on screen saying so.
+  //
+  // Hidden on an official engine (ADR-0268 §9): a Claude Code or Codex thread
+  // is engine, model, effort and permission, and the send resolver ignores the
+  // session's composition there. A bound Squad still shows it, for the reason
+  // above.
   const modeChip = (inMenu: boolean) =>
-    onBuiltinRuntime || executor.squadId ? (
+    (onBuiltinRuntime && !engineMode) || executor.squadId ? (
       <CompositionChip
         sessionId={session?.id}
         disabled={isStreaming}
@@ -480,10 +485,12 @@ function GenericBottomToolbar({
   // The system-prompt preset shapes the session the way the mode and runtime
   // beside it do, so it joins them on the right of the hairline (it moved down
   // from the chat header, which is title-bar chrome now). Self-hides without
-  // presets; wears the glyph until one is actually active.
-  const presetControl = session ? (
-    <ComposerPresetChip session={session} disabled={isStreaming} className={TOOLBAR_CHIP} />
-  ) : null
+  // presets; wears the glyph until one is actually active. Not offered on an
+  // official engine (ADR-0268 §9), which runs on its own prompt.
+  const presetControl =
+    session && !engineMode ? (
+      <ComposerPresetChip session={session} disabled={isStreaming} className={TOOLBAR_CHIP} />
+    ) : null
 
   // How the thread runs its official engine (ADR-0268 §2): an occasional
   // choice, so it lives in the More menu only, which it keeps available at

@@ -1053,6 +1053,25 @@ describe("BottomToolbar — a thread's engine mode (ADR-0268 §2)", () => {
     expect(screen.queryByText("moreMenu.engineMode")).toBeNull()
     expect(screen.queryByTestId("thread-engine-mode-control")).toBeNull()
   })
+
+  // §9: an official-engine thread is engine, model, effort and permission.
+  it("hides the composition and prompt-preset chips on an official engine", () => {
+    mockToolbarWidth = 300
+    movedControlsVisible = true
+    mockThreadEngineMode = "enhanced"
+    render(<BottomToolbar session={session} variant="detached" />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.getByTestId("thread-engine-mode-control")).toBeInTheDocument()
+    expect(screen.queryByTestId("composition-chip")).toBeNull()
+    expect(screen.queryByTestId("composer-preset-chip")).toBeNull()
+  })
+
+  it("keeps the composition chip on an official engine while a Squad is bound", () => {
+    mockThreadEngineMode = "enhanced"
+    ;(useChatExecutor as jest.Mock).mockReturnValue({ squadId: "squad-1", squadName: "Crew" })
+    render(<BottomToolbar session={session} />)
+    expect(screen.getByTestId("composition-chip")).toBeInTheDocument()
+  })
 })
 
 describe("BottomToolbar — project actions (ADR-0268 P2)", () => {
@@ -1074,29 +1093,35 @@ describe("BottomToolbar — project actions (ADR-0268 P2)", () => {
 })
 
 describe("BottomToolbar — every layout keeps the whole roster reachable", () => {
-  const ROSTER = [
-    "permission-mode-indicator",
-    "agent-runtime-selector",
-    "composition-chip",
-    "composer-preset-chip",
-    "thread-engine-mode-control",
-  ] as const
+  // The Cognia loop carries the composition and the prompt preset; an official
+  // engine carries its engine mode instead (ADR-0268 §9).
+  const ROSTERS = {
+    loop: [
+      "permission-mode-indicator",
+      "agent-runtime-selector",
+      "composition-chip",
+      "composer-preset-chip",
+    ],
+    official: ["permission-mode-indicator", "agent-runtime-selector", "thread-engine-mode-control"],
+  } as const
 
   const LAYOUTS = ["detached", "embedded", "rail", "expanded", "folded"] as const
+  const CASES = LAYOUTS.flatMap((layout) =>
+    (Object.keys(ROSTERS) as (keyof typeof ROSTERS)[]).map((lane) => [layout, lane] as const)
+  )
 
   beforeEach(() => {
     mockToolbarWidth = 900
     movedControlsVisible = true
   })
 
-  it.each(LAYOUTS)("%s reaches every control, inline or folded", (layout) => {
-    // A thread on an official engine, so the engine mode is on the roster.
-    mockThreadEngineMode = "enhanced"
+  it.each(CASES)("%s reaches every %s control, inline or folded", (layout, lane) => {
+    mockThreadEngineMode = lane === "official" ? "enhanced" : null
     const view = render(<BottomToolbar session={session} variant={layout} />)
     // Open the disclosure if this layout has one — that is a legitimate home.
     const more = screen.queryByTestId("composer-toolbar-more")
     if (more) fireEvent.click(more)
-    for (const id of ROSTER) {
+    for (const id of ROSTERS[lane]) {
       expect(screen.queryByTestId(id)).not.toBeNull()
     }
     view.unmount()

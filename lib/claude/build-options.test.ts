@@ -5401,6 +5401,57 @@ describe("resolveSendOptions — engine modes (ADR-0268 §2)", () => {
     expect(team.engineMode).toBeUndefined()
     expect(team.settingSources).toBeUndefined()
   })
+
+  // §9: the composer hides the composition chip on an official engine, so the
+  // session's stored composition must not steer the turn there either.
+  describe("a stored composition", () => {
+    const custom: AgentModeConfig = {
+      id: "custom-1",
+      type: "custom",
+      name: "Custom",
+      description: "",
+      icon: "Bot",
+      tools: ["tool-x"],
+    }
+    beforeEach(() => {
+      selectPreset("custom-1")
+      mCustomGet.mockReturnValue({ customModes: { "custom-1": custom } })
+      mBuildModeUpdate.mockReturnValue({ agentModeId: "custom-1" })
+    })
+
+    it("does not shape a Claude Code thread's turn", async () => {
+      const opts = await resolveSendOptions({
+        session: makeSession({ id: "s1", workingDir: cwd }),
+        engine: "claude-agent-sdk",
+        ...trusted,
+      })
+      expect(opts.engineMode).toBe("enhanced")
+      expect(mBuildModeUpdate).not.toHaveBeenCalled()
+      expect(opts.allowedTools ?? []).not.toContain("tool-x")
+    })
+
+    it("still shapes the Cognia loop's turn", async () => {
+      const opts = await resolveSendOptions({
+        session: makeSession({ id: "s1", workingDir: cwd }),
+        engine: "ai-sdk",
+        ...trusted,
+      })
+      expect(mBuildModeUpdate).toHaveBeenCalledWith(custom)
+      expect(opts.allowedTools).toEqual(expect.arrayContaining(["tool-x"]))
+    })
+
+    it("yields to a caller-owned selection, which still applies", async () => {
+      selectPreset("standard")
+      const opts = await resolveSendOptions({
+        session: makeSession({ id: "s1", workingDir: cwd }),
+        engine: "claude-agent-sdk",
+        compositionSelection: { presetId: "custom-1" },
+        ...trusted,
+      })
+      expect(opts.engineMode).toBe("enhanced")
+      expect(mBuildModeUpdate).toHaveBeenCalledWith(custom)
+    })
+  })
 })
 
 describe("resolveSendOptions — debug mode", () => {

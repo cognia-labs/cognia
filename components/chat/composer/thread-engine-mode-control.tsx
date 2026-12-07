@@ -35,7 +35,12 @@ export function useThreadEngineMode(
     (state) => state.settings?.claudeCodeRuntime?.engineMode
   )
   if (!session) return null
-  const claudeCode = ref.kind === "builtin" && ref.engine === "claude-agent-sdk"
+  // The resolver runs a Claude Code mode only on a person's own thread
+  // (`claudeCodeEngineMode`): other session kinds keep Cognia's prompt.
+  const claudeCode =
+    ref.kind === "builtin" &&
+    ref.engine === "claude-agent-sdk" &&
+    (session.kind ?? "direct") === "direct"
   const codex = ref.kind === "external" && isCodexAppServerProtocol(agent?.protocol)
   if (!claudeCode && !codex) return null
   return resolveEngineMode(

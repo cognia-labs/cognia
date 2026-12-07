@@ -60,6 +60,13 @@ describe("useThreadEngineMode", () => {
     expect(modeOn(session(), { kind: "external", agentId: "missing" })).toBeNull()
     expect(modeOn(null, claudeCode)).toBeNull()
   })
+
+  // The resolver runs Claude Code modes only on a person's own thread.
+  it("is null for a Claude Code session that is not a person's own thread", () => {
+    const team = { ...session(), kind: "team" } as ChatSession
+    expect(modeOn(team, claudeCode)).toBeNull()
+    expect(modeOn({ ...session(), kind: "direct" } as ChatSession, claudeCode)).toBe("enhanced")
+  })
 })
 
 describe("ThreadEngineModeControl", () => {
