@@ -45,6 +45,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import {
+  chatLinksToSdkSession,
   linkedChatsFor,
   type SdkSessionLocator,
 } from "@/components/settings/agent-runtime/sdk-bound-conversations"
@@ -65,18 +66,17 @@ import { applySdkEvent } from "@/lib/chat/sdk-message-adapter"
 import {
   clearSessionSdkLink,
   listSessions as listChatSessions,
-  updateSession,
+  recordSidecarConversation,
 } from "@/lib/db/sessions"
+import { sidecarNativeId, sidecarStorage } from "@/lib/chat/engine-session"
+import type { EngineSessionStorage } from "@cognia/agent-config-types"
 import { persistMessages } from "@/lib/db/messages"
 import { startNewSession } from "@/lib/chat/start-session"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import { useChatStore } from "@/stores/chat"
-import {
-  sdkSessionApiOptions,
-  type SdkSessionStorage,
-} from "@/lib/ai/agent/execution/claude-sdk-options"
+import { sdkSessionApiOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveEffectiveCwd } from "@/lib/workspace/effective-cwd"
@@ -288,8 +288,9 @@ export function SdkSessionManager() {
       )
       const chats = await listChatSessions()
       const recordedStoreScopes = chats
-        .filter((chat) => chat.sdkSessionId && chat.sdkSessionStorage?.backend === "host-sqlite")
-        .map((chat) => chat.sdkSessionStorage?.workspace ?? undefined)
+        .map((chat) => sidecarStorage(chat.engineSession))
+        .filter((storage) => storage?.backend === "host-sqlite")
+        .map((storage) => storage?.workspace ?? undefined)
       if (sessionStoreEnabled || recordedStoreScopes.length > 0) {
         const projects = useProjectStore.getState()
         const defaultWorkingDir = useSettingsStore.getState().settings?.defaultWorkingDir
@@ -302,8 +303,9 @@ export function SdkSessionManager() {
         for (const project of sessionStoreEnabled ? projects.projects : [])
           scopes.add(resolveEffectiveCwd({ activeProject: project }))
         for (const chat of chats) {
-          if (!chat.sdkSessionId) continue
-          if (!sessionStoreEnabled || chat.sdkSessionStorage?.backend === "host-sqlite") continue
+          if (!sidecarNativeId(chat.engineSession, "claude-agent-sdk")) continue
+          if (!sessionStoreEnabled || sidecarStorage(chat.engineSession)?.backend === "host-sqlite")
+            continue
           const character = chat.characterId ? await resolveCharacterById(chat.characterId) : null
           scopes.add(
             resolveEffectiveCwd({
@@ -527,7 +529,7 @@ export function SdkSessionManager() {
           })
         )
       }
-      const storage: SdkSessionStorage =
+      const storage: EngineSessionStorage =
         sessionStoreEnabled || session.storage === "host-sqlite"
           ? {
               backend: "host-sqlite",
@@ -536,12 +538,12 @@ export function SdkSessionManager() {
                 null,
             }
           : { backend: "filesystem" }
-      const existing = (await listChatSessions()).find(
-        (candidate) =>
-          candidate.sdkSessionId === session.sessionId &&
-          (!candidate.sdkSessionStorage ||
-            (candidate.sdkSessionStorage.backend === storage.backend &&
-              (candidate.sdkSessionStorage.workspace ?? null) === (storage.workspace ?? null)))
+      const existing = (await listChatSessions()).find((candidate) =>
+        chatLinksToSdkSession(candidate, {
+          sessionId: session.sessionId,
+          storage: storage.backend,
+          ...(storage.workspace ? { storageWorkspace: storage.workspace } : {}),
+        })
       )
       let chatSessionId = existing?.id
 
@@ -552,15 +554,20 @@ export function SdkSessionManager() {
         const created = await startNewSession({
           title: session.customTitle || session.summary,
           workingDir: session.cwd,
-          sdkSessionId: session.sessionId,
-          sdkSessionStorage: storage,
+          engineSession: {
+            engine: "claude-agent-sdk",
+            nativeId: session.sessionId,
+            storage,
+          },
         })
         chatSessionId = created.id
         await persistMessages(chatSessionId, transcript.messages)
         useChatStore.getState().replaceSessionMessages(chatSessionId, transcript.messages)
       }
 
-      await updateSession(chatSessionId, { sdkSessionStorage: storage })
+      await recordSidecarConversation(chatSessionId, "claude-agent-sdk", session.sessionId, {
+        storage,
+      })
       // Through the session link, not the store: the link consumer on `/`
       // switches to the chat's workspace before focusing it, and a store-only
       // switch left the user on Settings with the chat never shown.

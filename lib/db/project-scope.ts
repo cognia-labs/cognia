@@ -482,7 +482,9 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     : []
   // Every gateway task a row still names: its current link and the retained
   // ones a model switch kept for resume.
-  const managedSessionLinks = sessionsBeforeCleanup.flatMap((row) => managedGatewayLinksOf(row))
+  const managedSessionLinks = sessionsBeforeCleanup.flatMap((row) =>
+    managedGatewayLinksOf(row.engineSession)
+  )
   if (managedSessionLinks.length > 0) {
     const { cleanupManagedExternalAgentSessions } = await import("./sessions")
     await cleanupManagedExternalAgentSessions(sessionsBeforeCleanup)
@@ -491,7 +493,7 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     const { purgeManagedChildSessions } = await import("./agent-team-runtime")
     await purgeManagedChildSessions(childrenBeforeCleanup)
   }
-  const cleanedSessionLinks = new Set(managedSessionLinks.map((link) => link.sessionId))
+  const cleanedSessionLinks = new Set(managedSessionLinks.map((link) => link.nativeId))
   const cleanedChildLinks = new Set(childrenBeforeCleanup.map((row) => row.sessionId))
 
   const tableNames = new Set<string>([
@@ -514,7 +516,9 @@ export async function deleteProjectCascade(projectId: string): Promise<ProjectCa
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
     if (
       projectSessions.some((row) =>
-        managedGatewayLinksOf(row).some((link) => !cleanedSessionLinks.has(link.sessionId))
+        managedGatewayLinksOf(row.engineSession).some(
+          (link) => !cleanedSessionLinks.has(link.nativeId)
+        )
       )
     ) {
       throw new Error("Workspace sessions changed during native cleanup; retry deletion")

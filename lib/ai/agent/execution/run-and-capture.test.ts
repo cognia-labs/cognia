@@ -4837,9 +4837,12 @@ describe("host-owned external agent capture", () => {
       const { commitMessageDelta } = await import("@/lib/db/messages")
       const session = await createSession({ title: "Retry", workingDir: "/repo" })
       await updateSession(session.id, {
-        sdkSessionId: "stale-native",
-        runtimeTranscriptInvalidated: "retry",
-        runtimeTranscriptGeneration: "retry",
+        engineSession: {
+          engine: "claude-agent-sdk",
+          nativeId: "stale-native",
+          invalidated: "retry",
+          generation: "retry",
+        },
       })
       await commitMessageDelta(session.id, {
         upserts: [

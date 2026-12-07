@@ -68,6 +68,7 @@ export * from "./updates"
 export * from "./unattended-permission"
 export * from "./web-reader"
 export * from "./agent-harness"
+export * from "./engine-session"
 
 // ---- Outbound (UI → Tauri → sidecar) -------------------------------------
 
@@ -1342,14 +1343,14 @@ export interface SessionEndedEvent {
 
 /**
  * Sidecar emits this once per session, on the first SDK message that carries a
- * `session_id`. The frontend persists `sdkSessionId` on the matching ChatSession
- * row so future sends can pass `resumeSessionId` and continue the conversation
- * after a sidecar restart or app reload.
+ * `session_id`. The frontend records it as the row's `engineSession` pointer
+ * on the named rail, so future sends on that rail can pass `resumeSessionId`
+ * and continue the conversation after a sidecar restart or app reload.
  */
 export interface SdkSessionIdEvent {
   type: "sdk_session_id"
-  /** AI-SDK emits this only after its initial conversation has been restored. */
-  runtimeAdapter?: "ai-sdk"
+  /** The rail that owns the id. AI-SDK emits this only after its initial conversation has been restored. */
+  runtimeAdapter: "claude-agent-sdk" | "ai-sdk"
   sessionId: string
   sdkSessionId: string
 }
@@ -2874,21 +2875,12 @@ export interface ChatSession {
   /** Bounded, structured run context that survives turns and compaction. */
   workingSet?: import("./working-set").SessionWorkingSetV1
   /**
-   * SDK-issued conversation id, captured on the first event that carries a
-   * `session_id`. Used to drive `SendOptions.resumeSessionId` so the
-   * conversation survives sidecar restarts and app reloads.
+   * The engine's own conversation this thread resumes, and the transcript
+   * fence that tells a stale engine frame from a current one (ADR-0268 §9).
+   * Local to this device; not indexed. Moved through `lib/chat/engine-session.ts`
+   * and written whole by `updateEngineSession` (`lib/db/sessions.ts`).
    */
-  sdkSessionId?: string
-  /** Destructive transcript mutation awaiting AI-SDK context reconstruction. */
-  runtimeTranscriptInvalidated?: string
-  /** Retained transcript generation used to reject stale runtime events and writes. */
-  runtimeTranscriptGeneration?: string
-  /** Unindexed visibility identity saved beside the engine resume id; no schema change. */
-  runtimePersonalVisibilityDigest?: string
-  /** Original native transcript backend; never contains host credentials or tenant authority. */
-  sdkSessionStorage?: { backend: "filesystem" | "host-sqlite"; workspace?: string | null }
-  /** Nonsecret, agent-scoped native session link for isolated gateway task resume. */
-  externalAgentSession?: { agentId: string; sessionId: string; personalVisibilityDigest?: string }
+  engineSession?: import("./engine-session").EngineSession
   /** Original Host identities captured before delivery admission; no transport credentials. */
   deliverySourceHosts?: Array<{
     kind: "local" | "remote"
@@ -2908,27 +2900,6 @@ export interface ChatSession {
    * needs no Dexie version bump.
    */
   externalAgentModels?: Record<string, ExternalAgentModelChoice>
-  /**
-   * Gateway task links retained after the conversation moved off them, so a
-   * switch back to the same Cognia binding resumes the same task instead of
-   * starting another. Bounded to the last
-   * `EXTERNAL_AGENT_GATEWAY_SESSIONS_PER_AGENT` per agent; never copied onto a
-   * branch (a task belongs to one conversation). `externalAgentSession` stays
-   * the CURRENT link. Not indexed.
-   */
-  externalAgentGatewaySessions?: Array<{
-    agentId: string
-    sessionId: string
-    personalVisibilityDigest?: string
-  }>
-  /**
-   * When forking, the SDK session id this branch was created from. The next
-   * send on a session whose `forkedFromSdkSessionId` is set populates
-   * `SendOptions.forkFromSessionId` (see `lib/claude/build-options.ts`) so the
-   * SDK starts a fork instead of resuming. Cleared by the sidecar once the
-   * fork completes (a fresh `sdkSessionId` is captured).
-   */
-  forkedFromSdkSessionId?: string
   /**
    * Conversation-branching lineage (ADR — conversation branching). Set when
    * this session was derived from another via `branchSessionAtMessage`
@@ -2962,7 +2933,7 @@ export interface ChatSession {
   branchKind?: "direct" | "summary"
   /**
    * One-shot context seed for a freshly-branched session. Consumed by
-   * `resolveSendOptions` on the first send (when there is no `sdkSessionId`
+   * `resolveSendOptions` on the first send (when there is no native conversation
    * yet): injected as `appendSystemPrompt` so the new SDK conversation starts
    * with the pre-branch context, then cleared via `clearBranchSeed`. A
    * `transcript` seed carries the rendered pre-branch turns (mid-conversation

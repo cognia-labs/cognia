@@ -2,6 +2,7 @@ import { personalMessageMetadata, isPendingPersonalMetadata } from "@/lib/execut
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import type { UIMessage } from "ai"
+import type { ChatSession } from "@cognia/agent-config-types"
 import { mergeChatTurnMetadata } from "@/lib/chat/continuation"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import Dexie from "dexie"
@@ -202,13 +203,13 @@ export interface MessagePersistOptions {
 
 function canPersist(
   options: MessagePersistOptions | undefined,
-  session?: { runtimeTranscriptGeneration?: string }
+  session?: Pick<ChatSession, "engineSession">
 ): boolean {
   return (
     options?.shouldPersist?.() !== false &&
     (!options?.runtimeGeneration ||
       (session !== undefined &&
-        options.runtimeGeneration.value === session.runtimeTranscriptGeneration))
+        options.runtimeGeneration.value === session.engineSession?.generation))
   )
 }
 const snapshotsByDatabase = new WeakMap<ReturnType<typeof getDb>, Map<string, PersistSnapshot>>()

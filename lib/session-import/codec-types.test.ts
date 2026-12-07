@@ -19,7 +19,7 @@ function conversation(): ImportedConversation {
       title: "Fix the bug",
       createdAt: 1_753_000_000_000,
       updatedAt: 1_753_000_100_000,
-      sdkSessionId: "sdk-native-1",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-native-1" },
     } as ImportedConversation["session"],
     messages: [
       { id: "m1", sessionId: "s-1", role: "user", parts: [{ type: "text", text: "hello" }] },

@@ -109,7 +109,7 @@ describe("handleStatus", () => {
     mockedGetSession.mockResolvedValue({
       id: "s",
       title: "Demo",
-      sdkSessionId: "0123456789ABCDEF",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "0123456789ABCDEF" },
     })
     mockedResolve.mockResolvedValue({
       model: "claude-3",

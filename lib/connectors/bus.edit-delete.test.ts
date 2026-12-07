@@ -332,12 +332,12 @@ describe("ConnectorBus.applyMessageEdit (v49 indexed lookup)", () => {
     const recall = makeDeleteEvent("telegram", "parent")
     await getBus().dispatchInboundFull(recall)
     const first = await getDb().messages.get("repeat-recall")
-    await getDb().sessions.update("s-test", { runtimeTranscriptGeneration: "later-turn" })
+    await getDb().sessions.update("s-test", { engineSession: { generation: "later-turn" } })
     await getBus().dispatchInboundFull(recall)
     expect((await getDb().messages.get("repeat-recall"))?.metadata?.deletedAt).toBe(
       first?.metadata?.deletedAt
     )
-    expect((await getDb().sessions.get("s-test"))?.runtimeTranscriptGeneration).toBe("later-turn")
+    expect((await getDb().sessions.get("s-test"))?.engineSession?.generation).toBe("later-turn")
   })
   it("rejects foreign Matrix edits and orders equal-clock replacements by event id", async () => {
     await getDb().messages.put(

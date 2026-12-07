@@ -2463,7 +2463,7 @@ it("clears stale accountId and notifies context handoff when switching across pr
             model: PROVIDERS.anthropic.defaultModel,
             providerOverride: "anthropic",
             accountId: "claude-acct-1",
-            sdkSessionId: "sdk-live-1",
+            engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-live-1" },
             createdAt: 0,
             updatedAt: 0,
           }}

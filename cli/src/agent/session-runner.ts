@@ -1,7 +1,7 @@
+import type { EngineSessionStorage } from "@cognia/agent-config-types"
 import {
   sdkOptionsForStorage,
   sdkSessionStorageFromOptions,
-  type SdkSessionStorage,
 } from "@/lib/ai/agent/execution/claude-sdk-options"
 /**
  * Persistent multi-turn agent session — the core behind the interactive TUI.
@@ -463,7 +463,7 @@ function restoreRuntimeHistory(
         provider?: string
         runtime?: string
         sdkSessionId?: string
-        sdkSessionStorage?: SdkSessionStorage
+        sdkSessionStorage?: EngineSessionStorage
         messages?: unknown[]
         personalVisibilityDigest?: string
       }

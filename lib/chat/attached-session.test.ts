@@ -39,7 +39,7 @@ const parent: ChatSession = {
   projectId: "project-1",
   title: "Parent",
   kind: "direct",
-  sdkSessionId: "sdk-parent",
+  engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent" },
   workingDir: "/repo",
   executionContext: {
     location: "local",
@@ -221,7 +221,7 @@ describe("createAttachedSession", () => {
         }),
       },
     ])
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
   })
 
   it("inherits aside config without starting the parent's team executor", async () => {
@@ -326,7 +326,7 @@ describe("createAttachedSession", () => {
       deps
     )
 
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed).toEqual({ kind: "transcript", content: "User: Safe question" })
     expect(hasNoLeakingPiiDeep(child.branchSeed)).toBe(true)
   })
@@ -344,7 +344,7 @@ describe("createAttachedSession", () => {
       deps
     )
 
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed).toBeUndefined()
   })
 
@@ -368,7 +368,7 @@ describe("createAttachedSession", () => {
     )
 
     const patch = updates[0].patch
-    expect(patch.forkedFromSdkSessionId).toBeUndefined()
+    expect(patch.engineSession?.forkFrom).toBeUndefined()
     expect(patch.executionContext).toBeUndefined()
     expect(patch.branchSeed?.content).toContain("recent")
     expect(patch.branchSeed?.content).toContain("latest")
@@ -390,7 +390,7 @@ describe("createAttachedSession", () => {
     )
 
     expect(updates[0].patch.branchSeed).toBeUndefined()
-    expect(updates[0].patch.forkedFromSdkSessionId).toBeUndefined()
+    expect(updates[0].patch.engineSession?.forkFrom).toBeUndefined()
     expect(updates[0].patch.spawnedTask).toEqual({
       mode: "aside",
       pendingPrompt: "Start clean",

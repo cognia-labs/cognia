@@ -66,7 +66,7 @@ export function createTranscriptRuntimeFence(onInvalidated: (sessionId: string) 
         const session = await getDb().sessions.get(payload.sessionId)
         if (!listening || owner !== subscription || getDb().name !== payload.databaseName) return
         if (generations.get(key) !== previous || previous?.pending) return
-        const generation = session?.runtimeTranscriptGeneration
+        const generation = session?.engineSession?.generation
         if (typeof generation === "string" && generations.get(key)?.value !== generation) {
           listen(payload.databaseName!, payload.sessionId, generation)
         }
@@ -112,14 +112,14 @@ export function createTranscriptRuntimeFence(onInvalidated: (sessionId: string) 
         entry = {}
         generations.set(key, entry)
         const session = await getSession(sessionId)
-        if (generations.get(key) === entry) entry.value = session?.runtimeTranscriptGeneration
+        if (generations.get(key) === entry) entry.value = session?.engineSession?.generation
       }
       if (!entry.pending && entry.value !== generation && !entry.rejected?.has(generation)) {
         // A replacement frame can beat another window's revision notice.
         // Refresh once per rejected identity, never once per stale token.
         const session = await getSession(sessionId)
         if (getDb().name === databaseName && generations.get(key) === entry) {
-          const currentGeneration = session?.runtimeTranscriptGeneration
+          const currentGeneration = session?.engineSession?.generation
           if (typeof currentGeneration === "string" && currentGeneration !== entry.value) {
             listen(databaseName, sessionId, currentGeneration)
             entry = generations.get(key)!
@@ -194,11 +194,13 @@ export async function withTranscriptRuntimeLock<T>(
 export async function invalidateTranscriptRuntime(sessionId: string): Promise<void> {
   const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
   if (isStandaloneChatMode()) return
-  const [{ closeSession }, { getDb }, { updateSession }] = await Promise.all([
-    import("@/lib/ai/agent/execution/sidecar-client"),
-    import("@/lib/db/schema"),
-    import("@/lib/db/sessions"),
-  ])
+  const [{ closeSession }, { getDb }, { updateEngineSession }, { withInvalidatedTranscript }] =
+    await Promise.all([
+      import("@/lib/ai/agent/execution/sidecar-client"),
+      import("@/lib/db/schema"),
+      import("@/lib/db/sessions"),
+      import("@/lib/chat/engine-session"),
+    ])
   const databaseName = getDb().name
   const assertScope = () => {
     if (getDb().name !== databaseName) throw new Error("Transcript runtime database scope changed")
@@ -218,10 +220,7 @@ export async function invalidateTranscriptRuntime(sessionId: string): Promise<vo
   }
   // Keep native SDK resume identities intact. AI-SDK consumes this generation
   // on reconstruction and clears it only on its matching initialization event.
-  await updateSession(sessionId, {
-    runtimeTranscriptInvalidated: generation,
-    runtimeTranscriptGeneration: generation,
-  })
+  await updateEngineSession(sessionId, (current) => withInvalidatedTranscript(current, generation))
   assertScope()
   for (const listener of runtimeInvalidationListeners) listener(databaseName, sessionId, generation)
   const session = await getDb().sessions.get(sessionId)
@@ -234,13 +233,15 @@ export async function acknowledgeTranscriptRuntime(
   sessionId: string,
   invalidationId: string
 ): Promise<void> {
-  const { getDb } = await import("@/lib/db/schema")
-  const db = getDb()
-  await db.transaction("rw", db.sessions, async () => {
-    const session = await db.sessions.get(sessionId)
-    if (session?.runtimeTranscriptInvalidated !== invalidationId) return
-    await db.sessions.update(sessionId, { runtimeTranscriptInvalidated: undefined })
-  })
+  const [{ updateEngineSession }, { withAcknowledgedTranscript }] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/chat/engine-session"),
+  ])
+  await updateEngineSession(
+    sessionId,
+    (current) => withAcknowledgedTranscript(current, invalidationId),
+    { guard: false, touch: false }
+  )
 }
 
 export const TRANSCRIPT_REVISION_EVENT = "transcript://revision"

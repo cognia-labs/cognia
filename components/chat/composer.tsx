@@ -29,6 +29,7 @@ import {
 } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { ContextRef } from "@/lib/chat/mentions/types"
+import { externalPanelLink } from "@/lib/chat/engine-session"
 import type { SendContent, ChatSession } from "@cognia/agent-config-types"
 import {
   type AttachmentManifestEntry,
@@ -1499,7 +1500,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
 ) {
   const runtimeRef = useRuntimeRefForSession(session?.id)
   const liveExternalLink = useExternalSessionLinkForSession(session?.id)
-  const retainedLink = liveExternalLink ?? session?.externalAgentSession
+  const retainedLink = liveExternalLink ?? externalPanelLink(session?.engineSession)
   const externalSessionLink =
     runtimeRef.kind === "external" && retainedLink?.agentId === runtimeRef.agentId
       ? retainedLink

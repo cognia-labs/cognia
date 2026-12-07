@@ -151,7 +151,11 @@ it("does not create a session after the scope changes while defaults are read", 
 it("keeps session rows when scope changes during external cleanup", async () => {
   const db = getDb()
   const session = await createSession({
-    externalAgentSession: { agentId: "pi", sessionId: "cognia-gateway:scoped-task:native" },
+    engineSession: {
+      engine: "external",
+      agentId: "pi",
+      nativeId: "cognia-gateway:scoped-task:native",
+    },
   })
   let active = true
   deleteExternalSessionMock.mockImplementationOnce(async () => {
@@ -300,26 +304,28 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
 }))
 
 it("removes retained external gateway state before deleting a conversation", async () => {
-  const link = { agentId: "pi", sessionId: "cognia-gateway:task-1:native-1" }
-  const row = await createSession({ title: "Managed task", externalAgentSession: link })
+  const link = { agentId: "pi", nativeId: "cognia-gateway:task-1:native-1" }
+  const row = await createSession({
+    title: "Managed task",
+    engineSession: { engine: "external", ...link },
+  })
   await deleteSession(row.id)
-  expect(deleteExternalSessionMock).toHaveBeenCalledWith(link.agentId, link.sessionId)
+  expect(deleteExternalSessionMock).toHaveBeenCalledWith(link.agentId, link.nativeId)
   expect(await getSession(row.id)).toBeUndefined()
 })
 
 it("removes every retained gateway task a conversation still names", async () => {
   deleteExternalSessionMock.mockClear()
-  const current = { agentId: "pi", sessionId: "cognia-gateway:task-3:native-3" }
-  const retained = { agentId: "pi", sessionId: "cognia-gateway:task-4:native-4" }
+  const current = { agentId: "pi", nativeId: "cognia-gateway:task-3:native-3" }
+  const retained = { agentId: "pi", nativeId: "cognia-gateway:task-4:native-4" }
   const row = await createSession({
     title: "Switched models",
-    externalAgentSession: current,
-    externalAgentGatewaySessions: [retained, current],
+    engineSession: { engine: "external", ...current, retained: [retained, current] },
   })
   await deleteSession(row.id)
   expect(deleteExternalSessionMock).toHaveBeenCalledTimes(2)
-  expect(deleteExternalSessionMock).toHaveBeenCalledWith(retained.agentId, retained.sessionId)
-  expect(deleteExternalSessionMock).toHaveBeenCalledWith(current.agentId, current.sessionId)
+  expect(deleteExternalSessionMock).toHaveBeenCalledWith(retained.agentId, retained.nativeId)
+  expect(deleteExternalSessionMock).toHaveBeenCalledWith(current.agentId, current.nativeId)
 })
 
 it("deletes fresh original assets and temporary sources with their owning session", async () => {
@@ -341,11 +347,15 @@ it("deletes fresh original assets and temporary sources with their owning sessio
 })
 
 it("keeps the conversation link when external task cleanup fails so deletion can retry", async () => {
-  const link = { agentId: "pi", sessionId: "cognia-gateway:task-2:native-2" }
-  const row = await createSession({ title: "Retry deletion", externalAgentSession: link })
+  const engineSession = {
+    engine: "external" as const,
+    agentId: "pi",
+    nativeId: "cognia-gateway:task-2:native-2",
+  }
+  const row = await createSession({ title: "Retry deletion", engineSession })
   deleteExternalSessionMock.mockRejectedValueOnce(new Error("Task host unavailable"))
   await expect(bulkDeleteSessions([row.id])).rejects.toThrow("Task host unavailable")
-  expect((await getSession(row.id))?.externalAgentSession).toEqual(link)
+  expect((await getSession(row.id))?.engineSession).toEqual(engineSession)
   await deleteSession(row.id)
   expect(await getSession(row.id)).toBeUndefined()
 })
@@ -413,12 +423,12 @@ describe("createSession — without default preset", () => {
     const session = await createSession({
       title: "Test",
       model: "claude-y",
-      sdkSessionId: "sdk-native",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-native" },
     })
     expect(session.id).toMatch(/^s_/)
     expect(session.title).toBe("Test")
     expect(session.model).toBe("claude-y")
-    expect(session.sdkSessionId).toBe("sdk-native")
+    expect(session.engineSession?.nativeId).toBe("sdk-native")
     expect(session.systemPrompt).toBeUndefined()
   })
 
@@ -549,7 +559,7 @@ describe("createSession — without default preset", () => {
     await updateSession(session.id, {
       hostBinding: { origin: { kind: "remote", hostId: "a" }, workspaceRoot: "/a/repo" },
       workingDir: "/a/repo",
-      sdkSessionId: "host-a-sdk",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "host-a-sdk" },
       executionContext: {
         location: "local",
         projectId: session.projectId!,
@@ -564,7 +574,7 @@ describe("createSession — without default preset", () => {
     const saved = await getSession(session.id)
     expect(saved?.hostBinding?.origin).toEqual({ kind: "remote", hostId: "b" })
     expect(saved?.workingDir).toBe("/b/repo")
-    expect(saved?.sdkSessionId).toBeUndefined()
+    expect(saved?.engineSession?.nativeId).toBeUndefined()
     expect(saved?.executionContext).toBeUndefined()
     expect(saved?.projectId).toBe(session.projectId)
   })
@@ -695,18 +705,18 @@ describe("forkSessionFromParent", () => {
     }
     const parent = await createSession({
       title: "Bound parent",
-      sdkSessionId: "a-sdk",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "a-sdk" },
       hostBinding,
     })
     const fork = await forkSessionFromParent(parent.id)
     expect(fork.hostBinding).toEqual(hostBinding)
     expect((await getSession(fork.id))?.hostBinding).toEqual(hostBinding)
-    expect(fork.forkedFromSdkSessionId).toBe("a-sdk")
+    expect(fork.engineSession?.forkFrom).toBe("a-sdk")
   })
   it("refuses personal authority after a plain branch then SDK fork loses its programmatic creator", async () => {
     const root = await createSession({
       title: "Automation",
-      sdkSessionId: "sdk-programmatic",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-programmatic" },
       programmaticCreator: "plugin:example",
     })
     const branch = await branchSessionAtMessage({
@@ -715,7 +725,9 @@ describe("forkSessionFromParent", () => {
       messageId: "cut",
       mode: "direct",
     })
-    await updateSession(branch.id, { sdkSessionId: "sdk-branch" })
+    await updateSession(branch.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-branch" },
+    })
     const fork = await forkSessionFromParent(branch.id)
     expect(fork.programmaticCreator).toBeUndefined()
     const run = await startToolExecutionRun(fork.id)
@@ -729,7 +741,7 @@ describe("forkSessionFromParent", () => {
   it("persists creator provenance and preserves it across SDK forks", async () => {
     const parent = await createSession({
       title: "Renamed plugin session",
-      sdkSessionId: "plugin-sdk-session",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "plugin-sdk-session" },
       programmaticCreator: "plugin:example",
       agentTurnOwner: { kind: "plugin", id: "example", key: "worker" },
     })
@@ -754,7 +766,10 @@ describe("forkSessionFromParent", () => {
       },
     },
   ])("keeps a legacy nonlocal SDK fork marked: %j", async (seed) => {
-    const parent = await createSession({ ...seed, sdkSessionId: "legacy-sdk" })
+    const parent = await createSession({
+      ...seed,
+      engineSession: { engine: "claude-agent-sdk", nativeId: "legacy-sdk" },
+    })
     const fork = await forkSessionFromParent(parent.id)
     expect(fork.programmaticCreator).toBe("nonlocal-fork")
   })
@@ -762,8 +777,11 @@ describe("forkSessionFromParent", () => {
   it("inherits the parent's message display override", async () => {
     const parent = await createSession({
       title: "Parent",
-      sdkSessionId: "sdk-parent",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-parent",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
       messageDisplayOverride: { preset: "focused", overrides: { actions: "hover" } },
     })
 
@@ -783,8 +801,11 @@ describe("forkSessionFromParent", () => {
     // way. Field list mirrors `buildChildRow` in `lib/chat/branch-session.ts`.
     const parent = await createSession({
       title: "Parent",
-      sdkSessionId: "sdk-parent",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-parent",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
       providerOverride: "openai",
       accountId: "acct-7",
       squadId: "squad-9",
@@ -812,8 +833,11 @@ describe("forkSessionFromParent", () => {
       maxThinkingTokens: 8192,
       toolFilter: { mode: "deny", tools: ["Bash"] },
       effort: "high",
-      forkedFromSdkSessionId: "sdk-parent",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        forkFrom: "sdk-parent",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
     })
   })
 
@@ -824,8 +848,11 @@ describe("forkSessionFromParent", () => {
     // directly: `toMatchObject` above cannot see a column nobody listed.
     const parent = await createSession({
       title: "Parent",
-      sdkSessionId: "sdk-parent",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-parent",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
       sandboxEnabled: true,
       sandboxTier: "microvm",
     })
@@ -842,8 +869,11 @@ describe("forkSessionFromParent", () => {
     const parent = await createSession({
       title: "Parent",
       projectId: "proj-elsewhere",
-      sdkSessionId: "sdk-parent",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-parent",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
     })
 
     const child = await forkSessionFromParent(parent.id)
@@ -1192,6 +1222,7 @@ describe("createSession — default preset auto-apply", () => {
     await bindImportedSessionToNativeRuntime("import:codex:native", {
       nativeSessionId: "thread-7",
       presetId: "codex-app-server",
+      agentConfigId: "codex-local",
       cwd: "/repo",
       resumeMethod: "protocol",
       verifiedAt: "2026-08-29T00:00:00.000Z",
@@ -1206,7 +1237,7 @@ describe("createSession — default preset auto-apply", () => {
         cwd: "/repo",
         resumeMethod: "protocol",
       },
-      sdkSessionId: "thread-7",
+      engineSession: { engine: "external", agentId: "codex-local", nativeId: "thread-7" },
     })
   })
 
@@ -2572,15 +2603,18 @@ describe("clearSessionSdkLink", () => {
   it("drops the SDK conversation, its fork source and the backend it lived in", async () => {
     const s = await createSession({ title: "bound" })
     await updateSession(s.id, {
-      sdkSessionId: "sdk-1",
-      forkedFromSdkSessionId: "sdk-0",
-      sdkSessionStorage: { backend: "host-sqlite" } as ChatSession["sdkSessionStorage"],
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-1",
+        forkFrom: "sdk-0",
+        storage: { backend: "host-sqlite" },
+      },
     })
     await clearSessionSdkLink(s.id)
     const after = await getSession(s.id)
-    expect(after?.sdkSessionId).toBeUndefined()
-    expect(after?.forkedFromSdkSessionId).toBeUndefined()
-    expect(after?.sdkSessionStorage).toBeUndefined()
+    expect(after?.engineSession?.nativeId).toBeUndefined()
+    expect(after?.engineSession?.forkFrom).toBeUndefined()
+    expect(after?.engineSession?.storage).toBeUndefined()
     expect(after?.title).toBe("bound")
   })
 })
@@ -2906,7 +2940,7 @@ describe("thread handoff write guard", () => {
       title: "Frozen",
       kind: "direct",
       projectId: "p1",
-      sdkSessionId: "sdk-1",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
       handoffLock: { ticketId: "ticket-1", state: "frozen", at: 1 },
       createdAt: 1,
       updatedAt: 1,

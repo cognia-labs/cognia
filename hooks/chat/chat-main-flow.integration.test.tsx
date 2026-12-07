@@ -139,8 +139,9 @@ jest.mock("@/lib/db/messages", () => ({
 }))
 jest.mock("@/lib/db/sessions", () => ({
   getSession: jest.fn().mockResolvedValue(undefined),
-  setSdkSessionId: jest.fn().mockResolvedValue(undefined),
+  recordSidecarConversation: jest.fn().mockResolvedValue(undefined),
   touchSession: jest.fn().mockResolvedValue(undefined),
+  updateEngineSession: jest.fn().mockResolvedValue(undefined),
   updateSession: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock("@/lib/db/session-state", () => ({ bumpUnread: jest.fn().mockResolvedValue(undefined) }))

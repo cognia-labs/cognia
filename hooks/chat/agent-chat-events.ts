@@ -94,7 +94,7 @@ import { toolResultCallIds } from "@/lib/chat/canonical-projection"
 import { listMessages, persistMessages, type MessagePersistOptions } from "@/lib/db/messages"
 import { driveInSessionPlanAfterTurn, takePlanStepTurn } from "./plan-turn-settle"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
-import { getSession, setSdkSessionId } from "@/lib/db/sessions"
+import { getSession, recordSidecarConversation } from "@/lib/db/sessions"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import {
   acknowledgeTranscriptRuntime,
@@ -144,6 +144,7 @@ import type {
 import { mayBeOutboundCall } from "@/lib/policy/risk/outbound-tools"
 import { isSubSessionId } from "@/lib/ai/agent/team/session-id"
 import { useChatStore } from "@/stores/chat"
+import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
 import { useSettingsStore } from "@/stores/settings"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { routeAiRevision } from "@/lib/artifacts/route-ai-revision"
@@ -656,12 +657,19 @@ export async function handleEvent(
       return
     }
     case "sdk_session_id": {
-      // Persist the SDK conversation id so the next send can pass it as
-      // `resumeSessionId` after a sidecar restart or app reload.
+      // Point the thread at the rail's conversation so the next send on that
+      // rail can pass it as `resumeSessionId` after a sidecar restart or reload.
       try {
-        await setSdkSessionId(evt.sessionId, evt.sdkSessionId)
+        const rail = evt.runtimeAdapter ?? "claude-agent-sdk"
+        const sent = useChatStore.getState().lastSendBySession[evt.sessionId]?.options
+        await recordSidecarConversation(evt.sessionId, rail, evt.sdkSessionId, {
+          // Claude Code keeps its transcript where this send told it to.
+          ...(rail === "claude-agent-sdk" && sent
+            ? { storage: sdkSessionStorageFromOptions(sent) }
+            : {}),
+        })
       } catch (err) {
-        console.error("setSdkSessionId failed", err)
+        console.error("recordSidecarConversation failed", err)
         return
       }
       if (!isCurrentEvent()) return
@@ -1416,7 +1424,7 @@ export async function handleEvent(
             const session = await getSession(sessionId)
             if (
               !isCurrentEvent() ||
-              session?.runtimeTranscriptGeneration !== frame.transcriptInvalidationId
+              session?.engineSession?.generation !== frame.transcriptInvalidationId
             )
               return undefined
             return captureCompactionCheckpoint({

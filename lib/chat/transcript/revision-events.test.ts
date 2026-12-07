@@ -13,14 +13,14 @@ import {
 
 const emit = jest.fn()
 const closeSession = jest.fn()
-const updateSession = jest.fn()
 const sessionGet = jest.fn()
-const sessionUpdate = jest.fn()
+/** What the transactional engine-pointer writer stored, when it changed anything. */
+const engineUpdate = jest.fn()
 let databaseName = "runtime-lock-test"
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     name: databaseName,
-    sessions: { get: sessionGet, update: sessionUpdate },
+    sessions: { get: sessionGet },
     transaction: async (_mode: unknown, _table: unknown, callback: () => Promise<void>) =>
       callback(),
   }),
@@ -96,8 +96,16 @@ describe("withTranscriptRuntimeLock", () => {
 })
 const standalone = jest.fn(() => false)
 jest.mock("@/lib/db/sessions", () => ({
-  updateSession: (...args: unknown[]) => updateSession(...args),
   getSession: (...args: unknown[]) => sessionGet(...args),
+  updateEngineSession: async (
+    id: string,
+    next: (current: unknown, row: unknown) => unknown
+  ): Promise<unknown> => {
+    const row = (await sessionGet(id)) as { engineSession?: unknown } | undefined
+    const value = next(row?.engineSession, row)
+    if (value !== row?.engineSession) engineUpdate(id, value)
+    return value
+  },
 }))
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: (...args: unknown[]) => closeSession(...args),
@@ -109,7 +117,7 @@ jest.mock("@tauri-apps/api/event", () => ({ emit: (...args: unknown[]) => emit(.
 describe("invalidateTranscriptRuntime", () => {
   beforeEach(() => {
     closeSession.mockReset()
-    updateSession.mockReset()
+    engineUpdate.mockReset()
     standalone.mockReturnValue(false)
   })
 
@@ -127,13 +135,13 @@ describe("invalidateTranscriptRuntime", () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(finished).toBe(false)
-    expect(updateSession).not.toHaveBeenCalled()
+    expect(engineUpdate).not.toHaveBeenCalled()
     finish()
     await task
     expect(closeSession).toHaveBeenCalledWith("s1")
-    expect(updateSession).toHaveBeenCalledWith("s1", {
-      runtimeTranscriptInvalidated: expect.any(String),
-      runtimeTranscriptGeneration: expect.any(String),
+    expect(engineUpdate).toHaveBeenCalledWith("s1", {
+      invalidated: expect.any(String),
+      generation: expect.any(String),
     })
   })
 
@@ -158,7 +166,7 @@ describe("invalidateTranscriptRuntime", () => {
     expect((await fence.capture("fenced", undefined)).shouldPersist?.()).toBe(false)
     finish()
     await invalidating
-    const generation = updateSession.mock.calls.at(-1)![1].runtimeTranscriptGeneration
+    const generation = engineUpdate.mock.calls.at(-1)![1].generation
     expect((await fence.capture("fenced", undefined)).shouldPersist?.()).toBe(false)
     expect((await fence.capture("fenced", generation)).shouldPersist?.()).toBe(true)
     fence.dispose()
@@ -167,7 +175,7 @@ describe("invalidateTranscriptRuntime", () => {
   it("propagates close failure instead of approving stale publication", async () => {
     closeSession.mockRejectedValue(new Error("host unavailable"))
     await expect(invalidateTranscriptRuntime("s1")).rejects.toThrow("host unavailable")
-    expect(updateSession).not.toHaveBeenCalled()
+    expect(engineUpdate).not.toHaveBeenCalled()
   })
 
   it("does not call a nonexistent sidecar in standalone mode", async () => {
@@ -180,30 +188,38 @@ describe("invalidateTranscriptRuntime", () => {
 describe("acknowledgeTranscriptRuntime", () => {
   beforeEach(() => {
     sessionGet.mockReset()
-    sessionUpdate.mockReset()
+    engineUpdate.mockReset()
   })
   it("clears only the exact generation restored by the initialized runtime", async () => {
     sessionGet.mockResolvedValue({
-      runtimeTranscriptInvalidated: "g1",
-      sdkSessionId: "native-kept",
+      engineSession: {
+        engine: "ai-sdk",
+        nativeId: "native-kept",
+        generation: "g1",
+        invalidated: "g1",
+      },
     })
     await acknowledgeTranscriptRuntime("s1", "g1")
-    expect(sessionUpdate).toHaveBeenCalledWith("s1", { runtimeTranscriptInvalidated: undefined })
+    expect(engineUpdate).toHaveBeenCalledWith("s1", {
+      engine: "ai-sdk",
+      nativeId: "native-kept",
+      generation: "g1",
+    })
   })
   it("preserves a newer invalidation when an old runtime initialization arrives", async () => {
-    sessionGet.mockResolvedValue({ runtimeTranscriptInvalidated: "g2" })
+    sessionGet.mockResolvedValue({ engineSession: { invalidated: "g2" } })
     await acknowledgeTranscriptRuntime("s1", "g1")
-    expect(sessionUpdate).not.toHaveBeenCalled()
+    expect(engineUpdate).not.toHaveBeenCalled()
   })
 })
 
 describe("publishTranscriptRevision", () => {
   it("accepts a replacement frame before its cross-window notification arrives", async () => {
-    sessionGet.mockResolvedValue({ runtimeTranscriptGeneration: "before" })
+    sessionGet.mockResolvedValue({ engineSession: { generation: "before" } })
     const invalidated = jest.fn()
     const fence = createTranscriptRuntimeFence(invalidated)
     const old = await fence.capture("early-frame", "before")
-    sessionGet.mockResolvedValue({ runtimeTranscriptGeneration: "after" })
+    sessionGet.mockResolvedValue({ engineSession: { generation: "after" } })
     const current = await fence.capture("early-frame", "after")
     expect(current.shouldPersist?.()).toBe(true)
     expect(old.shouldPersist?.()).toBe(false)
@@ -219,11 +235,11 @@ describe("publishTranscriptRevision", () => {
   })
 
   it("rejects another window's old generation and ignores duplicate notifications", async () => {
-    sessionGet.mockResolvedValue({ runtimeTranscriptGeneration: "before" })
+    sessionGet.mockResolvedValue({ engineSession: { generation: "before" } })
     const invalidated = jest.fn()
     const fence = createTranscriptRuntimeFence(invalidated)
     const old = await fence.capture("other-window", "before")
-    sessionGet.mockResolvedValue({ runtimeTranscriptGeneration: "after" })
+    sessionGet.mockResolvedValue({ engineSession: { generation: "after" } })
     const notify = () =>
       window.dispatchEvent(
         new CustomEvent("transcript://revision", {
@@ -249,7 +265,7 @@ describe("publishTranscriptRevision", () => {
 
   it("restores admission after a failed close without reviving previously queued writes", async () => {
     standalone.mockReturnValue(false)
-    sessionGet.mockResolvedValue({ runtimeTranscriptGeneration: "preserved" })
+    sessionGet.mockResolvedValue({ engineSession: { generation: "preserved" } })
     const fence = createTranscriptRuntimeFence(jest.fn())
     const pending = await fence.capture("failed-close", "preserved")
     closeSession.mockRejectedValueOnce(new Error("offline"))

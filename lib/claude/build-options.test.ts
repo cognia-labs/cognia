@@ -3934,11 +3934,11 @@ describe("resolveSendOptions — system prompt assembly", () => {
     expect(opts.appendSystemPrompt).toContain("We discussed X.")
   })
 
-  it("does NOT inject a branchSeed once the session has an sdkSessionId", async () => {
+  it("does NOT inject a branchSeed once the session has a native conversation", async () => {
     const opts = await resolveSendOptions({
       session: makeSession({
         id: "s1",
-        sdkSessionId: "sdk-1",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
         branchSeed: { kind: "transcript", content: "User: hi" },
       }),
     })
@@ -3952,7 +3952,7 @@ describe("resolveSendOptions — system prompt assembly", () => {
     const opts = await resolveSendOptions({
       session: makeSession({
         id: "s1",
-        forkedFromSdkSessionId: "sdk-parent",
+        engineSession: { engine: "claude-agent-sdk", forkFrom: "sdk-parent" },
         branchSeed: { kind: "transcript", content: "User: hi" },
       }),
     })
@@ -3968,7 +3968,7 @@ describe("resolveSendOptions — system prompt assembly", () => {
       await resolveSendOptions({
         session: makeSession({
           id: "s1",
-          forkedFromSdkSessionId: "sdk-parent",
+          engineSession: { engine: "claude-agent-sdk", forkFrom: "sdk-parent" },
           branchSeed: { kind: "summary", content: "We discussed X." },
         }),
       })
@@ -5223,9 +5223,12 @@ describe("resolveSendOptions — MCP subset", () => {
 })
 
 describe("resolveSendOptions — resume", () => {
-  it("attaches resumeSessionId when sdkSessionId is set and not forked", async () => {
+  it("attaches resumeSessionId when a native conversation is recorded and not forked", async () => {
     const opts = await resolveSendOptions({
-      session: makeSession({ id: "s1", sdkSessionId: "sdk-1" }),
+      session: makeSession({
+        id: "s1",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+      }),
     })
     expect(opts.resumeSessionId).toBe("sdk-1")
   })
@@ -5234,8 +5237,7 @@ describe("resolveSendOptions — resume", () => {
     const opts = await resolveSendOptions({
       session: makeSession({
         id: "s1",
-        sdkSessionId: "sdk-1",
-        forkedFromSdkSessionId: "sdk-0",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1", forkFrom: "sdk-0" },
       }),
     })
     // Forking takes precedence: the dispatcher uses forkFromSessionId both as
@@ -5245,7 +5247,7 @@ describe("resolveSendOptions — resume", () => {
     expect(opts.forkFromSessionId).toBe("sdk-0")
   })
 
-  it("omits resumeSessionId when no sdkSessionId is set", async () => {
+  it("omits resumeSessionId when no native conversation is recorded", async () => {
     const opts = await resolveSendOptions({
       session: makeSession({ id: "s1" }),
     })
@@ -6622,11 +6624,11 @@ describe("resolveSendOptions — workflow-editor (Workflow Copilot mode)", () =>
       session: makeSession({
         id: "workflow:wf_42",
         kind: "workflow-editor",
-        sdkSessionId: "sdk_42",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_42" },
       } as Partial<ChatSession>),
     })
     // The post-branch code at lines 912+ sets opts.resumeSessionId when
-    // the session has an sdkSessionId. Workflow-editor override must NOT
+    // the session has a native conversation. Workflow-editor override must NOT
     // clobber this.
     expect(opts.resumeSessionId).toBe("sdk_42")
   })
@@ -9255,8 +9257,11 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
       character: makeChar({ id: "c1" }),
       session: makeSession({
         id: "s1",
-        sdkSessionId: "sdk-original",
-        sdkSessionStorage: { backend: "host-sqlite", workspace: "/original/workspace" },
+        engineSession: {
+          engine: "claude-agent-sdk",
+          nativeId: "sdk-original",
+          storage: { backend: "host-sqlite", workspace: "/original/workspace" },
+        },
       }),
     })
     expect(opts.claudeAgentSdk?.sessionStore).toEqual({
@@ -9274,8 +9279,11 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
         character: makeChar({ id: "c1" }),
         session: makeSession({
           id: "s1",
-          sdkSessionId: "sdk-original",
-          sdkSessionStorage: { backend: "filesystem" },
+          engineSession: {
+            engine: "claude-agent-sdk",
+            nativeId: "sdk-original",
+            storage: { backend: "filesystem" },
+          },
         }),
       })
       expect(opts.claudeAgentSdk?.sessionStore).toBeUndefined()

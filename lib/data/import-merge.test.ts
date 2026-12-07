@@ -61,9 +61,12 @@ describe("mergeImportedSession (pure)", () => {
   it("preserves SDK links and local decorations while accepting source lineage", () => {
     const existing = {
       ...incoming,
-      sdkSessionId: "sdk-123",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
-      forkedFromSdkSessionId: "fork-9",
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-123",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+        forkFrom: "fork-9",
+      },
       pinned: true,
       folderId: "folder-a",
       manualOrder: 3,
@@ -79,9 +82,12 @@ describe("mergeImportedSession (pure)", () => {
     expect(merged.title).toBe("Fresh")
     expect(merged.updatedAt).toBe(9000)
     // …decorations preserved.
-    expect(merged.sdkSessionId).toBe("sdk-123")
-    expect(merged.sdkSessionStorage).toEqual({ backend: "host-sqlite", workspace: "/original" })
-    expect(merged.forkedFromSdkSessionId).toBe("fork-9")
+    expect(merged.engineSession?.nativeId).toBe("sdk-123")
+    expect(merged.engineSession?.storage).toEqual({
+      backend: "host-sqlite",
+      workspace: "/original",
+    })
+    expect(merged.engineSession?.forkFrom).toBe("fork-9")
     expect(merged.pinned).toBe(true)
     expect(merged.folderId).toBe("folder-a")
     expect(merged.manualOrder).toBe(3)
@@ -174,7 +180,7 @@ describe("applyImportedMerged", () => {
     // Simulate a continuation: SDK link captured, user pinned + foldered it, and
     // a new turn was appended with a normal (non `:m`) id.
     await db.sessions.update("import:codex:s1", {
-      sdkSessionId: "sdk-abc",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-abc" },
       pinned: true,
       folderId: "f1",
     })
@@ -192,7 +198,7 @@ describe("applyImportedMerged", () => {
     expect(counts.sessions).toBe(1)
 
     const row = await db.sessions.get("import:codex:s1")
-    expect(row?.sdkSessionId).toBe("sdk-abc") // <-- resume link NOT clobbered
+    expect(row?.engineSession?.nativeId).toBe("sdk-abc") // <-- resume link NOT clobbered
     expect(row?.pinned).toBe(true)
     expect(row?.folderId).toBe("f1")
     expect(row?.updatedAt).toBe(8000) // content refreshed

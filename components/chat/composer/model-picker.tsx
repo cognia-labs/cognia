@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
 import { getSession, updateSession, updateSessionAgentModel } from "@/lib/db/sessions"
 import { persistModelSelection } from "@/lib/chat/model-selection"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import {
   agentHostAvailable,
   resolveAgentExecutionEnvironment,
@@ -671,7 +672,7 @@ export function ModelPicker({
         }
       } else {
         await resetBuiltInRuntime(session.id)
-        if (selectionSaveRef.current === save && session.sdkSessionId) {
+        if (selectionSaveRef.current === save && sidecarNativeId(session.engineSession)) {
           toast.info?.(
             t("providerSwitchedContextNotice", { provider: getProviderDisplayName(providerId) })
           )

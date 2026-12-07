@@ -3,6 +3,7 @@
 // `../builtin.ts`.
 
 import type { SlashContext } from "../builtin"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { hasApiKey, hasOauthBearer } from "@/lib/ai/providers/sidecar-credentials"
 import { getSidecarStatus } from "@/lib/native/local-runtime"
@@ -115,10 +116,9 @@ export async function handleStatus(ctx: SlashContext): Promise<void> {
       if (allowed > 0) {
         lines.push(`- **Allowed tools**: ${allowed}`)
       }
-      if (session?.sdkSessionId) {
-        lines.push(
-          `- **SDK conversation**: \`${session.sdkSessionId.slice(0, 12)}…\` (resume on next send)`
-        )
+      const nativeId = sidecarNativeId(session?.engineSession)
+      if (nativeId) {
+        lines.push(`- **SDK conversation**: \`${nativeId.slice(0, 12)}…\` (resume on next send)`)
       }
     } catch (err) {
       lines.push(

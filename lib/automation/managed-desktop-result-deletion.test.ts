@@ -243,7 +243,11 @@ it("acceptance deletion refuses a guessed source Host before preparing native cl
 it("pins queued gateway cleanup to the verified original transport after committed evidence deletion", async () => {
   const row = await source()
   await getDb().sessions.update(row.id, {
-    externalAgentSession: { agentId: "agent", sessionId: "cognia-gateway:task-one:native-session" },
+    engineSession: {
+      engine: "external",
+      agentId: "agent",
+      nativeId: "cognia-gateway:task-one:native-session",
+    },
   } as never)
   online(false, "host-a", ["task-one"])
   await deleteSession(row.id)
@@ -258,7 +262,11 @@ it("pins queued gateway cleanup to the verified original transport after committ
 it("uses Host-derived tasks only, ignoring unscoped or foreign renderer gateway links", async () => {
   const row = await source()
   await getDb().sessions.update(row.id, {
-    externalAgentSession: { agentId: "agent", sessionId: "unscoped-session" },
+    engineSession: {
+      engine: "external",
+      agentId: "agent",
+      nativeId: "unscoped-session",
+    },
   } as never)
   await deleteSession(row.id)
   expect(await getDb().sessions.get(row.id)).toBeUndefined()
@@ -272,10 +280,12 @@ it("cleans each Host's authoritative tasks without scattering links across two H
       { kind: "local", hostId: "host-a" },
       { kind: "local", hostId: "host-b" },
     ],
-    externalAgentGatewaySessions: [
-      { agentId: "a", sessionId: "cognia-gateway:task-a:native" },
-      { agentId: "b", sessionId: "cognia-gateway:task-b:native" },
-    ],
+    engineSession: {
+      retained: [
+        { agentId: "a", nativeId: "cognia-gateway:task-a:native" },
+        { agentId: "b", nativeId: "cognia-gateway:task-b:native" },
+      ],
+    },
   } as never)
   online(false, "host-a", ["task-a"])
   await deleteSession(row.id)

@@ -50,7 +50,7 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.sessions.fields.workingDir).toBe("local")
     expect(TABLE_POLICIES.sessions.fields.runtimeExtensions).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("runtimeExtensions")
-    expect(TABLE_POLICIES.sessions.fields.sdkSessionId).toBe("local")
+    expect(TABLE_POLICIES.sessions.fields.engineSession).toBe("local")
     expect(TABLE_POLICIES.sessions.fields.hostBinding).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("hostBinding")
     expect(TABLE_POLICIES.sessions.fields.platformBinding).toBe("local")
@@ -104,8 +104,9 @@ describe("account sync table policies", () => {
   })
 
   it("never replicates one Host's proof of retained engine visibility", () => {
-    expect(TABLE_POLICIES.sessions.fields.runtimePersonalVisibilityDigest).toBe("local")
-    expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("runtimePersonalVisibilityDigest")
+    // The digest rides the engine pointer, which is the Host's own.
+    expect(TABLE_POLICIES.sessions.fields.engineSession).toBe("local")
+    expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("engineSession")
     expect(SYNC_SCHEMA_VERSION).toBeGreaterThanOrEqual(2)
   })
 

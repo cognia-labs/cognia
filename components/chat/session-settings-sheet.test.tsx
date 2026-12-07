@@ -627,7 +627,7 @@ describe("SessionSettingsSheet", () => {
     rerender(
       <DataAdapterProvider adapter={adapter}>
         <SessionSettingsSheet
-          session={mkSession({ sdkSessionId: "sdk_1" })}
+          session={mkSession({ engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_1" } })}
           open
           onOpenChange={jest.fn()}
         />
@@ -784,7 +784,11 @@ describe("SessionSettingsSheet", () => {
     render(
       <DataAdapterProvider adapter={adapter}>
         <SessionSettingsSheet
-          session={mkSession({ id: "ses_cwd", workingDir: "/old", sdkSessionId: "sdk_1" })}
+          session={mkSession({
+            id: "ses_cwd",
+            workingDir: "/old",
+            engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_1" },
+          })}
           open
           onOpenChange={jest.fn()}
         />
@@ -812,7 +816,10 @@ describe("SessionSettingsSheet", () => {
     render(
       <DataAdapterProvider adapter={adapter}>
         <SessionSettingsSheet
-          session={mkSession({ id: "ses_branch", sdkSessionId: "sdk_1" })}
+          session={mkSession({
+            id: "ses_branch",
+            engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_1" },
+          })}
           open
           onOpenChange={jest.fn()}
         />
@@ -1071,7 +1078,10 @@ describe("SessionSettingsSheet", () => {
     render(
       <DataAdapterProvider adapter={adapter}>
         <SessionSettingsSheet
-          session={mkSession({ id: "ses_fail", sdkSessionId: "sdk_1" })}
+          session={mkSession({
+            id: "ses_fail",
+            engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_1" },
+          })}
           open
           onOpenChange={jest.fn()}
         />

@@ -187,7 +187,7 @@ it("sends the empty-parent snapshot after a clear even when the parent UI cache 
       visibility: "embedded",
       surfaceBinding: { kind: "session", sessionId: parentId },
       surfaceBindingKey: `session:${parentId}`,
-      sdkSessionId: "old-aside-sdk",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "old-aside-sdk" },
       asidePinnedParentMessageIds: [staleParent.id],
       asideContextCursor: {
         sdkSessionId: "old-aside-sdk",
@@ -221,7 +221,7 @@ it("sends the empty-parent snapshot after a clear even when the parent UI cache 
   useChatStore.getState().setActiveSession(asideId)
   await clearMessages(parentId)
   const retired = await getDb().sessions.get(asideId)
-  expect(retired?.sdkSessionId).toBeUndefined()
+  expect(retired?.engineSession?.nativeId).toBeUndefined()
   expect(retired?.asideContextCursor).toBeUndefined()
   expect(retired?.asidePinnedParentMessageIds).toBeUndefined()
   expect(retired?.asideParentClearedAt).toEqual(expect.any(Number))
@@ -259,7 +259,7 @@ it("keeps the remote reset pending through refusal and consumes it only after ac
       surfaceBinding: { kind: "session", sessionId: parentId },
       surfaceBindingKey: `session:${parentId}`,
       asideWriteAccess: true,
-      externalAgentSession: { agentId: "cfg", sessionId: "old-native" },
+      engineSession: { engine: "external", agentId: "cfg", nativeId: "old-native" },
       createdAt: 1,
       updatedAt: 1,
     },
@@ -280,7 +280,7 @@ it("keeps the remote reset pending through refusal and consumes it only after ac
     // The stream alone must not consume the marker, even before a refusal.
     await Promise.resolve()
     if (attempt < 2)
-      expect((await getDb().sessions.get(asideId))?.externalAgentSession).toBeUndefined()
+      expect((await getDb().sessions.get(asideId))?.engineSession?.nativeId).toBeUndefined()
     if (attempt++ === 0) return null
     options.onStarted?.()
     return {
@@ -301,14 +301,15 @@ it("keeps the remote reset pending through refusal and consumes it only after ac
     })
     expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(1)
     expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[0][1].resetExternalSession).toBe(true)
-    expect((await getDb().sessions.get(asideId))?.externalAgentSession).toBeUndefined()
+    expect((await getDb().sessions.get(asideId))?.engineSession?.nativeId).toBeUndefined()
     await act(async () => {
       await result.current.send("Retry")
     })
     expect(executeOnRemoteHostAgent).toHaveBeenCalledTimes(2)
     expect(jest.mocked(executeOnRemoteHostAgent).mock.calls[1][1].resetExternalSession).toBe(true)
-    const retained = (await getDb().sessions.get(asideId))?.externalAgentSession
-    expect(retained?.sessionId).toBe("fresh-native")
+    const retained = (await getDb().sessions.get(asideId))?.engineSession
+    expect(retained?.engine).toBe("external")
+    expect(retained?.nativeId).toBe("fresh-native")
     await act(async () => {
       await result.current.send("Continue fresh session")
     })

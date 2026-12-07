@@ -711,7 +711,7 @@ describe("installRuntime — ai-run (happy path)", () => {
         if (acceptance === "canonical") await getBus().dispatchInboundFull(recall)
         else await recordConnectorInboundRecall(recall, Date.now())
         expect(
-          (await getDb().sessions.get(parentRow.sessionId))?.runtimeTranscriptGeneration
+          (await getDb().sessions.get(parentRow.sessionId))?.engineSession?.generation
         ).toBeUndefined()
         release()
         await pending
@@ -2233,7 +2233,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
       )
       .first()
     expect(session).toBeDefined()
-    await getDb().sessions.update(session!.id, { sdkSessionId: "sdk-before" })
+    await getDb().sessions.update(session!.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-before" },
+    })
     ;(DEFAULT_RUN_AND_CAPTURE as jest.Mock).mockImplementationOnce(
       async (_sessionId, _prompt, _sendOptions, cap) => {
         await cap?.onSdkSessionId?.("sdk-after")
@@ -2284,7 +2286,7 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
         executionFingerprint: expect.any(String),
       })
     )
-    expect((await getDb().sessions.get(session!.id))?.sdkSessionId).toBe("sdk-after")
+    expect((await getDb().sessions.get(session!.id))?.engineSession?.nativeId).toBe("sdk-after")
     expect(
       (await getDb().executionRunEvents.where("runId").equals(run!.id).toArray()).find(
         (item) => item.type === "resource.changed"
@@ -2364,7 +2366,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
     const session = await getDb()
       .sessions.filter((row) => row.platformBinding?.conversationKey === event.conversationKey)
       .first()
-    await getDb().sessions.update(session!.id, { sdkSessionId: "recovery-tool-sdk" })
+    await getDb().sessions.update(session!.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "recovery-tool-sdk" },
+    })
     await callHandler(event, "ai-run")
     const origin = await getDb().executionRuns.where("kind").equals("agent-turn").first()
     const anchor = (
@@ -2521,7 +2525,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
       })
       await callHandler(makeEvent({ ...event, messageId: "pruned-seed" }), "manual-store")
       const session = await getDb().sessions.toCollection().first()
-      await getDb().sessions.update(session!.id, { sdkSessionId: "pruned-sdk" })
+      await getDb().sessions.update(session!.id, {
+        engineSession: { engine: "claude-agent-sdk", nativeId: "pruned-sdk" },
+      })
       await callHandler(event, "ai-run")
       const origin = await getDb().executionRuns.where("kind").equals("agent-turn").first()
       const anchor = (
@@ -2533,7 +2539,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
         .toArray()
       await getDb().executionRuns.delete(origin!.id)
       if (drift)
-        await getDb().sessions.update(origin!.sessionId!, { sdkSessionId: "different-sdk" })
+        await getDb().sessions.update(origin!.sessionId!, {
+          engineSession: { engine: "claude-agent-sdk", nativeId: "different-sdk" },
+        })
       await callHandler(
         makeEvent({
           ...event,
@@ -2589,7 +2597,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
         (candidate) => candidate.platformBinding?.conversationKey === conversationKey
       )
       .first()
-    await getDb().sessions.update(session!.id, { sdkSessionId: "sdk-resume" })
+    await getDb().sessions.update(session!.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-resume" },
+    })
 
     await callHandler(event, "ai-run")
     const run = await getDb().executionRuns.where("kind").equals("agent-turn").first()
@@ -2733,7 +2743,9 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
     const session = await getDb()
       .sessions.filter((row) => row.platformBinding?.conversationKey === conversationKey)
       .first()
-    await getDb().sessions.update(session!.id, { sdkSessionId: "owner-sdk-resume" })
+    await getDb().sessions.update(session!.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "owner-sdk-resume" },
+    })
     await upsertByConversationKey({ conversationKey, sessionId: session!.id, liveActivity: false })
     await callHandler(event, "ai-run")
     const origin = await getDb().executionRuns.where("kind").equals("agent-turn").first()
@@ -4002,7 +4014,7 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
         conversationKey: KEY,
         scopeKind: opts.channelKind ?? "group",
       },
-      sdkSessionId: "sdk_previous_voice",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk_previous_voice" },
       createdAt: 0,
       updatedAt: 0,
       ...opts.session,
@@ -4094,7 +4106,9 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       ["c_ben", "Agreed, the beta."],
     ])
     // The conversation's own native session is left as it was.
-    expect((await getDb().sessions.get("s_room"))?.sdkSessionId).toBe("sdk_previous_voice")
+    expect((await getDb().sessions.get("s_room"))?.engineSession?.nativeId).toBe(
+      "sdk_previous_voice"
+    )
     const audit = (await getDb().connectorAudit.toArray()).find((row) => row.kind === "room.turn")
     expect(audit?.fields).toMatchObject({ characterTeamId: "ct_launch", steps: 2, end: "done" })
   })
@@ -4437,7 +4451,9 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
     // says so, so crash recovery does not compare it with the conversation's.
     expect(anchor.sdkSessionId).toBe("sdk_ben_1")
     expect(anchor.memberSessionId).toEqual(expect.stringContaining("c_ben"))
-    expect((await getDb().sessions.get("s_room"))?.sdkSessionId).toBe("sdk_previous_voice")
+    expect((await getDb().sessions.get("s_room"))?.engineSession?.nativeId).toBe(
+      "sdk_previous_voice"
+    )
 
     const { calls: replay } = capture(() => "Two.")
     await callHandler(

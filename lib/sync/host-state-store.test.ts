@@ -297,7 +297,7 @@ describe("HostState durable store", () => {
       state: "frozen",
       ticketId: "imported-ticket",
     })
-    expect((await getDb().sessions.get("imported"))?.sdkSessionId).toBeUndefined()
+    expect((await getDb().sessions.get("imported"))?.engineSession?.nativeId).toBeUndefined()
   })
 
   describe("thread-handoff import media (ADR-0262 S2, audit F03)", () => {
@@ -1217,7 +1217,7 @@ describe("HostState durable store", () => {
         kind: "resource-workbench" as const,
         surfaceBinding: { kind: "session" as const, sessionId: parentId },
         surfaceBindingKey: `session:${parentId}`,
-        sdkSessionId: `sdk-${id}`,
+        engineSession: { engine: "claude-agent-sdk" as const, nativeId: `sdk-${id}` },
         asideContextCursor: {
           sdkSessionId: `sdk-${id}`,
           parentMessageId: "parent-message",
@@ -1264,7 +1264,7 @@ describe("HostState durable store", () => {
           expect(row).toEqual(aside(id, "session-1"))
         } else {
           expect(row?.asideParentClearedAt).toEqual(expect.any(Number))
-          expect(row?.sdkSessionId).toBeUndefined()
+          expect(row?.engineSession?.nativeId).toBeUndefined()
           expect(row?.asideContextCursor).toBeUndefined()
           expect(invalidateTranscriptRuntime).toHaveBeenCalledWith(id)
         }
@@ -1286,7 +1286,7 @@ describe("HostState durable store", () => {
         kind: "resource-workbench" as const,
         surfaceBinding: { kind: "session" as const, sessionId: "session-1" },
         surfaceBindingKey: "session:session-1",
-        sdkSessionId: `old-${id}`,
+        engineSession: { engine: "claude-agent-sdk" as const, nativeId: `old-${id}` },
         createdAt: 1,
         updatedAt: 1,
       }))
@@ -1300,26 +1300,30 @@ describe("HostState durable store", () => {
       now: 10,
     }
     expect((await commitHostStateAction(input)).event.outcome).toBe("applied")
-    expect((await getDb().sessions.get("aside-a"))?.sdkSessionId).toBe("old-aside-a")
-    expect((await getDb().sessions.get("aside-b"))?.sdkSessionId).toBeUndefined()
+    expect((await getDb().sessions.get("aside-a"))?.engineSession?.nativeId).toBe("old-aside-a")
+    expect((await getDb().sessions.get("aside-b"))?.engineSession?.nativeId).toBeUndefined()
     expect((await getHostStateAction(1, "action-1"))?.asideContextRetirement?.asideIds).toEqual([
       "aside-a",
     ])
-    await getDb().sessions.update("aside-b", { sdkSessionId: "fresh-b" })
+    await getDb().sessions.update("aside-b", {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "fresh-b" },
+    })
     jest.mocked(invalidateTranscriptRuntime).mockReset().mockResolvedValue(undefined)
     expect((await commitHostStateAction(input)).duplicate).toBe(true)
     expect(invalidateTranscriptRuntime).toHaveBeenCalledTimes(1)
     expect(invalidateTranscriptRuntime).toHaveBeenCalledWith("aside-a")
-    expect((await getDb().sessions.get("aside-b"))?.sdkSessionId).toBe("fresh-b")
+    expect((await getDb().sessions.get("aside-b"))?.engineSession?.nativeId).toBe("fresh-b")
     expect((await getHostStateAction(1, "action-1"))?.asideContextRetirement).toBeUndefined()
     // A crash after retirement but before its ledger acknowledgement is safe too.
     const clearedAt = (await getDb().sessions.get("aside-a"))!.asideParentClearedAt!
-    await getDb().sessions.update("aside-a", { sdkSessionId: "fresh-a" })
+    await getDb().sessions.update("aside-a", {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "fresh-a" },
+    })
     await getDb().hostStateActions.update([1, "action-1"], {
       asideContextRetirement: { clearedAt, asideIds: ["aside-a"] },
     })
     await drainHostStateAsideContextRetirement(1, "action-1")
-    expect((await getDb().sessions.get("aside-a"))?.sdkSessionId).toBe("fresh-a")
+    expect((await getDb().sessions.get("aside-a"))?.engineSession?.nativeId).toBe("fresh-a")
   })
 
   // The kept tail's last row becomes the list preview. A user turn that carried

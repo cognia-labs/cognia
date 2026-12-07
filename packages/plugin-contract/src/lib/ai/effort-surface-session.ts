@@ -10,9 +10,4 @@ import type { ChatSession } from "@cognia/plugin-contract/types/agent-config/ind
  * then describes the agent's default model, as a new conversation would.
  */
 export type EffortSessionColumns = Pick<ChatSession, "id" | "model" | "providerOverride"> &
-  Partial<
-    Pick<
-      ChatSession,
-      "externalAgentModels" | "externalAgentSession" | "externalAgentGatewaySessions"
-    >
-  >
+  Partial<Pick<ChatSession, "externalAgentModels" | "engineSession">>

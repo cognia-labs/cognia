@@ -108,6 +108,7 @@ import { isTauri } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { closeSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { useChatStore, useComposerEphemeralSkillIds } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"
@@ -474,7 +475,7 @@ export function SessionSettingsSheet({
    *
    * This used to call `forkSessionFromParent`, a strictly weaker duplicate:
    * `branchSessionAtMessage` already reuses the cheap SDK fork when the cut-off
-   * is the tail and the parent has an `sdkSessionId` (see `branch-session.ts`),
+   * is the tail and the parent has a sidecar conversation (see `branch-session.ts`),
    * so the only differences were the things the old path lacked — it copied no
    * messages (leaving a blank conversation whose model nonetheless remembered
    * everything), recorded no `parentSessionId` (so no lineage chip), dropped
@@ -492,7 +493,7 @@ export function SessionSettingsSheet({
       toast.success(t("branchSuccess"))
       loggers.chat.info("session.branched", {
         parentSessionId: session.id,
-        parentSdkSessionId: session.sdkSessionId,
+        parentSdkSessionId: sidecarNativeId(session.engineSession),
         branchId: child.id,
       })
     } catch (err) {
@@ -640,7 +641,7 @@ export function SessionSettingsSheet({
     }
     // If the working directory changed and there's an active sidecar session,
     // close it so the next send creates a fresh session with the new cwd.
-    if (newWorkingDir !== prevWorkingDir && session.sdkSessionId && isTauri()) {
+    if (newWorkingDir !== prevWorkingDir && sidecarNativeId(session.engineSession) && isTauri()) {
       closeSession(session.id).catch((err) => {
         loggers.chat.warn("closeSession after cwd change failed", {
           err: err instanceof Error ? err.message : String(err),
@@ -1585,7 +1586,7 @@ export function SessionSettingsSheet({
                   <MessagesSquareIcon className="size-4 text-muted-foreground" />
                   <span className="truncate">{t("sessionCommunication")}</span>
                 </Button>
-                {/* No longer gated on `sdkSessionId`: that gate existed because the
+                {/* No longer gated on a sidecar conversation: that gate existed because the
                     old SDK-level fork had nothing to fork from without one, which
                     hid this action entirely on every provider that never issues an
                     SDK session id. Branching re-establishes context from the

@@ -1,5 +1,6 @@
 /** Host identity resolution for the shared, portable history filter. */
 import type { ChatSession } from "@cognia/agent-config-types"
+import { withoutEngineLinks } from "@/lib/chat/engine-session"
 import type {
   PersonalMarkV1,
   PrincipalRefV1,
@@ -512,9 +513,7 @@ export async function projectPersonalSessionHistory(
     importCanonicalState: undefined,
     importLifecycle: undefined,
     importRuntimeBinding: undefined,
-    sdkSessionId: undefined,
-    forkedFromSdkSessionId: undefined,
-    externalAgentSession: undefined,
-    externalAgentGatewaySessions: undefined,
+    // A projected copy shares no native conversation with its source.
+    engineSession: withoutEngineLinks(session.engineSession),
   }
 }

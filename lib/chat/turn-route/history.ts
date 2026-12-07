@@ -7,7 +7,7 @@
  *   - the builtin lane resumes its SDK session (`resumeSessionId`), and the
  *     sidecar's AI SDK runner accumulates its own conversation per session;
  *   - an external agent resumes ITS native session when the conversation still
- *     names it (`session.externalAgentSession`).
+ *     names it (`session.engineSession`).
  *
  * So once `@codex` answers one turn in a builtin conversation, the next builtin
  * turn resumes an SDK session that never saw Codex's reply — and the next

@@ -69,6 +69,7 @@ import type {
   AppSettings,
   ChatSession,
   Character,
+  EngineSession,
   Team,
 } from "@cognia/agent-config-types"
 import { imRoomMemberSessionId } from "@/lib/ai/agent/team/session-id"
@@ -185,11 +186,18 @@ import { getAllProjects } from "@/lib/db/projects"
 import { waitForExecutionRunPresentationFreeze } from "./run-presentation/runner"
 import { markConnectorInboundJobRecoveryRequired } from "@/lib/db/connector-inbound-jobs"
 import { withTranscriptRuntimeLock } from "@/lib/chat/transcript/revision-events"
-import { getSession, setSdkSessionId } from "@/lib/db/sessions"
+import { getSession, recordSidecarConversation } from "@/lib/db/sessions"
+import {
+  isSidecarEngine,
+  sidecarEngineOfOptions,
+  sidecarNativeId,
+  withoutNativeConversation,
+} from "@/lib/chat/engine-session"
 import {
   buildAgentRunRecoveryAnchor,
   parseAgentRunRecoveryAnchor,
   validateRecoveryContinuation,
+  type AgentRunRecoveryAnchorV1,
 } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { appendCanonicalEnvelopes } from "@/lib/ai/agent/recovery/canonical-log"
 import {
@@ -225,6 +233,21 @@ import {
  * runs to {@link CONNECTOR_TURN_TIMEOUT_MS}.
  */
 const CONNECTOR_TURN_IDLE_TIMEOUT_MS = 2 * 60 * 1000
+
+/**
+ * A room member's turn starts fresh: the conversation's native session (and
+ * any fork it was started from) belongs to whoever answered before. Only the
+ * member's own interrupted step, named by its recovery anchor, resumes.
+ */
+function memberEngineSession(
+  conversation: EngineSession | undefined,
+  anchor: Pick<AgentRunRecoveryAnchorV1, "sdkSessionId" | "runtimeAdapter"> | undefined
+): EngineSession | undefined {
+  const fresh = withoutNativeConversation(conversation)
+  const engine = anchor?.runtimeAdapter
+  if (!anchor?.sdkSessionId || !isSidecarEngine(engine)) return fresh
+  return { ...(fresh ?? {}), engine, nativeId: anchor.sdkSessionId }
+}
 
 function candidateDeploymentIds(
   sendOptions: Awaited<ReturnType<typeof resolveSendOptions>>,
@@ -1839,7 +1862,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
         if (
           sessions.some(
             (bound, index) =>
-              !bound || bound.runtimeTranscriptGeneration !== generations.get(ids[index])
+              !bound || bound.engineSession?.generation !== generations.get(ids[index])
           )
         )
           return { deleted: false }
@@ -2471,7 +2494,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // its recovery anchor names.
           const resumedSdkSessionId = member
             ? previousRecoveryAnchor?.sdkSessionId
-            : session.sdkSessionId
+            : sidecarNativeId(session.engineSession)
           const recoveryParentRunId = previousRecoveryAnchor
             ? (previousRecoveryAnchor.executionJournalRunId ??
               previousRecoveryAnchor.executionIdentityRunId ??
@@ -2635,8 +2658,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               session: member
                 ? {
                     ...session,
-                    sdkSessionId: resumedSdkSessionId,
-                    forkedFromSdkSessionId: undefined,
+                    engineSession: memberEngineSession(
+                      session.engineSession,
+                      previousRecoveryAnchor
+                    ),
                     branchSeed: undefined,
                   }
                 : session,
@@ -3143,7 +3168,12 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 .then(async () => {
                   // A member's native session is its step's alone: only its
                   // recovery anchor keeps it, for continuing that step.
-                  if (!member) await setSdkSessionId(session.id, sdkSessionId)
+                  if (!member)
+                    await recordSidecarConversation(
+                      session.id,
+                      sidecarEngineOfOptions(sendOptions),
+                      sdkSessionId
+                    )
                   await runEventJournal.append(
                     executionRunId,
                     semanticRunEvent("resource.changed", {
@@ -3248,7 +3278,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           const contextIds = [...new Set([session.id, ...contextSessions.map((bound) => bound.id)])]
           const contextRows = await getDb().sessions.bulkGet(contextIds)
           contextGenerations = new Map(
-            contextIds.map((id, index) => [id, contextRows[index]?.runtimeTranscriptGeneration])
+            contextIds.map((id, index) => [id, contextRows[index]?.engineSession?.generation])
           )
           const revisions = new Map<string, string>()
           contextRevisions = revisions
@@ -3518,7 +3548,11 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           }
 
           if (captured.sdkSessionId && !member) {
-            await setSdkSessionId(session.id, captured.sdkSessionId).catch(() => undefined)
+            await recordSidecarConversation(
+              session.id,
+              sidecarEngineOfOptions(sendOptions),
+              captured.sdkSessionId
+            ).catch(() => undefined)
           }
 
           const limitStop = incompleteRunStop(captured.resultSubtype)

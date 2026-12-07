@@ -2,7 +2,7 @@ import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/exec
 // Guarded persistence for external-agent session imports (ADR-0062 fidelity
 // upgrade). A naive `bulkPut` replaces the whole `ChatSession` row, which — on
 // a RE-import of a session the user already continued in Cognia — would wipe
-// its `sdkSessionId` (breaking SDK resume) plus every local decoration (pin,
+// its `engineSession` (breaking SDK resume) plus every local decoration (pin,
 // folder, manual order, rename, archive). Live fs-watch re-imports make that
 // re-import path routine, so the write must merge instead of clobber:
 //
@@ -148,9 +148,7 @@ function mintDuplicateConversation(conv: ImportedConversation): ImportedConversa
 const PRESERVED_DECORATIONS = [
   // A source re-parse cannot turn a programmatic root into a local UI entry.
   "programmaticCreator",
-  "sdkSessionId",
-  "sdkSessionStorage",
-  "forkedFromSdkSessionId",
+  "engineSession",
   "pinned",
   "folderId",
   "manualOrder",

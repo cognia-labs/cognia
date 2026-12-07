@@ -59,8 +59,7 @@ type SessionSeed = Partial<
     | "projectId"
     | "issueId"
     | "executionContext"
-    | "sdkSessionId"
-    | "sdkSessionStorage"
+    | "engineSession"
     | "programmaticCreator"
   >
 >

@@ -231,11 +231,15 @@ describe("project-scope helper", () => {
         title: "Switched",
         createdAt: 1,
         updatedAt: 1,
-        externalAgentSession: { agentId: "agent", sessionId: "cognia-gateway:task-b:native" },
-        externalAgentGatewaySessions: [
-          { agentId: "agent", sessionId: "cognia-gateway:task-a:native" },
-          { agentId: "agent", sessionId: "cognia-gateway:task-b:native" },
-        ],
+        engineSession: {
+          engine: "external",
+          agentId: "agent",
+          nativeId: "cognia-gateway:task-b:native",
+          retained: [
+            { agentId: "agent", nativeId: "cognia-gateway:task-a:native" },
+            { agentId: "agent", nativeId: "cognia-gateway:task-b:native" },
+          ],
+        },
       } as never)
       await deleteProjectCascade("A")
       expect(mockDeleteExternalSession).toHaveBeenCalledWith(
@@ -257,7 +261,11 @@ describe("project-scope helper", () => {
         title: "Managed",
         createdAt: 1,
         updatedAt: 1,
-        externalAgentSession: { agentId: "agent", sessionId: "cognia-gateway:chat-task:native" },
+        engineSession: {
+          engine: "external",
+          agentId: "agent",
+          nativeId: "cognia-gateway:chat-task:native",
+        },
       } as never)
       await db.agentTeamRuns.put({
         id: "managed-run",
@@ -421,9 +429,10 @@ describe("project-scope helper", () => {
               title: "Late",
               createdAt: 1,
               updatedAt: 1,
-              externalAgentSession: {
+              engineSession: {
+                engine: "external",
                 agentId: "agent",
-                sessionId: "cognia-gateway:late-task:native",
+                nativeId: "cognia-gateway:late-task:native",
               },
             } as never)
             return Reflect.apply(transaction, db, args)

@@ -28,7 +28,16 @@ import { resolveWorkspaceTrustForSend } from "@/lib/workspace/trust-gate"
 import { decideSessionTierPin } from "@/lib/sandbox/pin-session-tier"
 import { resolveSandboxEnabled } from "@/lib/sandbox/binding"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { getSession, updateSession } from "@/lib/db/sessions"
+import { getSession, updateEngineSession, updateSession } from "@/lib/db/sessions"
+import {
+  externalLinks,
+  sidecarEngineOfOptions,
+  sidecarNativeId,
+  sidecarVisibilityDigest,
+  withLinkVisibilityDigest,
+  withSidecarVisibilityDigest,
+  withoutSidecarConversation,
+} from "@/lib/chat/engine-session"
 import { listMessages } from "@/lib/db/messages"
 import { getDb } from "@/lib/db/schema"
 import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
@@ -59,7 +68,10 @@ import {
 } from "@/lib/ai/agent/execution/sidecar-client"
 import type { RuntimeSessionStatus } from "@cognia/agent-config-types"
 import { renderBranchSeed } from "@/lib/chat/branch-session"
-import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
+import {
+  isExternalAgentProviderId,
+  isGatewaySessionLink,
+} from "@/lib/ai/agent/external/session/session-models"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
@@ -90,33 +102,20 @@ export async function preparePersonalSteer(
   })
   const retainedDigest =
     engine.kind === "builtin"
-      ? session?.runtimePersonalVisibilityDigest
-      : [session?.externalAgentSession, ...(session?.externalAgentGatewaySessions ?? [])].find(
-          (link) => engine.sessionId !== undefined && link?.sessionId === engine.sessionId
+      ? sidecarVisibilityDigest(session?.engineSession)
+      : externalLinks(session?.engineSession).find(
+          (link) => engine.sessionId !== undefined && link.nativeId === engine.sessionId
         )?.personalVisibilityDigest
   if (retainedDigest === filtered.visibilityDigest) return true
   if (filtered.withheldMessageIds.length === 0) {
     if (session) {
-      if (engine.kind === "builtin") {
-        await updateSession(sessionId, {
-          runtimePersonalVisibilityDigest: filtered.visibilityDigest,
-        })
-      } else {
-        const updateLink = <T extends { sessionId: string; personalVisibilityDigest?: string }>(
-          link: T
-        ): T =>
-          link.sessionId === engine.sessionId
-            ? { ...link, personalVisibilityDigest: filtered.visibilityDigest }
-            : link
-        await updateSession(sessionId, {
-          ...(session.externalAgentSession
-            ? { externalAgentSession: updateLink(session.externalAgentSession) }
-            : {}),
-          ...(session.externalAgentGatewaySessions
-            ? { externalAgentGatewaySessions: session.externalAgentGatewaySessions.map(updateLink) }
-            : {}),
-        })
-      }
+      await updateEngineSession(sessionId, (current) =>
+        engine.kind === "builtin"
+          ? withSidecarVisibilityDigest(current, filtered.visibilityDigest, isGatewaySessionLink)
+          : engine.sessionId !== undefined
+            ? withLinkVisibilityDigest(current, engine.sessionId, filtered.visibilityDigest)
+            : current
+      )
     }
     return true
   }
@@ -188,15 +187,19 @@ export async function prepareTranscriptRuntimeSend(
     { session, executionRunId: preparation.executionRunId }
   )
   assertDatabaseCurrent()
+  const rail = sidecarEngineOfOptions(options)
+  const usesAiSdk = !isExternalAgentProviderId(options.provider) && rail === "ai-sdk"
+  /** The sidecar conversation this turn's rail would resume, re-read after every invalidation. */
+  const nativeIdOf = (row: ChatSession | undefined) => sidecarNativeId(row?.engineSession, rail)
   const visibilityChanged =
-    session?.runtimePersonalVisibilityDigest !== personalHistory.visibilityDigest
+    sidecarVisibilityDigest(session?.engineSession) !== personalHistory.visibilityDigest
   const visibilityRequiresRebuild =
     personalHistory.withheldMessageIds.length > 0 && visibilityChanged
   await assertPersonalContextReaders(sessionId, options, preparation.executionRunId)
   assertDatabaseCurrent()
   if (
     visibilityRequiresRebuild &&
-    (session?.sdkSessionId || options.resumeSessionId || options.forkFromSessionId)
+    (nativeIdOf(session) || options.resumeSessionId || options.forkFromSessionId)
   ) {
     // A retained engine remembers more than its current transcript. Retire it
     // before publishing the new visibility identity, including after restart.
@@ -218,23 +221,18 @@ export async function prepareTranscriptRuntimeSend(
       : {}),
   }
   if (session && visibilityChanged) {
-    await updateSession(sessionId, {
-      runtimePersonalVisibilityDigest: personalHistory.visibilityDigest,
-    })
+    await updateEngineSession(sessionId, (current) =>
+      withSidecarVisibilityDigest(current, personalHistory.visibilityDigest, isGatewaySessionLink)
+    )
     assertDatabaseCurrent()
   }
-  const usesAiSdk =
-    !isExternalAgentProviderId(options.provider) &&
-    (options.execution?.runtimeAdapter ??
-      (options.provider === "anthropic" || !options.provider ? "claude-agent-sdk" : "ai-sdk")) ===
-      "ai-sdk"
   let prepared = options
   let lostRetainedContext = false
   if (
     usesAiSdk &&
     !preparation.skipHydration &&
     session &&
-    !mcpRuntimeConfigurationMatches(sessionId, options, session.runtimeTranscriptGeneration)
+    !mcpRuntimeConfigurationMatches(sessionId, options, session.engineSession?.generation)
   ) {
     // Reuse the existing durable engine-generation fence. Another window must
     // not mistake its stale credential map for proof about this replacement.
@@ -247,11 +245,11 @@ export async function prepareTranscriptRuntimeSend(
   const protectedNativeResume =
     !isExternalAgentProviderId(options.provider) &&
     options.contentSafety?.injectionProtection === true &&
-    Boolean(session?.sdkSessionId || options.resumeSessionId || options.forkFromSessionId)
+    Boolean(nativeIdOf(session) || options.resumeSessionId || options.forkFromSessionId)
   const replacesNativeHistory =
     !isExternalAgentProviderId(options.provider) && preparation.replacesHistory === true
   const nativeHasUnseededHistory =
-    !session?.sdkSessionId &&
+    !nativeIdOf(session) &&
     !options.resumeSessionId &&
     !options.forkFromSessionId &&
     personalHistory.messages.some(
@@ -262,7 +260,7 @@ export async function prepareTranscriptRuntimeSend(
   if (
     !usesAiSdk &&
     !preparation.skipHydration &&
-    (session?.runtimeTranscriptInvalidated ||
+    (session?.engineSession?.invalidated ||
       protectedNativeResume ||
       visibilityRequiresRebuild ||
       replacesNativeHistory ||
@@ -270,7 +268,7 @@ export async function prepareTranscriptRuntimeSend(
   ) {
     // Native SDK resume identities retain opaque pre-edit history. Start a
     // fresh query with the surviving, gated text transcript instead.
-    if (replacesNativeHistory && !session?.runtimeTranscriptInvalidated) {
+    if (replacesNativeHistory && !session?.engineSession?.invalidated) {
       await invalidateTranscriptRuntime(sessionId)
       assertDatabaseCurrent()
       session = await getSession(sessionId)
@@ -295,7 +293,7 @@ export async function prepareTranscriptRuntimeSend(
       sendOptions: options,
     })
     const seed = renderBranchSeed(gated.messages).content
-    await updateSession(sessionId, { sdkSessionId: undefined, forkedFromSdkSessionId: undefined })
+    await updateEngineSession(sessionId, withoutSidecarConversation)
     assertDatabaseCurrent()
     prepared = {
       ...options,
@@ -313,8 +311,8 @@ export async function prepareTranscriptRuntimeSend(
   if (
     usesAiSdk &&
     !preparation.skipHydration &&
-    session?.sdkSessionId &&
-    !session.runtimeTranscriptInvalidated &&
+    nativeIdOf(session) &&
+    !session?.engineSession?.invalidated &&
     !visibilityRequiresRebuild &&
     !preparation.replacesHistory
   ) {
@@ -326,10 +324,10 @@ export async function prepareTranscriptRuntimeSend(
       runtime?.retained === true &&
       mcpRuntimeConfigurationMatches(sessionId, options, runtime.transcriptInvalidationId) &&
       runtime.runtimeAdapter === "ai-sdk" &&
-      runtime.sdkSessionId === session.sdkSessionId &&
+      runtime.sdkSessionId === nativeIdOf(session) &&
       runtime.provider === options.provider &&
       runtime.cwd === options.cwd &&
-      runtime.transcriptInvalidationId === session.runtimeTranscriptGeneration &&
+      runtime.transcriptInvalidationId === session?.engineSession?.generation &&
       (personalHistory.withheldMessageIds.length === 0 ||
         runtime.personalVisibilityDigest === personalHistory.visibilityDigest) &&
       runtime.active === false &&
@@ -340,7 +338,7 @@ export async function prepareTranscriptRuntimeSend(
         ...options,
         initialConversation: undefined,
         expectedRuntimeSessionId: runtime.sdkSessionId,
-        transcriptInvalidationId: session.runtimeTranscriptGeneration,
+        transcriptInvalidationId: session?.engineSession?.generation,
       }
     }
     lostRetainedContext = true
@@ -348,8 +346,8 @@ export async function prepareTranscriptRuntimeSend(
   if (
     usesAiSdk &&
     !preparation.skipHydration &&
-    (!session?.sdkSessionId ||
-      session.runtimeTranscriptInvalidated ||
+    (!nativeIdOf(session) ||
+      session?.engineSession?.invalidated ||
       visibilityRequiresRebuild ||
       preparation.replacesHistory ||
       lostRetainedContext)
@@ -362,7 +360,7 @@ export async function prepareTranscriptRuntimeSend(
     }
     if (
       options.initialConversation === undefined ||
-      session?.runtimeTranscriptInvalidated ||
+      session?.engineSession?.invalidated ||
       visibilityRequiresRebuild ||
       preparation.replacesHistory ||
       lostRetainedContext
@@ -395,7 +393,7 @@ export async function prepareTranscriptRuntimeSend(
   return {
     ...prepared,
     expectedRuntimeSessionId: undefined,
-    transcriptInvalidationId: session?.runtimeTranscriptGeneration,
+    transcriptInvalidationId: session?.engineSession?.generation,
   }
 }
 

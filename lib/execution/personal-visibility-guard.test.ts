@@ -54,33 +54,38 @@ const REVIEWED_SITES: Record<string, string> = {
   "components/agent/external-agent/manager.tsx": "resumeSession:1",
   "components/agent/external-agent/session-panel.tsx":
     "compactSession:2;resume:externalSessionId:1",
-  "components/chat/chat-view.tsx": "listMessages:2",
+  "components/chat/chat-view.tsx": "listMessages:2;resume:engineSession:1",
   "components/chat/companion-transcript-messages.tsx": "stored-message-read:1",
+  "components/chat/composer.tsx": "resume:engineSession:1",
+  "components/chat/composer/model-picker.tsx": "resume:engineSession:1",
   "components/chat/message-parts/compact-boundary-part.tsx": "restoreSession:1",
-  "components/chat/session-settings-sheet.tsx": "resume:sdkSessionId:2",
+  "components/chat/session-settings-sheet.tsx": "resume:engineSession:2",
   "components/chat/shared-session-panel.tsx": "stored-message-read:2",
   "components/context-workbench/resource-workbench-chat-panel.tsx": "listMessages:1",
   "components/execution/run-im-origin.tsx": "stored-message-read:1",
-  "components/settings/agent-runtime/sdk-bound-conversations.ts": "resume:sdkSessionId:5",
-  "components/settings/agent-runtime/sdk-session-manager.tsx": "resume:sdkSessionId:6",
-  "components/settings/agent-runtime/tabs/sessions-tab.tsx": "resume:sdkSessionId:4",
-  "components/settings/agent-runtime/tabs/sidecar-tab.tsx": "resume:sdkSessionId:2",
+  "components/settings/agent-runtime/sdk-bound-conversations.ts": "resume:engineSession:4",
+  "components/settings/agent-runtime/sdk-session-manager.tsx":
+    "resume:engineSession:4;resume:sdkSessionId:2",
+  "components/settings/agent-runtime/tabs/sessions-tab.tsx":
+    "resume:engineSession:3;resume:sdkSessionId:1",
+  "components/settings/agent-runtime/tabs/sidecar-tab.tsx":
+    "resume:engineSession:1;resume:sdkSessionId:1",
   "components/workflow/editor/right-sidebar/chat-tab.tsx": "listMessages:1",
   "hooks/agent/use-external-agent-models.ts": "resume:externalSessionId:2",
   "hooks/agent/use-external-agent.ts": "compactSession:1;resumeSession:1",
   "hooks/analysis/use-session-report.ts": "listMessages:1",
   "hooks/canvas/use-canvas-suggestions.ts": "generateObject:1",
   "hooks/chat/agent-chat-event-queue.ts": "resume:sdkSessionId:1",
-  "hooks/chat/agent-chat-events.ts": "listMessages:1;resume:sdkSessionId:1",
+  "hooks/chat/agent-chat-events.ts": "listMessages:1;resume:engineSession:1;resume:sdkSessionId:1",
   "hooks/chat/agent-chat-external-turn.ts":
-    "listMessages:2;preparePersonalHistory:2;renderTranscript:2;resume:externalSessionId:3",
+    "listMessages:2;preparePersonalHistory:2;renderTranscript:2;resume:engineSession:9;resume:externalSessionId:3",
   "hooks/chat/agent-chat-external-subscriptions.ts": "resume:externalSessionId:1",
   "hooks/chat/agent-chat-session-controls.ts": "compactSession:1;resume:externalSessionId:1",
   "hooks/chat/agent-chat-shared-queue.ts": "stored-message-read:1",
   "hooks/chat/agent-chat-send.ts":
-    "buildHandoffContext:1;listMessages:2;prepareHandoffContext:1;preparePersonalDerivedHistory:2;preparePersonalHistory:7;resume:externalSessionId:1;resume:forkFromSessionId:2;resume:forkedFromSdkSessionId:2;resume:initialConversation:1;resume:resumeSessionId:4;resume:sdkSessionId:1;steerSession:1",
+    "buildHandoffContext:1;listMessages:2;prepareHandoffContext:1;preparePersonalDerivedHistory:2;preparePersonalHistory:7;resume:engineSession:3;resume:externalSessionId:1;resume:forkFromSessionId:2;resume:initialConversation:1;resume:resumeSessionId:4;steerSession:1",
   "hooks/chat/agent-chat-send-options.ts":
-    "convertToModelMessages:1;listMessages:2;preparePersonalHistory:4;renderBranchSeed:1;resume:expectedRuntimeSessionId:3;resume:forkFromSessionId:5;resume:forkedFromSdkSessionId:1;resume:initialConversation:4;resume:resumeSessionId:5;resume:sdkSessionId:9",
+    "convertToModelMessages:1;listMessages:2;preparePersonalHistory:4;renderBranchSeed:1;resume:engineSession:13;resume:expectedRuntimeSessionId:3;resume:forkFromSessionId:5;resume:initialConversation:4;resume:resumeSessionId:5;resume:sdkSessionId:2",
   "hooks/chat/agent-chat-turn-helpers.ts": "preparePersonalHistory:1",
   "hooks/chat/agent-chat-turn-tasks.ts": "prepareOwnerHistory:2",
   "hooks/chat/use-agent-chat-controller.ts": "listMessages:1;preparePersonalDerivedHistory:1",
@@ -93,7 +98,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "hooks/connectors/use-history-hydration.ts": "stored-message-read:1",
   "hooks/data/use-remote-session-stream.ts": "listMessages:2",
   "lib/a2ui/from-execution/enhance.ts": "complete:1",
-  "lib/account-sync/data/tables.ts": "resume:forkedFromSdkSessionId:1;resume:sdkSessionId:1",
+  "lib/account-sync/data/tables.ts": "resume:engineSession:1",
   "lib/agent/composition/verified-fresh-agent.ts": "resume:resumeSessionId:1",
   "lib/agent/plan/planner.ts": "complete:2;preparePersonalDerivedHistory:1",
   "lib/agent/plan/step-dispatch.ts": "preparePersonalDerivedHistory:1",
@@ -106,7 +111,9 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/ai/agent/external/runtimes/remote/remote-run-client.ts": "resume:externalSessionId:5",
   "lib/ai/agent/external/runtimes/remote/remote-run-service.ts": "resume:externalSessionId:24",
   "lib/ai/agent/external/session/chat-decision-bridge.ts": "resume:externalSessionId:4",
-  "lib/ai/agent/recovery/reconcile-crashed-runs.ts": "resume:sdkSessionId:11",
+  "lib/ai/agent/external/session/session-models.ts": "resume:engineSession:2",
+  "lib/ai/agent/recovery/reconcile-crashed-runs.ts":
+    "resume:engineSession:1;resume:sdkSessionId:10",
   "lib/ai/chat/sdk-event-mapper.ts": "resume:sdkSessionId:6",
   "lib/ai/chat/standalone-engine.ts":
     "complete:1;convertToModelMessages:1;preparePersonalHistory:3;resume:sdkSessionId:1",
@@ -141,13 +148,13 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/attached-session.ts":
     "listMessages:2;prepareOwnerHistory:1;preparePersonalHistory:1;renderBranchSeed:2",
   "lib/chat/branch-session.ts":
-    "renderBranchSeed:1;renderTranscript:2;resume:forkedFromSdkSessionId:1;resume:sdkSessionId:2;stored-message-read:1",
+    "renderBranchSeed:1;renderTranscript:2;resume:engineSession:3;stored-message-read:1",
   "lib/chat/branch-whole-conversation.ts": "listMessages:1",
   "lib/chat/completion/enhance.ts": "complete:2",
   "lib/chat/completion/inline/ai-provider.ts": "complete:1;resolveRecentMessages:1",
   "lib/chat/completion/suggestions.ts": "complete:2",
   "lib/chat/dispatch-to-codex-app.ts":
-    "buildHandoffContext:2;listMessages:1;preparePersonalDerivedHistory:1;preparePersonalHistory:1;resume:sdkSessionId:1",
+    "buildHandoffContext:2;listMessages:1;preparePersonalDerivedHistory:1;preparePersonalHistory:1;resume:engineSession:1",
   "lib/chat/handoff-context.ts": "buildHandoffContext:2",
   "lib/chat/import-handoff-session.ts": "buildHandoffContext:1;stored-message-read:1",
   "lib/chat/mentions/entity-sources.ts": "preparePersonalDerivedHistory:1;stored-message-read:1",
@@ -162,14 +169,16 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/selection/run-selection-action.ts":
     "complete:1;preparePersonalHistory:1;stored-message-read:1",
   "lib/chat/session-aside-context.ts": "resume:sdkSessionId:1",
+  "lib/chat/session-model-identity.ts": "resume:engineSession:1",
+  "lib/chat/transcript/revision-events.ts": "resume:engineSession:3",
   "lib/chat/turn-route/history.ts":
     "buildHandoffContext:1;prepareHandoffContext:1;preparePersonalHistory:1",
   "lib/chat/working-set.ts": "stored-message-read:1",
   "lib/ai/agent/execution/delegation/dispatch-agent-handler.ts": "preparePersonalDerivedHistory:1",
   "lib/claude/build-options.ts":
-    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:forkFromSessionId:2;resume:forkedFromSdkSessionId:6;resume:resumeSessionId:2;resume:sdkSessionId:4;withPersonalMemoryVisibility:1;withPersonalRerankerVisibility:1",
+    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:engineSession:9;resume:forkFromSessionId:2;resume:resumeSessionId:2;withPersonalMemoryVisibility:1;withPersonalRerankerVisibility:1",
   "lib/ai/agent/execution/sidecar-client.ts":
-    "listMessages:1;preparePersonalHistory:1;resume:expectedRuntimeSessionId:2;resume:forkFromSessionId:1;resume:initialConversation:6;resume:resumeSessionId:1",
+    "listMessages:1;preparePersonalHistory:1;resume:engineSession:6;resume:expectedRuntimeSessionId:2;resume:forkFromSessionId:1;resume:initialConversation:6;resume:resumeSessionId:1",
   "lib/ai/agent/execution/permissions/command-judge.ts": "complete:1",
   "lib/ai/agent/execution/run-and-capture.ts":
     "resume:externalSessionId:1;resume:resumeSessionId:1;resume:sdkSessionId:7",
@@ -191,7 +200,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/connectors/message-placement.ts": "stored-message-read:1",
   "lib/connectors/room/im-room-delivery-lane.ts": "preparePersonalDerivedHistory:1",
   "lib/connectors/runtime.ts":
-    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:forkedFromSdkSessionId:1;resume:sdkSessionId:8;stored-message-read:8",
+    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:engineSession:5;resume:sdkSessionId:8;stored-message-read:8",
   "lib/connectors/session-bindings.ts": "stored-message-read:4",
   "lib/context-workbench/aside-context-dispatch.ts": "resume:sdkSessionId:1",
   "lib/data/apply-package.ts": "stored-message-read:1",
@@ -199,18 +208,19 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/db/chat-search-text.ts": "stored-message-read:1",
   "lib/db/connector-inbound-jobs.ts": "stored-message-read:1",
   "lib/db/memory-governance.ts": "stored-message-read:1",
-  "lib/db/messages.ts": "stored-message-read:17",
+  "lib/db/messages.ts": "resume:engineSession:1;stored-message-read:17",
   "lib/db/mobile-outbound-queue.ts": "stored-message-read:1",
   "lib/db/plugin-bridge.ts": "stored-message-read:6",
-  "lib/db/resource-workbench-sessions.ts": "resume:forkedFromSdkSessionId:1;resume:sdkSessionId:3",
-  "lib/db/sessions.ts": "resume:forkedFromSdkSessionId:2;resume:sdkSessionId:6",
+  "lib/db/project-scope.ts": "resume:engineSession:2",
+  "lib/db/resource-workbench-sessions.ts": "resume:engineSession:8",
+  "lib/db/sessions.ts": "resume:engineSession:16",
   "lib/dev/expose-test-globals.tsx": "stored-message-read:1",
   "lib/execution/personal-marks.ts": "stored-message-read:1",
   "lib/execution/personal-sink.ts": "stored-message-read:1",
   "lib/execution/personal-disclosure.ts": "stored-message-read:2",
   "lib/connectors/personal-disclosure.ts": "stored-message-read:1",
   "lib/execution/personal-visibility.ts":
-    "prepareOwnerDerivedHistory:1;prepareOwnerHistory:2;preparePairedHistory:1;preparePersonalHistory:1;resume:forkedFromSdkSessionId:1;resume:sdkSessionId:1;stored-message-read:2;withholdForReaders:2",
+    "prepareOwnerDerivedHistory:1;prepareOwnerHistory:2;preparePairedHistory:1;preparePersonalHistory:1;resume:engineSession:2;stored-message-read:2;withholdForReaders:2",
   "lib/execution/promote-to-pane.ts": "listMessages:1",
   "lib/execution/run-retrospective.ts": "complete:1",
   "lib/execution/steer.ts": "steerSession:1",
@@ -250,7 +260,8 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/plugin/agent-sdk/context-providers.ts":
     "filterSharedMemoryEntriesForRun:1;preparePersonalHistory:2;withPersonalRerankerVisibility:1",
   "lib/plugin/agent-sdk/session.ts": "listMessages:2",
-  "lib/plugin/api/agent-turn.ts": "resume:sdkSessionId:1;stored-message-read:5",
+  "lib/plugin/api/agent-turn.ts":
+    "resume:engineSession:11;resume:sdkSessionId:1;stored-message-read:5",
   "lib/plugin/api/files-api.ts": "stored-message-read:1",
   "lib/plugin/core/personal-read-projection.ts": "withholdForReaders:2",
   "lib/plugin/api/external-agent-api.ts": "resumeSession:1",
@@ -266,6 +277,7 @@ const REVIEWED_SITES: Record<string, string> = {
     "buildHandoffContext:1;listMessages:1;preparePersonalDerivedHistory:1;preparePersonalHistory:1",
   "lib/provider-diagnostics/benchmark.ts": "streamText:1",
   "lib/radar/generate.ts": "complete:1",
+  "lib/remote-host/code-supply/result-return.ts": "resume:engineSession:1",
   "lib/reply-copilot/draft-candidates.ts": "complete:1",
   "lib/reply-copilot/load-context.ts": "prepareOwnerHistory:1;withPersonalMemoryVisibility:1",
   "lib/router-fusion/api/run-api-host.ts": "listMessages:1",
@@ -275,7 +287,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/router-fusion/routing/llm-classifier.ts": "complete:1",
   "lib/sandbox/session-runtime.ts": "complete:1",
   "lib/scm/review/review-agent.ts": "complete:1",
-  "lib/session-import/codec-types.ts": "resume:sdkSessionId:2",
+  "lib/session-import/codec-types.ts": "resume:engineSession:2",
   "lib/session-import/index.ts": "buildHandoffContext:1",
   "lib/session-import/native-resume.ts": "resumeSession:1",
   "lib/session-import/to-parts.ts": "buildHandoffContext:1",
@@ -284,7 +296,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/skills/recording/generate-skill.ts": "complete:1",
   "lib/skills/session-suggestion.ts":
     "listMessages:1;prepareOwnerDerivedHistory:1;prepareOwnerHistory:1",
-  "lib/slash-commands/actions/diagnostics.ts": "compactSession:1;resume:sdkSessionId:2",
+  "lib/slash-commands/actions/diagnostics.ts": "compactSession:1;resume:engineSession:1",
   "lib/squads/agent-team-runtime-deps.ts": "visibleTeamDerivedTextForTeam:2",
   "lib/squads/auto/assess-routing.ts": "complete:1",
   "lib/squads/auto/clarify-objective.ts": "complete:1",
@@ -321,7 +333,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/terminal/ai-shell/error-advisor.ts": "complete:1",
   "lib/terminal/ai-shell/plan-generator.ts": "complete:1",
   "lib/terminal/completion/ai-provider.ts": "complete:1",
-  "lib/thread-handoff/orchestrator.ts": "listMessages:1;resume:sdkSessionId:4",
+  "lib/thread-handoff/orchestrator.ts": "listMessages:1;resume:engineSession:1",
   "lib/thread-handoff/service.ts": "resume:sdkSessionId:1",
   "lib/twin/distill/agents/entity-merge-agent.ts": "complete:1",
   "lib/twin/distill/agents/evaluator.ts": "complete:1",
@@ -336,7 +348,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/voice/live/runtime-bindings.ts": "listMessages:2;prepareOwnerHistory:1",
   "lib/web/web-tools-core.ts": "complete:1",
   "lib/work-submission/paired-turn-adapter.ts":
-    "listMessages:1;preparePersonalHistory:1;resume:forkFromSessionId:1;resume:resumeSessionId:4;resume:sdkSessionId:1;stored-message-read:2",
+    "listMessages:1;preparePersonalHistory:1;resume:engineSession:4;resume:forkFromSessionId:1;resume:resumeSessionId:4;stored-message-read:2",
   "lib/workflow/nodes/ai/ai-prompt-routed.ts": "complete:3",
   "lib/workflow/nodes/ai/ai-prompt.ts": "complete:1",
   "lib/workflow/nodes/sessions/index.ts":
@@ -419,7 +431,9 @@ const HISTORY_CALLS = new Set([
 const RESUME_KEYS = new Set([
   "resumeSessionId",
   "forkFromSessionId",
-  "forkedFromSdkSessionId",
+  // The conversation row's one engine pointer: its native id, pending fork,
+  // retained gateway tasks and the digest it was built under.
+  "engineSession",
   "expectedRuntimeSessionId",
   "sdkSessionId",
   "externalSessionId",
@@ -715,7 +729,7 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   ],
   "hooks/chat/agent-chat-send-options.ts": [
     "preparePersonalHistory",
-    "runtimePersonalVisibilityDigest",
+    "sidecarVisibilityDigest",
     "invalidate",
     "personalHistory.withheldMessageIds.length > 0 && visibilityChanged",
   ],

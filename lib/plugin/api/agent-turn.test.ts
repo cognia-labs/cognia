@@ -57,7 +57,7 @@ const resolveSendOptions = jest.fn(async () => ({ cwd: "/repo" }) as Record<stri
 const runAndCaptureAssistantReply = jest.fn(async () => ({ text: "done", messageId: "m1" }))
 const commitMessageDelta = jest.fn(async (..._args: unknown[]) => undefined)
 const stampSessionLastMessage = jest.fn(async (..._args: unknown[]) => undefined)
-const setSdkSessionId = jest.fn(async (..._args: unknown[]) => undefined)
+const recordSidecarConversation = jest.fn(async (..._args: unknown[]) => undefined)
 const acknowledgeTranscriptRuntime = jest.fn(async (..._args: unknown[]) => undefined)
 const startToolExecutionRun = jest.fn(async () => ({ id: "entry-run" }))
 jest.mock("@/lib/execution/acting-authority", () => ({
@@ -89,7 +89,7 @@ const createUnattendedPark = jest.fn((_options: Record<string, unknown>) => ({
 jest.mock("@/lib/db/sessions", () => ({
   getSession: (id: string) => mockReadSession(id),
   listSessions: () => listSessions(),
-  setSdkSessionId: (...args: unknown[]) => setSdkSessionId(...args),
+  recordSidecarConversation: (...args: unknown[]) => recordSidecarConversation(...args),
   createSession: async (...a: unknown[]) => {
     const created = await (createSession as (...args: unknown[]) => Promise<{ id: string }>)(...a)
     mockCreatedSessions.set(created.id, { ...(a[0] as Record<string, unknown>), ...created })
@@ -325,7 +325,7 @@ describe("runPluginAgentTurn", () => {
       getSession.mockImplementation(async (id: string) => ({
         ...ownedSession,
         id,
-        sdkSessionId: "winner-runtime",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "winner-runtime" },
         agentTurnOwner: foreign ? { ...owner, id: "someone-else" } : owner,
       }))
       if (foreign) {
@@ -334,11 +334,11 @@ describe("runPluginAgentTurn", () => {
       } else {
         const result = await runTurn(base)
         expect(result.sessionId).toMatch(/^s_agent_turn_[a-f0-9]{64}$/)
-        expect((await getSession(result.sessionId)).sdkSessionId).toBe("winner-runtime")
+        expect((await getSession(result.sessionId)).engineSession?.nativeId).toBe("winner-runtime")
       }
       expect(createSession).toHaveBeenCalledTimes(1)
       expect(updateSession).not.toHaveBeenCalled()
-      expect(setSdkSessionId).not.toHaveBeenCalled()
+      expect(recordSidecarConversation).not.toHaveBeenCalled()
     }
   )
 
@@ -674,7 +674,10 @@ describe("runPluginAgentTurn usage booking", () => {
 
 describe("durable unattended transcript", () => {
   it("stores the user before sending, saves the resume id, and appends the reply", async () => {
-    getSession.mockResolvedValue({ ...ownedSession, runtimeTranscriptInvalidated: "generation" })
+    getSession.mockResolvedValue({
+      ...ownedSession,
+      engineSession: { invalidated: "generation", generation: "generation" },
+    })
     runAndCaptureAssistantReply.mockImplementation(async (...args: unknown[]) => {
       expect(commitMessageDelta).toHaveBeenCalledTimes(1)
       const send = args[2] as { turnId: string }
@@ -695,7 +698,11 @@ describe("durable unattended transcript", () => {
       return { text: "done", messageId: "m1" }
     })
     await runTurn(base)
-    expect(setSdkSessionId).toHaveBeenCalledWith("sess-new", "native-resume")
+    expect(recordSidecarConversation).toHaveBeenCalledWith(
+      "sess-new",
+      "claude-agent-sdk",
+      "native-resume"
+    )
     expect(commitMessageDelta.mock.calls[1]).toEqual([
       "sess-new",
       {

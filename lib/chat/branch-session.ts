@@ -9,7 +9,7 @@
  *    never mutated. Context for the *next* turn is re-established so the new
  *    conversation's model only sees content up to the branch point:
  *      – tail branch (cut-off is the last visible message) + the source already
- *        has an SDK session → reuse the cheap SDK fork (`forkedFromSdkSessionId`);
+ *        has an SDK session → reuse the cheap SDK fork (`engineSession.forkFrom`);
  *        the forked SDK context is exactly the pre-branch context.
  *      – otherwise → stash a one-shot `branchSeed.transcript` that
  *        `resolveSendOptions` injects as `appendSystemPrompt` on the first send.
@@ -28,6 +28,7 @@
 
 import type { UIMessage } from "ai"
 import { publishChatLifecycleEvent } from "./lifecycle-events"
+import { sidecarForkOf } from "./engine-session"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
@@ -402,17 +403,17 @@ export async function branchSessionAtMessage(params: BranchSessionParams): Promi
         typeof metadata?.branchGroupId === "string" || typeof metadata?.branchOwnerId === "string"
       )
     })
+    const fork = sidecarForkOf(source.engineSession)
     if (
       isTail &&
-      source.sdkSessionId &&
+      fork &&
       !params.sourceSnapshot &&
-      !source.runtimeTranscriptInvalidated &&
+      !source.engineSession?.invalidated &&
       !hasBranchSelection
     ) {
       // The SDK fork reproduces the parent's full context, which — at the tail —
       // is exactly the pre-branch context. Cheapest correct option.
-      child.forkedFromSdkSessionId = source.sdkSessionId
-      child.sdkSessionStorage = source.sdkSessionStorage
+      child.engineSession = fork
     } else {
       // Mid-conversation (or no SDK session yet): re-establish the truncated
       // context explicitly on the first send.

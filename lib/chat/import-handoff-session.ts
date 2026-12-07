@@ -9,7 +9,7 @@ import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/exec
  * it. It is the external-data sibling of `branchSessionAtMessage`'s direct
  * mode — the incoming turns become visible messages AND a one-shot
  * `branchSeed.transcript` re-establishes context for the first in-app send
- * (the CLI ran a separate sidecar, so there is no `sdkSessionId` to resume).
+ * (the CLI ran a separate sidecar, so there is no native conversation to resume).
  *
  * Pure DB orchestration over `lib/db/sessions` + `lib/db/messages`, so it is
  * unit-testable with a fake-indexeddb Dexie.
@@ -300,7 +300,7 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
       // Preserve the original creation time on an idempotent re-handoff.
       createdAt: sessionId === existing?.id ? existing.createdAt : now,
       updatedAt: now,
-      // Seed the truncated context for the first in-app send (no sdkSessionId to fork).
+      // Seed the truncated context for the first in-app send (nothing native to fork).
       branchKind: "direct",
       ...(transcript ? { branchSeed: { kind: "transcript" as const, content: transcript } } : {}),
     }

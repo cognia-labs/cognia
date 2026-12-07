@@ -312,15 +312,18 @@ test("returned snapshots cannot inherit native runtime continuation authority", 
         importOwnership: "native-bound",
         importRuntimeBinding: { nativeSessionId: "thread-1", presetId: "codex" },
         sdkSessionId: "thread-1",
-        externalAgentSession: { agentId: "codex", sessionId: "thread-1" },
+        engineSession: {
+          engine: "external",
+          agentId: "codex",
+          nativeId: "thread-1",
+        },
       },
     },
   ])
   const id = await returnSessionFromCodexApp(linked)
   expect(rows.get(id)).toMatchObject({ importFrozen: true, importOwnership: "cognia-owned" })
   expect(rows.get(id)?.importRuntimeBinding).toBeUndefined()
-  expect(rows.get(id)?.sdkSessionId).toBeUndefined()
-  expect(rows.get(id)?.externalAgentSession).toBeUndefined()
+  expect(rows.get(id)?.engineSession).toBeUndefined()
 })
 
 test("source pointer comparison and write run inside the same transaction", async () => {

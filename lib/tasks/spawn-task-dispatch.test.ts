@@ -185,7 +185,11 @@ describe("dispatchSpawnTask", () => {
 
   it("inherits gated text instead of an opaque SDK session even for a clean local mirror", async () => {
     const deps = dependencies({
-      getSession: jest.fn(async () => session("parent-1", { sdkSessionId: "sdk-parent" })),
+      getSession: jest.fn(async () =>
+        session("parent-1", {
+          engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent" },
+        })
+      ),
       listMessages: jest.fn(async (id) =>
         id === "parent-1"
           ? ([
@@ -203,7 +207,7 @@ describe("dispatchSpawnTask", () => {
       expect.objectContaining({ branchSeed: { kind: "transcript", content: "User: Safe context" } })
     )
     expect(
-      (deps.updateSession as jest.Mock).mock.calls[0][1].forkedFromSdkSessionId
+      (deps.updateSession as jest.Mock).mock.calls[0][1].engineSession?.forkFrom
     ).toBeUndefined()
   })
 
@@ -265,7 +269,11 @@ describe("dispatchSpawnTask", () => {
       },
     ]
     const deps = dependencies({
-      getSession: jest.fn(async () => session("parent-1", { sdkSessionId: "sdk-parent" })),
+      getSession: jest.fn(async () =>
+        session("parent-1", {
+          engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent" },
+        })
+      ),
       listMessages: jest.fn(async (id) => (id === "parent-1" ? messages : [])),
       gateInheritedContent: hasNoLeakingPiiDeep,
     })
@@ -274,7 +282,7 @@ describe("dispatchSpawnTask", () => {
     await dispatchSpawnTask("parent-1", { ...brief, mode: "inherit" }, deps)
 
     const patch = (deps.updateSession as jest.Mock).mock.calls[0][1]
-    expect(patch.forkedFromSdkSessionId).toBeUndefined()
+    expect(patch.engineSession?.forkFrom).toBeUndefined()
     expect(patch.branchSeed).toEqual({ kind: "transcript", content: "User: Safe question" })
     expect(hasNoLeakingPiiDeep(patch.branchSeed)).toBe(true)
   })
@@ -289,7 +297,11 @@ describe("dispatchSpawnTask", () => {
       },
     ]
     const deps = dependencies({
-      getSession: jest.fn(async () => session("parent-1", { sdkSessionId: "sdk-parent" })),
+      getSession: jest.fn(async () =>
+        session("parent-1", {
+          engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent" },
+        })
+      ),
       listMessages: jest.fn(async (id) => (id === "parent-1" ? messages : [])),
       gateInheritedContent: hasNoLeakingPiiDeep,
     })
@@ -297,7 +309,7 @@ describe("dispatchSpawnTask", () => {
     await dispatchSpawnTask("parent-1", { ...brief, mode: "inherit" }, deps)
 
     const patch = (deps.updateSession as jest.Mock).mock.calls[0][1]
-    expect(patch.forkedFromSdkSessionId).toBeUndefined()
+    expect(patch.engineSession?.forkFrom).toBeUndefined()
     expect(patch.branchSeed.content).toHaveLength(BRANCH_SEED_MAX_CHARS)
     expect(patch.branchSeed.content).not.toContain("alice@example.com")
     expect(hasNoLeakingPiiDeep(patch.branchSeed)).toBe(true)
@@ -305,13 +317,17 @@ describe("dispatchSpawnTask", () => {
 
   it("never forks retained SDK history when the local mirror is empty", async () => {
     const deps = dependencies({
-      getSession: jest.fn(async () => session("parent-1", { sdkSessionId: "sdk-parent" })),
+      getSession: jest.fn(async () =>
+        session("parent-1", {
+          engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent" },
+        })
+      ),
     })
 
     await dispatchSpawnTask("parent-1", { ...brief, mode: "inherit" }, deps)
 
     const patch = (deps.updateSession as jest.Mock).mock.calls[0][1]
-    expect(patch.forkedFromSdkSessionId).toBeUndefined()
+    expect(patch.engineSession?.forkFrom).toBeUndefined()
     expect(patch.branchSeed).toBeUndefined()
   })
 
@@ -341,7 +357,13 @@ describe("dispatchSpawnTask", () => {
     "blocks unsafe inherited text before creating a child (SDK session: %s)",
     async (sdkSessionId) => {
       const deps = dependencies({
-        getSession: jest.fn(async () => session("parent-1", { sdkSessionId })),
+        getSession: jest.fn(async () =>
+          session("parent-1", {
+            engineSession: sdkSessionId
+              ? { engine: "claude-agent-sdk", nativeId: sdkSessionId }
+              : undefined,
+          })
+        ),
         listMessages: jest.fn(async (id) =>
           id === "parent-1"
             ? [

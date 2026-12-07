@@ -71,8 +71,14 @@ import {
   freezeImportedSession,
   getSession,
   touchSession,
-  updateSession,
+  updateEngineSession,
 } from "@/lib/db/sessions"
+import {
+  externalLink,
+  externalLinks,
+  withExternalConversation,
+  withoutExternalLinks,
+} from "@/lib/chat/engine-session"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import {
@@ -712,7 +718,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
      * thing that differs: the card, the store and the dialog are the same
      * ones the local lane uses.
      */
-    let persistedExternalSessionId = session?.externalAgentSession?.sessionId
+    let persistedExternalSessionId = externalLink(session?.engineSession)?.nativeId
     const externalPersonalHistory = await preparePersonalHistory(
       sessionId,
       selectVisibleMessages(
@@ -729,15 +735,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       currentTurnAnchorIdx >= 0
         ? externalPersonalHistory.messages.slice(0, currentTurnAnchorIdx)
         : externalPersonalHistory.messages.filter((message) => message.id !== userMsg.id)
-    const retainedExternalLink = [
-      session?.externalAgentSession,
-      ...(session?.externalAgentGatewaySessions ?? []),
-    ].find(
+    const retainedExternalLink = externalLinks(session?.engineSession).find(
       (link) =>
-        link?.agentId === extAgentId &&
+        link.agentId === extAgentId &&
         (modelSelection.gatewayLink
-          ? link.sessionId === modelSelection.gatewayLink
-          : !isGatewaySessionLink(link.sessionId))
+          ? link.nativeId === modelSelection.gatewayLink
+          : !isGatewaySessionLink(link.nativeId))
     )
     let persistedExternalVisibilityDigest = retainedExternalLink?.personalVisibilityDigest
     const externalVisibilityChanged = !externalSessionVisibilityMatches(
@@ -747,24 +750,19 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     )
     if (
       externalVisibilityChanged &&
-      (session?.externalAgentSession ||
-        session?.externalAgentGatewaySessions?.length ||
+      (externalLinks(session?.engineSession).length > 0 ||
         session?.importRuntimeBinding?.nativeSessionId)
     ) {
       // Imported/native sessions without a persisted visibility identity
       // cannot prove they forgot content, even after an app restart.
       await withTranscriptRuntimeLock(sessionId, () => invalidateTranscriptRuntime(sessionId))
-      await updateSession(sessionId, {
-        externalAgentSession: undefined,
-        externalAgentGatewaySessions: [],
-      })
+      await updateEngineSession(sessionId, withoutExternalLinks)
     }
-    // The links as this turn last wrote them, so a second write in the
+    // The pointer as this turn last wrote it, so a second write in the
     // same turn builds on the first rather than on the stale row.
-    let persistedLinks = {
-      externalAgentSession: session?.externalAgentSession,
-      externalAgentGatewaySessions: session?.externalAgentGatewaySessions,
-    }
+    let persistedEngineSession = externalVisibilityChanged
+      ? withoutExternalLinks(session?.engineSession)
+      : session?.engineSession
     // Capture after this turn's intentional visibility invalidations.
     // A concurrent parent clear still refuses the already-assembled prompt.
     const externalSessionSnapshot = isSessionAside ? await getSession(sessionId) : session
@@ -776,7 +774,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const externalFence = isSessionAside
       ? await transcriptFenceRef.current?.capture(
           sessionId,
-          externalSessionSnapshot?.runtimeTranscriptGeneration
+          externalSessionSnapshot?.engineSession?.generation
         )
       : undefined
     if (externalFence?.shouldPersist?.() === false) return true
@@ -828,30 +826,26 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       persistedExternalVisibilityDigest = externalPersonalHistory.visibilityDigest
       const link = {
         agentId: extAgentId,
-        sessionId: nativeId,
+        nativeId,
         personalVisibilityDigest: externalPersonalHistory.visibilityDigest,
       }
       // The task this conversation used before stays retained, so a
       // switch back to its binding resumes it rather than starting over.
-      const { sessions: retained, evicted } = rememberGatewaySession(
-        externalVisibilityChanged ? undefined : persistedLinks,
-        link
-      )
-      persistedLinks = { externalAgentSession: link, externalAgentGatewaySessions: retained }
+      const { sessions: retained, evicted } = rememberGatewaySession(persistedEngineSession, link)
+      persistedEngineSession = withExternalConversation(persistedEngineSession, link, retained)
       externalSessionWrite = externalSessionWrite
         .then(async () => {
-          const links = {
-            externalAgentSession: link,
-            externalAgentGatewaySessions: retained,
-          }
           if (isSessionAside) {
-            const accepted = await advanceResourceAsideExternalSession(sessionId, links, {
-              runtimeTranscriptGeneration: externalSessionSnapshot?.runtimeTranscriptGeneration,
+            const accepted = await advanceResourceAsideExternalSession(sessionId, link, retained, {
+              generation: externalSessionSnapshot?.engineSession?.generation,
               asideParentClearedAt: externalSessionSnapshot?.asideParentClearedAt,
             })
             if (!accepted || externalFence?.shouldPersist?.() === false) return
             rememberNativeSession()
-          } else await updateSession(sessionId, links)
+          } else
+            await updateEngineSession(sessionId, (current) =>
+              withExternalConversation(current, link, retained)
+            )
         })
         .catch((error: unknown) => {
           externalSessionWriteError = error
@@ -863,17 +857,17 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       if (evicted.length > 0 && !hostSelection) {
         const retainedTaskKeys = new Set(
           retained.map((entry) => {
-            const taskId = gatewayLinkParts(entry.sessionId)?.taskId
+            const taskId = gatewayLinkParts(entry.nativeId)?.taskId
             return taskId
               ? `${entry.agentId}\u0000task:${taskId}`
-              : `${entry.agentId}\u0000${entry.sessionId}`
+              : `${entry.agentId}\u0000${entry.nativeId}`
           })
         )
         const toDelete = evicted.filter((stale) => {
-          const taskId = gatewayLinkParts(stale.sessionId)?.taskId
+          const taskId = gatewayLinkParts(stale.nativeId)?.taskId
           const key = taskId
             ? `${stale.agentId}\u0000task:${taskId}`
-            : `${stale.agentId}\u0000${stale.sessionId}`
+            : `${stale.agentId}\u0000${stale.nativeId}`
           return !retainedTaskKeys.has(key)
         })
         if (toDelete.length > 0) {
@@ -881,7 +875,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
             for (const stale of toDelete) {
               await getExternalAgentManager()
-                .deleteSession(stale.agentId, stale.sessionId)
+                .deleteSession(stale.agentId, stale.nativeId)
                 .catch((error: unknown) =>
                   console.warn("Retired gateway task cleanup failed", error)
                 )
@@ -1090,8 +1084,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       hostSelection &&
       nativeRoute &&
       ((previousHostLink?.host && isGatewaySessionLink(previousHostLink.sessionId)) ||
-        (session?.externalAgentSession?.agentId === extAgentId &&
-          isGatewaySessionLink(session.externalAgentSession.sessionId)))
+        (externalLink(session?.engineSession)?.agentId === extAgentId &&
+          isGatewaySessionLink(externalLink(session?.engineSession)?.nativeId)))
     )
     const replacesExternalHistory = Boolean(callOptions?.branchTag || callOptions?.regenerateBranch)
     let resetExternalSession =
@@ -1149,14 +1143,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         !resetExternalSession &&
         !externalVisibilityChanged &&
         !nativeConversationSessionId &&
-        retainedExternalLink?.sessionId &&
-        !isGatewaySessionLink(retainedExternalLink.sessionId) &&
+        retainedExternalLink?.nativeId &&
+        !isGatewaySessionLink(retainedExternalLink.nativeId) &&
         isCapabilityUsable(profile?.effective["session.resume"]?.level ?? "unknown") &&
         // A session the agent can no longer resume (an A2A context id kept for
         // a limited time) gets the transcript handed over instead.
-        (await manager.canResumeSession(extAgentId, retainedExternalLink.sessionId))
+        (await manager.canResumeSession(extAgentId, retainedExternalLink.nativeId))
       ) {
-        nativeConversationSessionId = retainedExternalLink.sessionId
+        nativeConversationSessionId = retainedExternalLink.nativeId
       }
       if (agentConfig?.protocol === "dsh-sdk" && managedGatewayTask && modelSelection.gatewayLink) {
         const { renderTranscript } = await import("@/lib/chat/branch-session")

@@ -507,7 +507,7 @@ it.each([persistMessages, persistStreamingMessages])(
     // preparing media. Its durable generation must fence the queued writer.
     await getDb().transaction("rw", getDb().sessions, getDb().messages, async () => {
       await getDb().sessions.update("generation-fence", {
-        runtimeTranscriptGeneration: "replacement",
+        engineSession: { generation: "replacement" },
       })
       await getDb().messages.delete(message.id)
     })
@@ -1343,7 +1343,7 @@ describe("clearMessages", () => {
     try {
       await expect(clearMessages("parent-close-failure")).resolves.toBeUndefined()
       expect(await listMessages("parent-close-failure")).toEqual([])
-      expect((await getDb().sessions.get("healthy-aside"))?.sdkSessionId).toBeUndefined()
+      expect((await getDb().sessions.get("healthy-aside"))?.engineSession?.nativeId).toBeUndefined()
       expect(warn).toHaveBeenCalledWith("session aside context retirement failed after clear", {
         sessionId: "parent-close-failure",
         error: "Error: close failed",
@@ -1391,7 +1391,7 @@ describe("clearMessages", () => {
     for (const id of ["aside-primary", "aside-extra"]) {
       const row = await getDb().sessions.get(id)
       expect(row?.asideParentClearedAt).toEqual(expect.any(Number))
-      expect(row?.sdkSessionId).toBeUndefined()
+      expect(row?.engineSession?.nativeId).toBeUndefined()
       expect(row?.asideContextCursor).toBeUndefined()
       expect(revisionEvents.invalidateTranscriptRuntime).toHaveBeenCalledWith(id)
     }

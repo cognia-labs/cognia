@@ -563,11 +563,10 @@ describe("branchSessionAtMessage — direct", () => {
       },
       codex: { kind: "native" as const, modelId: "gpt-5.5" },
     }
-    const link = { agentId: "kimi", sessionId: "cognia-gateway:task-1:native" }
+    const link = { agentId: "kimi", nativeId: "cognia-gateway:task-1:native" }
     await seedSource({
       externalAgentModels,
-      externalAgentSession: link,
-      externalAgentGatewaySessions: [link],
+      engineSession: { engine: "external", ...link, retained: [link] },
     })
     const child = await branchSessionAtMessage({
       sourceId: "src1",
@@ -576,19 +575,19 @@ describe("branchSessionAtMessage — direct", () => {
       mode: "direct",
     })
     expect(child.externalAgentModels).toEqual(externalAgentModels)
-    expect(child.externalAgentSession).toBeUndefined()
-    expect(child.externalAgentGatewaySessions).toBeUndefined()
+    // The task link and its retained list belong to the source alone.
+    expect(child.engineSession).toBeUndefined()
   })
 
   it("mid-conversation branch stores a transcript seed and does not SDK-fork", async () => {
-    await seedSource({ sdkSessionId: "sdk-1" })
+    await seedSource({ engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } })
     const child = await branchSessionAtMessage({
       sourceId: "src1",
       visibleMessages: visible(),
       messageId: "a1", // not the tail
       mode: "direct",
     })
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed?.kind).toBe("transcript")
     expect(child.branchSeed?.content).toContain("User: first question")
     expect(child.branchSeed?.content).toContain("Assistant: first answer")
@@ -596,8 +595,11 @@ describe("branchSessionAtMessage — direct", () => {
 
   it("tail branch with an SDK session uses SDK fork instead of a seed", async () => {
     await seedSource({
-      sdkSessionId: "sdk-1",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-1",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
     })
     const child = await branchSessionAtMessage({
       sourceId: "src1",
@@ -605,8 +607,8 @@ describe("branchSessionAtMessage — direct", () => {
       messageId: "a2", // tail
       mode: "direct",
     })
-    expect(child.forkedFromSdkSessionId).toBe("sdk-1")
-    expect(child.sdkSessionStorage).toEqual({ backend: "host-sqlite", workspace: "/original" })
+    expect(child.engineSession?.forkFrom).toBe("sdk-1")
+    expect(child.engineSession?.storage).toEqual({ backend: "host-sqlite", workspace: "/original" })
     expect(child.branchSeed).toBeUndefined()
   })
 
@@ -618,12 +620,14 @@ describe("branchSessionAtMessage — direct", () => {
       messageId: "a2",
       mode: "direct",
     })
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed?.kind).toBe("transcript")
   })
 
   it("does not fork retained SDK history after a destructive transcript mutation", async () => {
-    await seedSource({ sdkSessionId: "stale-sdk", runtimeTranscriptInvalidated: "changed" })
+    await seedSource({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "stale-sdk", invalidated: "changed" },
+    })
     const messages = visible()
     await persistMessages("src1", messages)
     const child = await branchSessionAtMessage({
@@ -632,13 +636,16 @@ describe("branchSessionAtMessage — direct", () => {
       messageId: "a2",
       mode: "direct",
     })
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed?.content).toContain("second answer")
-    expect(child.runtimeTranscriptInvalidated).toBeUndefined()
+    expect(child.engineSession?.invalidated).toBeUndefined()
   })
 
   it("rebuilds the selected sibling instead of forking the runtime's later alternative", async () => {
-    await seedSource({ sdkSessionId: "latest-sdk", activeBranchByGroup: { answer: "selected" } })
+    await seedSource({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "latest-sdk" },
+      activeBranchByGroup: { answer: "selected" },
+    })
     const question = uiMsg("question", "user", "Question")
     const selected = uiMsg("selected", "assistant", "Selected answer", {
       branchGroupId: "answer",
@@ -655,7 +662,7 @@ describe("branchSessionAtMessage — direct", () => {
       messageId: "selected",
       mode: "direct",
     })
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed?.content).toContain("Selected answer")
     expect(child.branchSeed?.content).not.toContain("Hidden later answer")
   })
@@ -689,7 +696,7 @@ describe("branchSessionAtMessage — direct", () => {
 
 describe("branchSessionAtMessage — summary", () => {
   it("seeds a single summary message and a summary branchSeed", async () => {
-    await seedSource({ sdkSessionId: "sdk-1" })
+    await seedSource({ engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } })
     const child = await branchSessionAtMessage({
       sourceId: "src1",
       visibleMessages: visible(),
@@ -699,7 +706,7 @@ describe("branchSessionAtMessage — summary", () => {
     })
     expect(child.branchKind).toBe("summary")
     // Summary branches never SDK-fork (context is the summary).
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed).toEqual({ kind: "summary", content: "We discussed two questions." })
 
     const msgs = await listMessages(child.id)
@@ -743,7 +750,7 @@ describe("branchSessionAtMessage — cherry-pick", () => {
     // The fork reproduces the parent's context in FULL — the opposite of a
     // cherry-pick. The child would show two messages while the model
     // remembered everything.
-    await seedSource({ sdkSessionId: "sdk-1" })
+    await seedSource({ engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } })
     const child = await branchSessionAtMessage({
       sourceId: "src1",
       visibleMessages: visible(),
@@ -751,7 +758,7 @@ describe("branchSessionAtMessage — cherry-pick", () => {
       mode: "direct",
       pickedMessageIds: ["u1", "a2"],
     })
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     expect(child.branchSeed?.kind).toBe("transcript")
     // The seed reflects the SELECTION, not the whole prefix.
     expect(child.branchSeed?.content).toContain("first question")
@@ -815,7 +822,7 @@ describe("complete host branch snapshots", () => {
     })
     expect(child.workingSet).toEqual(current)
     expect(child.title).toBe("Host title (branch)")
-    expect(child.forkedFromSdkSessionId).toBeUndefined()
+    expect(child.engineSession?.forkFrom).toBeUndefined()
     const copied = await getDb().messages.where("sessionId").equals(child.id).sortBy("createdAt")
     expect(copied).toHaveLength(4)
     expect(copied[0].workingSetSnapshot).toEqual(first)

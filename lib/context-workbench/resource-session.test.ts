@@ -426,7 +426,7 @@ describe("aside configuration and primary replacement", () => {
         ...row,
         ...promoteEmbeddedSessionPatch(),
         model: "winner",
-        sdkSessionId: "sdk",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
       })
       return { created: false, reason: "occupied" }
     })
@@ -436,7 +436,7 @@ describe("aside configuration and primary replacement", () => {
     expect(rows.get(primaryId)).toMatchObject({
       kind: "direct",
       model: "winner",
-      sdkSessionId: "sdk",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
     })
   })
 

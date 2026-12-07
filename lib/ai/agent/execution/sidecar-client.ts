@@ -370,7 +370,7 @@ export async function sendPrompt(
     }
     const { getSession } = await import("@/lib/db/sessions")
     const mirror = await getSession(sessionId)
-    if (mirror?.runtimeTranscriptGeneration || mirror?.runtimeTranscriptInvalidated) {
+    if (mirror?.engineSession?.generation || mirror?.engineSession?.invalidated) {
       throw new TranscriptRuntimeRecoveryError("transcript_authoritative_host_required")
     }
     // The Host re-derives audience and canonical history at admission. A mirror
@@ -412,7 +412,7 @@ export async function sendPrompt(
       const { getSession } = await import("@/lib/db/sessions")
       const session = await getSession(sessionId)
       if (!session) throw new TranscriptRuntimeRecoveryError("frozen_transcript_session_missing")
-      if (options?.transcriptInvalidationId !== session.runtimeTranscriptGeneration) {
+      if (options?.transcriptInvalidationId !== session.engineSession?.generation) {
         throw new TranscriptRuntimeRecoveryError("frozen_transcript_generation_mismatch")
       }
       await assertPersonalVisibilityDigest(sessionId, options, false, personalExecutionRunId)
@@ -442,15 +442,19 @@ async function assertPersonalVisibilityDigest(
   executionRunId?: string
 ): Promise<void> {
   const [
-    { getSession, updateSession },
+    { getSession, updateEngineSession },
     { listMessages },
     { selectVisibleMessages },
     { preparePersonalHistory },
+    { sidecarVisibilityDigest, withSidecarVisibilityDigest },
+    { isGatewaySessionLink },
   ] = await Promise.all([
     import("@/lib/db/sessions"),
     import("@/lib/db/messages"),
     import("@/stores/chat"),
     import("@/lib/execution/personal-visibility"),
+    import("@/lib/chat/engine-session"),
+    import("@/lib/ai/agent/external/session/session-models"),
   ])
   const session = await getSession(sessionId)
   if (
@@ -469,14 +473,16 @@ async function assertPersonalVisibilityDigest(
     { session, executionRunId }
   )
   if (allowFullyVisibleEngine && filtered.withheldMessageIds.length === 0) {
-    if (session && session.runtimePersonalVisibilityDigest !== filtered.visibilityDigest) {
-      await updateSession(sessionId, { runtimePersonalVisibilityDigest: filtered.visibilityDigest })
+    if (session && sidecarVisibilityDigest(session.engineSession) !== filtered.visibilityDigest) {
+      await updateEngineSession(sessionId, (current) =>
+        withSidecarVisibilityDigest(current, filtered.visibilityDigest, isGatewaySessionLink)
+      )
     }
     return
   }
   if (
     options?.personalVisibilityDigest !== filtered.visibilityDigest ||
-    session?.runtimePersonalVisibilityDigest !== filtered.visibilityDigest
+    sidecarVisibilityDigest(session?.engineSession) !== filtered.visibilityDigest
   ) {
     throw new TranscriptRuntimeRecoveryError("personal_visibility_changed")
   }
@@ -922,14 +928,17 @@ async function assertPersonalControlVisibility(
     turnsRunOnPairedHost()
   )
     return
-  const { getSession } = await import("@/lib/db/sessions")
+  const [{ getSession }, { sidecarVisibilityDigest }] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/chat/engine-session"),
+  ])
   const session = await getSession(sessionId)
   if (!session) throw new TranscriptRuntimeRecoveryError("personal_visibility_changed")
   try {
     await assertPersonalVisibilityDigest(
       sessionId,
       {
-        personalVisibilityDigest: session.runtimePersonalVisibilityDigest,
+        personalVisibilityDigest: sidecarVisibilityDigest(session.engineSession),
       },
       true
     )

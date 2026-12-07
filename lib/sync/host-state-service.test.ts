@@ -260,7 +260,7 @@ describe("HostStateService", () => {
         kind: "resource-workbench",
         surfaceBinding: { kind: "session", sessionId: "session-1" },
         surfaceBindingKey: "session:session-1",
-        sdkSessionId: "old-sdk",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "old-sdk" },
         createdAt: 1,
         updatedAt: 1,
       })
@@ -277,11 +277,11 @@ describe("HostStateService", () => {
       expect((await getHostStateAction(1, "action-1"))?.asideContextRetirement?.asideIds).toEqual([
         "aside",
       ])
-      expect((await getDb().sessions.get("aside"))?.sdkSessionId).toBe("old-sdk")
+      expect((await getDb().sessions.get("aside"))?.engineSession?.nativeId).toBe("old-sdk")
       jest.mocked(invalidateTranscriptRuntime).mockResolvedValue(undefined)
       await service.recover()
       expect((await getHostStateAction(1, "action-1"))?.asideContextRetirement).toBeUndefined()
-      expect((await getDb().sessions.get("aside"))?.sdkSessionId).toBeUndefined()
+      expect((await getDb().sessions.get("aside"))?.engineSession?.nativeId).toBeUndefined()
       expect((await getHostStateAction(1, "action-1"))?.broadcastState).toBe("completed")
     } finally {
       await service.stop()

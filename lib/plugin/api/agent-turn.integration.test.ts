@@ -5,7 +5,8 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
 /** Real session/message persistence and transcript preparation; only the engine is fake. */
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import { deleteSession, getSession, updateSession } from "@/lib/db/sessions"
+import { deleteSession, getSession, updateEngineSession } from "@/lib/db/sessions"
+import { withInvalidatedTranscript } from "@/lib/chat/engine-session"
 import { clearMessages, deleteStoredMessage, listMessages, truncateAfter } from "@/lib/db/messages"
 import { prepareTranscriptRuntimeSend } from "@/hooks/chat/agent-chat-send-options"
 import { hasCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
@@ -270,7 +271,7 @@ it("commits a real inline image reply and its media reference outside media prep
   expect(await getDb().messageMediaRefs.where("messageId").equals(reply.id).toArray()).toEqual([
     expect.objectContaining({ messageId: reply.id, sessionId: result.sessionId, hash }),
   ])
-  expect((await getSession(result.sessionId))?.sdkSessionId).toBe("image-runtime")
+  expect((await getSession(result.sessionId))?.engineSession?.nativeId).toBe("image-runtime")
 })
 
 it("reuses the logical user row after failure, excludes it from rebuilt history, and changes attempt ids", async () => {
@@ -572,7 +573,7 @@ it("saves a native resume identity and acknowledges only the consumed transcript
   jest.mocked(resolveSendOptions).mockImplementation(async ({ session }) => ({
     cwd: "/repo",
     provider: "anthropic",
-    resumeSessionId: session?.sdkSessionId,
+    resumeSessionId: session?.engineSession?.nativeId,
   }))
   let calls = 0
   jest.mocked(runAndCaptureAssistantReply).mockImplementation(async (id, _prompt, options, cap) => {
@@ -588,17 +589,17 @@ it("saves a native resume identity and acknowledges only the consumed transcript
     }
   })
   const first = await runPluginAgentTurn(request, topic("A"))
-  await updateSession(first.sessionId, {
-    runtimeTranscriptInvalidated: "newer",
-    runtimeTranscriptGeneration: "newer",
-  })
-  expect((await getSession(first.sessionId))?.runtimeTranscriptInvalidated).toBe("newer")
+  // An edit invalidates the transcript; the native conversation stays recorded.
+  await updateEngineSession(first.sessionId, (current) =>
+    withInvalidatedTranscript(current, "newer")
+  )
+  expect((await getSession(first.sessionId))?.engineSession?.invalidated).toBe("newer")
   await runPluginAgentTurn(request, topic("A"))
-  expect(await getSession(first.sessionId)).toMatchObject({
-    sdkSessionId: "native-resume",
-    runtimeTranscriptGeneration: "newer",
+  expect((await getSession(first.sessionId))?.engineSession).toMatchObject({
+    nativeId: "native-resume",
+    generation: "newer",
   })
-  expect((await getSession(first.sessionId))?.runtimeTranscriptInvalidated).toBeUndefined()
+  expect((await getSession(first.sessionId))?.engineSession?.invalidated).toBeUndefined()
 })
 
 it("leaves a crashed plugin turn's user row on disk and cleans up transcript ownership", async () => {
@@ -638,7 +639,7 @@ it.each(["prompt-removed", "engine-failed", "close-failed"])(
     const session = (await getDb().sessions.toArray()).find(
       (row) => row.agentTurnOwner?.key === topic(`uncommitted-${kind}`).sessionKey
     )!
-    expect(session.runtimeTranscriptInvalidated).toEqual(expect.any(String))
+    expect(session.engineSession?.invalidated).toEqual(expect.any(String))
   }
 )
 
@@ -738,7 +739,7 @@ it("drops a captured reply and resume id when history is cleared before final pe
   })
   await expect(runPluginAgentTurn(request, topic("A"))).rejects.toMatchObject({ code: "aborted" })
   expect(await listMessages(clearedSession)).toEqual([])
-  expect((await getSession(clearedSession))?.sdkSessionId).not.toBe("obsolete-runtime")
+  expect((await getSession(clearedSession))?.engineSession?.nativeId).not.toBe("obsolete-runtime")
 })
 
 it("fences the final transaction when a clear wins after capture has completed", async () => {
@@ -773,7 +774,7 @@ it("fences the final transaction when a clear wins after capture has completed",
   try {
     await expect(runPluginAgentTurn(request, topic("A"))).rejects.toMatchObject({ code: "aborted" })
     expect(await listMessages(sessionId)).toEqual([])
-    expect((await getSession(sessionId))?.sdkSessionId).toBeUndefined()
+    expect((await getSession(sessionId))?.engineSession?.nativeId).toBeUndefined()
   } finally {
     intercept.mockRestore()
   }

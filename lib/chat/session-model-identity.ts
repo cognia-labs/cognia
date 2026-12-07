@@ -22,6 +22,7 @@ import {
   resolveExternalAgentModelSelection,
 } from "@/lib/ai/agent/external/session/session-models"
 import { getProviderDisplayName } from "@/lib/ai/icons"
+import { externalLink } from "@/lib/chat/engine-session"
 import { resolveModelDisplayName } from "@/lib/ai/model-options"
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
@@ -78,7 +79,7 @@ function laneOfRef(ref: AgentRuntimeRef): AgentLane | null {
  * Agent the user removed; it does not select the next turn's runtime.
  */
 export function sessionAgentLane(
-  session: Pick<ChatSession, "externalAgentSession" | "providerOverride">,
+  session: Pick<ChatSession, "engineSession" | "providerOverride">,
   context: Pick<SessionModelContext, "sessionRuntimeRef" | "defaultRuntimeRef">
 ): AgentLane | null {
   const runtime = context.sessionRuntimeRef ?? context.defaultRuntimeRef
@@ -86,7 +87,8 @@ export function sessionAgentLane(
   // A history-only caller with no runtime context can still describe an old
   // transcript. Live lists always supply the device's runtime context.
   const linked =
-    session.externalAgentSession?.agentId ?? externalAgentIdFromProviderId(session.providerOverride)
+    externalLink(session.engineSession)?.agentId ??
+    externalAgentIdFromProviderId(session.providerOverride)
   if (linked) return { agentId: linked }
   return context.defaultRuntimeRef ? laneOfRef(context.defaultRuntimeRef) : null
 }

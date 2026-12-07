@@ -249,16 +249,22 @@ describe("startNewSession", () => {
       title: "Chat with Ada",
       kind: "direct",
       characterId: "c_ada",
-      sdkSessionId: "sdk-ada",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-ada",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
     })
 
     expect(session).toMatchObject({
       title: "Chat with Ada",
       kind: "direct",
       characterId: "c_ada",
-      sdkSessionId: "sdk-ada",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-ada",
+        storage: { backend: "host-sqlite", workspace: "/original" },
+      },
     })
   })
 

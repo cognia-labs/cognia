@@ -1,4 +1,5 @@
 import type { AcpConfigOption, AcpSessionModelState } from "@/types/agent/external-agent"
+import type { EngineSession, EngineSessionLink } from "@cognia/agent-config-types"
 import { gatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
 
 import {
@@ -313,12 +314,16 @@ describe("resolveExternalAgentModelSelection", () => {
       agentId: AGENT,
       session: {
         externalAgentModels: { [AGENT]: { kind: "cognia", binding: kimi } },
-        externalAgentSession: { agentId: AGENT, sessionId: claudeLink },
-        externalAgentGatewaySessions: [
-          { agentId: AGENT, sessionId: kimiLink },
-          { agentId: "other", sessionId: link("task-other", kimi) },
-          { agentId: AGENT, sessionId: claudeLink },
-        ],
+        engineSession: {
+          engine: "external",
+          agentId: AGENT,
+          nativeId: claudeLink,
+          retained: [
+            { agentId: AGENT, nativeId: kimiLink },
+            { agentId: "other", nativeId: link("task-other", kimi) },
+            { agentId: AGENT, nativeId: claudeLink },
+          ],
+        },
       },
     })
     expect(selection.gatewayLink).toBe(kimiLink)
@@ -332,7 +337,7 @@ describe("resolveExternalAgentModelSelection", () => {
       agentId: AGENT,
       session: {
         externalAgentModels: { [AGENT]: { kind: "cognia", binding: k3 } },
-        externalAgentSession: { agentId: AGENT, sessionId: kimiLink },
+        engineSession: { engine: "external", agentId: AGENT, nativeId: kimiLink },
       },
     })
     // The agent keeps its own history on the new model instead of a summary.
@@ -358,7 +363,7 @@ describe("resolveExternalAgentModelSelection", () => {
         externalAgentModels: {
           [AGENT]: { kind: "cognia", binding: { ...kimi, accountId: "acc-b" } },
         },
-        externalAgentSession: { agentId: AGENT, sessionId: kimiLink },
+        engineSession: { engine: "external", agentId: AGENT, nativeId: kimiLink },
       },
     })
     // Never resumed as-is on the old account: the manager rebinds it (same
@@ -375,7 +380,7 @@ describe("resolveExternalAgentModelSelection", () => {
         agentId: AGENT,
         session: {
           externalAgentModels: { [AGENT]: { kind: "cognia", binding: providerDefault } },
-          externalAgentSession: { agentId: AGENT, sessionId: kimiLink },
+          engineSession: { engine: "external", agentId: AGENT, nativeId: kimiLink },
         },
       }).gatewayLink
     ).toBe(kimiLink)
@@ -386,7 +391,7 @@ describe("resolveExternalAgentModelSelection", () => {
       agentId: AGENT,
       session: {
         externalAgentModels: { [AGENT]: { kind: "native", modelId: "a/one" } },
-        externalAgentSession: { agentId: AGENT, sessionId: link("task-kimi", kimi) },
+        engineSession: { engine: "external", agentId: AGENT, nativeId: link("task-kimi", kimi) },
       },
       agentDefault: kimi,
     })
@@ -403,7 +408,7 @@ describe("resolveExternalAgentModelSelection", () => {
     expect(
       resolveExternalAgentModelSelection({
         agentId: AGENT,
-        session: { externalAgentSession: { agentId: AGENT, sessionId: legacyLink } },
+        session: { engineSession: { engine: "external", agentId: AGENT, nativeId: legacyLink } },
       })
     ).toEqual({
       cogniaModel: undefined,
@@ -415,7 +420,7 @@ describe("resolveExternalAgentModelSelection", () => {
     expect(
       resolveExternalAgentModelSelection({
         agentId: AGENT,
-        session: { externalAgentSession: { agentId: AGENT, sessionId: boundLink } },
+        session: { engineSession: { engine: "external", agentId: AGENT, nativeId: boundLink } },
       })
     ).toMatchObject({ cogniaModel: kimi, gatewayLink: boundLink, source: "gateway-link" })
   })
@@ -424,13 +429,17 @@ describe("resolveExternalAgentModelSelection", () => {
     expect(
       resolveExternalAgentModelSelection({
         agentId: AGENT,
-        session: { externalAgentSession: { agentId: AGENT, sessionId: "cognia-gateway:bad" } },
+        session: {
+          engineSession: { engine: "external", agentId: AGENT, nativeId: "cognia-gateway:bad" },
+        },
       }).source
     ).toBe("none")
     expect(
       resolveExternalAgentModelSelection({
         agentId: AGENT,
-        session: { externalAgentSession: { agentId: "other", sessionId: link("t", kimi) } },
+        session: {
+          engineSession: { engine: "external", agentId: "other", nativeId: link("t", kimi) },
+        },
       }).source
     ).toBe("none")
   })
@@ -440,17 +449,14 @@ describe("resolveExternalAgentModelSelection", () => {
       providerId: "openai",
       modelId,
     }))
-    let row: {
-      externalAgentSession?: { agentId: string; sessionId: string }
-      externalAgentGatewaySessions?: Array<{ agentId: string; sessionId: string }>
-    } = {}
+    let row: EngineSession | undefined
     for (const binding of bindings) {
-      const nextLink = { agentId: AGENT, sessionId: link("task-shared", binding) }
+      const nextLink = { agentId: AGENT, nativeId: link("task-shared", binding) }
       const { sessions, evicted } = rememberGatewaySession(row, nextLink)
       expect(evicted).toEqual([])
       expect(sessions).toHaveLength(1)
-      expect(sessions[0].sessionId).toBe(nextLink.sessionId)
-      row = { externalAgentSession: nextLink, externalAgentGatewaySessions: sessions }
+      expect(sessions[0].nativeId).toBe(nextLink.nativeId)
+      row = { engine: "external", ...nextLink, retained: sessions }
     }
 
     // Even on a legacy row that still holds stale T:m1 beside current T:m2,
@@ -461,11 +467,15 @@ describe("resolveExternalAgentModelSelection", () => {
       agentId: AGENT,
       session: {
         externalAgentModels: { [AGENT]: { kind: "cognia", binding: bindings[0] } },
-        externalAgentSession: { agentId: AGENT, sessionId: currentB },
-        externalAgentGatewaySessions: [
-          { agentId: AGENT, sessionId: staleA },
-          { agentId: AGENT, sessionId: currentB },
-        ],
+        engineSession: {
+          engine: "external",
+          agentId: AGENT,
+          nativeId: currentB,
+          retained: [
+            { agentId: AGENT, nativeId: staleA },
+            { agentId: AGENT, nativeId: currentB },
+          ],
+        },
       },
     })
     expect(backToA).toMatchObject({
@@ -532,41 +542,36 @@ describe("gateway link bookkeeping", () => {
   const kimi = { providerId: "kimi", modelId: "k3" }
   const link = (agentId: string, task: string) => ({
     agentId,
-    sessionId: gatewaySessionId(task, "native", kimi),
+    nativeId: gatewaySessionId(task, "native", kimi),
+  })
+  const pointer = (entry: { agentId: string; nativeId: string }): EngineSession => ({
+    engine: "external",
+    ...entry,
   })
 
   it("persists the visibility digest with every retained gateway resume id", () => {
     const previous = { ...link("a", "previous"), personalVisibilityDigest: "owner-only" }
     const current = { ...link("a", "current"), personalVisibilityDigest: "second-reader" }
-    expect(rememberGatewaySession({ externalAgentSession: previous }, current).sessions).toEqual([
-      previous,
-      current,
-    ])
+    expect(rememberGatewaySession(pointer(previous), current).sessions).toEqual([previous, current])
   })
 
   it("retains the replaced current link and bounds each agent's list", () => {
-    let row: {
-      externalAgentSession?: { agentId: string; sessionId: string }
-      externalAgentGatewaySessions?: Array<{ agentId: string; sessionId: string }>
-    } = { externalAgentSession: link("a", "t0") }
-    const evicted: Array<{ agentId: string; sessionId: string }> = []
+    let row: EngineSession = pointer(link("a", "t0"))
+    const evicted: EngineSessionLink[] = []
     for (let index = 1; index <= EXTERNAL_AGENT_GATEWAY_SESSIONS_PER_AGENT + 1; index += 1) {
       const next = link("a", `t${index}`)
       const result = rememberGatewaySession(row, next)
       evicted.push(...result.evicted)
-      row = { externalAgentSession: next, externalAgentGatewaySessions: result.sessions }
+      row = { ...pointer(next), retained: result.sessions }
     }
-    expect(row.externalAgentGatewaySessions).toHaveLength(EXTERNAL_AGENT_GATEWAY_SESSIONS_PER_AGENT)
-    expect(row.externalAgentGatewaySessions?.at(-1)).toEqual(row.externalAgentSession)
+    expect(row.retained).toHaveLength(EXTERNAL_AGENT_GATEWAY_SESSIONS_PER_AGENT)
+    expect(row.retained?.at(-1)).toEqual({ agentId: row.agentId, nativeId: row.nativeId })
     expect(evicted).toEqual([link("a", "t0"), link("a", "t1")])
   })
 
   it("keeps another agent's links out of the bound and ignores native ids", () => {
     const result = rememberGatewaySession(
-      {
-        externalAgentSession: { agentId: "a", sessionId: "native-thread" },
-        externalAgentGatewaySessions: [link("b", "tb")],
-      },
+      { engine: "external", agentId: "a", nativeId: "native-thread", retained: [link("b", "tb")] },
       link("a", "ta")
     )
     expect(result).toEqual({ sessions: [link("b", "tb"), link("a", "ta")], evicted: [] })
@@ -575,12 +580,8 @@ describe("gateway link bookkeeping", () => {
   it("lists every managed link a row holds, once", () => {
     expect(
       managedGatewayLinksOf({
-        externalAgentSession: link("a", "t1"),
-        externalAgentGatewaySessions: [
-          link("a", "t0"),
-          link("a", "t1"),
-          { agentId: "a", sessionId: "x" },
-        ],
+        ...pointer(link("a", "t1")),
+        retained: [link("a", "t0"), link("a", "t1"), { agentId: "a", nativeId: "x" }],
       })
     ).toEqual([link("a", "t1"), link("a", "t0")])
     expect(managedGatewayLinksOf(undefined)).toEqual([])

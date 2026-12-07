@@ -17,6 +17,7 @@ import { conversationLastActivityAt } from "@/lib/chat/conversation-list-model"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
+import { sidecarNativeId, sidecarStorage } from "@/lib/chat/engine-session"
 
 /** Active vs archived conversations, as the Conversations page tabs split them. */
 export interface ConversationCounts {
@@ -51,7 +52,7 @@ function byLastActivityDesc(a: ChatSession, b: ChatSession): number {
  */
 export function selectSdkBoundConversations(sessions: readonly ChatSession[]): ChatSession[] {
   return filterExposedSessions(sessions, "main-list")
-    .filter((session) => typeof session.sdkSessionId === "string" && session.sdkSessionId !== "")
+    .filter((session) => Boolean(sidecarNativeId(session.engineSession, "claude-agent-sdk")))
     .sort(byLastActivityDesc)
 }
 
@@ -67,7 +68,7 @@ export function filterSdkBoundConversations(
   const needle = query.trim().toLowerCase()
   if (!needle) return [...sessions]
   return sessions.filter((session) =>
-    [titleOf(session), session.id, session.sdkSessionId ?? ""].some((field) =>
+    [titleOf(session), session.id, sidecarNativeId(session.engineSession) ?? ""].some((field) =>
       field.toLowerCase().includes(needle)
     )
   )
@@ -88,15 +89,16 @@ export interface SdkSessionLocator {
  * host SessionStore: the filesystem original and the store copy share an id,
  * and a chat recorded against the store copy must not be treated as bound to
  * the file (deleting the file leaves that chat's transcript intact). A chat
- * with no recorded storage predates the field and resumed from whatever the
- * SDK found, so it links to every copy.
+ * with no recorded storage resumed from whatever the SDK found, so it links
+ * to every copy.
  */
 export function chatLinksToSdkSession(
-  chat: Pick<ChatSession, "sdkSessionId" | "sdkSessionStorage">,
+  chat: Pick<ChatSession, "engineSession">,
   row: SdkSessionLocator
 ): boolean {
-  if (!chat.sdkSessionId || chat.sdkSessionId !== row.sessionId) return false
-  const storage = chat.sdkSessionStorage
+  const nativeId = sidecarNativeId(chat.engineSession, "claude-agent-sdk")
+  if (!nativeId || nativeId !== row.sessionId) return false
+  const storage = sidecarStorage(chat.engineSession)
   if (!storage) return true
   if (storage.backend !== (row.storage ?? "filesystem")) return false
   if (storage.backend === "filesystem") return true

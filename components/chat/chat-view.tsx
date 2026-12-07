@@ -20,6 +20,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { dropUnreadMarker } from "@/lib/chat/unread-marker"
+import { externalPanelLink } from "@/lib/chat/engine-session"
 import { withLiveReply } from "@/lib/chat/transcript/live-turn-view"
 import { useSharedLiveReply } from "@/hooks/chat/use-shared-live-reply"
 import { ChatHeader } from "./chat-header"
@@ -1276,7 +1277,7 @@ function ChatPaneContent({
         ) : null}
         <ExternalAgentSessionPanel
           sessionId={activeSession.id}
-          externalSession={activeSession.externalAgentSession}
+          externalSession={externalPanelLink(activeSession.engineSession)}
           onExecuteCommand={async (command) => {
             await handleSend(command)
           }}

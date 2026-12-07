@@ -34,7 +34,7 @@ const parent: ChatSession = {
   debugMode: true,
   briefMode: true,
   messageDisplayOverride: { preset: "inspector" },
-  sdkSessionId: "sdk",
+  engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
   branchSeed: { kind: "transcript", content: "History" },
 } as ChatSession
 
@@ -46,13 +46,13 @@ it("inherits all branch configuration while leaving thread state and identity be
     "title",
     "createdAt",
     "updatedAt",
-    "sdkSessionId",
+    "engineSession",
     "branchSeed",
   ] as const) {
     delete expected[key]
   }
   expect(config).toEqual(expected)
-  expect(config).not.toHaveProperty("sdkSessionId")
+  expect(config).not.toHaveProperty("engineSession")
   expect(config).not.toHaveProperty("branchSeed")
 })
 

@@ -46,7 +46,7 @@ const session: ChatSession = {
   title: "Fix login",
   createdAt: 1,
   updatedAt: 1,
-  externalAgentSession: { agentId: "Claude Code", sessionId: "s" },
+  engineSession: { engine: "external", agentId: "Claude Code", nativeId: "s" },
   handoffLock: {
     ticketId: "ticket-1",
     state: "committed",
@@ -205,15 +205,15 @@ describe("bringBackRefusal", () => {
 describe("codeResultAgent", () => {
   it("names the branch after the external agent, in the host's alphabet", () => {
     expect(codeResultAgent(session)).toBe("claude-code")
-    expect(codeResultAgent({ externalAgentSession: { agentId: "--Pi__", sessionId: "s" } })).toBe(
-      "pi"
-    )
+    expect(
+      codeResultAgent({ engineSession: { engine: "external", agentId: "--Pi__", nativeId: "s" } })
+    ).toBe("pi")
     expect(codeResultAgent({})).toBe("cognia")
-    expect(codeResultAgent({ externalAgentSession: { agentId: "!!!", sessionId: "s" } })).toBe(
-      "cognia"
-    )
+    expect(
+      codeResultAgent({ engineSession: { engine: "external", agentId: "!!!", nativeId: "s" } })
+    ).toBe("cognia")
     const long = codeResultAgent({
-      externalAgentSession: { agentId: `${"a".repeat(31)}-tail`, sessionId: "s" },
+      engineSession: { engine: "external", agentId: `${"a".repeat(31)}-tail`, nativeId: "s" },
     })
     expect(long).toMatch(/^[a-z0-9][a-z0-9-]{0,31}$/)
     expect(long.endsWith("-")).toBe(false)

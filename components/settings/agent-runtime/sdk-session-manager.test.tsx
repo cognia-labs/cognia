@@ -20,6 +20,7 @@ const routerPush = jest.fn()
 const toastError = jest.fn()
 const toastSuccess = jest.fn()
 const clearSessionSdkLink = jest.fn()
+const recordSidecarConversation = jest.fn(async (..._args: unknown[]) => undefined)
 let mockSessionStoreEnabled = true
 
 jest.mock("@/lib/ai/agent/execution/claude-session-api", () => ({
@@ -37,7 +38,7 @@ jest.mock("@/lib/ai/agent/execution/claude-session-api", () => ({
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }))
 jest.mock("@/lib/db/sessions", () => ({
   listSessions: (...args: unknown[]) => listChatSessions(...args),
-  updateSession: jest.fn(async () => undefined),
+  recordSidecarConversation: (...args: unknown[]) => recordSidecarConversation(...args),
   clearSessionSdkLink: (...args: unknown[]) => clearSessionSdkLink(...args),
 }))
 // The linked-chat read is a Dexie live query in the app; here it resolves the
@@ -368,7 +369,9 @@ describe("SdkSessionManager", () => {
 
   it("reuses an existing Chat binding without replacing its local transcript", async () => {
     const user = userEvent.setup()
-    listChatSessions.mockResolvedValue([{ id: "chat-existing", sdkSessionId: "sdk-1" }])
+    listChatSessions.mockResolvedValue([
+      { id: "chat-existing", engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } },
+    ])
     render(<SdkSessionManager />)
     expect(await screen.findByText("Fix auth")).toBeInTheDocument()
 
@@ -414,8 +417,11 @@ describe("SdkSessionManager", () => {
       expect(startNewSession).toHaveBeenCalledWith({
         title: "Fix auth",
         workingDir: "/repo",
-        sdkSessionId: "sdk-1",
-        sdkSessionStorage: { backend: "host-sqlite", workspace: "/repo" },
+        engineSession: {
+          engine: "claude-agent-sdk",
+          nativeId: "sdk-1",
+          storage: { backend: "host-sqlite", workspace: "/repo" },
+        },
       })
     )
     expect(persistMessages).toHaveBeenCalledWith(
@@ -426,6 +432,14 @@ describe("SdkSessionManager", () => {
       ])
     )
     expect(replaceSessionMessages).toHaveBeenCalledWith("chat-new", expect.any(Array))
+    expect(recordSidecarConversation).toHaveBeenCalledWith(
+      "chat-new",
+      "claude-agent-sdk",
+      "sdk-1",
+      {
+        storage: { backend: "host-sqlite", workspace: "/repo" },
+      }
+    )
     await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/?session=chat-new"))
     expect(setActiveSession).not.toHaveBeenCalled()
   })
@@ -451,9 +465,12 @@ describe("SdkSessionManager", () => {
     listChatSessions.mockResolvedValue([
       {
         id: "chat-stored",
-        sdkSessionId: "stored",
         workingDir: "/changed",
-        sdkSessionStorage: { backend: "host-sqlite", workspace: "/original" },
+        engineSession: {
+          engine: "claude-agent-sdk",
+          nativeId: "stored",
+          storage: { backend: "host-sqlite", workspace: "/original" },
+        },
       },
     ])
     listSdkSessions.mockImplementation(async (_params, options) =>
@@ -563,9 +580,19 @@ describe("SdkSessionManager", () => {
   it("marks a native session a Cognia chat resumes and opens that chat from the badge", async () => {
     const user = userEvent.setup()
     listChatSessions.mockResolvedValue([
-      { id: "chat-1", title: "Auth chat", sdkSessionId: "sdk-1", updatedAt: 2 },
+      {
+        id: "chat-1",
+        title: "Auth chat",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+        updatedAt: 2,
+      },
       // Embedded rows resume SDK sessions too, but are not openable chats.
-      { id: "wf", kind: "workflow-editor", sdkSessionId: "sdk-1", updatedAt: 9 },
+      {
+        id: "wf",
+        kind: "workflow-editor",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+        updatedAt: 9,
+      },
     ])
     render(<SdkSessionManager />)
     const badge = await screen.findByRole("button", { name: "Open the linked chat “Auth chat”" })
@@ -579,8 +606,11 @@ describe("SdkSessionManager", () => {
       {
         id: "chat-store",
         title: "Stored",
-        sdkSessionId: "sdk-1",
-        sdkSessionStorage: { backend: "host-sqlite", workspace: "/repo" },
+        engineSession: {
+          engine: "claude-agent-sdk",
+          nativeId: "sdk-1",
+          storage: { backend: "host-sqlite", workspace: "/repo" },
+        },
       },
     ])
     mockSessionStoreEnabled = false
@@ -593,9 +623,23 @@ describe("SdkSessionManager", () => {
   it("clears the link of every chat bound to a deleted native session", async () => {
     const user = userEvent.setup()
     listChatSessions.mockResolvedValue([
-      { id: "chat-1", title: "Auth chat", sdkSessionId: "sdk-1", updatedAt: 2 },
-      { id: "wf", kind: "workflow-editor", sdkSessionId: "sdk-1", updatedAt: 1 },
-      { id: "other", sdkSessionId: "sdk-9", updatedAt: 3 },
+      {
+        id: "chat-1",
+        title: "Auth chat",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+        updatedAt: 2,
+      },
+      {
+        id: "wf",
+        kind: "workflow-editor",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+        updatedAt: 1,
+      },
+      {
+        id: "other",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-9" },
+        updatedAt: 3,
+      },
     ])
     render(<SdkSessionManager />)
     expect(
@@ -618,7 +662,9 @@ describe("SdkSessionManager", () => {
   it("does not touch chat links when the native delete fails", async () => {
     const user = userEvent.setup()
     deleteSdkSession.mockRejectedValueOnce(new Error("raw"))
-    listChatSessions.mockResolvedValue([{ id: "chat-1", sdkSessionId: "sdk-1" }])
+    listChatSessions.mockResolvedValue([
+      { id: "chat-1", engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } },
+    ])
     render(<SdkSessionManager />)
     expect(await screen.findByText("Fix auth")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Delete SDK session" }))
@@ -631,7 +677,9 @@ describe("SdkSessionManager", () => {
 
   it("says so when a linked chat could not be unlinked after the delete", async () => {
     const user = userEvent.setup()
-    listChatSessions.mockResolvedValue([{ id: "chat-1", sdkSessionId: "sdk-1" }])
+    listChatSessions.mockResolvedValue([
+      { id: "chat-1", engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" } },
+    ])
     clearSessionSdkLink.mockRejectedValueOnce(new Error("handoff lock"))
     render(<SdkSessionManager />)
     expect(await screen.findByText("Fix auth")).toBeInTheDocument()

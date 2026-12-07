@@ -430,7 +430,7 @@ jest.mock("@/lib/db/messages", () => ({
 }))
 
 const getSessionMock = jest.fn()
-const setSdkSessionIdMock = jest.fn().mockResolvedValue(undefined)
+const recordSidecarConversationMock = jest.fn().mockResolvedValue(undefined)
 const touchSessionMock = jest.fn().mockResolvedValue(undefined)
 const updateSessionMock = jest.fn().mockResolvedValue(undefined)
 const clearBranchSeedMock = jest.fn().mockResolvedValue(undefined)
@@ -456,9 +456,19 @@ jest.mock("@/lib/db/sessions", () => ({
   clearBranchSeed: (...a: unknown[]) => clearBranchSeedMock(...a),
   freezeImportedSession: (...a: unknown[]) => freezeImportedSessionMock(...a),
   getSession: (id: string) => getSessionMock(id),
-  setSdkSessionId: (...a: unknown[]) => setSdkSessionIdMock(...a),
+  recordSidecarConversation: (...a: unknown[]) => recordSidecarConversationMock(...a),
   touchSession: (id: string) => touchSessionMock(id),
   updateSession: (...a: unknown[]) => updateSessionMock(...a),
+  // Engine-pointer moves land on the same spy as an `engineSession` patch.
+  updateEngineSession: async (
+    id: string,
+    next: (current: unknown, row: unknown) => unknown
+  ): Promise<unknown> => {
+    const row = (await getSessionMock(id)) as { engineSession?: unknown } | undefined
+    const value = next(row?.engineSession, row)
+    if (value !== row?.engineSession) await updateSessionMock(id, { engineSession: value })
+    return value
+  },
 }))
 
 // The Host binding guard has its own suite (lib/chat/session-host-binding.test.ts)
@@ -1315,9 +1325,9 @@ beforeEach(async () => {
     id: "sess-1",
     title: "New chat",
     model: "sonnet",
-    runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+    engineSession: { personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST },
   })
-  setSdkSessionIdMock.mockClear()
+  recordSidecarConversationMock.mockClear()
   touchSessionMock.mockClear()
   updateSessionMock.mockReset().mockResolvedValue(undefined)
   clearBranchSeedMock.mockReset().mockResolvedValue(undefined)
@@ -1682,12 +1692,12 @@ describe("useAgentChat — actions", () => {
       transcriptRuntime: "prepared",
       commandId: expect.stringMatching(/^work:/),
     })
-    expect(updateSessionMock).toHaveBeenCalledWith("sess-1", {
-      sdkSessionStorage: { backend: "filesystem" },
-    })
-    const storageCall = updateSessionMock.mock.calls.findIndex((call) => call[1]?.sdkSessionStorage)
-    expect(updateSessionMock.mock.invocationCallOrder[storageCall]).toBeLessThan(
-      sendPromptMock.mock.invocationCallOrder[0]
+    // The storage is recorded with the conversation id the engine reports, not before dispatch.
+    expect(updateSessionMock).not.toHaveBeenCalledWith(
+      "sess-1",
+      expect.objectContaining({
+        engineSession: expect.objectContaining({ storage: expect.anything() }),
+      })
     )
     expect(markChatTurnStartedMock).toHaveBeenCalled()
     expect(startLeaseHeartbeatMock).toHaveBeenCalledWith(
@@ -4572,8 +4582,9 @@ describe("useAgentChat — actions", () => {
         expect(updateSessionMock).toHaveBeenCalledWith(
           "import:codex:thread-1",
           expect.objectContaining({
-            externalAgentSession: expect.objectContaining({
-              sessionId: "thread-1",
+            engineSession: expect.objectContaining({
+              engine: "external",
+              nativeId: "thread-1",
               personalVisibilityDigest: expect.any(String),
             }),
           })
@@ -4644,12 +4655,12 @@ describe("useAgentChat — actions", () => {
       id,
       title: "Imported",
       importOwnership: "native-bound",
-      sdkSessionId: "external-native",
       importRuntimeBinding: { nativeSessionId: "external-native", presetId: "codex" },
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "ext-1",
         personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-        sessionId: "external-native",
+        nativeId: "external-native",
       },
     })
     listMessagesMock.mockResolvedValue([
@@ -4681,9 +4692,8 @@ describe("useAgentChat — actions", () => {
     expect(updateSessionMock).toHaveBeenCalledWith(
       id,
       expect.objectContaining({
-        sdkSessionId: undefined,
         importOwnership: "cognia-owned",
-        externalAgentSession: undefined,
+        engineSession: undefined,
       })
     )
     expect(
@@ -4968,12 +4978,15 @@ describe("useAgentChat — actions", () => {
   // so the readiness check is told the session's project, its environment
   // definition and the root it runs in. A session with no project is told
   // nothing (the plain-lane tests above), which is the Q39 off path.
-  it.each([undefined, { agentId: "previous-agent", sessionId: "previous-native" }])(
+  it.each([
+    undefined,
+    { engine: "external", agentId: "previous-agent", nativeId: "previous-native" },
+  ])(
     "hands earlier constraints and tool evidence to a fresh external agent (%j)",
-    async (externalAgentSession) => {
+    async (engineSession) => {
       useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
       chatState.activeSessionId = "sess-1"
-      getSessionMock.mockResolvedValue({ id: "sess-1", title: "Handoff", externalAgentSession })
+      getSessionMock.mockResolvedValue({ id: "sess-1", title: "Handoff", engineSession })
       listMessagesMock.mockResolvedValue([
         {
           id: "goal",
@@ -5158,10 +5171,11 @@ describe("useAgentChat — actions", () => {
       id: "sess-1",
       title: "Resumed task",
       model: "auto",
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "ext-1",
         personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-        sessionId: nativeId,
+        nativeId: nativeId,
       },
     })
     executeOnExternalAgentMock.mockResolvedValue({
@@ -5242,18 +5256,19 @@ describe("useAgentChat — actions", () => {
       await result.current.send("hi", undefined, { sessionId: "sess-1" })
     })
     expect(updateSessionMock).toHaveBeenCalledWith("sess-1", {
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "ext-1",
         personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-        sessionId: nativeId,
+        nativeId: nativeId,
+        retained: [
+          {
+            agentId: "ext-1",
+            personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+            nativeId: nativeId,
+          },
+        ],
       },
-      externalAgentGatewaySessions: [
-        {
-          agentId: "ext-1",
-          personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          sessionId: nativeId,
-        },
-      ],
     })
   })
 
@@ -5354,10 +5369,11 @@ describe("useAgentChat — actions", () => {
       resolveConversationSessionIdMock.mockReturnValue("native-thread")
       listMessagesMock.mockResolvedValue([
         ...history,
-        long("u1", "user"),
-        long("a1", "assistant"),
-        long("u2", "user"),
-        long("a2", "assistant"),
+        // Not "u1": the mocked user message of this turn takes that id.
+        long("h1", "user"),
+        long("h2", "assistant"),
+        long("h3", "user"),
+        long("h4", "assistant"),
       ])
       mockHandoffClient.mockReset().mockResolvedValue(null)
       getSessionMock.mockResolvedValue({
@@ -5379,10 +5395,11 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          sessionId: kimiLink,
+          nativeId: kimiLink,
         },
         externalAgentModels: { "ext-1": { kind: "native" } },
       })
@@ -5397,9 +5414,10 @@ describe("useAgentChat — actions", () => {
       resolveConversationSessionIdMock.mockReturnValue("native-thread")
       listMessagesMock.mockResolvedValue([
         ...history,
-        { id: "u1", role: "user", parts: [{ type: "text", text: "use the gateway" }] },
+        // Not "u1": the mocked user message of this turn takes that id.
+        { id: "h1", role: "user", parts: [{ type: "text", text: "use the gateway" }] },
         {
-          id: "a1",
+          id: "h2",
           role: "assistant",
           parts: [{ type: "text", text: "Gateway answer about parser" }],
           metadata: {
@@ -5413,9 +5431,10 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
-          sessionId: "native-thread",
+          nativeId: "native-thread",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
         },
         externalAgentModels: { "ext-1": { kind: "native" } },
@@ -5432,10 +5451,11 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          sessionId: kimiLink,
+          nativeId: kimiLink,
         },
         externalAgentModels: { "ext-1": { kind: "cognia", binding: claude } },
       })
@@ -5451,23 +5471,24 @@ describe("useAgentChat — actions", () => {
       expect(options).toMatchObject({ cogniaModel: claude, sessionId: kimiLink, rebind: true })
       expect(options).not.toHaveProperty("resetExternalSession")
       expect(updateSessionMock).toHaveBeenCalledWith("sess-1", {
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          sessionId: claudeLink,
+          nativeId: claudeLink,
+          retained: [
+            {
+              agentId: "ext-1",
+              personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+              nativeId: kimiLink,
+            },
+            {
+              agentId: "ext-1",
+              personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+              nativeId: claudeLink,
+            },
+          ],
         },
-        externalAgentGatewaySessions: [
-          {
-            agentId: "ext-1",
-            personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-            sessionId: kimiLink,
-          },
-          {
-            agentId: "ext-1",
-            personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-            sessionId: claudeLink,
-          },
-        ],
       })
     })
 
@@ -5477,23 +5498,24 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          sessionId: claudeLink,
+          nativeId: claudeLink,
+          retained: [
+            {
+              agentId: "ext-1",
+              personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+              nativeId: kimiLink,
+            },
+            {
+              agentId: "ext-1",
+              personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+              nativeId: claudeLink,
+            },
+          ],
         },
-        externalAgentGatewaySessions: [
-          {
-            agentId: "ext-1",
-            personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-            sessionId: kimiLink,
-          },
-          {
-            agentId: "ext-1",
-            personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-            sessionId: claudeLink,
-          },
-        ],
         externalAgentModels: { "ext-1": { kind: "cognia", binding: kimi } },
       })
       await sendOnce()
@@ -5594,7 +5616,11 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: { agentId: "eac_1", sessionId: linkFor("task-k", kimi) },
+        engineSession: {
+          engine: "external",
+          agentId: "eac_1",
+          nativeId: linkFor("task-k", kimi),
+        },
         externalAgentModels: { eac_1: { kind: "cognia", binding: claude } },
       })
       await sendOnce()
@@ -5626,7 +5652,11 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: { agentId: "eac_1", sessionId: linkFor("task-k", kimi) },
+        engineSession: {
+          engine: "external",
+          agentId: "eac_1",
+          nativeId: linkFor("task-k", kimi),
+        },
         externalAgentModels: { eac_1: { kind: "native" } },
       })
       await sendOnce()
@@ -5646,7 +5676,11 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Kimi",
-        externalAgentSession: { agentId: "kimi-1", sessionId: "native-1" },
+        engineSession: {
+          engine: "external",
+          agentId: "kimi-1",
+          nativeId: "native-1",
+        },
         externalAgentModels: { "kimi-1": { kind: "native" } },
       })
       const { result } = renderHook(() => useAgentChat())
@@ -5843,10 +5877,10 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Native conversation",
-        runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-        externalAgentSession: {
+        engineSession: {
+          engine: "external",
           agentId: "ext-1",
-          sessionId: "native-1",
+          nativeId: "native-1",
           personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
         },
       })
@@ -5877,10 +5911,10 @@ describe("useAgentChat — actions", () => {
     getSessionMock.mockResolvedValue({
       id: "sess-1",
       title: "Native conversation",
-      runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "ext-1",
-        sessionId: "native-1",
+        nativeId: "native-1",
         personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
       },
     })
@@ -7143,9 +7177,12 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Ready",
-        sdkSessionId: "ready-sdk",
-        runtimeTranscriptGeneration: "retained-1",
-        runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+        engineSession: {
+          engine: provider === "openai" ? "ai-sdk" : "claude-agent-sdk",
+          nativeId: "ready-sdk",
+          generation: "retained-1",
+          personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+        },
       })
       const { result } = renderHook(() => useAgentChat())
       await flush()
@@ -7214,9 +7251,12 @@ describe("useAgentChat — actions", () => {
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Reset",
-        sdkSessionId: "old-sdk",
-        runtimeTranscriptInvalidated: "mutation-1",
-        runtimeTranscriptGeneration: "mutation-1",
+        engineSession: {
+          engine: "ai-sdk",
+          nativeId: "old-sdk",
+          invalidated: "mutation-1",
+          generation: "mutation-1",
+        },
       })
       listMessagesMock.mockResolvedValue([
         { id: "kept", role: "user", parts: [{ type: "text", text: "canonical survivor" }] },
@@ -7234,7 +7274,9 @@ describe("useAgentChat — actions", () => {
       )
       expect(updateSessionMock).not.toHaveBeenCalledWith(
         "sess-1",
-        expect.objectContaining({ runtimeTranscriptInvalidated: undefined })
+        expect.objectContaining({
+          engineSession: expect.not.objectContaining({ invalidated: "mutation-1" }),
+        })
       )
     }
   )
@@ -7579,9 +7621,15 @@ describe("useAgentChat — actions", () => {
         type: "sdk_session_id",
         sessionId: "sess-1",
         sdkSessionId: "sdk-abc",
+        runtimeAdapter: "claude-agent-sdk",
       })
     })
-    expect(setSdkSessionIdMock).toHaveBeenCalledWith("sess-1", "sdk-abc")
+    expect(recordSidecarConversationMock).toHaveBeenCalledWith(
+      "sess-1",
+      "claude-agent-sdk",
+      "sdk-abc",
+      expect.anything()
+    )
   })
 
   it("incoming session_ended (no error) completes a tool-only turn", async () => {
@@ -10038,7 +10086,12 @@ describe("useAgentChat — concurrent sessions", () => {
     // The first lifecycle frame seeds the generation fence from session
     // metadata. Subsequent token frames must reuse it without database reads.
     await act(async () => {
-      _messageCallback?.({ type: "sdk_session_id", sessionId: "sess-1", sdkSessionId: "ready-sdk" })
+      _messageCallback?.({
+        type: "sdk_session_id",
+        sessionId: "sess-1",
+        sdkSessionId: "ready-sdk",
+        runtimeAdapter: "claude-agent-sdk",
+      })
     })
     await flush()
     applySdkSubagentBridgeMock.mockClear()
@@ -12982,7 +13035,11 @@ describe("useAgentChat — @agent turn routing", () => {
         title: "Direct",
         model: "sonnet",
         // Codex has its own session here, so only the unseen turns are handed over.
-        externalAgentSession: { agentId: "codex-1", sessionId: "native-1" },
+        engineSession: {
+          engine: "external",
+          agentId: "codex-1",
+          nativeId: "native-1",
+        },
       })
       listMessagesMock.mockResolvedValue(thread(piiReply, "anthropic"))
       useExternalAgentStore.setState({ chatFailurePolicy: "fallback" })
@@ -13452,9 +13509,10 @@ describe("precise external steering ownership", () => {
       .setSessionExternalLink("sess-1", { agentId: "ext-1", sessionId: "native" })
     getSessionMock.mockResolvedValue({
       id: "sess-1",
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "ext-1",
-        sessionId: "native",
+        nativeId: "native",
         personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
       },
     })
@@ -13504,10 +13562,10 @@ describe("precise external steering ownership", () => {
       if (linked)
         getSessionMock.mockResolvedValue({
           id: "sess-1",
-          runtimePersonalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
-          externalAgentSession: {
+          engineSession: {
+            engine: "external",
             agentId: "ext-1",
-            sessionId: "native",
+            nativeId: "native",
             personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
           },
         })
@@ -13646,9 +13704,10 @@ describe("precise external steering ownership", () => {
       if (linked)
         getSessionMock.mockResolvedValue({
           id: "sess-1",
-          externalAgentSession: {
+          engineSession: {
+            engine: "external",
             agentId: "ext-1",
-            sessionId: "correct-native",
+            nativeId: "correct-native",
             personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
           },
         })

@@ -1,4 +1,5 @@
 import Dexie from "dexie"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
 import type { UIMessage } from "ai"
 import type {
@@ -220,6 +221,7 @@ export async function buildThreadHandoffOffer(
     codeCheckout?: { checkoutId: string }
   } = {}
 ): Promise<ThreadHandoffOfferFrame> {
+  const claudeCodeId = sidecarNativeId(session.engineSession, "claude-agent-sdk")
   if (session.collaboration) {
     throw new Error("thread_handoff_shared_session_requires_executor_transfer")
   }
@@ -287,7 +289,7 @@ export async function buildThreadHandoffOffer(
         metadata: message.metadata as Record<string, unknown> | undefined,
       })),
     },
-    { sourceRuntime: session.sdkSessionId ? "claude-code" : "cognia", importFidelity: "structured" }
+    { sourceRuntime: claudeCodeId ? "claude-code" : "cognia", importFidelity: "structured" }
   )
   if (conversion.loss.losses.length > 0) {
     throw new Error(
@@ -345,10 +347,8 @@ export async function buildThreadHandoffOffer(
     header: {
       canonicalVersion: 1,
       canonicalSessionId: `thread-handoff:${ticketId}`,
-      sourceRuntime: session.sdkSessionId ? "claude-code" : "cognia",
-      ...(session.sdkSessionId
-        ? { runtimeBinding: { nativeSessionId: session.sdkSessionId } }
-        : {}),
+      sourceRuntime: claudeCodeId ? "claude-code" : "cognia",
+      ...(claudeCodeId ? { runtimeBinding: { nativeSessionId: claudeCodeId } } : {}),
       title: session.title,
       createdAt,
       updatedAt,

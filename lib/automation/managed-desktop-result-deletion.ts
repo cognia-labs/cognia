@@ -11,7 +11,6 @@ import { isTauri } from "@/lib/utils"
 import { isHeadlessHost } from "@/lib/platform/detect"
 
 type SourceHost = NonNullable<ChatSession["deliverySourceHosts"]>[number]
-type GatewayLink = NonNullable<ChatSession["externalAgentSession"]>
 export const MANAGED_DESKTOP_RUN_PREFIX = "execution:managed-desktop:"
 export interface ManagedDesktopDeletionRow {
   id: string
@@ -20,8 +19,6 @@ export interface ManagedDesktopDeletionRow {
   conversationIds: string[]
   taskIds: string[]
   acceptanceIds: string[]
-  /** Legacy journal field; never used as cleanup authority. */
-  gatewayLinks?: Pick<GatewayLink, "agentId" | "sessionId">[]
   phase: "preparing" | "committed" | "deleted"
   createdAt: number
   updatedAt: number

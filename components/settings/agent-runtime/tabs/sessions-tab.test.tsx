@@ -143,7 +143,11 @@ describe("SessionsTab — layout", () => {
   })
 
   it("offers no rename, delete or resume — those live in the conversation manager", () => {
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     renderTab()
     expect(screen.queryByRole("button", { name: /rename/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument()
@@ -208,22 +212,32 @@ describe("SessionsTab — SDK-bound conversations", () => {
   })
 
   it("lists only exposed SDK-bound conversations, newest activity first, archived marked", () => {
-    pushSession({ id: "old", title: "Old work", sdkSessionId: "sdk-old", updatedAt: 1 })
+    pushSession({
+      id: "old",
+      title: "Old work",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-old" },
+      updatedAt: 1,
+    })
     pushSession({
       id: "new",
       title: "New work",
-      sdkSessionId: "sdk-new",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-new" },
       updatedAt: 2,
       lastMessageAt: 50,
     })
     pushSession({
       id: "arch",
       title: "Shelved",
-      sdkSessionId: "sdk-arch",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-arch" },
       updatedAt: 3,
       archivedAt: 3,
     })
-    pushSession({ id: "sub", kind: "subagent", sdkSessionId: "sdk-sub", updatedAt: 99 })
+    pushSession({
+      id: "sub",
+      kind: "subagent",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-sub" },
+      updatedAt: 99,
+    })
     pushSession({ id: "none", title: "Unbound", updatedAt: 98 })
     renderTab()
 
@@ -241,18 +255,29 @@ describe("SessionsTab — SDK-bound conversations", () => {
     pushSession({
       id: "placeholder",
       title: "New chat",
-      sdkSessionId: "sdk-placeholder",
-      sdkSessionStorage: { backend: "host-sqlite", workspace: "/repo" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-placeholder",
+        storage: { backend: "host-sqlite", workspace: "/repo" },
+      },
       updatedAt: 7_000,
     })
     pushSession({
       id: "untitled",
       title: "",
-      sdkSessionId: "sdk-untitled",
-      sdkSessionStorage: { backend: "filesystem" },
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk-untitled",
+        storage: { backend: "filesystem" },
+      },
       updatedAt: 6_000,
     })
-    pushSession({ id: "legacy", title: "Legacy", sdkSessionId: "sdk-legacy", updatedAt: 5_000 })
+    pushSession({
+      id: "legacy",
+      title: "Legacy",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-legacy" },
+      updatedAt: 5_000,
+    })
     renderTab()
 
     const placeholder = screen.getByTestId("sdk-bound-row-placeholder")
@@ -274,8 +299,16 @@ describe("SessionsTab — SDK-bound conversations", () => {
   })
 
   it("prices usage through aggregateBySession and marks a partly unpriced total", () => {
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
-    pushSession({ id: "s2", title: "Quiet", sdkSessionId: "sdk-2" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
+    pushSession({
+      id: "s2",
+      title: "Quiet",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-2" },
+    })
     liveUsage.push(
       usageRow({ sessionId: "s1", costUsd: 0.5 }),
       usageRow({
@@ -304,8 +337,16 @@ describe("SessionsTab — SDK-bound conversations", () => {
 
   it("filters by title, chat id or SDK id and says when nothing matches", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Fix auth", sdkSessionId: "sdk-aaa" })
-    pushSession({ id: "s2", title: "Write docs", sdkSessionId: "sdk-bbb" })
+    pushSession({
+      id: "s1",
+      title: "Fix auth",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-aaa" },
+    })
+    pushSession({
+      id: "s2",
+      title: "Write docs",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-bbb" },
+    })
     renderTab()
 
     const input = screen.getByRole("textbox", { name: "Filter SDK-bound conversations" })
@@ -320,7 +361,11 @@ describe("SessionsTab — SDK-bound conversations", () => {
 
   it("opens a conversation through the session link", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     renderTab()
     await user.click(screen.getByRole("button", { name: "Open “Demo”" }))
     expect(routerPush).toHaveBeenCalledWith("/?session=s1")
@@ -330,7 +375,11 @@ describe("SessionsTab — SDK-bound conversations", () => {
 describe("SessionsTab — fork SDK session", () => {
   it("forks the raw SDK session and opens the new conversation", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     mockedFork.mockResolvedValueOnce({ id: "s2", title: "Demo (fork)" })
     renderTab()
 
@@ -342,7 +391,11 @@ describe("SessionsTab — fork SDK session", () => {
 
   it("names the failure without leaking the thrown text", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     mockedFork.mockRejectedValueOnce(new Error("Cannot fork: internal detail"))
     renderTab()
 
@@ -358,7 +411,11 @@ describe("SessionsTab — fork SDK session", () => {
 
   it("explains a lock that landed after render", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     mockedFork.mockRejectedValueOnce(new SessionHandoffLockedError("s1", "ticket", "branch"))
     renderTab()
 
@@ -374,7 +431,7 @@ describe("SessionsTab — fork SDK session", () => {
     pushSession({
       id: "s1",
       title: "Demo",
-      sdkSessionId: "sdk-1",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
       handoffLock: { ticketId: "t1" } as ChatSession["handoffLock"],
     })
     renderTab()
@@ -398,7 +455,11 @@ describe("SessionsTab — fork SDK session", () => {
 describe("SessionsTab — unlink SDK session", () => {
   it("confirms, then clears the link while the conversation keeps its messages", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     mockedUnlink.mockResolvedValueOnce(undefined)
     renderTab()
 
@@ -417,7 +478,11 @@ describe("SessionsTab — unlink SDK session", () => {
 
   it("cancelling leaves the link alone", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     renderTab()
     await user.click(screen.getByRole("button", { name: "Unlink the SDK session from “Demo”" }))
     await user.click(screen.getByRole("button", { name: "Cancel" }))
@@ -426,7 +491,11 @@ describe("SessionsTab — unlink SDK session", () => {
 
   it("names an unlink failure without the thrown text", async () => {
     const user = userEvent.setup()
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     mockedUnlink.mockRejectedValueOnce(new Error("dexie exploded"))
     renderTab()
     await user.click(screen.getByRole("button", { name: "Unlink the SDK session from “Demo”" }))
@@ -438,7 +507,11 @@ describe("SessionsTab — unlink SDK session", () => {
   })
 
   it("waits for a running turn before it can unlink", () => {
-    pushSession({ id: "s1", title: "Demo", sdkSessionId: "sdk-1" })
+    pushSession({
+      id: "s1",
+      title: "Demo",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     chatSlices = { s1: { status: "streaming" } }
     renderTab()
     const unlink = screen.getByRole("button", { name: "Unlink the SDK session from “Demo”" })

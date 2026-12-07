@@ -296,7 +296,9 @@ describe("SidecarTab", () => {
 
   it("shows the running badge once the status poll resolves", async () => {
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "abc-123" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "abc-123" },
+    })
     render(<SidecarTab />)
     await waitFor(() => expect(screen.getByText("running")).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText("abc-123")).toBeInTheDocument())
@@ -321,7 +323,9 @@ describe("SidecarTab", () => {
 
   it("clicking Restart calls restartSidecar exactly once", async () => {
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "x" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "x" },
+    })
     restartSidecarMock.mockResolvedValue(undefined)
     const user = userEvent.setup()
     render(<SidecarTab />)
@@ -336,7 +340,9 @@ describe("SidecarTab", () => {
     const reinitialize = jest.fn().mockResolvedValue(undefined)
     executionHandleRef.current = { reloadPlugins, reloadSkills, reinitialize }
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "sdk-1" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
 
     render(<SidecarTab />)
     await user.click(screen.getByRole("button", { name: "reloadPluginsBtn" }))
@@ -464,7 +470,9 @@ describe("SidecarTab — count tiles", () => {
   it("surfaces a restart failure and unblocks the button", async () => {
     const user = userEvent.setup()
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "x" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "x" },
+    })
     restartSidecarMock.mockRejectedValue(new Error("sidecar refused"))
     render(<SidecarTab />)
 
@@ -476,7 +484,9 @@ describe("SidecarTab — count tiles", () => {
   it("counts active exposed conversations and enabled-vs-total MCP servers", async () => {
     hydratedRows = true
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "x" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "x" },
+    })
     render(<SidecarTab />)
 
     await waitFor(() => expect(screen.getByTestId("count-tile-sessions")).toHaveTextContent("1"))
@@ -486,7 +496,9 @@ describe("SidecarTab — count tiles", () => {
   it("stringifies a non-Error restart failure", async () => {
     const user = userEvent.setup()
     getSidecarStatusMock.mockResolvedValue({ ready: true })
-    getSessionMock.mockResolvedValue({ sdkSessionId: "x" })
+    getSessionMock.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "x" },
+    })
     restartSidecarMock.mockRejectedValue("plain string boom")
     render(<SidecarTab />)
 

@@ -325,8 +325,7 @@ export async function returnSessionFromCodexApp(session: ChatSession): Promise<s
           importFrozen: true,
           importOwnership: "cognia-owned" as const,
           importRuntimeBinding: undefined,
-          sdkSessionId: undefined,
-          externalAgentSession: undefined,
+          engineSession: undefined,
           parentSessionId:
             originalId === originalRootId
               ? source.id

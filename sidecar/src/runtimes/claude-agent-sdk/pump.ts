@@ -96,6 +96,7 @@ export function startAnthropicPump({
             type: "sdk_session_id",
             sessionId,
             sdkSessionId: evt.session_id,
+            runtimeAdapter: "claude-agent-sdk",
           })
         }
         mcpAutoReconnect.onEvent(evt)

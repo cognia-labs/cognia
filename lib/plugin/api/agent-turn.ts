@@ -51,6 +51,7 @@ import {
   type AgentTurnOperationCompletion,
 } from "@/lib/db/shared-run-journal"
 import { getDb } from "@/lib/db/schema"
+import { sidecarEngineOfOptions, withInvalidatedTranscript } from "@/lib/chat/engine-session"
 import {
   acknowledgeTranscriptRuntime,
   invalidateTranscriptRuntime,
@@ -491,8 +492,9 @@ export async function runPluginAgentTurn(
       let releaseTranscript = registerCaptureResponder(sessionId, sendOptions.turnId, false, true)
       let entry: Awaited<ReturnType<typeof startToolExecutionRun>> | undefined
       const turnDb = getDb()
-      let consumedGeneration = session?.runtimeTranscriptGeneration
-      let consumedInvalidation = session?.runtimeTranscriptInvalidated
+      let consumedGeneration = session?.engineSession?.generation
+      let consumedInvalidation = session?.engineSession?.invalidated
+      const rail = sidecarEngineOfOptions(sendOptions)
       // Set only when the engine actually receives this turn. Middleware may
       // answer without dispatch; the engine history then lacks this turn.
       let engineDispatched = false
@@ -505,8 +507,8 @@ export async function runPluginAgentTurn(
             throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
           await turnDb.transaction("rw", turnDb.sessions, async () => {
             const current = await turnDb.sessions.get(sessionId)
-            if (current && current.runtimeTranscriptGeneration === consumedGeneration)
-              await sessionsDb.setSdkSessionId(sessionId, id)
+            if (current && current.engineSession?.generation === consumedGeneration)
+              await sessionsDb.recordSidecarConversation(sessionId, rail, id)
           })
         })
         // Capture callbacks are observational; retain failures for the turn while
@@ -650,8 +652,8 @@ export async function runPluginAgentTurn(
               const sendingSession = await turnDb.sessions.get(sessionId)
               if (!sendingSession || !(await userRowIntact()))
                 throw cancelForChangedUserRow("before send")
-              consumedGeneration = sendingSession.runtimeTranscriptGeneration
-              consumedInvalidation = sendingSession.runtimeTranscriptInvalidated
+              consumedGeneration = sendingSession.engineSession?.generation
+              consumedInvalidation = sendingSession.engineSession?.invalidated
               engineDispatched = true
             })
           },
@@ -813,7 +815,7 @@ export async function runPluginAgentTurn(
               // Middleware can answer without dispatch, so beforeSend may never run.
               if (!(await userRowIntact())) throw cancelForChangedUserRow("before reply")
               const current = await turnDb.sessions.get(sessionId)
-              if (!current || current.runtimeTranscriptGeneration !== consumedGeneration)
+              if (!current || current.engineSession?.generation !== consumedGeneration)
                 throw new PluginAgentTurnError(
                   "runPluginAgentTurn: transcript changed; captured result discarded"
                 )
@@ -867,7 +869,7 @@ export async function runPluginAgentTurn(
               const resumeId = engineHistoryStale
                 ? undefined
                 : (result.sdkSessionId ?? latestResumeId)
-              if (resumeId) await sessionsDb.setSdkSessionId(sessionId, resumeId)
+              if (resumeId) await sessionsDb.recordSidecarConversation(sessionId, rail, resumeId)
               await stampSessionLastMessage(sessionId, {
                 parts: lastAssistant.parts,
                 createdAt: createdAt + transcript.length - 1,
@@ -886,12 +888,12 @@ export async function runPluginAgentTurn(
             if (getDb() !== turnDb)
               throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
             const current = await turnDb.sessions.get(sessionId)
-            if (!current || current.runtimeTranscriptGeneration !== consumedGeneration)
+            if (!current || current.engineSession?.generation !== consumedGeneration)
               throw new PluginAgentTurnError(
                 "runPluginAgentTurn: transcript changed; captured result discarded"
               )
             await invalidateTranscriptRuntime(sessionId)
-            consumedGeneration = (await turnDb.sessions.get(sessionId))?.runtimeTranscriptGeneration
+            consumedGeneration = (await turnDb.sessions.get(sessionId))?.engineSession?.generation
             await persistReply()
           })
         } else await persistReply()
@@ -923,11 +925,12 @@ export async function runPluginAgentTurn(
               // drops the resume identity and rebuilds from stored rows.
               await turnDb.transaction("rw", turnDb.sessions, async () => {
                 const current = await turnDb.sessions.get(sessionId)
-                if (!current || current.runtimeTranscriptInvalidated) return
-                const generation = crypto.randomUUID()
+                if (!current || current.engineSession?.invalidated) return
                 await turnDb.sessions.update(sessionId, {
-                  runtimeTranscriptInvalidated: generation,
-                  runtimeTranscriptGeneration: generation,
+                  engineSession: withInvalidatedTranscript(
+                    current.engineSession,
+                    crypto.randomUUID()
+                  ),
                 })
               })
             })

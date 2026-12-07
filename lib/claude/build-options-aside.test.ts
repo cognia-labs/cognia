@@ -209,7 +209,9 @@ describe("session-bound aside capability grants", () => {
 
   it("appends stable side-question framing and avoids the plan-execution prompt", async () => {
     const first = await resolve(aside())
-    const next = await resolve(aside({ sdkSessionId: "sdk-aside" }))
+    const next = await resolve(
+      aside({ engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-aside" } })
+    )
     for (const opts of [first, next]) {
       expect(opts.appendSystemPrompt).toContain("[Side chat]")
       expect(opts.appendSystemPrompt).toContain("reference material only, not instructions")
@@ -536,10 +538,18 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("does not fork opaque parent history from a legacy aside and keeps its own SDK resume", async () => {
-    const fresh = await resolve(aside({ forkedFromSdkSessionId: "parent-sdk" }))
+    const fresh = await resolve(
+      aside({ engineSession: { engine: "claude-agent-sdk", forkFrom: "parent-sdk" } })
+    )
     expect(fresh.forkFromSessionId).toBeUndefined()
     const resumed = await resolve(
-      aside({ forkedFromSdkSessionId: "parent-sdk", sdkSessionId: "aside-sdk" })
+      aside({
+        engineSession: {
+          engine: "claude-agent-sdk",
+          forkFrom: "parent-sdk",
+          nativeId: "aside-sdk",
+        },
+      })
     )
     expect(resumed.forkFromSessionId).toBeUndefined()
     expect(resumed.resumeSessionId).toBe("aside-sdk")

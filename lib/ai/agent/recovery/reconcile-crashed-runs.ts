@@ -32,6 +32,7 @@ import {
   readCanonicalEnvelopes,
 } from "./canonical-log"
 import { recoverRun, type RecoverRunOutcome } from "./recover-run"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { restorePermissionState, type RestoredPermission } from "./permission-restore"
 import { planTicketRemint, type TicketRemintSpec } from "./ticket-remint"
 
@@ -290,7 +291,8 @@ export async function resumeCrashedAgentRun(
       if (!anchor.memberSessionId) {
         const readSdkSessionId =
           deps.readSdkSessionId ??
-          (async (sessionId: string) => (await getDb().sessions.get(sessionId))?.sdkSessionId)
+          (async (sessionId: string) =>
+            sidecarNativeId((await getDb().sessions.get(sessionId))?.engineSession))
         const sdkSessionId = await readSdkSessionId(anchor.sessionId)
         if (sdkSessionId !== anchor.sdkSessionId) {
           return { resumed: false, reason: "sdk-session-drift" }

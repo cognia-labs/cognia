@@ -64,7 +64,15 @@ const mockWithTranscriptRuntimeLock = jest.fn(async (...args: unknown[]) =>
 const mockInvalidateTranscriptRuntime = jest.fn(async (_sessionId: string) => undefined)
 jest.mock("@/lib/db/sessions", () => ({
   getSession: (...args: unknown[]) => mockGetSession(...args),
-  updateSession: (...args: unknown[]) => mockUpdatePersonalSession(...args),
+  updateEngineSession: async (
+    id: string,
+    next: (current: unknown, row: unknown) => unknown
+  ): Promise<unknown> => {
+    const row = (await mockGetSession(id)) as { engineSession?: unknown } | undefined
+    const value = next(row?.engineSession, row)
+    if (value !== row?.engineSession) await mockUpdatePersonalSession(id, { engineSession: value })
+    return value
+  },
 }))
 jest.mock("@/hooks/chat/agent-chat-send-options", () => ({
   prepareTranscriptRuntimeSend: (...args: unknown[]) => mockPrepareTranscriptRuntimeSend(...args),
@@ -1048,7 +1056,7 @@ describe("personal history controls", () => {
   })
 
   it.each(controls)("retires stale opaque memory before refusing %s", async (_name, invoke) => {
-    mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: "owner-only" })
+    mockGetSession.mockResolvedValue({ engineSession: { personalVisibilityDigest: "owner-only" } })
     mockPersonalHistory.mockResolvedValueOnce({
       messages: [],
       visibilityDigest: "joined",
@@ -1064,12 +1072,14 @@ describe("personal history controls", () => {
     "keeps an entirely visible controlled engine and records its digest (%s)",
     async (retainedDigest) => {
       callSpy.mockResolvedValue(undefined)
-      mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: retainedDigest })
+      mockGetSession.mockResolvedValue({
+        engineSession: { personalVisibilityDigest: retainedDigest },
+      })
       await compactSession("controlled")
       await restoreSession("controlled", [{ role: "assistant", content: "visible history" }])
       expect(mockInvalidateTranscriptRuntime).not.toHaveBeenCalled()
       expect(mockUpdatePersonalSession).toHaveBeenCalledWith("controlled", {
-        runtimePersonalVisibilityDigest: "visibility-current",
+        engineSession: { personalVisibilityDigest: "visibility-current" },
       })
       expect(callSpy).toHaveBeenCalledWith("agent_compact", {
         sessionId: "controlled",
@@ -1132,7 +1142,9 @@ describe("personal history controls", () => {
 
 describe("steerSession", () => {
   it("uses the correlated session-control channel and requests immediate queued input", async () => {
-    mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: "visibility-current" })
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
     let emit: ((event: unknown) => void) | undefined
     jest.spyOn(transport, "subscribe").mockImplementation((_channel, handler) => {
       emit = handler
@@ -1532,7 +1544,9 @@ describe("Claude session commands", () => {
   })
 
   it("routes idempotent lifecycle mutations through canonical commands", async () => {
-    mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: "visibility-current" })
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
     callSpy.mockResolvedValue(undefined)
     await interruptSession("sess-2", { commandId: "cmd-interrupt" })
     await compactSession("sess-2", "focus", { commandId: "cmd-compact" })
@@ -1554,7 +1568,9 @@ describe("Claude session commands", () => {
   })
 
   it("compactSession forwards the session id and optional focus", async () => {
-    mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: "visibility-current" })
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
     callSpy.mockResolvedValue(undefined)
     await compactSession("sess-3")
     expect(callSpy).toHaveBeenCalledWith("agent_compact", {
@@ -1569,7 +1585,9 @@ describe("Claude session commands", () => {
   })
 
   it("gates restored conversation snapshots before transport", async () => {
-    mockGetSession.mockResolvedValue({ runtimePersonalVisibilityDigest: "visibility-current" })
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
     callSpy.mockResolvedValue(undefined)
     const messages = [{ role: "user", content: "safe context" }]
     await restoreSession("sess-3", messages)
@@ -2053,7 +2071,7 @@ describe("transcript generation dispatch", () => {
   })
 
   it("rejects stale frozen histories without relabeling or dispatching them", async () => {
-    mockGetSession.mockResolvedValue({ runtimeTranscriptGeneration: "generation-2" })
+    mockGetSession.mockResolvedValue({ engineSession: { generation: "generation-2" } })
     await expect(
       sendPrompt(
         "edited",
@@ -2069,9 +2087,11 @@ describe("transcript generation dispatch", () => {
   it("permits frozen replay already prepared for the current pending generation", async () => {
     callSpy.mockResolvedValue(undefined)
     mockGetSession.mockResolvedValue({
-      runtimeTranscriptGeneration: "generation-2",
-      runtimeTranscriptInvalidated: "generation-2",
-      runtimePersonalVisibilityDigest: "visibility-current",
+      engineSession: {
+        generation: "generation-2",
+        invalidated: "generation-2",
+        personalVisibilityDigest: "visibility-current",
+      },
     })
     await sendPrompt(
       "edited",
@@ -2089,8 +2109,7 @@ describe("transcript generation dispatch", () => {
 
   it("refuses a frozen or prepared resume after another requester tightens visibility", async () => {
     mockGetSession.mockResolvedValue({
-      runtimeTranscriptGeneration: "generation-2",
-      runtimePersonalVisibilityDigest: "owner-only",
+      engineSession: { generation: "generation-2", personalVisibilityDigest: "owner-only" },
     })
     for (const transcriptRuntime of ["frozen", "prepared"] as const) {
       await expect(
@@ -2191,7 +2210,7 @@ describe("remote transcript authority", () => {
   })
 
   it("refuses a legacy remote send after mirror transcript invalidation", async () => {
-    mockGetSession.mockResolvedValue({ runtimeTranscriptGeneration: "mirror-generation" })
+    mockGetSession.mockResolvedValue({ engineSession: { generation: "mirror-generation" } })
     await expect(sendPrompt("remote", "prompt", {})).rejects.toMatchObject({
       code: "transcript_authoritative_host_required",
     })

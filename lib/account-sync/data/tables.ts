@@ -159,18 +159,12 @@ const SESSION_FIELDS = {
   sandboxTierFollowsDefault: "local",
   workingDir: "local",
   workingSet: "local",
-  sdkSessionId: "local",
-  runtimeTranscriptInvalidated: "local",
-  runtimeTranscriptGeneration: "local",
-  // A visibility digest proves only the engine memory retained on this Host.
-  runtimePersonalVisibilityDigest: "local",
-  sdkSessionStorage: "local",
-  externalAgentSession: "local",
+  // The engine conversation, its transcript fence and its visibility digest
+  // prove only the engine memory retained on this Host.
+  engineSession: "local",
   externalAgentModels: "local",
-  externalAgentGatewaySessions: "local",
   // Delivery authority is tied to the original local Host configuration.
   deliverySourceHosts: "local",
-  forkedFromSdkSessionId: "local",
   attachedChild: "local",
   spawnedTask: "local",
   handoffSource: "local",

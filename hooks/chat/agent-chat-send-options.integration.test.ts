@@ -94,7 +94,9 @@ async function migratedOwnerConversation() {
 
 it("keeps an existing native owner resume through a fully visible upgrade", async () => {
   await migratedOwnerConversation()
-  await getDb().sessions.update("im", { sdkSessionId: "pre-upgrade-owner-memory" })
+  await getDb().sessions.update("im", {
+    engineSession: { engine: "claude-agent-sdk", nativeId: "pre-upgrade-owner-memory" },
+  })
   const own = await prepareTranscriptRuntimeSend("im", {
     provider: "anthropic",
     resumeSessionId: "pre-upgrade-owner-memory",
@@ -102,7 +104,7 @@ it("keeps an existing native owner resume through a fully visible upgrade", asyn
   expect(own.resumeSessionId).toBe("pre-upgrade-owner-memory")
   expect(own.personalVisibilityHasWithheld).toBe(false)
   expect(closeSession).not.toHaveBeenCalled()
-  expect((await getDb().sessions.get("im"))?.runtimePersonalVisibilityDigest).toBe(
+  expect((await getDb().sessions.get("im"))?.engineSession?.personalVisibilityDigest).toBe(
     own.personalVisibilityDigest
   )
 })
@@ -114,10 +116,17 @@ it.each(["anthropic", "openai"])(
     const own = await prepareTranscriptRuntimeSend("im", { provider })
     expect(JSON.stringify(own)).toContain("private salary 12345")
     expect(JSON.stringify(own)).not.toContain("[Withheld:")
-    expect((await getDb().sessions.get("im"))?.runtimePersonalVisibilityDigest).toBe(
+    expect((await getDb().sessions.get("im"))?.engineSession?.personalVisibilityDigest).toBe(
       own.personalVisibilityDigest
     )
-    await getDb().sessions.update("im", { sdkSessionId: "owner-engine-memory" })
+    // The owner's engine opened under the digest the first send stamped.
+    await getDb().sessions.update("im", {
+      engineSession: {
+        ...(await getDb().sessions.get("im"))?.engineSession,
+        engine: provider === "openai" ? "ai-sdk" : "claude-agent-sdk",
+        nativeId: "owner-engine-memory",
+      },
+    })
     await recordAbsorbedRequester(root.id, {
       kind: "platform",
       platform: "lark",
@@ -134,7 +143,7 @@ it.each(["anthropic", "openai"])(
     expect(joined.expectedRuntimeSessionId).toBeUndefined()
     expect(JSON.stringify(joined)).toContain("[Withheld: personal content of Host owner]")
     expect(JSON.stringify(joined)).not.toContain("private salary 12345")
-    expect((await getDb().sessions.get("im"))?.runtimePersonalVisibilityDigest).toBe(
+    expect((await getDb().sessions.get("im"))?.engineSession?.personalVisibilityDigest).toBe(
       joined.personalVisibilityDigest
     )
   }
@@ -152,7 +161,5 @@ it("ends the retained engine before a second requester's live steer can enter it
   })
   expect(await preparePersonalSteer("im")).toBe(false)
   expect(closeSession).toHaveBeenCalledWith("im")
-  expect((await getDb().sessions.get("im"))?.runtimeTranscriptInvalidated).toEqual(
-    expect.any(String)
-  )
+  expect((await getDb().sessions.get("im"))?.engineSession?.invalidated).toEqual(expect.any(String))
 })

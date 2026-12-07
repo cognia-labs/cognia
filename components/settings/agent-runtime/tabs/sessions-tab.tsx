@@ -65,6 +65,7 @@ import {
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { isSessionHandoffLocked } from "@/hooks/chat/use-session-write"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
+import { sidecarNativeId, sidecarStorage } from "@/lib/chat/engine-session"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import { clearSessionSdkLink, forkSessionFromParent, listSessions } from "@/lib/db/sessions"
 import { formatTokens } from "@/lib/observability/format-utils"
@@ -311,7 +312,9 @@ function SdkBoundConversations({ sessions }: { sessions: ChatSession[] | undefin
                   const title = titleOf(session)
                   const usage = usageBySession.get(session.id)
                   const turns = usage?.turns ?? 0
-                  const backend = session.sdkSessionStorage?.backend
+                  const storage = sidecarStorage(session.engineSession)
+                  const backend = storage?.backend
+                  const nativeId = sidecarNativeId(session.engineSession)
                   const busy = busyId === session.id
                   const lockedReason = session.handoffLock ? t("lockedReason") : null
                   const unlinkReason =
@@ -331,9 +334,9 @@ function SdkBoundConversations({ sessions }: { sessions: ChatSession[] | undefin
                       <TableCell className="hidden max-w-[10rem] @lg/settings-stack:table-cell">
                         <span
                           className="block truncate font-mono text-[11px] text-muted-foreground"
-                          title={session.sdkSessionId}
+                          title={nativeId}
                         >
-                          {session.sdkSessionId}
+                          {nativeId}
                         </span>
                       </TableCell>
                       <TableCell className="hidden text-xs @xl/settings-stack:table-cell">
@@ -344,9 +347,9 @@ function SdkBoundConversations({ sessions }: { sessions: ChatSession[] | undefin
                                 ? t("storage.hostSqlite")
                                 : t("storage.filesystem")}
                             </span>
-                            {backend === "host-sqlite" && session.sdkSessionStorage?.workspace ? (
+                            {backend === "host-sqlite" && storage?.workspace ? (
                               <span className="block max-w-[10rem] truncate font-mono text-[10px] text-muted-foreground">
-                                {session.sdkSessionStorage.workspace}
+                                {storage.workspace}
                               </span>
                             ) : null}
                           </>
@@ -420,7 +423,7 @@ function SdkBoundConversations({ sessions }: { sessions: ChatSession[] | undefin
               {unlinkTarget
                 ? t("unlinkDescription", {
                     title: titleOf(unlinkTarget),
-                    sdkSessionId: unlinkTarget.sdkSessionId ?? "",
+                    sdkSessionId: sidecarNativeId(unlinkTarget.engineSession) ?? "",
                   })
                 : null}
             </AlertDialogDescription>

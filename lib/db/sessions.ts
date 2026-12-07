@@ -2,7 +2,12 @@ import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import { waitForModelSelection } from "@/lib/chat/model-selection"
 import Dexie, { type Transaction } from "dexie"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type {
+  ChatSession,
+  EngineSession,
+  EngineSessionLink,
+  EngineSessionStorage,
+} from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
 import { getDb, withDbReopenRetry } from "./schema"
 import { getDefaultPreset, recordPresetUsage } from "./prompt-presets"
@@ -20,8 +25,16 @@ import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import {
   externalAgentIdFromProviderId,
+  isGatewaySessionLink,
   managedGatewayLinksOf,
 } from "@/lib/ai/agent/external/session/session-models"
+import {
+  sidecarForkOf,
+  withExternalConversation,
+  withSidecarConversation,
+  withoutSidecarConversation,
+  type SidecarEngine,
+} from "@/lib/chat/engine-session"
 import { markSessionRemoved } from "@/lib/chat/search/indexer"
 import { revokeClaimsForDeletedSession } from "@/lib/memory/lifecycle/claim-deletion-closure"
 import { publishTranscriptRevision } from "@/lib/chat/transcript/revision-events"
@@ -518,9 +531,7 @@ export async function updateSessionHostBinding(
         ? {
             workingDir: hostBinding.workspaceRoot,
             executionContext: undefined,
-            sdkSessionId: undefined,
-            sdkSessionStorage: undefined,
-            forkedFromSdkSessionId: undefined,
+            engineSession: withoutSidecarConversation(previous.engineSession),
           }
         : hostBinding.workspaceRoot
           ? { workingDir: hostBinding.workspaceRoot }
@@ -635,10 +646,10 @@ export async function setSessionActiveBranchSelection(
 }
 
 /**
- * Drop the SDK-side session id from the row. Used by the workflow-editor
+ * Drop the sidecar conversation from the row. Used by the workflow-editor
  * chat-tab's "Clear conversation" action so the next send starts a fresh
  * SDK query (no resume, no carried-over context). Implemented via
- * Dexie's `modify` so we can `delete` the field outright; passing
+ * Dexie's `modify` so an emptied pointer is `delete`d outright; passing
  * `undefined` through `update()` would leave the value intact.
  */
 export async function clearSessionSdkLink(id: string): Promise<void> {
@@ -647,11 +658,9 @@ export async function clearSessionSdkLink(id: string): Promise<void> {
     .sessions.where("id")
     .equals(id)
     .modify((s) => {
-      delete s.sdkSessionId
-      delete s.forkedFromSdkSessionId
-      // The backend the cleared SDK conversation lived in describes nothing
-      // any more; the next turn records the new one's (`setSdkSessionId`).
-      delete s.sdkSessionStorage
+      const next = withoutSidecarConversation(s.engineSession)
+      if (next) s.engineSession = next
+      else delete s.engineSession
       s.updatedAt = Date.now()
     })
 }
@@ -708,7 +717,13 @@ export async function bindImportedSessionToNativeRuntime(
       // Runtime events own subsequent turns; file-watch echoes use different
       // ids and cannot safely be merged into this live transcript.
       session.importFrozen = true
-      if (binding.nativeSessionId) session.sdkSessionId = binding.nativeSessionId
+      // The verified agent now owns the conversation; the pointer names it.
+      if (binding.nativeSessionId && binding.agentConfigId)
+        session.engineSession = withExternalConversation(
+          session.engineSession,
+          { agentId: binding.agentConfigId, nativeId: binding.nativeSessionId },
+          session.engineSession?.retained ?? []
+        )
       if (binding.cwd) session.workingDir = binding.cwd
       session.updatedAt = Date.now()
     })
@@ -987,24 +1002,24 @@ export async function setSessionRanks(
 
 /**
  * Fork an existing chat session: creates a new ChatSession that inherits the
- * parent's character / team / per-session overrides, with `forkedFromSdkSessionId`
- * set to the parent's `sdkSessionId`. The next send on the new session will
- * tell the SDK to branch from that id (see `lib/claude/build-options.ts` and
- * `sidecar/dispatch/anthropic.mjs`).
+ * parent's character / team / per-session overrides, whose `engineSession`
+ * forks the parent's sidecar conversation. The next send on the new session
+ * tells the SDK to branch from that id (see `lib/claude/build-options.ts`).
  *
  * The inherited field list mirrors `buildChildRow` in
  * `lib/chat/branch-session.ts`, which is the reference for what constitutes a
  * session's configuration — a fork that runs on a different provider, account,
  * executor or tool filter than its parent is not a fork of that conversation.
  *
- * Throws when the parent has no `sdkSessionId` yet (the SDK has nothing to
- * fork from until at least one turn has completed).
+ * Throws when the parent has no sidecar conversation yet (the SDK has nothing
+ * to fork from until at least one turn has completed).
  */
 export async function forkSessionFromParent(parentId: string): Promise<ChatSession> {
   const parent = await getDb().sessions.get(parentId)
   if (!parent) throw new Error(`Session ${parentId} not found`)
   assertSessionWritable(parent, "branch")
-  if (!parent.sdkSessionId) {
+  const engineSession = sidecarForkOf(parent.engineSession)
+  if (!engineSession) {
     throw new Error("Cannot fork: the session hasn't started a SDK conversation yet")
   }
   return createSession({
@@ -1058,8 +1073,7 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
     sandboxTierFollowsDefault: parent.sandboxTierFollowsDefault,
     effort: parent.effort,
     thinkingLevel: parent.thinkingLevel,
-    forkedFromSdkSessionId: parent.sdkSessionId,
-    sdkSessionStorage: parent.sdkSessionStorage,
+    engineSession,
   })
 }
 
@@ -1189,21 +1203,19 @@ async function releaseSandboxSessionWithRetry(
  * resume.
  */
 export async function cleanupManagedExternalAgentSessions(
-  rows: readonly (
-    Pick<ChatSession, "externalAgentSession" | "externalAgentGatewaySessions"> | undefined
-  )[],
+  rows: readonly (Pick<ChatSession, "engineSession"> | undefined)[],
   scope?: SessionPersistenceScope
 ): Promise<void> {
-  const links = new Map<string, NonNullable<ChatSession["externalAgentSession"]>>()
+  const links = new Map<string, EngineSessionLink>()
   for (const row of rows) {
-    for (const link of managedGatewayLinksOf(row))
-      links.set(`${link.agentId}:${link.sessionId}`, link)
+    for (const link of managedGatewayLinksOf(row?.engineSession))
+      links.set(`${link.agentId}:${link.nativeId}`, link)
   }
   if (links.size === 0) return
   const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
   for (const link of links.values()) {
     scope?.assertActive()
-    await getExternalAgentManager().deleteSession(link.agentId, link.sessionId)
+    await getExternalAgentManager().deleteSession(link.agentId, link.nativeId)
   }
 }
 
@@ -1565,13 +1577,84 @@ export async function touchSession(id: string): Promise<void> {
 }
 
 /**
- * Persist the SDK-issued session id (so we can resume after a sidecar restart).
- * No-op when the row is missing or already carries the same id; we don't bump
+ * Record the conversation a sidecar rail opened, so the next turn on that rail
+ * resumes it after a sidecar restart or app reload. Completes a pending fork.
+ * No-op when the row is missing or already points at it; we don't bump
  * `updatedAt` because this isn't user-visible state.
  */
-export async function setSdkSessionId(id: string, sdkSessionId: string): Promise<void> {
-  const row = await getDb().sessions.get(id)
-  if (!row || row.sdkSessionId === sdkSessionId) return
-  assertSessionWritable(row, "continue-run")
-  await getDb().sessions.update(id, { sdkSessionId })
+export async function recordSidecarConversation(
+  id: string,
+  engine: SidecarEngine,
+  nativeId: string,
+  options: { storage?: EngineSessionStorage } = {}
+): Promise<void> {
+  await updateEngineSession(
+    id,
+    (current) =>
+      current?.engine === engine &&
+      current.nativeId === nativeId &&
+      !current.forkFrom &&
+      (!options.storage || sameStorage(current.storage, options.storage))
+        ? current
+        : withSidecarConversation(current, engine, nativeId, {
+            ...options,
+            isGatewayLink: isGatewaySessionLink,
+          }),
+    { guard: "continue-run", touch: false }
+  )
+}
+
+function sameStorage(
+  a: EngineSessionStorage | undefined,
+  b: EngineSessionStorage | undefined
+): boolean {
+  return a?.backend === b?.backend && (a?.workspace ?? null) === (b?.workspace ?? null)
+}
+
+/**
+ * Move a row's engine pointer in one transaction: read it, build the next
+ * value with `lib/chat/engine-session.ts`, store it whole. Returning the same
+ * object is a no-op. Writers that change different parts of the pointer (a
+ * captured id and a transcript invalidation) never lose each other's change.
+ */
+export async function updateEngineSession(
+  id: string,
+  next: (current: EngineSession | undefined, row: ChatSession) => EngineSession | undefined,
+  options: {
+    /** The write the guard checks (`metadata` by default); `false` for engine bookkeeping that ran no write. */
+    guard?: SessionWriteOperation | false
+    touch?: boolean
+    scope?: SessionPersistenceScope
+  } = {}
+): Promise<EngineSession | undefined> {
+  return await withDbReopenRetry(async () => {
+    const db = options.scope?.db ?? getDb()
+    let result: EngineSession | undefined
+    let previous: ChatSession | undefined
+    let current: ChatSession | undefined
+    await db.transaction("rw", db.sessions, async () => {
+      const row = await db.sessions.get(id)
+      if (!row) return
+      const value = next(row.engineSession, row)
+      result = value
+      if (value === row.engineSession) return
+      if (options.guard !== false) assertSessionWritable(row, options.guard ?? "metadata")
+      previous = row
+      await db.sessions
+        .where("id")
+        .equals(id)
+        .modify((s) => {
+          if (value) s.engineSession = value
+          else delete s.engineSession
+          if (options.touch !== false) s.updatedAt = Date.now()
+        })
+      current = { ...row, engineSession: value }
+    })
+    if (previous && current && options.touch !== false)
+      publishChatLifecycleEvent(
+        { type: "session-updated", previous, current },
+        Dexie.currentTransaction
+      )
+    return result
+  })
 }

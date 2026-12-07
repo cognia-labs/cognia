@@ -159,7 +159,6 @@ test("missing source and queued deletion fence stale imports", async () => {
     conversationIds: ["session"],
     taskIds: [],
     acceptanceIds: [],
-    gatewayLinks: [],
     phase: "preparing",
     createdAt: 1,
     updatedAt: 1,

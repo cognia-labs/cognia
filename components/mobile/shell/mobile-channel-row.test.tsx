@@ -464,7 +464,7 @@ describe("resolveMobileRowMetadata", () => {
    */
   it("names the agent a conversation runs on, not the built-in default", () => {
     const [item] = resolveMobileRowMetadata({
-      session: { ...baseSession, externalAgentSession: { agentId: "kimi", sessionId: "n1" } },
+      session: { ...baseSession, engineSession: { engine: "external", agentId: "kimi", nativeId: "n1" }},
       fields: ["model"],
       defaultModel: "claude-sonnet-5",
       agentNameOf: (id) => (id === "kimi" ? "Kimi Code" : undefined),

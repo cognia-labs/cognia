@@ -17,6 +17,7 @@ import type {
   SessionFidelity,
   SessionLossEntry,
 } from "@cognia/agent-config-types/canonical-session"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import type { ImportedConversation } from "@/lib/data/importers/types"
 import type { SessionCodecConversion } from "@cognia/plugin-contract/lib/session-import/codec-types"
@@ -204,8 +205,15 @@ export function conversationToCanonical(
         : {}),
       ...(conversation.session.importRuntimeBinding
         ? { runtimeBinding: conversation.session.importRuntimeBinding }
-        : conversation.session.sdkSessionId
-          ? { runtimeBinding: { nativeSessionId: conversation.session.sdkSessionId } }
+        : sidecarNativeId(conversation.session.engineSession, "claude-agent-sdk")
+          ? {
+              runtimeBinding: {
+                nativeSessionId: sidecarNativeId(
+                  conversation.session.engineSession,
+                  "claude-agent-sdk"
+                )!,
+              },
+            }
           : {}),
       ...(conversation.session.importRelation
         ? { lineage: conversation.session.importRelation }

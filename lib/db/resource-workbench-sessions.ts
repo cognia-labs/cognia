@@ -13,7 +13,16 @@
 // column existed the only way to find an aside by binding was a full scan of
 // every session in the profile.
 
-import type { ChatSession, SessionSurfaceBinding } from "@cognia/agent-config-types"
+import type {
+  ChatSession,
+  EngineSessionLink,
+  SessionSurfaceBinding,
+} from "@cognia/agent-config-types"
+import {
+  sidecarNativeId,
+  withExternalConversation,
+  withoutEngineLinks,
+} from "@/lib/chat/engine-session"
 import { getDb, withDbReopenRetry } from "./schema"
 import { deleteSession, updateSession } from "./sessions"
 import { invalidatePersistSnapshot } from "./messages"
@@ -129,12 +138,9 @@ export async function retireAsideParentContext(
     if (getDb() !== db) throw new Error("Aside context database scope changed")
     // Runtime invalidation fences queued frames and triggers seeded rebuilds,
     // but deliberately preserves native resume links. These must forget too.
+    const fenced = await db.sessions.get(id)
     await db.sessions.update(id, {
-      sdkSessionId: undefined,
-      forkedFromSdkSessionId: undefined,
-      sdkSessionStorage: undefined,
-      externalAgentSession: undefined,
-      externalAgentGatewaySessions: undefined,
+      engineSession: withoutEngineLinks(fenced?.engineSession),
       branchSeed: undefined,
       asideContextCursor: undefined,
       asidePinnedParentMessageIds: undefined,
@@ -230,7 +236,7 @@ export async function advanceResourceAsideContextCursor(
       if (
         session.kind === "resource-workbench" &&
         session.surfaceBinding?.kind === "session" &&
-        session.sdkSessionId === cursor.sdkSessionId
+        sidecarNativeId(session.engineSession) === cursor.sdkSessionId
       ) {
         session.asideContextCursor = cursor
       }
@@ -283,8 +289,9 @@ export async function updateAsideParentMessagePins(
 /** A queued external event must not restore links retired by a parent clear. */
 export async function advanceResourceAsideExternalSession(
   id: string,
-  links: Pick<ChatSession, "externalAgentSession" | "externalAgentGatewaySessions">,
-  expected: Pick<ChatSession, "runtimeTranscriptGeneration" | "asideParentClearedAt">
+  link: EngineSessionLink,
+  retained: readonly EngineSessionLink[],
+  expected: { generation: string | undefined; asideParentClearedAt: number | undefined }
 ): Promise<boolean> {
   const db = getDb()
   let accepted = false
@@ -293,13 +300,15 @@ export async function advanceResourceAsideExternalSession(
     if (
       session?.kind !== "resource-workbench" ||
       session.surfaceBinding?.kind !== "session" ||
-      session.runtimeTranscriptGeneration !== expected.runtimeTranscriptGeneration ||
+      session.engineSession?.generation !== expected.generation ||
       session.asideParentClearedAt !== expected.asideParentClearedAt
     )
       return
     // Preserve the usual write guard and lifecycle notification inside the
     // same transaction as the generation/parent-clear comparison.
-    await updateSession(id, links)
+    await updateSession(id, {
+      engineSession: withExternalConversation(session.engineSession, link, retained),
+    })
     accepted = true
   })
   return accepted
@@ -327,17 +336,15 @@ export async function clearResourceWorkbenchSession(id: string): Promise<void> {
     await invalidateTranscriptRuntime(id)
     await db.transaction("rw", db.messages, db.sessions, async () => {
       await db.messages.where("sessionId").equals(id).delete()
+      const generation = (await db.sessions.get(id))?.engineSession?.generation
       await db.sessions.update(id, {
-        sdkSessionId: undefined,
-        forkedFromSdkSessionId: undefined,
-        sdkSessionStorage: undefined,
-        externalAgentSession: undefined,
-        externalAgentGatewaySessions: undefined,
+        // Only the transcript fence survives: no native conversation, no
+        // retained task, no pending rebuild of the turns just deleted.
+        engineSession: generation ? { generation } : undefined,
         branchSeed: undefined,
         spawnedTask: undefined,
         asideContextCursor: undefined,
         asidePinnedParentMessageIds: undefined,
-        runtimeTranscriptInvalidated: undefined,
         workingSet: undefined,
         activeBranchByGroup: undefined,
         lastMessagePreview: undefined,

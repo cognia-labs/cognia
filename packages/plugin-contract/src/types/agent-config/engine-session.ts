@@ -1,0 +1,72 @@
+/**
+ * The engine's own conversation a thread resumes (ADR-0268 §9).
+ *
+ * Dexie `sessions` / `messages` is the one truth about a thread. The engine
+ * that runs a turn keeps its own working memory beside it: the Claude Agent
+ * SDK's JSONL transcript, the Cognia loop's retained conversation, a Codex
+ * thread, a gateway task. `engineSession` is the one pointer to it, and the
+ * transcript fence that tells a stale engine apart from a current one.
+ *
+ * One pointer, one owner: when a turn runs on another engine, that engine's
+ * conversation replaces the pointer, and switching back starts the first
+ * engine fresh from the Dexie transcript instead of resuming a conversation
+ * that never saw the turns in between. Gateway tasks are the one exception:
+ * their native history is managed state the row must still name (to resume a
+ * binding and to delete it with the row), so their links are kept in
+ * `retained`.
+ *
+ * Every field is local to the device that ran the engine (account sync marks
+ * the column `local`) and none is indexed.
+ */
+export interface EngineSession {
+  /**
+   * The engine that owns `nativeId` / `forkFrom`: one of the sidecar's two
+   * rails, or an external agent (a local configuration or a paired Host's).
+   */
+  engine?: EngineSessionEngine
+  /** The external agent's id (local agent id or Host configuration id); `external` only. */
+  agentId?: string
+  /** The engine's own conversation id: SDK session id, Codex thread id, gateway task link. */
+  nativeId?: string
+  /**
+   * A sidecar conversation the next turn forks instead of resuming (a branch
+   * taken at the tail). Recording the fork's own `nativeId` clears it.
+   */
+  forkFrom?: string
+  /** Where a sidecar rail keeps `nativeId` / `forkFrom`; never Host credentials. */
+  storage?: EngineSessionStorage
+  /** The personal-visibility identity the native conversation was built under. */
+  personalVisibilityDigest?: string
+  /**
+   * Gateway task links kept after the pointer moved off them, newest last,
+   * bounded per agent. A switch back to the same binding resumes its task;
+   * deleting the row deletes them. Never copied onto a branch.
+   */
+  retained?: EngineSessionLink[]
+  /**
+   * Transcript generation. A runtime frame or write stamped with another
+   * generation is stale. Survives engine switches: it fences the transcript,
+   * not one engine.
+   */
+  generation?: string
+  /**
+   * Set by a destructive transcript edit (the same id as `generation`) until
+   * the engine rebuilds its conversation from the surviving transcript.
+   */
+  invalidated?: string
+}
+
+/** `claude-agent-sdk` is Claude Code; `ai-sdk` is Cognia's own loop. */
+export type EngineSessionEngine = "claude-agent-sdk" | "ai-sdk" | "external"
+
+export interface EngineSessionStorage {
+  backend: "filesystem" | "host-sqlite"
+  workspace?: string | null
+}
+
+/** One external agent conversation, as the pointer or a retained gateway task. */
+export interface EngineSessionLink {
+  agentId: string
+  nativeId: string
+  personalVisibilityDigest?: string
+}

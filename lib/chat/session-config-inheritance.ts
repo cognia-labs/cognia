@@ -17,8 +17,8 @@ export function inheritableSessionConfig(
     providerOverride: parent.providerOverride,
     accountId: parent.accountId,
     // Which models each external agent runs on is configuration, so a branch
-    // keeps it. The gateway task links (`externalAgentSession`,
-    // `externalAgentGatewaySessions`) are NOT copied: a task's native history
+    // keeps it. The engine pointer and its retained gateway task links
+    // (`engineSession`) are NOT copied: a task's native history
     // belongs to one conversation, and two rows resuming it would interleave
     // two threads in one memory, and deleting either would delete the other's.
     externalAgentModels: parent.externalAgentModels,

@@ -6,7 +6,7 @@
 // find it, and the resume errors out.
 //
 // Workaround: when the sidecar has restarted and the session's stored
-// `sdkSessionId` is stale, skip the SDK resume and instead prepend a
+// sidecar conversation is stale, skip the SDK resume and instead prepend a
 // Dexie-sourced replay block to the first user turn. The SDK starts a
 // fresh conversation but the model gets the context.
 //

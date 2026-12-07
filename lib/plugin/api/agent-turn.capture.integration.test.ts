@@ -491,7 +491,7 @@ it("rebuilds the engine from the stored transcript after middleware answers with
     (row) => row.agentTurnOwner?.id === "short-circuit"
   )!
   // The engine never saw this turn, so its history must not be resumed as-is.
-  expect(session.runtimeTranscriptInvalidated).toEqual(expect.any(String))
+  expect(session.engineSession?.invalidated).toEqual(expect.any(String))
   const next = await prepareTranscriptRuntimeSend(session.id, {
     cwd: "/repo",
     provider: "anthropic",
@@ -518,6 +518,7 @@ it.each(["anthropic", "openai"])(
           sessionId: id,
           turnId: options?.turnId,
           sdkSessionId: "opaque-runtime",
+          runtimeAdapter: "ai-sdk",
         } as ClaudeEvent)
         listener!({
           type: "event",
@@ -544,7 +545,7 @@ it.each(["anthropic", "openai"])(
         (row) => row.agentTurnOwner?.id === `runtime-${provider}-${transformed}`
       )!
       expect(closeSession).toHaveBeenCalledWith(session.id)
-      expect(session.runtimeTranscriptInvalidated).toEqual(expect.any(String))
+      expect(session.engineSession?.invalidated).toEqual(expect.any(String))
       const next = await prepareTranscriptRuntimeSend(session.id, {
         cwd: "/repo",
         provider,

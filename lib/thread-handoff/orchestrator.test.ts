@@ -19,7 +19,7 @@ const session: ChatSession = {
   projectId: "workspace-1",
   providerOverride: "anthropic",
   model: "claude-sonnet",
-  sdkSessionId: "native-session",
+  engineSession: { engine: "claude-agent-sdk", nativeId: "native-session" },
   permissionMode: "default",
   workingDir: "/Users/alice/private/project",
   createdAt: 1_700_000_000_000,

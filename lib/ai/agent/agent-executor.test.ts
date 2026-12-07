@@ -31,7 +31,12 @@ import { streamText } from "ai"
 import { resolveFeatureProvider, createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { isTauri } from "@/lib/tauri"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { createSession, getSession, deleteSession, setSdkSessionId } from "@/lib/db/sessions"
+import {
+  createSession,
+  getSession,
+  deleteSession,
+  recordSidecarConversation,
+} from "@/lib/db/sessions"
 import { getSettings } from "@/lib/db/settings"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
@@ -152,7 +157,7 @@ jest.mock("@/lib/db/sessions", () => ({
   createSession: jest.fn(),
   getSession: jest.fn(),
   deleteSession: jest.fn(),
-  setSdkSessionId: jest.fn(),
+  recordSidecarConversation: jest.fn(),
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
 jest.mock("@/lib/claude/build-options", () => ({ resolveSendOptions: jest.fn() }))
@@ -191,7 +196,9 @@ const mockResolveCharacter = resolveCharacterById as jest.MockedFunction<
 const mockCreateSession = createSession as jest.MockedFunction<typeof createSession>
 const mockGetSession = getSession as jest.MockedFunction<typeof getSession>
 const mockDeleteSession = deleteSession as jest.MockedFunction<typeof deleteSession>
-const mockSetSdkSessionId = setSdkSessionId as jest.MockedFunction<typeof setSdkSessionId>
+const mockRecordSidecarConversation = recordSidecarConversation as jest.MockedFunction<
+  typeof recordSidecarConversation
+>
 const mockGetSettings = getSettings as jest.MockedFunction<typeof getSettings>
 const mockResolveSendOptions = resolveSendOptions as jest.MockedFunction<typeof resolveSendOptions>
 const mockRunAndCapture = runAndCaptureAssistantReply as jest.MockedFunction<
@@ -1155,7 +1162,7 @@ describe("executeAgent", () => {
       mockCreateSession.mockResolvedValue({ id: "s1" } as never)
       mockGetSession.mockResolvedValue({ id: "s1" } as never)
       mockDeleteSession.mockResolvedValue(undefined as never)
-      mockSetSdkSessionId.mockResolvedValue(undefined as never)
+      mockRecordSidecarConversation.mockResolvedValue(undefined as never)
       mockGetSettings.mockResolvedValue({} as never)
       mockResolveSendOptions.mockResolvedValue({ model: "claude" } as never)
       mockRunAndCapture.mockResolvedValue({
@@ -1263,7 +1270,7 @@ describe("executeAgent", () => {
         })
       )
       // The persisted row is never touched: the overlay is in-memory only.
-      expect(mockSetSdkSessionId).not.toHaveBeenCalledWith(
+      expect(mockRecordSidecarConversation).not.toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ effort: expect.anything() })
       )
@@ -1619,7 +1626,11 @@ describe("executeAgent", () => {
       await executeAgent("x", { toolsEnabled: true, sessionId: "sess-x" })
       expect(mockCreateSession).not.toHaveBeenCalled()
       expect(mockRunAndCapture.mock.calls[0][0]).toBe("sess-x")
-      expect(mockSetSdkSessionId).toHaveBeenCalledWith("sess-x", "sdk-123")
+      expect(mockRecordSidecarConversation).toHaveBeenCalledWith(
+        "sess-x",
+        expect.stringMatching(/^(claude-agent-sdk|ai-sdk)$/),
+        "sdk-123"
+      )
       expect(mockDeleteSession).not.toHaveBeenCalled()
       expect(closeSession).not.toHaveBeenCalled()
     })

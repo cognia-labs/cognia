@@ -53,7 +53,7 @@ jest.mock("@/lib/chat/transcript/revision-events", () => ({
 }))
 jest.mock("@/lib/db/sessions", () => ({
   ...jest.requireActual("@/lib/db/sessions"),
-  setSdkSessionId: jest.fn(async () => {}),
+  recordSidecarConversation: jest.fn(async () => {}),
   getSession: (...args: unknown[]) => mockReadSession(...args),
 }))
 jest.mock("@/lib/ai/agent/execution/permissions/auto-mode-runner", () => ({
@@ -193,7 +193,7 @@ import {
 } from "./agent-chat-events"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { useChatStore } from "@/stores/chat"
-import { setSdkSessionId } from "@/lib/db/sessions"
+import { recordSidecarConversation } from "@/lib/db/sessions"
 import { clearSidecarLogTrail } from "@/lib/chat/sidecar-log-trail"
 import type { UIMessage } from "ai"
 import {
@@ -365,7 +365,9 @@ describe("connector ingress during chat streaming", () => {
 describe("Claude chat event seam", () => {
   it("does not acknowledge reconstructed history when the replacement identity fails to persist", async () => {
     mockAcknowledgeTranscriptRuntime.mockClear()
-    jest.mocked(setSdkSessionId).mockRejectedValueOnce(new Error("identity write refused"))
+    jest
+      .mocked(recordSidecarConversation)
+      .mockRejectedValueOnce(new Error("identity write refused"))
     const error = jest.spyOn(console, "error").mockImplementation(() => {})
     try {
       await handleEvent(
@@ -470,7 +472,7 @@ describe("Claude chat event seam", () => {
       turnComplete: false,
     })
     mockCaptureCompactionCheckpoint.mockClear()
-    mockReadSession.mockResolvedValueOnce({ runtimeTranscriptGeneration: "edited" })
+    mockReadSession.mockResolvedValueOnce({ engineSession: { generation: "edited" } })
     try {
       await handleEvent(
         {

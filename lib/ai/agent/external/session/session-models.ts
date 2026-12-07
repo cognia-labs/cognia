@@ -27,8 +27,11 @@
 import type {
   AppSettings,
   ChatSession,
+  EngineSession,
+  EngineSessionLink,
   ExternalAgentModelChoice as ConversationModelChoice,
 } from "@cognia/agent-config-types"
+import { externalLink, externalLinks } from "@/lib/chat/engine-session"
 import type {
   AcpConfigOption,
   AcpSessionModelState,
@@ -200,32 +203,22 @@ export function externalAgentRouteKey(input: {
   return "native"
 }
 
-type GatewaySessionLink = {
-  agentId: string
-  sessionId: string
-  personalVisibilityDigest?: string
-}
-
 type SessionModelColumns = Pick<
   ChatSession,
-  | "externalAgentModels"
-  | "externalAgentSession"
-  | "externalAgentGatewaySessions"
-  | "model"
-  | "providerOverride"
+  "externalAgentModels" | "engineSession" | "model" | "providerOverride"
 >
 
 /**
- * Every gateway task link a conversation row still holds: the current slot and
- * the retained list, de-duplicated. What deleting the row must clean up.
+ * Every gateway task link a conversation row still holds: the pointer and the
+ * retained list, de-duplicated. What deleting the row must clean up.
  */
 export function managedGatewayLinksOf(
-  row: Pick<ChatSession, "externalAgentSession" | "externalAgentGatewaySessions"> | undefined
-): GatewaySessionLink[] {
-  const links = new Map<string, GatewaySessionLink>()
-  for (const link of [row?.externalAgentSession, ...(row?.externalAgentGatewaySessions ?? [])]) {
-    if (link && isGatewaySessionLink(link.sessionId))
-      links.set(`${link.agentId}\u0000${link.sessionId}`, link)
+  engineSession: EngineSession | undefined
+): EngineSessionLink[] {
+  const links = new Map<string, EngineSessionLink>()
+  for (const link of externalLinks(engineSession)) {
+    if (isGatewaySessionLink(link.nativeId))
+      links.set(`${link.agentId}\u0000${link.nativeId}`, link)
   }
   return [...links.values()]
 }
@@ -240,36 +233,32 @@ export function managedGatewayLinksOf(
  * row names it any more, so nothing else ever would.
  */
 export function rememberGatewaySession(
-  row: Pick<ChatSession, "externalAgentSession" | "externalAgentGatewaySessions"> | undefined,
-  link: GatewaySessionLink
-): { sessions: GatewaySessionLink[]; evicted: GatewaySessionLink[] } {
-  const gatewayTaskIdentity = (entry: GatewaySessionLink) => {
-    const taskId = gatewayLinkParts(entry.sessionId)?.taskId
+  engineSession: EngineSession | undefined,
+  link: EngineSessionLink
+): { sessions: EngineSessionLink[]; evicted: EngineSessionLink[] } {
+  const gatewayTaskIdentity = (entry: EngineSessionLink) => {
+    const taskId = gatewayLinkParts(entry.nativeId)?.taskId
     return taskId
       ? `${entry.agentId}\u0000task:${taskId}`
-      : `${entry.agentId}\u0000${entry.sessionId}`
+      : `${entry.agentId}\u0000${entry.nativeId}`
   }
-  const same = (a: GatewaySessionLink, b: GatewaySessionLink) =>
+  const same = (a: EngineSessionLink, b: EngineSessionLink) =>
     gatewayTaskIdentity(a) === gatewayTaskIdentity(b)
-  const ordered: GatewaySessionLink[] = []
-  for (const candidate of [
-    ...(row?.externalAgentGatewaySessions ?? []),
-    row?.externalAgentSession,
-    link,
-  ]) {
-    if (!candidate || !isGatewaySessionLink(candidate.sessionId)) continue
+  const ordered: EngineSessionLink[] = []
+  for (const candidate of [...(engineSession?.retained ?? []), externalLink(engineSession), link]) {
+    if (!candidate || !isGatewaySessionLink(candidate.nativeId)) continue
     const at = ordered.findIndex((entry) => same(entry, candidate))
     if (at >= 0) ordered.splice(at, 1)
     ordered.push({
       agentId: candidate.agentId,
-      sessionId: candidate.sessionId,
+      nativeId: candidate.nativeId,
       ...(candidate.personalVisibilityDigest
         ? { personalVisibilityDigest: candidate.personalVisibilityDigest }
         : {}),
     })
   }
-  const kept: GatewaySessionLink[] = []
-  const evicted: GatewaySessionLink[] = []
+  const kept: EngineSessionLink[] = []
+  const evicted: EngineSessionLink[] = []
   const perAgent = new Map<string, number>()
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
     const entry = ordered[index]
@@ -364,10 +353,10 @@ export function resolveExternalAgentModelSelection(
   input: ExternalAgentModelSelectionInput
 ): ExternalAgentModelSelection {
   const { agentId, session } = input
+  const pointer = externalLink(session?.engineSession)
   const currentLink =
-    session?.externalAgentSession?.agentId === agentId &&
-    isGatewaySessionLink(session.externalAgentSession.sessionId)
-      ? session.externalAgentSession.sessionId
+    pointer?.agentId === agentId && isGatewaySessionLink(pointer.nativeId)
+      ? pointer.nativeId
       : undefined
 
   const explicit = session?.externalAgentModels?.[agentId]
@@ -420,10 +409,10 @@ export function resolveExternalAgentModelSelection(
     const binding = choice.binding
     const rawCandidates = [
       ...(currentLink ? [currentLink] : []),
-      ...[...(session?.externalAgentGatewaySessions ?? [])]
+      ...[...(session?.engineSession?.retained ?? [])]
         .reverse()
         .filter((link) => link.agentId === agentId)
-        .map((link) => link.sessionId),
+        .map((link) => link.nativeId),
     ]
     // Keep only the newest binding link per gateway taskId: an older link for
     // a task that has since been rebound to another model is stale and would

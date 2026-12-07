@@ -227,7 +227,7 @@ describe("syncSessions managed workspace boundary", () => {
       updatedAt: 10,
       hostBinding,
       workingDir: "/a/repo",
-      sdkSessionId: "a-sdk",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "a-sdk" },
     })
     await syncSessions(
       transportFor([

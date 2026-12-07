@@ -24,10 +24,13 @@ const names = (id: string) => ({ "claude-code": "Claude Code", kimi: "Kimi Code"
 describe("sessionAgentLane", () => {
   it("trusts this device's own record first", () => {
     expect(
-      sessionAgentLane(session({ externalAgentSession: { agentId: "kimi", sessionId: "x" } }), {
-        sessionRuntimeRef: { kind: "builtin" },
-        defaultRuntimeRef: { kind: "external", agentId: "codex" },
-      })
+      sessionAgentLane(
+        session({ engineSession: { engine: "external", agentId: "kimi", nativeId: "x" } }),
+        {
+          sessionRuntimeRef: { kind: "builtin" },
+          defaultRuntimeRef: { kind: "external", agentId: "codex" },
+        }
+      )
     ).toBeNull()
   })
 
@@ -37,9 +40,12 @@ describe("sessionAgentLane", () => {
    */
   it("keeps retained links and legacy markers from overriding the next-turn runtime", () => {
     expect(
-      sessionAgentLane(session({ externalAgentSession: { agentId: "kimi", sessionId: "x" } }), {
-        defaultRuntimeRef: { kind: "builtin" },
-      })
+      sessionAgentLane(
+        session({ engineSession: { engine: "external", agentId: "kimi", nativeId: "x" } }),
+        {
+          defaultRuntimeRef: { kind: "builtin" },
+        }
+      )
     ).toBeNull()
     expect(
       sessionAgentLane(session({ providerOverride: externalAgentProviderId("kimi") }), {
@@ -120,7 +126,7 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
   /** The bug: every agent conversation read "Claude Sonnet 5". */
   it("names the agent, not the built-in default, for an agent on its own model", () => {
     const identity = resolveSessionModelIdentity(
-      session({ externalAgentSession: { agentId: "kimi", sessionId: "native-1" } }),
+      session({ engineSession: { engine: "external", agentId: "kimi", nativeId: "native-1" } }),
       {
         sessionRuntimeRef: { kind: "external", agentId: "kimi" },
         defaultModel: "claude-sonnet-5",

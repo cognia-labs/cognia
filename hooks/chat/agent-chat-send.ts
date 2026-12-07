@@ -58,6 +58,7 @@ import { planHaltCauseForCode } from "@/lib/ai/agent/external/turn-failure"
 import { type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { runStandaloneTurn } from "@/lib/ai/chat/standalone-engine"
 import { markAttachedSessionRunning } from "@/lib/chat/attached-session"
+import { withoutNativeConversation } from "@/lib/chat/engine-session"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { enforceVideoDeliveryForRoute } from "@/lib/chat/attachments/video/route-guard"
@@ -1311,10 +1312,9 @@ export async function runChatSend(
       ).text
     } else builtinHandoffContext = projected.text
     const patch = {
-      sdkSessionId: undefined,
-      sdkSessionStorage: undefined,
-      forkedFromSdkSessionId: undefined,
-      externalAgentSession: undefined,
+      // The native-bound import's conversation and any agent link describe
+      // the source runtime; the built-in lane starts from the handoff seed.
+      engineSession: withoutNativeConversation(session.engineSession),
       importOwnership: "cognia-owned" as const,
       importFrozen: true,
       branchSeed: builtinHandoffContext
@@ -2145,7 +2145,7 @@ export async function runChatSend(
     isSessionAside &&
     Boolean(session?.spawnedTask?.pendingPrompt) &&
     session?.lastMessageAt === undefined &&
-    !session?.forkedFromSdkSessionId
+    !session?.engineSession?.forkFrom
   const cachedAsideContext = isSessionAside
     ? undefined
     : asideContextForRegenerate(
@@ -4229,18 +4229,6 @@ export async function runChatSend(
           }
         })
       } else {
-        if (
-          (sendOptions.execution?.runtimeAdapter ??
-            (sendOptions.provider === "anthropic" || !sendOptions.provider
-              ? "claude-agent-sdk"
-              : "ai-sdk")) === "claude-agent-sdk"
-        ) {
-          const { sdkSessionStorageFromOptions } =
-            await import("@/lib/ai/agent/execution/claude-sdk-options")
-          await updateSession(sessionId, {
-            sdkSessionStorage: sdkSessionStorageFromOptions(sendOptions),
-          })
-        }
         chatTurnPerformance.markDispatched(sessionId)
         // A paired host admits the turn under the id of the user row shown
         // here, so its copy of the transcript keeps the same row.
@@ -4277,7 +4265,7 @@ export async function runChatSend(
     // Conversation-branching: consume the one-shot context seed now that
     // `resolveSendOptions` has injected it into this send's
     // `appendSystemPrompt`. Provider-agnostic once-only consumption — the
-    // ai-sdk path may never capture an `sdkSessionId`, so we can't rely on
+    // ai-sdk path may never capture a native conversation, so we can't rely on
     // that gate alone. Fire-and-forget; failure just leaves the seed to be
     // (harmlessly) re-injected next turn.
     if (session?.branchSeed) {

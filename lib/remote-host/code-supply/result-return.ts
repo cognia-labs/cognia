@@ -24,6 +24,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
+import { externalLink } from "@/lib/chat/engine-session"
 import {
   CODE_RESULT_HOST_OPERATIONS,
   supportsHostFeatureOperation,
@@ -160,8 +161,8 @@ export function bringBackRefusal(input: {
  * lowercase letters, digits and dashes (what the host accepts), else
  * {@link DEFAULT_RESULT_AGENT}.
  */
-export function codeResultAgent(session: Pick<ChatSession, "externalAgentSession">): string {
-  const slug = (session.externalAgentSession?.agentId ?? "")
+export function codeResultAgent(session: Pick<ChatSession, "engineSession">): string {
+  const slug = (externalLink(session.engineSession)?.agentId ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -201,7 +202,7 @@ export interface BringBackResult {
 
 /** Bring `session`'s work back from the host. Run only from an explicit user action. */
 export async function bringChangesBack(
-  session: Pick<ChatSession, "id" | "externalAgentSession">,
+  session: Pick<ChatSession, "id" | "engineSession">,
   handed: HandedOverCode | null,
   host: Pick<RemoteHost, "featureManifest"> | null,
   options: { onProgress?: (progress: BringBackProgress) => void } = {},

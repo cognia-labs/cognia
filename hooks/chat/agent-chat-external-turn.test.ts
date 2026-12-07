@@ -24,7 +24,7 @@ jest.mock("@/lib/db/sessions", () => ({
   freezeImportedSession: jest.fn(async () => undefined),
   getSession: jest.fn(async () => undefined),
   touchSession: jest.fn(async () => undefined),
-  updateSession: jest.fn(async () => undefined),
+  updateEngineSession: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/execution/personal-visibility", () => ({
   preparePersonalHistory: jest.fn(async (_sid: string, msgs: unknown[]) => ({
@@ -173,7 +173,7 @@ it("refuses before dispatch when the local agent cannot be readied, naming the g
   expect(sessionExternalLane("chat")).toBe("codex")
 })
 
-it("A09: resumes the persisted native externalAgentSession on reload when in-memory runtime links are cold", async () => {
+it("A09: resumes the persisted native engine pointer on reload when in-memory runtime links are cold", async () => {
   ensureExternalAgentReady.mockResolvedValue({ ok: true })
   const canResume = jest.fn(async (_agentId: string, _sessionId: string) => true)
   getExternalAgentManagerMock.mockReturnValue({
@@ -219,9 +219,10 @@ it("A09: resumes the persisted native externalAgentSession on reload when in-mem
     } as unknown as typeof useChatStore,
     session: {
       id: "chat",
-      externalAgentSession: {
+      engineSession: {
+        engine: "external",
         agentId: "pi-local",
-        sessionId: "pi-native-persisted-42",
+        nativeId: "pi-native-persisted-42",
         personalVisibilityDigest: "vis-1",
       },
     } as unknown as ExternalAgentTurnContext["session"],

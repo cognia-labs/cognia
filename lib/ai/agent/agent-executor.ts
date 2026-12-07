@@ -605,7 +605,7 @@ async function runToolEnabledStandalone(
   ])
 
   // Persistent-session mode (Package D): reuse an existing ChatSession and do
-  // not delete it; resume continuity flows through its persisted sdkSessionId.
+  // not delete it; resume continuity flows through its `engineSession` pointer.
   const persistent = typeof config.sessionId === "string" && config.sessionId.length > 0
   const existingRow = persistent ? await sessionsDb.getSession(config.sessionId!) : undefined
   if (persistent && !existingRow) {
@@ -888,10 +888,17 @@ async function runToolEnabledStandalone(
     if (!result) {
       throw lastError instanceof Error ? lastError : new Error("executeAgent: no routing candidate")
     }
-    // Persist the SDK session id so the next send on this persistent session
-    // resumes the conversation (resolveSendOptions reads it as resumeSessionId).
+    // Point the persistent session at the answering rail's conversation so its
+    // next send resumes it (resolveSendOptions reads it as resumeSessionId).
     if (persistent && result.sdkSessionId) {
-      await sessionsDb.setSdkSessionId(session.id, result.sdkSessionId).catch(() => undefined)
+      const { sidecarEngineOfOptions } = await import("@/lib/chat/engine-session")
+      await sessionsDb
+        .recordSidecarConversation(
+          session.id,
+          sidecarEngineOfOptions(attemptOptions),
+          result.sdkSessionId
+        )
+        .catch(() => undefined)
     }
     // Surface usage (best-effort) for the caller's result and trace. The SDK
     // result carries it at `session_ended`.

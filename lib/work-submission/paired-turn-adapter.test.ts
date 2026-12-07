@@ -443,7 +443,9 @@ it.each(["member", undefined, "forged"])(
         personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
       },
     })
-    await getDb().sessions.update("session-1", { sdkSessionId: "owner-engine" })
+    await getDb().sessions.update("session-1", {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "owner-engine" },
+    })
     const result = await admitPairedChatTurn(
       request({
         pairedReader,
@@ -485,6 +487,7 @@ it.each(["member", undefined, "forged"])(
 it.each(["owner", "member"])(
   "keeps a %s engine when its digest is unchanged or nothing is withheld",
   async (pairedReader) => {
+    let digest: string | undefined
     if (pairedReader === "member") {
       await getDb().messages.put({
         id: "already-hidden",
@@ -498,11 +501,15 @@ it.each(["owner", "member"])(
       })
       const { preparePairedHistory } = await import("@/lib/execution/personal-visibility")
       const filtered = await preparePairedHistory(await getDb().messages.toArray(), pairedReader)
-      await getDb().sessions.update("session-1", {
-        runtimePersonalVisibilityDigest: filtered.visibilityDigest,
-      })
+      digest = filtered.visibilityDigest
     }
-    await getDb().sessions.update("session-1", { sdkSessionId: "retained" })
+    await getDb().sessions.update("session-1", {
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "retained",
+        ...(digest ? { personalVisibilityDigest: digest } : {}),
+      },
+    })
     const result = await admitPairedChatTurn(
       request({ pairedReader, options: { resumeSessionId: "retained" } }),
       deps()
@@ -513,8 +520,13 @@ it.each(["owner", "member"])(
 
 it("refuses an external route with changed private visibility before it can resume", async () => {
   await getDb().sessions.update("session-1", {
-    externalAgentSession: { sessionId: "external-owner", personalVisibilityDigest: "owner" },
-  } as never)
+    engineSession: {
+      engine: "external",
+      agentId: "agent",
+      nativeId: "external-owner",
+      personalVisibilityDigest: "owner",
+    },
+  })
   await getDb().messages.put({
     id: "external-private",
     sessionId: "session-1",

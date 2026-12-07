@@ -164,6 +164,13 @@ import type {
   Skill,
   TeamMember,
 } from "@cognia/agent-config-types"
+import {
+  isSidecarEngine,
+  sidecarForkFrom,
+  sidecarNativeId,
+  sidecarStorage,
+  withoutPendingFork,
+} from "@/lib/chat/engine-session"
 import type { AgentExecutionIdentity } from "@cognia/agent-config-types/agent-execution"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 import type { Project } from "@/types"
@@ -1600,7 +1607,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         squadId: undefined,
         // Old spawned asides may still carry an opaque parent SDK fork. The
         // controller supplies the gated rendered snapshot instead.
-        forkedFromSdkSessionId: undefined,
+        engineSession: withoutPendingFork(ctx.session.engineSession),
         ...(fallback
           ? {
               characterId: undefined,
@@ -5077,13 +5084,16 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // branch point described two different ways. Unreachable today, but the two
   // fields are set in one function and read in two places, so pin the
   // invariant here rather than rediscovering it from a token bill.
-  if (session?.branchSeed?.content && session.forkedFromSdkSessionId) {
+  const sidecarRail = isSidecarEngine(turnRuntime) ? turnRuntime : undefined
+  const resumeId = sidecarRail ? sidecarNativeId(session?.engineSession, sidecarRail) : undefined
+  const forkFromId = sidecarRail ? sidecarForkFrom(session?.engineSession, sidecarRail) : undefined
+  if (session?.branchSeed?.content && forkFromId) {
     loggers.chat.warn("branch-seed-and-fork-both-set", {
       sessionId: session.id,
       branchKind: session.branchSeed.kind,
     })
   }
-  if (session?.branchSeed?.content && !session.sdkSessionId && !session.forkedFromSdkSessionId) {
+  if (session?.branchSeed?.content && !resumeId && !forkFromId) {
     const label =
       session.branchSeed.kind === "summary"
         ? "Summary of the conversation this thread was branched from:"
@@ -5105,13 +5115,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // start a fresh SDK Query (e.g. after a sidecar restart or app reload). When
   // an in-flight session already has streaming input wired up, options are
   // ignored. Skip on team sub-sessions and when the session is being forked.
-  if (session?.forkedFromSdkSessionId) {
+  // Only the rail that owns the conversation resumes or forks it; another rail
+  // (or an external agent) starts fresh from the Dexie transcript.
+  if (forkFromId) {
     // Fork: tell the SDK to branch from the parent's session id rather than
-    // resume it. The sidecar dispatcher converts this to `forkSession: true`
-    // and passes the parent id via `resume` (see `anthropic.mjs:92-93`).
-    opts.forkFromSessionId = session.forkedFromSdkSessionId
-  } else if (session?.sdkSessionId) {
-    opts.resumeSessionId = session.sdkSessionId
+    // resume it. The sidecar converts this to `forkSession: true` and passes
+    // the parent id via `resume`.
+    opts.forkFromSessionId = forkFromId
+  } else if (resumeId) {
+    opts.resumeSessionId = resumeId
   }
 
   // Plugin `onBuildOptions` transform pipeline (ADR-0026 §4 §B), the final,
@@ -6040,8 +6052,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       const { claudeSdkRolloutOptions, sdkOptionsForStorage } =
         await import("@/lib/ai/agent/execution/claude-sdk-options")
       const storage =
-        session?.sdkSessionId || session?.forkedFromSdkSessionId
-          ? session.sdkSessionStorage
+        sidecarNativeId(session?.engineSession, "claude-agent-sdk") ||
+        sidecarForkFrom(session?.engineSession, "claude-agent-sdk")
+          ? sidecarStorage(session?.engineSession)
           : undefined
       const flags = getAgentExecutionFlags()
       // A resumed session keeps its recorded backend even if rollout defaults change.

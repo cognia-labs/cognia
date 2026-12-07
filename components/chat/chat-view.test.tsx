@@ -373,7 +373,7 @@ describe("ChatPane shared blocking capabilities", () => {
         {...props}
         activeSession={{
           ...mockSession,
-          externalAgentSession: { agentId: "agent", sessionId: "native-session" },
+          engineSession: { engine: "external", agentId: "agent", nativeId: "native-session" },
         }}
       />
     )

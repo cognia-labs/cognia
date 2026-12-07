@@ -27,6 +27,7 @@ import { toast } from "sonner"
 
 import { isTauri } from "@/lib/tauri"
 import { getSidecarStatus, restartSidecar } from "@/lib/native/local-runtime"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { useChatStore } from "@/stores/chat"
 import { getSession, listSessions, updateSession } from "@/lib/db/sessions"
 import { countExposedConversations } from "@/components/settings/agent-runtime/sdk-bound-conversations"
@@ -124,7 +125,7 @@ export function SidecarTab() {
       try {
         const s = await getSession(activeSessionId)
         if (!cancelled) {
-          setSdkSessionId(s?.sdkSessionId ?? null)
+          setSdkSessionId(sidecarNativeId(s?.engineSession) ?? null)
           if (extensionRevision.current === revision) {
             setSavedExtensions({ sessionId: activeSessionId, refs: s?.runtimeExtensions ?? [] })
           }

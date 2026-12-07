@@ -33,7 +33,7 @@ export const SESSION_LIST_FIELDS = [
   "model",
   "providerOverride",
   "externalAgentModels",
-  "externalAgentSession",
+  "engineSession",
   "collaboration",
   "codexHandoff",
   "workingDir",

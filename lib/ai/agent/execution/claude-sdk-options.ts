@@ -5,6 +5,7 @@ import {
   type ClaudeAgentSdkOptionsV1,
   type ClaudeCodeRuntimePreferences,
 } from "@cognia/agent-config-types/claude-agent-sdk-options"
+import type { EngineSessionStorage } from "@cognia/agent-config-types"
 
 /** Resolve saved requests after the unattended profile and runtime have been selected. */
 export function claudeCodeRuntimeOptions(
@@ -100,13 +101,10 @@ export async function sdkSessionApiOptions(input: {
   }
 }
 
-export type SdkSessionStorage = NonNullable<
-  import("@cognia/agent-config-types").ChatSession["sdkSessionStorage"]
->
-
+/** Where the Claude Agent SDK keeps the conversation a send creates or resumes. */
 export function sdkSessionStorageFromOptions(
   options: import("@cognia/agent-config-types").SendOptions
-): SdkSessionStorage {
+): EngineSessionStorage {
   const store = options.claudeAgentSdk?.sessionStore
   return store
     ? {
@@ -117,7 +115,7 @@ export function sdkSessionStorageFromOptions(
 }
 
 export function sdkOptionsForStorage(
-  storage: SdkSessionStorage,
+  storage: EngineSessionStorage,
   current?: ClaudeAgentSdkOptionsV1
 ): ClaudeAgentSdkOptionsV1 {
   const next: ClaudeAgentSdkOptionsV1 = { ...current, version: 1 }

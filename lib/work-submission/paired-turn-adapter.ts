@@ -38,6 +38,7 @@
  */
 
 import type { UIMessage } from "ai"
+import { externalLinks, sidecarNativeId, withLinkVisibilityDigest } from "@/lib/chat/engine-session"
 import type { ChatSession, SendContent, SendOptions } from "@cognia/agent-config-types"
 
 import {
@@ -85,9 +86,7 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
         ChatSession,
         | "id"
         | "handoffLock"
-        | "sdkSessionId"
-        | "externalAgentSession"
-        | "externalAgentGatewaySessions"
+        | "engineSession"
         | "activeBranchByGroup"
         | "projectThread"
         | "projectId"
@@ -308,15 +307,12 @@ export async function admitPairedChatTurn(
     ]) {
       delete (options as Record<string, unknown>)[key]
     }
-    const externalRoute = [
-      session.externalAgentSession,
-      ...(session.externalAgentGatewaySessions ?? []),
-    ].find(
-      (link) => options.resumeSessionId !== undefined && link?.sessionId === options.resumeSessionId
+    const externalRoute = externalLinks(session.engineSession).find(
+      (link) => options.resumeSessionId !== undefined && link.nativeId === options.resumeSessionId
     )
     if (payload.pairedReader !== "owner") {
       // A client cannot borrow an unrelated opaque engine's retained memory.
-      if (options.resumeSessionId !== session.sdkSessionId && !externalRoute)
+      if (options.resumeSessionId !== sidecarNativeId(session.engineSession) && !externalRoute)
         options.resumeSessionId = undefined
       options.forkFromSessionId = undefined
     }
@@ -345,21 +341,17 @@ export async function admitPairedChatTurn(
           // route reconstruction. It cannot safely rebuild this opaque engine.
           throw new Error("personal_visibility_changed")
         }
-        const current = await getDb().sessions.get(sessionId)
-        if (!current) throw new Error("session_not_found")
-        const stamp = <T extends { sessionId: string; personalVisibilityDigest?: string }>(
-          link: T
-        ): T =>
-          link.sessionId === externalRoute.sessionId
-            ? { ...link, personalVisibilityDigest: history.visibilityDigest }
-            : link
-        await getDb().sessions.update(sessionId, {
-          ...(current.externalAgentSession
-            ? { externalAgentSession: stamp(current.externalAgentSession) }
-            : {}),
-          ...(current.externalAgentGatewaySessions
-            ? { externalAgentGatewaySessions: current.externalAgentGatewaySessions.map(stamp) }
-            : {}),
+        const db = getDb()
+        await db.transaction("rw", db.sessions, async () => {
+          const current = await db.sessions.get(sessionId)
+          if (!current) throw new Error("session_not_found")
+          await db.sessions.update(sessionId, {
+            engineSession: withLinkVisibilityDigest(
+              current.engineSession,
+              externalRoute.nativeId,
+              history.visibilityDigest
+            ),
+          })
         })
         return {
           ...options,

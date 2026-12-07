@@ -105,13 +105,16 @@ describe("atomic aside ownership", () => {
     await entered.promise
     try {
       await promoteResourceWorkbenchSession(id)
-      await getDb().sessions.update(id, { model: "chosen", sdkSessionId: "sdk" })
+      await getDb().sessions.update(id, {
+        model: "chosen",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+      })
       resume.release()
       expect((await delayed).id).toBe(`${id}#primary:1`)
       expect(await getDb().sessions.get(id)).toMatchObject({
         kind: "direct",
         model: "chosen",
-        sdkSessionId: "sdk",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
       })
     } finally {
       resume.release()
@@ -151,14 +154,17 @@ describe("atomic aside ownership", () => {
     await entered.promise
     try {
       const winner = await ensureResourceWorkbenchSession(binding, "Winner", repository)
-      await getDb().sessions.update(winner.id, { sdkSessionId: "sdk", model: "chosen" })
+      await getDb().sessions.update(winner.id, {
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+        model: "chosen",
+      })
       await persistMessages(winner.id, [uiMsg("kept", "Keep me")])
       await promoteResourceWorkbenchSession(winner.id)
       resume.release()
       expect((await delayed).id).toBe(`${winner.id}#primary:1`)
       expect(await getDb().sessions.get(winner.id)).toMatchObject({
         kind: "direct",
-        sdkSessionId: "sdk",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
         model: "chosen",
         title: "Winner",
       })
@@ -335,11 +341,13 @@ describe("retiring inherited parent context", () => {
     await getDb().sessions.update(id, {
       model: "chosen-model",
       asideWriteAccess: true,
-      sdkSessionId: "old-sdk",
-      forkedFromSdkSessionId: "parent-sdk",
-      sdkSessionStorage: { backend: "filesystem" },
-      externalAgentSession: { agentId: "agent", sessionId: "old-external" },
-      externalAgentGatewaySessions: [{ agentId: "agent", sessionId: "old-gateway" }],
+      engineSession: {
+        engine: "external",
+        agentId: "agent",
+        nativeId: "old-external",
+        retained: [{ agentId: "agent", nativeId: "old-gateway" }],
+        generation: "g1",
+      },
       branchSeed: { kind: "transcript", content: "Old inherited parent seed" },
       asideContextCursor: { sdkSessionId: "old-sdk", parentMessageId: "p1", tailFingerprint: "h" },
       asidePinnedParentMessageIds: ["p1"],
@@ -350,16 +358,9 @@ describe("retiring inherited parent context", () => {
     const row = await getDb().sessions.get(id)
     expect(row).toMatchObject({ model: "chosen-model", asideWriteAccess: true })
     expect(row?.asideParentClearedAt).toBeGreaterThan(row?.lastMessageAt ?? 0)
-    for (const field of [
-      "sdkSessionId",
-      "forkedFromSdkSessionId",
-      "sdkSessionStorage",
-      "externalAgentSession",
-      "externalAgentGatewaySessions",
-      "branchSeed",
-      "asideContextCursor",
-      "asidePinnedParentMessageIds",
-    ])
+    // The transcript fence survives; every native link is forgotten.
+    expect(row?.engineSession).toEqual({ generation: "g1" })
+    for (const field of ["branchSeed", "asideContextCursor", "asidePinnedParentMessageIds"])
       expect(row).not.toHaveProperty(field)
     expect(await listMessages(id)).toEqual(before)
     await advanceResourceAsideContextCursor(id, {
@@ -372,42 +373,52 @@ describe("retiring inherited parent context", () => {
 
   it("keeps the cursor and links when runtime retirement fails", async () => {
     const id = await seedPrimary()
-    await getDb().sessions.update(id, { sdkSessionId: "still-live" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "still-live" },
+    })
     jest.mocked(invalidateTranscriptRuntime).mockRejectedValueOnce(new Error("close failed"))
     await expect(retireAsideParentContext(id)).rejects.toThrow("close failed")
-    expect(await getDb().sessions.get(id)).toMatchObject({ sdkSessionId: "still-live" })
+    expect((await getDb().sessions.get(id))?.engineSession?.nativeId).toBe("still-live")
     expect((await getDb().sessions.get(id))?.asideParentClearedAt).toBeUndefined()
   })
 
   it("rejects late external-session writes after parent retirement, then accepts a fresh turn", async () => {
     const id = await seedPrimary()
-    const links = { externalAgentSession: { agentId: "agent", sessionId: "old-external" } }
-    expect(await advanceResourceAsideExternalSession(id, links, {})).toBe(true)
+    const stale = { agentId: "agent", nativeId: "old-external" }
+    const unfenced = { generation: undefined, asideParentClearedAt: undefined }
+    expect(await advanceResourceAsideExternalSession(id, stale, [], unfenced)).toBe(true)
     await retireAsideParentContext(id)
-    expect(await advanceResourceAsideExternalSession(id, links, {})).toBe(false)
-    expect((await getDb().sessions.get(id))?.externalAgentSession).toBeUndefined()
+    expect(await advanceResourceAsideExternalSession(id, stale, [], unfenced)).toBe(false)
+    expect((await getDb().sessions.get(id))?.engineSession?.nativeId).toBeUndefined()
     const current = (await getDb().sessions.get(id))!
     expect(
       await advanceResourceAsideExternalSession(
         id,
+        { agentId: "agent", nativeId: "fresh-external" },
+        [],
         {
-          externalAgentSession: { agentId: "agent", sessionId: "fresh-external" },
-        },
-        current
+          generation: current.engineSession?.generation,
+          asideParentClearedAt: current.asideParentClearedAt,
+        }
       )
     ).toBe(true)
-    expect((await getDb().sessions.get(id))?.externalAgentSession?.sessionId).toBe("fresh-external")
+    expect((await getDb().sessions.get(id))?.engineSession).toMatchObject({
+      engine: "external",
+      nativeId: "fresh-external",
+    })
   })
 
   it("does not retire new provider history when recovering a completed or older clear", async () => {
     const id = await seedPrimary()
     await retireAsideParentContext(id, getDb(), 100)
-    await getDb().sessions.update(id, { sdkSessionId: "fresh-sdk" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "fresh-sdk" },
+    })
     jest.mocked(invalidateTranscriptRuntime).mockClear()
     await retireAsideParentContext(id, getDb(), 100)
     await retireAsideParentContext(id, getDb(), 99)
     expect(invalidateTranscriptRuntime).not.toHaveBeenCalled()
-    expect((await getDb().sessions.get(id))?.sdkSessionId).toBe("fresh-sdk")
+    expect((await getDb().sessions.get(id))?.engineSession?.nativeId).toBe("fresh-sdk")
   })
 })
 
@@ -443,14 +454,17 @@ describe("clearResourceWorkbenchSession", () => {
       asideWriteAccess: true,
       branchSeed: { kind: "transcript", content: "Old context" },
       spawnedTask: { mode: "inherit", pendingPrompt: "Old task" },
-      sdkSessionId: "sdk",
-      forkedFromSdkSessionId: "parent-sdk",
-      sdkSessionStorage: { backend: "filesystem" },
-      externalAgentSession: { agentId: "agent", sessionId: "native-old" },
-      externalAgentGatewaySessions: [{ agentId: "agent", sessionId: "native-old" }],
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "sdk",
+        forkFrom: "parent-sdk",
+        storage: { backend: "filesystem" },
+        retained: [{ agentId: "agent", nativeId: "cognia-gateway:task:native-old" }],
+        generation: "old-mutation",
+        invalidated: "old-mutation",
+      },
       asideContextCursor: { sdkSessionId: "sdk", parentMessageId: "m1", tailFingerprint: "hash" },
       asidePinnedParentMessageIds: ["m1"],
-      runtimeTranscriptInvalidated: "old-mutation",
       workingSet: emptyWorkingSet(),
     } as Partial<ChatSession>)
     await clearResourceWorkbenchSession(id)
@@ -463,18 +477,14 @@ describe("clearResourceWorkbenchSession", () => {
     for (const field of [
       "branchSeed",
       "spawnedTask",
-      "sdkSessionId",
-      "forkedFromSdkSessionId",
-      "sdkSessionStorage",
-      "externalAgentSession",
-      "externalAgentGatewaySessions",
       "asideContextCursor",
-      "runtimeTranscriptInvalidated",
       "asidePinnedParentMessageIds",
       "workingSet",
     ]) {
       expect(row).not.toHaveProperty(field)
     }
+    // Every conversation and retained task is forgotten; only the fence stays.
+    expect(row?.engineSession).toEqual({ generation: "old-mutation" })
   })
 
   it("refuses to clear if the provider runtime cannot be stopped", async () => {
@@ -487,7 +497,9 @@ describe("clearResourceWorkbenchSession", () => {
 
   it("drops the messages, keeps the aside, and unlinks the SDK conversation", async () => {
     const id = await seedPrimary()
-    await getDb().sessions.update(id, { sdkSessionId: "sdk-1" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1" },
+    })
     await persistMessages(id, [uiMsg("m1", "hello")])
 
     await clearResourceWorkbenchSession(id)
@@ -498,7 +510,7 @@ describe("clearResourceWorkbenchSession", () => {
     expect(row).toBeDefined()
     // The provider still holds the turns we deleted; resuming would reintroduce
     // exactly the context the user asked to be rid of.
-    expect(row?.sdkSessionId).toBeUndefined()
+    expect(row?.engineSession?.nativeId).toBeUndefined()
   })
 })
 
@@ -578,25 +590,33 @@ describe("advanceResourceAsideContextCursor", () => {
 
   it("records a cursor for the same live session-bound aside SDK history", async () => {
     const id = await seedPrimary()
-    await getDb().sessions.update(id, { sdkSessionId: "sdk" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+    })
     await advanceResourceAsideContextCursor(id, cursor)
     expect((await getDb().sessions.get(id))?.asideContextCursor).toEqual(cursor)
   })
 
   it("does not reintroduce a cursor after clear or SDK replacement", async () => {
     const id = await seedPrimary()
-    await getDb().sessions.update(id, { sdkSessionId: "sdk" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+    })
     await clearResourceWorkbenchSession(id)
     await advanceResourceAsideContextCursor(id, cursor)
     expect((await getDb().sessions.get(id))?.asideContextCursor).toBeUndefined()
-    await getDb().sessions.update(id, { sdkSessionId: "replacement" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "replacement" },
+    })
     await advanceResourceAsideContextCursor(id, cursor)
     expect((await getDb().sessions.get(id))?.asideContextCursor).toBeUndefined()
   })
 
   it("does not restore aside state after promotion or for another resource kind", async () => {
     const id = await seedPrimary()
-    await getDb().sessions.update(id, { sdkSessionId: "sdk" })
+    await getDb().sessions.update(id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+    })
     await promoteResourceWorkbenchSession(id)
     await advanceResourceAsideContextCursor(id, cursor)
     expect((await getDb().sessions.get(id))?.asideContextCursor).toBeUndefined()
@@ -604,7 +624,9 @@ describe("advanceResourceAsideContextCursor", () => {
       { kind: "artifact", artifactId: "a" },
       "Artifact"
     )
-    await getDb().sessions.update(artifact.id, { sdkSessionId: "sdk" })
+    await getDb().sessions.update(artifact.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+    })
     await advanceResourceAsideContextCursor(artifact.id, cursor)
     expect((await getDb().sessions.get(artifact.id))?.asideContextCursor).toBeUndefined()
   })
