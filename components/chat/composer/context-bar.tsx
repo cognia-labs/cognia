@@ -60,6 +60,7 @@ import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request
 import { listProjectEnvironments } from "@/lib/db/project-environments"
 import { gitBranches, gitCheckoutBranch, gitRefs } from "@/lib/git/commands"
 import { primaryRootOf } from "@/lib/workspace/roots"
+import { useLocalCheckoutPeers } from "@/hooks/chat/use-local-checkout-peers"
 import {
   listNotifyConversations,
   useImNotifyStore,
@@ -97,6 +98,8 @@ interface ContextBarModel {
   conversations: NotifyConversation[]
   /** Enabled ProjectEnvironment definitions of the active workspace. */
   environments: ProjectEnvironment[]
+  /** Conversations with a turn running directly in the selected checkout. */
+  localPeers: number
 }
 
 function useContextBarData(
@@ -191,7 +194,17 @@ function useContextBarData(
       .catch(() => undefined)
   }
 
-  return { localBranches, currentBranch, checkoutBranch, refs, conversations, environments }
+  const localPeers = useLocalCheckoutPeers(selectedRootPath)
+
+  return {
+    localBranches,
+    currentBranch,
+    checkoutBranch,
+    refs,
+    conversations,
+    environments,
+    localPeers,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +461,11 @@ function WorktreeControl(props: ControlProps) {
       : mode === "auto"
         ? tExec("worktreeAuto")
         : draft.trim() || tExec("worktreeManual")
+  // Another agent already editing this checkout: a worktree keeps the two apart.
+  const sharedCheckout =
+    mode === "off" && model.localPeers > 0
+      ? tExec("worktreeSharedCheckout", { count: model.localPeers })
+      : null
 
   return (
     <Popover>
@@ -464,6 +482,16 @@ function WorktreeControl(props: ControlProps) {
         >
           <GitBranchIcon aria-hidden className="size-3.5 shrink-0" />
           <span className="truncate">{triggerLabel}</span>
+          {sharedCheckout ? (
+            <>
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                data-testid="ctxbar-worktree-shared"
+              />
+              <span className="sr-only">{sharedCheckout}</span>
+            </>
+          ) : null}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72" data-testid="ctxbar-worktree-panel">
@@ -498,6 +526,14 @@ function WorktreeControl(props: ControlProps) {
             )
           })}
         </div>
+        {sharedCheckout ? (
+          <p
+            className="mt-2 border-t px-1 pt-2 text-[11px] text-amber-700 dark:text-amber-400"
+            data-testid="ctxbar-worktree-shared-hint"
+          >
+            {sharedCheckout}
+          </p>
+        ) : null}
         {mode === "manual" ? (
           <div className="mt-2 flex flex-col gap-1 border-t pt-2">
             <Input

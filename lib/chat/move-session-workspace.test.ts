@@ -37,6 +37,13 @@ describe("planSessionMove", () => {
     expect(plan.executionContext.location).toBe("local")
   })
 
+  it("runs in the destination's checkout when it states no default", () => {
+    const { defaultExecutionLocation: _none, ...silent } = target
+    const plan = planSessionMove({ ...base, target: silent as Project })
+    if (!plan.ok) throw new Error("expected a plan")
+    expect(plan.executionContext.location).toBe("local")
+  })
+
   it("refuses while a turn is in flight", () => {
     // The running turn holds a bundle turn lease against the old workspace;
     // re-pointing underneath it settles its patches into a directory nobody is

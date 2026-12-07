@@ -1446,7 +1446,8 @@
       "worktreeNamePlaceholder": "e.g. feat/login",
       "worktreeNameTaken": "A branch with this name already exists",
       "worktreeOff": "Off",
-      "worktreeOffHint": "Run directly in the checkout"
+      "worktreeOffHint": "Run directly in the checkout",
+      "worktreeSharedCheckout": "{count, plural, one {# other conversation is} other {# other conversations are}} running in this checkout. A worktree keeps this one's changes apart."
     },
     "greeting": {
       "afternoon": "Good afternoon",

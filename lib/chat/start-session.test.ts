@@ -22,6 +22,7 @@ jest.mock("@/lib/plugin/messaging/message-bus", () => ({
 // export on it. `mock`-prefixed so the hoisted factory may close over it.
 const mockLoadDeclaredWorkspace = jest.fn(async () => null as unknown)
 jest.mock("@/lib/workspace/repo-declared", () => ({
+  ...jest.requireActual("@/lib/workspace/repo-declared"),
   loadDeclaredWorkspace: (...args: unknown[]) => mockLoadDeclaredWorkspace(...(args as [])),
 }))
 
@@ -384,10 +385,11 @@ describe("startNewSession", () => {
 
     const session = await startNewSession()
 
+    // Nothing chose a worktree, so the conversation runs in the checkout.
     expect(session.executionContext).toEqual(
       expect.objectContaining({
-        location: "managedWorktree",
-        execution: expect.objectContaining({ mode: "managed" }),
+        location: "local",
+        execution: expect.objectContaining({ mode: "local" }),
         workspaceBinding: { kind: "project", projectId: "p_quick" },
         projectRoot: "/repo",
         environmentId: "env-1",
@@ -717,12 +719,12 @@ describe("startNewSession", () => {
       expect(session.executionContext).toMatchObject({ location: "managedWorktree" })
     })
 
-    it("keeps the hardcoded default when nothing is declared", async () => {
+    it("runs in the checkout when nothing is declared", async () => {
       mountProject()
       declares(null)
 
       const session = await startNewSession()
-      expect(session.executionContext).toMatchObject({ location: "managedWorktree" })
+      expect(session.executionContext).toMatchObject({ location: "local" })
     })
 
     it("does not take the turn down when the declaration cannot be read", async () => {

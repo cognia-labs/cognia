@@ -9836,7 +9836,8 @@
         "worktreeNamePlaceholder": "如 feat/login",
         "worktreeNameTaken": "同名分支已存在",
         "worktreeOff": "关闭",
-        "worktreeOffHint": "直接在仓库目录中运行"
+        "worktreeOffHint": "直接在仓库目录中运行",
+        "worktreeSharedCheckout": "已有 {count} 个其他对话正在这个仓库目录中运行。使用工作树可以把这次的改动分开。"
       },
       "greeting": {
         "afternoon": "下午好",

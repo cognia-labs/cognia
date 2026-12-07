@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 
 jest.mock("@/lib/db/projects", () => ({
   getAllProjects: jest.fn(async () => []),
@@ -12,6 +12,11 @@ jest.mock("@/lib/db/projects", () => ({
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => ({ dispatchProjectSwitch: jest.fn() }),
 }))
+const mockLoadDeclaredWorkspace = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
+jest.mock("@/lib/workspace/repo-declared", () => ({
+  ...jest.requireActual("@/lib/workspace/repo-declared"),
+  loadDeclaredWorkspace: (...args: unknown[]) => mockLoadDeclaredWorkspace(...args),
+}))
 
 import { useNewChatExecution } from "./use-new-chat-execution"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -22,18 +27,61 @@ function seed(projects: unknown[], activeProjectId: string | null) {
   })
 }
 
-beforeEach(() => seed([], null))
+beforeEach(() => {
+  seed([], null)
+  mockLoadDeclaredWorkspace.mockReset()
+  mockLoadDeclaredWorkspace.mockResolvedValue(null)
+})
 
 describe("useNewChatExecution", () => {
-  it("falls back to an isolated worktree when the workspace states no preference", () => {
+  it("starts in the checkout when neither the workspace nor its repository says", async () => {
     seed([{ id: "p1", name: "A", roots: [{ id: "r", path: "/repo", isPrimary: true }] }], "p1")
     const { result } = renderHook(() => useNewChatExecution())
 
+    await waitFor(() => expect(mockLoadDeclaredWorkspace).toHaveBeenCalled())
     expect(result.current.value).toEqual({
-      location: "managedWorktree",
+      location: "local",
       base: { kind: "workingState" },
     })
     expect(result.current.rootDir).toBe("/repo")
+    expect(mockLoadDeclaredWorkspace).toHaveBeenCalledWith(
+      { roots: [{ id: "r", path: "/repo", isPrimary: true }] },
+      { configRoot: "/repo" }
+    )
+  })
+
+  it("takes the location and base the repository declares", async () => {
+    mockLoadDeclaredWorkspace.mockResolvedValue({
+      executionLocation: "managedWorktree",
+      base: { kind: "remoteDefault" },
+    })
+    seed([{ id: "p1", name: "A", roots: [{ id: "r", path: "/repo", isPrimary: true }] }], "p1")
+    const { result } = renderHook(() => useNewChatExecution())
+
+    await waitFor(() => expect(result.current.value.location).toBe("managedWorktree"))
+    expect(result.current.value.base).toEqual({ kind: "remoteDefault" })
+  })
+
+  it("lets the workspace's remembered choice outrank the declared location", async () => {
+    mockLoadDeclaredWorkspace.mockResolvedValue({
+      executionLocation: "managedWorktree",
+      base: { kind: "remoteDefault" },
+    })
+    seed(
+      [
+        {
+          id: "p1",
+          name: "A",
+          roots: [{ id: "r", path: "/repo", isPrimary: true }],
+          defaultExecutionLocation: "local",
+        },
+      ],
+      "p1"
+    )
+    const { result } = renderHook(() => useNewChatExecution())
+
+    await waitFor(() => expect(result.current.value.base).toEqual({ kind: "remoteDefault" }))
+    expect(result.current.value.location).toBe("local")
   })
 
   it("honours the workspace's own default", () => {
@@ -65,9 +113,9 @@ describe("useNewChatExecution", () => {
     )
     const { result, rerender } = renderHook(() => useNewChatExecution())
 
-    act(() => result.current.setValue({ location: "local", base: { kind: "localHead" } }))
+    act(() => result.current.setValue({ location: "managedWorktree", base: { kind: "localHead" } }))
     rerender()
-    expect(result.current.value.location).toBe("local")
+    expect(result.current.value.location).toBe("managedWorktree")
 
     seed(
       [
@@ -77,7 +125,8 @@ describe("useNewChatExecution", () => {
       "p2"
     )
     rerender()
-    expect(result.current.value.location).toBe("managedWorktree")
+    expect(result.current.value.location).toBe("local")
+    expect(result.current.value.base).toEqual({ kind: "workingState" })
     expect(result.current.rootDir).toBe("/b")
   })
 
@@ -93,9 +142,10 @@ describe("useNewChatExecution", () => {
   it("ignores a write with no active workspace rather than stranding it", () => {
     const { result, rerender } = renderHook(() => useNewChatExecution())
 
-    act(() => result.current.setValue({ location: "local", base: { kind: "localHead" } }))
+    act(() => result.current.setValue({ location: "managedWorktree", base: { kind: "localHead" } }))
     rerender()
 
-    expect(result.current.value.location).toBe("managedWorktree")
+    expect(result.current.value.location).toBe("local")
+    expect(mockLoadDeclaredWorkspace).not.toHaveBeenCalled()
   })
 })

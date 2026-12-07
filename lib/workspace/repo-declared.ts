@@ -78,6 +78,15 @@ export interface DeclaredWorkspace {
 }
 
 /**
+ * Where a new conversation runs when neither its workspace (the remembered
+ * choice) nor the repository's approved declaration says (ADR-0268 P2): the
+ * checkout itself, as a terminal agent does. A worktree is one choice away in
+ * the new-chat picker, which warns when other threads are already running in
+ * the same checkout.
+ */
+export const DEFAULT_EXECUTION_LOCATION: SessionExecutionLocation = "local"
+
+/**
  * `worktree` in the file, `managedWorktree` in the execution context.
  *
  * Two names for one thing is a translation, not a synonym: the file describes

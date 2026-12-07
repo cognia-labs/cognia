@@ -55,6 +55,16 @@ jest.mock("@/lib/db/adapter-instances", () => ({
   listAdapterInstances: () => listAdapterInstances(),
 }))
 
+// Which conversations count as running in the checkout is the hook's suite.
+let mockLocalPeers = 0
+const mockPeersRoots: (string | undefined)[] = []
+jest.mock("@/hooks/chat/use-local-checkout-peers", () => ({
+  useLocalCheckoutPeers: (root: string | undefined) => {
+    mockPeersRoots.push(root)
+    return mockLocalPeers
+  },
+}))
+
 const EXEC: NewChatExecutionSelection = {
   location: "managedWorktree",
   base: { kind: "workingState" },
@@ -115,6 +125,8 @@ const env = (id: string, name: string) =>
 beforeEach(() => {
   localStorage.clear()
   jest.clearAllMocks()
+  mockLocalPeers = 0
+  mockPeersRoots.length = 0
   gitBranches.mockResolvedValue([branch("main", true), branch("dev")])
   gitRefs.mockResolvedValue([
     { name: "v1.0", kind: "tag" },
@@ -256,6 +268,28 @@ describe("ContextBar", () => {
     fireEvent.click(screen.getByTestId("ctxbar-repo"))
     const panel = await screen.findByTestId("ctxbar-repo-panel")
     expect(within(panel).getByText("dev")).toBeInTheDocument()
+  })
+
+  it("warns, with worktree off, that other conversations run in the same checkout", async () => {
+    mockLocalPeers = 2
+    await renderBar({ initial: { location: "local", base: { kind: "workingState" } } })
+    const trigger = screen.getByTestId("ctxbar-worktree")
+    expect(within(trigger).getByTestId("ctxbar-worktree-shared")).toBeInTheDocument()
+    expect(trigger).toHaveTextContent("2 other conversations are running in this checkout")
+    fireEvent.click(trigger)
+    expect(await screen.findByTestId("ctxbar-worktree-shared-hint")).toHaveTextContent(
+      "A worktree keeps this one's changes apart."
+    )
+    expect(mockPeersRoots).toContain("/repo")
+  })
+
+  it("says nothing about the checkout once the conversation gets a worktree", async () => {
+    mockLocalPeers = 2
+    await renderBar()
+    expect(screen.queryByTestId("ctxbar-worktree-shared")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("ctxbar-worktree"))
+    await screen.findByTestId("ctxbar-worktree-panel")
+    expect(screen.queryByTestId("ctxbar-worktree-shared-hint")).not.toBeInTheDocument()
   })
 
   it("worktree auto clears any manual name", async () => {

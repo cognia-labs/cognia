@@ -1,8 +1,10 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 
+import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
+import type { SessionExecutionLocation, SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 
@@ -34,11 +36,46 @@ export interface NewChatExecution {
  * workspaces must not carry a choice made about a different repository into it,
  * and the per-workspace `defaultExecutionLocation` is the right answer again
  * the moment the override no longer applies.
+ *
+ * Without an override the picker starts where the conversation would run if
+ * the user said nothing, in `startNewSession`'s order: the workspace's
+ * remembered choice, then the location the repository's approved
+ * `.cognia/workspace.json` declares, then the checkout itself; the base is the
+ * declared one, else the working state.
  */
 export function useNewChatExecution(): NewChatExecution {
   const activeProject = useProjectStore((s) =>
     s.projects.find((project) => project.id === s.activeProjectId)
   )
+  const projectId = activeProject?.id
+  const roots = activeProject?.roots
+  const rootDir = activeProject ? primaryRootOf(activeProject)?.path : undefined
+  const remembered = activeProject?.defaultExecutionLocation
+  // A rootless workspace has no repository to declare anything.
+  const [declared, setDeclared] = useState<{
+    projectId: string
+    location: SessionExecutionLocation | undefined
+    base: SessionWorkspaceBaseSpec | undefined
+  } | null>(null)
+  useEffect(() => {
+    if (!projectId || !roots || !rootDir) return
+    let alive = true
+    void loadDeclaredWorkspace({ roots }, { configRoot: rootDir }).then(
+      (declaration) => {
+        if (alive)
+          setDeclared({
+            projectId,
+            location: declaration?.executionLocation,
+            base: declaration?.base,
+          })
+      },
+      () => undefined
+    )
+    return () => {
+      alive = false
+    }
+  }, [projectId, roots, rootDir])
+  const declaration = declared?.projectId === projectId ? declared : null
   const [override, setOverride] = useState<{
     projectId: string
     value: NewChatExecutionSelection
@@ -49,10 +86,10 @@ export function useNewChatExecution(): NewChatExecution {
       activeProject && override?.projectId === activeProject.id
         ? override.value
         : {
-            location: activeProject?.defaultExecutionLocation ?? "managedWorktree",
-            base: { kind: "workingState" },
+            location: remembered ?? declaration?.location ?? DEFAULT_EXECUTION_LOCATION,
+            base: declaration?.base ?? { kind: "workingState" },
           },
-    [activeProject, override]
+    [activeProject, override, remembered, declaration]
   )
 
   const setValue = useCallback(
@@ -65,6 +102,6 @@ export function useNewChatExecution(): NewChatExecution {
   return {
     value,
     setValue,
-    rootDir: activeProject ? primaryRootOf(activeProject)?.path : undefined,
+    rootDir,
   }
 }

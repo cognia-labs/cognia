@@ -29,7 +29,7 @@ import {
   ensureDefaultWorkspace,
 } from "@/lib/workspace/ensure-default-workspace"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import { loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
+import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { useSettingsStore } from "@/stores/settings"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import {
@@ -298,7 +298,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
               executionLocation ??
               project.defaultExecutionLocation ??
               declared?.executionLocation ??
-              "managedWorktree",
+              DEFAULT_EXECUTION_LOCATION,
             isGitRepository: false,
             base: executionBase ?? declared?.base,
             worktreeName,

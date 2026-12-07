@@ -24,6 +24,7 @@ import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 import type { SessionExecutionContext } from "@/types/execution-context"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import { DEFAULT_EXECUTION_LOCATION } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
 export type MoveSessionRefusal =
@@ -80,7 +81,7 @@ export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
     // A rootless destination has no directory for "local" to mean, so it takes
     // the managed contract regardless of the project's stated default.
     requestedLocation: root
-      ? (target.defaultExecutionLocation ?? "managedWorktree")
+      ? (target.defaultExecutionLocation ?? DEFAULT_EXECUTION_LOCATION)
       : "managedWorktree",
     isGitRepository: false,
     now,
