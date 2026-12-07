@@ -61,6 +61,7 @@ import {
   setSessionRanks,
   forkSessionFromParent,
   clearSessionSdkLink,
+  recordSidecarConversation,
 } from "./sessions"
 import { saveSettings } from "./settings"
 import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
@@ -2666,6 +2667,26 @@ describe("clearSessionSdkLink", () => {
     expect(after?.engineSession?.forkFrom).toBeUndefined()
     expect(after?.engineSession?.storage).toBeUndefined()
     expect(after?.title).toBe("bound")
+  })
+})
+
+describe("recordSidecarConversation", () => {
+  it("lists a conversation that began clean as rewindable, keeping the ones before it", async () => {
+    const s = await createSession({ title: "rewind" })
+    await updateSession(s.id, {
+      engineSession: { engine: "claude-agent-sdk", nativeId: "cc-1", rewindable: ["cc-1"] },
+    })
+    await recordSidecarConversation(s.id, "claude-agent-sdk", "cc-2", { rewindable: true })
+    expect((await getSession(s.id))?.engineSession).toMatchObject({
+      nativeId: "cc-2",
+      rewindable: ["cc-1", "cc-2"],
+    })
+    // A conversation built from a text hand-over is recorded but never listed.
+    await recordSidecarConversation(s.id, "claude-agent-sdk", "cc-3")
+    expect((await getSession(s.id))?.engineSession).toMatchObject({
+      nativeId: "cc-3",
+      rewindable: ["cc-1", "cc-2"],
+    })
   })
 })
 

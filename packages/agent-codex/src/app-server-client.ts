@@ -2530,6 +2530,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           success: status === "completed",
           stopReason: this.mapStopReason(status),
           tokenUsage: this.lastTokenUsage.get(sessionId),
+          nativeTurnId: turnId,
         })
         this.activeTurns.delete(sessionId)
         return

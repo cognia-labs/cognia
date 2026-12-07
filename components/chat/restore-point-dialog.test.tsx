@@ -36,8 +36,15 @@ jest.mock("@/lib/ai/agent/execution/feature-flags", () => ({
   subscribeToAgentExecutionFlags: () => () => undefined,
 }))
 
+/** The thread row's engine pointer, as the dialog's live query reads it. */
+const engine: { current: unknown } = { current: undefined }
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: () => engine.current,
+}))
+
 import { RestorePointDialog } from "./restore-point-dialog"
 import { makeSessionSlice, useChatStore } from "@/stores/chat"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 function seed() {
   useChatStore.setState({
@@ -85,6 +92,7 @@ async function planSettled() {
 
 beforeEach(() => {
   seed()
+  engine.current = undefined
   flags.checkpoint = false
   getTurnMock.mockReset().mockImplementation(async (_s: string, id: string) => turn(id))
   getPatchMock.mockReset().mockImplementation(async (runId: string) => ({
@@ -100,6 +108,88 @@ beforeEach(() => {
 })
 
 describe("RestorePointDialog", () => {
+  describe("what the thread's engine keeps of the turns before the message", () => {
+    function seedEntries(sessionId: string) {
+      useChatStore.setState({
+        sessions: {
+          s1: {
+            ...makeSessionSlice(),
+            messages: [
+              { id: "u1", role: "user", parts: [{ type: "text", text: "first" }] },
+              {
+                id: "a1",
+                role: "assistant",
+                parts: [{ type: "text", text: "did it" }],
+                metadata: { engineEntry: { sessionId, entryId: "e1" } },
+              },
+              { id: "u2", role: "user", parts: [{ type: "text", text: "second" }] },
+            ],
+          },
+        },
+      } as never)
+    }
+
+    it("says Claude Code continues its own conversation when every kept reply allows it", async () => {
+      seedEntries("cc-1")
+      engine.current = { engine: "claude-agent-sdk", nativeId: "cc-1", rewindable: ["cc-1"] }
+      render(<RestorePointDialog sessionId="s1" messageId="u2" open onOpenChange={jest.fn()} />)
+      expect(screen.getByTestId("restore-point-engine-history")).toHaveAttribute(
+        "data-rewind",
+        "native"
+      )
+      expect(screen.getByTestId("restore-point-engine-history")).toHaveTextContent(
+        "conversation.engineHistory.native"
+      )
+      await planSettled()
+    })
+
+    it("says the kept turns arrive as text when a kept reply's conversation cannot be cut", async () => {
+      seedEntries("cc-old")
+      engine.current = { engine: "claude-agent-sdk", nativeId: "cc-1", rewindable: ["cc-1"] }
+      render(<RestorePointDialog sessionId="s1" messageId="u2" open onOpenChange={jest.fn()} />)
+      expect(screen.getByTestId("restore-point-engine-history")).toHaveAttribute(
+        "data-rewind",
+        "transcript"
+      )
+      await planSettled()
+    })
+
+    it("labels an external agent without a native cut as a text hand-over", async () => {
+      seedEntries("thread-1")
+      useExternalAgentStore.setState({
+        agents: { pi: { id: "pi", protocol: "pi-rpc" } },
+      } as never)
+      engine.current = {
+        engine: "external",
+        agentId: "pi",
+        nativeId: "thread-1",
+        rewindable: ["thread-1"],
+      }
+      render(<RestorePointDialog sessionId="s1" messageId="u2" open onOpenChange={jest.fn()} />)
+      expect(screen.getByTestId("restore-point-engine-history")).toHaveAttribute(
+        "data-rewind",
+        "transcript"
+      )
+      await planSettled()
+    })
+
+    it("says Cognia's own loop is rebuilt from the saved messages", async () => {
+      engine.current = { engine: "ai-sdk", nativeId: "loop-1" }
+      render(<RestorePointDialog sessionId="s1" messageId="u2" open onOpenChange={jest.fn()} />)
+      expect(screen.getByTestId("restore-point-engine-history")).toHaveAttribute(
+        "data-rewind",
+        "rebuild"
+      )
+      await planSettled()
+    })
+
+    it("says nothing while the thread has no engine conversation", async () => {
+      render(<RestorePointDialog sessionId="s1" messageId="u2" open onOpenChange={jest.fn()} />)
+      expect(screen.queryByTestId("restore-point-engine-history")).not.toBeInTheDocument()
+      await planSettled()
+    })
+  })
+
   it("blocks missing history instead of treating it as no changes", async () => {
     getTurnMock.mockResolvedValue(undefined)
     render(<RestorePointDialog sessionId="s1" messageId="u1" open onOpenChange={jest.fn()} />)

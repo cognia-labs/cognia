@@ -387,3 +387,129 @@ describe("resolveHostThreadSystemPrompt (ADR-0268 §2)", () => {
     warn.mockRestore()
   })
 })
+
+describe("lossless rewind on Codex (ADR-0268 P2.5)", () => {
+  const keptPrompt: UIMessage = {
+    id: "user-0",
+    role: "user",
+    parts: [{ type: "text", text: "first" }],
+  }
+  const keptReply = {
+    id: "assistant-0",
+    role: "assistant",
+    parts: [{ type: "text", text: "before" }],
+    metadata: { engineEntry: { sessionId: "thread-1", entryId: "turn-a", agentId: "codex" } },
+  } as UIMessage
+
+  async function regenerate(manager: Record<string, unknown>) {
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    executeOnExternalAgentMock.mockReset()
+    const { listMessages } = jest.requireMock("@/lib/db/messages") as {
+      listMessages: jest.Mock
+    }
+    listMessages.mockResolvedValue([keptPrompt, keptReply, userRow])
+    const { updateEngineSession } = jest.requireMock("@/lib/db/sessions") as {
+      updateEngineSession: jest.Mock
+    }
+    updateEngineSession.mockClear()
+    getExternalAgentManagerMock.mockReturnValue({
+      getAgent: () => ({ config: { id: "codex", protocol: "codex-app-server" } }),
+      resolveConversationSessionId: () => undefined,
+      canResumeSession: jest.fn(async () => false),
+      getAgentCapabilityProfile: () => ({
+        effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+      }),
+      ...manager,
+    })
+    executeOnExternalAgentMock.mockImplementation(
+      async (_prompt: unknown, options: { onEvent?: (event: unknown) => void }) => {
+        options.onEvent?.({
+          type: "done",
+          sessionId: "thread-forked",
+          timestamp: new Date(),
+          success: true,
+          nativeTurnId: "turn-b",
+        })
+        return {
+          success: true,
+          sessionId: "thread-forked",
+          finalResponse: "again",
+          messages: [],
+          steps: [],
+          toolCalls: [],
+          duration: 5,
+        }
+      }
+    )
+    const replaceSessionMessages = jest.fn()
+    const coalescer = {
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }
+    const { ctx } = lane({
+      callOptions: { regenerateBranch: { anchorId: "user-1" } },
+      previousMessages: [keptPrompt, keptReply],
+      next: [keptPrompt, keptReply, userRow],
+      sendOptions: { cwd: "/repo" } as SendOptions,
+      registry: {
+        get: () => coalescer,
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages,
+          setSessionStatus: jest.fn(),
+          clearApproval: jest.fn(),
+          sessions: {},
+        }),
+      } as unknown as typeof useChatStore,
+      session: {
+        id: "chat",
+        engineSession: {
+          engine: "external",
+          agentId: "codex",
+          nativeId: "thread-1",
+          personalVisibilityDigest: "vis-1",
+          rewindable: ["thread-1"],
+        },
+      } as unknown as ExternalAgentTurnContext["session"],
+    })
+    await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+    return { replaceSessionMessages, updateEngineSession }
+  }
+
+  it("forks the thread through the last kept turn and continues it, nothing handed over", async () => {
+    const forkSession = jest.fn(async () => ({ id: "thread-forked" }))
+    const { replaceSessionMessages, updateEngineSession } = await regenerate({ forkSession })
+
+    expect(forkSession).toHaveBeenCalledWith(
+      "codex",
+      "thread-1",
+      expect.objectContaining({
+        forkAt: { kind: "turn", id: "turn-a", boundary: "through" },
+        includeHistory: false,
+        cwd: "/repo",
+      })
+    )
+    const [, dispatched] = executeOnExternalAgentMock.mock.calls[0]!
+    expect(dispatched).toMatchObject({ agentId: "codex", sessionId: "thread-forked" })
+    expect(dispatched.resetExternalSession).toBeUndefined()
+    expect(dispatched.context?.custom?.conversationHistory).toBeUndefined()
+
+    // The fork holds exactly the kept transcript: a later rewind may fork it.
+    const pointers = updateEngineSession.mock.calls.map(
+      ([, next]: [string, (current: unknown) => { nativeId?: string; rewindable?: string[] }]) =>
+        next(undefined)
+    )
+    expect(pointers).toContainEqual(
+      expect.objectContaining({ nativeId: "thread-forked", rewindable: ["thread-forked"] })
+    )
+    // The reply records where Codex wrote it.
+    const sealed = replaceSessionMessages.mock.calls.at(-1)?.[1] as UIMessage[]
+    expect((sealed.at(-1)?.metadata as { engineEntry?: unknown }).engineEntry).toEqual({
+      sessionId: "thread-forked",
+      entryId: "turn-b",
+      agentId: "codex",
+    })
+  })
+})

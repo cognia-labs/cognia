@@ -2804,6 +2804,12 @@ export interface ExternalAgentDoneEvent extends ExternalAgentEventBase {
   stopReason?: AcpStopReason
   /** Present when the turn ended because the underlying remote task paused. */
   taskPause?: ExternalAgentTaskPause
+  /**
+   * The agent's own id for the turn that ended, where its conversation can be
+   * forked at a turn (Codex `turn.id`). The reply records it so a later rewind
+   * can fork the conversation through this turn (ADR-0268 P2.5).
+   */
+  nativeTurnId?: string
 }
 
 /**

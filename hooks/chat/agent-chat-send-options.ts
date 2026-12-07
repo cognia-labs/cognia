@@ -31,6 +31,7 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession, updateEngineSession, updateSession } from "@/lib/db/sessions"
 import {
   externalLinks,
+  rewindableConversations,
   sidecarEngineOfOptions,
   sidecarNativeId,
   sidecarVisibilityDigest,
@@ -68,6 +69,11 @@ import {
 } from "@/lib/ai/agent/execution/sidecar-client"
 import type { RuntimeSessionStatus } from "@cognia/agent-config-types"
 import { renderBranchSeed } from "@/lib/chat/branch-session"
+import {
+  armRewindableStart,
+  disarmRewindableStart,
+  planNativeRewind,
+} from "@/lib/chat/native-rewind"
 import {
   isExternalAgentProviderId,
   isGatewaySessionLink,
@@ -158,6 +164,29 @@ export async function buildAiSdkInitialConversation(
   return await convertToModelMessages(gated.messages, { ignoreIncompleteToolCalls: true })
 }
 
+/**
+ * Claude Code can resume `nativeId` from this send's directory and store. A
+ * conversation it cannot find (another checkout, a cleared store) is rebuilt
+ * from the transcript instead of failing the turn.
+ */
+async function claudeConversationExists(nativeId: string, options: SendOptions): Promise<boolean> {
+  try {
+    const { sessionApi } = await import("@/lib/ai/agent/execution/claude-session-api")
+    const info = await sessionApi(
+      "getSessionInfo",
+      { sessionId: nativeId, ...(options.cwd ? { dir: options.cwd } : {}) },
+      {
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.execution ? { execution: options.execution } : {}),
+        ...(options.claudeAgentSdk ? { claudeAgentSdk: options.claudeAgentSdk } : {}),
+      }
+    )
+    return info !== undefined && info !== null
+  } catch {
+    return false
+  }
+}
+
 /** Caller must hold withTranscriptRuntimeLock through preparation and dispatch. */
 export async function prepareTranscriptRuntimeSend(
   sessionId: string,
@@ -166,6 +195,13 @@ export async function prepareTranscriptRuntimeSend(
     executionRunId?: string
     currentMessageId?: string | null
     replacesHistory?: boolean
+    /**
+     * The turn takes the thread back to before `currentMessageId` (an edit or
+     * a regenerate). Claude Code then continues its own conversation cut after
+     * the last kept reply when it can (`lib/chat/native-rewind.ts`), instead
+     * of replaying the kept turns as text. Implies `replacesHistory`.
+     */
+    rewind?: boolean
     skipHydration?: boolean
     activeBranchByGroup?: ChatSession["activeBranchByGroup"]
   } = {}
@@ -248,16 +284,73 @@ export async function prepareTranscriptRuntimeSend(
     Boolean(nativeIdOf(session) || options.resumeSessionId || options.forkFromSessionId)
   const replacesNativeHistory =
     !isExternalAgentProviderId(options.provider) && preparation.replacesHistory === true
+  const turnMessageId =
+    preparation.currentMessageId === undefined ? options.turnId : preparation.currentMessageId
+  /**
+   * Retire the runtime whose history this turn replaces. A rewind changes no
+   * stored message, so the rewindable conversations stay true through it.
+   */
+  const fenceReplacedRuntime = () =>
+    preparation.rewind === true
+      ? invalidateTranscriptRuntime(sessionId, { rewind: true })
+      : invalidateTranscriptRuntime(sessionId)
+  /** An inbound message recalled while this turn was prepared must not reach the engine. */
+  const assertTurnNotRecalled = () => {
+    const recalled = (
+      canonical.find((message) => message.id === turnMessageId)?.metadata as
+        { deletedAt?: unknown } | undefined
+    )?.deletedAt
+    if (recalled !== undefined) throw new Error("inbound_message_recalled")
+  }
   const nativeHasUnseededHistory =
     !nativeIdOf(session) &&
     !options.resumeSessionId &&
     !options.forkFromSessionId &&
-    personalHistory.messages.some(
-      (message) =>
-        message.id !==
-        (preparation.currentMessageId === undefined ? options.turnId : preparation.currentMessageId)
-    )
-  if (
+    personalHistory.messages.some((message) => message.id !== turnMessageId)
+  const turnIndex = personalHistory.messages.findIndex((message) => message.id === turnMessageId)
+  /** What the engine is given of the thread before this turn, when the turn is in it. */
+  const keptHistory = turnIndex < 0 ? undefined : personalHistory.messages.slice(0, turnIndex)
+  /** The whole transcript reaches the engine: nothing kept from it, nothing withheld. */
+  const holdsWholeTranscript =
+    rail === "claude-agent-sdk" &&
+    !isExternalAgentProviderId(options.provider) &&
+    !preparation.skipHydration &&
+    personalHistory.withheldMessageIds.length === 0
+  // ADR-0268 P2.5: a rewind continues the Claude Code conversation that wrote
+  // the last kept reply, cut right after it, when every kept reply came from
+  // a conversation that held exactly this transcript.
+  const rewindPoint =
+    holdsWholeTranscript &&
+    preparation.rewind === true &&
+    replacesNativeHistory &&
+    keptHistory !== undefined &&
+    !session?.engineSession?.invalidated &&
+    !visibilityRequiresRebuild &&
+    options.contentSafety?.injectionProtection !== true
+      ? planNativeRewind(keptHistory, rewindableConversations(session?.engineSession))
+      : null
+  const rewindReachable =
+    rewindPoint !== null && (await claudeConversationExists(rewindPoint.sessionId, options))
+  assertDatabaseCurrent()
+  if (rewindPoint && rewindReachable) {
+    assertTurnNotRecalled()
+    // Fence the old runtime under a new generation, as any rewind does, but
+    // keep the rewindable conversations: cutting one is how this continues.
+    await invalidateTranscriptRuntime(sessionId, { rewind: true })
+    assertDatabaseCurrent()
+    session = await getSession(sessionId)
+    assertDatabaseCurrent()
+    prepared = {
+      ...options,
+      resumeSessionId: undefined,
+      forkFromSessionId: rewindPoint.sessionId,
+      initialConversation: undefined,
+      claudeAgentSdk: {
+        ...(options.claudeAgentSdk ?? { version: 1 }),
+        resumeSessionAt: rewindPoint.entryId,
+      },
+    }
+  } else if (
     !usesAiSdk &&
     !preparation.skipHydration &&
     (session?.engineSession?.invalidated ||
@@ -269,24 +362,13 @@ export async function prepareTranscriptRuntimeSend(
     // Native SDK resume identities retain opaque pre-edit history. Start a
     // fresh query with the surviving, gated text transcript instead.
     if (replacesNativeHistory && !session?.engineSession?.invalidated) {
-      await invalidateTranscriptRuntime(sessionId)
+      await fenceReplacedRuntime()
       assertDatabaseCurrent()
       session = await getSession(sessionId)
       assertDatabaseCurrent()
     }
-    const visible = personalHistory.messages
-    const currentId =
-      preparation.currentMessageId === undefined ? options.turnId : preparation.currentMessageId
-    if (
-      (
-        canonical.find((message) => message.id === currentId)?.metadata as
-          { deletedAt?: unknown } | undefined
-      )?.deletedAt !== undefined
-    ) {
-      throw new Error("inbound_message_recalled")
-    }
-    const currentIndex = visible.findIndex((message) => message.id === currentId)
-    const history = currentIndex < 0 ? visible : visible.slice(0, currentIndex)
+    assertTurnNotRecalled()
+    const history = keptHistory ?? personalHistory.messages
     const gated = gateWorkbenchProviderPayload({
       content: "",
       messages: history,
@@ -307,6 +389,20 @@ export async function prepareTranscriptRuntimeSend(
         .filter(Boolean)
         .join("\n\n"),
     }
+  }
+  // The conversation this turn opens holds exactly the transcript when it is
+  // a rewind's cut, or a start with nothing before it.
+  if (
+    holdsWholeTranscript &&
+    ((rewindPoint && rewindReachable) ||
+      (!prepared.resumeSessionId &&
+        !prepared.forkFromSessionId &&
+        keptHistory !== undefined &&
+        !keptHistory.some((message) => message.role === "user" || message.role === "assistant")))
+  ) {
+    armRewindableStart(sessionId, options.turnId)
+  } else {
+    disarmRewindableStart(sessionId)
   }
   if (
     usesAiSdk &&
@@ -353,7 +449,7 @@ export async function prepareTranscriptRuntimeSend(
       lostRetainedContext)
   ) {
     if (preparation.replacesHistory) {
-      await invalidateTranscriptRuntime(sessionId)
+      await fenceReplacedRuntime()
       assertDatabaseCurrent()
       session = await getSession(sessionId)
       assertDatabaseCurrent()
@@ -365,24 +461,13 @@ export async function prepareTranscriptRuntimeSend(
       preparation.replacesHistory ||
       lostRetainedContext
     ) {
-      const currentId =
-        preparation.currentMessageId === undefined ? options.turnId : preparation.currentMessageId
-      if (
-        (
-          canonical.find((message) => message.id === currentId)?.metadata as
-            { deletedAt?: unknown } | undefined
-        )?.deletedAt !== undefined
-      ) {
-        throw new Error("inbound_message_recalled")
-      }
+      assertTurnNotRecalled()
       const visible = withReplyContextLines(personalHistory.messages)
       prepared = {
         ...options,
         initialConversation: await buildAiSdkInitialConversation(
           visible,
-          preparation.currentMessageId === undefined
-            ? (options.turnId ?? null)
-            : preparation.currentMessageId,
+          turnMessageId ?? null,
           options.contentSafety,
           { sessionId, executionRunId: preparation.executionRunId }
         ),

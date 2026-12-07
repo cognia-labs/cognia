@@ -32,6 +32,7 @@ import {
   sidecarForkOf,
   withExternalConversation,
   withSidecarConversation,
+  withRewindableConversation,
   withoutSidecarConversation,
   type SidecarEngine,
 } from "@/lib/chat/engine-session"
@@ -1611,20 +1612,28 @@ export async function recordSidecarConversation(
   id: string,
   engine: SidecarEngine,
   nativeId: string,
-  options: { storage?: EngineSessionStorage } = {}
+  options: {
+    storage?: EngineSessionStorage
+    /** It began on an empty thread or as a rewind's cut (`EngineSession.rewindable`). */
+    rewindable?: boolean
+  } = {}
 ): Promise<void> {
+  const { rewindable, ...pointer } = options
   await updateEngineSession(
     id,
-    (current) =>
-      current?.engine === engine &&
-      current.nativeId === nativeId &&
-      !current.forkFrom &&
-      (!options.storage || sameStorage(current.storage, options.storage))
-        ? current
-        : withSidecarConversation(current, engine, nativeId, {
-            ...options,
-            isGatewayLink: isGatewaySessionLink,
-          }),
+    (current) => {
+      const next =
+        current?.engine === engine &&
+        current.nativeId === nativeId &&
+        !current.forkFrom &&
+        (!pointer.storage || sameStorage(current.storage, pointer.storage))
+          ? current
+          : withSidecarConversation(current, engine, nativeId, {
+              ...pointer,
+              isGatewayLink: isGatewaySessionLink,
+            })
+      return rewindable ? withRewindableConversation(next, nativeId) : next
+    },
     { guard: "continue-run", touch: false }
   )
 }

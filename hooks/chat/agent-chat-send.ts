@@ -4103,6 +4103,7 @@ export async function runChatSend(
             !standaloneEngineTurn &&
             asideProviderHistoryMode(sendOptions, false) === "rebuild")
         ),
+        rewind: Boolean(callOptions?.branchTag || callOptions?.regenerateBranch),
         skipHydration:
           standaloneEngineTurn ||
           Boolean(participantBinding) ||

@@ -21,6 +21,9 @@ import {
   withoutNativeConversation,
   withoutPendingFork,
   withoutSidecarConversation,
+  REWINDABLE_CONVERSATIONS_MAX,
+  rewindableConversations,
+  withRewindableConversation,
 } from "./engine-session"
 
 const isGateway = (id: string) => id.startsWith("cognia-gateway:")
@@ -292,6 +295,63 @@ describe("moving the pointer", () => {
       generation: "g2",
     })
     expect(withInvalidatedTranscript(undefined, "g3")).toEqual({
+      generation: "g3",
+      invalidated: "g3",
+    })
+  })
+})
+
+describe("rewindable conversations (ADR-0268 P2.5)", () => {
+  it("adds a conversation once, newest last, within the bound", () => {
+    let pointer: EngineSession | undefined
+    for (let index = 0; index < REWINDABLE_CONVERSATIONS_MAX + 2; index++) {
+      pointer = withRewindableConversation(pointer, `s${index}`)
+    }
+    pointer = withRewindableConversation(pointer, "s5")
+    const listed = rewindableConversations(pointer)
+    expect(listed).toHaveLength(REWINDABLE_CONVERSATIONS_MAX)
+    expect(listed.at(-1)).toBe("s5")
+    expect(listed.filter((id) => id === "s5")).toHaveLength(1)
+    expect(listed).not.toContain("s0")
+  })
+
+  it("survives every pointer move but a copy to another row", () => {
+    const base: EngineSession = {
+      engine: "claude-agent-sdk",
+      nativeId: "s1",
+      generation: "g",
+      rewindable: ["s1"],
+    }
+    expect(withSidecarConversation(base, "claude-agent-sdk", "s2").rewindable).toEqual(["s1"])
+    expect(withoutNativeConversation(base)?.rewindable).toEqual(["s1"])
+    expect(withoutSidecarConversation(base)?.rewindable).toEqual(["s1"])
+    expect(
+      withExternalConversation(base, { agentId: "codex", nativeId: "t1" }, []).rewindable
+    ).toEqual(["s1"])
+    const external: EngineSession = {
+      engine: "external",
+      agentId: "codex",
+      nativeId: "t1",
+      rewindable: ["t1"],
+    }
+    expect(withSidecarVisibilityDigest(external, "d").rewindable).toEqual(["t1"])
+    expect(withAcknowledgedTranscript({ ...base, invalidated: "g" }, "g")?.rewindable).toEqual([
+      "s1",
+    ])
+    // A row moved to another workspace or Host cannot reach these conversations.
+    expect(withoutEngineLinks(base)?.rewindable).toBeUndefined()
+  })
+
+  it("is forgotten by a destructive edit and kept by a rewind's own fence", () => {
+    const base: EngineSession = { engine: "claude-agent-sdk", nativeId: "s1", rewindable: ["s1"] }
+    expect(withInvalidatedTranscript(base, "g2")).toEqual({
+      engine: "claude-agent-sdk",
+      nativeId: "s1",
+      generation: "g2",
+      invalidated: "g2",
+    })
+    expect(withInvalidatedTranscript(base, "g3", { keepRewindable: true })).toEqual({
+      ...base,
       generation: "g3",
       invalidated: "g3",
     })

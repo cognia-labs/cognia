@@ -95,6 +95,7 @@ import { listMessages, persistMessages, type MessagePersistOptions } from "@/lib
 import { driveInSessionPlanAfterTurn, takePlanStepTurn } from "./plan-turn-settle"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { getSession, recordSidecarConversation } from "@/lib/db/sessions"
+import { takeRewindableStart } from "@/lib/chat/native-rewind"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import {
   acknowledgeTranscriptRuntime,
@@ -662,10 +663,16 @@ export async function handleEvent(
       try {
         const rail = evt.runtimeAdapter ?? "claude-agent-sdk"
         const sent = useChatStore.getState().lastSendBySession[evt.sessionId]?.options
+        const startedTurn = (evt as typeof evt & { turnId?: string }).turnId ?? frame.turnId
         await recordSidecarConversation(evt.sessionId, rail, evt.sdkSessionId, {
           // Claude Code keeps its transcript where this send told it to.
           ...(rail === "claude-agent-sdk" && sent
             ? { storage: sdkSessionStorageFromOptions(sent) }
+            : {}),
+          // A conversation opened on an empty thread or as a rewind's cut
+          // holds exactly the transcript: a later rewind may cut it too.
+          ...(rail === "claude-agent-sdk" && takeRewindableStart(evt.sessionId, startedTurn)
+            ? { rewindable: true }
             : {}),
         })
       } catch (err) {

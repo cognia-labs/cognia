@@ -77,9 +77,13 @@ import {
 import {
   externalLink,
   externalLinks,
+  rewindableConversations,
   withExternalConversation,
+  withRewindableConversation,
   withoutExternalLinks,
 } from "@/lib/chat/engine-session"
+import { planNativeRewind, withEngineEntry, type EngineEntry } from "@/lib/chat/native-rewind"
+import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import {
@@ -788,6 +792,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // accepted turn always ran on the session it asked for.
     let remoteRunAccepted = !hostSelection
     let pendingRemoteSessionId: string | undefined
+    /**
+     * The thread this turn runs holds exactly the transcript (a Codex fork
+     * through the last kept turn, or a new thread on an empty conversation),
+     * so a later rewind may fork it too (ADR-0268 P2.5). Decided below.
+     */
+    let rewindableThread = false
+    /** Where Codex wrote this turn: stamped on the reply when it is sealed. */
+    let nativeTurnEntry: EngineEntry | undefined
     const persistExternalSession = (nativeId?: string) => {
       if (externalFence?.shouldPersist?.() === false) return
       if (!remoteRunAccepted) {
@@ -833,7 +845,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       // The task this conversation used before stays retained, so a
       // switch back to its binding resumes it rather than starting over.
       const { sessions: retained, evicted } = rememberGatewaySession(persistedEngineSession, link)
-      persistedEngineSession = withExternalConversation(persistedEngineSession, link, retained)
+      const rewindable = rewindableThread && !isGatewaySessionLink(nativeId)
+      const pointerOf = (current: typeof persistedEngineSession) => {
+        const next = withExternalConversation(current, link, retained)
+        return rewindable ? withRewindableConversation(next, nativeId) : next
+      }
+      persistedEngineSession = pointerOf(persistedEngineSession)
       externalSessionWrite = externalSessionWrite
         .then(async () => {
           if (isSessionAside) {
@@ -843,10 +860,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             })
             if (!accepted || externalFence?.shouldPersist?.() === false) return
             rememberNativeSession()
-          } else
-            await updateEngineSession(sessionId, (current) =>
-              withExternalConversation(current, link, retained)
-            )
+          } else await updateEngineSession(sessionId, pointerOf)
         })
         .catch((error: unknown) => {
           externalSessionWriteError = error
@@ -891,6 +905,13 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     ) => {
       if (gatewayController?.signal.aborted || externalFence?.shouldPersist?.() === false) return
       if (event.type === "session_start") persistExternalSession(event.sessionId)
+      if (event.type === "done" && event.nativeTurnId && event.sessionId && !hostSelection) {
+        nativeTurnEntry = {
+          sessionId: event.sessionId,
+          entryId: event.nativeTurnId,
+          agentId: extAgentId,
+        }
+      }
       // First, before anything else in this handler can throw or return:
       // an agent that refused the turn has exactly one useful thing to
       // say, and remembering it must not depend on the projection or the
@@ -1152,6 +1173,61 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         (await manager.canResumeSession(extAgentId, retainedExternalLink.nativeId))
       ) {
         nativeConversationSessionId = retainedExternalLink.nativeId
+      }
+      // ADR-0268 P2.5: an edit or a regenerate forks Codex's own thread
+      // through the last kept turn, when every kept reply came from a thread
+      // that held exactly this transcript, instead of starting over with the
+      // kept turns handed over as text. The reset was for the rewind alone.
+      const codexThread =
+        nativeRoute &&
+        isCodexAppServerProtocol(agentConfig?.protocol) &&
+        !isSessionAside &&
+        externalPersonalHistory.withheldMessageIds.length === 0
+      const rewindPoint =
+        codexThread &&
+        replacesExternalHistory &&
+        !switchingHostGatewayToNative &&
+        !personalAsideRequiresRebuild &&
+        !externalVisibilityChanged &&
+        modelSelection.resetExternalSession !== true &&
+        modelSelection.rebind !== true
+          ? planNativeRewind(
+              externalHistoryMessages,
+              rewindableConversations(session?.engineSession),
+              { agentId: extAgentId }
+            )
+          : null
+      if (rewindPoint) {
+        try {
+          const forked = await manager.forkSession(extAgentId, rewindPoint.sessionId, {
+            forkAt: { kind: "turn", id: rewindPoint.entryId, boundary: "through" },
+            includeHistory: false,
+            ...(sendOptions.cwd ? { cwd: sendOptions.cwd } : {}),
+            // The turn's own gated mode, as the turn itself runs under.
+            ...(externalTurnPermission?.permissionMode
+              ? { permissionMode: externalTurnPermission.permissionMode }
+              : {}),
+          })
+          nativeConversationSessionId = forked.id
+          resetExternalSession = false
+          rewindableThread = true
+        } catch (error) {
+          // An older Codex, a thread it no longer has: hand the kept turns
+          // over as text, as before.
+          console.warn("[external-agent] Codex rewind fell back to a hand-over", error)
+        }
+      }
+      // A new thread on a conversation with nothing before this turn.
+      if (
+        codexThread &&
+        !rewindableThread &&
+        !externalLink(session?.engineSession) &&
+        !nativeConversationSessionId &&
+        !externalHistoryMessages.some(
+          (message) => message.role === "user" || message.role === "assistant"
+        )
+      ) {
+        rewindableThread = true
       }
       if (agentConfig?.protocol === "dsh-sdk" && managedGatewayTask && modelSelection.gatewayLink) {
         const { renderTranscript } = await import("@/lib/chat/branch-session")
@@ -1689,12 +1765,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // `modelContextWindow`). Without this the turn lands with no usage at
     // all and the context read-out shows an empty window for a session
     // that is anything but.
-    const sealedMessages = result.tokenUsage
+    const withUsage = result.tokenUsage
       ? attachUsageToLastAssistant(
           withRun,
           externalTokenUsageToUsageInfo(result.tokenUsage) as unknown as Record<string, unknown>
         )
       : withRun
+    // Where the agent wrote this turn in its own thread, for a later rewind.
+    const sealedMessages = nativeTurnEntry ? withEngineEntry(withUsage, nativeTurnEntry) : withUsage
     // A tool whose result frame was lost would otherwise read as still running
     // after every reload.
     const finalMessages = incompleteReply

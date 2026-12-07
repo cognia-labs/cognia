@@ -63,6 +63,12 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   mcpRuntimeConfigurationMatches: jest.fn(() => true),
 }))
 
+jest.mock("@/lib/ai/agent/execution/claude-session-api", () => ({
+  sessionApi: jest.fn(async () => undefined),
+}))
+import { sessionApi } from "@/lib/ai/agent/execution/claude-session-api"
+import { disarmRewindableStart, takeRewindableStart } from "@/lib/chat/native-rewind"
+
 jest.mock("@/lib/db/schema", () => {
   const actual = jest.requireActual("@/lib/db/schema")
   const getDbMock = jest.fn((...args: unknown[]) => actual.getDb(...args))
@@ -852,6 +858,140 @@ describe("prepareTranscriptRuntimeSend", () => {
     } finally {
       jest.mocked(getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
     }
+  })
+})
+
+describe("prepareTranscriptRuntimeSend — lossless rewind (ADR-0268 P2.5)", () => {
+  const reply = (id: string, sessionId: string, entryId: string) => ({
+    id,
+    role: "assistant" as const,
+    parts: [{ type: "text", text: `reply ${id}` }],
+    metadata: { engineEntry: { sessionId, entryId } },
+  })
+  const prompt = (id: string) => ({
+    id,
+    role: "user" as const,
+    parts: [{ type: "text", text: `question ${id}` }],
+  })
+  const transcript = [
+    prompt("u1"),
+    reply("a1", "cc-1", "e1"),
+    prompt("u2"),
+    reply("a2", "cc-2", "e2"),
+    prompt("u3"),
+    reply("a3", "cc-2", "e3"),
+  ]
+  const pointer = (rewindable: string[]) => ({
+    engine: "claude-agent-sdk",
+    nativeId: "cc-2",
+    generation: "g1",
+    rewindable,
+  })
+  const send = { provider: "anthropic", cwd: "/repo", turnId: "turn-9" } as const
+
+  beforeEach(() => {
+    jest
+      .mocked(listMessages)
+      .mockReset()
+      .mockResolvedValue(transcript as never)
+    jest.mocked(invalidateTranscriptRuntime).mockReset()
+    jest.mocked(sessionApi).mockReset().mockResolvedValue({ sessionId: "cc-2" })
+    disarmRewindableStart("s1")
+  })
+
+  function rowsThrough(rewindable: string[]) {
+    jest
+      .mocked(getSession)
+      .mockReset()
+      .mockResolvedValueOnce({ id: "s1", engineSession: pointer(rewindable) } as never)
+      .mockResolvedValue({
+        id: "s1",
+        engineSession: { ...pointer(rewindable), generation: "g2", invalidated: "g2" },
+      } as never)
+  }
+
+  it("continues the conversation that wrote the last kept reply, cut right after it", async () => {
+    rowsThrough(["cc-1", "cc-2"])
+    const result = await prepareTranscriptRuntimeSend("s1", send, {
+      currentMessageId: "u3",
+      replacesHistory: true,
+      rewind: true,
+    })
+    expect(sessionApi).toHaveBeenCalledWith(
+      "getSessionInfo",
+      { sessionId: "cc-2", dir: "/repo" },
+      { cwd: "/repo" }
+    )
+    // The old runtime is fenced under a new generation; the list survives it.
+    expect(invalidateTranscriptRuntime).toHaveBeenCalledWith("s1", { rewind: true })
+    expect(result.forkFromSessionId).toBe("cc-2")
+    expect(result.resumeSessionId).toBeUndefined()
+    expect(result.claudeAgentSdk).toEqual({ version: 1, resumeSessionAt: "e2" })
+    // Nothing is replayed as text.
+    expect(result.appendSystemPrompt).toBeUndefined()
+    expect(result.transcriptInvalidationId).toBe("g2")
+    // The fork holds exactly the kept transcript: a later rewind may cut it.
+    expect(takeRewindableStart("s1", "turn-9")).toBe(true)
+  })
+
+  it("replays the kept turns as text when one came from a conversation it cannot cut", async () => {
+    rowsThrough(["cc-2"])
+    const result = await prepareTranscriptRuntimeSend("s1", send, {
+      currentMessageId: "u3",
+      replacesHistory: true,
+      rewind: true,
+    })
+    expect(sessionApi).not.toHaveBeenCalled()
+    expect(invalidateTranscriptRuntime).toHaveBeenCalledWith("s1", { rewind: true })
+    expect(result.forkFromSessionId).toBeUndefined()
+    expect(result.claudeAgentSdk?.resumeSessionAt).toBeUndefined()
+    expect(result.appendSystemPrompt).toContain("[Conversation history]")
+    expect(result.appendSystemPrompt).toContain("reply a1")
+    expect(takeRewindableStart("s1", "turn-9")).toBe(false)
+  })
+
+  it("replays the kept turns as text when Claude Code no longer has the conversation", async () => {
+    rowsThrough(["cc-1", "cc-2"])
+    jest.mocked(sessionApi).mockResolvedValue(undefined)
+    const result = await prepareTranscriptRuntimeSend("s1", send, {
+      currentMessageId: "u3",
+      replacesHistory: true,
+      rewind: true,
+    })
+    expect(result.forkFromSessionId).toBeUndefined()
+    expect(result.appendSystemPrompt).toContain("[Conversation history]")
+  })
+
+  it("never cuts natively under injection protection or for a history replacement that is not a rewind", async () => {
+    rowsThrough(["cc-1", "cc-2"])
+    const protectedResult = await prepareTranscriptRuntimeSend(
+      "s1",
+      { ...send, contentSafety: { injectionProtection: true } },
+      { currentMessageId: "u3", replacesHistory: true, rewind: true }
+    )
+    expect(protectedResult.forkFromSessionId).toBeUndefined()
+    rowsThrough(["cc-1", "cc-2"])
+    const aside = await prepareTranscriptRuntimeSend("s1", send, {
+      currentMessageId: "u3",
+      replacesHistory: true,
+    })
+    expect(aside.forkFromSessionId).toBeUndefined()
+    // Not a rewind: a plain replacement forgets the rewindable conversations.
+    expect(invalidateTranscriptRuntime).toHaveBeenLastCalledWith("s1")
+    expect(sessionApi).not.toHaveBeenCalled()
+  })
+
+  it("arms a conversation that starts on an empty thread, and only that one", async () => {
+    jest.mocked(listMessages).mockResolvedValue([prompt("u1")] as never)
+    jest
+      .mocked(getSession)
+      .mockReset()
+      .mockResolvedValue({ id: "s1" } as never)
+    await prepareTranscriptRuntimeSend("s1", send, { currentMessageId: "u1" })
+    expect(takeRewindableStart("s1", "turn-9")).toBe(true)
+    jest.mocked(listMessages).mockResolvedValue([prompt("u1"), prompt("u2")] as never)
+    await prepareTranscriptRuntimeSend("s1", send, { currentMessageId: "u2" })
+    expect(takeRewindableStart("s1", "turn-9")).toBe(false)
   })
 })
 

@@ -672,6 +672,44 @@ describe("Claude chat event seam", () => {
     }
   )
 
+  it("marks the conversation a send armed as rewindable, for that turn only", async () => {
+    const { armRewindableStart } = jest.requireActual<typeof import("@/lib/chat/native-rewind")>(
+      "@/lib/chat/native-rewind"
+    )
+    const record = jest.mocked(recordSidecarConversation)
+    const report = (turnId: string) =>
+      handleEvent(
+        {
+          type: "sdk_session_id",
+          sessionId: "fresh-thread",
+          sdkSessionId: `cc-${turnId}`,
+          turnId,
+        } as never,
+        { current: null },
+        { current: [] },
+        { current: new Map() },
+        { current: new Map() },
+        { current: null },
+        {
+          messagesMirrorRef: { current: new Map() },
+          registry: {},
+          getExecutionHandle: () => undefined,
+        } as never
+      )
+    useChatStore.setState({ lastSendBySession: {} } as never)
+    armRewindableStart("fresh-thread", "turn-1")
+    record.mockClear()
+    await report("turn-2")
+    expect(record).toHaveBeenLastCalledWith("fresh-thread", "claude-agent-sdk", "cc-turn-2", {})
+    await report("turn-1")
+    expect(record).toHaveBeenLastCalledWith("fresh-thread", "claude-agent-sdk", "cc-turn-1", {
+      rewindable: true,
+    })
+    // Taken once: the same turn's id reported again changes nothing.
+    await report("turn-1")
+    expect(record).toHaveBeenLastCalledWith("fresh-thread", "claude-agent-sdk", "cc-turn-1", {})
+  })
+
   it("leaves capture-owned response events to their registered responder", async () => {
     const release = registerCaptureResponder("captured", "turn", true)
     try {

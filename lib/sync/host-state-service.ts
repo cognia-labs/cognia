@@ -658,6 +658,9 @@ export function createAgentRpcHostStateDispatcher(
                   // A branch rebuilds it too: the runtime's own history still
                   // holds the replies and the question the branch replaced.
                   ...(partitionChat || branch ? { replacesHistory: true } : {}),
+                  // An edit or a regenerate: Claude Code cuts its own
+                  // conversation after the kept reply when it can.
+                  ...(branch ? { rewind: true } : {}),
                   currentMessageId:
                     action.action.kind === "message.enqueue" ? action.action.messageId : null,
                 })

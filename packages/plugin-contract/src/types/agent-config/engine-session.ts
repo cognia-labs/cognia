@@ -54,6 +54,16 @@ export interface EngineSession {
    * the engine rebuilds its conversation from the surviving transcript.
    */
   invalidated?: string
+  /**
+   * Native conversations a rewind may cut in place (ADR-0268 P2.5), newest
+   * last, bounded. Each began on an empty thread or as such a cut, never from
+   * a text hand-over, so at every reply recorded from it the engine held
+   * exactly the transcript up to that reply. An edit or a regenerate then
+   * continues the conversation that wrote the last kept reply, cut right after
+   * it, instead of replaying the earlier turns as text. A destructive
+   * transcript edit clears the list; the rewind's own fence keeps it.
+   */
+  rewindable?: string[]
 }
 
 /** `claude-agent-sdk` is Claude Code; `ai-sdk` is Cognia's own loop. */

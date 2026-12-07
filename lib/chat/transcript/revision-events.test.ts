@@ -145,6 +145,28 @@ describe("invalidateTranscriptRuntime", () => {
     })
   })
 
+  it("forgets rewindable conversations on a destructive edit and keeps them for a rewind", async () => {
+    closeSession.mockResolvedValue(undefined)
+    sessionGet.mockResolvedValue({
+      engineSession: { engine: "claude-agent-sdk", nativeId: "cc-1", rewindable: ["cc-1"] },
+    })
+    await invalidateTranscriptRuntime("s1")
+    expect(engineUpdate).toHaveBeenLastCalledWith("s1", {
+      engine: "claude-agent-sdk",
+      nativeId: "cc-1",
+      generation: expect.any(String),
+      invalidated: expect.any(String),
+    })
+    await invalidateTranscriptRuntime("s1", { rewind: true })
+    expect(engineUpdate).toHaveBeenLastCalledWith("s1", {
+      engine: "claude-agent-sdk",
+      nativeId: "cc-1",
+      rewindable: ["cc-1"],
+      generation: expect.any(String),
+      invalidated: expect.any(String),
+    })
+  })
+
   it("fences pending writes before close can finish and accepts only the replacement generation", async () => {
     sessionGet.mockResolvedValue({})
     const cancelled = jest.fn()

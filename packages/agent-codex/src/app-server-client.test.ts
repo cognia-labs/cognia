@@ -894,6 +894,21 @@ describe("CodexAppServerAdapter", () => {
       expect(done?.success).toBe(false)
     })
 
+    it("names the turn that ended, for a later rewind to fork through it", async () => {
+      const adapter = await connectedAdapter()
+      const session = await adapter.createSession()
+      const it = iterator(adapter, session.id, userMessage("hi"))
+      const first = it.next()
+      feed("turn/completed", { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } })
+      let r = await first
+      let done: { nativeTurnId?: string } | undefined
+      while (!r.done) {
+        if (r.value.type === "done") done = r.value
+        r = await it.next()
+      }
+      expect(done?.nativeTurnId).toBe("turn_1")
+    })
+
     it("emits a canonical error event on a failed turn (parity with OpenCode/A2A)", async () => {
       const adapter = await connectedAdapter()
       const session = await adapter.createSession()

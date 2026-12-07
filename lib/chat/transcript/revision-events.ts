@@ -190,8 +190,15 @@ export async function withTranscriptRuntimeLock<T>(
   }
 }
 
-/** Stop retained provider context before a destructive transcript mutation. */
-export async function invalidateTranscriptRuntime(sessionId: string): Promise<void> {
+/**
+ * Stop retained provider context before a destructive transcript mutation.
+ * A rewind (`rewind: true`) fences the old runtime the same way but keeps the
+ * rewindable conversations: cutting one of them is how it continues.
+ */
+export async function invalidateTranscriptRuntime(
+  sessionId: string,
+  options: { rewind?: boolean } = {}
+): Promise<void> {
   const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
   if (isStandaloneChatMode()) return
   const [{ closeSession }, { getDb }, { updateEngineSession }, { withInvalidatedTranscript }] =
@@ -220,7 +227,9 @@ export async function invalidateTranscriptRuntime(sessionId: string): Promise<vo
   }
   // Keep native SDK resume identities intact. AI-SDK consumes this generation
   // on reconstruction and clears it only on its matching initialization event.
-  await updateEngineSession(sessionId, (current) => withInvalidatedTranscript(current, generation))
+  await updateEngineSession(sessionId, (current) =>
+    withInvalidatedTranscript(current, generation, { keepRewindable: options.rewind === true })
+  )
   assertScope()
   for (const listener of runtimeInvalidationListeners) listener(databaseName, sessionId, generation)
   const session = await getDb().sessions.get(sessionId)

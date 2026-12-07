@@ -112,6 +112,7 @@ export function withoutNativeConversation(
     ...(session.retained?.length ? { retained: session.retained } : {}),
     ...(session.generation ? { generation: session.generation } : {}),
     ...(session.invalidated ? { invalidated: session.invalidated } : {}),
+    ...rewindableOf(session),
   })
 }
 
@@ -178,6 +179,7 @@ export function withSidecarConversation(
     ...retainedAfterLeaving(session, options.isGatewayLink),
     ...(session?.generation ? { generation: session.generation } : {}),
     ...(session?.invalidated ? { invalidated: session.invalidated } : {}),
+    ...rewindableOf(session),
   })!
 }
 
@@ -205,6 +207,7 @@ export function withSidecarVisibilityDigest(
           ...retainedAfterLeaving(session, isGatewayLink),
           ...(session.generation ? { generation: session.generation } : {}),
           ...(session.invalidated ? { invalidated: session.invalidated } : {}),
+          ...rewindableOf(session),
         })
       : session
   return { ...(base ?? {}), personalVisibilityDigest: digest }
@@ -237,6 +240,7 @@ export function withExternalConversation(
     ...(retained.length ? { retained: [...retained] } : {}),
     ...(session?.generation ? { generation: session.generation } : {}),
     ...(session?.invalidated ? { invalidated: session.invalidated } : {}),
+    ...rewindableOf(session),
   })!
 }
 
@@ -271,12 +275,47 @@ export function withLinkVisibilityDigest(
   })
 }
 
-/** A destructive edit: a new generation the engine must rebuild under. */
+/**
+ * A transcript change the engine must not carry across: a new generation it
+ * rebuilds under. A destructive edit also forgets every rewindable
+ * conversation, whose history no longer matches what the thread shows; a
+ * rewind (`keepRewindable`) is the one change that leaves them true.
+ */
 export function withInvalidatedTranscript(
   session: EngineSession | undefined,
-  generation: string
+  generation: string,
+  options: { keepRewindable?: boolean } = {}
 ): EngineSession {
-  return { ...(session ?? {}), generation, invalidated: generation }
+  const { rewindable: _forgotten, ...rest } = session ?? {}
+  return {
+    ...(options.keepRewindable ? (session ?? {}) : rest),
+    generation,
+    invalidated: generation,
+  }
+}
+
+/** At most this many rewindable conversations are remembered, newest last. */
+export const REWINDABLE_CONVERSATIONS_MAX = 16
+
+/** The native conversations a rewind may cut in place (`EngineSession.rewindable`). */
+export function rewindableConversations(session: EngineSession | undefined): readonly string[] {
+  return session?.rewindable ?? []
+}
+
+/**
+ * `nativeId` holds exactly the thread's transcript at every reply recorded
+ * from it (it began on an empty thread, or as a rewind's cut), so a later
+ * rewind may cut it too.
+ */
+export function withRewindableConversation(
+  session: EngineSession | undefined,
+  nativeId: string
+): EngineSession {
+  const kept = (session?.rewindable ?? []).filter((id) => id !== nativeId)
+  return {
+    ...(session ?? {}),
+    rewindable: [...kept, nativeId].slice(-REWINDABLE_CONVERSATIONS_MAX),
+  }
 }
 
 /** The engine rebuilt under `invalidationId`; a newer invalidation stays pending. */
@@ -287,6 +326,10 @@ export function withAcknowledgedTranscript(
   if (session?.invalidated !== invalidationId) return session
   const { invalidated: _done, ...rest } = session
   return compact(rest)
+}
+
+function rewindableOf(session: EngineSession | undefined): Pick<EngineSession, "rewindable"> {
+  return session?.rewindable?.length ? { rewindable: session.rewindable } : {}
 }
 
 /** `undefined` for a pointer with nothing left in it, so the column disappears. */

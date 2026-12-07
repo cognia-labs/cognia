@@ -11111,6 +11111,11 @@
         "edit": "Edit this message",
         "editAction": "Edit",
         "editDetail": "Rewrite and resend it. The original and its replies stay as a branch you can switch back to.",
+        "engineHistory": {
+          "native": "The agent continues its own conversation from before this message, with every tool call and result it made.",
+          "rebuild": "The agent is rebuilt from the saved messages before this one, tool calls and results included.",
+          "transcript": "The agent starts over and gets the messages before this one as text."
+        },
         "heading": "Conversation",
         "truncate": "Delete this message and everything after",
         "truncateAction": "Delete",

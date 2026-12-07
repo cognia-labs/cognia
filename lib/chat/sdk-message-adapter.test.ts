@@ -991,6 +991,51 @@ describe("applySdkEvent — permission denied dedup", () => {
   })
 })
 
+describe("applySdkEvent — engine entries (ADR-0268 P2.5)", () => {
+  const prompt: UIMessage = { id: "u1", role: "user", parts: [] }
+  const assistantEvent = (uuid: string, extra: Record<string, unknown> = {}) =>
+    ({
+      type: "assistant",
+      uuid,
+      session_id: "cc-1",
+      message: {
+        id: "msg-1",
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t-1", name: "Read", input: {} }],
+      },
+      ...extra,
+    }) as unknown as SDKAssistantMessage
+  const toolResultEvent = (uuid: string, extra: Record<string, unknown> = {}) =>
+    ({
+      type: "user",
+      uuid,
+      session_id: "cc-1",
+      message: { content: [{ type: "tool_result", tool_use_id: "t-1", content: "ok" }] },
+      ...extra,
+    }) as unknown as SDKUserMessage
+  const entryOf = (messages: UIMessage[]) =>
+    (messages.at(-1)?.metadata as { engineEntry?: unknown } | undefined)?.engineEntry
+
+  it("records the turn's last chain entry on its reply, tool results included", () => {
+    let messages = applySdkEvent([prompt], assistantEvent("entry-1")).messages
+    expect(entryOf(messages)).toEqual({ sessionId: "cc-1", entryId: "entry-1" })
+    messages = applySdkEvent(messages, toolResultEvent("entry-2")).messages
+    expect(entryOf(messages)).toEqual({ sessionId: "cc-1", entryId: "entry-2" })
+  })
+
+  it("ignores a subagent's side chain and a replayed prompt", () => {
+    const messages = applySdkEvent([prompt], assistantEvent("entry-1")).messages
+    expect(
+      entryOf(
+        applySdkEvent(messages, assistantEvent("side-1", { parent_tool_use_id: "task-1" })).messages
+      )
+    ).toEqual({ sessionId: "cc-1", entryId: "entry-1" })
+    expect(
+      entryOf(applySdkEvent(messages, toolResultEvent("old-1", { isReplay: true })).messages)
+    ).toEqual({ sessionId: "cc-1", entryId: "entry-1" })
+  })
+})
+
 describe("applySdkEvent — user (tool results)", () => {
   function userToolResult(blocks: unknown[]): SDKUserMessage {
     return {

@@ -38,6 +38,7 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 import { attachUsageToLastAssistant } from "@/lib/chat/message-run-metadata"
+import { withEngineEntry } from "@/lib/chat/native-rewind"
 import type { HookNoticePartData } from "@/lib/ai/agent/execution/hooks/types"
 import { runtimeHookEffects } from "@/lib/ai/agent/external/capability/capability-manifest"
 import { emitHookAuditSpan } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
@@ -390,12 +391,15 @@ export function applySdkEvent(
   switch (evt.type) {
     case "assistant":
       return {
-        messages: appendAssistantMessage(messages, evt as SDKAssistantMessage),
+        messages: recordEngineEntry(
+          appendAssistantMessage(messages, evt as SDKAssistantMessage),
+          evt
+        ),
         turnComplete: false,
       }
     case "user":
       return {
-        messages: applyToolResults(messages, evt as SDKUserMessage),
+        messages: recordEngineEntry(applyToolResults(messages, evt as SDKUserMessage), evt),
         turnComplete: false,
       }
     case "stream_event":
@@ -1290,6 +1294,32 @@ function applyStreamEvent(messages: UIMessage[], evt: SDKPartialAssistantMessage
   }
 
   return messages
+}
+
+/**
+ * Note where the engine wrote this chain entry on the turn's reply, for a
+ * later lossless rewind (`lib/chat/native-rewind.ts`). A subagent's entries
+ * live on its own side chain and a replayed prompt is an old entry: neither
+ * is where the main conversation stands.
+ */
+function recordEngineEntry(messages: UIMessage[], evt: SDKMessage): UIMessage[] {
+  const chain = evt as {
+    uuid?: unknown
+    session_id?: unknown
+    parent_tool_use_id?: unknown
+    isReplay?: unknown
+  }
+  if (
+    typeof chain.uuid !== "string" ||
+    !chain.uuid ||
+    typeof chain.session_id !== "string" ||
+    !chain.session_id ||
+    chain.parent_tool_use_id ||
+    chain.isReplay === true
+  ) {
+    return messages
+  }
+  return withEngineEntry(messages, { sessionId: chain.session_id, entryId: chain.uuid })
 }
 
 function applyToolResults(messages: UIMessage[], evt: SDKUserMessage): UIMessage[] {

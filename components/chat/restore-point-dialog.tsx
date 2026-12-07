@@ -16,7 +16,9 @@
  * message row, which already holds the edit box and the branch and delete
  * dialogs; file restore runs the same `undoTaskWorkspace` the turn card uses
  * (`lib/chat/restore-point.ts` plans the order) and the existing
- * `CheckpointAction`.
+ * `CheckpointAction`. It also says what the thread's engine keeps of the turns
+ * before this message on an edit (`ConversationRewind`): its own conversation
+ * cut in place, a rebuild from the saved messages, or the messages as text.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -55,6 +57,11 @@ import { getCodeAdoptionTurnForMessage } from "@/lib/code-adoption/persist"
 import { getTaskPatchSet, undoTaskWorkspace } from "@/lib/task-workspace/client"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import { selectVisibleMessages, useChatStore } from "@/stores/chat"
+import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
+import { getDb } from "@/lib/db/schema"
+import { conversationRewindOf } from "@/lib/chat/native-rewind"
+import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 export interface RestorePointDialogProps {
   sessionId: string
@@ -117,16 +124,37 @@ export function RestorePointDialog({
   const tChanges = useTranslations("chat.turnChanges")
   const checkpointsOn = useSdkCheckpointCapability()
   const slice = useChatStore((state) => state.sessions[sessionId])
-  const assistantIds = useMemo(
-    () =>
-      slice
-        ? assistantMessagesAfter(
-            selectVisibleMessages(slice.messages, slice.activeBranchByGroup),
-            messageId
-          )
-        : [],
-    [slice, messageId]
+  const visible = useMemo(
+    () => (slice ? selectVisibleMessages(slice.messages, slice.activeBranchByGroup) : []),
+    [slice]
   )
+  const assistantIds = useMemo(
+    () => (slice ? assistantMessagesAfter(visible, messageId) : []),
+    [slice, visible, messageId]
+  )
+  const engineSession = useClientLiveQuery(
+    async () => {
+      try {
+        return (await getDb().sessions.get(sessionId))?.engineSession
+      } catch {
+        return undefined
+      }
+    },
+    [sessionId],
+    undefined
+  )
+  const externalProtocol = useExternalAgentStore((state) =>
+    engineSession?.engine === "external" && engineSession.agentId
+      ? state.agents[engineSession.agentId]?.protocol
+      : undefined
+  )
+  const rewind = useMemo(() => {
+    const index = visible.findIndex((message) => message.id === messageId)
+    if (index < 0) return undefined
+    return conversationRewindOf(engineSession, visible.slice(0, index), {
+      nativeCut: isCodexAppServerProtocol(externalProtocol),
+    })
+  }, [visible, messageId, engineSession, externalProtocol])
   // Keyed by the replies it was computed for, so a reply landing while the
   // dialog is open re-plans instead of acting on a stale list.
   const assistantKey = JSON.stringify([sessionId, assistantIds])
@@ -218,6 +246,15 @@ export function RestorePointDialog({
             {busy ? (
               <p className="text-xs text-muted-foreground" data-testid="restore-point-busy">
                 {t("busy")}
+              </p>
+            ) : null}
+            {rewind ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="restore-point-engine-history"
+                data-rewind={rewind}
+              >
+                {t(`conversation.engineHistory.${rewind}`)}
               </p>
             ) : null}
             {onEdit ? (
