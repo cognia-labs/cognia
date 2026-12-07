@@ -85,9 +85,8 @@ export interface RouterFusionSettings {
   /** Default data class for work that names no workspace; workspaces may only raise it. */
   defaultDataClass: DataClass
   /**
-   * Per-workspace data class, which may only raise the default (D30). Honoured
-   * by chat routing through `resolveDataClass`. No settings control writes it in
-   * B1; per-workspace labels arrive with the workspace settings in B2.
+   * Per-workspace data class, which may only raise the default (D30). Set on
+   * the workspace page and honoured by every route through `resolveDataClass`.
    */
   dataClassByWorkspaceId: Record<string, DataClass>
   restrictedGrantProviderIds: string[]
@@ -347,18 +346,15 @@ export function normalizeRouterFusionSettings(raw: unknown): RouterFusionSetting
 
 /**
  * Data class for a unit of work: the workspace label may raise the account
- * default; a session override may raise it further. Nothing lowers it, and no
- * model output participates.
+ * default. Nothing lowers it, and no model output participates.
  */
 export function resolveDataClass(
   settings: RouterFusionSettings,
-  workspaceId: string | undefined,
-  sessionOverride?: DataClass
+  workspaceId: string | undefined
 ): DataClass {
   const rank = (c: DataClass) => DATA_CLASSES.indexOf(c)
-  let result = settings.defaultDataClass
   const workspace = workspaceId ? settings.dataClassByWorkspaceId[workspaceId] : undefined
-  if (workspace && rank(workspace) > rank(result)) result = workspace
-  if (sessionOverride && rank(sessionOverride) > rank(result)) result = sessionOverride
-  return result
+  return workspace && rank(workspace) > rank(settings.defaultDataClass)
+    ? workspace
+    : settings.defaultDataClass
 }

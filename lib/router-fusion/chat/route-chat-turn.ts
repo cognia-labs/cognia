@@ -134,6 +134,18 @@ export interface ChatRouteHost {
    * Absent, every request is labelled by the rules classifier, as before B5.
    */
   classify?: RouteClassifier
+  /**
+   * The session's last run that succeeded. A new run of the session keeps its
+   * deployment per alias unless another is cheaper by more than the switch
+   * margin (ROUTE-07). Absent, or answering nothing, every route starts fresh.
+   */
+  lastSessionRun?: (sessionId: string) => Promise<SessionRunDeployments | undefined>
+}
+
+/** What a session's previous run pinned: its action and each role's deployment. */
+export interface SessionRunDeployments {
+  actionId: string
+  roleDeployments: Record<string, string>
 }
 
 /**
@@ -220,8 +232,7 @@ export function dataClassFor(
   settings: RouterFusionSettings,
   workspaceId: string | null
 ): DataClass {
-  // A workspace may only raise the default, never lower it (D30). Chat has no
-  // per-session override yet, so the session argument is left out.
+  // A workspace may only raise the default, never lower it (D30).
   return resolveDataClass(settings, workspaceId ?? undefined)
 }
 
@@ -331,7 +342,6 @@ export function routeRequestFor(
     dataPolicy: {
       dataClass: input.dataClass,
       restrictedGrantProviderIds: [...settings.restrictedGrantProviderIds],
-      revokedDeploymentIds: [],
       ...(input.routingPolicy?.allowedProviderIds
         ? { allowedProviderIds: [...input.routingPolicy.allowedProviderIds] }
         : {}),

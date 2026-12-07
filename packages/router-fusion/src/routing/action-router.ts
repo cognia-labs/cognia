@@ -126,7 +126,6 @@ export interface RouteRequest {
   features: RoutingFeatures
   classifierVersion: string
   approvedRuleRows: RuleRowId[]
-  ruleRowActions?: Partial<Record<RuleRowId, string[]>>
   health: Record<string, DeploymentHealth>
   capabilities: HostCapabilities
   /** The run is a descendant of a fusion run; recursion is refused (INV-09). */
@@ -361,7 +360,6 @@ export function routeAction(
   ]
 
   const needsInput = request.features.missing_information.length > 0
-  const ruleRowActions = { ...DEFAULT_RULE_ROW_ACTIONS, ...request.ruleRowActions }
   const approved = new Set(request.approvedRuleRows)
 
   // Which rule, if any, proposes each action (stable order).
@@ -380,7 +378,7 @@ export function routeAction(
   } else {
     for (const row of RULE_ROWS) {
       if (!matchesRuleRow(row, request.features, request)) continue
-      for (const actionId of ruleRowActions[row] ?? []) {
+      for (const actionId of DEFAULT_RULE_ROW_ACTIONS[row]) {
         if (!proposal.has(actionId)) proposal.set(actionId, RULE_FOR_ROW[row])
         preferenceOrder.push(actionId)
       }

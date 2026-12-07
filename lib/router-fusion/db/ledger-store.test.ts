@@ -171,6 +171,26 @@ describe("FusionLedgerStore (fake-indexeddb)", () => {
     expect((await store.createRun(runInput("run-d", session))).ok).toBe(true)
   })
 
+  it("finds a session's most recent run that succeeded, for affinity (ROUTE-07)", async () => {
+    const { store, clock } = harness()
+    const seal = async (runId: string, status: "succeeded" | "failed", deployment: string) => {
+      const token = await running(store, runId, {
+        sessionId: "session-affinity",
+        roleDeployments: { solver: deployment },
+      })
+      await store.finalizeRun(runId, token, { status })
+      clock.t += 1_000
+    }
+    await seal("affinity-1", "succeeded", "fake-baseline")
+    await seal("affinity-2", "succeeded", "fake-independent")
+    await seal("affinity-3", "failed", "fake-economy")
+    await expect(store.lastSucceededSessionRun("session-affinity")).resolves.toMatchObject({
+      runId: "affinity-2",
+      roleDeployments: { solver: "fake-independent" },
+    })
+    await expect(store.lastSucceededSessionRun("another-session")).resolves.toBeUndefined()
+  })
+
   it("[ACC:BUD-03] books a repeatedly delivered usage exactly once", async () => {
     const { store, db } = harness()
     const token = await running(store, "run-1", { origin: "utility", surface: "utilityLedger" })

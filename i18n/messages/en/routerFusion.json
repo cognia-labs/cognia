@@ -257,13 +257,19 @@
     },
     "dataClass": {
       "label": "Default data class",
-      "desc": "Work is treated as this class unless its workspace or conversation raises it. It is never lowered automatically.",
+      "desc": "Work is treated as this class unless its workspace raises it on the workspace page. It is never lowered automatically.",
       "public": "Public",
       "internal": "Internal",
       "restricted": "Restricted",
       "grants": "Providers allowed restricted data",
       "grantsDesc": "Local models may always receive restricted data; aggregators without a provable destination never may.",
-      "noProviders": "No providers are configured."
+      "noProviders": "No providers are configured.",
+      "workspace": {
+        "title": "Workspace data class",
+        "desc": "Router + Fusion sends this workspace's content only to providers its class allows: restricted content never reaches an aggregator or a provider without a restricted-data grant. A workspace can raise the account's class, never lower it.",
+        "accountDefault": "Account default ({dataClass})",
+        "saveFailed": "The workspace data class was not saved."
+      }
     },
     "rules": {
       "title": "Auto rules",

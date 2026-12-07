@@ -103,6 +103,7 @@ import { usePortLeaseResolve } from "@/hooks/task-workspace/use-port-lease-resol
 import { AGENTS_WORKING_REGION_ID, WorkspaceAgentsWorking } from "./workspace-agents-working"
 import { WorkspaceEnvironmentList } from "./workspace-environment-list"
 import { WorkspaceAcceptanceProfiles } from "./workspace-acceptance-profiles"
+import { WorkspaceDataClass } from "./workspace-data-class"
 import { WorkspaceContextSummary } from "./workspace-context-summary"
 import { WorkspaceRecentConversations } from "./workspace-recent-conversations"
 import { WorkspaceSchedules } from "./workspace-schedules"
@@ -697,6 +698,9 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
                   repo and approved here. Changeset checks, Agent Team required
                   checks and delegations all read the approvals. */}
                 {workspaceId ? <WorkspaceAcceptanceProfiles projectId={workspaceId} /> : null}
+                {/* Which providers Router + Fusion may send this workspace's
+                  content to; a workspace can only raise the account class. */}
+                {workspaceId ? <WorkspaceDataClass projectId={workspaceId} /> : null}
                 {/* The bottom gutter as an element, not `pb-*`: a sticky child
                   stops at the scroll container's padding edge, so padding here
                   left a strip of the form showing under the environment

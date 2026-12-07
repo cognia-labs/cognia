@@ -165,7 +165,6 @@ describe("routeAction", () => {
       dataPolicy: {
         dataClass: "restricted",
         restrictedGrantProviderIds: [],
-        revokedDeploymentIds: [],
       },
     })
     const result = routeAction(fakeCompiledConfig({ registry }), restricted)
@@ -181,18 +180,13 @@ describe("routeAction", () => {
     expect(granted.decision.selected_action_id).toBe("direct_baseline")
   })
 
-  it("[ACC:AUTH-07] stops routing to a deployment the moment its permission is revoked", () => {
+  it("[ACC:AUTH-07] stops routing to a deployment the moment it can no longer serve", () => {
     const result = routeAction(
       config,
-      fixtureRouteRequest({
-        dataPolicy: {
-          ...fixtureRouteRequest().dataPolicy,
-          revokedDeploymentIds: ["fake-baseline"],
-        },
-      })
+      fixtureRouteRequest({ health: { "fake-baseline": "unavailable" } })
     )
     expect(candidate(result, "direct_baseline").exclusion_reasons).toContain(
-      "solver:fake-baseline:CREDENTIAL_REVOKED"
+      "solver:fake-baseline:DEPLOYMENT_UNAVAILABLE"
     )
     expect(result.decision.selected_action_id).toBeNull()
   })
@@ -421,10 +415,7 @@ describe("routeAction", () => {
       fixtureRouteRequest({
         requestedActionId: "direct_baseline",
         roleDeploymentOverrides: { solver: "fake-independent" },
-        dataPolicy: {
-          ...fixtureRouteRequest().dataPolicy,
-          revokedDeploymentIds: ["fake-independent"],
-        },
+        health: { "fake-independent": "unavailable" },
       })
     )
     expect(revoked.decision.selected_action_id).toBeNull()

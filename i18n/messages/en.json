@@ -44716,14 +44716,20 @@
         "unknownReserveDesc": "In tracked mode, each call to a model without an audited price reserves this much."
       },
       "dataClass": {
-        "desc": "Work is treated as this class unless its workspace or conversation raises it. It is never lowered automatically.",
+        "desc": "Work is treated as this class unless its workspace raises it on the workspace page. It is never lowered automatically.",
         "grants": "Providers allowed restricted data",
         "grantsDesc": "Local models may always receive restricted data; aggregators without a provable destination never may.",
         "internal": "Internal",
         "label": "Default data class",
         "noProviders": "No providers are configured.",
         "public": "Public",
-        "restricted": "Restricted"
+        "restricted": "Restricted",
+        "workspace": {
+          "accountDefault": "Account default ({dataClass})",
+          "desc": "Router + Fusion sends this workspace's content only to providers its class allows: restricted content never reaches an aggregator or a provider without a restricted-data grant. A workspace can raise the account's class, never lower it.",
+          "saveFailed": "The workspace data class was not saved.",
+          "title": "Workspace data class"
+        }
       },
       "desc": "Budget-capped, ledgered routing. Off by default: while it is off, routing works exactly as it did before.",
       "master": "Enable Router + Fusion",

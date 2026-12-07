@@ -180,9 +180,6 @@ describe("router-fusion settings", () => {
     expect(resolveDataClass(settings, undefined)).toBe("internal")
     expect(resolveDataClass(settings, "secret")).toBe("restricted")
     expect(resolveDataClass(settings, "open")).toBe("internal")
-    expect(resolveDataClass(settings, "open", "public")).toBe("internal")
-    expect(resolveDataClass(settings, "secret", "public")).toBe("restricted")
-    expect(resolveDataClass(settings, undefined, "restricted")).toBe("restricted")
   })
 
   it("normalizes the LLM classifier: a whole router model, a TTL that may be 0, the judge migration record", () => {

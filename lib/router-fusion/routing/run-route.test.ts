@@ -3,6 +3,7 @@ import type { RoutingPlan, RoutingRequest } from "@cognia/provider-types/auto-ro
 import type { ModelPricing } from "@cognia/provider-types/provider"
 import {
   CONTRACT_SCHEMA_VERSION,
+  fakeCompiledConfig,
   RouteDecisionSchema,
   type ExecutionMode,
   type RunRequest,
@@ -19,6 +20,7 @@ import type { ChatRouteHost } from "../chat/route-chat-turn"
 import type { BeginLedgeredUtilityCallInput } from "../gate/utility-ledger"
 import { createRouteClassifier } from "./llm-classifier"
 import {
+  affinityFrom,
   routeRunRequest,
   runFeatures,
   runFeaturesFrom,
@@ -36,6 +38,7 @@ const PRICES: Record<string, Partial<ModelPricing>> = {
   "openai::gpt-5-mini": { promptPer1M: 0.1, completionPer1M: 0.4 },
   "openai::gpt-5": { promptPer1M: 1, completionPer1M: 2 },
   "anthropic::claude-sonnet-5": { promptPer1M: 3, completionPer1M: 15 },
+  "openai::gpt-5-alt": { promptPer1M: 1, completionPer1M: 2 },
 }
 
 const EXECUTABLE: ExecutionMode[] = ["direct", "cascade", "panel"]
@@ -344,6 +347,71 @@ describe("routeRunRequest", () => {
     const { host } = makeHost()
     const route = await routeRunRequest(host, input({ webToolsAvailable: false }))
     expect(route).toMatchObject({ kind: "selected", actionId: "panel_review" })
+  })
+})
+
+describe("session affinity (ROUTE-07)", () => {
+  const GPT_ALT: Ref = { providerId: "openai", modelId: "gpt-5-alt" }
+  const direct = request({ mode: "direct", allowed_modes: ["direct"] })
+
+  it("keeps the deployment the session's last run used for an alias, at the same price", async () => {
+    const { host } = makeHost({
+      aliases: { fast: [MINI], powerful: [GPT, GPT_ALT], balanced: [SONNET] },
+    })
+    const fresh = await routeRunRequest(host, input({ request: direct }))
+    if (fresh.kind !== "selected") throw new Error("refused")
+    const [role, deployment] = Object.entries(fresh.roles)[0]!
+    expect(deployment).toBe("openai::gpt-5")
+
+    const seen: string[] = []
+    host.lastSessionRun = async (sessionId) => {
+      seen.push(sessionId)
+      return { actionId: fresh.actionId, roleDeployments: { [role]: "openai::gpt-5-alt" } }
+    }
+    const kept = await routeRunRequest(host, input({ request: direct }))
+    if (kept.kind !== "selected") throw new Error("refused")
+    expect(seen).toEqual(["session-1"])
+    expect(kept.roles[role as keyof typeof kept.roles]).toBe("openai::gpt-5-alt")
+    expect(kept.decision.reason_codes).toContain("affinity:kept")
+  })
+
+  it("leaves the session's deployment when another is cheaper by more than the margin", async () => {
+    const { host } = makeHost({
+      aliases: { fast: [MINI], powerful: [GPT, SONNET], balanced: [SONNET] },
+    })
+    const fresh = await routeRunRequest(host, input({ request: direct }))
+    if (fresh.kind !== "selected") throw new Error("refused")
+    const [role] = Object.entries(fresh.roles)[0]!
+    host.lastSessionRun = async () => ({
+      actionId: fresh.actionId,
+      roleDeployments: { [role]: "anthropic::claude-sonnet-5" },
+    })
+    const moved = await routeRunRequest(host, input({ request: direct }))
+    if (moved.kind !== "selected") throw new Error("refused")
+    expect(moved.roles[role as keyof typeof moved.roles]).toBe("openai::gpt-5")
+    expect(moved.decision.reason_codes).not.toContain("affinity:kept")
+  })
+
+  it("maps a previous run's roles to aliases through its action, first role per alias", () => {
+    const config = fakeCompiledConfig()
+    const roles = config.actions.panel_review!.config.roles
+    expect(
+      affinityFrom(
+        {
+          actionId: "panel_review",
+          roleDeployments: { panel_a: "a", panel_b: "b", judge: "j", synthesizer: "s" },
+        },
+        config
+      )
+    ).toEqual({
+      [roles.panel_a!]: "a",
+      [roles.panel_b!]: "b",
+      [roles.judge!]: "j",
+    })
+    expect(affinityFrom({ actionId: "gone", roleDeployments: { solver: "x" } }, config)).toBe(
+      undefined
+    )
+    expect(affinityFrom(undefined, config)).toBeUndefined()
   })
 })
 

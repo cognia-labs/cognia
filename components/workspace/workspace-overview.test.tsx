@@ -166,6 +166,11 @@ jest.mock("./workspace-acceptance-profiles", () => ({
     <section data-testid="workspace-acceptance-profiles-stub" data-project={projectId} />
   ),
 }))
+jest.mock("./workspace-data-class", () => ({
+  WorkspaceDataClass: ({ projectId }: { projectId: string }) => (
+    <section data-testid="workspace-data-class-stub" data-project={projectId} />
+  ),
+}))
 const listWorkspaceEnvironmentsMock = jest.fn()
 const portLeaseResolveMock = jest.fn()
 jest.mock("@/hooks/task-workspace/use-port-lease-resolve", () => ({
@@ -652,6 +657,8 @@ describe("WorkspaceOverview", () => {
       "data-project",
       "w1"
     )
+    // And so is the class that decides where Router + Fusion may send its content.
+    expect(screen.getByTestId("workspace-data-class-stub")).toHaveAttribute("data-project", "w1")
   })
 
   it("does not offer provisioning rules for a workspace with no root", async () => {

@@ -63,6 +63,7 @@ import {
   type EventSink,
 } from "@cognia/router-fusion"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
+import Dexie from "dexie"
 
 import type { FusionContentCodec } from "./content-codec"
 import type { FusionDB } from "./fusion-db"
@@ -765,6 +766,21 @@ export class FusionLedgerStore {
 
   async getRun(runId: string): Promise<FusionRunRow | undefined> {
     return this.db.fusionRuns.get(runId)
+  }
+
+  /**
+   * The session's most recent run that succeeded. A new run of the session
+   * keeps its deployments per alias unless another is cheaper by more than the
+   * switch margin (ROUTE-07); a run that failed or was refused says nothing
+   * about which deployment served the session well.
+   */
+  async lastSucceededSessionRun(sessionId: string): Promise<FusionRunRow | undefined> {
+    return this.db.fusionRuns
+      .where("[sessionId+createdAt]")
+      .between([sessionId, Dexie.minKey], [sessionId, Dexie.maxKey])
+      .reverse()
+      .filter((run) => run.status === "succeeded")
+      .first()
   }
 
   /**

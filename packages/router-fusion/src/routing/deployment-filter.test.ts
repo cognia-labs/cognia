@@ -20,7 +20,7 @@ function context(overrides: Partial<DeploymentFilterContext> = {}): DeploymentFi
     config: fakeCompiledConfig(),
     budgetMode: "tracked",
     health: {},
-    policy: { dataClass: "internal", restrictedGrantProviderIds: [], revokedDeploymentIds: [] },
+    policy: { dataClass: "internal", restrictedGrantProviderIds: [] },
     ...overrides,
   }
 }
@@ -51,7 +51,6 @@ describe("deploymentExclusions", () => {
         excludedProviderIds: ["fake"],
         allowedProviderIds: ["other"],
         restrictedGrantProviderIds: [],
-        revokedDeploymentIds: ["fake-economy"],
       },
     })
     expect(
@@ -67,7 +66,6 @@ describe("deploymentExclusions", () => {
       )
     ).toEqual([
       "DEPLOYMENT_DISABLED",
-      "CREDENTIAL_REVOKED",
       "DEPLOYMENT_UNAVAILABLE",
       "PROVIDER_EXCLUDED",
       "PROVIDER_NOT_ALLOWED",
@@ -117,16 +115,12 @@ describe("selectDeploymentInAliasOrder", () => {
   function select(
     registryInput: ReturnType<typeof fakeTierRegistry>,
     affinity?: string,
-    revoked: string[] = []
+    unavailable: string[] = []
   ) {
     const config = fakeCompiledConfig({ registry: registryInput })
     const ctx = context({
       config,
-      policy: {
-        dataClass: "internal",
-        restrictedGrantProviderIds: [],
-        revokedDeploymentIds: revoked,
-      },
+      health: Object.fromEntries(unavailable.map((id) => [id, "unavailable" as const])),
     })
     return selectDeploymentInAliasOrder({
       alias: "fast",
@@ -160,13 +154,13 @@ describe("selectDeploymentInAliasOrder", () => {
     expect(result.affinityKept).toBe(false)
   })
 
-  it("[ACC:ROUTE-07] must leave the session's deployment once its permission is revoked", () => {
+  it("[ACC:ROUTE-07] must leave the session's deployment once it can no longer serve", () => {
     const result = select(registryWithTwoFast({ first: "1.00", second: "0.95" }), "fake-economy", [
       "fake-economy",
     ])
     expect(result.deployment?.id).toBe("fake-economy-2")
     expect(result.rejected).toEqual([
-      { deploymentId: "fake-economy", reasons: ["CREDENTIAL_REVOKED"] },
+      { deploymentId: "fake-economy", reasons: ["DEPLOYMENT_UNAVAILABLE"] },
     ])
   })
 

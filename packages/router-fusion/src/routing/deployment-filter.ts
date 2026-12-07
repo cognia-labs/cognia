@@ -31,7 +31,6 @@ export type DeploymentExclusion =
   | "PRICE_NOT_AUDITED"
   | "BILLING_NOT_BOUNDED"
   | "HIDDEN_RETRIES"
-  | "CREDENTIAL_REVOKED"
 
 export interface RoleRequirements {
   /** The role reads the user's input modalities. */
@@ -50,8 +49,6 @@ export interface DataPolicyView {
   excludedProviderIds?: string[]
   /** Providers the user explicitly granted restricted data (D30). */
   restrictedGrantProviderIds: string[]
-  /** Deployment ids whose credential or data permission was revoked right now (AUTH-07). */
-  revokedDeploymentIds: string[]
 }
 
 export interface DeploymentFilterContext {
@@ -69,7 +66,6 @@ export function deploymentExclusions(
   const reasons: DeploymentExclusion[] = []
   const { policy } = context
   if (!deployment.enabled) reasons.push("DEPLOYMENT_DISABLED")
-  if (policy.revokedDeploymentIds.includes(deployment.id)) reasons.push("CREDENTIAL_REVOKED")
   if ((context.health[deployment.id] ?? "healthy") === "unavailable")
     reasons.push("DEPLOYMENT_UNAVAILABLE")
 

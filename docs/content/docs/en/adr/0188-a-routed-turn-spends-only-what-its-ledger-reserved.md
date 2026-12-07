@@ -398,7 +398,9 @@ One part stays dormant: the learned router. A promoted predictor is recorded and
 | Change | State |
 |---|---|
 | Acceptance profiles are approved on the workspace's Environments tab, not behind the master switch; changeset checks, Agent Team checks and delegations read the same approvals | implemented |
-| Dead parts deleted (never-selected actions, never-matching rules, unread state, the uncalled Agent fusion capture) | planned |
+| Dead parts deleted: the dormancy lists and labels, `cascade_code` and its runtime-verifier port, the uncalled Agent fusion capture (`cap.fusion`), the route-time revocation list (health and data policy already exclude such a deployment), per-request rule-row action overrides and the per-session data-class override | implemented |
+| A workspace's data class (D30), which every route honoured but nothing could set, is chosen on the workspace's Environments tab | implemented |
+| Session affinity (ROUTE-07): a session's next run keeps the deployment its last successful run used per alias, unless another is cheaper by more than the switch margin | implemented |
 | Engine role backends: `claude-code::<model>` and `codex::<model>` deployments run each role call as one read-only turn in the thread's directory, through the thread's account channel | planned |
 | The chat fusion picker on Claude Code and Codex threads, engine-tier role aliases, lane memory for fusion answers | planned |
 | Council and Ensemble fold into Panel; `lib/ai/council/` and `lib/ai/ensemble/` are deleted | planned |

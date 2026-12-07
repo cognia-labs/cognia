@@ -2,6 +2,10 @@ const liveSettings = { routerFusion: { enabled: true } }
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: { getState: () => ({ settings: liveSettings }) },
 }))
+const mockLastSucceededSessionRun = jest.fn()
+jest.mock("./store-provider", () => ({
+  currentFusionStore: async () => ({ lastSucceededSessionRun: mockLastSucceededSessionRun }),
+}))
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { RoutingEngineDeps } from "@cognia/provider-routing"
@@ -30,6 +34,30 @@ describe("createChatRouteHost", () => {
       },
     ],
   } as unknown as AppSettings
+
+  it("reads the session's last successful run from the fusion database, for affinity", async () => {
+    const host = createChatRouteHost({
+      appSettings,
+      engine: { planRoute: jest.fn() },
+      engineDeps: deps(),
+    })
+    mockLastSucceededSessionRun.mockResolvedValueOnce({
+      runId: "r1",
+      actionId: "direct_baseline",
+      roleDeployments: { solver: "openai::gpt-5" },
+      status: "succeeded",
+    })
+    await expect(host.lastSessionRun?.("s1")).resolves.toEqual({
+      actionId: "direct_baseline",
+      roleDeployments: { solver: "openai::gpt-5" },
+    })
+    expect(mockLastSucceededSessionRun).toHaveBeenCalledWith("s1")
+    mockLastSucceededSessionRun.mockResolvedValueOnce(undefined)
+    await expect(host.lastSessionRun?.("s2")).resolves.toBeUndefined()
+    // A database it cannot read routes fresh instead of refusing the turn.
+    mockLastSucceededSessionRun.mockRejectedValueOnce(new Error("blocked"))
+    await expect(host.lastSessionRun?.("s3")).resolves.toBeUndefined()
+  })
 
   it("reads settings, pricing and planning from the app", async () => {
     const planRoute = jest.fn().mockResolvedValue({ selected: {} })

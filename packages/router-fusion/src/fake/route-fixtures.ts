@@ -65,7 +65,6 @@ export function fixtureRouteRequest(overrides: Partial<RouteRequest> = {}): Rout
     dataPolicy: {
       dataClass: "internal",
       restrictedGrantProviderIds: [],
-      revokedDeploymentIds: [],
     },
     inputModalities: ["text"],
     estimatedInputTokens: 1000,

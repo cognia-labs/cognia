@@ -20,7 +20,7 @@ import { getSubscriptionProvider } from "@/lib/subscription/core/provider-regist
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 import { createRouteClassifier, type RouteClassifierHostDeps } from "../routing/llm-classifier"
-import type { ChatRouteHost } from "./route-chat-turn"
+import type { ChatRouteHost, SessionRunDeployments } from "./route-chat-turn"
 
 /** Credential modes whose accounts can be a plan's quota rather than a metered key. */
 const SUBSCRIPTION_AUTH_MODES: ReadonlySet<string> = new Set(["anthropic-oauth", "codex-oauth"])
@@ -38,6 +38,8 @@ export function createChatRouteHost(input: {
   surface?: RouterFusionSurface
   /** Test seam for the classifier's ledger, client and cache. */
   classifierDeps?: RouteClassifierHostDeps
+  /** Test seam for the session's previous run; production reads the fusion database. */
+  lastSessionRun?: ChatRouteHost["lastSessionRun"]
 }): ChatRouteHost {
   const { appSettings, engine, engineDeps } = input
   const classify = createRouteClassifier(appSettings, input.classifierDeps)
@@ -65,5 +67,23 @@ export function createChatRouteHost(input: {
     newId: () => globalThis.crypto.randomUUID(),
     ...(input.surface ? { surface: input.surface } : {}),
     ...(classify ? { classify } : {}),
+    lastSessionRun: input.lastSessionRun ?? lastSucceededSessionRun,
+  }
+}
+
+/**
+ * The session's last successful run, read from the fusion database. Affinity
+ * only saves money and keeps a session on the model it was answered by, so a
+ * database that cannot be read routes fresh rather than refusing the turn.
+ */
+async function lastSucceededSessionRun(
+  sessionId: string
+): Promise<SessionRunDeployments | undefined> {
+  try {
+    const { currentFusionStore } = await import("./store-provider")
+    const run = await (await currentFusionStore()).lastSucceededSessionRun(sessionId)
+    return run ? { actionId: run.actionId, roleDeployments: run.roleDeployments } : undefined
+  } catch {
+    return undefined
   }
 }

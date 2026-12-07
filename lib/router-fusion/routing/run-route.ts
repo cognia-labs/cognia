@@ -58,7 +58,11 @@ import {
   routeRequestFor,
   withClassification,
 } from "../chat/route-chat-turn"
-import type { ChatRouteHost, ChatRouteRefusal } from "../chat/route-chat-turn"
+import type {
+  ChatRouteHost,
+  ChatRouteRefusal,
+  SessionRunDeployments,
+} from "../chat/route-chat-turn"
 import {
   DELEGATE_UNAVAILABLE,
   type DelegateCapabilities,
@@ -165,6 +169,25 @@ export function runFeaturesFrom(
   // A Run API request is answered, not paused: what the model cannot know, it
   // says in its answer. Waiting for input belongs to delegate work (B4).
   return { ...features, missing_information: [] }
+}
+
+/**
+ * Alias → the deployment the session's previous run used for it (ROUTE-07),
+ * through the roles of that run's action as this config names them. A role
+ * whose action is gone, or that names no alias, carries nothing over.
+ */
+export function affinityFrom(
+  previous: SessionRunDeployments | undefined,
+  config: CompiledFusionConfig
+): Record<string, string> | undefined {
+  const roles = previous ? config.actions[previous.actionId]?.config.roles : undefined
+  if (!previous || !roles) return undefined
+  const affinity: Record<string, string> = {}
+  for (const [role, alias] of Object.entries(roles)) {
+    const deployment = previous.roleDeployments[role]
+    if (deployment && !(alias in affinity)) affinity[alias] = deployment
+  }
+  return Object.keys(affinity).length > 0 ? affinity : undefined
 }
 
 /** Labels for the request from the rules classifier. */
@@ -325,7 +348,11 @@ export async function routeRunRequest(
       webToolsAvailable: input.webToolsAvailable,
     },
   }
-  const result = routeAction(config, routeRequest)
+  const affinity = affinityFrom(
+    host.lastSessionRun ? await host.lastSessionRun(input.sessionId) : undefined,
+    config
+  )
+  const result = routeAction(config, affinity ? { ...routeRequest, affinity } : routeRequest)
   const selected = result.selected
   if (!selected || !result.acceptanceProfile) {
     return {
