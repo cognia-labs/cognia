@@ -398,7 +398,7 @@ describe("dispatchGoalSubcommand — localized replies", () => {
       stoppedShare: null,
     })
     const out = await dispatchGoalSubcommand(ctx({ args: "ship it" }))
-    expect(estimateMock).toHaveBeenCalledWith([{ surface: "goal", model: null, providerId: null }])
+    expect(estimateMock).toHaveBeenCalledWith({ surface: "goal", model: null, providerId: null })
     expect(out!.system!.split("\n")[4]).toBe(
       "Estimate: ≈ $1.25 at API prices ($0.50–$4.00) · based on 24 similar runs"
     )

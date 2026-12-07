@@ -4,8 +4,8 @@
  *
  * Advisory only. Nothing here gates, reserves or routes a run; the budget
  * mechanisms of ADR-0090 / ADR-0165 / ADR-0188 stay the only enforcement. The
- * number exists so a person launching a `/goal`, a squad, a best-of-N group or
- * a scheduled task has a rough expectation before it finishes.
+ * number exists so a person launching a `/goal`, a squad or a scheduled task
+ * has a rough expectation before it finishes.
  *
  * Method, deliberately plain: past runs are bucketed by launch surface ×
  * harness × model family, the finest bucket with enough samples answers, and
@@ -35,8 +35,7 @@ import type { RunHarnessKey } from "./harness"
  * `estimate.test.ts`, `use-run-estimate.test.ts` and `run-estimate-hint.test.tsx`
  * pin it.
  */
-export type RunEstimateSurface =
-  "goal" | "team" | "best-of-n" | "scheduled" | "external-session" | "bot"
+export type RunEstimateSurface = "goal" | "team" | "scheduled" | "external-session" | "bot"
 
 /** Surfaces with no sample source yet. See {@link RunEstimateSurface}. */
 export const DORMANT_ESTIMATE_SURFACES: ReadonlySet<RunEstimateSurface> = new Set(["bot"])
@@ -64,10 +63,7 @@ export interface RunSample {
   endedAt: number
   /** Wall-clock duration, or `null` when the source cannot say. */
   durationMs: number | null
-  /** `null` when the source keeps only a frozen dollar figure (best-of-N). */
-  tokens: RunTokenBreakdown | null
-  /** Used only when `tokens` is `null`. `null` when unknown. */
-  frozenCostUsd: number | null
+  tokens: RunTokenBreakdown
   /** Cancelled, failed or limit-stopped. `null` when the source does not say. */
   stoppedEarly: boolean | null
 }
@@ -80,11 +76,6 @@ export interface RunEstimateQuery {
   providerId?: string | null
   /** Model family of `model`, precomputed by the caller. */
   modelFamily?: string | null
-  /**
-   * Runs this launch starts side by side (best-of-N candidates). Tokens and
-   * cost scale with it; duration does not, because the runs are parallel.
-   */
-  multiplier?: number
 }
 
 export interface Quantiles {
@@ -103,7 +94,7 @@ export interface RunEstimate {
   confidence: RunEstimateConfidence
   /** Runs behind the figures (before weighting). */
   sampleCount: number
-  /** `null` when no sample in the chosen bucket carries a token breakdown. */
+  /** `null` only with nothing to go on. */
   tokens: Quantiles | null
   /** USD at today's API rates. `null` when no sample could be priced. */
   costUsd: Quantiles | null
@@ -158,12 +149,12 @@ export function weightedQuantile(points: readonly Weighted[], p: number): number
   return sorted[sorted.length - 1].value
 }
 
-function quantiles(points: readonly Weighted[], scale = 1): Quantiles | null {
+function quantiles(points: readonly Weighted[]): Quantiles | null {
   if (points.length === 0) return null
   return {
-    p10: weightedQuantile(points, 0.1) * scale,
-    p50: weightedQuantile(points, 0.5) * scale,
-    p90: weightedQuantile(points, 0.9) * scale,
+    p10: weightedQuantile(points, 0.1),
+    p50: weightedQuantile(points, 0.5),
+    p90: weightedQuantile(points, 0.9),
   }
 }
 
@@ -187,7 +178,6 @@ function sampleCostUsd(
   query: RunEstimateQuery,
   resolve: PricingResolver
 ): number | null {
-  if (!sample.tokens) return sample.frozenCostUsd
   const pricing =
     (query.model ? resolve(query.providerId ?? undefined, query.model) : null) ??
     resolve(sample.providerId, sample.model)
@@ -266,7 +256,6 @@ export function estimateRun(
   }
   if (chosen.length === 0) return EMPTY_ESTIMATE
 
-  const multiplier = Math.max(1, query.multiplier ?? 1)
   const tokenPoints: Weighted[] = []
   const costPoints: Weighted[] = []
   const durationPoints: Weighted[] = []
@@ -274,7 +263,7 @@ export function estimateRun(
   let knownStopWeight = 0
   for (const sample of chosen) {
     const weight = decayWeight(now - sample.endedAt)
-    if (sample.tokens) tokenPoints.push({ value: totalTokens(sample.tokens), weight })
+    tokenPoints.push({ value: totalTokens(sample.tokens), weight })
     const cost = sampleCostUsd(sample, query, resolve)
     if (cost !== null) costPoints.push({ value: cost, weight })
     if (sample.durationMs !== null && sample.durationMs >= 0) {
@@ -290,52 +279,9 @@ export function estimateRun(
   return {
     confidence: n >= MIN_SAMPLES_BASED ? "based" : n >= MIN_SAMPLES_FEW ? "few" : "rough",
     sampleCount: n,
-    tokens: quantiles(tokenPoints, multiplier),
-    costUsd: quantiles(costPoints, multiplier),
+    tokens: quantiles(tokenPoints),
+    costUsd: quantiles(costPoints),
     durationMs: quantiles(durationPoints),
     stoppedShare: knownStopWeight > 0 ? stoppedWeight / knownStopWeight : null,
-  }
-}
-
-/**
- * Sum several estimates of runs launched together (best-of-N candidates on
- * different agents). Quantiles are added, which assumes the candidates' costs
- * move together; for independent candidates that overstates the range's
- * width, an acceptable error for a figure meant as a rough expectation.
- * Duration takes the slowest part, since the parts run in parallel.
- */
-export function combineParallelEstimates(parts: readonly RunEstimate[]): RunEstimate {
-  if (parts.length === 0) return EMPTY_ESTIMATE
-  if (parts.some((part) => part.confidence === "none")) return EMPTY_ESTIMATE
-  const order: RunEstimateConfidence[] = ["none", "rough", "few", "based"]
-  const confidence = parts.reduce<RunEstimateConfidence>(
-    (worst, part) =>
-      order.indexOf(part.confidence) < order.indexOf(worst) ? part.confidence : worst,
-    "based"
-  )
-  const sum = (pick: (e: RunEstimate) => Quantiles | null): Quantiles | null => {
-    const values = parts.map(pick)
-    if (values.some((v) => v === null)) return null
-    return (values as Quantiles[]).reduce((acc, q) => ({
-      p10: acc.p10 + q.p10,
-      p50: acc.p50 + q.p50,
-      p90: acc.p90 + q.p90,
-    }))
-  }
-  const durations = parts.map((part) => part.durationMs)
-  const shares = parts.map((part) => part.stoppedShare).filter((s): s is number => s !== null)
-  return {
-    confidence,
-    sampleCount: Math.min(...parts.map((part) => part.sampleCount)),
-    tokens: sum((e) => e.tokens),
-    costUsd: sum((e) => e.costUsd),
-    durationMs: durations.some((d) => d === null)
-      ? null
-      : (durations as Quantiles[]).reduce((acc, q) => ({
-          p10: Math.max(acc.p10, q.p10),
-          p50: Math.max(acc.p50, q.p50),
-          p90: Math.max(acc.p90, q.p90),
-        })),
-    stoppedShare: shares.length > 0 ? Math.max(...shares) : null,
   }
 }

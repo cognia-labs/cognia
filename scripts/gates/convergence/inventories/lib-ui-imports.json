@@ -6,9 +6,9 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "static": 55,
-    "all": 66,
-    "staticExcludingTypeOnly": 39
+    "static": 54,
+    "all": 65,
+    "staticExcludingTypeOnly": 38
   },
   "members": [
     {
@@ -142,18 +142,6 @@
       ],
       "targets": [
         "hooks/companion/use-connection-state.ts"
-      ],
-      "typeOnly": false
-    },
-    {
-      "key": "lib/best-of-n/entry.ts",
-      "owner": "lib/best-of-n",
-      "note": "",
-      "imports": [
-        "static"
-      ],
-      "targets": [
-        "hooks/chat/use-effective-cwd.ts"
       ],
       "typeOnly": false
     },

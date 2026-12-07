@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "static": 284,
-    "all": 398
+    "static": 283,
+    "all": 397
   },
   "members": [
     {
@@ -825,19 +825,6 @@
       ],
       "stores": [
         "stores/account/account-store.ts"
-      ]
-    },
-    {
-      "key": "lib/best-of-n/entry.ts",
-      "owner": "lib/best-of-n",
-      "note": "",
-      "imports": [
-        "static",
-        "dynamic"
-      ],
-      "stores": [
-        "stores/agent/external-agent-store/index.ts",
-        "stores/chat/chat-store.ts"
       ]
     },
     {

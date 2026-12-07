@@ -20,8 +20,8 @@ import { compareRunProgress, type RunSpend } from "@/lib/usage/run-estimate/prog
 import { cn } from "@/lib/utils"
 
 export interface RunProgressHintProps {
-  /** The same queries the launch hint used for this kind of run. */
-  queries: readonly RunEstimateQuery[] | null
+  /** The same query the launch hint used for this kind of run. */
+  query: RunEstimateQuery | null
   /** What the run has used so far; `null` while unknown. */
   spend: RunSpend | null
   className?: string
@@ -29,13 +29,13 @@ export interface RunProgressHintProps {
 }
 
 export function RunProgressHint({
-  queries,
+  query,
   spend,
   className,
   "data-testid": testId = "run-progress-hint",
 }: RunProgressHintProps) {
   const t = useTranslations("runEstimate")
-  const { status, estimate } = useRunEstimate(spend ? queries : null)
+  const { status, estimate } = useRunEstimate(spend ? query : null)
   if (status !== "ready" || !spend) return null
   const comparison = compareRunProgress(spend, estimate)
   if (!comparison) return null

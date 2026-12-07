@@ -144,8 +144,8 @@ export function AgentRunsPanel({
    * either so a `?run=` from an IM card resolves whether the run is currently
    * projected from the journal or from a live broker leg.
    */
-  // Each run under the run that started it: a best-of-N group's attempts
-  // under the group, a delegation's runs under the delegation.
+  // Each run under the run that started it: a delegation's runs under the
+  // delegation, a Squad's teammates under its run.
   const nestedRows = useMemo(() => nestRunRows(rows), [rows])
   const selected = useMemo(
     () =>

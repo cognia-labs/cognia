@@ -36,23 +36,28 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
-it("v273 drops the optical compaction archive store (ADR-0268 P3)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(273)
+it("v273 and v274 drop the optical archive and Best-of-N stores (ADR-0268 P3)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(274)
   expect(CURRENT_SCHEMA.opticalArchives).toBeNull()
-  const name = "cognia-optical-archives-v273-upgrade"
+  expect(CURRENT_SCHEMA.bestOfNRuns).toBeNull()
+  const name = "cognia-adr-0268-dropped-stores-upgrade"
   const previous = new Dexie(name)
   previous.version(272).stores({
     ...CURRENT_SCHEMA,
     opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
+    bestOfNRuns: "&id, parentSessionId, parentMessageId, updatedAt",
   })
   await previous.open()
   await previous.table("opticalArchives").put({ id: "b1", sessionId: "s1", createdAt: 1 })
+  await previous.table("bestOfNRuns").put({ id: "g1", updatedAt: 1 })
   previous.close()
   const current = new CogniaDB(name)
   try {
     await current.open()
     expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
-    expect(current.tables.map((table) => table.name)).not.toContain("opticalArchives")
+    const tables = current.tables.map((table) => table.name)
+    expect(tables).not.toContain("opticalArchives")
+    expect(tables).not.toContain("bestOfNRuns")
   } finally {
     current.close()
     await Dexie.delete(name)
@@ -5726,20 +5731,6 @@ schemaIt("v243 indexes existing source IVs without re-encrypting v242 data", asy
     oldWriter.close()
     await upgraded.delete()
     __resetAccountContentCipherForTesting()
-  }
-})
-
-it("indexes the disposable Best-of-N summary by parent chat bindings", async () => {
-  const db = new CogniaDB("best-of-n-schema", "test")
-  try {
-    await db.open()
-    expect(db.verno).toBe(CURRENT_SCHEMA_VERSION)
-    expect(db.bestOfNRuns.schema.primKey.name).toBe("id")
-    expect(db.bestOfNRuns.schema.indexes.map((index) => index.name)).toEqual(
-      expect.arrayContaining(["parentSessionId", "parentMessageId", "updatedAt"])
-    )
-  } finally {
-    await db.delete()
   }
 })
 

@@ -20,8 +20,6 @@
     "background_job_spawn_scheduled",
     "background_job_spawn_session",
     "background_monitor_register_scheduled",
-    "best_of_n_select",
-    "best_of_n_start",
     "bot_delivery_replay",
     "bot_installation_mutate",
     "bot_run_manual",

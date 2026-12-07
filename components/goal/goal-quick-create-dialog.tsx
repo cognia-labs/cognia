@@ -221,15 +221,13 @@ export function GoalQuickCreateDialog({
 
           {/* The new conversation starts on the app default model. */}
           <RunEstimateHint
-            queries={
+            query={
               open
-                ? [
-                    {
-                      surface: "goal",
-                      model: appSettings?.defaultModel ?? null,
-                      providerId: appSettings?.defaultProvider ?? null,
-                    },
-                  ]
+                ? {
+                    surface: "goal",
+                    model: appSettings?.defaultModel ?? null,
+                    providerId: appSettings?.defaultProvider ?? null,
+                  }
                 : null
             }
             data-testid="goal-quick-create-estimate"

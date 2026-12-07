@@ -206,21 +206,19 @@ it("carries no run link of its own", () => {
 describe("run estimate", () => {
   it("estimates a team run on the squad's default model and its members' harness", () => {
     mount({}, { teammateRuntimes: ["claude", undefined] })
-    expect(hintMock.mock.lastCall?.[0].queries).toEqual([
-      {
-        surface: "team",
-        harness: "builtin",
-        model: DEFAULT_TEAM_CONFIG.defaultModel ?? null,
-        providerId: DEFAULT_TEAM_CONFIG.defaultProvider ?? null,
-      },
-    ])
+    expect(hintMock.mock.lastCall?.[0].query).toEqual({
+      surface: "team",
+      harness: "builtin",
+      model: DEFAULT_TEAM_CONFIG.defaultModel ?? null,
+      providerId: DEFAULT_TEAM_CONFIG.defaultProvider ?? null,
+    })
   })
 
   it("marks a mixed roster as mixed and an unknown roster as unknown", () => {
     mount({}, { teammateRuntimes: ["claude", "codex"] })
-    expect(hintMock.mock.lastCall?.[0].queries[0].harness).toBe("mixed")
+    expect(hintMock.mock.lastCall?.[0].query.harness).toBe("mixed")
     mount()
-    expect(hintMock.mock.lastCall?.[0].queries[0].harness).toBeNull()
+    expect(hintMock.mock.lastCall?.[0].query.harness).toBeNull()
   })
 
   it("is not shown while the run is live or paused", () => {

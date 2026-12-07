@@ -287,7 +287,7 @@ it("constrains the manual trigger picker without losing long option names", () =
 describe("RunBotNowButton — run estimate", () => {
   it("asks for a bot estimate, which the hint renders as unavailable", () => {
     render(<RunBotNowButton row={row()} />)
-    expect(hintMock.mock.lastCall?.[0].queries).toEqual([{ surface: "bot" }])
+    expect(hintMock.mock.lastCall?.[0].query).toEqual({ surface: "bot" })
   })
 
   it("is not shown when the run is blocked", () => {

@@ -2321,7 +2321,7 @@ mod tests {
         // A grant on one workspace used to stand in for every `workspace.write`
         // command that carried its id.
         assert_eq!(
-            outcome("best_of_n_start", json!({ "workspaceId": "ws-a" })).unwrap_err(),
+            outcome("code_snapshot_apply", json!({ "workspaceId": "ws-a" })).unwrap_err(),
             "missing_capability"
         );
         // The Host resolves the root; a request naming its own is refused.
@@ -2453,7 +2453,7 @@ mod tests {
         assert!(admitted("fs_write_workspace_file"));
         assert!(admitted("fs_trash_workspace_entry"));
         assert!(!admitted("fs_read_workspace_file"));
-        assert!(!admitted("best_of_n_start"));
+        assert!(!admitted("code_snapshot_apply"));
         assert!(!admitted("session_list"));
         install_security_store(None);
     }

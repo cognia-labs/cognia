@@ -17,8 +17,8 @@ export default defineHostModule({
   dependsOn: ["git", "github", "twin"],
   // What other modules may import: the Host door and its records, the review
   // and integration runtime, the publish and merge, the source-control
-  // service best-of-N and the harness verify through, the review policy and
-  // check helpers they read, and the hook the Source Control panel uses.
+  // service the harness verifies through, the review policy and check helpers
+  // it reads, and the hook the Source Control panel uses.
   api: [
     "hooks/scm/use-agent-changesets.ts",
     "lib/scm/host.ts",

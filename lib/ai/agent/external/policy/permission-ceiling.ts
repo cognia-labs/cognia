@@ -25,8 +25,8 @@ export interface PermissionBoundExternalExecutionOptions extends ExternalAgentEx
   inheritedRunAuthority?: import("@/types/execution/run").RunAuthorityV1
   /**
    * ADR-0243: this execution's own dollar share of its run tree's ledger (a
-   * best-of-N candidate's cost / n). Without it the execution takes all that
-   * is left.
+   * harness rollout's remaining budget). Without it the execution takes all
+   * that is left.
    */
   maxBudgetUsd?: number
 }

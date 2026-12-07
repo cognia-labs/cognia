@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 94,
-    "business": 49,
+    "members": 93,
+    "business": 48,
     "native": 45,
     "unclassified": 0
   },
@@ -501,18 +501,6 @@
       "segment": "native",
       "resource": "bundled catalog HTTP fetches",
       "evidence": "f7d75cbcc987d5be"
-    },
-    {
-      "key": "lib/best-of-n/runtime.ts#bestOfNTeam::config/maxConcurrentTeammates",
-      "owner": "lib/best-of-n",
-      "note": "bestOfNTeam allows group.n competing teammates at lib/best-of-n/runtime.ts:46; the generated team uses the shared per-team-run controller at lib/squads/agent-team-runtime.ts:802, so one contest can admit its full candidate count separately from global admission.",
-      "file": "lib/best-of-n/runtime.ts",
-      "symbol": "bestOfNTeam::config/maxConcurrentTeammates",
-      "value": null,
-      "line": 46,
-      "language": "typescript",
-      "evidence": "2034fb0145eb2e32",
-      "segment": "business"
     },
     {
       "key": "lib/bot/runtime/delivery-runner.ts#attemptDelivery/maxConcurrentRuns",
@@ -1606,17 +1594,6 @@
       "language": "typescript",
       "evidence": "fa4d9dabad1c971e",
       "reason": "The clamped concurrency binding at lib/ai/providers/models-dev-shard-loader.ts:89 is already represented by the kept options.concurrency fallback at the same statement; both feed the same shard fetch workers."
-    },
-    {
-      "key": "lib/best-of-n/runtime.ts#bestOfNTeam::config::resourcePolicy/maxConcurrentChildren",
-      "owner": "lib/best-of-n",
-      "file": "lib/best-of-n/runtime.ts",
-      "symbol": "bestOfNTeam::config::resourcePolicy/maxConcurrentChildren",
-      "value": null,
-      "line": 64,
-      "language": "typescript",
-      "evidence": "2034fb0145eb2e32",
-      "reason": "bestOfNTeam records group.n as maxConcurrentChildren at lib/best-of-n/runtime.ts:64, matching maxConcurrentTeammates at lib/best-of-n/runtime.ts:46; the latter is the kept per-contest admission policy."
     },
     {
       "key": "lib/bot/console/bot-rows.ts#buildBotRow/requiredSlots",

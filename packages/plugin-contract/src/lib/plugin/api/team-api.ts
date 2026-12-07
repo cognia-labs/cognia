@@ -15,7 +15,6 @@ import type {
   TeamStatus,
   TeamTaskStatus,
 } from "../../../types/agent/agent-team"
-import type { BestOfNPublicRun } from "../../best-of-n/public-run"
 import type { SubAgentPriority } from "../../../types/agent/sub-agent"
 import type { TaskMoveError } from "../../ai/agent/team/gates/task-move-guard"
 
@@ -121,24 +120,6 @@ export interface PluginTeamRunControlResult {
   reason?: string
   /** The run id, when starting produced one. */
   runId?: string
-}
-
-/** Starting best-of-N attempts from a plugin. Always onto a new result branch. */
-export interface PluginBestOfNStartInput {
-  /** A direct agent conversation; its repository, commit and agent are the base. */
-  sessionId: string
-  prompt: string
-  /** 2–4. Defaults to the number of `agents`, else 2. */
-  n?: number
-  /** One per attempt: `session`, an external agent configuration id, or a preset id. */
-  agents?: string[]
-}
-
-export interface PluginBestOfNStartResult {
-  ok: boolean
-  /** Present when `ok` is false: `host_unavailable`, `invalid_count`, or the refusal. */
-  reason?: string
-  run?: BestOfNPublicRun
 }
 
 /** Agent-Team board API exposed to plugins. */
@@ -281,21 +262,4 @@ export interface PluginTeamAPI {
   resume(teamId: string): Promise<PluginTeamRunControlResult>
   /** Stop a run for good. Requires `agent:control`. */
   stop(teamId: string): Promise<PluginTeamRunControlResult>
-
-  // ------------------------------------------------------------ best-of-N
-  // Start and observe only. Choosing and publishing a winner is a person's
-  // decision (ADR-0230): there is no select or publish here, and none may be
-  // added. Reads come from the synced projection, so they work on every
-  // platform; start and cancel need the executing desktop Host.
-  /**
-   * Start independent attempts on a new result branch. Spends tokens, so it
-   * takes `agent:dispatch`, like {@link start}. Never moves an existing branch.
-   */
-  startBestOfN(input: PluginBestOfNStartInput): Promise<PluginBestOfNStartResult>
-  /** One run, or `null`. Requires `team:read`. */
-  getBestOfN(groupId: string): Promise<BestOfNPublicRun | null>
-  /** Every run this device knows, newest first. Requires `team:read`. */
-  listBestOfN(): Promise<BestOfNPublicRun[]>
-  /** Stop every attempt of a run. Requires `agent:control`. */
-  cancelBestOfN(groupId: string): Promise<PluginTeamRunControlResult>
 }

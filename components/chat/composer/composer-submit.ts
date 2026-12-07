@@ -138,7 +138,6 @@ export interface ComposerSubmitContext {
     files: (FileUIPart & { id: string; sourceFile?: File | undefined })[]
   }>
   memoryFilesAccess: MemoryFilesAccess
-  tBestOfN: ReturnType<typeof useTranslations<"bestOfNEntry">>
   commandMap: Map<string, SlashCommand>
   foldedLinks: FoldedLinks
   setFoldedLinks: (next: FoldedLinks) => void
@@ -192,7 +191,6 @@ export async function runComposerSubmit(
     | "sessionId"
     | "currentDraftRef"
     | "memoryFilesAccess"
-    | "tBestOfN"
     | "commandMap"
     | "foldedLinks"
     | "setFoldedLinks"
@@ -239,7 +237,6 @@ export async function runComposerSubmit(
     sessionId,
     currentDraftRef,
     memoryFilesAccess,
-    tBestOfN,
     commandMap,
     foldedLinks,
     setFoldedLinks,
@@ -346,49 +343,6 @@ export async function runComposerSubmit(
   )
   if (!literalPrediction && orphanPastes.length > 0) {
     toast.error(tSendRecovery("pasteMissing", { count: orphanPastes.length }))
-    return false
-  }
-
-  // Best-of-N owns the whole prompt, including subsequent lines. Letting the
-  // general command batch split it would also send the trailing prose as a
-  // second ordinary parent turn.
-  const bestOfNCommand = !literalPrediction && text.trim().match(/^\/best-of-n(?:\s+([\s\S]*))?$/)
-  if (bestOfNCommand) {
-    if (localActionInFlightRef.current) return false
-    const command = commandMap.get("best-of-n")
-    if (!command) return false
-    localActionInFlightRef.current = true
-    try {
-      const args = expandFoldedLinks(
-        expandPastes(bestOfNCommand[1] ?? "", pastedBlocks),
-        foldedLinks
-      )
-      const handled = await props.onCommand(command, args, {
-        files: attachments.files.flatMap((file) =>
-          file.id && file.url
-            ? [{ id: file.id, url: file.url, mediaType: file.mediaType ?? "" }]
-            : []
-        ),
-        consume: () => undefined,
-      })
-      if (handled && textInput.value === text) {
-        textInput.clear()
-        setPastedBlocks({})
-        setFoldedLinks({})
-      }
-      return handled
-    } finally {
-      localActionInFlightRef.current = false
-    }
-  }
-  // Inside a mixed batch the general pipeline would hand `/best-of-n` only
-  // its own line and then send the remaining prose as an ordinary parent
-  // turn. Refuse the batch before any command in it runs.
-  if (
-    !literalPrediction &&
-    segments.some((segment) => segment.kind === "command" && segment.name === "best-of-n")
-  ) {
-    toast.error(tBestOfN("mixedBatch"))
     return false
   }
 

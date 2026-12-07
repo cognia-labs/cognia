@@ -23,9 +23,8 @@
  *           PII gate for the text (`steerDurableRun`).
  *
  * `controlDurableRun` is the machine's coordinator step: the persisted
- * transition and the cascade to children. Only the machine itself, a Squad
- * lifecycle settling its own abort, and a durable record that is not a Squad
- * run (a best-of-N group) call it directly.
+ * transition and the cascade to children. Only the machine itself and a Squad
+ * lifecycle settling its own abort call it directly.
  *
  * Everything requested and everything that resulted is persisted, so another
  * renderer projects the same outcome.

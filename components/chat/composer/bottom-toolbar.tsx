@@ -12,8 +12,8 @@
 // Turn capabilities (enhance, web search, skills) live under the composer's `+`
 // on both desktop and mobile.
 //
-// The "⋯" menu holds occasional next-send options such as Best-of-N and
-// controls that do not fit on the row. What folds is decided by the fold
+// The "⋯" menu holds occasional choices (the engine mode, project actions)
+// and controls that do not fit on the row. What folds is decided by the fold
 // ladder (`resolveToolbarFoldTier` in `lib/chat/composer-skin.ts`): the
 // measured width maps to a tier, and each tier surrenders the next-least-
 // essential controls — first into a glyph form on the row, then into the
@@ -87,7 +87,6 @@ import { ProjectActionsControl, useThreadProjectActions } from "./project-action
 import { ComposerCredentialBadge } from "./credential-badge"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
 import { useComposerSessionId } from "./composer-session-context"
-import { BestOfNChip, BestOfNSelect, type BestOfNChoiceProps } from "./best-of-n-chip"
 import { SessionHostTargetChip } from "./session-host-target-chip"
 
 interface BottomToolbarProps {
@@ -103,7 +102,6 @@ interface BottomToolbarProps {
   variant?: "default" | ComposerToolbarLayout
   /** Where the "No API key" badge sends the user — provider settings. */
   onOpenProviderSettings?: () => void
-  bestOfN?: BestOfNChoiceProps
 }
 
 /**
@@ -116,7 +114,6 @@ export const BottomToolbar = memo(function BottomToolbar({
   status,
   variant = "default",
   onOpenProviderSettings,
-  bestOfN,
 }: BottomToolbarProps) {
   // The workflow-editor session is the same discriminator that
   // `resolveSendOptions` keys on to inject workflow subagents + the graph
@@ -141,7 +138,6 @@ export const BottomToolbar = memo(function BottomToolbar({
       status={status}
       variant={variant}
       onOpenProviderSettings={onOpenProviderSettings}
-      bestOfN={bestOfN}
     />
   )
 })
@@ -151,10 +147,8 @@ function GenericBottomToolbar({
   status: paneStatus,
   variant = "default",
   onOpenProviderSettings,
-  bestOfN,
 }: BottomToolbarProps) {
   const t = useTranslations("chat.composer.toolbar")
-  const tBestOfN = useTranslations("bestOfNEntry")
   // The cost badge's token label lived with the header these moved out of.
   const tHeader = useTranslations("chat.header")
   const focusedStatus = useChatStore((s) => s.status)
@@ -221,7 +215,6 @@ function GenericBottomToolbar({
     providerId,
     JSON.stringify(runtimeRef),
     executor.squadId ?? "",
-    bestOfN?.value ?? "",
     engineMode ?? "",
     projectActions.actions.length,
   ].join("|")
@@ -232,7 +225,7 @@ function GenericBottomToolbar({
   // this happens. The detached row keeps its own packing below the box.
   const layout: ComposerToolbarLayout =
     exhausted && (fittedLayout === "embedded" || fittedLayout === "rail") ? "folded" : fittedLayout
-  const tierActive = !onBuiltinRuntime || !!bestOfN?.value
+  const tierActive = !onBuiltinRuntime
 
   /** The per-turn chips run icon-only — the words cost more than they teach. */
   const glyphChips = tier >= 2
@@ -452,19 +445,6 @@ function GenericBottomToolbar({
     />
   )
 
-  const bestOfNChip = bestOfN ? (
-    <BestOfNChip
-      {...bestOfN}
-      disabled={bestOfN.disabled || isStreaming}
-      compact={glyphChips || layout === "folded"}
-    />
-  ) : null
-  const bestOfNMenuRow = bestOfN ? (
-    <ToolbarMenuRow label={tBestOfN("label")}>
-      <BestOfNSelect {...bestOfN} disabled={bestOfN.disabled || isStreaming} />
-    </ToolbarMenuRow>
-  ) : null
-
   const runConfigChildren = (inMenu: boolean) => (
     <>
       {/* Leaving the model/effort pickers on the row of a Squad-bound
@@ -481,11 +461,9 @@ function GenericBottomToolbar({
           self-hides on a surface with no depth control, which is why it can
           live on the permanent row rather than behind the overflow. */}
           {effortDialSlot(!inMenu && glyphChips)}
-          {bestOfNChip}
           {fusionFolded && !inMenu ? null : fusionChip(inMenu)}
         </>
       )}
-      {executor.squadId && bestOfNChip}
       {permissionChip(inMenu)}
     </>
   )
@@ -509,7 +487,7 @@ function GenericBottomToolbar({
 
   // How the thread runs its official engine (ADR-0268 §2): an occasional
   // choice, so it lives in the More menu only, which it keeps available at
-  // every width as best-of-N does. Absent on a lane without engine modes.
+  // every width. Absent on a lane without engine modes.
   const engineModeControl =
     session && engineMode ? (
       <ThreadEngineModeControl
@@ -531,7 +509,7 @@ function GenericBottomToolbar({
       />
     ) : null
   /** Whether the row needs "⋯" even where every session control fits inline. */
-  const moreOffered = sessionFolded || !!bestOfN || !!engineModeControl || !!projectActionsControl
+  const moreOffered = sessionFolded || !!engineModeControl || !!projectActionsControl
 
   // Ambient session status that used to crowd the header: what this session
   // has cost, and the one credential state that would stop the next send. The
@@ -605,7 +583,6 @@ function GenericBottomToolbar({
   // and context a rail of their own under the row, so they are left out here.
   const foldGroups = (ambientOnRail: boolean) => (
     <div className="flex flex-col gap-0.5">
-      {bestOfNMenuRow}
       {fusionFolded && menuRow(t("moreMenu.routing"), fusionChip(true))}
       {modeFolded && menuRow(t("moreMenu.mode"), modeChip(true))}
       {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
@@ -629,7 +606,6 @@ function GenericBottomToolbar({
   const foldedMenu = (
     <ToolbarMoreMenu label={t("moreControls")} active={tierActive} disabled={isStreaming}>
       <div className="flex flex-col gap-0.5">
-        {bestOfNMenuRow}
         {executor.squadId ? (
           menuRow(tComposition("label"), squadSummary)
         ) : (
@@ -672,7 +648,6 @@ function GenericBottomToolbar({
           compactLabel={glyphChips}
           className={cn(TOOLBAR_CHIP, "max-w-[9rem]")}
         />
-        {bestOfNChip}
         <span className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
           <WebGlobalStatusInline compact />
           {foldedMenu}
@@ -694,8 +669,8 @@ function GenericBottomToolbar({
   //
   // The fold ladder applies here exactly as on the detached row: a wide box
   // spells the session shape out inline, while a narrow one packs the tail
-  // into the disclosure in stages. Best-of-N keeps the disclosure available
-  // even when every session control fits inline.
+  // into the disclosure in stages. An engine mode or project actions keep the
+  // disclosure available even when every session control fits inline.
   if (layout === "embedded" || layout === "rail") {
     return (
       <div

@@ -462,26 +462,26 @@ describe("nestRunRows", () => {
     ])
   })
 
-  it("nests a broker leg standing in for an attempt under the group's row", () => {
+  it("nests a broker leg standing in for an attempt under its delegation's row", () => {
     const group = execRun({
-      id: "execution:best-of-n:team",
-      kind: "best-of-n",
-      sourceId: "group",
+      id: "execution:delegation:d1",
+      kind: "delegation",
+      sourceId: "d1",
       title: "Fix it",
     })
     const attempt = execRun({
       id: "execution:job:candidate",
       kind: "job",
       sourceId: "candidate",
-      title: "Best-of-N 1/2 · agent",
-      parentRunId: "execution:best-of-n:team",
+      title: "Attempt 1/2 · agent",
+      parentRunId: "execution:delegation:d1",
     })
     const rows = buildCockpitRows({
       brokerLegs: [
         leg({
           id: "leg-attempt",
           kind: "team",
-          label: "Best-of-N 1/2 · agent",
+          label: "Attempt 1/2 · agent",
           runId: "execution:job:candidate",
         }),
       ],
@@ -490,10 +490,10 @@ describe("nestRunRows", () => {
     // The live leg replaces the attempt's journal row, keeping its place.
     expect(rows.map((r) => r.rowId).sort()).toEqual([
       "broker:leg-attempt",
-      "journal:execution:best-of-n:team",
+      "journal:execution:delegation:d1",
     ])
     expect(nestRunRows(rows).map(({ row: r, depth }) => [r.rowId, r.kind, depth])).toEqual([
-      ["journal:execution:best-of-n:team", "best-of-n", 0],
+      ["journal:execution:delegation:d1", "delegation", 0],
       ["broker:leg-attempt", rows.find((r) => r.legId)!.kind, 1],
     ])
     expect(rows.find((r) => r.legId)!.kind).not.toBe("team")

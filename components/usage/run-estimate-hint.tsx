@@ -18,19 +18,19 @@ import { formatRunEstimate } from "@/lib/usage/run-estimate/format"
 import { cn } from "@/lib/utils"
 
 export interface RunEstimateHintProps {
-  /** One query per parallel part of the launch; `null` keeps the hint idle. */
-  queries: readonly RunEstimateQuery[] | null
+  /** The launch to estimate; `null` keeps the hint idle. */
+  query: RunEstimateQuery | null
   className?: string
   "data-testid"?: string
 }
 
 export function RunEstimateHint({
-  queries,
+  query,
   className,
   "data-testid": testId = "run-estimate-hint",
 }: RunEstimateHintProps) {
   const t = useTranslations("runEstimate")
-  const { status, estimate, dormant } = useRunEstimate(queries)
+  const { status, estimate, dormant } = useRunEstimate(query)
   if (status !== "ready" || (!estimate && !dormant)) return null
   const formatted = formatRunEstimate(estimate ?? EMPTY_ESTIMATE, t, { dormant })
   return (

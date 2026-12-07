@@ -1,8 +1,7 @@
 /**
  * The one nesting rule for runs (ADR-0252 §2): a run is the child of the run
  * its `parentRunId` names, and of nothing else. A Squad's delegations, a
- * dispatched subagent, a best-of-N candidate and a workflow's team step all
- * hang off their parent through that column, so the tree any surface draws and
+ * dispatched subagent and a workflow's team step all hang off their parent through that column, so the tree any surface draws and
  * the chain any policy walks (the delegation depth cap, the cycle check) come
  * from here instead of from a tracker of its own.
  *

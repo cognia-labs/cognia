@@ -20,27 +20,6 @@ jest.mock("@/lib/context-workbench/resource-session", () => ({
   ...jest.requireActual("@/lib/context-workbench/resource-session"),
   ensureResourceWorkbenchSession: jest.fn(),
 }))
-jest.mock("@/lib/best-of-n/entry", () => ({
-  prepareBestOfNChat: jest.fn(async (_sessionId: string, prompt: string, n: number) => ({
-    session: {
-      id: _sessionId,
-      kind: "direct",
-      title: "Composer Test Chat",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-    requestId: "bon-request",
-    prompt,
-    n,
-    baseSha: "abc",
-    dirty: true,
-    targetRef: "best-of-n/bon-request",
-    branches: ["main"],
-    agents: Array.from({ length: n }, () => "session"),
-    agentOptions: [{ value: "session", kind: "session", label: "session" }],
-  })),
-  startPreparedBestOfN: jest.fn(async () => ({ groupId: "bon-group" })),
-}))
 
 // Coverage for the data-hooks integration point in composer — the inner
 // component now reads `useUpdateSession()` from the adapter and uses it to

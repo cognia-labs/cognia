@@ -445,12 +445,12 @@ describe("broker legs that stand in for a journal run", () => {
     id: "execution:job:candidate",
     kind: "job",
     sourceId: "candidate",
-    title: "Best-of-N 1/2 · agent",
+    title: "Attempt 1/2 · agent",
     status: "running",
     currentRevision: 0,
     startedAt: 1,
     updatedAt: 1,
-    parentRunId: "execution:best-of-n:team",
+    parentRunId: "execution:delegation:d1",
     ...o,
   })
 
@@ -465,24 +465,24 @@ describe("broker legs that stand in for a journal run", () => {
     expect(brokerLegStandIns([journal({ status: "completed" })], legs).size).toBe(0)
   })
 
-  it("takes that run's kind and parent, so a best-of-N attempt is not labelled a Squad", () => {
+  it("takes that run's kind and parent, so a delegated attempt is not labelled a Squad", () => {
     const attempt = journal()
     const row = brokerLegRow(leg({ id: "exact", kind: "team", runId: attempt.id }), attempt)
     expect(row.kind).toBe(executionRowFilterKind(journalRunRow(attempt)))
-    expect(row.parentRunId).toBe("execution:best-of-n:team")
+    expect(row.parentRunId).toBe("execution:delegation:d1")
     expect(brokerLegRow(leg({ kind: "team" })).kind).toBe("team")
   })
 
-  it("files a best-of-N group under its own filter kind, and journal rows keep their parent", () => {
+  it("files a delegation under its own filter kind, and journal rows keep their parent", () => {
     const group = journal({
-      id: "execution:best-of-n:team",
-      kind: "best-of-n",
-      sourceId: "group",
+      id: "execution:delegation:d1",
+      kind: "delegation",
+      sourceId: "d1",
       parentRunId: undefined,
     })
-    expect(EXECUTION_FILTER_KINDS).toContain("best-of-n")
-    expect(executionRowFilterKind(journalRunRow(group))).toBe("best-of-n")
-    expect(journalRunRow(journal()).parentRunId).toBe("execution:best-of-n:team")
+    expect(EXECUTION_FILTER_KINDS).toContain("delegation")
+    expect(executionRowFilterKind(journalRunRow(group))).toBe("delegation")
+    expect(journalRunRow(journal()).parentRunId).toBe("execution:delegation:d1")
     expect(journalRunRow(group)).not.toHaveProperty("parentRunId")
   })
 })

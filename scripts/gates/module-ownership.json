@@ -103,17 +103,6 @@
     "auth-providers": {
       "class": "kernel"
     },
-    "best-of-n": {
-      "class": "module",
-      "api": [
-        "components/best-of-n/best-of-n-comparison.tsx",
-        "lib/best-of-n/agents.ts",
-        "lib/best-of-n/paired.ts",
-        "lib/best-of-n/projection.ts",
-        "lib/best-of-n/publication.ts",
-        "lib/best-of-n/service.ts"
-      ]
-    },
     "biometric": {
       "class": "foundation"
     },

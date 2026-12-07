@@ -587,8 +587,8 @@ async function delegationLineage(
     for (const run of runs) {
       if (run.kind !== "team") continue
       const squad = await squadIdForTeamRun(run).catch(() => undefined)
-      // One Squad run per hop: a Squad's own nested rows (a best-of-N group
-      // under its run) are not a second delegation.
+      // One Squad run per hop: a Squad's own nested rows are not a second
+      // delegation.
       if (squad && squads[squads.length - 1] !== squad) squads.push(squad)
     }
   }

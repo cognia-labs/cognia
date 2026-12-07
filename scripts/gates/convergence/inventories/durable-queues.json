@@ -5707,46 +5707,6 @@
       "evidence": "d87c6264d791c597"
     },
     {
-      "key": "sqlite:cognia-task-workspace/best_of_n_groups",
-      "owner": "crates/cognia-task-workspace",
-      "database": "cognia-task-workspace@crates/cognia-task-workspace/src/best_of_n.rs",
-      "file": "crates/cognia-task-workspace/src/best_of_n.rs",
-      "table": "best_of_n_groups",
-      "rowType": null,
-      "rowFields": [
-        "base_sha",
-        "budget_policy",
-        "group_id",
-        "integration_id",
-        "n",
-        "owner_id",
-        "owner_lease_expires_at",
-        "payload",
-        "phase",
-        "repository_id",
-        "request_id",
-        "selected_candidate_id",
-        "selected_head_sha",
-        "target_is_new",
-        "target_ref",
-        "team_run_id",
-        "version"
-      ],
-      "signals": [
-        "lease"
-      ],
-      "reason": "save in crates/cognia-task-workspace/src/best_of_n.rs persists one native contest group with candidates, selected head, owner lease and phase; recovery retains that group lifecycle, while runnable effects are elsewhere.",
-      "writerFunctions": [
-        "crates/cognia-task-workspace/src/best_of_n.rs#save"
-      ],
-      "consumerFunctions": [
-        "crates/cognia-task-workspace/src/best_of_n.rs#TaskWorkspaceService::best_of_n_list",
-        "crates/cognia-task-workspace/src/best_of_n.rs#TaskWorkspaceService::best_of_n_start",
-        "crates/cognia-task-workspace/src/best_of_n.rs#read"
-      ],
-      "evidence": "df22b09254fcc518"
-    },
-    {
       "key": "sqlite:cognia-task-workspace/workspace_port_leases",
       "owner": "crates/cognia-task-workspace",
       "database": "cognia-task-workspace@crates/cognia-task-workspace/src/store.rs",

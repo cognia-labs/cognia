@@ -21,27 +21,6 @@ jest.mock("@/lib/context-workbench/resource-session", () => ({
   ...jest.requireActual("@/lib/context-workbench/resource-session"),
   ensureResourceWorkbenchSession: jest.fn(),
 }))
-jest.mock("@/lib/best-of-n/entry", () => ({
-  prepareBestOfNChat: jest.fn(async (_sessionId: string, prompt: string, n: number) => ({
-    session: {
-      id: _sessionId,
-      kind: "direct",
-      title: "Composer Test Chat",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-    requestId: "bon-request",
-    prompt,
-    n,
-    baseSha: "abc",
-    dirty: true,
-    targetRef: "best-of-n/bon-request",
-    branches: ["main"],
-    agents: Array.from({ length: n }, () => "session"),
-    agentOptions: [{ value: "session", kind: "session", label: "session" }],
-  })),
-  startPreparedBestOfN: jest.fn(async () => ({ groupId: "bon-group" })),
-}))
 
 // Coverage for the data-hooks integration point in composer — the inner
 // component now reads `useUpdateSession()` from the adapter and uses it to
@@ -1017,10 +996,10 @@ describe("Composer — data-hooks integration", () => {
     expect(screen.getByTestId("canned-response-trigger")).toBeInTheDocument()
     expect(footer).not.toContainElement(screen.getByTestId("canned-response-trigger"))
     expect(screen.getByRole("button", { name: "Reply copilot" })).toBeInTheDocument()
-    // The wide footer holds the execution controls inline — there is no "⋯" to
-    // fold them into at this width.
+    // The wide footer holds the execution controls inline. "⋯" stays for the
+    // thread's engine mode (ADR-0268 §2), which lives only in that menu.
     expect(footer).toContainElement(screen.getByTestId("composer-execution-controls"))
-    expect(screen.queryByTestId("composer-toolbar-more")).toBeNull()
+    expect(screen.getByTestId("composer-toolbar-more")).toBeInTheDocument()
   })
 })
 
@@ -2442,120 +2421,6 @@ describe("plugin command progress and cancellation", () => {
       }
     }
   )
-})
-
-describe("Composer — best-of-N consumes exactly one send", () => {
-  it("uses the shared start preview then resets the chip before the next ordinary send", async () => {
-    const user = userEvent.setup()
-    const { startPreparedBestOfN } = await import("@/lib/best-of-n/entry")
-    jest.mocked(startPreparedBestOfN).mockClear()
-    const onSend = jest.fn(async () => undefined)
-    const Wrapper = withAdapter(makeAdapter())
-    render(
-      <Wrapper>
-        <Composer
-          session={mkSession()}
-          onStartNewSession={async () => undefined}
-          onOpenSettings={() => undefined}
-          onSend={onSend}
-          onStop={async () => undefined}
-        />
-      </Wrapper>
-    )
-    expect(
-      screen.queryByRole("combobox", { name: "Best-of-N for the next send" })
-    ).not.toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "More controls" }))
-    await user.click(screen.getByRole("combobox", { name: "Best-of-N for the next send" }))
-    await user.click(screen.getByRole("option", { name: "Best of 3" }))
-    await user.keyboard("{Escape}")
-    expect(
-      screen.getByRole("button", { name: "Turn off Best-of-N for the next send" })
-    ).toBeVisible()
-    const ta = document.querySelector("textarea") as HTMLTextAreaElement
-    fireEvent.change(ta, { target: { value: "try three approaches" } })
-    fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Start attempts" }))
-    await waitFor(() => expect(startPreparedBestOfN).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-    expect(onSend).not.toHaveBeenCalled()
-    expect(
-      screen.queryByRole("button", { name: "Turn off Best-of-N for the next send" })
-    ).not.toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "More controls" }))
-    expect(screen.getByRole("combobox", { name: "Best-of-N for the next send" })).toHaveTextContent(
-      "Best-of-N off"
-    )
-    await user.keyboard("{Escape}")
-    fireEvent.change(ta, { target: { value: "ordinary follow-up" } })
-    fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
-    expect(startPreparedBestOfN).toHaveBeenCalledTimes(1)
-  })
-  it.each([true, false])("slash start consumes the parent send (confirm=%s)", async (confirm) => {
-    const { startPreparedBestOfN } = await import("@/lib/best-of-n/entry")
-    jest.mocked(startPreparedBestOfN).mockClear()
-    const onSend = jest.fn(async () => undefined)
-    const Wrapper = withAdapter(makeAdapter())
-    render(
-      <Wrapper>
-        <Composer
-          session={mkSession()}
-          onStartNewSession={async () => undefined}
-          onOpenSettings={() => undefined}
-          onSend={onSend}
-          onStop={async () => undefined}
-        />
-      </Wrapper>
-    )
-    const ta = document.querySelector("textarea") as HTMLTextAreaElement
-    fireEvent.change(ta, { target: { value: "/best-of-n 2 fix this\nwith tests" } })
-    fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    fireEvent.click(
-      await screen.findByRole("button", { name: confirm ? "Start attempts" : "Cancel" })
-    )
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-    expect(startPreparedBestOfN).toHaveBeenCalledTimes(confirm ? 1 : 0)
-    expect(onSend).not.toHaveBeenCalled()
-    if (!confirm) await waitFor(() => expect(ta).toHaveValue("/best-of-n 2 fix this\nwith tests"))
-  })
-  it("refuses /best-of-n inside a mixed batch before any command or send runs", async () => {
-    const { startPreparedBestOfN } = await import("@/lib/best-of-n/entry")
-    jest.mocked(startPreparedBestOfN).mockClear()
-    const { registerSlashCommand, unregisterSlashCommand } =
-      await import("@/lib/slash-commands/registry")
-    const probe = jest.fn(async () => ({ message: "probe ran" }))
-    registerSlashCommand({ id: "test.probe", name: "probe", source: "plugin", handler: probe })
-    const onSend = jest.fn(async () => undefined)
-    const Wrapper = withAdapter(makeAdapter())
-    render(
-      <Wrapper>
-        <Composer
-          session={mkSession()}
-          onStartNewSession={async () => undefined}
-          onOpenSettings={() => undefined}
-          onSend={onSend}
-          onStop={async () => undefined}
-        />
-      </Wrapper>
-    )
-    const error = jest.spyOn(toast, "error")
-    const ta = document.querySelector("textarea") as HTMLTextAreaElement
-    const mixed = "/probe\n/best-of-n 2 fix bug\ninclude tests"
-    fireEvent.change(ta, { target: { value: mixed } })
-    fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    await waitFor(() =>
-      expect(error).toHaveBeenCalledWith(
-        "/best-of-n must be the whole message. Send it on its own, without other commands."
-      )
-    )
-    expect(probe).not.toHaveBeenCalled()
-    expect(onSend).not.toHaveBeenCalled()
-    expect(startPreparedBestOfN).not.toHaveBeenCalled()
-    expect(ta).toHaveValue(mixed)
-    error.mockRestore()
-    unregisterSlashCommand("test.probe")
-  })
 })
 
 describe("Composer — next-prompt predictions", () => {

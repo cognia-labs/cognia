@@ -17,7 +17,7 @@ const estimate: RunEstimate = {
   durationMs: null,
   stoppedShare: null,
 }
-const queries = [{ surface: "goal" as const }]
+const query = { surface: "goal" as const }
 const spend = { costUsd: 1.2, tokens: 400 }
 
 beforeEach(() => {
@@ -39,20 +39,20 @@ it("stays hidden until spend and a comparable estimate are available", () => {
   ]
   for (const state of states) {
     jest.mocked(useRunEstimate).mockReturnValue(state)
-    const { container, unmount } = render(<RunProgressHint queries={queries} spend={spend} />)
+    const { container, unmount } = render(<RunProgressHint query={query} spend={spend} />)
     expect(container).toBeEmptyDOMElement()
     unmount()
   }
 })
 
 it("keeps estimate reads idle while spend is unknown", () => {
-  const { container } = render(<RunProgressHint queries={queries} spend={null} />)
+  const { container } = render(<RunProgressHint query={query} spend={null} />)
   expect(container).toBeEmptyDOMElement()
   expect(useRunEstimate).toHaveBeenLastCalledWith(null)
 })
 
 it("renders frozen spend and confidence as an advisory line", () => {
-  render(<RunProgressHint queries={queries} spend={spend} className="custom-progress" />)
+  render(<RunProgressHint query={query} spend={spend} className="custom-progress" />)
   const line = screen
     .getByText("$1.20 spent so far, similar runs typically total $2.00")
     .closest("p")
@@ -60,17 +60,17 @@ it("renders frozen spend and confidence as an advisory line", () => {
   expect(line).toHaveAttribute("data-over-range", "false")
   expect(line).toHaveClass("text-muted-foreground", "custom-progress")
   expect(screen.queryByRole("button")).not.toBeInTheDocument()
-  expect(useRunEstimate).toHaveBeenLastCalledWith(queries)
+  expect(useRunEstimate).toHaveBeenLastCalledWith(query)
 })
 
 it("turns amber only above the usual range when spend updates", () => {
   const { rerender } = render(
-    <RunProgressHint queries={queries} spend={{ costUsd: 6, tokens: null }} />
+    <RunProgressHint query={query} spend={{ costUsd: 6, tokens: null }} />
   )
   expect(
     screen.getByText("$6.00 spent so far, similar runs typically total $2.00").closest("p")
   ).toHaveAttribute("data-over-range", "false")
-  rerender(<RunProgressHint queries={queries} spend={{ costUsd: 6.01, tokens: null }} />)
+  rerender(<RunProgressHint query={query} spend={{ costUsd: 6.01, tokens: null }} />)
   const line = screen
     .getByText("$6.01 spent so far, above the usual range for similar runs (up to $6.00)")
     .closest("p")
@@ -80,11 +80,11 @@ it("turns amber only above the usual range when spend updates", () => {
 
 it("uses tokens when spend cannot be priced and hides incomparable spend", () => {
   const { rerender, container } = render(
-    <RunProgressHint queries={queries} spend={{ costUsd: null, tokens: 6000 }} />
+    <RunProgressHint query={query} spend={{ costUsd: null, tokens: 6000 }} />
   )
   expect(
-    screen.getByText("6.0K tokens so far, above the usual range for similar runs (up to 5.0K)")
+    screen.getByText("6K tokens so far, above the usual range for similar runs (up to 5K)")
   ).toBeInTheDocument()
-  rerender(<RunProgressHint queries={queries} spend={{ costUsd: null, tokens: null }} />)
+  rerender(<RunProgressHint query={query} spend={{ costUsd: null, tokens: null }} />)
   expect(container).toBeEmptyDOMElement()
 })

@@ -10,11 +10,7 @@
  *   from the conversation's own chat rows during the goal's lifetime; a
  *   headless goal has none and lands in the model-agnostic buckets.
  * - **team**: usage rows under `team:<runId>`, the team `ExecutionRun` for
- *   status and duration, child runs for the teammates' runtimes. Best-of-N
- *   groups also run as team runs (`best-of-n:<id>`) and are skipped here.
- * - **best-of-n**: the projected group's candidates. They have no usage rows,
- *   only a frozen dollar figure, so these samples carry no token breakdown and
- *   cannot be re-priced. Each candidate is one sample; a launch multiplies.
+ *   status and duration, child runs for the teammates' runtimes.
  * - **scheduled**: conversations a scheduled task created (`origin.kind ===
  *   "scheduled-task"`), excluding the ones a scheduled goal ran in, which the
  *   goal builder already counts.
@@ -26,7 +22,6 @@
 
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
-import type { BestOfNCandidateStatus, BestOfNRunSummary } from "@/types/best-of-n"
 import type { ExecutionRun } from "@/types/execution/run"
 import type { Goal, GoalStatus } from "@/types/goal"
 
@@ -53,7 +48,6 @@ export interface SampleSources {
   /** `ExecutionRun`s of kind `team`. */
   teamRuns: readonly ExecutionRun[]
   teamChildRuns: readonly AgentTeamChildRun[]
-  bestOfN: readonly BestOfNRunSummary[]
   scheduledSessions: readonly ScheduledSessionRef[]
   resolvePreset: ExternalPresetResolver
 }
@@ -65,12 +59,6 @@ const GOAL_TERMINAL: ReadonlySet<GoalStatus> = new Set([
   "turn_limited",
   "timed_out",
   "preempted",
-])
-
-const CANDIDATE_TERMINAL: ReadonlySet<BestOfNCandidateStatus> = new Set([
-  "succeeded",
-  "failed",
-  "cancelled",
 ])
 
 /** What a set of usage rows adds up to. */
@@ -178,7 +166,6 @@ function goalSamples(
       endedAt,
       durationMs: Math.max(0, endedAt - goal.createdAt),
       tokens: summary.tokens,
-      frozenCostUsd: null,
       stoppedEarly: goal.status !== "completed",
     })
   }
@@ -197,7 +184,6 @@ function teamSamples(
     if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") {
       continue
     }
-    if (run.sourceId.startsWith("best-of-n:")) continue
     const summary = summarizeRows(bySession.get(`team:${run.sourceId}`) ?? [])
     if (!summary) continue
     const teammates = childrenByRun.get(run.sourceId) ?? []
@@ -210,36 +196,8 @@ function teamSamples(
       endedAt: run.endedAt,
       durationMs: Math.max(0, run.endedAt - run.startedAt),
       tokens: summary.tokens,
-      frozenCostUsd: null,
       stoppedEarly: run.status !== "completed",
     })
-  }
-  return out
-}
-
-function bestOfNSamples(
-  runs: readonly BestOfNRunSummary[],
-  resolvePreset: ExternalPresetResolver
-): RunSample[] {
-  const out: RunSample[] = []
-  for (const run of runs) {
-    for (const candidate of run.group.candidates) {
-      if (!CANDIDATE_TERMINAL.has(candidate.status) || candidate.finishedAt === null) continue
-      out.push({
-        surface: "best-of-n",
-        harness: harnessFromProvider(candidate.agent.provider, resolvePreset),
-        modelFamily: modelFamilyOf(candidate.agent.model),
-        ...(candidate.agent.model ? { model: candidate.agent.model } : {}),
-        endedAt: candidate.finishedAt,
-        durationMs:
-          candidate.startedAt !== null
-            ? Math.max(0, candidate.finishedAt - candidate.startedAt)
-            : null,
-        tokens: null,
-        frozenCostUsd: candidate.costUsd,
-        stoppedEarly: candidate.status !== "succeeded",
-      })
-    }
   }
   return out
 }
@@ -271,7 +229,6 @@ function scheduledSamples(
       endedAt: summary.lastAt,
       durationMs: rowsDurationMs(summary),
       tokens: summary.tokens,
-      frozenCostUsd: null,
       stoppedEarly: null,
     })
   }
@@ -296,7 +253,6 @@ function importedSamples(rows: readonly SessionUsageRow[]): RunSample[] {
       endedAt: summary.lastAt,
       durationMs: rowsDurationMs(summary),
       tokens: summary.tokens,
-      frozenCostUsd: null,
       stoppedEarly: null,
     })
   }
@@ -309,7 +265,6 @@ export function buildRunSamples(sources: SampleSources): RunSample[] {
   return [
     ...goalSamples(sources.goals, bySession, sources.resolvePreset),
     ...teamSamples(sources.teamRuns, sources.teamChildRuns, bySession),
-    ...bestOfNSamples(sources.bestOfN, sources.resolvePreset),
     ...scheduledSamples(
       sources.scheduledSessions,
       goalSessionIds,

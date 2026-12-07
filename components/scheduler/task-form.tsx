@@ -2456,5 +2456,5 @@ export function TaskForm({
 function TaskRunEstimate(props: ScheduledEstimateInput) {
   const query = scheduledTaskEstimateQuery(props)
   if (!query) return null
-  return <RunEstimateHint queries={[query]} data-testid="scheduler-task-estimate" />
+  return <RunEstimateHint query={query} data-testid="scheduler-task-estimate" />
 }

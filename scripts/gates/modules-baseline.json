@@ -593,7 +593,6 @@
     "lib/plugin/api/share-api.ts -> share",
     "lib/plugin/api/sites.ts -> sites",
     "lib/plugin/api/sync-api.ts -> external-services",
-    "lib/plugin/api/team-api.ts -> best-of-n",
     "lib/plugin/api/team-api.ts -> squads",
     "lib/plugin/api/team-api.ts -> templates",
     "lib/plugin/api/templates-api.ts -> share",

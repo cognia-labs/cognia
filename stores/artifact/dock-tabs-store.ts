@@ -187,8 +187,6 @@ export interface SessionDockTabs {
   pages: DockPageTab[]
   /** The page tab the browser panel shows. */
   activePageTabId: string | null
-  /** The comparison currently shown in this session's best-of-N panel. */
-  bestOfNGroupId?: string | null
   /**
    * Tabs closed from the strip, most recent last, at most
    * {@link CLOSED_DOCK_TABS_LIMIT}. Pruned with the rest of this entry.
@@ -237,7 +235,6 @@ interface DockTabsState {
   setReviewAttention: (sessionId: string, unread: boolean) => void
   setReviewDestination: (sessionId: string, destination: DockReviewDestination | null) => void
   clearReviewState: () => void
-  setBestOfNGroup: (sessionId: string, groupId: string) => void
   bySession: Record<string, SessionDockTabs>
   /**
    * Move `key` to `toIndex` within `currentOrder` — the strip as it is drawn,
@@ -393,13 +390,6 @@ export const useDockTabsStore = create<DockTabsState>()(
               { ...entry, reviewAttention: false, reviewDestination: null },
             ])
           ),
-        })),
-      setBestOfNGroup: (sessionId, groupId) =>
-        set((state) => ({
-          bySession: touch(state.bySession, sessionId, (entry) => ({
-            ...entry,
-            bestOfNGroupId: groupId,
-          })),
         })),
       moveTab: (sessionId, currentOrder, key, toIndex) =>
         set((state) => {

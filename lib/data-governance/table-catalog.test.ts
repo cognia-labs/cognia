@@ -90,7 +90,7 @@ describe("DataTableCatalog", () => {
     const catalog = DATA_TABLE_CATALOG.map((entry) => entry.name).sort()
 
     expect(catalog).toEqual(actual)
-    expect(new Set(CORE_TABLE_NAMES).size).toBe(401)
+    expect(new Set(CORE_TABLE_NAMES).size).toBe(399)
     db.close()
   })
 
@@ -129,8 +129,8 @@ describe("DataTableCatalog", () => {
     })
   })
 
-  it("maps all 65 companion tables and makes governed other tables discoverable", () => {
-    expect(COMPANION_SYNC_TABLES.size).toBe(65)
+  it("maps all 64 companion tables and makes governed other tables discoverable", () => {
+    expect(COMPANION_SYNC_TABLES.size).toBe(64)
     // Cognia Sites (ADR-0084): a paired client reads the Host's Sites
     // read-only. Build output and archive bytes stay on the Host, and a
     // deleted Site's rows leave with their tombstones.
@@ -722,17 +722,6 @@ it("keeps the encrypted session list derived and outside both sync protocols", (
     accountSync: { mode: "none" },
     cleanupPolicy: "protected",
   })
-})
-
-it("classifies Best-of-N as an encrypted Host projection with a read-only paired mirror", () => {
-  expect(policyForTable("bestOfNRuns")).toMatchObject({
-    role: "projection",
-    contentProtection: "encrypted-content",
-    backupPolicy: { mode: "derived" },
-    syncPolicy: { mode: "companion-readonly" },
-    accountSync: { mode: "none" },
-  })
-  expect(COMPANION_SYNC_DELETE_STRATEGY.bestOfNRuns).toBe("never-deleted")
 })
 
 it("retains desktop cleanup intents until Host acknowledgment without sync or portable backup", () => {

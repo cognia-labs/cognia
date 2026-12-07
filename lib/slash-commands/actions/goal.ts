@@ -457,13 +457,11 @@ async function describeGoalEstimate(sessionId: string): Promise<string | null> {
     ])
     const session = await getSession(sessionId)
     const settings = useSettingsStore.getState().settings
-    const estimate = await estimateLaunchNow([
-      {
-        surface: "goal",
-        model: session?.model ?? settings?.defaultModel ?? null,
-        providerId: session?.providerOverride ?? settings?.defaultProvider ?? null,
-      },
-    ])
+    const estimate = await estimateLaunchNow({
+      surface: "goal",
+      model: session?.model ?? settings?.defaultModel ?? null,
+      providerId: session?.providerOverride ?? settings?.defaultProvider ?? null,
+    })
     if (estimate.confidence === "none") return null
     const formatted = formatRunEstimate(estimate, et)
     return formatted.detail ? `${formatted.summary} · ${formatted.detail}` : formatted.summary

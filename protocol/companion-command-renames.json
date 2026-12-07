@@ -203,30 +203,6 @@
     "backup_import": {
       "to": "backup.import"
     },
-    "best_of_n_archive": {
-      "to": "task.workspace.best_of_n.archive"
-    },
-    "best_of_n_cancel": {
-      "to": "task.workspace.best_of_n.cancel"
-    },
-    "best_of_n_candidate_progress": {
-      "to": "task.workspace.best_of_n.report_candidate"
-    },
-    "best_of_n_get": {
-      "to": "task.workspace.best_of_n.get"
-    },
-    "best_of_n_list": {
-      "to": "task.workspace.best_of_n.query"
-    },
-    "best_of_n_recover": {
-      "to": "task.workspace.best_of_n.restore"
-    },
-    "best_of_n_select": {
-      "to": "task.workspace.best_of_n.decide"
-    },
-    "best_of_n_start": {
-      "to": "task.workspace.best_of_n.start"
-    },
     "bot_delivery_replay": {
       "to": "bot.delivery.replay"
     },

@@ -6,10 +6,10 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 34,
+    "members": 33,
     "real": 2,
     "nameOnly": 11,
-    "none": 21
+    "none": 20
   },
   "members": [
     {
@@ -425,56 +425,6 @@
         "lib/db/background-tasks.ts#updateBackgroundTaskRecord"
       ],
       "evidence": "16f02249dea0a18f"
-    },
-    {
-      "key": "dexie:CogniaDB@lib/db/schema.ts/bestOfNRuns",
-      "owner": "lib/db",
-      "note": "projectBestOfNGroup at lib/best-of-n/projection.ts:24 writes the native group snapshot and visible answer summary under groupId, while refresh/rebuild and sync also replace rows. These are per-contest terminal/running projections, but their writers do not create executionRuns or store a canonical run reference; this extra best-of-N lifecycle therefore remains none.",
-      "database": "CogniaDB@lib/db/schema.ts",
-      "file": "lib/db/schema.ts",
-      "table": "bestOfNRuns",
-      "rowType": "import(\"@/types/best-of-n\").BestOfNRunSummary",
-      "rowFields": [
-        "candidateChangesets",
-        "group",
-        "id",
-        "parentMessageId",
-        "parentSessionId",
-        "projectId",
-        "requiredChecks",
-        "sessionArchiveError",
-        "summaries",
-        "updatedAt"
-      ],
-      "rowStatuses": [],
-      "reference": "none",
-      "referenceField": null,
-      "writers": [
-        "lib/best-of-n/projection.ts",
-        "lib/sync/handlers/best-of-n-runs.ts"
-      ],
-      "ledgerWriters": [],
-      "writerFunctions": [
-        "lib/best-of-n/projection.ts#projectBestOfNGroup",
-        "lib/best-of-n/projection.ts#rebuildBestOfNRunSummaries",
-        "lib/best-of-n/projection.ts#refreshBestOfNRun",
-        "lib/sync/handlers/best-of-n-runs.ts#syncBestOfNRuns::applyRows"
-      ],
-      "consumerFunctions": [
-        "lib/best-of-n/projection.ts#getBestOfNRun",
-        "lib/best-of-n/projection.ts#getBestOfNRunForMessage",
-        "lib/best-of-n/projection.ts#listBestOfNRuns",
-        "lib/plugin/api/team-api.ts#createTeamAPI::api::listBestOfN",
-        "lib/sync/desktop-sync-source.ts#readDexieDelta",
-        "lib/usage/run-estimate/load-samples.ts#readSamples"
-      ],
-      "unlinkedWriters": [
-        "lib/best-of-n/projection.ts#projectBestOfNGroup",
-        "lib/best-of-n/projection.ts#rebuildBestOfNRunSummaries",
-        "lib/best-of-n/projection.ts#refreshBestOfNRun",
-        "lib/sync/handlers/best-of-n-runs.ts#syncBestOfNRuns::applyRows"
-      ],
-      "evidence": "4a2bfead875385b1"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/botEventDeliveries",

@@ -5,7 +5,7 @@ description: "A Host ledger owns independent attempts, physical workspace leases
 
 # ADR 0230 — Best-of-N attempts share a frozen base
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) (2026-12-07). Accepted 2026-10-17. Best-of-N is deleted: the Host ledger (`best_of_n_groups`, `best_of_n_candidates`, dropped when `task-workspaces.sqlite` opens), its commands, the Dexie `bestOfNRuns` mirror (dropped at v274), the comparison panel, the composer chip, `/best-of-n`, `cognia-agent best-of-n` and the `ctx.team` Best-of-N methods. The record below describes the removed design.
 **Date:** 2026-10-17
 **Related:** ADR-0198, ADR-0217, ADR-0227, ADR-0229
 

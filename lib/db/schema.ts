@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 273
+export const CURRENT_SCHEMA_VERSION = 274
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -624,8 +624,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   gatewayRequestLog: "&id, at, status, model, keyId",
   projectChunks:
     "&id, projectId, fileId, vectorDocId, generationId, [projectId+fileId], [projectId+generationId]",
-  // v273 — optical compaction deleted (ADR-0268 P3).
-  opticalArchives: null,
+  opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
   teamPrObservations: "&id, teamId, [teamId+updatedAt], runId, derivedStatus",
   sessionPrObservations: "&id, sessionId, projectId, derivedStatus, updatedAt",
   // v234 — durable video-generation jobs (ADR-0205). See
@@ -1077,7 +1076,6 @@ const SCHEMA_V247: Record<string, string | null> = {
   ...SCHEMA_V240,
   ...SESSION_LIST_SCHEMA,
   ...SESSION_LIST_SOURCE_SCHEMA,
-  bestOfNRuns: "&id, parentSessionId, parentMessageId, updatedAt",
   ...MANAGED_DESKTOP_DELETION_SCHEMA,
   ...PROMPT_OVERRIDE_SCHEMA,
   ...HARNESS_EVOLUTION_SCHEMA,
@@ -1210,6 +1208,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // kept apart from the prunable submission history it used to be read from
   // (`lib/db/browser-agent-bindings.ts`).
   browserAgentBindings: "&sessionId, deviceId, updatedAt",
+  // v273 (ADR-0268 P3) drops `opticalArchives`: optical compaction is deleted.
+  opticalArchives: null,
+  // v274 (ADR-0268 P3) drops `bestOfNRuns`: Best-of-N is deleted.
+  bestOfNRuns: null,
 }
 
 let databaseConnectionSequence = 0
@@ -1226,7 +1228,6 @@ interface LegacyRemoteControlRunStatusRow {
 }
 
 export class CogniaDB extends Dexie {
-  bestOfNRuns!: Table<import("@/types/best-of-n").BestOfNRunSummary, string>
   // v246 — code-owned prompt overrides (ADR-0236).
   promptOverrides!: Table<import("./prompt-overrides").PromptOverrideBindingRow, string>
   promptOverrideRevisions!: Table<import("./prompt-overrides").PromptOverrideRevisionRow, string>

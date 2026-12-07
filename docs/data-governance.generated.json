@@ -1,8 +1,8 @@
 {
-  "latestVersion": 273,
-  "schemaSha256": "0ca02f184563fdc2464000c89d63eba3ae839f9a8c27a9537fe745fa81b801e3",
-  "staticTableCount": 400,
-  "companionSyncTableCount": 65,
+  "latestVersion": 274,
+  "schemaSha256": "5a6fa825fddc96b352a7477bc6e4b7ed9952baba5cfc1f248477ffde41c9bc9e",
+  "staticTableCount": 399,
+  "companionSyncTableCount": 64,
   "companionSyncTables": [
     "adapterInstances",
     "agentTaskAttempts",
@@ -11,7 +11,6 @@
     "agentTeamTasks",
     "agentTeammates",
     "agentTeams",
-    "bestOfNRuns",
     "botDefinitions",
     "botEventDeliveries",
     "botInstallations",

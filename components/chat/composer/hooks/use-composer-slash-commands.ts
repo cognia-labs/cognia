@@ -4,12 +4,10 @@ import type { ComposerInnerProps } from "../../composer"
 import { usePluginSlashCommands } from "@/hooks/chat/use-plugin-slash-commands"
 import { BUILTIN_SLASH_COMMANDS, type SlashCommand } from "@/lib/slash-commands/builtin"
 import { mergeSlashCommands } from "@/lib/slash-commands/merge"
-import { type useTranslations } from "next-intl"
 import { useCallback, useMemo } from "react"
 
 export interface ComposerSlashCommandsInput {
   customCommands: SlashCommand[]
-  tBestOfN: ReturnType<typeof useTranslations<"bestOfNEntry">>
   props: Pick<ComposerInnerProps, "session">
 }
 
@@ -18,7 +16,7 @@ export interface ComposerSlashCommandsInput {
  * name map submit-time dispatch resolves against.
  */
 export function useComposerSlashCommands(input: ComposerSlashCommandsInput) {
-  const { customCommands, tBestOfN, props } = input
+  const { customCommands, props } = input
 
   // Plugin-contributed slash commands (registered in the unified registry but
   // historically never surfaced in the chat `/` picker). Reactive: a plugin
@@ -32,14 +30,10 @@ export function useComposerSlashCommands(input: ComposerSlashCommandsInput) {
     // an undeduped merge rendered duplicate React keys (and two identical
     // rows). Last-wins matches `commandMap`'s submit-time precedence below.
     () =>
-      mergeSlashCommands(BUILTIN_SLASH_COMMANDS, customCommands, pluginCommands)
-        .map((command) =>
-          command.name === "best-of-n"
-            ? { ...command, description: tBestOfN("description") }
-            : command
-        )
-        .filter((command) => !isAside || !["btw", "side"].includes(command.name)),
-    [customCommands, pluginCommands, isAside, tBestOfN]
+      mergeSlashCommands(BUILTIN_SLASH_COMMANDS, customCommands, pluginCommands).filter(
+        (command) => !isAside || !["btw", "side"].includes(command.name)
+      ),
+    [customCommands, pluginCommands, isAside]
   )
 
   // Name → command map for submit-time multi-command dispatch. Built from the

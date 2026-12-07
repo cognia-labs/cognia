@@ -1,12 +1,10 @@
 import {
-  combineParallelEstimates,
   decayWeight,
   EMPTY_ESTIMATE,
   ESTIMATE_HALF_LIFE_MS,
   ESTIMATE_WINDOW_MS,
   estimateRun,
   weightedQuantile,
-  type RunEstimate,
   type RunSample,
 } from "./estimate"
 
@@ -33,7 +31,6 @@ function sample(over: Partial<RunSample> = {}): RunSample {
       cacheWrite5m: 0,
       cacheWrite1h: 0,
     },
-    frozenCostUsd: null,
     stoppedEarly: false,
     ...over,
   }
@@ -124,15 +121,6 @@ describe("estimateRun", () => {
     expect(est.tokens).not.toBeNull()
   })
 
-  it("uses frozen cost for samples without tokens and multiplies parallel runs", () => {
-    const samples = many(5, { surface: "best-of-n", tokens: null, frozenCostUsd: 2 })
-    const est = estimateRun(samples, { surface: "best-of-n", multiplier: 3 }, opts)
-    expect(est.costUsd?.p50).toBeCloseTo(6)
-    expect(est.tokens).toBeNull()
-    // Parallel candidates do not take longer together.
-    expect(est.durationMs?.p50).toBe(10 * 60_000)
-  })
-
   it("ignores runs outside the window and runs from the future", () => {
     const old = many(10, { endedAt: NOW - ESTIMATE_WINDOW_MS - DAY })
     const future = many(10, { endedAt: NOW + DAY })
@@ -187,28 +175,19 @@ describe("estimateRun", () => {
 
   it("consults imported sessions only for an external harness", () => {
     const imported = many(6, { surface: "external-session", harness: "ext:codex" })
-    expect(
-      estimateRun(imported, { surface: "best-of-n", harness: "ext:codex" }, opts).sampleCount
-    ).toBe(6)
-    expect(estimateRun(imported, { surface: "best-of-n", harness: "builtin" }, opts)).toEqual(
+    expect(estimateRun(imported, { surface: "team", harness: "ext:codex" }, opts).sampleCount).toBe(
+      6
+    )
+    expect(estimateRun(imported, { surface: "team", harness: "builtin" }, opts)).toEqual(
       EMPTY_ESTIMATE
     )
     expect(estimateRun(imported, { surface: "goal" }, opts)).toEqual(EMPTY_ESTIMATE)
   })
 
   it("prefers the surface's own history over imported sessions", () => {
-    const own = many(5, {
-      surface: "best-of-n",
-      harness: "ext:codex",
-      tokens: null,
-      frozenCostUsd: 1,
-    })
+    const own = many(5, { surface: "team", harness: "ext:codex" })
     const imported = many(20, { surface: "external-session", harness: "ext:codex" })
-    const est = estimateRun(
-      [...own, ...imported],
-      { surface: "best-of-n", harness: "ext:codex" },
-      opts
-    )
+    const est = estimateRun([...own, ...imported], { surface: "team", harness: "ext:codex" }, opts)
     expect(est.sampleCount).toBe(5)
   })
 
@@ -227,43 +206,5 @@ describe("estimateRun", () => {
   it("skips missing durations", () => {
     const est = estimateRun(many(5, { durationMs: null }), { surface: "goal" }, opts)
     expect(est.durationMs).toBeNull()
-  })
-})
-
-describe("combineParallelEstimates", () => {
-  const part = (over: Partial<RunEstimate>): RunEstimate => ({
-    confidence: "based",
-    sampleCount: 30,
-    tokens: { p10: 1, p50: 2, p90: 3 },
-    costUsd: { p10: 1, p50: 2, p90: 3 },
-    durationMs: { p10: 10, p50: 20, p90: 30 },
-    stoppedShare: 0.1,
-    ...over,
-  })
-
-  it("adds cost and tokens, takes the slowest duration and the weakest confidence", () => {
-    const combined = combineParallelEstimates([
-      part({}),
-      part({
-        confidence: "few",
-        sampleCount: 6,
-        durationMs: { p10: 5, p50: 40, p90: 50 },
-        stoppedShare: 0.3,
-      }),
-    ])
-    expect(combined.costUsd).toEqual({ p10: 2, p50: 4, p90: 6 })
-    expect(combined.tokens).toEqual({ p10: 2, p50: 4, p90: 6 })
-    expect(combined.durationMs).toEqual({ p10: 10, p50: 40, p90: 50 })
-    expect(combined.confidence).toBe("few")
-    expect(combined.sampleCount).toBe(6)
-    expect(combined.stoppedShare).toBe(0.3)
-  })
-
-  it("is none when any part has no estimate, and null where a part lacks a figure", () => {
-    expect(combineParallelEstimates([part({}), EMPTY_ESTIMATE])).toEqual(EMPTY_ESTIMATE)
-    expect(combineParallelEstimates([])).toEqual(EMPTY_ESTIMATE)
-    const noTokens = combineParallelEstimates([part({}), part({ tokens: null, durationMs: null })])
-    expect(noTokens.tokens).toBeNull()
-    expect(noTokens.durationMs).toBeNull()
   })
 })

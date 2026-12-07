@@ -13,13 +13,19 @@ const resolvePreset = (id: string) => (id === "cfg" ? "codex" : undefined)
 
 function sample(over: Partial<RunSample> = {}): RunSample {
   return {
-    surface: "best-of-n",
+    surface: "team",
     harness: "builtin",
     modelFamily: "claude-sonnet",
     endedAt: NOW - 1000,
     durationMs: 60_000,
-    tokens: null,
-    frozenCostUsd: 1,
+    tokens: {
+      input: 1000,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWrite5m: 0,
+      cacheWrite1h: 0,
+    },
     stoppedEarly: false,
     ...over,
   }
@@ -62,34 +68,24 @@ describe("estimateLaunch", () => {
   const context = {
     samples: [
       ...Array.from({ length: 5 }, () => sample()),
-      ...Array.from({ length: 5 }, () => sample({ harness: "ext:codex", frozenCostUsd: 3 })),
+      ...Array.from({ length: 5 }, () => sample({ harness: "ext:codex", durationMs: 180_000 })),
     ],
     resolvePreset,
   }
 
-  it("estimates one part directly", () => {
-    const est = estimateLaunch(
-      [{ surface: "best-of-n", providerId: "anthropic", multiplier: 2 }],
+  it("answers from the history of the harness the provider names", () => {
+    const builtin = estimateLaunch({ surface: "team", providerId: "anthropic" }, context, NOW)
+    expect(builtin.durationMs?.p50).toBe(60_000)
+    const codex = estimateLaunch(
+      { surface: "team", providerId: externalAgentProviderId("cfg") },
       context,
       NOW
     )
-    expect(est.costUsd?.p50).toBeCloseTo(2)
+    expect(codex.durationMs?.p50).toBe(180_000)
   })
 
-  it("sums parallel parts on different harnesses", () => {
-    const est = estimateLaunch(
-      [
-        { surface: "best-of-n", providerId: "anthropic", multiplier: 2 },
-        { surface: "best-of-n", providerId: externalAgentProviderId("cfg"), multiplier: 1 },
-      ],
-      context,
-      NOW
-    )
-    expect(est.costUsd?.p50).toBeCloseTo(5)
-  })
-
-  it("is empty with no queries", () => {
-    expect(estimateLaunch([], context, NOW)).toEqual(EMPTY_ESTIMATE)
+  it("answers nothing for a dormant surface", () => {
+    expect(estimateLaunch({ surface: "bot" }, context, NOW)).toEqual(EMPTY_ESTIMATE)
   })
 })
 
@@ -99,7 +95,7 @@ describe("estimateLaunchNow", () => {
       samples: [sample(), sample(), sample(), sample(), sample()],
       resolvePreset,
     })
-    const est = await estimateLaunchNow([{ surface: "best-of-n", providerId: "anthropic" }], NOW)
+    const est = await estimateLaunchNow({ surface: "team", providerId: "anthropic" }, NOW)
     expect(loadMock).toHaveBeenCalledWith({ now: NOW })
     expect(est.confidence).toBe("few")
   })

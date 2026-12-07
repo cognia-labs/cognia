@@ -134,10 +134,6 @@ export interface ComposerTurnContext {
   >
   pushSystemMessage: (payload: string | SystemMessageBlock | SlashCommandResultBlock) => void
   runPluginCommand: (command: SlashCommand, context: SlashContext) => Promise<boolean>
-  tBestOfN: ReturnType<typeof useTranslations<"bestOfNEntry">>
-  setBestOfNChoice: React.Dispatch<React.SetStateAction<{ sessionId: string; n: 2 | 3 | 4 } | null>>
-  bestOfNCount: 2 | 3 | 4 | null
-  requestBestOfN: (prompt: string, n: 2 | 3 | 4, agents?: string[] | undefined) => Promise<boolean>
   /** The live app settings, read at the moment each step needs them. */
   readSettings: () => AppSettings | null
 }
@@ -154,8 +150,6 @@ export async function runComposerSlashCommand(
     | "setPermissionMode"
     | "pushSystemMessage"
     | "runPluginCommand"
-    | "tBestOfN"
-    | "requestBestOfN"
   >,
   cmd: SlashCommand,
   args: string,
@@ -172,22 +166,11 @@ export async function runComposerSlashCommand(
     setPermissionMode,
     pushSystemMessage,
     runPluginCommand,
-    tBestOfN,
-    requestBestOfN,
   } = ctx
 
   if (cmd.handler) {
-    if (cmd.name === "best-of-n" && staged?.files.length) {
-      toast.error(tBestOfN("textOnly"))
-      return false
-    }
-    let bestOfNAccepted = true
     const ctx: SlashContext = {
       args,
-      startBestOfN: async (prompt, n, agents) => {
-        bestOfNAccepted = await requestBestOfN(prompt, n, agents)
-        return bestOfNAccepted
-      },
       isAside: session?.kind === "resource-workbench",
       // The compact shell has no dock, so `/btw` reports desktop-only there too.
       isMobile: isMobileShell,
@@ -214,7 +197,6 @@ export async function runComposerSlashCommand(
         if (!(await runPluginCommand(cmd, ctx))) return false
       } else {
         await cmd.handler(ctx)
-        if (!bestOfNAccepted) return false
       }
       // Registered command names only — never the argument string, which
       // is free user text.
@@ -465,10 +447,6 @@ export async function runComposerTurn(
     | "attachmentCitations"
     | "setOversizeConfirm"
     | "pushSystemMessage"
-    | "tBestOfN"
-    | "setBestOfNChoice"
-    | "bestOfNCount"
-    | "requestBestOfN"
     | "readSettings"
   >,
   text: string,
@@ -492,23 +470,10 @@ export async function runComposerTurn(
     attachmentCitations,
     setOversizeConfirm,
     pushSystemMessage,
-    tBestOfN,
-    setBestOfNChoice,
-    bestOfNCount,
-    requestBestOfN,
     readSettings,
   } = ctx
 
   const trimmed = text.trim()
-  if (bestOfNCount) {
-    if (files.length || route) {
-      toast.error(tBestOfN("textOnly"))
-      return false
-    }
-    const started = await requestBestOfN(trimmed, bestOfNCount)
-    if (started) setBestOfNChoice(null)
-    return started
-  }
   // NOTE: `!shell` / `#memory` are NOT detected here any more. They are
   // first-line modes decided from the ORIGINAL input inside `ComposerInner`
   // (see `onSubmitShell` / `onSubmitMemory`); sniffing the prefix off this

@@ -4,7 +4,7 @@
  * The same task costs very differently on Cognia's built-in lanes and on an
  * external CLI agent, so the estimate buckets by harness where it can. No run
  * record stores a harness, so a key is recovered from what each source does
- * carry: a squad teammate's `runtime`, a best-of-N candidate's provider marker
+ * carry: a squad teammate's `runtime`, a turn's provider marker
  * (`cognia:external-agent:<configId>` → the config's `metadata.preset`), an
  * imported transcript's `sourceId`. A run whose harness cannot be recovered
  * gets `null` and only joins the buckets that ignore harness.

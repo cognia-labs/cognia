@@ -175,17 +175,15 @@ export function SquadMasthead({
       {startOffered ? (
         <RunEstimateHint
           className="mt-2"
-          queries={[
-            {
-              surface: "team",
-              harness:
-                teammateRuntimes && teammateRuntimes.length > 0
-                  ? combineHarness(teammateRuntimes.map(harnessFromTeammateRuntime))
-                  : null,
-              model: squad.config?.defaultModel ?? null,
-              providerId: squad.config?.defaultProvider ?? null,
-            },
-          ]}
+          query={{
+            surface: "team",
+            harness:
+              teammateRuntimes && teammateRuntimes.length > 0
+                ? combineHarness(teammateRuntimes.map(harnessFromTeammateRuntime))
+                : null,
+            model: squad.config?.defaultModel ?? null,
+            providerId: squad.config?.defaultProvider ?? null,
+          }}
           data-testid="squad-start-estimate"
         />
       ) : null}

@@ -13,8 +13,6 @@
  */
 
 export type {
-  PluginBestOfNStartInput,
-  PluginBestOfNStartResult,
   PluginTeamAPI,
   PluginTeamCreateInput,
   PluginTeamDuplicateInput,
@@ -26,11 +24,6 @@ export type {
   PluginTeamTeammateCreateInput,
   PluginTeamTeammatePatch,
 } from "@cognia/plugin-contract/lib/plugin/api/team-api"
-
-export type {
-  BestOfNPublicCandidate,
-  BestOfNPublicRun,
-} from "@cognia/plugin-contract/lib/best-of-n/public-run"
 
 export type {
   AgentTaskComment,

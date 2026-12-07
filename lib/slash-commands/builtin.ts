@@ -30,7 +30,6 @@ import { dispatchSideChat } from "./actions/side-chat"
 import { dispatchGoalSubcommand } from "./actions/goal"
 import { dispatchPlanSubcommand } from "./actions/plan"
 import { dispatchIssueSubcommand } from "./actions/issue"
-import { handleBestOfN } from "./actions/best-of-n"
 import { dispatchLarkSubcommand } from "./actions/lark"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { dispatchLoopSubcommand } from "./actions/loop"
@@ -468,15 +467,6 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
       const result = await dispatchIssueSubcommand(ctx)
       ctx.pushSystemMessage(result.system)
     },
-  },
-  {
-    name: "best-of-n",
-    description: "/best-of-n [2|3|4] <prompt>",
-    scope: "builtin",
-    category: "chat",
-    argumentHint: "[2|3|4] <prompt> | status | cancel | pick <candidate>",
-    argumentOptions: ["2", "3", "4", "status", "cancel", "pick"],
-    handler: handleBestOfN,
   },
   {
     name: "loop",

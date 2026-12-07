@@ -5,7 +5,7 @@ description: "Host 账本管理独立尝试、物理工作区写锁、预算和�
 
 # ADR 0230 — Best-of-N 尝试共享冻结基线
 
-**状态：** 已接受
+**状态：** 已被 [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) 取代（2026-12-07）。原于 2026-10-17 接受。Best-of-N 已删除：Host 账本（`best_of_n_groups`、`best_of_n_candidates`，打开 `task-workspaces.sqlite` 时删除）、相关命令、Dexie `bestOfNRuns` 镜像（v274 删除）、对比面板、输入框芯片、`/best-of-n`、`cognia-agent best-of-n` 以及 `ctx.team` 的 Best-of-N 方法。下文记录的是已删除的设计。
 **日期：** 2026-10-17
 **关联：** ADR-0198、ADR-0217、ADR-0227、ADR-0229
 

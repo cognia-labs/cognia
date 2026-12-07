@@ -1,6 +1,6 @@
 /**
  * Estimate one launch (ADR-0232): fill in what a launch surface did not say,
- * estimate each parallel part, and combine.
+ * then estimate it from the comparable history.
  *
  * A launch surface knows a model and a provider; it rarely knows a harness or
  * a family. Both are derived here the same way the samples were keyed, so a
@@ -8,13 +8,7 @@
  * "Codex" or "claude-sonnet" means.
  */
 
-import {
-  combineParallelEstimates,
-  estimateRun,
-  EMPTY_ESTIMATE,
-  type RunEstimate,
-  type RunEstimateQuery,
-} from "./estimate"
+import { estimateRun, type RunEstimate, type RunEstimateQuery } from "./estimate"
 import { harnessFromProvider, type ExternalPresetResolver } from "./harness"
 import { loadRunEstimateContext, type RunEstimateContext } from "./load-samples"
 import { modelFamilyOf } from "./model-family"
@@ -38,23 +32,19 @@ export function prepareQuery(
   return { ...query, modelFamily, ...(harness !== undefined ? { harness } : {}) }
 }
 
-/** Estimate a launch made of `queries` run side by side. */
+/** Estimate the launch `query` describes. */
 export function estimateLaunch(
-  queries: readonly RunEstimateQuery[],
+  query: RunEstimateQuery,
   context: RunEstimateContext,
   now: number
 ): RunEstimate {
-  if (queries.length === 0) return EMPTY_ESTIMATE
-  const parts = queries.map((query) =>
-    estimateRun(context.samples, prepareQuery(query, context.resolvePreset), { now })
-  )
-  return parts.length === 1 ? parts[0] : combineParallelEstimates(parts)
+  return estimateRun(context.samples, prepareQuery(query, context.resolvePreset), { now })
 }
 
 /** {@link estimateLaunch} against the cached history, for callers outside React. */
 export async function estimateLaunchNow(
-  queries: readonly RunEstimateQuery[],
+  query: RunEstimateQuery,
   now: number = Date.now()
 ): Promise<RunEstimate> {
-  return estimateLaunch(queries, await loadRunEstimateContext({ now }), now)
+  return estimateLaunch(query, await loadRunEstimateContext({ now }), now)
 }

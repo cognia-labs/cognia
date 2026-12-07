@@ -10,7 +10,6 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import type { BestOfNRunSummary } from "@/types/best-of-n"
 import type { ExecutionRun } from "@/types/execution/run"
 import type { Goal } from "@/types/goal"
 
@@ -49,7 +48,12 @@ async function seed() {
   await db.sessionUsage.bulkPut([
     usage({ sessionId: "goal:g1" }),
     usage({ sessionId: "team:r1", model: "claude-opus-4-1" }),
-    usage({ sessionId: "sched1", surface: "chat", model: "gpt-5", providerId: "openai" }),
+    usage({
+      sessionId: "sched1",
+      surface: "chat",
+      model: "gpt-5",
+      providerId: externalAgentProviderId("cfg"),
+    }),
     usage({ sessionId: "plain", surface: "chat" }),
     usage({ sessionId: "goal:old", at: NOW - ESTIMATE_WINDOW_MS - 1 }),
   ])
@@ -80,22 +84,6 @@ async function seed() {
     updatedAt: NOW - 1000,
     endedAt: NOW - 1000,
   } as ExecutionRun)
-  await db.bestOfNRuns.put({
-    id: "b1",
-    updatedAt: NOW - 1000,
-    group: {
-      candidates: [
-        {
-          candidateId: "c1",
-          agent: { agentId: "char", provider: externalAgentProviderId("cfg") },
-          status: "succeeded",
-          costUsd: 2,
-          startedAt: NOW - 50_000,
-          finishedAt: NOW - 10_000,
-        },
-      ],
-    },
-  } as unknown as BestOfNRunSummary)
   await db.sessions.bulkPut([
     {
       id: "sched1",
@@ -117,8 +105,8 @@ describe("loadRunEstimateContext", () => {
     await seed()
     const { samples } = await loadRunEstimateContext({ now: NOW })
     const bySurface = Object.fromEntries(samples.map((s) => [s.surface, s]))
-    expect(Object.keys(bySurface).sort()).toEqual(["best-of-n", "goal", "scheduled", "team"])
-    expect(bySurface["best-of-n"].harness).toBe("ext:codex")
+    expect(Object.keys(bySurface).sort()).toEqual(["goal", "scheduled", "team"])
+    expect(bySurface.scheduled.harness).toBe("ext:codex")
     expect(bySurface.team.modelFamily).toBe("claude-opus")
     expect(bySurface.scheduled.modelFamily).toBe("gpt")
   })
@@ -148,7 +136,7 @@ describe("loadRunEstimateContext", () => {
       now: NOW,
       resolvePreset: () => "pi-rpc",
     })
-    expect(samples.find((s) => s.surface === "best-of-n")?.harness).toBe("ext:pi")
+    expect(samples.find((s) => s.surface === "scheduled")?.harness).toBe("ext:pi")
     expect(resolvePreset("anything")).toBe("pi-rpc")
   })
 })

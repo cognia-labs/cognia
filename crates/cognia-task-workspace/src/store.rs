@@ -142,7 +142,7 @@ impl WorkspaceStore {
         store.apply_registry_migration()?;
         store.apply_port_migration()?;
         store.apply_changeset_migration()?;
-        crate::best_of_n::migrate(&store.connection)?;
+        store.drop_retired_tables()?;
         store.apply_provenance_migration()?;
         crate::sandbox_snapshot::migrate(&store.connection)?;
         crate::sandbox_preview::migrate(&store.connection)?;
@@ -251,6 +251,17 @@ impl WorkspaceStore {
             crate::ports::read_registry(&self.connection, crate::HOST_LOOPBACK_NAMESPACE, &record)
                 .map_err(|error| error.to_string())?;
         Ok(record)
+    }
+
+    /// Best-of-N kept its ledger here until ADR-0268 P3 deleted the feature.
+    /// Dropping the tables on open removes them from databases that had them.
+    fn drop_retired_tables(&self) -> Result<(), String> {
+        self.connection
+            .execute_batch(
+                "DROP TABLE IF EXISTS best_of_n_candidates;
+                 DROP TABLE IF EXISTS best_of_n_groups;",
+            )
+            .map_err(|error| format!("drop retired task workspace tables: {error}"))
     }
 
     fn apply_changeset_migration(&self) -> Result<(), String> {
@@ -2925,6 +2936,36 @@ mod tests {
             created_at: 100,
             updated_at: 100,
         }
+    }
+
+    #[test]
+    fn open_drops_the_retired_best_of_n_ledger() {
+        let dir = TempDir::new().unwrap();
+        {
+            let legacy = Connection::open(dir.path().join("task-workspaces.sqlite")).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE best_of_n_groups (group_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                     CREATE TABLE best_of_n_candidates (
+                       candidate_id TEXT PRIMARY KEY,
+                       group_id TEXT NOT NULL REFERENCES best_of_n_groups(group_id)
+                     );
+                     CREATE INDEX idx_best_of_n_phase ON best_of_n_groups(payload);
+                     INSERT INTO best_of_n_groups VALUES ('g', '{}');
+                     INSERT INTO best_of_n_candidates VALUES ('c', 'g');",
+                )
+                .unwrap();
+        }
+        let store = WorkspaceStore::open(dir.path(), 1 << 20).unwrap();
+        let left: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%best_of_n%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

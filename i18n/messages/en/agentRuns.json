@@ -112,7 +112,6 @@
   },
   "kind": {
     "agentTurn": "Chat",
-    "bestOfN": "Best-of-N",
     "bot": "Bot",
     "chat": "Chat",
     "connector": "Connector",

@@ -127,7 +127,6 @@ import { ExternalAgentExtensionUi } from "@/components/agent/external/extension-
 import { useSidechatShortcut } from "@/hooks/chat/use-sidechat-shortcut"
 import { DraftRestoredAttachments } from "./composer/draft-restored-attachments"
 import { OcrResultBubble } from "./composer/ocr-result-bubble"
-import { BestOfNStartDialog } from "./composer/best-of-n-start-dialog"
 import { BottomToolbar } from "./composer/bottom-toolbar"
 import { Collapse } from "./composer/collapse"
 import { SkillChipRow } from "./composer/skill-chip-row"
@@ -274,7 +273,6 @@ import {
   runComposerMemorySubmit,
   runComposerTurn,
 } from "./composer/composer-turn-handlers"
-import { useComposerBestOfN } from "./composer/hooks/use-composer-best-of-n"
 import { useComposerSuggestions } from "./composer/hooks/use-composer-suggestions"
 import { useComposerPillEditing } from "./composer/hooks/use-composer-pill-editing"
 import { useComposerCameraRecovery } from "./composer/hooks/use-composer-camera-recovery"
@@ -692,10 +690,8 @@ function ComposerInner(props: ComposerInnerProps) {
   const { customCommands, memoryFilesAccess } = useComposerCustomCommands({ isDesktop, cwd, props })
   useComposerPermissionModeSync({ setPermissionMode, permissionMode, updateSession, props })
 
-  const tBestOfN = useTranslations("bestOfNEntry")
   const { commandMap, slashCommands, commandScope } = useComposerSlashCommands({
     customCommands,
-    tBestOfN,
     props,
   })
   const {
@@ -877,7 +873,6 @@ function ComposerInner(props: ComposerInnerProps) {
           sessionId,
           currentDraftRef,
           memoryFilesAccess,
-          tBestOfN,
           commandMap,
           foldedLinks,
           setFoldedLinks,
@@ -920,7 +915,6 @@ function ComposerInner(props: ComposerInnerProps) {
       setActiveParamId,
       setPastedBlocks,
       setFoldedLinks,
-      tBestOfN,
       softKeyboard,
       clearAfterSendEnabled,
       history,
@@ -1623,15 +1617,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
 
   useSidechatShortcut(session?.id, session?.kind === "resource-workbench")
 
-  const tBestOfN = useTranslations("bestOfNEntry")
-  const {
-    requestBestOfN,
-    setBestOfNChoice,
-    bestOfNCount,
-    bestOfNControl,
-    bestOfNStart,
-    setBestOfNStart,
-  } = useComposerBestOfN({ session, disabled, status, tBestOfN })
   const openProviderSettings = useCallback(() => onOpenSettings("api-key"), [onOpenSettings])
 
   const handleSlashCommand = useCallback(
@@ -1652,8 +1637,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
           setPermissionMode,
           pushSystemMessage,
           runPluginCommand,
-          tBestOfN,
-          requestBestOfN,
         },
         cmd,
         args,
@@ -1669,8 +1652,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       pushSystemMessage,
       tCommands,
       runPluginCommand,
-      requestBestOfN,
-      tBestOfN,
       isMobileShell,
     ]
   )
@@ -1726,10 +1707,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
           attachmentCitations,
           setOversizeConfirm,
           pushSystemMessage,
-          tBestOfN,
-          setBestOfNChoice,
-          bestOfNCount,
-          requestBestOfN,
         },
         text,
         files,
@@ -1740,9 +1717,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       ),
     [
       onSend,
-      bestOfNCount,
-      requestBestOfN,
-      tBestOfN,
       pushSystemMessage,
       tAttach,
       tPlatform,
@@ -1754,7 +1728,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       tRoute,
       tRouteRuntime,
       onOpenSettings,
-      setBestOfNChoice,
     ]
   )
 
@@ -1874,7 +1847,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                         {toolbar}
                         {toolbarInBox ? (
                           <BottomToolbar
-                            bestOfN={bestOfNControl}
                             session={session ?? null}
                             status={status}
                             variant={
@@ -1890,7 +1862,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
               </ExternalAgentExtensionUi>
               {toolbarInBox ? null : (
                 <BottomToolbar
-                  bestOfN={bestOfNControl}
                   session={session ?? null}
                   status={status}
                   onOpenProviderSettings={openProviderSettings}
@@ -1902,23 +1873,6 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
         </TooltipProvider>
       </div>
 
-      {bestOfNStart && (
-        <BestOfNStartDialog
-          key={bestOfNStart.prepared.requestId}
-          prepared={bestOfNStart.prepared}
-          onCancel={() => {
-            bestOfNStart.resolve(false)
-            setBestOfNStart(null)
-          }}
-          onConfirm={async (target, agents) => {
-            const { startPreparedBestOfN } = await import("@/lib/best-of-n/entry")
-            await startPreparedBestOfN(bestOfNStart.prepared, target, agents)
-            setBestOfNChoice(null)
-            bestOfNStart.resolve(true)
-            setBestOfNStart(null)
-          }}
-        />
-      )}
       <ComposerCheatsheet open={cheatsheetOpen} onOpenChange={setCheatsheetOpen} />
 
       {/* Draft review dialog — shown when the session has pending connector drafts */}

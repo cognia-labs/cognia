@@ -74,9 +74,11 @@ describe("GoalQuickCreateDialog", () => {
     render(<GoalQuickCreateDialog />)
     fireEvent.click(screen.getByTestId("goal-quick-create-trigger"))
     await screen.findByTestId("goal-quick-create-dialog")
-    expect(hintMock.mock.lastCall?.[0].queries).toEqual([
-      { surface: "goal", model: "claude-sonnet-4-5", providerId: "anthropic" },
-    ])
+    expect(hintMock.mock.lastCall?.[0].query).toEqual({
+      surface: "goal",
+      model: "claude-sonnet-4-5",
+      providerId: "anthropic",
+    })
   })
 
   it("opens the dialog from the trigger", async () => {

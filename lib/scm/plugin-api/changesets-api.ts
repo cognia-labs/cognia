@@ -208,7 +208,7 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
       // No review agent: a person turns that on for the reviews they start in
       // Source Control, and a plugin's request is not one. The target's
       // policy, the change risk and the Workspace's approved checks all run,
-      // and a person's acceptance is the approval of record (as best-of-N).
+      // and a person's acceptance is the approval of record.
       const result = await createScmRuntime({
         projectId: root.projectId ?? null,
         appSettings: null,

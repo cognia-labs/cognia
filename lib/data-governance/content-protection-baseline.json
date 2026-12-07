@@ -15,7 +15,6 @@
   "agentPlans": "metadata-only",
   "agentTaskAttempts": "metadata-only",
   "agentTasks": "metadata-only",
-  "bestOfNRuns": "encrypted-content",
   "agentTeamBoard": "metadata-only",
   "agentTeamCheckpoints": "metadata-only",
   "agentTeamChildRuns": "metadata-only",

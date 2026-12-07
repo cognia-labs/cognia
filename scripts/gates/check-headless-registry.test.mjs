@@ -168,19 +168,19 @@ describe("effectSymbols", () => {
   })
 
   it("reads bindings from import().then callbacks", () => {
-    // best-of-n-recovery-initializer and harness-evolution-initializer shape.
+    // harness-evolution-initializer shape.
     const src = `
       export function Init() {
         useEffect(() => {
-          void import("@/lib/best-of-n/restart-recovery")
-            .then(({ recoverBestOfNRunsOnStartup }) => recoverBestOfNRunsOnStartup())
+          void import("@/lib/goal/restart-recovery")
+            .then(({ recoverGoalRunsOnStartup }) => recoverGoalRunsOnStartup())
           void import("@/lib/harness/runtime/run-control")
             .then(async (control) => { await control.recoverOrphanedHarnessRuns() })
         }, [])
       }
     `
     assert.deepEqual(effectSymbols(src).sort(), [
-      "recoverBestOfNRunsOnStartup",
+      "recoverGoalRunsOnStartup",
       "recoverOrphanedHarnessRuns",
     ])
   })

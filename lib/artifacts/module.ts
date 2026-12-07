@@ -12,7 +12,6 @@ export default defineHostModule({
     "annotations",
     "appearance",
     "automation",
-    "best-of-n",
     "browser",
     "canvas",
     "chat",

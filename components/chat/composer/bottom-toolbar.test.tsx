@@ -241,44 +241,6 @@ const session: ChatSession = {
   characterId: "c1",
 }
 
-describe("BottomToolbar — next-send best-of-N", () => {
-  it.each(["detached", "embedded", "rail", "expanded", "folded"] as const)(
-    "offers the selector only in More and keeps the active choice visible in %s",
-    async (variant) => {
-      const user = userEvent.setup()
-      const onChange = jest.fn()
-      const view = render(
-        <BottomToolbar session={session} variant={variant} bestOfN={{ value: null, onChange }} />
-      )
-      expect(screen.queryByRole("combobox", { name: "chip" })).not.toBeInTheDocument()
-      expect(screen.queryByRole("button", { name: "clear" })).not.toBeInTheDocument()
-      await user.click(screen.getByRole("button", { name: "moreControls" }))
-      await user.click(screen.getByRole("combobox", { name: "chip" }))
-      await user.click(screen.getAllByRole("option", { hidden: true, name: "attempts" })[1])
-      expect(onChange).toHaveBeenCalledWith(3)
-      await user.keyboard("{Escape}")
-      view.rerender(
-        <BottomToolbar session={session} variant={variant} bestOfN={{ value: 3, onChange }} />
-      )
-      expect(screen.getByText(/nextSend/)).toBeInTheDocument()
-      await user.click(screen.getByRole("button", { name: "clear" }))
-      expect(onChange).toHaveBeenLastCalledWith(null)
-    }
-  )
-
-  it.each(["streaming", "awaiting_approval"] as const)("locks the choice during %s", (status) => {
-    render(
-      <BottomToolbar
-        session={session}
-        status={status}
-        bestOfN={{ value: 2, onChange: jest.fn() }}
-      />
-    )
-    expect(screen.getByRole("button", { name: "clear" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "moreControls" })).toBeDisabled()
-  })
-})
-
 beforeEach(() => {
   mockDefaultModel = "claude-sonnet-5"
   ;(useChatExecutor as jest.Mock).mockReturnValue({})

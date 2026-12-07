@@ -321,7 +321,6 @@ mod tests {
             Some(WorkspaceCapability::FilesWrite)
         );
         for command in [
-            "best_of_n_start",
             "backup_import",
             "automation_kill_switch",
             "browser_get_page",

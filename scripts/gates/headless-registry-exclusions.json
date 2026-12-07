@@ -277,7 +277,7 @@
       "reason": "Reads how a conversation left its right-rail dock (ADR-0214 D9) so a conversation switch restores it. Renderer layout state with no host work."
     }
   },
-  "pendingCeiling": 30,
+  "pendingCeiling": 29,
   "pending": {
     "components/providers/initializers/anthropic-usage-scheduler-initializer.tsx": {
       "symbols": ["startUsageScheduler"],
@@ -289,11 +289,6 @@
       "symbols": ["setRendererBackgroundSettleListener"],
       "phase": "phase 2",
       "reason": "The brain can run background dispatch_agent subagents (lib/plugin/bridge/agent-tool-dispatch.ts -> lib/ai/agent/execution/delegation/dispatch-agent-handler.ts -> renderer-subagent-registry). With no settle listener, a settled run is never re-injected into its parent session and never notified. Delivery lives in hooks/chat/background-result-runtime.ts, bound to the renderer steer runtime and chat-hook send, so the brain needs a host-side delivery through its own work submission. That means moving the delivery authority off the renderer chat store."
-    },
-    "components/providers/initializers/best-of-n-recovery-initializer.tsx": {
-      "symbols": ["recoverBestOfNRunsOnStartup"],
-      "phase": "phase 1",
-      "reason": "Plugins start best-of-N groups through ctx.team (lib/plugin/api/team-api.ts), and plugins run on the brain's Node PluginManager, so the brain can own a group. After a brain restart nothing claims a lapsed owner lease, parks interrupted attempts or gives back a held integration (lib/best-of-n/restart-recovery.ts): only this desktop initializer does. The recovery is host-neutral lease and integration work and belongs in a lib/headless/runtimes/ registration."
     },
     "components/providers/initializers/chat-middleware-flag-initializer.tsx": {
       "symbols": ["setChatMiddlewareExecutionEnabled"],

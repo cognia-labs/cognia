@@ -224,7 +224,6 @@ export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecution
  */
 const KIND_LABEL_KEYS: Record<string, string> = {
   "agent-turn": "agentTurn",
-  "best-of-n": "bestOfN",
   bot: "bot",
   chat: "chat",
   connector: "connector",
@@ -408,8 +407,8 @@ export interface NestedRunRow {
 
 /**
  * The list in run-tree order: each run directly after the run that started
- * it, when both are listed (a best-of-N group's attempts under the group, a
- * delegation's runs under the delegation). Roots and siblings keep the list's
+ * it, when both are listed (a delegation's runs under the delegation, a
+ * Squad's teammates under its run). Roots and siblings keep the list's
  * own order; a run whose parent is filtered out or on another page stays a
  * root rather than disappearing.
  */

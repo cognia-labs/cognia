@@ -86,9 +86,6 @@ import { getExternalAgentManager, ExternalAgentManager } from "@/lib/ai/agent/ex
 import { installPersonAgents, getPersonAgentRunner } from "@/lib/headless/person-agent"
 import { hostStateRunId } from "@/lib/work-submission/host-adapter"
 import type { PersonAgentManager } from "@/lib/headless/person-agent/runner"
-import { createBestOfNExecution } from "@/lib/best-of-n/runtime"
-import { candidateGrant } from "@/lib/best-of-n/core"
-import type { BestOfNGroup } from "@/types/best-of-n"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/provider-types/auto-router"
 import { dispatchTeammate } from "@/lib/squads/teammate/dispatch-teammate"
 import { createTeammatePool } from "@/lib/squads/teammate/teammate-pool"
@@ -996,67 +993,6 @@ const families = [
       } finally {
         await uninstall()
       }
-    },
-  },
-  {
-    family: "Best-of-N",
-    entrypoint: "createBestOfNExecution",
-    run: async () => {
-      workspaceFixture = true
-      const group = {
-        groupId: "matrix-group",
-        teamRunId: "matrix-best-of-n",
-        repositoryId: "repo",
-        sourceRoot: "/matrix",
-        baseSha: "matrix-base",
-        targetRef: "refs/heads/matrix",
-        n: 1,
-        createdAt: Date.now(),
-        budgetPolicy: {},
-        candidates: [
-          {
-            candidateId: "matrix-candidate",
-            index: 0,
-            agent: { agentId: character.id },
-            childSessionId: "matrix-candidate-session",
-          },
-        ],
-      } as BestOfNGroup
-      const rootId = `execution:best-of-n:${group.teamRunId}`
-      await startToolExecutionRun(session.id, {
-        runId: rootId,
-        parentRunId: "matrix-parent",
-        authority: wide,
-      })
-      await getDb().executionRuns.update(rootId, { kind: "best-of-n", sourceId: group.groupId })
-      const execution = createBestOfNExecution()
-      const request = {
-        prompt: "Perform the task.",
-        sessionId: session.id,
-        requestId: "matrix-request",
-        repositoryId: group.repositoryId,
-        sourceRoot: group.sourceRoot,
-        budgetPolicy: group.budgetPolicy,
-        candidates: group.candidates.map((candidate) => candidate.agent),
-      }
-      await execution.prepare(group, request)
-      const candidate = group.candidates[0]
-      // No real SCM writes: the transport refuses capture after the model turn.
-      await expect(
-        execution.execute({
-          group,
-          candidate,
-          request,
-          workspace: {
-            bundleId: "matrix-bundle",
-            workspaceId: "matrix-workspace",
-            physicalRoot: "/matrix",
-          },
-          grant: candidateGrant(group, candidate),
-          signal: new AbortController().signal,
-        })
-      ).rejects.toThrow("Matrix has no transport for task_workspace_changeset_capture")
-      await assertTransport()
     },
   },
   {

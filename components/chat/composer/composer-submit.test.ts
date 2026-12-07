@@ -47,7 +47,6 @@ function context(text: string, extra: Partial<Ctx> = {}, props: Partial<Ctx["pro
     tCommands: ((k: string) => k) as never,
     tMemory: ((k: string) => k) as never,
     tTemplateParams: ((k: string) => k) as never,
-    tBestOfN: ((k: string) => k) as never,
     tSendRecovery: ((k: string) => k) as never,
     nativeMobile: false,
     softKeyboard: false,

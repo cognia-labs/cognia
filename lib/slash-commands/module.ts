@@ -12,7 +12,6 @@ export default defineHostModule({
   // files import).
   dependsOn: [
     "artifact",
-    "best-of-n",
     "context-workbench",
     "goal",
     "issues",

@@ -11,8 +11,8 @@
  *
  * The reactive form for React is `useEffectiveCwd`
  * (`hooks/chat/use-effective-cwd.ts`); this one serves async call sites that
- * hold the session row themselves (the room runner, best-of-N, a Squad
- * start), and lives below the UI layer so they need not import a hook.
+ * hold the session row themselves (the room runner, a Squad start), and lives
+ * below the UI layer so they need not import a hook.
  */
 
 import { useProjectStore } from "@/stores/project/project-store"

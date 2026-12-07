@@ -255,7 +255,6 @@ const requiredMatrixFamilies = [
   "plugin turn",
   "plugin SDK",
   "plugin SDK streamed",
-  "Best-of-N",
   "Bot descendant",
   "goal",
   "scheduler",

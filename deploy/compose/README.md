@@ -1242,8 +1242,7 @@ skills_bundle_upload_commit, skills_install_atomic, skills_install_mirrored, ski
 <summary>Workspace/environment/media execution (rpc/environment.rs, task-workspace, plugin media)</summary>
 
 ```text
-best_of_n_select, best_of_n_start, bot_installation_mutate, bot_trigger_set_armed,
-code_checkout_export, code_result_apply, code_snapshot_apply, code_snapshot_checkout_get,
+bot_installation_mutate, bot_trigger_set_armed, code_checkout_export, code_result_apply, code_snapshot_apply, code_snapshot_checkout_get,
 code_snapshot_create, environment_build_start, environment_ports_list, github_workspace_clone,
 github_workspace_commit_and_push, github_workspace_remove, managed_desktop_handoff_revoke_source,
 managed_desktop_results_capture, managed_desktop_results_complete, plugin_media_add_transition,

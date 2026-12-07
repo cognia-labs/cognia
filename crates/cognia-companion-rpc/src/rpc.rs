@@ -1065,14 +1065,6 @@ const KNOWN_COMMANDS: &[&str] = &[
     "task_workspace_integration_get",
     "task_workspace_integration_list",
     "task_workspace_canonical_root",
-    "best_of_n_start",
-    "best_of_n_get",
-    "best_of_n_list",
-    "best_of_n_cancel",
-    "best_of_n_select",
-    "best_of_n_archive",
-    "best_of_n_candidate_progress",
-    "best_of_n_recover",
     "task_workspace_changeset_capture",
     "task_workspace_changeset_mark_ready",
     "task_workspace_changeset_record_review",
@@ -1572,8 +1564,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "org_model_credential_list",
     "org_agent_policy_get",
     "task_workspace_canonical_root",
-    "best_of_n_get",
-    "best_of_n_list",
     "execution_run_detail",
     "execution_run_approval_list",
     "remote_notification_list",
@@ -1961,12 +1951,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
 /// name as soon as it appears here (it runs before the dispatch `match`).
 #[cfg(test)]
 const CONTROL_COMMANDS: &[&str] = &[
-    "best_of_n_start",
-    "best_of_n_cancel",
-    "best_of_n_select",
-    "best_of_n_archive",
-    "best_of_n_candidate_progress",
-    "best_of_n_recover",
     // Shared media engine, with caller-owned binary transfers.
     "plugin_media_concatenate_videos",
     "plugin_media_export_video",
@@ -2848,8 +2832,6 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "sandbox_preview_list",
     "sandbox_preview_revoke",
     "sandbox_preview_open",
-    "best_of_n_candidate_progress",
-    "best_of_n_recover",
     // ADR-0059 R12 — the brain manages the public webhook ingress registry.
     // The runtime-lease arms are deliberately NOT here: the lease arbitrates
     // between every runtime attached to this companion, so a desktop webview
@@ -4267,33 +4249,12 @@ fn scratch_ensure_is_registered_only_on_the_service_plane() {
 }
 #[cfg(test)]
 #[test]
-fn best_of_n_commands_keep_progress_internal_and_reads_non_mutating() {
-    for command in [
-        "best_of_n_get",
-        "best_of_n_list",
-        "task_workspace_canonical_root",
-    ] {
-        assert!(known_commands().contains(&command));
-        assert!(READ_ONLY_COMMANDS_SET.contains(command));
-        assert!(!is_control_command(command));
-        assert!(filesystem::COMMANDS.contains(&command));
-    }
-    for command in ["best_of_n_candidate_progress", "best_of_n_recover"] {
-        assert!(is_service_only_command(command));
-        assert!(is_control_command(command));
-        assert!(filesystem::COMMANDS.contains(&command));
-    }
-    for command in [
-        "best_of_n_start",
-        "best_of_n_cancel",
-        "best_of_n_archive",
-        "best_of_n_select",
-    ] {
-        assert!(known_commands().contains(&command));
-        assert!(is_control_command(command));
-        assert!(!READ_ONLY_COMMANDS_SET.contains(command));
-        assert!(filesystem::COMMANDS.contains(&command));
-    }
+fn canonical_root_is_a_non_mutating_filesystem_read() {
+    let command = "task_workspace_canonical_root";
+    assert!(known_commands().contains(&command));
+    assert!(READ_ONLY_COMMANDS_SET.contains(command));
+    assert!(!is_control_command(command));
+    assert!(filesystem::COMMANDS.contains(&command));
 }
 
 #[cfg(test)]

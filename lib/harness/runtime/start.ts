@@ -358,7 +358,7 @@ export interface HarnessRunPreview {
 
 /**
  * The start dialog's estimate. A rollout is priced like one comparable
- * single-agent run (best-of-N candidates are the nearest history), at its p90
+ * single-agent run (a goal's runs are the nearest history), at its p90
  * so the ceiling check is conservative; an editor session reads about one
  * rollout's worth of evidence, so it is priced at a rollout's median.
  */
@@ -427,13 +427,11 @@ export async function defaultStartDeps(): Promise<StartDeps> {
 /** Production estimate of one comparable single-agent run (ADR-0232). */
 export async function defaultEstimateSingleRun(query: { model?: string; providerId?: string }) {
   const { estimateLaunchNow } = await import("@/lib/usage/run-estimate/launch")
-  const estimate = await estimateLaunchNow([
-    {
-      surface: "best-of-n",
-      ...(query.model ? { model: query.model } : {}),
-      ...(query.providerId ? { providerId: query.providerId } : {}),
-    },
-  ])
+  const estimate = await estimateLaunchNow({
+    surface: "goal",
+    ...(query.model ? { model: query.model } : {}),
+    ...(query.providerId ? { providerId: query.providerId } : {}),
+  })
   return {
     confidence: estimate.confidence,
     sampleCount: estimate.sampleCount,

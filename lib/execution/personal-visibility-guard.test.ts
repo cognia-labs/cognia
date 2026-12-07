@@ -141,8 +141,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/ai/providers/host-connection.ts": "complete:1",
   "lib/ai/routing/difficulty-judge.ts": "complete:1",
   "lib/background-tasks/host-delivery-lane.ts": "listMessages:1;preparePersonalDerivedHistory:1",
-  "lib/best-of-n/projection.ts": "stored-message-read:1",
-  "lib/best-of-n/runtime.ts": "complete:1",
   "lib/boot/startup-recovery.ts": "complete:1",
   "lib/browser-companion/host-dispatch.ts": "stored-message-read:1",
   "lib/chat/attached-session.ts":

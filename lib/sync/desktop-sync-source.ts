@@ -272,12 +272,6 @@ export async function readDexieDelta(
       return readGoalEventsDelta(since)
     case "plans":
       return readPlansDelta(since)
-    case "bestOfNRuns":
-      return finalizeDelta(
-        "bestOfNRuns",
-        await getDb().bestOfNRuns.where("updatedAt").above(since).toArray(),
-        since
-      )
     case "agentTeamBoard":
       return readAgentTeamBoardDelta(since)
     case "agentTasks":

@@ -40,12 +40,10 @@ function slashContext(extra: Partial<SlashCtx> = {}): SlashCtx {
     onStartNewSession: jest.fn(),
     onOpenSettings: jest.fn(),
     tCommands: t,
-    tBestOfN: t,
     status: "ready",
     setPermissionMode: jest.fn(),
     pushSystemMessage: jest.fn(),
     runPluginCommand: jest.fn(async () => true),
-    requestBestOfN: jest.fn(async () => true),
     isMobileShell: false,
     ...extra,
   } as unknown as SlashCtx
@@ -75,17 +73,8 @@ describe("runComposerSlashCommand", () => {
     expect(cmd.handler).not.toHaveBeenCalled()
   })
 
-  it("refuses best-of-N with attachments, and reports a failed handler", async () => {
+  it("reports a failed handler", async () => {
     const ctx = slashContext()
-    const bestOfN = { name: "best-of-n", handler: jest.fn() } as unknown as SlashCommand
-    await expect(
-      runComposerSlashCommand(ctx, bestOfN, "", {
-        files: [{ id: "f", url: "u", mediaType: "" }],
-        consume: jest.fn(),
-      })
-    ).resolves.toBe(false)
-    expect(toast.error).toHaveBeenCalledWith("textOnly")
-
     const failing = {
       name: "boom",
       handler: jest.fn(async () => {
@@ -143,24 +132,9 @@ describe("runComposerTurn", () => {
   function turnContext(extra: Partial<TurnCtx>): TurnCtx {
     return {
       session: { id: "s1", kind: "direct" },
-      bestOfNCount: null,
-      requestBestOfN: jest.fn(async () => true),
-      setBestOfNChoice: jest.fn(),
-      tBestOfN: t,
       ...extra,
     } as unknown as TurnCtx
   }
-
-  it("starts best-of-N from text only and clears the choice once started", async () => {
-    const ctx = turnContext({ bestOfNCount: 3 })
-    await expect(runComposerTurn(ctx, " compare these ", [])).resolves.toBe(true)
-    expect(ctx.requestBestOfN).toHaveBeenCalledWith("compare these", 3)
-    expect(ctx.setBestOfNChoice).toHaveBeenCalledWith(null)
-
-    const withFile = turnContext({ bestOfNCount: 2 })
-    await expect(runComposerTurn(withFile, "x", [{} as never])).resolves.toBe(false)
-    expect(toast.error).toHaveBeenCalledWith("textOnly")
-  })
 
   it("posts into the IM conversation a session is bound to", async () => {
     const session = { id: "s1", kind: "direct", platformBinding: { platform: "lark" } }

@@ -207,9 +207,9 @@ function inProject(rowProjectId: string | undefined, filter: string | undefined)
 /**
  * Broker legs that name `run` by its own id: the leg IS that run, admitted.
  * While it is live it stands in for the run's row, so it takes the run's
- * place in the tree and the run's kind (a best-of-N attempt reads as the
- * attempt under its group, not as a lease of the kind its turn was admitted
- * under).
+ * place in the tree and the run's kind (a delegated attempt reads as the
+ * attempt under its delegation, not as a lease of the kind its turn was
+ * admitted under).
  */
 export function brokerLegStandIns(
   runs: readonly ExecutionRun[],
@@ -477,9 +477,6 @@ export const EXECUTION_FILTER_KINDS = [
   // Reachable once the Router + Fusion Run API projects the runs it creates
   // (ADR-0188). Appended for the same KIND_RANK reason as everything above it.
   "fusion",
-  // A best-of-N group's own row (`best-of-n-bridge.ts`), apart from the
-  // Squad runs it was once listed among.
-  "best-of-n",
 ] as const
 
 export type ExecutionFilterKind = (typeof EXECUTION_FILTER_KINDS)[number]

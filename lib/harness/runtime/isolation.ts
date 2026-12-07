@@ -7,9 +7,8 @@
  * - `none`  no working directory: the run is text-only.
  * - `files` a scratch directory under AppData with a fresh copy of the task's
  *           input files. Deliverables are the files the run created or changed.
- * - `git`   a managed task-workspace bundle at the run's frozen base commit, the
- *           same isolation Best-of-N candidates get. Deliverables are the files
- *           the turn changed; acceptance profiles run against a captured
+ * - `git`   a managed task-workspace bundle at the run's frozen base commit.
+ *           Deliverables are the files the turn changed; acceptance profiles run against a captured
  *           changeset, exactly as an SCM review does.
  *
  * A git worktree is not a sandbox: the probe policy, the per-run capability
@@ -319,8 +318,8 @@ export async function defaultIsolationDeps(): Promise<IsolationDeps> {
 }
 
 /**
- * A managed bundle at the task's frozen base, leased for one turn: the
- * Best-of-N candidate recipe (`lib/best-of-n/runtime.ts`) without the team run.
+ * A managed bundle at the task's frozen base, leased for one turn, the way a
+ * Squad teammate's isolated workspace is provisioned, without the team run.
  */
 async function acquireGitProbeWorkspace(input: {
   task: HarnessEvolutionTask

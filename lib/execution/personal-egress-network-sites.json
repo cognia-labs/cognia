@@ -12832,11 +12832,6 @@
       "content": "Canonical prepared replay and current prompt; real Host run."
     },
     {
-      "file": "lib/best-of-n/external.ts",
-      "binding": "runtime candidateRunId via input.personalContext",
-      "content": "Candidate prompt and workspace; real child run."
-    },
-    {
       "file": "lib/ai/agent/external/runtimes/remote/remote-run-service.ts",
       "binding": "beginRemotePersonalRun; own Host execution row plus retained source session",
       "content": "Remote correlation is not a run id."

@@ -54,7 +54,7 @@ function chatSessionIds(
 async function readSamples(now: number, resolvePreset: ExternalPresetResolver) {
   const db = getDb()
   const since = now - ESTIMATE_WINDOW_MS
-  const [usageRows, goals, teamRuns, bestOfN] = await Promise.all([
+  const [usageRows, goals, teamRuns] = await Promise.all([
     db.sessionUsage.where("at").aboveOrEqual(since).toArray(),
     db.chatGoals.where("updatedAt").aboveOrEqual(since).toArray(),
     db.executionRuns
@@ -62,7 +62,6 @@ async function readSamples(now: number, resolvePreset: ExternalPresetResolver) {
       .equals("team")
       .filter((run) => (run.endedAt ?? 0) >= since)
       .toArray(),
-    db.bestOfNRuns.where("updatedAt").aboveOrEqual(since).toArray(),
   ])
   const sessionIds = chatSessionIds(usageRows)
   const [teamChildRuns, sessions] = await Promise.all([
@@ -85,7 +84,6 @@ async function readSamples(now: number, resolvePreset: ExternalPresetResolver) {
     goals,
     teamRuns,
     teamChildRuns,
-    bestOfN,
     scheduledSessions,
     resolvePreset,
   })

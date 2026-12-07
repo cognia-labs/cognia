@@ -36,7 +36,7 @@ the file and rotates the token.
 
 ## Route catalog
 
-There are exactly **21** registered paths. A Rust characterization test in
+There are exactly **20** registered paths. A Rust characterization test in
 `src-tauri/src/cli_bridge/server.rs` locks this list and the router's route count. The wire prefix
 is `/api/dev/*` (stable, shared with the installed CLIs — it is not a debug-only gate).
 
@@ -60,18 +60,17 @@ is `/api/dev/*` (stable, shared with the installed CLIs — it is not a debug-on
 | `POST /api/dev/teams/list` | `cognia-agent` | Renderer round-trip |
 | `POST /api/dev/teams/run` | `cognia-agent` | Renderer round-trip |
 | `POST /api/dev/teams/run-status` | `cognia-agent` | Renderer round-trip |
-| `POST /api/dev/best-of-n/{action}` | `cognia-agent` | Renderer round-trip: best-of-N `list`, `status`, `start`, `cancel`, `select`, `publish`, `archive` |
 | `POST /api/dev/gateway/route-ticket` | `cognia-agent` | Mint LLM-gateway route ticket |
 | `POST /api/dev/gateway/route-ticket/revoke` | `cognia-agent` | Revoke a route ticket |
 
-`cognia` uses eight paths (plugins, ACP ticket, and health). `cognia-agent` uses fourteen. Health
-is the only shared path, so their union is 21. Provider management is not a bridge route:
+`cognia` uses eight paths (plugins, ACP ticket, and health). `cognia-agent` uses thirteen. Health
+is the only shared path, so their union is 20. Provider management is not a bridge route:
 `cognia-agent provider` asks the Host it selected over the Companion API (ADR-0163 §5). The installed-plugin projection deliberately excludes
 `runtime_state`, and twin context returns redacted prompt segments rather than raw source chunks.
 
 ## Renderer request/response
 
-Twin, team and best-of-N routes cannot be answered from Rust alone because their authoritative data lives in
+Twin and team routes cannot be answered from Rust alone because their authoritative data lives in
 the WebView. They use a real pending-request protocol, not a fire-and-forget event:
 
 ```mermaid

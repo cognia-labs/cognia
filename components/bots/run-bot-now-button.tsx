@@ -117,7 +117,7 @@ export function RunBotNowButton({ row }: { row: BotConsoleRow }) {
       {blocked ? null : (
         <RunEstimateHint
           className="basis-full text-[11px]"
-          queries={BOT_ESTIMATE_QUERIES}
+          query={BOT_ESTIMATE_QUERY}
           data-testid="bot-run-now-estimate"
         />
       )}
@@ -125,4 +125,4 @@ export function RunBotNowButton({ row }: { row: BotConsoleRow }) {
   )
 }
 
-const BOT_ESTIMATE_QUERIES = [{ surface: "bot" as const }]
+const BOT_ESTIMATE_QUERY = { surface: "bot" as const }

@@ -614,9 +614,8 @@ export async function recordSurfaceUsage(args: {
   scopeId?: string
   /**
    * Exact grouping key, used verbatim instead of `<surface>:<scopeId>`. For
-   * spend that belongs to an existing conversation or run (a best-of-N
-   * candidate's child session, `bot:<runId>`), so it rolls up with that id
-   * rather than under a synthetic one.
+   * spend that belongs to an existing conversation or run (`bot:<runId>`), so
+   * it rolls up with that id rather than under a synthetic one.
    */
   sessionId?: string
   usage: SurfaceUsageInput

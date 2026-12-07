@@ -13,15 +13,11 @@ jest.mock("@/hooks/chat/use-plugin-slash-commands", () => ({
 
 const cmd = (name: string, extra: Partial<SlashCommand> = {}) =>
   ({ name, description: name, ...extra }) as SlashCommand
-const tBestOfN = ((key: string) => `bestOfN.${key}`) as unknown as Parameters<
-  typeof useComposerSlashCommands
->[0]["tBestOfN"]
 
 function render(customCommands: SlashCommand[], session: Partial<ChatSession> | null = null) {
   return renderHook(() =>
     useComposerSlashCommands({
       customCommands,
-      tBestOfN,
       props: { session: session as ChatSession | null },
     })
   ).result.current
@@ -39,11 +35,6 @@ it("merges built-in, workspace and plugin commands once per name", () => {
   expect(names).toContain("deploy")
   expect(names).toContain("plugin-only")
   expect(names.filter((n) => n === "record-skill")).toHaveLength(1)
-})
-
-it("labels best-of-N from this locale", () => {
-  const { slashCommands } = render([])
-  expect(slashCommands.find((c) => c.name === "best-of-n")?.description).toBe("bestOfN.description")
 })
 
 it("resolves a typed command by name, scope included, and leaves side chats out of a workbench", () => {

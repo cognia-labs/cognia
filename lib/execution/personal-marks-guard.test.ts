@@ -22,7 +22,6 @@ const REVIEWED_WRITES: Record<string, number> = {
   "hooks/chat/use-sessions.ts": 2,
   "lib/agent/composition/verified-fresh-agent.ts": 2,
   "lib/background-tasks/host-delivery-lane.ts": 1,
-  "lib/best-of-n/entry.ts": 1,
   "lib/chat/branch-session.ts": 2,
   "lib/chat/import-handoff-session.ts": 2,
   "lib/chat/phantom-run-runtime.ts": 1,

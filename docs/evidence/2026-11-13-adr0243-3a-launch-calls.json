@@ -260,26 +260,6 @@
     "count": 1
   },
   {
-    "file": "lib/best-of-n/core.ts",
-    "call": "execute",
-    "count": 1
-  },
-  {
-    "file": "lib/best-of-n/external.ts",
-    "call": "execute",
-    "count": 1
-  },
-  {
-    "file": "lib/best-of-n/runtime.ts",
-    "call": "launchChildRun",
-    "count": 1
-  },
-  {
-    "file": "lib/best-of-n/runtime.ts",
-    "call": "runAndCaptureAssistantReply",
-    "count": 1
-  },
-  {
     "file": "lib/bot/runtime/executors/agent-turn.ts",
     "call": "runPluginAgentTurn",
     "count": 1
@@ -441,11 +421,6 @@
   },
   {
     "file": "lib/execution/agent-team-bridge.ts",
-    "call": "createExecutionRun",
-    "count": 1
-  },
-  {
-    "file": "lib/execution/best-of-n-bridge.ts",
     "call": "createExecutionRun",
     "count": 1
   },

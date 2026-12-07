@@ -4,7 +4,7 @@
  * Desktop-side counterpart of the Rust `cli_bridge::renderer_bridge`.
  *
  * The CLI hits a renderer-backed bridge route (`/api/dev/twin/context`,
- * `/api/dev/teams/*`, `/api/dev/best-of-n/*`); the Rust handler emits one unified
+ * `/api/dev/teams/*`); the Rust handler emits one unified
  * `cli-bridge://renderer-request` event with `{ requestId, command,
  * payload }`. This module dispatches by command name, runs the matching
  * renderer operation (Dexie / Zustand / twin runtime), and ships the result
@@ -117,10 +117,6 @@ export async function dispatchCommand(
     case "agent_team_run_status": {
       const { agentTeamRunStatus } = await import("./handlers/agent-team")
       return agentTeamRunStatus(payload)
-    }
-    case "best_of_n_cli": {
-      const { bestOfNCli } = await import("./handlers/best-of-n")
-      return bestOfNCli(payload)
     }
     case "plugin_dev_reload": {
       const { pluginDevReload } = await import("./handlers/plugin-dev-reload")

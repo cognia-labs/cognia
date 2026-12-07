@@ -5,8 +5,7 @@
  *
  * Reads the run history once through the cached loader and derives the
  * estimate during render, so changing the model or the agent in an open
- * dialog re-estimates without another read. Several queries are one launch
- * of parallel runs (best-of-N candidates on different agents) and are summed.
+ * dialog re-estimates without another read.
  *
  * Pass `null` to stay idle, e.g. while a dialog is closed.
  */
@@ -29,15 +28,15 @@ export type RunEstimateStatus = "idle" | "loading" | "ready" | "error"
 export interface UseRunEstimateResult {
   status: RunEstimateStatus
   estimate: RunEstimate | null
-  /** Every query names a surface with no sample source yet (bots). */
+  /** The query names a surface with no sample source yet (bots). */
   dormant: boolean
 }
 
 type Loaded = { context: RunEstimateContext; now: number } | { failed: true }
 
-export function useRunEstimate(queries: readonly RunEstimateQuery[] | null): UseRunEstimateResult {
-  const active = queries !== null && queries.length > 0
-  const dormant = active && queries.every((q) => DORMANT_ESTIMATE_SURFACES.has(q.surface))
+export function useRunEstimate(query: RunEstimateQuery | null): UseRunEstimateResult {
+  const active = query !== null
+  const dormant = active && DORMANT_ESTIMATE_SURFACES.has(query.surface)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
 
   useEffect(() => {
@@ -55,11 +54,11 @@ export function useRunEstimate(queries: readonly RunEstimateQuery[] | null): Use
     }
   }, [active, dormant])
 
-  const key = JSON.stringify(queries)
+  const key = JSON.stringify(query)
   const estimate = useMemo(() => {
-    if (!loaded || "failed" in loaded || !queries) return null
-    return estimateLaunch(queries, loaded.context, loaded.now)
-    // `key` stands in for `queries`, which callers rebuild every render.
+    if (!loaded || "failed" in loaded || !query) return null
+    return estimateLaunch(query, loaded.context, loaded.now)
+    // `key` stands in for `query`, which callers rebuild every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, key])
 

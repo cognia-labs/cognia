@@ -32,7 +32,6 @@ describe("DOCK_SESSION_PANEL_META", () => {
       .map(([id]) => id)
       .sort()
     expect(wide).toEqual([
-      "best-of-n",
       "browser",
       "cloud-document",
       "project-overview",

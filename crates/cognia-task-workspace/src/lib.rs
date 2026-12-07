@@ -5,7 +5,6 @@
 //! Companion transport surfaces.
 
 mod acquisition;
-mod best_of_n;
 mod bundle;
 mod changeset;
 mod code_result;
@@ -43,7 +42,6 @@ pub use acquisition::{
     CancelWorkspaceAcquisition, CancelWorkspaceAcquisitionOutcome, WorkspaceAcquisition,
     WorkspaceAcquisitionKind, WorkspaceAcquisitionPhase, ACQUISITION_RECORDS_KEPT,
 };
-pub use best_of_n::*;
 
 pub use ports::{
     ExternalPortSubjectKind, PortLeaseSubject, WorkspacePortLeaseList, WorkspacePortLeaseStatus,

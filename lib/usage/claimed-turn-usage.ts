@@ -10,10 +10,10 @@
  * gate. On the always-on host the chat runtime is not mounted at all and the
  * turn books nothing.
  *
- * A caller that does know the attribution (a Bot turn, a best-of-N candidate)
- * claims the turn here before sending and records its own row through
- * `recordSurfaceUsage`. The chat runtime skips its write for a claimed turn, so
- * the spend is counted exactly once on either host.
+ * A caller that does know the attribution (a Bot turn) claims the turn here
+ * before sending and records its own row through `recordSurfaceUsage`. The
+ * chat runtime skips its write for a claimed turn, so the spend is counted
+ * exactly once on either host.
  *
  * Keyed by session AND turn id: the same session can later carry an
  * interactive turn, which the chat runtime must still book. Claims are not

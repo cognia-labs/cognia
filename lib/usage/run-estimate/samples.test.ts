@@ -1,7 +1,6 @@
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
-import type { BestOfNCandidate, BestOfNRunSummary } from "@/types/best-of-n"
 import type { ExecutionRun } from "@/types/execution/run"
 import type { Goal } from "@/types/goal"
 
@@ -63,37 +62,12 @@ function child(runId: string, runtime?: string): AgentTeamChildRun {
   return { id: `c-${runtime}`, runId, runtime } as AgentTeamChildRun
 }
 
-function candidate(over: Partial<BestOfNCandidate>): BestOfNCandidate {
-  return {
-    candidateId: "c1",
-    index: 0,
-    agent: { agentId: "char", model: "claude-sonnet-4-5" },
-    childSessionId: "child",
-    workspaceBundleId: null,
-    physicalRoot: null,
-    changesetId: null,
-    headSha: null,
-    status: "succeeded",
-    hasChanges: true,
-    costUsd: 1.5,
-    startedAt: T0,
-    finishedAt: T0 + 30_000,
-    error: null,
-    ...over,
-  }
-}
-
-function bestOfN(candidates: BestOfNCandidate[]): BestOfNRunSummary {
-  return { id: "b1", updatedAt: T0, group: { candidates } } as unknown as BestOfNRunSummary
-}
-
 function sources(over: Partial<SampleSources>): SampleSources {
   return {
     usageRows: [],
     goals: [],
     teamRuns: [],
     teamChildRuns: [],
-    bestOfN: [],
     scheduledSessions: [],
     resolvePreset: (id) => (id === "cfg-codex" ? "codex-app-server" : undefined),
     ...over,
@@ -219,18 +193,16 @@ describe("buildRunSamples", () => {
     ).toHaveLength(0)
   })
 
-  it("builds team samples and skips best-of-N team runs and live runs", () => {
+  it("builds team samples and skips live runs", () => {
     const samples = buildRunSamples(
       sources({
         teamRuns: [
           teamRun({ status: "failed" }),
-          teamRun({ id: "x", sourceId: "best-of-n:b1" }),
           teamRun({ id: "y", sourceId: "r2", status: "running", endedAt: undefined }),
         ],
         teamChildRuns: [child("r1", "claude"), child("r1", "codex")],
         usageRows: [
           row({ sessionId: "team:r1", model: "claude-opus-4-1" }),
-          row({ sessionId: "team:best-of-n:b1" }),
           row({ sessionId: "team:r2" }),
         ],
       })
@@ -241,42 +213,6 @@ describe("buildRunSamples", () => {
       harness: "mixed",
       modelFamily: "claude-opus",
       durationMs: 120_000,
-      stoppedEarly: true,
-    })
-  })
-
-  it("builds one best-of-N sample per finished candidate from its frozen cost", () => {
-    const samples = buildRunSamples(
-      sources({
-        bestOfN: [
-          bestOfN([
-            candidate({}),
-            candidate({
-              candidateId: "c2",
-              agent: { agentId: "char", provider: externalAgentProviderId("cfg-codex") },
-              status: "failed",
-              costUsd: null,
-              startedAt: null,
-            }),
-            candidate({ candidateId: "c3", status: "running", finishedAt: null }),
-          ]),
-        ],
-      })
-    )
-    expect(samples).toHaveLength(2)
-    expect(samples[0]).toMatchObject({
-      surface: "best-of-n",
-      harness: "builtin",
-      modelFamily: "claude-sonnet",
-      tokens: null,
-      frozenCostUsd: 1.5,
-      durationMs: 30_000,
-      stoppedEarly: false,
-    })
-    expect(samples[1]).toMatchObject({
-      harness: "ext:codex",
-      frozenCostUsd: null,
-      durationMs: null,
       stoppedEarly: true,
     })
   })

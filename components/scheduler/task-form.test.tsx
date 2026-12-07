@@ -578,9 +578,9 @@ describe("TaskForm — run estimate", () => {
         }}
       />
     )
-    expect(hintMock.mock.lastCall?.[0].queries).toEqual([{ surface: "scheduled", model: null }])
+    expect(hintMock.mock.lastCall?.[0].query).toEqual({ surface: "scheduled", model: null })
     fireEvent.click(screen.getByTestId("task-type-goal"))
-    expect(hintMock.mock.lastCall?.[0].queries).toEqual([{ surface: "goal" }])
+    expect(hintMock.mock.lastCall?.[0].query).toEqual({ surface: "goal" })
   })
 
   it("shows no estimate for a type that launches no agent run", () => {

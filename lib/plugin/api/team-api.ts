@@ -40,7 +40,6 @@
 import { loggers } from "@cognia/logging"
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import { toPublicBestOfNRun } from "@/lib/best-of-n/public-run"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type {
   PluginTeamAPI,
@@ -49,8 +48,6 @@ import type {
   PluginTeamTeammatePatch,
 } from "@cognia/plugin-contract/lib/plugin/api/team-api"
 export type {
-  PluginBestOfNStartInput,
-  PluginBestOfNStartResult,
   PluginTeamAPI,
   PluginTeamCreateInput,
   PluginTeamDuplicateInput,
@@ -402,50 +399,6 @@ export function createTeamAPI(pluginId: string): PluginTeamAPI {
     pause: async (teamId) => runControl(teamId, "pause"),
     resume: async (teamId) => runControl(teamId, "resume"),
     stop: async (teamId) => runControl(teamId, "stop"),
-
-    // best-of-N: start and observe only
-    startBestOfN: async (input) => {
-      const { canManageBestOfNRuns } = await import("@/lib/best-of-n/projection")
-      if (!canManageBestOfNRuns()) return { ok: false, reason: "host_unavailable" }
-      const n = input.n ?? input.agents?.length ?? 2
-      if (n !== 2 && n !== 3 && n !== 4) return { ok: false, reason: "invalid_count" }
-      try {
-        const { prepareBestOfNChat, startPreparedBestOfN } = await import("@/lib/best-of-n/entry")
-        const prepared = await prepareBestOfNChat(input.sessionId, input.prompt, n, input.agents)
-        const group = await startPreparedBestOfN(
-          prepared,
-          { targetRef: prepared.targetRef, targetIsNew: true },
-          prepared.agents,
-          { automatedTurn: "plugin" }
-        )
-        return { ok: true, run: toPublicBestOfNRun(group) }
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : "dispatch_error" }
-      }
-    },
-    getBestOfN: async (groupId) => {
-      const { getBestOfNRun } = await import("@/lib/best-of-n/projection")
-      const run = await getBestOfNRun(groupId)
-      return run ? toPublicBestOfNRun(run.group) : null
-    },
-    listBestOfN: async () => {
-      const { getDb } = await import("@/lib/db/schema")
-      const runs = await getDb().bestOfNRuns.toArray()
-      return runs
-        .map((run) => toPublicBestOfNRun(run.group))
-        .sort((a, b) => b.createdAt - a.createdAt)
-    },
-    cancelBestOfN: async (groupId) => {
-      const { canManageBestOfNRuns } = await import("@/lib/best-of-n/projection")
-      if (!canManageBestOfNRuns()) return { ok: false, reason: "host_unavailable" }
-      try {
-        const { cancelBestOfN } = await import("@/lib/best-of-n/service")
-        await cancelBestOfN(groupId)
-        return { ok: true }
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : "dispatch_error" }
-      }
-    },
   }
 
   return createGuardedAPI(pluginId, api, {
@@ -488,9 +441,5 @@ export function createTeamAPI(pluginId: string): PluginTeamAPI {
     pause: "agent:control",
     resume: "agent:control",
     stop: "agent:control",
-    startBestOfN: "agent:dispatch",
-    getBestOfN: "team:read",
-    listBestOfN: "team:read",
-    cancelBestOfN: "agent:control",
   })
 }
