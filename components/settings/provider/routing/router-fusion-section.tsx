@@ -46,7 +46,6 @@ import {
 } from "@/lib/router-fusion/settings/legacy-auto-migration"
 import { saveRouterFusionSettings } from "@/lib/router-fusion/settings/save-router-fusion-settings"
 import { useSettingsStore } from "@/stores/settings"
-import { DelegateAcceptanceProfiles } from "@/components/router-fusion/delegate-acceptance-profiles"
 
 import { RouterFusionActionCatalog } from "./router-fusion-action-catalog"
 import { RouterFusionClassifierSection } from "./router-fusion-classifier-section"
@@ -504,8 +503,6 @@ export function RouterFusionSection() {
       </section>
 
       <RouterFusionClassifierSection settings={settings} persist={persist} />
-
-      <DelegateAcceptanceProfiles enabled={settings.enabled} />
 
       <RouterFusionActionCatalog settings={settings} aliases={aliases} persist={persist} />
     </div>

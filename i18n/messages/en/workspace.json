@@ -821,5 +821,44 @@
     "openConversation": "Open",
     "conversationOpenFailed": "The conversation could not be opened.",
     "refresh": "Refresh"
+  },
+  "acceptanceProfiles": {
+    "approve": "Approve",
+    "approveFailed": "\"{profile}\" was not approved: {reason}",
+    "approved": "Approved \"{profile}\".",
+    "approvedHash": "Approved at {hash}",
+    "hash": "Command {hash}",
+    "loading": "Reading…",
+    "reason": {
+      "ACCEPTANCE_PROFILE_APPROVAL_FAILED": "the approval could not be stored",
+      "ACCEPTANCE_PROFILE_CHANGED": "the command changed after it was shown; review it again",
+      "ACCEPTANCE_PROFILE_MISSING": "the project no longer declares it",
+      "ACCEPTANCE_PROFILE_UNTRUSTED": "trust this workspace before approving its commands",
+      "APPROVAL_STORE_FAILED": "the approval store could not be written",
+      "PROJECT_NOT_FOUND": "the project was not found",
+      "unknown": "{code}"
+    },
+    "revoke": "Revoke",
+    "revokeFailed": "The approval of \"{profile}\" was not withdrawn: {reason}",
+    "revoked": "Withdrew the approval of \"{profile}\".",
+    "source": {
+      "project": "Project override",
+      "repository": "Repository"
+    },
+    "status": {
+      "approved": "Approved",
+      "changed": "Command changed",
+      "unapproved": "Not approved"
+    },
+    "unavailable": {
+      "absent": "This project declares no acceptance profile, so a delegation cannot be verified in it.",
+      "approval_pending": "Nothing is approved yet, so a delegation cannot run in this project.",
+      "fault": "The project's configuration could not be read: {message}",
+      "invalid": "The project's acceptance profiles could not be parsed: {message}",
+      "project_not_found": "The project was not found.",
+      "restricted": "This workspace is not trusted, so its configuration was not read."
+    },
+    "title": "Acceptance profiles",
+    "desc": "Checks this project's changes must pass before they are accepted: changeset checks, an Agent Team's required checks and delegations. Each runs a command the project declares in .cognia/workspace.json, and only once you approve that exact command. Changing the command asks again."
   }
 }

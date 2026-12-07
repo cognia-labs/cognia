@@ -161,6 +161,11 @@ jest.mock("@/hooks/workspace/use-repo-workspace-config", () => ({
 jest.mock("@/components/settings/project-environment-manager", () => ({
   ProjectEnvironmentManager: () => <section data-testid="project-environment-manager-stub" />,
 }))
+jest.mock("./workspace-acceptance-profiles", () => ({
+  WorkspaceAcceptanceProfiles: ({ projectId }: { projectId: string }) => (
+    <section data-testid="workspace-acceptance-profiles-stub" data-project={projectId} />
+  ),
+}))
 const listWorkspaceEnvironmentsMock = jest.fn()
 const portLeaseResolveMock = jest.fn()
 jest.mock("@/hooks/task-workspace/use-port-lease-resolve", () => ({
@@ -642,6 +647,11 @@ describe("WorkspaceOverview", () => {
     render(<ControlledOverview />)
     await user.click(screen.getByRole("tab", { name: "workspace.environments" }))
     expect(screen.getByTestId("project-environment-manager-stub")).toBeInTheDocument()
+    // The checks its changes must pass are approved here too, with no switch.
+    expect(screen.getByTestId("workspace-acceptance-profiles-stub")).toHaveAttribute(
+      "data-project",
+      "w1"
+    )
   })
 
   it("does not offer provisioning rules for a workspace with no root", async () => {

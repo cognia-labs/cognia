@@ -272,15 +272,11 @@ describe("RouterFusionSection", () => {
     await waitFor(() => expect(saved().runCapUsdByMode.delegate).toBe("2.50"))
   })
 
-  it("mounts the acceptance profiles a delegation is verified by", () => {
+  // Acceptance profiles are the workspace's (its Environments tab): changeset
+  // and Agent Team checks read them with Router + Fusion off.
+  it("does not hold the acceptance profiles", () => {
     render(<RouterFusionSection />)
-    expect(screen.getByTestId("router-fusion-acceptance-profiles")).toHaveTextContent(
-      "Acceptance profiles"
-    )
-    // Nothing is read while the master switch is off (ADR-0188 D36).
-    expect(screen.getByTestId("router-fusion-acceptance-profiles")).toHaveTextContent(
-      "Turn on the master switch"
-    )
+    expect(screen.queryByTestId("workspace-acceptance-profiles")).toBeNull()
   })
 
   it("mounts the LLM classifier's settings, which save through the same writer", async () => {

@@ -821,5 +821,44 @@
     "openConversation": "打开",
     "conversationOpenFailed": "无法打开该对话。",
     "refresh": "刷新"
+  },
+  "acceptanceProfiles": {
+    "approve": "批准",
+    "approveFailed": "“{profile}”未获批准：{reason}",
+    "approved": "已批准“{profile}”。",
+    "approvedHash": "已批准的哈希 {hash}",
+    "hash": "命令 {hash}",
+    "loading": "正在读取…",
+    "reason": {
+      "ACCEPTANCE_PROFILE_APPROVAL_FAILED": "批准结果无法写入存储",
+      "ACCEPTANCE_PROFILE_CHANGED": "命令在展示之后发生了变化，请重新查看",
+      "ACCEPTANCE_PROFILE_MISSING": "项目已不再声明它",
+      "ACCEPTANCE_PROFILE_UNTRUSTED": "请先信任该工作区，再批准其中的命令",
+      "APPROVAL_STORE_FAILED": "批准存储无法写入",
+      "PROJECT_NOT_FOUND": "未找到该项目",
+      "unknown": "{code}"
+    },
+    "revoke": "撤销",
+    "revokeFailed": "撤销“{profile}”的批准失败：{reason}",
+    "revoked": "已撤销对“{profile}”的批准。",
+    "source": {
+      "project": "项目覆盖",
+      "repository": "仓库"
+    },
+    "status": {
+      "approved": "已批准",
+      "changed": "命令已变化",
+      "unapproved": "未批准"
+    },
+    "unavailable": {
+      "absent": "该项目没有声明验收配置，因此委派运行无法在其中被验证。",
+      "approval_pending": "尚未批准任何验收配置，因此委派运行无法在该项目中执行。",
+      "fault": "无法读取该项目的配置：{message}",
+      "invalid": "无法解析该项目的验收配置：{message}",
+      "project_not_found": "未找到该项目。",
+      "restricted": "该工作区未被信任，因此没有读取它的配置。"
+    },
+    "title": "验收配置",
+    "desc": "本项目的变更被接受前必须通过的检查：变更检查、Agent Team 的必需检查和委派都会用到。每项检查运行项目在 .cognia/workspace.json 中声明的命令，并且只在你批准了这条确切的命令后才运行。命令一改就需要重新批准。"
   }
 }

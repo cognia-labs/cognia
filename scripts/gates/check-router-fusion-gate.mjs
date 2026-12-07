@@ -65,6 +65,10 @@ export const ALLOWED_OUTSIDE = {
     "A dollar input of the Router + Fusion settings section (it validates with the package's microusd parser); settings pane only.",
   "components/settings/provider/routing/router-fusion-classifier-section.tsx":
     "The LLM classifier's settings (it migrates the difficulty judge's settings on first enable) are part of the Router + Fusion settings section and render only inside the routing settings pane.",
+  "lib/scm/runtime.ts":
+    "Changeset checks run a workspace's approved acceptance profiles through the shared acceptance host whether or not Router + Fusion is on (ADR-0268). The SCM runtime loads when a changeset is checked, reviewed or integrated (source-control UI, hooks/scm, Squad integration), never on a send, gateway or sidecar path.",
+  "lib/scm/verify/changeset-checks.ts":
+    "Runs a changeset's acceptance checks with the shared acceptance host (ADR-0268); reached only from SCM review and integration, never from a send, gateway or sidecar path.",
 }
 
 const IMPORT_RE =

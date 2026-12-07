@@ -13,21 +13,10 @@ jest.mock("sonner", () => ({
   },
 }))
 
-type ProjectState = {
-  projects: { id: string; name: string }[]
-  activeProjectId: string | null
-}
-const projectState: { current: ProjectState } = {
-  current: { projects: [{ id: "project-1", name: "Cognia" }], activeProjectId: "project-1" },
-}
-jest.mock("@/stores/project/project-store", () => ({
-  useProjectStore: (selector: (state: ProjectState) => unknown) => selector(projectState.current),
-}))
-
 import {
-  DelegateAcceptanceProfiles,
+  WorkspaceAcceptanceProfiles,
   type AcceptanceProfileListingView,
-} from "./delegate-acceptance-profiles"
+} from "./workspace-acceptance-profiles"
 
 function listing(over: Partial<AcceptanceProfileListingView> = {}): AcceptanceProfileListingView {
   return {
@@ -47,25 +36,23 @@ function listing(over: Partial<AcceptanceProfileListingView> = {}): AcceptancePr
 
 beforeEach(() => {
   jest.clearAllMocks()
-  projectState.current = {
-    projects: [{ id: "project-1", name: "Cognia" }],
-    activeProjectId: "project-1",
-  }
 })
 
-describe("DelegateAcceptanceProfiles", () => {
-  it("[ACC:OFF-01] reads nothing while the master switch is off", () => {
-    const listProfiles = jest.fn()
-    render(<DelegateAcceptanceProfiles enabled={false} listProfiles={listProfiles} />)
-    expect(screen.getByTestId("router-fusion-acceptance-profiles")).toHaveTextContent(
-      "Turn on the master switch"
-    )
-    expect(listProfiles).not.toHaveBeenCalled()
+describe("WorkspaceAcceptanceProfiles", () => {
+  // Changeset checks and Agent Team checks read these approvals too, so they
+  // are never behind the Router + Fusion switch (ADR-0268).
+  it("reads the workspace's profiles with no other switch on", async () => {
+    const listProfiles = jest.fn(async () => listing())
+    render(<WorkspaceAcceptanceProfiles projectId="project-1" listProfiles={listProfiles} />)
+    expect(await screen.findByTestId("workspace-acceptance-profile-unit")).toBeInTheDocument()
+    expect(listProfiles).toHaveBeenCalledWith("project-1")
   })
 
   it("shows each profile with its source, status and command hash", async () => {
-    render(<DelegateAcceptanceProfiles enabled listProfiles={async () => listing()} />)
-    const row = await screen.findByTestId("router-fusion-acceptance-profile-unit")
+    render(
+      <WorkspaceAcceptanceProfiles projectId="project-1" listProfiles={async () => listing()} />
+    )
+    const row = await screen.findByTestId("workspace-acceptance-profile-unit")
     expect(row).toHaveTextContent("unit")
     expect(row).toHaveTextContent("Repository")
     expect(row).toHaveTextContent("Approved")
@@ -79,8 +66,8 @@ describe("DelegateAcceptanceProfiles", () => {
     const user = userEvent.setup()
     const approveProfile = jest.fn().mockResolvedValue({ ok: true })
     render(
-      <DelegateAcceptanceProfiles
-        enabled
+      <WorkspaceAcceptanceProfiles
+        projectId="project-1"
         listProfiles={async () =>
           listing({
             available: false,
@@ -106,8 +93,8 @@ describe("DelegateAcceptanceProfiles", () => {
   it("explains a refused approval instead of showing it as approved", async () => {
     const user = userEvent.setup()
     render(
-      <DelegateAcceptanceProfiles
-        enabled
+      <WorkspaceAcceptanceProfiles
+        projectId="project-1"
         listProfiles={async () =>
           listing({
             profiles: [
@@ -124,7 +111,7 @@ describe("DelegateAcceptanceProfiles", () => {
         approveProfile={async () => ({ ok: false, code: "ACCEPTANCE_PROFILE_CHANGED" })}
       />
     )
-    const row = await screen.findByTestId("router-fusion-acceptance-profile-unit")
+    const row = await screen.findByTestId("workspace-acceptance-profile-unit")
     expect(row).toHaveTextContent("Command changed")
     expect(row).toHaveTextContent("Approved at 000000000000")
     await user.click(screen.getByRole("button", { name: "Approve" }))
@@ -140,8 +127,8 @@ describe("DelegateAcceptanceProfiles", () => {
     const user = userEvent.setup()
     const revokeProfile = jest.fn().mockResolvedValue({ ok: true, removed: true })
     render(
-      <DelegateAcceptanceProfiles
-        enabled
+      <WorkspaceAcceptanceProfiles
+        projectId="project-1"
         listProfiles={async () => listing()}
         revokeProfile={revokeProfile}
       />
@@ -155,35 +142,27 @@ describe("DelegateAcceptanceProfiles", () => {
 
   it("says why a project has nothing to approve", async () => {
     render(
-      <DelegateAcceptanceProfiles
-        enabled
+      <WorkspaceAcceptanceProfiles
+        projectId="project-1"
         listProfiles={async () => listing({ available: false, profiles: [], reason: "absent" })}
       />
     )
-    expect(await screen.findByTestId("router-fusion-acceptance-unavailable")).toHaveTextContent(
+    expect(await screen.findByTestId("workspace-acceptance-unavailable")).toHaveTextContent(
       "This project declares no acceptance profile"
     )
   })
 
   it("reports a read that failed as a fault, not as an empty project", async () => {
     render(
-      <DelegateAcceptanceProfiles
-        enabled
+      <WorkspaceAcceptanceProfiles
+        projectId="project-1"
         listProfiles={async () => {
           throw new Error("workspace.json is unreadable")
         }}
       />
     )
-    expect(await screen.findByTestId("router-fusion-acceptance-unavailable")).toHaveTextContent(
+    expect(await screen.findByTestId("workspace-acceptance-unavailable")).toHaveTextContent(
       "workspace.json is unreadable"
-    )
-  })
-
-  it("says where acceptance profiles live when there is no project", () => {
-    projectState.current = { projects: [], activeProjectId: null }
-    render(<DelegateAcceptanceProfiles enabled listProfiles={jest.fn()} />)
-    expect(screen.getByTestId("router-fusion-acceptance-profiles")).toHaveTextContent(
-      "No project yet."
     )
   })
 })

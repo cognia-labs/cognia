@@ -293,8 +293,10 @@ async function fileExists(deps: EvaluateWorkspaceConfigDeps, root: string): Prom
 //
 // A separate grant, not part of the configuration digest: approving setup
 // scripts does not approve a test command, and a changed test command does
-// not re-open the setup-script approval. Nothing here runs unless Router +
-// Fusion calls it (`lib/router-fusion/verify/acceptance-profiles.ts`).
+// not re-open the setup-script approval. Read through
+// `lib/router-fusion/verify/acceptance-profiles.ts` by changeset checks
+// (`lib/scm`), an Agent Team's required checks and delegations, and approved
+// on the workspace's Environments tab.
 
 /**
  * `commandHash`: SHA-256 over the canonical JSON of what executes and what is

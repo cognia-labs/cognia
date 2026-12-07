@@ -102,6 +102,7 @@ import { PortLeaseBadge } from "./port-lease-badge"
 import { usePortLeaseResolve } from "@/hooks/task-workspace/use-port-lease-resolve"
 import { AGENTS_WORKING_REGION_ID, WorkspaceAgentsWorking } from "./workspace-agents-working"
 import { WorkspaceEnvironmentList } from "./workspace-environment-list"
+import { WorkspaceAcceptanceProfiles } from "./workspace-acceptance-profiles"
 import { WorkspaceContextSummary } from "./workspace-context-summary"
 import { WorkspaceRecentConversations } from "./workspace-recent-conversations"
 import { WorkspaceSchedules } from "./workspace-schedules"
@@ -691,6 +692,11 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
                     scope="managedWorktree"
                   />
                 ) : null}
+
+                {/* The checks this workspace's changes must pass, declared by the
+                  repo and approved here. Changeset checks, Agent Team required
+                  checks and delegations all read the approvals. */}
+                {workspaceId ? <WorkspaceAcceptanceProfiles projectId={workspaceId} /> : null}
                 {/* The bottom gutter as an element, not `pb-*`: a sticky child
                   stops at the scroll container's padding edge, so padding here
                   left a strip of the form showing under the environment
