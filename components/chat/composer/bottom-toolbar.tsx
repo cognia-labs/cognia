@@ -83,6 +83,7 @@ import {
 import { useFittedToolbar } from "./use-fitted-fold-tier"
 import { ComposerPresetChip } from "./preset-chip"
 import { ThreadEngineModeControl, useThreadEngineMode } from "./thread-engine-mode-control"
+import { ProjectActionsControl, useThreadProjectActions } from "./project-actions-control"
 import { ComposerCredentialBadge } from "./credential-badge"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
 import { useComposerSessionId } from "./composer-session-context"
@@ -166,6 +167,7 @@ function GenericBottomToolbar({
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const runtimeRef = useRuntimeRefForSession(session?.id)
   const engineMode = useThreadEngineMode(session, runtimeRef)
+  const projectActions = useThreadProjectActions(session)
   // Live, not derived from the `session` prop: binding a Squad has to change
   // this row in the same tick the chip changes, and the prop's freshness is
   // the caller's business.
@@ -221,6 +223,7 @@ function GenericBottomToolbar({
     executor.squadId ?? "",
     bestOfN?.value ?? "",
     engineMode ?? "",
+    projectActions.actions.length,
   ].join("|")
   const { tier, exhausted } = useFittedToolbar(rootRef, toolbarWidth, foldSignature)
   // Past the last rung the in-box row changes arrangement instead of crushing
@@ -516,8 +519,19 @@ function GenericBottomToolbar({
         triggerClassName={cn(TOOLBAR_CHIP, "w-auto")}
       />
     ) : null
+  // The workspace's declared actions (run, test, preview), against this
+  // thread's working copy (ADR-0268 P2). An occasional choice as well.
+  const projectActionsControl =
+    projectActions.target && projectActions.actions.length > 0 ? (
+      <ProjectActionsControl
+        actions={projectActions.actions}
+        target={projectActions.target}
+        disabled={isStreaming}
+        triggerClassName={cn(TOOLBAR_CHIP, "w-auto")}
+      />
+    ) : null
   /** Whether the row needs "⋯" even where every session control fits inline. */
-  const moreOffered = sessionFolded || !!bestOfN || !!engineModeControl
+  const moreOffered = sessionFolded || !!bestOfN || !!engineModeControl || !!projectActionsControl
 
   // Ambient session status that used to crowd the header: what this session
   // has cost, and the one credential state that would stop the next send. The
@@ -595,6 +609,7 @@ function GenericBottomToolbar({
       {fusionFolded && menuRow(t("moreMenu.routing"), fusionChip(true))}
       {modeFolded && menuRow(t("moreMenu.mode"), modeChip(true))}
       {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
+      {projectActionsControl && menuRow(t("moreMenu.projectActions"), projectActionsControl)}
       {sessionFolded && menuRow(t("moreMenu.preset"), presetControl)}
       {sessionFolded && menuRow(t("moreMenu.sandbox"), sandboxIndicator)}
       {costFolded && !ambientOnRail && menuRow(t("moreMenu.cost"), costBadge(false))}
@@ -628,6 +643,7 @@ function GenericBottomToolbar({
         {menuRow(t("moreMenu.mode"), modeChip(true))}
         {menuRow(t("moreMenu.runtime"), runtimeChip(false))}
         {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
+        {projectActionsControl && menuRow(t("moreMenu.projectActions"), projectActionsControl)}
         {menuRow(t("moreMenu.preset"), presetControl)}
         {menuRow(t("moreMenu.sandbox"), sandboxIndicator)}
         {menuRow(t("moreMenu.cost"), costBadge(false))}

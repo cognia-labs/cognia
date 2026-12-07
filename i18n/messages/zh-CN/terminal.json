@@ -510,5 +510,13 @@
     "unknown": "未知主机",
     "runsOn": "终端主机：{host}",
     "differentTarget": "终端主机：{host}。+ 新建会在当前主机上打开，不会沿用此标签页的主机。"
+  },
+  "projectActions": {
+    "failed": "{name} 执行失败",
+    "keyword": "运行",
+    "meta": "项目动作",
+    "menuLabel": "运行项目动作",
+    "startFailed": "{name} 无法启动",
+    "succeeded": "{name} 已完成"
   }
 }

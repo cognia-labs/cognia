@@ -510,5 +510,13 @@
     "unknown": "Unknown host",
     "runsOn": "Terminal host: {host}",
     "differentTarget": "Terminal host: {host}. + New opens on the current host, not this tab’s host."
+  },
+  "projectActions": {
+    "failed": "{name} failed",
+    "keyword": "run",
+    "meta": "Project action",
+    "menuLabel": "Run a project action",
+    "startFailed": "{name} could not start",
+    "succeeded": "{name} finished"
   }
 }

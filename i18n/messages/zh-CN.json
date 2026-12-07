@@ -9507,6 +9507,7 @@
           "permission": "权限",
           "plugins": "插件",
           "preset": "预设",
+          "projectActions": "项目动作",
           "routing": "路由",
           "runtime": "运行时",
           "sandbox": "沙盒",
@@ -68050,6 +68051,14 @@
         "plugin": "插件",
         "spec": "CLI"
       }
+    },
+    "projectActions": {
+      "failed": "{name} 执行失败",
+      "keyword": "运行",
+      "menuLabel": "运行项目动作",
+      "meta": "项目动作",
+      "startFailed": "{name} 无法启动",
+      "succeeded": "{name} 已完成"
     },
     "quickFix": {
       "createPr": "创建 Pull Request",

@@ -109,6 +109,13 @@ jest.mock("./thread-engine-mode-control", () => ({
     <div data-testid="thread-engine-mode-control" data-mode={props.mode} />
   ),
 }))
+// The workspace's project actions are their control's suite; here a thread
+// either has some to run or not.
+let mockProjectActions: { actions: unknown[]; target: unknown } = { actions: [], target: null }
+jest.mock("./project-actions-control", () => ({
+  useThreadProjectActions: () => mockProjectActions,
+  ProjectActionsControl: () => <div data-testid="project-actions-control" />,
+}))
 // The sandbox indicator now renders inline on the wide row, so it mounts in
 // every render here. It reads the character record through Dexie — stub the
 // live query rather than standing up a database for a status glyph.
@@ -291,6 +298,7 @@ beforeEach(() => {
   mockAgentContextWindow = undefined
   mockContextIndicatorProps.length = 0
   mockThreadEngineMode = null
+  mockProjectActions = { actions: [], target: null }
 })
 
 // Stub the workflow toolbar variant so the branching test doesn't need
@@ -1082,6 +1090,24 @@ describe("BottomToolbar — a thread's engine mode (ADR-0268 §2)", () => {
     fireEvent.click(screen.getByTestId("composer-toolbar-more"))
     expect(screen.queryByText("moreMenu.engineMode")).toBeNull()
     expect(screen.queryByTestId("thread-engine-mode-control")).toBeNull()
+  })
+})
+
+describe("BottomToolbar — project actions (ADR-0268 P2)", () => {
+  it("offers the workspace's actions in the disclosure, even at tier 0", () => {
+    mockToolbarWidth = 900
+    mockProjectActions = { actions: [{}], target: { cwd: "/repo" } }
+    render(<BottomToolbar session={session} variant="detached" />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.getByText("moreMenu.projectActions")).toBeInTheDocument()
+    expect(screen.getByTestId("project-actions-control")).toBeInTheDocument()
+  })
+
+  it("offers no row when there is nothing to run", () => {
+    mockToolbarWidth = 300
+    render(<BottomToolbar session={session} variant="detached" />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.queryByText("moreMenu.projectActions")).toBeNull()
   })
 })
 

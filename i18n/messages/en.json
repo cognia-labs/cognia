@@ -9507,6 +9507,7 @@
           "permission": "Permissions",
           "plugins": "Plugins",
           "preset": "Preset",
+          "projectActions": "Actions",
           "routing": "Routing",
           "runtime": "Runtime",
           "sandbox": "Sandbox",
@@ -68050,6 +68051,14 @@
         "plugin": "Plugin",
         "spec": "CLI"
       }
+    },
+    "projectActions": {
+      "failed": "{name} failed",
+      "keyword": "run",
+      "menuLabel": "Run a project action",
+      "meta": "Project action",
+      "startFailed": "{name} could not start",
+      "succeeded": "{name} finished"
     },
     "quickFix": {
       "createPr": "Create pull request",

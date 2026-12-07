@@ -43,6 +43,7 @@ export default defineHostModule({
     "lib/terminal/host-capabilities.ts",
     "lib/terminal/host-settings.ts",
     "lib/terminal/pick-transport.ts",
+    "lib/terminal/project-actions.ts",
     "lib/terminal/remote-api.ts",
     "lib/terminal/run-cognia.ts",
     "lib/terminal/run-in-dock.ts",
@@ -64,6 +65,8 @@ export default defineHostModule({
     "stores/terminal/terminal-store.ts",
   ],
   prompts: () => import("./prompts"),
+  // The active workspace's declared project actions, run from ⌘K (ADR-0268 P2).
+  searchProviders: () => import("./project-actions-search"),
   // The agent's dock tools (`./agent-tools.ts`), offered only when the person
   // lets agents use the dock. They never had a tier, so the run's own
   // approval decides (`"default"`). Opening a tab and typing into one change

@@ -1114,7 +1114,8 @@
         "runtime": "Runtime",
         "sandbox": "Sandbox",
         "thinking": "Thinking",
-        "engineMode": "Engine mode"
+        "engineMode": "Engine mode",
+        "projectActions": "Actions"
       },
       "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
       "pluginExtensionOverflow": "More plugin actions",
