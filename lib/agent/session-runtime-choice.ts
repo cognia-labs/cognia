@@ -229,12 +229,12 @@ export async function newThreadRuntimeChoice(
 }
 
 /**
- * Claude Code when this device can sign it in: an active Anthropic account
- * (a reused Claude Code login or one added in Settings) or an Anthropic key
- * the sidecar holds. A device that cannot tell (a paired client, whose Host
- * runs the turn) keeps Claude Code, the primary engine. A sign-in found once
- * is remembered for the process; a missing one is asked again next time, so a
- * login made later counts.
+ * Claude Code when this device can sign it in: an Anthropic key saved with the
+ * provider or a CC Switch relay, or an active Anthropic account (a reused
+ * Claude Code login or one added in Settings). A device that cannot tell (a
+ * paired client, whose Host runs the turn) keeps Claude Code, the primary
+ * engine. A sign-in found once is remembered for the process; a missing one is
+ * asked again next time, so a login made later counts.
  */
 export async function preferredFirstEngine(): Promise<BuiltinEngine> {
   if (signedIn) return "claude-agent-sdk"
@@ -252,14 +252,14 @@ export function resetPreferredFirstEngine(): void {
 
 async function detectFirstEngine(): Promise<BuiltinEngine> {
   try {
-    const [{ getActiveAccount }, { hasApiKey }] = await Promise.all([
+    const [{ getActiveAccount }, { hasClaudeCodeKey }, { useSettingsStore }] = await Promise.all([
       import("@/lib/subscription/core/transport"),
-      import("@/lib/ai/providers/sidecar-credentials"),
+      import("@/lib/ai/agent/execution/account-environment"),
+      import("@/stores/settings/settings-store"),
     ])
-    const active = await getActiveAccount("anthropic").catch(() => undefined)
-    if (active?.activeAccountId) return "claude-agent-sdk"
-    if (await hasApiKey().catch(() => false)) return "claude-agent-sdk"
-    return active ? "ai-sdk" : "claude-agent-sdk"
+    if (hasClaudeCodeKey(useSettingsStore.getState().settings)) return "claude-agent-sdk"
+    const active = await getActiveAccount("anthropic")
+    return active.activeAccountId ? "claude-agent-sdk" : "ai-sdk"
   } catch {
     return "claude-agent-sdk"
   }

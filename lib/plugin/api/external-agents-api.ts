@@ -57,6 +57,7 @@ import {
   redactConfigForLogging,
   type LifecycleAgentConfig,
 } from "@/lib/ai/agent/external/lifecycle/credentials"
+import { defaultAgentStateIsolation } from "@/lib/ai/agent/external/policy/engine-launch"
 import { looksSecret } from "@/lib/plugin/convert/secrets"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
@@ -852,8 +853,9 @@ async function buildCreateInput(
     ...built,
     ...(extras.description !== undefined ? { description: extras.description } : {}),
     ...(extras.enabled !== undefined ? { enabled: extras.enabled } : {}),
-    // ADR-0216: a new configuration defaults to its own state root.
-    stateIsolation: extras.stateIsolation ?? "isolated",
+    // A new configuration defaults to its own state root (ADR-0216), or to
+    // the person's own sign-in for an engine that declares it (ADR-0268 §3).
+    stateIsolation: extras.stateIsolation ?? defaultAgentStateIsolation(built.process),
     ...(extras.subscriptionAccountId !== undefined
       ? { subscriptionAccountId: extras.subscriptionAccountId }
       : {}),

@@ -33,6 +33,15 @@ jest.mock("@cognia/logging", () => {
   }
 })
 
+// Removing an agent moves the threads that ran on it back to the builtin lane
+// on their rows. The row write is `lib/db/sessions`' own; here it is observed,
+// so this suite opens no database before the R10 case installs its own.
+const releaseSessions = jest.fn(async (..._args: unknown[]) => [] as string[])
+jest.mock("@/lib/db/sessions", () => ({
+  ...jest.requireActual("@/lib/db/sessions"),
+  releaseSessionsFromExternalAgent: (...args: unknown[]) => releaseSessions(...args),
+}))
+
 const dispatchConnect = jest.fn()
 const dispatchDisconnect = jest.fn()
 const dispatchExecutionStart = jest.fn()
@@ -736,6 +745,10 @@ describe("useExternalAgent core actions", () => {
       await result.current.removeAgent("a1")
     })
     expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
+    expect(releaseSessions).toHaveBeenCalledWith("a1", {
       kind: "builtin",
       engine: "claude-agent-sdk",
     })

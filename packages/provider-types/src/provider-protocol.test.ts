@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { LOCAL_PROVIDER_NAMES } from "./local-provider"
 import {
   anthropicSdkBaseURL,
+  claudeCodeBaseURL,
   BUILTIN_PROTOCOL_NAMES,
   PROVIDER_PROTOCOL,
   RESPONSES_ONLY_PROVIDERS,
@@ -214,4 +215,24 @@ test("anthropicSdkBaseURL turns a Claude Code ANTHROPIC_BASE_URL root into the S
   assert.equal(anthropicSdkBaseURL(undefined), undefined)
   assert.equal(anthropicSdkBaseURL("   "), undefined)
   assert.equal(anthropicSdkBaseURL("not a url"), "not a url")
+})
+
+test("claudeCodeBaseURL gives Claude Code the root it extends with /v1/messages", () => {
+  // A root stays a root.
+  assert.equal(claudeCodeBaseURL("https://api.kimi.com/coding/"), "https://api.kimi.com/coding")
+  assert.equal(
+    claudeCodeBaseURL("https://api.deepseek.com/anthropic"),
+    "https://api.deepseek.com/anthropic"
+  )
+  // A versioned base loses the version, so the CLI does not post to /v1/v1/messages.
+  assert.equal(claudeCodeBaseURL("https://api.anthropic.com/v1"), "https://api.anthropic.com")
+  assert.equal(claudeCodeBaseURL("https://relay.test/x/V1/"), "https://relay.test/x")
+  // The two helpers round-trip.
+  assert.equal(
+    claudeCodeBaseURL(anthropicSdkBaseURL("https://openrouter.ai/api")),
+    "https://openrouter.ai/api"
+  )
+  assert.equal(claudeCodeBaseURL(undefined), undefined)
+  assert.equal(claudeCodeBaseURL("  "), undefined)
+  assert.equal(claudeCodeBaseURL("not a url"), "not a url")
 })

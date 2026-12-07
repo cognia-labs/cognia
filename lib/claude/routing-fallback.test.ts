@@ -1173,6 +1173,7 @@ describe("subscription billing boundary on automatic routing retry", () => {
           ANTHROPIC_BASE_URL: "http://127.0.0.1:9/route/t1",
           ANTHROPIC_API_KEY: "ticket-secret",
           ANTHROPIC_AUTH_TOKEN: "",
+          ANTHROPIC_CUSTOM_HEADERS: "x-relay: 1",
           CLAUDE_CODE_OAUTH_TOKEN: "",
         },
         execution: {
@@ -1204,6 +1205,7 @@ describe("subscription billing boundary on automatic routing retry", () => {
     expect(sent.env?.ANTHROPIC_BASE_URL).toBeUndefined()
     expect(sent.env?.ANTHROPIC_API_KEY).toBeUndefined()
     expect(sent.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(sent.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
     expect(useChatStore.getState().lastSendBySession["s-cc"]?.attemptIndex).toBe(2)
   })
 

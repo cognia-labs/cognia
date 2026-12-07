@@ -214,7 +214,8 @@ describe("projection never carries a secret", () => {
       transport: "http",
       presetId: "claude-code",
       createdByPluginId: "other",
-      stateIsolation: "isolated",
+      // A CLI that documents no home has nothing to isolate.
+      stateIsolation: "shared",
       process: {
         command: "agent",
         args: [
@@ -399,7 +400,7 @@ describe("create", () => {
     expect(mockService.createConfig).not.toHaveBeenCalled()
   })
 
-  it("creates through the lifecycle service, stamped and isolated by default", async () => {
+  it("creates through the lifecycle service, stamped and on the engine's default state", async () => {
     const created = await api().create({
       name: "Read-only Codex",
       protocol: "codex-app-server",
@@ -413,7 +414,8 @@ describe("create", () => {
     })
     const input = mockService.createConfig.mock.calls[0][0] as CreateExternalAgentInput
     expect(input.metadata).toMatchObject({ createdByPluginId: PLUGIN })
-    expect(input.stateIsolation).toBe("isolated")
+    // Codex runs on the person's own sign-in unless the caller isolates it.
+    expect(input.stateIsolation).toBe("shared")
     expect(input.defaultPermissionMode).toBe(
       adaptPermissionMode("dontAsk", "codex-app-server").mode
     )
@@ -426,7 +428,7 @@ describe("create", () => {
     expect(created).toMatchObject({
       name: "Read-only Codex",
       createdByPluginId: PLUGIN,
-      stateIsolation: "isolated",
+      stateIsolation: "shared",
       maxConcurrentSessions: 2,
       sessionIdleTimeout: 60_000,
       subscriptionAccountId: "acct-2",

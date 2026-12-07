@@ -53,6 +53,7 @@ import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 import { resolveLspServers } from "@/lib/lsp/resolve-config"
 import { readProjectLspFile } from "@/lib/lsp/project-file-reader"
 import {
+  claudeCodeEndpointEnv,
   resolveAccountEnv,
   resolveAccountEnvForExternalRuntime,
   resolveAccountId,
@@ -2029,12 +2030,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   let model: string | undefined = effectiveSelection.model
 
   // --- Provider: IM channel override > per-session override > bot default > character > app default > "anthropic" -----
-  // The sidecar uses `provider` to pick which dispatcher (`anthropic` vs the
-  // generic `ai-sdk` runner) to invoke. Credentials travel inline so the
-  // sidecar never reads keys from disk. Resolution is best-effort: when the
-  // selected provider has no key configured we leave both fields off and
-  // let the sidecar fall back to ANTHROPIC_API_KEY (legacy path) — that
-  // best-effort semantic also covers a stale bot-default provider id.
+  // The engine, not the provider, picks the sidecar's runner (ADR-0268 §9).
+  // Credentials travel inline so the sidecar never reads keys from disk.
+  // Resolution is best-effort: a provider with no key configured (or a stale
+  // bot-default provider id) leaves the credential fields off, and the turn
+  // ends with the provider's own "missing credential" answer.
   let providerId =
     grant?.provider ??
     imProviderOverride ??
@@ -2516,11 +2516,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ? undefined
     : (ctx.engine ?? defaultEngineForProvider(providerId))
   const turnRuntime: AgentRuntimeAdapterId = turnEngine ?? "external"
-  // Claude Code reaches a provider it does not talk to directly through the
-  // local gateway, which speaks Anthropic to it and the provider's own
-  // protocol upstream.
-  const sdkThroughGateway =
+  // Claude Code on a provider other than Anthropic authenticates with that
+  // provider's key, never an Anthropic account. It calls an endpoint that
+  // speaks Anthropic's protocol directly and reaches every other one through
+  // the local gateway, which speaks Anthropic to it and the provider's own
+  // protocol upstream (decided below, once the provider's credentials are
+  // resolved).
+  const claudeCodeOffAnthropic =
     turnEngine === "claude-agent-sdk" && !claudeCodeServesNatively(providerId)
+  let sdkThroughGateway = claudeCodeOffAnthropic
 
   const providerAccountId = resolveAccountId(
     providerId,
@@ -2541,12 +2545,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // An external-runtime turn authenticates inside the agent process, so a
       // missing subscription account must not refuse it. The lane is known
       // here and only here: the send path picks it several hundred lines
-      // later, by which point this resolver has already thrown. A Claude Code
-      // turn through the gateway carries no provider credential of its own:
-      // the gateway holds it, and the ticket is all the process sees.
+      // later, by which point this resolver has already thrown. Claude Code
+      // off Anthropic needs no Anthropic account: it gets the provider's key
+      // below, or a gateway ticket.
       ctx.externalRuntimeId
         ? resolveAccountEnvForExternalRuntime(providerId, providerAccountId)
-        : sdkThroughGateway
+        : claudeCodeOffAnthropic
           ? Promise.resolve({})
           : resolveAccountEnv(providerId, providerAccountId),
       resolveProxyEnv(session?.id ?? null),
@@ -2565,6 +2569,13 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         opts.model
       )
       opts.providerCredentials = attemptOptions.providerCredentials
+      if (claudeCodeOffAnthropic) {
+        const endpointEnv = claudeCodeEndpointEnv(attemptOptions.providerCredentials)
+        if (endpointEnv) {
+          accountEnv = { ...accountEnv, ...endpointEnv }
+          sdkThroughGateway = false
+        }
+      }
       opts.protocolAdapterSpec = attemptOptions.protocolAdapterSpec
       opts.modelParams = attemptOptions.modelParams
       opts.providerConcurrencyLimit = attemptOptions.concurrentLimit
@@ -2591,10 +2602,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         }
       }
       // Unresolved providers (no key, disabled, etc.) fall through with
-      // `opts.provider` set but no credentials — for "anthropic" that means
-      // the sidecar still works via the legacy ANTHROPIC_API_KEY env path
-      // (back-compat). For any other provider the sidecar emits a clean
-      // "missing credential" session_ended and the picker UI can surface it.
+      // `opts.provider` set but no credentials: the sidecar ends the session
+      // with a clean "missing credential" and the picker can surface it. A
+      // Claude Code turn on Anthropic carries its account or key in `env`.
     }
   }
 
@@ -6306,11 +6316,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     })
   }
 
-  const claudeRuntimeAdapter =
-    opts.execution?.runtimeAdapter ??
-    ((opts.provider ?? "anthropic") === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
+  // The spec's adapter, or the turn's own when stamping failed: never one
+  // derived from the provider (ADR-0268 §9).
+  const adapter = opts.execution?.runtimeAdapter ?? turnRuntime
   if (
-    claudeRuntimeAdapter === "claude-agent-sdk" &&
+    adapter === "claude-agent-sdk" &&
     !supportAgent &&
     !readOnlyAside &&
     appSettings?.claudeCodeRuntime
@@ -6328,9 +6338,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   if (featureError) throw new Error(featureError)
   const { RUNTIME_CAPABILITIES } =
     await import("@/lib/ai/agent/execution/resolve-agent-execution-spec")
-  const adapter =
-    opts.execution?.runtimeAdapter ??
-    ((opts.provider ?? "anthropic") === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
   for (const capability of requestedRuntimeCapabilities(opts)) {
     if (
       !(opts.execution?.capabilities.effective ?? RUNTIME_CAPABILITIES[adapter]).includes(

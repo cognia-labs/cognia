@@ -238,6 +238,9 @@ jest.mock("@/lib/db/adapter-instances", () => ({
 // builder. Mock both helpers so resolveSendOptions exercises the integration
 // path without a real Tauri transport.
 jest.mock("@/lib/ai/agent/execution/account-environment", () => ({
+  // Pure: how Claude Code calls an Anthropic-protocol endpoint (ADR-0268 §3).
+  claudeCodeEndpointEnv: jest.requireActual("@/lib/ai/agent/execution/account-environment")
+    .claudeCodeEndpointEnv,
   resolveAccountId: jest.fn(),
   resolveAccountEnv: jest.fn(),
   resolveProxyEnv: jest.fn(),
@@ -9312,7 +9315,28 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
       providerSettings: {},
     }) as unknown as AppSettings
 
-  it("runs Claude Code on a provider it does not serve natively through the gateway", async () => {
+  // ADR-0268 §3: an endpoint that speaks Anthropic's protocol is Claude Code's
+  // own kind of endpoint, so it is called with its key and root URL.
+  it("runs Claude Code on an Anthropic-protocol provider directly with its key", async () => {
+    const onResolvedExecutionSpec = jest.fn()
+    const opts = await resolveSendOptions({
+      onResolvedExecutionSpec,
+      engine: "claude-agent-sdk",
+      character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
+      appSettings: acmeSettings("anthropic"),
+    })
+    expect(opts.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    expect(onResolvedExecutionSpec.mock.calls[0][0].runtimePolicySource).toBe("explicit")
+    expect(opts.execution?.route.kind).toBe("direct")
+    expect(opts.env).toMatchObject({
+      ANTHROPIC_BASE_URL: "https://llm.acme.dev",
+      ANTHROPIC_API_KEY: "test-acme-key",
+    })
+    expect(JSON.stringify(opts.execution)).not.toContain("test-acme-key")
+    expect(mockPrepareSdkGatewayRoute).not.toHaveBeenCalled()
+  })
+
+  it("runs Claude Code on an OpenAI-protocol provider through the gateway", async () => {
     mockPrepareSdkGatewayRoute.mockResolvedValue({
       endpoint: "http://127.0.0.1:9111/v1",
       ticketId: "sdk-ticket",
@@ -9323,11 +9347,12 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
       onResolvedExecutionSpec,
       engine: "claude-agent-sdk",
       character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
-      appSettings: acmeSettings("anthropic"),
+      appSettings: acmeSettings("openai"),
     })
     expect(opts.execution?.runtimeAdapter).toBe("claude-agent-sdk")
     expect(onResolvedExecutionSpec.mock.calls[0][0].runtimePolicySource).toBe("explicit")
     expect(opts.execution?.route.kind).toBe("gateway")
+    // The ticket is all the process sees: no provider key, no account bearer.
     expect(opts.env).toMatchObject({
       ANTHROPIC_BASE_URL: "http://127.0.0.1:9111/v1",
       ANTHROPIC_API_KEY: "test-ticket-key",
@@ -9343,31 +9368,13 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
     )
   })
 
-  it("runs Claude Code on an OpenAI-protocol provider through the same gateway", async () => {
-    mockPrepareSdkGatewayRoute.mockResolvedValue({
-      endpoint: "http://127.0.0.1:9111/v1",
-      ticketId: "sdk-ticket",
-      secret: "test-ticket-key",
-    })
-    const opts = await resolveSendOptions({
-      engine: "claude-agent-sdk",
-      character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
-      appSettings: acmeSettings("openai"),
-    })
-    expect(opts.execution?.runtimeAdapter).toBe("claude-agent-sdk")
-    expect(opts.execution?.route.kind).toBe("gateway")
-    expect(mockPrepareSdkGatewayRoute).toHaveBeenCalledWith(
-      expect.objectContaining({ providerId: "acme", ingressProtocol: "anthropic" })
-    )
-  })
-
   it("does not silently change engines when the gateway is unavailable", async () => {
     mockPrepareSdkGatewayRoute.mockRejectedValueOnce(new Error("gateway unavailable"))
     await expect(
       resolveSendOptions({
         engine: "claude-agent-sdk",
         character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
-        appSettings: acmeSettings("anthropic"),
+        appSettings: acmeSettings("openai"),
       })
     ).rejects.toThrow("gateway unavailable")
   })

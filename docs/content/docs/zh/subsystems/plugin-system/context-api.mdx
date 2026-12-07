@@ -137,7 +137,7 @@ return createGuardedAPI(pluginId, api, {
 | `listPresets()` · `listRuntimes({refresh})` | read | 带 `runnable` 的预设；`detectInstalledRuntimes` → `{ available, runtimes }`（无可询问的宿主时 `available: false`） |
 | `getSettings()` · `listDelegationRules()` | read | 总开关、全局默认模式、自动连接、通知、聊天失败策略 |
 | `onChange(listener)` | read | `{ type: "config-added" \| "config-updated" \| "config-removed" \| "connection-changed" \| "settings-changed" \| "delegation-changed", agentId? }`；返回 disposer，插件停用时作用域也会释放它。仅 TypeScript —— Python 声明 `onExternalAgentConfigChange` 钩子 |
-| `create(input)` · `createFromPreset(presetId, overrides)` | manage | 由添加智能体表单自身的规则校验与构建（`lib/ai/agent/external/config/add-agent-form.ts`）；`stateIsolation` 默认 `isolated`；写入 `metadata.createdByPluginId`；权限模式按协议适配 |
+| `create(input)` · `createFromPreset(presetId, overrides)` | manage | 由添加智能体表单自身的规则校验与构建（`lib/ai/agent/external/config/add-agent-form.ts`）；`stateIsolation` 默认取引擎自己的设定（Claude Code 和 Codex 为 `shared`，沿用使用者已有的登录；其他能隔离家目录的引擎为 `isolated`）；写入 `metadata.createdByPluginId`；权限模式按协议适配 |
 | `update(id, patch)` | manage | 无密钥的编辑面：name、description、enabled、`defaultPermissionMode`（经 `adaptPermissionMode` 收敛）、`process {command,args,cwd}`（不含 env）、`network {endpoint}`、timeout、retry、`codexOptions`、`cogniaModel`、`stateIsolation`、`subscriptionAccountId`、`maxConcurrentSessions`、`sessionIdleTimeout`、tags、`declaredCapabilities` |
 | `duplicate(id, {name, stateIsolation, enabled})` | manage | `lifecycle.duplicateConfig`；默认名称为第一个空闲的本地化「X（副本）」/「X（副本 2）」（`uniqueDuplicateName`） |
 | `remove` · `setEnabled` · `connect` · `disconnect` | manage | 经生命周期服务；总开关关闭时 `connect` 拒绝 |

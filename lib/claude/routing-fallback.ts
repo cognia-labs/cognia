@@ -102,9 +102,10 @@ export function classifyError(message: string): ErrorClass {
 
 /**
  * Whether a candidate provider can carry the thread's engine on a retry. The
- * engine never moves with the provider (ADR-0268 §9), and Claude Code reaches
- * a provider other than Anthropic only through a gateway lease the send
- * resolver mints, which a replay of the frozen options does not.
+ * engine never moves with the provider (ADR-0268 §9). Claude Code reaches a
+ * provider other than Anthropic through a gateway lease or with that
+ * endpoint's own key and URL, both settled by the send resolver, which a
+ * replay of the frozen options does not run again; only Anthropic qualifies.
  */
 function servesEngine(options: SendOptions, providerId: string): boolean {
   return (
@@ -264,6 +265,7 @@ async function issueRetry(
         key === "ANTHROPIC_AUTH_TOKEN" ||
         key === "ANTHROPIC_BASE_URL" ||
         key === "ANTHROPIC_API_KEY" ||
+        key === "ANTHROPIC_CUSTOM_HEADERS" ||
         key.startsWith("ANTHROPIC_CUSTOM_HEADER_")
       ) {
         delete cleaned[key]

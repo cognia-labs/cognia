@@ -173,6 +173,13 @@ export interface EngineLaunchDescriptor {
   fileRoots?: readonly string[]
   /** Absent: the engine documents no home variable and cannot run with a private state root. */
   isolation?: EngineStateIsolation
+  /**
+   * Where a configuration that did not choose starts. `shared` runs on the
+   * person's own home (`~/.claude`, `~/.codex`), so the sign-in they already
+   * have is the one it uses (ADR-0268 §3); absent, an engine with `isolation`
+   * starts isolated (ADR-0216). Either is switchable per configuration.
+   */
+  defaultStateIsolation?: "shared"
   relocation?: EngineStateRelocation
   temp?: EngineTempDirectory
   companion?: EngineCompanionExecutable

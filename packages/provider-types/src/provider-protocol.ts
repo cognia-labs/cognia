@@ -196,6 +196,24 @@ export function anthropicSdkBaseURL(baseURL?: string | null): string | undefined
 }
 
 /**
+ * The inverse of {@link anthropicSdkBaseURL}: the root Claude Code reads as
+ * `ANTHROPIC_BASE_URL` and extends with `/v1/messages`. A base saved with the
+ * version (`https://api.anthropic.com/v1`) loses it, so Claude Code does not
+ * post to `/v1/v1/messages`; a root is returned as it is, less a trailing slash.
+ */
+export function claudeCodeBaseURL(baseURL?: string | null): string | undefined {
+  if (!baseURL || typeof baseURL !== "string" || !baseURL.trim()) return undefined
+  const trimmed = baseURL.trim()
+  try {
+    const url = new URL(trimmed)
+    const path = url.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "")
+    return `${url.origin}${path}${url.search}`
+  } catch {
+    return trimmed
+  }
+}
+
+/**
  * The Codex ChatGPT-login backend (`chatgpt.com` / `chat.openai.com`) serves the
  * Responses API only — `/chat/completions` is removed there. Its host isn't
  * `*.openai.com`, so `isGenuineOpenAiEndpoint` would misroute it to Chat

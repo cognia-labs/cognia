@@ -34,9 +34,9 @@ const mockGetActiveAccount = jest.fn()
 jest.mock("@/lib/subscription/core/transport", () => ({
   getActiveAccount: (provider: string) => mockGetActiveAccount(provider),
 }))
-const mockHasApiKey = jest.fn()
-jest.mock("@/lib/ai/providers/sidecar-credentials", () => ({
-  hasApiKey: () => mockHasApiKey(),
+const mockHasClaudeCodeKey = jest.fn((_settings: unknown) => false)
+jest.mock("@/lib/ai/agent/execution/account-environment", () => ({
+  hasClaudeCodeKey: (settings: unknown) => mockHasClaudeCodeKey(settings),
 }))
 
 const CLAUDE_CODE = builtinRuntimeRef("claude-agent-sdk")
@@ -55,7 +55,7 @@ beforeEach(() => {
   })
   resetPreferredFirstEngine()
   mockGetActiveAccount.mockResolvedValue({ activeAccountId: null })
-  mockHasApiKey.mockResolvedValue(false)
+  mockHasClaudeCodeKey.mockReturnValue(false)
 })
 
 describe("writing a thread's choice", () => {
@@ -171,9 +171,10 @@ describe("preferredFirstEngine", () => {
     expect(mockGetActiveAccount).toHaveBeenCalledWith("anthropic")
   })
 
-  it("picks Claude Code for an Anthropic key the sidecar holds", async () => {
-    mockHasApiKey.mockResolvedValue(true)
+  it("picks Claude Code for an Anthropic key it can run on, without asking for an account", async () => {
+    mockHasClaudeCodeKey.mockReturnValue(true)
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+    expect(mockGetActiveAccount).not.toHaveBeenCalled()
   })
 
   it("picks the Cognia loop on a device signed in to neither", async () => {
@@ -183,7 +184,6 @@ describe("preferredFirstEngine", () => {
   it("keeps Claude Code on a device that cannot tell", async () => {
     // A paired client: its Host runs the turn, and neither question reaches it.
     mockGetActiveAccount.mockRejectedValue(new Error("no host"))
-    mockHasApiKey.mockRejectedValue(new Error("no sidecar"))
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
   })
 

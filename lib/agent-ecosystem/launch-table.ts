@@ -76,6 +76,12 @@ function validate(descriptor: EngineLaunchDescriptor, errors: string[]): void {
   }
   if (isolation && Object.keys(isolation.env).length === 0)
     errors.push(`${at}: isolation maps no env key into the private root`)
+  if (descriptor.defaultStateIsolation !== undefined) {
+    if (descriptor.defaultStateIsolation !== "shared")
+      errors.push(`${at}: defaultStateIsolation may only name "shared"`)
+    else if (!isolation)
+      errors.push(`${at}: defaultStateIsolation "shared" without isolation chooses nothing`)
+  }
   if (relocation && relocation.env.length === 0 && !relocation.args)
     errors.push(`${at}: relocation names no env key or flag`)
   if (temp?.isolated && !(isolation && temp.isolated.env in isolation.env))

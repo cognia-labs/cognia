@@ -48,6 +48,32 @@ export function agentStateFileRoots(command: string, args: readonly string[] = [
 }
 
 /**
+ * Whether a configuration that did not choose runs on the person's own home:
+ * a matching engine declares it (the official harnesses keep their existing
+ * sign-in, ADR-0268 §3) or no matching engine can isolate one at all.
+ */
+export function agentStateSharedByDefault(command: string, args: readonly string[] = []): boolean {
+  return (
+    descriptorsFor(ENGINE_LAUNCH_DESCRIPTORS, command, args).some(
+      (descriptor) => descriptor.defaultStateIsolation === "shared"
+    ) || agentStateIsolationFor(command, args) === null
+  )
+}
+
+/**
+ * The state isolation a new configuration gets when its author did not choose:
+ * `shared` for a process {@link agentStateSharedByDefault} says so for, else
+ * `isolated` (ADR-0216), which a configuration with no process launches too.
+ */
+export function defaultAgentStateIsolation(
+  process: { command?: string; args?: readonly string[] } | undefined
+): "shared" | "isolated" {
+  return process?.command && agentStateSharedByDefault(process.command, process.args)
+    ? "shared"
+    : "isolated"
+}
+
+/**
  * The isolation for a launch, or `null` when no matching engine documents a
  * home variable, so the launch cannot get a private state root.
  */

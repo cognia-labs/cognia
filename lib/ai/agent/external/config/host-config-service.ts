@@ -94,6 +94,7 @@ import type { LifecycleAgentConfig } from "../lifecycle/credentials"
 import { stateIsolationBlockReason } from "../lifecycle/launch-preparation"
 import type { ReadinessVerdict } from "../lifecycle/service"
 import { AGENT_STATE_KEY_PATTERN } from "../policy/security-policy"
+import { defaultAgentStateIsolation } from "../policy/engine-launch"
 import { externalAgentDuplicateInput, uniqueDuplicateName } from "./duplicate-config"
 import { ownCredentialRefs } from "./host-config-mount"
 
@@ -246,11 +247,14 @@ async function readOwnSecretsLenient(
 
 /**
  * The state isolation a new configuration gets when the caller did not choose
- * one: `isolated` (ADR-0216), unless its runtime has no documented home to
- * isolate, in which case `isolated` could never launch and `shared` is the
- * only setting that runs.
+ * one: `shared` for an engine that runs on the person's own sign-in by
+ * default (ADR-0268 §3), else `isolated` (ADR-0216), unless its runtime has no
+ * documented home to isolate, in which case `isolated` could never launch and
+ * `shared` is the only setting that runs.
  */
 function defaultStateIsolation(config: StoredExternalAgentConfig): ExternalAgentStateIsolation {
+  const { process } = config as unknown as Pick<ExternalAgentConfig, "process">
+  if (defaultAgentStateIsolation(process) === "shared") return "shared"
   const probe = {
     ...(config as unknown as ExternalAgentConfig),
     id: "eac_probe",

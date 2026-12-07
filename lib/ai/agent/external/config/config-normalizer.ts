@@ -23,6 +23,7 @@ import { resolveExternalAgentSurfaceFromMetadata } from "../ecosystem-adapters"
 import { adaptPermissionMode } from "../policy/permission-modes"
 import { protocolAdapterRegistry } from "../protocol-adapter"
 import { stateIsolationBlockReason } from "../lifecycle/launch-preparation"
+import { defaultAgentStateIsolation } from "../policy/engine-launch"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
 import { normalizeCogniaModelBinding } from "./gateway-task"
 
@@ -722,9 +723,9 @@ export function normalizeExternalAgentConfigInput(
     transport: input.transport,
     enabled: options?.enabled ?? input.enabled ?? true,
     // A configuration created now owns its runtime state unless the caller
-    // says otherwise (ADR-0216). Only creation reaches this normalizer, so a
-    // configuration persisted before the field existed keeps meaning `shared`.
-    stateIsolation: input.stateIsolation ?? "isolated",
+    // says otherwise (ADR-0216) or its engine runs on the person's own
+    // sign-in by default (ADR-0268 §3). Only creation reaches this normalizer.
+    stateIsolation: input.stateIsolation ?? defaultAgentStateIsolation(input.process),
     ...(input.subscriptionAccountId ? { subscriptionAccountId: input.subscriptionAccountId } : {}),
     ...(input.duplicatedFromAgentId ? { duplicatedFromAgentId: input.duplicatedFromAgentId } : {}),
     ...(positiveInteger(input.maxConcurrentSessions) !== undefined

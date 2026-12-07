@@ -304,10 +304,40 @@ describe("create", () => {
 
   it("defaults a new config to its own state when the runtime can be isolated", async () => {
     const record = await createHostExternalAgentConfig(
-      { config: config({ protocol: "acp", process: { command: "codex-acp" } } as never) },
+      {
+        config: config({
+          protocol: "acp",
+          process: { command: "opencode", args: ["acp"] },
+        } as never),
+      },
       ready
     )
     expect(record.config.stateIsolation).toBe("isolated")
+  })
+
+  // ADR-0268 §3: the official harnesses keep the sign-in the person has.
+  it("starts Claude Code and Codex on the person's own sign-in", async () => {
+    for (const process of [
+      { command: "codex-acp" },
+      { command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp"] },
+    ]) {
+      const record = await createHostExternalAgentConfig(
+        { config: config({ protocol: "acp", process } as never) },
+        ready
+      )
+      expect(record.config.stateIsolation).toBe("shared")
+    }
+    const isolated = await createHostExternalAgentConfig(
+      {
+        config: config({
+          protocol: "acp",
+          stateIsolation: "isolated",
+          process: { command: "codex-acp" },
+        } as never),
+      },
+      ready
+    )
+    expect(isolated.config.stateIsolation).toBe("isolated")
   })
 
   it("defaults to shared state when the runtime has no home to isolate", async () => {

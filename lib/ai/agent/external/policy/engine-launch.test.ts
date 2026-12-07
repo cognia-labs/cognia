@@ -2,8 +2,37 @@ import {
   ENGINE_LAUNCH_DESCRIPTORS,
   agentStateFileRoots,
   agentStateIsolationFor,
+  agentStateSharedByDefault,
   agentStateWritableRoots,
+  defaultAgentStateIsolation,
 } from "./engine-launch"
+
+describe("defaultAgentStateIsolation", () => {
+  // ADR-0268 §3: the official harnesses run on the sign-in the person already
+  // has; every other engine that can be isolated starts isolated (ADR-0216).
+  it("shares the person's own home for the official harnesses", () => {
+    expect(defaultAgentStateIsolation({ command: "claude-agent-acp" })).toBe("shared")
+    expect(
+      defaultAgentStateIsolation({
+        command: "npx",
+        args: ["-y", "@agentclientprotocol/claude-agent-acp"],
+      })
+    ).toBe("shared")
+    expect(defaultAgentStateIsolation({ command: "codex", args: ["app-server"] })).toBe("shared")
+  })
+
+  it("isolates every other engine that documents a home", () => {
+    expect(defaultAgentStateIsolation({ command: "opencode", args: ["acp"] })).toBe("isolated")
+    expect(defaultAgentStateIsolation({ command: "goose", args: ["acp"] })).toBe("isolated")
+  })
+
+  it("shares where nothing can be isolated, and isolates a configuration with no process", () => {
+    expect(agentStateSharedByDefault("crush")).toBe(true)
+    expect(defaultAgentStateIsolation({ command: "crush" })).toBe("shared")
+    expect(defaultAgentStateIsolation(undefined)).toBe("isolated")
+    expect(defaultAgentStateIsolation({})).toBe("isolated")
+  })
+})
 
 describe("agentStateWritableRoots", () => {
   it("keeps new ACP state in the correct vendor roots instead of their ancestors' accounts", () => {

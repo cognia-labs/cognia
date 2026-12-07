@@ -17,10 +17,12 @@ import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { ccswitchApiKeyEnv } from "@/lib/ccswitch/provider"
+import { claudeCodeBaseURL } from "@cognia/provider-types/provider-protocol"
 import type {
   AppSettings,
   Character,
   ChatSession,
+  SendOptions,
   SubscriptionAccountProvider,
 } from "@cognia/agent-config-types"
 
@@ -88,6 +90,72 @@ export function resolveAccountId(
 }
 
 /**
+ * The env Claude Code reads to call an Anthropic-protocol endpoint with a key
+ * (ADR-0268 §3): the key, the endpoint's root when it is not Anthropic's own,
+ * and the endpoint's static headers. The Claude Code process inherits no
+ * credential from the sidecar (`ENV_STRIP_PATTERNS`), so this is the only key
+ * it sees.
+ */
+function claudeCodeKeyEnv(
+  apiKey: string,
+  baseURL: string | undefined,
+  headers: Record<string, string> | undefined
+): Record<string, string> {
+  const root = claudeCodeBaseURL(baseURL)
+  const headerLines = Object.entries(headers ?? {})
+    .map(([name, value]) => `${name}: ${value}`)
+    .join("\n")
+  return {
+    ANTHROPIC_API_KEY: apiKey,
+    ...(root ? { ANTHROPIC_BASE_URL: root } : {}),
+    ...(headerLines ? { ANTHROPIC_CUSTOM_HEADERS: headerLines } : {}),
+  }
+}
+
+/**
+ * The Anthropic key saved under Settings → Providers, for a person with an API
+ * key and no Claude subscription. Taken only when no account was chosen and
+ * none is active, after a CC Switch relay. `null` when the provider is off or
+ * has no key of its own.
+ */
+export function anthropicProviderKeyEnv(
+  settings: Pick<AppSettings, "providerSettings"> | null | undefined
+): Record<string, string> | null {
+  const config = settings?.providerSettings?.anthropic
+  const apiKey = config?.enabled === false ? undefined : config?.apiKey?.trim()
+  if (!apiKey) return null
+  return claudeCodeKeyEnv(apiKey, config?.baseURL, config?.customHeaders)
+}
+
+/**
+ * Whether this device holds an Anthropic key Claude Code can run on without
+ * an account: the provider's saved key or an active CC Switch relay.
+ */
+export function hasClaudeCodeKey(
+  settings:
+    | Pick<AppSettings, "activeProviderId" | "apiKey" | "apiBaseUrl" | "providerSettings">
+    | null
+    | undefined
+): boolean {
+  return Boolean(ccswitchApiKeyEnv(settings) ?? anthropicProviderKeyEnv(settings))
+}
+
+/**
+ * Claude Code on a provider other than Anthropic whose endpoint speaks
+ * Anthropic's protocol (a relay, DeepSeek's or Kimi's Anthropic endpoint, a
+ * custom Anthropic deployment) calls it directly with the provider's key and
+ * root URL. `null` for any other provider: Claude Code reaches those through
+ * the local gateway, which translates.
+ */
+export function claudeCodeEndpointEnv(
+  credentials: SendOptions["providerCredentials"]
+): Record<string, string> | null {
+  const apiKey = credentials?.apiKey?.trim()
+  if (credentials?.protocol !== "anthropic" || !apiKey || !credentials.baseURL?.trim()) return null
+  return claudeCodeKeyEnv(apiKey, credentials.baseURL, credentials.headers)
+}
+
+/**
  * Fetch the per-account env tuple from the Rust subscription layer
  * (`subscription/active.rs::env_for_account`). The Rust side ensure-creates
  * the per-account `CLAUDE_CONFIG_DIR` directory and returns the OAuth /
@@ -138,10 +206,17 @@ export async function resolveAccountEnv(
       const active = await getActiveAccount(scopedProvider)
       assertScope()
       if (!active.activeAccountId) {
+        // No subscription: an Anthropic API key saved with the provider is the
+        // next channel (ADR-0268 §3).
+        const keyEnv =
+          providerId === "anthropic"
+            ? anthropicProviderKeyEnv(useSettingsStore.getState().settings)
+            : null
+        if (keyEnv) return keyEnv
         throw new SubscriptionAccountResolutionError(
           providerId,
           "",
-          `No active ${providerId} account is available. Add or activate an account in Settings.`
+          `No active ${providerId} account or API key is available. Add an account or a key in Settings.`
         )
       }
       // The cached active projection contains a bearer but no isolated config

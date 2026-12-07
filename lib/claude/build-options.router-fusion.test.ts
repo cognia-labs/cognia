@@ -64,13 +64,12 @@ jest.mock("@/stores/agent", () => ({
   useAgentRuntimeStore: { getState: jest.fn() },
 }))
 
-// The send path resolves the turn's mode from the SESSION's composition
-// (`compositionForSession`) and its lane from `runtimeRefForSession`, both read
-// off the store module directly, so it needs its own mock.
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useAgentRuntimeStore: { getState: jest.fn(() => ({})) },
-  compositionForSession: jest.fn(() => ({ presetId: "standard" })),
-  runtimeRefForSession: jest.fn(() => ({ kind: "builtin" })),
+// The send path resolves the turn's mode and lane from the SESSION row
+// (`sessionComposition`, `sessionRuntimeRef`, ADR-0268 §9).
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  sessionComposition: jest.fn(() => ({ presetId: "standard" })),
+  sessionRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
+  fallbackBuiltinRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
 }))
 
 jest.mock("@/stores/agent/custom-mode-store", () => ({
@@ -140,6 +139,9 @@ jest.mock("@/lib/db/adapter-instances", () => ({
 // builder. Mock both helpers so resolveSendOptions exercises the integration
 // path without a real Tauri transport.
 jest.mock("@/lib/ai/agent/execution/account-environment", () => ({
+  // Pure: how Claude Code calls an Anthropic-protocol endpoint (ADR-0268 §3).
+  claudeCodeEndpointEnv: jest.requireActual("@/lib/ai/agent/execution/account-environment")
+    .claudeCodeEndpointEnv,
   resolveAccountId: jest.fn(),
   resolveAccountEnv: jest.fn(),
   resolveProxyEnv: jest.fn(),
@@ -197,7 +199,6 @@ jest.mock("@/lib/subscription/codex/chat-bridge", () => ({
 jest.mock("@/lib/twin/runtime", () => ({
   applyTwinContext: (...args: Parameters<typeof mApplyTwinContext>) => mApplyTwinContext(...args),
 }))
-
 
 // skills-bridge is dynamically imported by resolveSendOptions when a character
 // has pluginSkillIds. Mock it so we can drive the anthropic-managed (container)
@@ -315,7 +316,7 @@ import {
 import { listEnabledSkillsByIds, listSkillsByIds, recordSkillUsage } from "@/lib/db/skills"
 import { buildMcpServerMapResolved, listEnabledMcpServers } from "@/lib/db/mcp-servers"
 import { useAgentRuntimeStore } from "@/stores/agent"
-import { compositionForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { __resetBreakerForTesting, getBreakerSnapshot } from "@/lib/router-fusion/gate/breaker"
@@ -408,7 +409,7 @@ beforeEach(() => {
   ;(listEnabledMcpServers as jest.Mock).mockResolvedValue([])
   ;(buildMcpServerMapResolved as jest.Mock).mockReturnValue({})
   ;(useAgentRuntimeStore as unknown as { getState: jest.Mock }).getState.mockReturnValue({})
-  ;(compositionForSession as jest.Mock).mockReturnValue({ presetId: "standard" })
+  ;(sessionComposition as jest.Mock).mockReturnValue({ presetId: "standard" })
   ;(useCustomModeStore as unknown as { getState: jest.Mock }).getState.mockReturnValue({
     customModes: {},
   })

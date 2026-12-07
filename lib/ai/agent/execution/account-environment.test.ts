@@ -5,6 +5,9 @@ jest.mock("@/stores/settings/settings-store", () => ({
 // tests run without a real Tauri host.
 
 import {
+  anthropicProviderKeyEnv,
+  claudeCodeEndpointEnv,
+  hasClaudeCodeKey,
   subscriptionAccountProviderFor,
   resolveAccountEnv,
   resolveAccountEnvForExternalRuntime,
@@ -287,6 +290,44 @@ describe("resolveAccountEnv", () => {
     }
   )
 
+  it("uses the Anthropic key saved with the provider when no account is active", async () => {
+    jest.mocked(useSettingsStore.getState).mockReturnValue({
+      settings: {
+        customProviders: [],
+        providerSettings: {
+          anthropic: {
+            providerId: "anthropic",
+            enabled: true,
+            apiKey: " sk-ant-key ",
+            baseURL: "https://proxy.example/v1",
+          },
+        },
+      },
+    } as never)
+    mockCall.mockResolvedValueOnce({ activeAccountId: undefined, env: [] })
+
+    await expect(resolveAccountEnv("anthropic", null)).resolves.toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-key",
+      ANTHROPIC_BASE_URL: "https://proxy.example",
+    })
+  })
+
+  it("prefers an active account over the saved key", async () => {
+    jest.mocked(useSettingsStore.getState).mockReturnValue({
+      settings: {
+        customProviders: [],
+        providerSettings: { anthropic: { providerId: "anthropic", apiKey: "sk-ant-key" } },
+      },
+    } as never)
+    mockCall
+      .mockResolvedValueOnce({ activeAccountId: "active-account", env: [] })
+      .mockResolvedValueOnce([{ key: "CLAUDE_CODE_OAUTH_TOKEN", value: "oauth" }])
+
+    await expect(resolveAccountEnv("anthropic", null)).resolves.toEqual({
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth",
+    })
+  })
+
   it("fails actionably when the provider has no active account", async () => {
     mockCall.mockResolvedValueOnce({ activeAccountId: undefined, env: [] })
 
@@ -427,4 +468,88 @@ it("maps configured custom and plugin providers to distinct account families", (
       settings({ customProviders, defaultAccountIds: { "custom-demo": "custom-account" } })
     )
   ).toBe("custom-account")
+})
+
+describe("anthropicProviderKeyEnv", () => {
+  it("turns the saved key, endpoint and headers into Claude Code's env", () => {
+    expect(
+      anthropicProviderKeyEnv({
+        providerSettings: {
+          anthropic: {
+            providerId: "anthropic",
+            apiKey: "sk-ant-key",
+            customHeaders: { "anthropic-beta": "context-1m-2025-08-07", "x-team": "a" },
+          },
+        },
+      } as never)
+    ).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-key",
+      ANTHROPIC_CUSTOM_HEADERS: "anthropic-beta: context-1m-2025-08-07\nx-team: a",
+    })
+  })
+
+  it("has nothing for a provider that is off or keyless", () => {
+    expect(anthropicProviderKeyEnv(null)).toBeNull()
+    expect(
+      anthropicProviderKeyEnv({
+        providerSettings: { anthropic: { providerId: "anthropic", apiKey: "   " } },
+      } as never)
+    ).toBeNull()
+    expect(
+      anthropicProviderKeyEnv({
+        providerSettings: {
+          anthropic: { providerId: "anthropic", apiKey: "sk-ant-key", enabled: false },
+        },
+      } as never)
+    ).toBeNull()
+  })
+})
+
+describe("claudeCodeEndpointEnv", () => {
+  it("calls an Anthropic-protocol endpoint directly with its key and root", () => {
+    expect(
+      claudeCodeEndpointEnv({
+        protocol: "anthropic",
+        apiKey: "sk-relay",
+        baseURL: "https://api.deepseek.com/anthropic",
+        headers: { "x-relay": "1" },
+      })
+    ).toEqual({
+      ANTHROPIC_API_KEY: "sk-relay",
+      ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+      ANTHROPIC_CUSTOM_HEADERS: "x-relay: 1",
+    })
+  })
+
+  it("leaves every other provider to the gateway", () => {
+    expect(
+      claudeCodeEndpointEnv({ protocol: "openai", apiKey: "sk", baseURL: "https://x.test/v1" })
+    ).toBeNull()
+    expect(claudeCodeEndpointEnv({ protocol: "anthropic", baseURL: "https://x.test" })).toBeNull()
+    expect(claudeCodeEndpointEnv({ protocol: "anthropic", apiKey: "sk" })).toBeNull()
+    expect(claudeCodeEndpointEnv(undefined)).toBeNull()
+  })
+})
+
+describe("hasClaudeCodeKey", () => {
+  it("counts the provider's saved key and an active CC Switch relay", () => {
+    expect(
+      hasClaudeCodeKey({
+        providerSettings: { anthropic: { providerId: "anthropic", apiKey: "sk-ant-key" } },
+      } as never)
+    ).toBe(true)
+    expect(
+      hasClaudeCodeKey({
+        activeProviderId: "ccswitch:claude:relay",
+        apiKey: "sk-relay",
+      } as never)
+    ).toBe(true)
+  })
+
+  it("does not count a key Claude Code never receives", () => {
+    // The legacy slot without an active CC Switch relay stays in the sidecar
+    // process, whose credentials the Claude Code process does not inherit.
+    expect(hasClaudeCodeKey({ apiKey: "sk-legacy" } as never)).toBe(false)
+    expect(hasClaudeCodeKey(null)).toBe(false)
+  })
 })

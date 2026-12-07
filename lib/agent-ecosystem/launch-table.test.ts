@@ -75,6 +75,19 @@ describe("buildEngineLaunchTable", () => {
     )
   })
 
+  it("lets an engine default to the shared home only when it could isolate one", () => {
+    expect(
+      buildEngineLaunchTable([], [{ ...codex, defaultStateIsolation: "shared" }]).engines[0]
+    ).toMatchObject({ defaultStateIsolation: "shared" })
+    const { isolation: _isolation, ...homeless } = codex
+    expect(() =>
+      buildEngineLaunchTable([], [{ ...homeless, defaultStateIsolation: "shared" }])
+    ).toThrow(/without isolation chooses nothing/)
+    expect(() =>
+      buildEngineLaunchTable([], [{ ...codex, defaultStateIsolation: "isolated" as "shared" }])
+    ).toThrow(/may only name "shared"/)
+  })
+
   it("refuses relocations, temps and companions a host could not apply safely", () => {
     const refuse = (patch: Partial<EngineLaunchDescriptor>, message: RegExp) =>
       expect(() => buildEngineLaunchTable([], [{ ...codex, ...patch }])).toThrow(message)

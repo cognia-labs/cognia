@@ -105,6 +105,8 @@ export const claudeCodeManifest: AgentIntegrationManifest = Object.freeze({
         env: { CLAUDE_CONFIG_DIR: "claude" },
         denyReadable: [".claude", ".claude.json", ".claude.json.backup"],
       },
+      // The official harness runs on the person's own Claude Code sign-in.
+      defaultStateIsolation: "shared",
     },
   ],
   runtimes: CLAUDE_CODE_RUNTIMES,

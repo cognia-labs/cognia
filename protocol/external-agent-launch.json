@@ -56,7 +56,8 @@
         },
         "sharedRoots": [".claude", ".claude.json", ".claude.json.backup"],
         "denyReadable": [".claude", ".claude.json", ".claude.json.backup"]
-      }
+      },
+      "defaultStateIsolation": "shared"
     },
     {
       "id": "codex",
@@ -80,7 +81,8 @@
         },
         "sharedRoots": [".codex"],
         "denyReadable": [".codex"]
-      }
+      },
+      "defaultStateIsolation": "shared"
     },
     {
       "id": "opencode",

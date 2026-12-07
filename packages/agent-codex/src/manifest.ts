@@ -136,6 +136,8 @@ export const codexManifest: AgentIntegrationManifest = Object.freeze({
         env: { CODEX_HOME: "codex" },
         denyReadable: [".codex"],
       },
+      // The official harness runs on the person's own Codex sign-in.
+      defaultStateIsolation: "shared",
     },
   ],
   runtimes: CODEX_RUNTIMES,

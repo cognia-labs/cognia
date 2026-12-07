@@ -159,7 +159,11 @@ export interface PluginExternalAgentSharedInput {
   description?: string
   /** Default `true`. A created config registers (and connects) when enabled. */
   enabled?: boolean
-  /** Default `isolated` (ADR-0216). */
+  /**
+   * Default: the engine's own. Claude Code and Codex run on the person's
+   * existing sign-in (`shared`, ADR-0268 §3); any other engine with a home to
+   * isolate starts `isolated` (ADR-0216), and one without runs `shared`.
+   */
   stateIsolation?: ExternalAgentStateIsolation
   subscriptionAccountId?: string | null
   /** Adapted to what the protocol can enforce, never upward. */

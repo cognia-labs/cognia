@@ -1,4 +1,4 @@
-import { agentStateIsolationFor } from "../policy/engine-launch"
+import { defaultAgentStateIsolation } from "../policy/engine-launch"
 /**
  * The "add an external agent" form, without the form.
  *
@@ -422,11 +422,7 @@ export function buildCreateExternalAgentInput(
     }
   }
 
-  if (config.process?.command) {
-    config.stateIsolation = agentStateIsolationFor(config.process.command, config.process.args)
-      ? "isolated"
-      : "shared"
-  }
+  if (config.process?.command) config.stateIsolation = defaultAgentStateIsolation(config.process)
 
   return config
 }
