@@ -19,6 +19,8 @@ import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switche
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
+import type { EngineLane } from "../engine/engine-lane"
+import type { ThreadEngineLane } from "../gate/thread-engine-lane"
 import { createRouteClassifier, type RouteClassifierHostDeps } from "../routing/llm-classifier"
 import type { ChatRouteHost, SessionRunDeployments } from "./route-chat-turn"
 
@@ -40,9 +42,19 @@ export function createChatRouteHost(input: {
   classifierDeps?: RouteClassifierHostDeps
   /** Test seam for the session's previous run; production reads the fusion database. */
   lastSessionRun?: ChatRouteHost["lastSessionRun"]
+  /**
+   * The engine the thread runs (`threadEngineLane`): a Cascade or Panel from a
+   * Claude Code or Codex thread runs its roles there (ADR-0268 R4).
+   */
+  engineLane?: ThreadEngineLane
 }): ChatRouteHost {
   const { appSettings, engine, engineDeps } = input
   const classify = createRouteClassifier(appSettings, input.classifierDeps)
+  const subscriptionCapable = (providerId: string): boolean => {
+    const definition = getSubscriptionProvider(providerId, appSettings.customProviders ?? [])
+    return definition !== undefined && SUBSCRIPTION_AUTH_MODES.has(definition.authMode)
+  }
+  const engineLane = engineLaneOf(input.engineLane, subscriptionCapable)
   return {
     settings: normalizeRouterFusionSettings(appSettings.routerFusion),
     engineDeps,
@@ -52,10 +64,7 @@ export function createChatRouteHost(input: {
         providerSettings: appSettings.providerSettings,
         customProviders: appSettings.customProviders,
       }),
-    subscriptionCapable: (providerId) => {
-      const definition = getSubscriptionProvider(providerId, appSettings.customProviders ?? [])
-      return definition !== undefined && SUBSCRIPTION_AUTH_MODES.has(definition.authMode)
-    },
+    subscriptionCapable,
     // A user-defined endpoint's destination cannot be proven any more than an
     // aggregator's: neither may receive restricted data without a grant.
     isAggregator: (providerId) =>
@@ -68,6 +77,32 @@ export function createChatRouteHost(input: {
     ...(input.surface ? { surface: input.surface } : {}),
     ...(classify ? { classify } : {}),
     lastSessionRun: input.lastSessionRun ?? lastSucceededSessionRun,
+    ...(engineLane ? { engineLane } : {}),
+  }
+}
+
+/**
+ * A thread lane with its billing: Claude Code bills the Anthropic account the
+ * thread signed in with, Codex its own sign-in (a Claude Code thread's Codex
+ * peer too), each a plan's quota when the registry says that account can be one.
+ */
+export function engineLaneOf(
+  lane: ThreadEngineLane | undefined,
+  subscriptionCapable: (providerId: string) => boolean
+): EngineLane | undefined {
+  if (!lane) return undefined
+  if (lane.kind === "codex") return { ...lane, subscription: subscriptionCapable("codex") }
+  return {
+    kind: "claude-code",
+    subscription: subscriptionCapable("anthropic"),
+    ...(lane.codexPeerAgentId
+      ? {
+          codexPeer: {
+            agentId: lane.codexPeerAgentId,
+            subscription: subscriptionCapable("codex"),
+          },
+        }
+      : {}),
   }
 }
 

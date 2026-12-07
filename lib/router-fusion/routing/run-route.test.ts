@@ -415,6 +415,122 @@ describe("session affinity (ROUTE-07)", () => {
   })
 })
 
+describe("engine lanes (ADR-0268 R3)", () => {
+  const CODEX_PROVIDER = "cognia:external-agent:c1"
+
+  it("runs a Claude Code thread's panel on Claude Code, judged on the answers themselves", async () => {
+    const { host } = makeHost()
+    host.engineLane = { kind: "claude-code", subscription: true }
+    const route = await routeRunRequest(host, input())
+    if (route.kind !== "selected") throw new Error(`refused: ${route.reasons.join(", ")}`)
+    // Configured Anthropic models keep their ids; other aliases take Claude Code's tier.
+    expect(route.roles).toEqual({
+      panel_a: "claude-code::haiku",
+      panel_b: "claude-code::claude-sonnet-5",
+      judge: "claude-code::opus",
+      synthesizer: "claude-code::opus",
+    })
+    // Engine members cannot cite run artifacts, so the judge's verdict decides.
+    expect(route.acceptanceProfile).toBe("text_review")
+    expect(route.decision.reason_codes).toEqual(
+      expect.arrayContaining([
+        "lane:claude-code",
+        "billing:subscription",
+        "acceptance:engine_lane_review",
+      ])
+    )
+    expect(route.decision.reason_codes).not.toContain("billing:metered")
+    const haiku = route.config.deploymentsById["claude-code::haiku"]
+    expect(haiku).toMatchObject({
+      providerId: "anthropic",
+      billingTransparency: "estimated",
+      internalRetry: "observable",
+      rateCardId: "rc:audited-zero",
+    })
+  })
+
+  it("keeps the provider deployments behind the engine as fallbacks", async () => {
+    const { host } = makeHost()
+    host.engineLane = { kind: "claude-code", subscription: true }
+    const route = await routeRunRequest(host, input())
+    if (route.kind !== "selected") throw new Error("refused")
+    expect(Object.keys(route.config.deploymentsById)).toEqual(
+      expect.arrayContaining([
+        "claude-code::haiku",
+        "openai::gpt-5-mini",
+        "claude-code::claude-sonnet-5",
+        "anthropic::claude-sonnet-5",
+      ])
+    )
+    // A provider deployment is still the metered lane it always was.
+    expect(route.config.deploymentsById["openai::gpt-5-mini"]).toMatchObject({
+      billingTransparency: "bounded",
+      internalRetry: "none",
+    })
+  })
+
+  it("runs a Codex thread's cascade on the configuration, estimated rather than billed", async () => {
+    const { host } = makeHost()
+    host.engineLane = {
+      kind: "codex",
+      agentId: "c1",
+      defaultModel: "gpt-5.1-codex",
+      subscription: false,
+    }
+    const cascade = request({ mode: "cascade", allowed_modes: ["cascade"] })
+    const route = await routeRunRequest(host, input({ request: cascade }))
+    if (route.kind !== "selected") throw new Error(`refused: ${route.reasons.join(", ")}`)
+    expect(route).toMatchObject({ actionId: "cascade_review", acceptanceProfile: "text_review" })
+    for (const deployment of Object.values(route.roles)) {
+      expect(deployment.startsWith(`${CODEX_PROVIDER}::`)).toBe(true)
+    }
+    expect(route.decision.reason_codes).toEqual(
+      expect.arrayContaining(["lane:codex", "billing:estimated"])
+    )
+    expect(route.config.deploymentsById[`${CODEX_PROVIDER}::gpt-5`]).toMatchObject({
+      providerId: "openai",
+      billingTransparency: "estimated",
+      internalRetry: "hidden",
+    })
+  })
+
+  it("seats a Claude Code thread's OpenAI aliases on its Codex peer, billed as Codex", async () => {
+    const { host } = makeHost()
+    host.engineLane = {
+      kind: "claude-code",
+      subscription: true,
+      codexPeer: { agentId: "c1", subscription: false },
+    }
+    const route = await routeRunRequest(host, input())
+    if (route.kind !== "selected") throw new Error(`refused: ${route.reasons.join(", ")}`)
+    expect(route.roles).toMatchObject({
+      panel_a: `${CODEX_PROVIDER}::gpt-5-mini`,
+      panel_b: "claude-code::claude-sonnet-5",
+      judge: `${CODEX_PROVIDER}::gpt-5`,
+    })
+    expect(route.decision.reason_codes).toContain("lane:codex_peer")
+    expect(route.config.deploymentsById[`${CODEX_PROVIDER}::gpt-5-mini`]).toMatchObject({
+      providerId: "openai",
+      internalRetry: "hidden",
+      billingTransparency: "estimated",
+    })
+    // Metered Codex is priced from the model behind it, not booked at zero.
+    expect(route.config.deploymentsById[`${CODEX_PROVIDER}::gpt-5-mini`]?.rateCardId).not.toBe(
+      "rc:audited-zero"
+    )
+  })
+
+  it("offers an alias no provider serves through the engine's own model", async () => {
+    const { host } = makeHost({ aliases: {} })
+    host.engineLane = { kind: "claude-code", subscription: true }
+    const route = await routeRunRequest(host, input())
+    expect(route).toMatchObject({
+      kind: "selected",
+      roles: { panel_a: "claude-code::haiku", panel_b: "claude-code::sonnet" },
+    })
+  })
+})
+
 describe("runFeatures", () => {
   it("labels the caller's text, keeps its system turns as constraints and never pauses for input", () => {
     const features = runFeatures(

@@ -109,6 +109,7 @@ import {
 import { trippedSurfaceError } from "@/lib/router-fusion/gate/guard"
 import { breakerThresholdOf, routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
 import { loadRouterFusionHost, type RouterFusionHost } from "@/lib/router-fusion/gate/load-engine"
+import { threadEngineLane } from "@/lib/router-fusion/gate/thread-engine-lane"
 import { ASK_USER_TOOL_NAME } from "@/lib/ai/agent/execution/ask-user-tool"
 import { resolveCharacterById } from "@/lib/db/characters"
 import {
@@ -2102,11 +2103,22 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const manualRequested = Boolean(!autoRequested && !aliasRequested && model && providerId)
 
   // --- Router + Fusion gate (ADR-0188 D36–D38) ----------------------------
-  // Only chat composer turns of a real session on the built-in runtimes can be
-  // Router + Fusion runs. Off (the default) or not applicable: this block and
-  // the seal below do nothing and the send is resolved exactly as before.
+  // Only chat composer turns of a real session on the built-in runtimes or a
+  // Codex configuration can be Router + Fusion runs. Off (the default) or not
+  // applicable: this block and the seal below do nothing and the send is
+  // resolved exactly as before. A Claude Code or Codex thread's Cascade and
+  // Panel run their roles on that engine (ADR-0268 R4): the engine the thread
+  // chose, as the composer's chip reads it, never one guessed from a provider.
+  const fusionThreadLane = threadEngineLane(
+    ctx.externalRuntimeId
+      ? { externalAgentId: ctx.externalRuntimeId, model }
+      : { ...(ctx.engine ? { engine: ctx.engine } : {}) }
+  )
   const fusionGate =
-    ctx.routerFusionSurface === "chat" && session?.id && !ctx.externalRuntimeId && appSettings
+    ctx.routerFusionSurface === "chat" &&
+    session?.id &&
+    (!ctx.externalRuntimeId || fusionThreadLane) &&
+    appSettings
       ? routerFusionGate(appSettings, "chat")
       : "off"
   let fusionHost: RouterFusionHost | null = null
@@ -2260,8 +2272,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           engineDeps: deps,
           // The chat surface books this turn's classification call, if any.
           surface: "chat",
+          ...(fusionThreadLane ? { engineLane: fusionThreadLane } : {}),
         })
-        const needsTools = (taskHints.toolCount ?? 0) > 0
+        // An engine thread is an agent with its tools: Auto keeps it a direct
+        // turn, and only a Cascade or Panel the person chose runs as a fusion.
+        const needsTools = fusionThreadLane !== undefined || (taskHints.toolCount ?? 0) > 0
         const hasImages = taskHints.attachmentKinds?.includes("image") ?? false
         if (
           explicitRunMode ||
@@ -2292,9 +2307,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             opts.routerFusionRun = run.stamp
             // The rest of the pipeline still resolves a provider and model; name
             // the deployment that writes the run's answer rather than "auto".
+            // An engine lead keeps the thread on its engine: Claude Code answers
+            // as Anthropic, a Codex configuration keeps the thread's provider.
             const lead = run.stamp.roles.synthesizer ?? run.stamp.roles.strong
+            const engineLead = lead ? fusion.engineOfDeployment(lead) : null
             const separator = lead?.indexOf("::") ?? -1
-            if (lead && separator > 0) {
+            if (engineLead) {
+              if (engineLead.kind === "claude-code") providerId = "anthropic"
+              model = engineLead.modelId
+            } else if (lead && separator > 0) {
               providerId = lead.slice(0, separator)
               model = lead.slice(separator + 2)
             }
@@ -2313,11 +2334,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         bypassRouterFusion(error)
       }
     }
+    // A Codex thread's direct turn is the configuration's own: Router + Fusion
+    // routes it only as a Cascade or Panel.
     if (
       fusionGate === "on" &&
       !fusionRunStamp &&
       !opts.routerFusionBypass &&
-      !ctx.routerFusionHostState
+      !ctx.routerFusionHostState &&
+      !ctx.externalRuntimeId
     ) {
       try {
         const fusion = await loadRouterFusionHost()

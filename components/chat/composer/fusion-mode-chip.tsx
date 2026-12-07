@@ -5,14 +5,18 @@
 //
 // Auto lets the router decide — a direct turn unless a cascade or panel rule
 // the person approved matches. Cascade and Panel ask for a verified run
-// explicitly: text only, no agent tools, and the answer appears once it is
-// checked. The choice is remembered per conversation on this device.
+// explicitly, and the answer appears once it is checked. On Cognia's loop the
+// roles are provider calls with no agent tools; on a Claude Code or Codex
+// thread each role is one read-only turn of that engine (ADR-0268 R4), and
+// Auto stays direct there. The choice is remembered per conversation on this
+// device.
 //
 // Renders nothing while Router + Fusion chat is off, and wherever the send
-// path would ignore the choice: an external agent runtime, or a shell other
-// than the desktop app, never routes a chat turn through Router + Fusion. A
-// paused surface keeps the chip, flagged, because an explicit cascade or panel
-// is refused rather than quietly answered by an ordinary turn.
+// path would ignore the choice: another external agent, a paired Host's
+// configuration, or a shell other than the desktop app never routes a chat
+// turn through Router + Fusion. A paused surface keeps the chip, flagged,
+// because an explicit cascade or panel is refused rather than quietly answered
+// by an ordinary turn.
 
 import { useTranslations } from "next-intl"
 import { AlertTriangle, Route } from "lucide-react"
@@ -28,7 +32,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
+import { fusionRoleLaneOf } from "@/lib/router-fusion/gate/thread-engine-lane"
 import { isTauri } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { COMPOSER_TOOLBAR_GLYPH } from "@/lib/chat/composer-skin"
@@ -38,13 +44,14 @@ import {
   useChatFusionMode,
   useChatFusionModeStore,
 } from "@/stores/chat/fusion-mode-store"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 interface FusionModeChipProps {
   session: ChatSession | null
-  /** The conversation runs on the built-in runtime; external agents never take the choice. */
-  builtinRuntime: boolean
+  /** The lane the conversation's next turn runs on (`fusionRoleLaneOf` decides whether it takes the choice). */
+  runtime: AgentRuntimeRef
   /** Disable interaction while a turn is in flight. */
   disabled?: boolean
   className?: string
@@ -58,7 +65,7 @@ interface FusionModeChipProps {
 
 export function FusionModeChip({
   session,
-  builtinRuntime,
+  runtime,
   disabled,
   className,
   glyph,
@@ -67,8 +74,12 @@ export function FusionModeChip({
   const gate = useSettingsStore((state) => routerFusionGate(state.settings, "chat"))
   const mode = useChatFusionMode(session?.id)
   const setMode = useChatFusionModeStore((state) => state.setMode)
+  const externalProtocol = useExternalAgentStore((state) =>
+    runtime.kind === "external" ? state.agents[runtime.agentId]?.protocol : undefined
+  )
+  const roleLane = fusionRoleLaneOf(runtime, externalProtocol)
 
-  if (gate === "off" || !session?.id || !builtinRuntime || !isTauri()) return null
+  if (gate === "off" || !session?.id || !roleLane || !isTauri()) return null
   if (session.kind === "workflow-editor") return null
   const sessionId = session.id
   const tripped = gate === "tripped"
@@ -132,6 +143,14 @@ export function FusionModeChip({
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {roleLane !== "providers" ? (
+          <p
+            className="px-2 pt-1 text-[11px] text-muted-foreground"
+            data-testid="fusion-mode-engine-note"
+          >
+            {t(roleLane === "codex" ? "engineNoteCodex" : "engineNoteClaudeCode")}
+          </p>
+        ) : null}
         <p className="px-2 py-1 text-[11px] text-muted-foreground">{t("buffered")}</p>
         {tripped ? (
           <p className="px-2 pb-1 text-[11px] text-warning" data-testid="fusion-mode-paused">

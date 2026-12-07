@@ -39,6 +39,15 @@ function routed(id: string, agentId: string, route: string): UIMessage {
   }
 }
 const system: UIMessage = { id: "sys", role: "system", parts: [{ type: "text", text: "s" }] }
+/** A Router + Fusion run's answer row, as `answerMessage` writes it. */
+function fusionAnswer(id: string): UIMessage {
+  return {
+    id,
+    role: "assistant",
+    parts: [{ type: "text", text: id }],
+    metadata: { routerFusion: { runId: `run-${id}`, mode: "panel", origin: "chat" } },
+  }
+}
 
 describe("laneMemoryOf", () => {
   it("reads the lane from the sealed provider", () => {
@@ -50,6 +59,39 @@ describe("laneMemoryOf", () => {
   it("is evidence of nothing without a provider, or for a user row", () => {
     expect(laneMemoryOf(reply("a"))).toBeNull()
     expect(laneMemoryOf(user("u"))).toBeNull()
+  })
+
+  it("names a Router + Fusion answer, which no lane's memory holds", () => {
+    expect(laneMemoryOf(fusionAnswer("f"))).toBe("fusion")
+    for (const lane of ["builtin", "external", externalLaneMemory("codex", "native")] as const) {
+      expect(sameLaneMemory("fusion", lane)).toBe(false)
+      expect(sameLaneMemory(lane, "fusion")).toBe(false)
+    }
+    expect(sameLaneMemory("fusion", "fusion")).toBe(false)
+  })
+})
+
+describe("a Router + Fusion answer in the thread (ADR-0268 R4)", () => {
+  it("hands a Claude Code thread the panel's answer before its next own turn", () => {
+    const history = [
+      user("u1"),
+      reply("a1", "anthropic"),
+      user("u2"),
+      fusionAnswer("f2"),
+      user("u3"),
+    ]
+    expect(unseenForeignTurns(history, "builtin").map((m) => m.id)).toEqual(["u2", "f2"])
+  })
+
+  it("hands a Codex thread the cascade's answer on its native route", () => {
+    const native = externalLaneMemory("codex", "native")
+    const history = [user("u1"), routed("a1", "codex", "native"), user("u2"), fusionAnswer("f2")]
+    expect(unseenForeignTurns(history, native).map((m) => m.id)).toEqual(["u2", "f2"])
+  })
+
+  it("has nothing to hand over once the lane answered after the run", () => {
+    const history = [user("u1"), fusionAnswer("f1"), user("u2"), reply("a2", "anthropic")]
+    expect(unseenForeignTurns(history, "builtin")).toEqual([])
   })
 })
 

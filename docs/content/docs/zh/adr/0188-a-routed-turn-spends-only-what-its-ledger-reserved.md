@@ -399,8 +399,8 @@ schema 版本 5 共 21 张表（`lib/router-fusion/db/fusion-db.ts`）。
 | 删除死代码：未接入清单与标注、`cascade_code` 及其运行时验证器端口、无人调用的 Agent 融合采集（`cap.fusion`）、路由时的撤销清单（健康状态和数据策略已会排除这类部署）、按请求覆盖规则行动作、按会话覆盖数据类别 | 已实现 |
 | 工作区的数据类别（D30）此前每条路由都会遵守，却无处设置；现在在工作区的「环境」页选择 | 已实现 |
 | 会话亲和（ROUTE-07）：会话的下一次运行沿用上次成功运行为每个别名使用的部署，除非另一个部署便宜超过切换阈值 | 已实现 |
-| 引擎角色后端：`claude-code::<model>` 与 `codex::<model>` 部署把每次角色调用作为一个只读回合，在线程目录里、经线程的账号通道运行 | 规划中 |
-| Claude Code 与 Codex 线程上的聊天融合选择器、按引擎档位的角色别名、融合答案的 lane memory | 规划中 |
+| 引擎角色后端：`claude-code::<model>` 与 `cognia:external-agent:<agentId>::<model>` 部署把每次角色调用作为一个只读回合，在运行目录里、经引擎自己的登录运行（Claude Code：计划模式下只给 Read、Grep、Glob、WebSearch、WebFetch；Codex：计划模式，读取单次允许，其余一律拒绝）。数据策略、授权和健康状态按通道背后的提供商判断；套餐额度按零价记账并标为估算。引擎上的评审团用 `text_review` 判定，因为成员无法引用运行产物 | 已实现 |
+| Claude Code 与 Codex 线程上的聊天选择器：显式的级联或评审团在线程的引擎上运行各角色，自动模式在这些线程上保持直接回合，Codex 线程的普通回合由其配置自己完成。每个别名优先提供引擎能运行的同名模型（Claude Code 上为 Anthropic 模型，Codex 上为 OpenAI 模型；Claude Code 线程若启用了 Codex 配置，OpenAI 模型在其上运行，评审团因此可以让 Claude 与 GPT 同组），否则使用 Claude Code 的 Haiku、Sonnet、Opus 档位或 Codex 配置的模型，提供商部署作为后备。融合答案不属于任何通道的记忆，下一个引擎回合会收到交接。设置页列出每个角色别名在密钥、Claude Code 和 Codex 上对应的模型，评审团无法安排两个模型时给出警告，并可一步补全缺少的别名 | 已实现 |
 | Council 与 Ensemble 并入 Panel；删除 `lib/ai/council/` 和 `lib/ai/ensemble/` | 规划中 |
 | Panel 或 Cascade 作为可选的变更审查 | 规划中 |
 | 工具类生成与 Agent/工作流面的账本默认值；chat 账本让 Claude Code 和订阅渠道保留自己的重试 | 规划中 |

@@ -65,6 +65,8 @@ export const ALLOWED_OUTSIDE = {
     "A dollar input of the Router + Fusion settings section (it validates with the package's microusd parser); settings pane only.",
   "components/settings/provider/routing/router-fusion-classifier-section.tsx":
     "The LLM classifier's settings (it migrates the difficulty judge's settings on first enable) are part of the Router + Fusion settings section and render only inside the routing settings pane.",
+  "components/settings/provider/routing/router-fusion-role-models.tsx":
+    "Shows which model each role alias seats on the person's keys, on Claude Code and on Codex (it reads the role classes and the engine lanes' alias rule), as part of the Router + Fusion settings section; settings pane only.",
   "components/workspace/workspace-data-class.tsx":
     "Sets a workspace's Router + Fusion data class (it reads the package's data classes and resolver and writes through the one settings writer); it renders only on the workspace page's Environments tab, never on a send path.",
   "lib/scm/runtime.ts":

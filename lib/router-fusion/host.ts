@@ -97,6 +97,7 @@ export {
   type OrchestratorDeps,
 } from "./runtime/orchestrator-host"
 export { createChatRouteHost } from "./chat/chat-route-host"
+export { engineOfDeployment } from "./engine/engine-lane"
 export {
   runAgentsWorkflowsFusion,
   type AgentFusionOrigin,

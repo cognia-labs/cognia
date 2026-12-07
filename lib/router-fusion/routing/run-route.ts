@@ -73,8 +73,16 @@ import {
   buildFusionConfig,
   buildFusionRegistry,
   listFusionActions,
+  type DeploymentFacts,
   type DeploymentRef,
 } from "../chat/fusion-config"
+import {
+  engineAliasRefs,
+  engineBillingOf,
+  isEngineRef,
+  underlyingRefOf,
+  type EngineLane,
+} from "../engine/engine-lane"
 import { runRolePromptsFor } from "../prompts/role-prompts"
 
 export interface RunRouteInput {
@@ -171,6 +179,41 @@ export function runFeaturesFrom(
   return { ...features, missing_information: [] }
 }
 
+/** A Claude model's window when the routing deps know none for an engine alias. */
+const ENGINE_DEFAULT_CONTEXT_TOKENS = 200_000
+
+/**
+ * What an engine deployment can do (ADR-0268 R3). Capabilities, the context
+ * window and the price are the model's behind the lane; tools are the
+ * engine's own, never the run's request-only ones; a JSON answer is asked for
+ * and validated by the workflow, so it counts as supported. A plan's quota is
+ * booked at zero and marked estimated.
+ */
+export function engineFactsFor(
+  host: ChatRouteHost,
+  ref: DeploymentRef,
+  lane: EngineLane
+): DeploymentFacts {
+  const base = factsFor(host, underlyingRefOf(ref), engineBillingOf(lane, ref))
+  return {
+    ...base,
+    capabilities: { ...base.capabilities, tools: false, structuredOutput: true, vision: false },
+    contextWindow:
+      base.contextWindow ?? base.capabilities?.contextTokens ?? ENGINE_DEFAULT_CONTEXT_TOKENS,
+    aggregator: false,
+  }
+}
+
+/** How the decision describes the lane its roles run on. */
+export function laneReasonCodes(lane: EngineLane | undefined): string[] {
+  if (!lane) return ["billing:metered"]
+  return [
+    `lane:${lane.kind}`,
+    lane.subscription ? "billing:subscription" : "billing:estimated",
+    ...(lane.kind === "claude-code" && lane.codexPeer ? ["lane:codex_peer"] : []),
+  ]
+}
+
 /**
  * Alias → the deployment the session's previous run used for it (ROUTE-07),
  * through the roles of that run's action as this config names them. A role
@@ -262,22 +305,32 @@ export async function routeRunRequest(
   }
   const aliasRefs: Record<string, DeploymentRef[]> = {}
   const reasons: string[] = []
+  const lane = host.engineLane
   for (const alias of aliases) {
+    let resolved: DeploymentRef[] = []
     try {
-      aliasRefs[alias] = refsOfPlan(
+      resolved = refsOfPlan(
         await host.planRoute({ ...baseRequest, selection: { kind: "alias", alias } })
       )
     } catch (error) {
       if (!(error instanceof RoutingNoCandidatesError)) throw error
-      reasons.push(`NO_CANDIDATES:alias:${alias}`)
     }
+    // On an engine lane the thread's engine serves each role first, with the
+    // provider deployments behind it (`engineAliasRefs`).
+    const offered = lane ? engineAliasRefs(lane, alias, resolved) : resolved
+    if (offered.length > 0) aliasRefs[alias] = offered
+    else reasons.push(`NO_CANDIDATES:alias:${alias}`)
   }
   const refs = Object.values(aliasRefs).flat()
   const registry = buildFusionRegistry({
     deployments: refs,
     aliases: aliasRefs,
-    // The run is executed here with the user's API keys: metered, bounded.
-    factsOf: (ref) => factsFor(host, ref, { subscription: false, lane: "ai-sdk" }),
+    // A provider deployment runs here with the user's API keys: metered,
+    // bounded. An engine deployment runs on the thread's engine and account.
+    factsOf: (ref) =>
+      lane && isEngineRef(ref)
+        ? engineFactsFor(host, ref, lane)
+        : factsFor(host, ref, { subscription: false, lane: "ai-sdk" }),
   })
   // The user's role texts are resolved once, here, and frozen into the
   // snapshot the run pins; a later edit is a new action identity (A13).
@@ -345,7 +398,9 @@ export async function routeRunRequest(
       sandboxTier: delegate.sandboxTier,
       acceptanceProfileAvailable: delegate.acceptanceProfileAvailable,
       verifierProfiles: runVerifierProfiles(input.jsonSchema),
-      webToolsAvailable: input.webToolsAvailable,
+      // An engine reads with its own tools; it cannot hand a request-only
+      // tool back, so no member is offered one.
+      webToolsAvailable: input.webToolsAvailable && !lane,
     },
   }
   const affinity = affinityFrom(
@@ -366,13 +421,20 @@ export async function routeRunRequest(
       decision: withClassification(result.decision, classification),
     }
   }
+  // A Panel's evidence_review counts only claims backed by evidence the run's
+  // own tools recorded. Engine members read with the engine's tools, which
+  // leave no such artifacts, so on an engine lane the judge's verdict is the
+  // check (text_review): it reads the code itself before it supports a claim.
+  const engineReview =
+    Boolean(lane) && selected.mode === "panel" && result.acceptanceProfile === "evidence_review"
   const compiled = config.actions[selected.actionId]
   const decision: RouteDecision = {
     ...result.decision,
     reason_codes: [
       ...result.decision.reason_codes,
       "entry:run_api",
-      "billing:metered",
+      ...laneReasonCodes(lane),
+      ...(engineReview ? ["acceptance:engine_lane_review"] : []),
       ...(classification?.reasonCodes ?? []),
     ],
   }
@@ -389,7 +451,7 @@ export async function routeRunRequest(
     maxModelCalls: compiled.extension.limits.max_model_calls,
     deadlineMs: Math.min(compiled.extension.limits.deadline_ms, request.deadline_ms),
     task: features.task,
-    acceptanceProfile: result.acceptanceProfile,
+    acceptanceProfile: engineReview ? "text_review" : result.acceptanceProfile,
     dataClass,
     projectId: workspaceId,
     workspaceRoot: selected.mode === "delegate" ? await projectRootOf(workspaceId) : null,

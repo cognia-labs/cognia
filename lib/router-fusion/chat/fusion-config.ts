@@ -35,9 +35,17 @@ import {
 } from "@cognia/router-fusion"
 import type { RouterFusionSettings } from "@cognia/router-fusion/settings/settings"
 
+import { underlyingProviderOf } from "../engine/engine-lane"
 import { resolveCustomRolePrompts } from "../prompts/role-prompts"
 
-export type ChatLane = "ai-sdk" | "claude-agent-sdk"
+/**
+ * How a deployment's calls are made: the AI SDK with an API key, Claude Code
+ * (the Agent SDK rail), or a Codex configuration (ADR-0268 R3).
+ */
+export type ChatLane = "ai-sdk" | "claude-agent-sdk" | "codex"
+
+/** The lanes a direct chat turn runs on; a Codex thread's turns are not ledgered by chat. */
+export type DirectChatLane = Exclude<ChatLane, "codex">
 
 export interface DeploymentRef {
   providerId: string
@@ -168,7 +176,9 @@ export function buildFusionRegistry(input: BuildRegistryInput): FusionRegistry {
     )
     deployments.push({
       id,
-      providerId: ref.providerId,
+      // Who receives the content: data policy, provider lists and restricted
+      // grants judge an engine lane by the provider behind it.
+      providerId: underlyingProviderOf(ref.providerId),
       modelRevision: ref.modelId,
       dataClasses,
       inputModalities: capability(facts.capabilities?.vision) ? ["text", "image"] : ["text"],
@@ -184,9 +194,14 @@ export function buildFusionRegistry(input: BuildRegistryInput): FusionRegistry {
           ? "explicit"
           : "automatic",
       rateCardId,
-      internalRetry: facts.lane === "claude-agent-sdk" ? "observable" : "none",
-      billingTransparency:
-        facts.subscription || facts.lane === "claude-agent-sdk" ? "estimated" : "bounded",
+      // Codex owns its retries and does not report them (ADR-0216).
+      internalRetry:
+        facts.lane === "claude-agent-sdk"
+          ? "observable"
+          : facts.lane === "codex"
+            ? "hidden"
+            : "none",
+      billingTransparency: facts.subscription || facts.lane !== "ai-sdk" ? "estimated" : "bounded",
       enabled: true,
       exampleOnly: false,
       p95LatencyMs: facts.local ? 30_000 : 20_000,

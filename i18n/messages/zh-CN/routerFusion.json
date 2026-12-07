@@ -373,6 +373,29 @@
         "submit": "添加",
         "added": "已添加动作 {id}。"
       }
+    },
+    "roleModels": {
+      "title": "角色模型",
+      "desc": "级联和评审团从三个模型别名中为各角色选座。在 Claude Code 或 Codex 线程上，每个角色都在该引擎上运行：引擎支持别名中的模型时使用该模型，否则使用引擎自己的档位。在 Claude Code 上，首选 OpenAI 模型的别名会在你已启用的 Codex 配置上运行，因此评审团可以让 Claude 与 GPT 同组。",
+      "role": {
+        "economy": "草稿与第一位评审成员",
+        "independent": "第二位评审成员",
+        "baseline": "裁判、强模型与综合者"
+      },
+      "column": {
+        "keys": "你的密钥",
+        "claudeCode": "Claude Code",
+        "codex": "Codex"
+      },
+      "notSet": "未设置",
+      "codexDefault": "线程所用的模型",
+      "samePanel": "fast 和 balanced 指向同一个模型，因此使用你的密钥时评审团无法安排两位独立成员。请在「模型别名」中把其中一个改为其他模型。",
+      "missing": "未设置：{aliases}。使用你的密钥时，级联和评审团无法为这些角色选座。",
+      "fillDesc": "补全会按你已启用的提供商添加推荐模型；你已设置的别名保持不变。",
+      "noProviders": "先启用一个提供商才能补全。",
+      "fill": "补全缺少的别名",
+      "filled": "已添加 {count} 个别名。",
+      "viaCodex": "{model}（Codex）"
     }
   },
   "progress": {
@@ -396,6 +419,8 @@
     "panel": "评审团",
     "panelDesc": "多个模型独立作答，由裁判对照证据比较，再写出一个回答。仅文本，不使用智能体工具。",
     "buffered": "级联和评审团的回答通过验证后才会显示。",
-    "paused": "Router + Fusion 因连续失败已暂停聊天。在「设置 → AI 连接 → 路由」中重新启用前，级联和评审团轮次会被拒绝。"
+    "paused": "Router + Fusion 因连续失败已暂停聊天。在「设置 → AI 连接 → 路由」中重新启用前，级联和评审团轮次会被拒绝。",
+    "engineNoteClaudeCode": "在 Claude Code 上，自动模式保持直接运行。你选择的级联或评审团会把每个角色作为一次只读的 Claude Code 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
+    "engineNoteCodex": "在 Codex 上，自动模式保持直接运行。你选择的级联或评审团会把每个角色作为一次只读的 Codex 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。"
   }
 }

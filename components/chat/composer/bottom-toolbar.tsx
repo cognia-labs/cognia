@@ -386,7 +386,7 @@ function GenericBottomToolbar({
   const fusionChip = (inMenu: boolean) => (
     <FusionModeChip
       session={session}
-      builtinRuntime={onBuiltinRuntime}
+      runtime={runtimeRef}
       disabled={isStreaming}
       glyph={!inMenu && glyphChips}
       className={cn(TOOLBAR_CHIP, "max-w-[7.5rem]")}

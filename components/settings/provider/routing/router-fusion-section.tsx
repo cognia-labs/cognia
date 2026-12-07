@@ -47,6 +47,7 @@ import { useSettingsStore } from "@/stores/settings"
 
 import { RouterFusionActionCatalog } from "./router-fusion-action-catalog"
 import { RouterFusionClassifierSection } from "./router-fusion-classifier-section"
+import { RouterFusionRoleModels } from "./router-fusion-role-models"
 import { RouterFusionUsdField as UsdField } from "./router-fusion-usd-field"
 
 const DATA_CLASSES = ["public", "internal", "restricted"] as const
@@ -361,6 +362,11 @@ export function RouterFusionSection() {
           onCommit={(value) => persist({ unknownPriceCallReserveUsd: value })}
         />
       </div>
+
+      <RouterFusionRoleModels
+        settings={{ modelMappings, providerSettings, customProviders }}
+        saveMappings={(mappings) => useSettingsStore.getState().save({ modelMappings: mappings })}
+      />
 
       <section className="space-y-2" aria-labelledby="router-fusion-data-class">
         <div className="space-y-1.5">

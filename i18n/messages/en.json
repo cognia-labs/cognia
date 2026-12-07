@@ -44420,6 +44420,8 @@
       "cascadeDesc": "A cheap model drafts, the draft is checked, and a strong model takes over if it fails. Text only, no agent tools.",
       "direct": "Direct",
       "directDesc": "One model answers and streams as it writes, with the agent's tools.",
+      "engineNoteClaudeCode": "On Claude Code, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Claude Code turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
+      "engineNoteCodex": "On Codex, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Codex turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
       "panel": "Panel",
       "panelDesc": "Independent models answer, a judge compares them against evidence, and one answer is written. Text only, no agent tools.",
       "paused": "Router + Fusion is paused for chat after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing.",
@@ -44740,6 +44742,29 @@
         "restore": "Restore legacy Auto",
         "restoreDesc": "Switch Router + Fusion off and put Auto back exactly as it was before you enabled it.",
         "restored": "Legacy Auto restored and Router + Fusion switched off."
+      },
+      "roleModels": {
+        "codexDefault": "The thread's model",
+        "column": {
+          "claudeCode": "Claude Code",
+          "codex": "Codex",
+          "keys": "Your keys"
+        },
+        "desc": "Cascade and Panel seat their roles from three model aliases. On a Claude Code or Codex thread each role runs on that engine, with the alias's model when the engine serves it and the engine's own tier otherwise. On Claude Code, an alias that names an OpenAI model first runs on your enabled Codex configuration, so a Panel can pair Claude with GPT.",
+        "fill": "Fill in missing aliases",
+        "fillDesc": "Filling them adds the recommended models of the providers you enabled; aliases you set stay as they are.",
+        "filled": "Added {count, plural, one {# alias} other {# aliases}}.",
+        "missing": "Not set: {aliases}. Cascade and Panel cannot seat these roles on your keys.",
+        "noProviders": "Enable a provider to fill them in.",
+        "notSet": "Not set",
+        "role": {
+          "baseline": "Judge, strong model and synthesizer",
+          "economy": "Draft and first panel member",
+          "independent": "Second panel member"
+        },
+        "samePanel": "fast and balanced name the same model, so a Panel on your keys cannot seat two independent members. Point one of them at another model under Model aliases.",
+        "title": "Role models",
+        "viaCodex": "{model} on Codex"
       },
       "rules": {
         "desc": "Without evaluation data, Auto uses the baseline action. Approve a rule to let Auto pick another action when the turn matches it.",

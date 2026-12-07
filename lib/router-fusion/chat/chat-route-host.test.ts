@@ -10,7 +10,7 @@ jest.mock("./store-provider", () => ({
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { RoutingEngineDeps } from "@cognia/provider-routing"
 
-import { createChatRouteHost, runtimeEnvironment } from "./chat-route-host"
+import { createChatRouteHost, engineLaneOf, runtimeEnvironment } from "./chat-route-host"
 
 function deps(): RoutingEngineDeps {
   return {
@@ -34,6 +34,57 @@ describe("createChatRouteHost", () => {
       },
     ],
   } as unknown as AppSettings
+
+  it("carries the thread's engine lane, billed as the account behind it", () => {
+    const plain = createChatRouteHost({
+      appSettings,
+      engine: { planRoute: jest.fn() },
+      engineDeps: deps(),
+    })
+    expect(plain.engineLane).toBeUndefined()
+    const claude = createChatRouteHost({
+      appSettings,
+      engine: { planRoute: jest.fn() },
+      engineDeps: deps(),
+      engineLane: { kind: "claude-code" },
+    })
+    // The built-in Anthropic entry is an OAuth-capable account.
+    expect(claude.engineLane).toEqual({ kind: "claude-code", subscription: true })
+    const codex = createChatRouteHost({
+      appSettings,
+      engine: { planRoute: jest.fn() },
+      engineDeps: deps(),
+      engineLane: { kind: "codex", agentId: "c1", defaultModel: "gpt-5" },
+    })
+    expect(codex.engineLane).toEqual({
+      kind: "codex",
+      agentId: "c1",
+      defaultModel: "gpt-5",
+      subscription: true,
+    })
+  })
+
+  it("asks the subscription registry about the account each engine bills", () => {
+    const asked: string[] = []
+    const capable = (providerId: string) => {
+      asked.push(providerId)
+      return false
+    }
+    expect(engineLaneOf(undefined, capable)).toBeUndefined()
+    expect(engineLaneOf({ kind: "claude-code" }, capable)).toEqual({
+      kind: "claude-code",
+      subscription: false,
+    })
+    expect(engineLaneOf({ kind: "claude-code", codexPeerAgentId: "cx" }, capable)).toEqual({
+      kind: "claude-code",
+      subscription: false,
+      codexPeer: { agentId: "cx", subscription: false },
+    })
+    expect(
+      engineLaneOf({ kind: "codex", agentId: "c1", defaultModel: null }, capable)
+    ).toMatchObject({ subscription: false })
+    expect(asked).toEqual(["anthropic", "anthropic", "codex", "codex"])
+  })
 
   it("reads the session's last successful run from the fusion database, for affinity", async () => {
     const host = createChatRouteHost({

@@ -21,7 +21,9 @@ import { generateDefaultMappings } from "@cognia/provider-routing/default-mappin
  * sidecar OAuth/API key without a `providerSettings` row), and custom
  * providers carry their own `enabled` flag.
  */
-export function computeEnabledProviderIds(s: AppSettings | null | undefined): Set<string> {
+export function computeEnabledProviderIds(
+  s: Pick<AppSettings, "providerSettings" | "customProviders"> | null | undefined
+): Set<string> {
   const enabledIds = new Set<string>()
   for (const [id, ps] of Object.entries(s?.providerSettings ?? {})) {
     if (ps?.enabled !== false) enabledIds.add(id)

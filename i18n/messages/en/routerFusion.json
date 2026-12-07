@@ -373,6 +373,29 @@
         "submit": "Add",
         "added": "Action {id} added."
       }
+    },
+    "roleModels": {
+      "title": "Role models",
+      "desc": "Cascade and Panel seat their roles from three model aliases. On a Claude Code or Codex thread each role runs on that engine, with the alias's model when the engine serves it and the engine's own tier otherwise. On Claude Code, an alias that names an OpenAI model first runs on your enabled Codex configuration, so a Panel can pair Claude with GPT.",
+      "role": {
+        "economy": "Draft and first panel member",
+        "independent": "Second panel member",
+        "baseline": "Judge, strong model and synthesizer"
+      },
+      "column": {
+        "keys": "Your keys",
+        "claudeCode": "Claude Code",
+        "codex": "Codex"
+      },
+      "notSet": "Not set",
+      "codexDefault": "The thread's model",
+      "samePanel": "fast and balanced name the same model, so a Panel on your keys cannot seat two independent members. Point one of them at another model under Model aliases.",
+      "missing": "Not set: {aliases}. Cascade and Panel cannot seat these roles on your keys.",
+      "fillDesc": "Filling them adds the recommended models of the providers you enabled; aliases you set stay as they are.",
+      "noProviders": "Enable a provider to fill them in.",
+      "fill": "Fill in missing aliases",
+      "filled": "Added {count, plural, one {# alias} other {# aliases}}.",
+      "viaCodex": "{model} on Codex"
     }
   },
   "progress": {
@@ -396,6 +419,8 @@
     "panel": "Panel",
     "panelDesc": "Independent models answer, a judge compares them against evidence, and one answer is written. Text only, no agent tools.",
     "buffered": "Cascade and panel answers appear once they are verified.",
-    "paused": "Router + Fusion is paused for chat after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing."
+    "paused": "Router + Fusion is paused for chat after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing.",
+    "engineNoteClaudeCode": "On Claude Code, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Claude Code turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
+    "engineNoteCodex": "On Codex, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Codex turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence."
   }
 }

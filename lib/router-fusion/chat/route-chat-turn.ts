@@ -82,9 +82,11 @@ import {
   listFusionActions,
   type ChatLane,
   type DeploymentFacts,
+  type DirectChatLane,
   type DeploymentRef,
 } from "./fusion-config"
 import { runRolePromptsFor } from "../prompts/role-prompts"
+import { underlyingProviderOf, type EngineLane } from "../engine/engine-lane"
 
 export const CHAT_CLASSIFIER_TOKEN_CAP = CLASSIFIER_INPUT_TOKEN_CAP
 /** The action a pinned model (manual or alias pick) runs under: its caps and limits apply. */
@@ -140,6 +142,12 @@ export interface ChatRouteHost {
    * margin (ROUTE-07). Absent, or answering nothing, every route starts fresh.
    */
   lastSessionRun?: (sessionId: string) => Promise<SessionRunDeployments | undefined>
+  /**
+   * The thread engine a run's roles run on (ADR-0268 R3): set by a route
+   * started from a Claude Code or Codex thread, so each role alias resolves
+   * to that engine first. Absent, every role is a provider deployment.
+   */
+  engineLane?: EngineLane
 }
 
 /** What a session's previous run pinned: its action and each role's deployment. */
@@ -258,9 +266,11 @@ export function chatFeaturesFrom(
 
 function healthOf(host: RouteFactsHost, ref: DeploymentRef): DeploymentHealth {
   const deps = host.engineDeps
-  if (!deps.isProviderAvailable(ref.providerId)) return "unavailable"
+  // An engine lane is as healthy as the provider behind it (ADR-0268 R3).
+  const providerId = underlyingProviderOf(ref.providerId)
+  if (!deps.isProviderAvailable(providerId)) return "unavailable"
   const deployment = deps.getDeploymentCircuitBreakerState?.(deploymentIdOf(ref))
-  const provider = deps.getCircuitBreakerState(ref.providerId)
+  const provider = deps.getCircuitBreakerState(providerId)
   if (deployment === "open" || provider === "open") return "unavailable"
   if (deployment === "half-open" || provider === "half-open") return "degraded"
   return "healthy"
@@ -300,7 +310,7 @@ export function factsFor(
   }
 }
 
-export function laneOfProvider(providerId: string): ChatLane {
+export function laneOfProvider(providerId: string): DirectChatLane {
   return providerId === "anthropic" ? "claude-agent-sdk" : "ai-sdk"
 }
 
@@ -598,7 +608,7 @@ export interface ChatSealInput {
   /** The provider and model the send will actually use (a late plugin patch included). */
   providerId: string
   modelId: string
-  lane: ChatLane
+  lane: DirectChatLane
   /** The turn's final environment overlay (account credentials included). */
   env: Record<string, string> | undefined
   sessionId: string
@@ -770,7 +780,9 @@ export function liveRefusalFor(
 ): string | null {
   const separator = deploymentId.indexOf("::")
   if (separator <= 0) return "DEPLOYMENT_UNKNOWN"
-  const providerId = deploymentId.slice(0, separator)
+  // An engine lane's content reaches the provider behind it: grants and
+  // availability are that provider's (ADR-0268 R3).
+  const providerId = underlyingProviderOf(deploymentId.slice(0, separator))
   const settings = host.currentSettings()
   const fusion = settings?.routerFusion
   if (!fusion || fusion.enabled !== true || fusion.surfaces?.[surface] !== true)

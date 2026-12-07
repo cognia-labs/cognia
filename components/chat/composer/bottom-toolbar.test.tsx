@@ -297,9 +297,9 @@ jest.mock("@/components/chat/session-cost-badge-live", () => ({
 // The Router + Fusion mode chip renders nothing while Router + Fusion is off,
 // which is the shipped default; its own suite covers when it shows.
 let fusionChipVisible = false
-const fusionChipProps: Array<{ builtinRuntime: boolean; disabled?: boolean; glyph?: boolean }> = []
+const fusionChipProps: Array<{ runtime: unknown; disabled?: boolean; glyph?: boolean }> = []
 jest.mock("./fusion-mode-chip", () => ({
-  FusionModeChip: (props: { builtinRuntime: boolean; disabled?: boolean; glyph?: boolean }) => {
+  FusionModeChip: (props: { runtime: unknown; disabled?: boolean; glyph?: boolean }) => {
     fusionChipProps.push(props)
     return fusionChipVisible ? <div data-testid="fusion-mode-chip" /> : null
   },
@@ -643,13 +643,19 @@ describe("BottomToolbar — Router + Fusion mode chip", () => {
     expect(screen.getByTestId("composer-execution-controls")).toContainElement(
       screen.getByTestId("fusion-mode-chip")
     )
-    expect(fusionChipProps.at(-1)).toMatchObject({ builtinRuntime: true, disabled: true })
+    expect(fusionChipProps.at(-1)).toMatchObject({
+      runtime: { kind: "builtin" },
+      disabled: true,
+    })
   })
 
   it("tells the chip when the conversation runs on an external agent", () => {
     agentRuntimeState.runtimeRef = { kind: "external", agentId: "codex" } as never
     render(<BottomToolbar session={session} />)
-    expect(fusionChipProps.at(-1)).toMatchObject({ builtinRuntime: false, disabled: false })
+    expect(fusionChipProps.at(-1)).toMatchObject({
+      runtime: { kind: "external", agentId: "codex" },
+      disabled: false,
+    })
   })
 
   it("is not offered on a Squad-bound conversation, which runs on each member's own model", () => {

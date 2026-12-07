@@ -56,6 +56,10 @@ import {
 import { normalizeRouterFusionSettings } from "@cognia/router-fusion/settings/settings"
 
 import { createRoleCallExecutor } from "../calls/role-call-executor"
+import {
+  createDispatchingRoleCallExecutor,
+  createEngineRoleExecutor,
+} from "../calls/engine-role-executor"
 import { createDelegateApprovalPort } from "./delegate-approvals"
 import type { DelegateHostPorts } from "./delegate-host-ports"
 import type { FinalizeOutcome, FusionLedgerStore } from "../db/ledger-store"
@@ -525,8 +529,18 @@ export async function executeFusionRun(
         "Router + Fusion has no settings to resolve this run's provider credentials from"
       )
     }
+    // Provider deployments call the AI SDK with the user's keys; engine-lane
+    // deployments (`claude-code::…`, a Codex configuration) run one read-only
+    // turn of that engine in the run's directory (ADR-0268 R3).
     const baseExecutor =
-      deps.executor ?? createRoleCallExecutor({ appSettings: appSettings as AppSettings, now })
+      deps.executor ??
+      createDispatchingRoleCallExecutor({
+        aiSdk: createRoleCallExecutor({ appSettings: appSettings as AppSettings, now }),
+        engine: createEngineRoleExecutor({
+          appSettings: appSettings as AppSettings,
+          workspaceRoot: run.workspaceRoot ?? null,
+        }),
+      })
     const liveRefusal =
       deps.liveRefusal ??
       (deps.executor ? null : await productionLiveRefusal(appSettings as AppSettings))

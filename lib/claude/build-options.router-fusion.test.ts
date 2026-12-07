@@ -323,6 +323,7 @@ import { __resetBreakerForTesting, getBreakerSnapshot } from "@/lib/router-fusio
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import { __resetChatRunsForTesting, preparedChatRoute } from "@/lib/router-fusion/chat/chat-runs"
 import { useChatFusionModeStore } from "@/stores/chat/fusion-mode-store"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { DEFAULT_AUTO_ROUTER_SETTINGS } from "@cognia/provider-types/auto-router"
 import { __resetClassifierCachesForTesting } from "@/lib/router-fusion/routing/llm-classifier"
 import type { AppSettings, ChatSession, SendOptions } from "@cognia/agent-config-types"
@@ -899,6 +900,125 @@ describe("resolveSendOptions — Router + Fusion runs (B3)", () => {
     })
     expect(comparable(off)).toEqual(comparable(baseline))
     expect(off.routerFusionRun).toBeUndefined()
+    expect(mockFusionLoader.calls).toBe(0)
+  })
+})
+
+describe("resolveSendOptions — engine threads (ADR-0268 R4)", () => {
+  const research = { promptText: "Compare the 2024 and 2025 steel tariffs and cite sources." }
+  const CODEX_PROVIDER = "cognia:external-agent:codex-1"
+  const codexThread = () =>
+    makeSession({ providerOverride: CODEX_PROVIDER, model: "gpt-5.1-codex" })
+
+  beforeEach(() => {
+    useExternalAgentStore.setState({
+      agents: {
+        "codex-1": { id: "codex-1", protocol: "codex-app-server" },
+        "gemini-1": { id: "gemini-1", protocol: "acp" },
+      } as never,
+    })
+  })
+
+  it("runs a Claude Code thread's panel on Claude Code and answers as Anthropic", async () => {
+    // No Codex configuration enabled: every role stays on Claude Code.
+    useExternalAgentStore.setState({
+      agents: { "gemini-1": { id: "gemini-1", protocol: "acp" } } as never,
+    })
+    useChatFusionModeStore.getState().setMode("s1", "panel")
+    const opts = await send({
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      engine: "claude-agent-sdk",
+    })
+    expect(opts.routerFusionRun).toMatchObject({
+      mode: "panel",
+      actionId: "panel_review",
+      acceptanceProfile: "text_review",
+      roles: {
+        panel_a: "claude-code::haiku",
+        panel_b: "claude-code::claude-sonnet-5",
+        synthesizer: "claude-code::opus",
+      },
+    })
+    expect(opts.provider).toBe("anthropic")
+    expect(opts.model).toBe("opus")
+  })
+
+  it("pairs Claude with GPT when the thread's Codex peer serves an alias's OpenAI model", async () => {
+    useChatFusionModeStore.getState().setMode("s1", "panel")
+    const opts = await send({
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      engine: "claude-agent-sdk",
+    })
+    // fast and powerful name OpenAI models: the enabled Codex configuration runs them.
+    expect(opts.routerFusionRun).toMatchObject({
+      mode: "panel",
+      roles: {
+        panel_a: `${CODEX_PROVIDER}::gpt-5-mini`,
+        panel_b: "claude-code::claude-sonnet-5",
+        synthesizer: `${CODEX_PROVIDER}::gpt-5`,
+      },
+    })
+    // A Codex lead keeps the thread's provider; only its model is named.
+    expect(opts.model).toBe("gpt-5")
+  })
+
+  it("keeps Auto a direct turn on a Claude Code thread, whatever rule rows are approved", async () => {
+    const opts = await send({
+      appSettings: tieredSettings({ ...ON, approvedRuleRows: ["panel_research"] }),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      engine: "claude-agent-sdk",
+    })
+    expect(opts.routerFusionRun).toBeUndefined()
+    expect(opts.routerFusion?.mode).toBe("direct")
+  })
+
+  it("runs a Codex thread's cascade on the configuration, keeping the thread's lane", async () => {
+    useChatFusionModeStore.getState().setMode("s1", "cascade")
+    const opts = await send({
+      session: codexThread(),
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      externalRuntimeId: "codex-1",
+    })
+    expect(opts.routerFusionRun).toMatchObject({
+      mode: "cascade",
+      roles: {
+        cheap: `${CODEX_PROVIDER}::gpt-5-mini`,
+        strong: `${CODEX_PROVIDER}::gpt-5`,
+      },
+    })
+    expect(opts.model).toBe("gpt-5")
+  })
+
+  it("leaves a Codex thread's ordinary turn to the configuration, unrouted", async () => {
+    const opts = await send({
+      session: codexThread(),
+      appSettings: tieredSettings({ ...ON, approvedRuleRows: ["panel_research"] }),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      externalRuntimeId: "codex-1",
+    })
+    expect(opts.routerFusionRun).toBeUndefined()
+    expect(opts.routerFusion).toBeUndefined()
+    expect(opts.ledger).toBeUndefined()
+  })
+
+  it("loads nothing for another external agent's thread, whatever mode is stored", async () => {
+    useChatFusionModeStore.getState().setMode("s1", "panel")
+    const opts = await send({
+      session: makeSession({ providerOverride: "cognia:external-agent:gemini-1", model: "g" }),
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+      externalRuntimeId: "gemini-1",
+    })
+    expect(opts.routerFusionRun).toBeUndefined()
     expect(mockFusionLoader.calls).toBe(0)
   })
 })

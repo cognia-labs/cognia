@@ -54,9 +54,9 @@ ADR-0268 §11 原定删除 Fusion、Council、Ensemble。2026-12-07 使用者改
 - 审批界面移到工作区页面的「环境」标签（`components/workspace/workspace-acceptance-profiles.tsx`），不再依赖总开关；它服务的是 SCM 检查、Agent Team 检查和 delegate。
 - 修正 `lib/project-environment/workspace-config-trust.ts` 中「只有 Router + Fusion 调用」的过时注释。
 
-### R3　引擎角色后端
+### R3　引擎角色后端（已完成）
 
-- 新增两种部署：`claude-code::<model>` 和 `codex::<model>`。
+- 新增两种部署：`claude-code::<model>` 和 `cognia:external-agent:<agentId>::<model>`（`lib/router-fusion/engine/engine-lane.ts`）。
 - 一个按部署前缀分发的执行器：
   - 引擎部署走 `runAndCaptureAssistantReply`，使用不持久化的会话；
   - 其余部署照旧走 AI SDK。
@@ -70,14 +70,14 @@ ADR-0268 §11 原定删除 Fusion、Council、Ensemble。2026-12-07 使用者改
 - 用量从回合结果进入账本。订阅渠道按零价、`estimated` 记账。
 - 凭证跟随线程的账号通道（ADR-0268 P1.3），不需要渲染进程持有 API key。
 
-### R4　官方引擎线程上的聊天
+### R4　官方引擎线程上的聊天（已完成；Direct 不经 chat 账本一项随 R7 的 seal 改动完成）
 
 - fusion 芯片在 Claude Code 和 Codex 线程上也显示（Auto / Direct / Cascade / Panel），并说明当前角色映射。
 - 默认角色映射跟随线程引擎：
   - Claude Code：`fast` = Haiku，`balanced` = Sonnet，`powerful` = Opus；
   - Codex：使用其配置中的模型；
   - 装了 Codex 的 Claude Code 线程，Panel 可以跨引擎组队。
-- 使用者可以在设置里改。设置页提供一步完成的别名配置。
+- 使用者可以在设置里改。设置页提供一步完成的别名配置（`router-fusion-role-models.tsx`：列出每个角色别名在密钥、Claude Code、Codex 上对应的模型，评审团无法安排两个模型时警告，一键补全缺少的别名）。
 - fusion 答案带上 lane memory，下一回合交接给该线程的引擎会话。
 - Auto 判断「回合需要工具」时计入引擎自带工具。
 - 在官方引擎线程上，Direct 就是普通回合，不经过 chat 账本。

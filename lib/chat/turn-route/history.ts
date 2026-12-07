@@ -41,8 +41,12 @@ import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
  * them. Bare `external` is what a reply sealed before routes were stamped
  * says, and is treated as the same memory as any external lane, which is the
  * comparison those replies were always judged by.
+ *
+ * `fusion` is a Router + Fusion run's answer (ADR-0188 B3): its roles ran in
+ * throwaway turns, so no lane's memory holds it, and every lane is handed it
+ * the way it is handed another runtime's reply (ADR-0268 R4).
  */
-export type LaneMemory = "builtin" | "external" | `external:${string}`
+export type LaneMemory = "builtin" | "external" | "fusion" | `external:${string}`
 
 /** The memory one external agent keeps on one route (`native`, `cognia:<task>`). */
 export function externalLaneMemory(agentId: string, route: string): LaneMemory {
@@ -57,24 +61,34 @@ export function externalLaneMemory(agentId: string, route: string): LaneMemory {
  * and only by those, which is the behaviour it had before routes existed.
  */
 export function sameLaneMemory(memory: LaneMemory, lane: LaneMemory): boolean {
+  // No lane resumes a fusion run's memory: its answer is foreign to all of them.
+  if (memory === "fusion" || lane === "fusion") return false
   if (memory === lane) return true
   if (memory === "builtin" || lane === "builtin") return false
   return memory === "external" || lane === "external"
 }
 
 /**
- * Which memory produced an assistant message, from its sealed run metadata.
+ * Which memory produced an assistant message, from its sealed run metadata,
+ * or `fusion` for a Router + Fusion run's answer.
  * `null` when the message carries no provider (a legacy row, a partial reply
  * that never sealed) — such a message is evidence of nothing.
  */
 export function laneMemoryOf(message: UIMessage): LaneMemory | null {
   if (message.role !== "assistant") return null
+  if (isFusionAnswer(message)) return "fusion"
   const run = runMetadataOf(message)
   const providerId = run?.providerId
   if (!providerId) return null
   if (providerId !== "external") return "builtin"
   const stamp = run?.externalAgent
   return stamp?.agentId && stamp.route ? externalLaneMemory(stamp.agentId, stamp.route) : "external"
+}
+
+/** A run's answer row (`lib/router-fusion/db/session-transcript.ts`, `answerMessage`). */
+function isFusionAnswer(message: UIMessage): boolean {
+  const metadata = message.metadata as { routerFusion?: { runId?: unknown } } | undefined
+  return typeof metadata?.routerFusion?.runId === "string"
 }
 
 /**
