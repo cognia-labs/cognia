@@ -95,7 +95,7 @@ export function effortSurfaceForSession(
   // conversation must not decide whether this one shows a thinking dial.
   const runtimeRef = runtimeRefForSession(session?.id)
   return resolveEffortSurface({
-    runtime: runtimeRef.kind === "builtin" ? "claude-sdk" : "external",
+    external: runtimeRef.kind !== "builtin",
     sessionModel: session?.model,
     sessionProvider: session?.providerOverride,
     // The app-wide pair can hold an external agent's own model plus the

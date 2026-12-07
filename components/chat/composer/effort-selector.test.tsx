@@ -22,12 +22,14 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 // The offered ladder now depends on WHICH RAIL runs the turn (`./effort-surface`),
-// so the runtime is an input to every assertion below. Pinned to the built-in
-// Claude rail here; the external rail has its own describe block.
-let mockRuntime: "claude-sdk" | "external" = "claude-sdk"
+// so the lane is an input to every assertion below. Pinned to a builtin
+// engine here; the external rail has its own describe block.
+let mockExternal = false
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: () =>
-    mockRuntime === "external" ? { kind: "external", agentId: "a1" } : { kind: "builtin" },
+    mockExternal
+      ? { kind: "external", agentId: "a1" }
+      : { kind: "builtin", engine: "claude-agent-sdk" },
 }))
 
 // `useElementWidth` measures a real DOMRect, which jsdom always reports as 0.
@@ -85,7 +87,7 @@ beforeEach(() => {
   mockedUpdateSession.mockImplementation(async () => undefined)
   mockSettings = null
   mockWidth = 0
-  mockRuntime = "claude-sdk"
+  mockExternal = false
 })
 
 describe("self-gating", () => {
@@ -266,7 +268,7 @@ describe("external agent rail", () => {
   // The agent brings its own model, so the session's model describes a runtime
   // that will not execute the turn.
   it("offers the generic ladder even when the session model rejects effort", () => {
-    mockRuntime = "external"
+    mockExternal = true
     mockWidth = 360
     renderSelector({ ...capableSession, model: "claude-sonnet-4-5" }, { mode: "list" })
     const names = screen.getAllByRole("radio").map((el) => el.textContent ?? "")
@@ -275,7 +277,7 @@ describe("external agent rail", () => {
   })
 
   it("explains that the agent folds the level onto its own ladder", () => {
-    mockRuntime = "external"
+    mockExternal = true
     renderSelector(capableSession)
     // The hint text differs per rail; assert the control picked the external one.
     expect(screen.getByLabelText("About thinking levels")).toBeInTheDocument()

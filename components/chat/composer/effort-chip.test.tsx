@@ -20,10 +20,12 @@ jest.mock("@/stores/settings", () => ({
   ) => selector({ settings: mockSettings, save: mockSave }),
 }))
 
-let mockRuntime: "claude-sdk" | "external" = "claude-sdk"
+let mockExternal = false
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: () =>
-    mockRuntime === "external" ? { kind: "external", agentId: "a1" } : { kind: "builtin" },
+    mockExternal
+      ? { kind: "external", agentId: "a1" }
+      : { kind: "builtin", engine: "claude-agent-sdk" },
 }))
 
 jest.mock("@/hooks/use-element-width", () => ({ useElementWidth: () => 300 }))
@@ -56,7 +58,7 @@ const session: ChatSession = {
 
 beforeEach(() => {
   mockSettings = null
-  mockRuntime = "claude-sdk"
+  mockExternal = false
   useIsMobileMock.mockReset().mockReturnValue(false)
 })
 
@@ -75,7 +77,7 @@ describe("self-gating", () => {
   })
 
   it("shows the generic ladder on an external lane before a conversation exists", () => {
-    mockRuntime = "external"
+    mockExternal = true
     mockSettings = { defaultThinkingLevel: "medium" }
     renderChip(<EffortChip session={null} />)
     expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "medium")
@@ -110,7 +112,7 @@ describe("self-gating", () => {
   })
 
   it("renders on the external rail, whose agent brings its own model", () => {
-    mockRuntime = "external"
+    mockExternal = true
     renderChip(<EffortChip session={{ ...session, model: "claude-haiku-4-5" }} />)
     expect(screen.getByTestId("effort-chip")).toBeInTheDocument()
   })

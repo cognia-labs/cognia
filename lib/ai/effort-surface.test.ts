@@ -15,7 +15,7 @@ describe("resolveEffortSurface", () => {
    */
   it("answers the external ladder for the external rail, whatever the row says", () => {
     const surface = resolveEffortSurface({
-      runtime: "external",
+      external: true,
       sessionModel: "claude-opus-5",
       sessionProvider: "anthropic",
     })
@@ -33,7 +33,7 @@ describe("resolveEffortSurface", () => {
     // The agent answered, so the guess is no longer the best available answer:
     // Pi honours `max` on the model this conversation picked.
     const surface = resolveEffortSurface({
-      runtime: "external",
+      external: true,
       externalLevels: ["off", "low", "medium", "high", "xhigh", "max"],
     })
 
@@ -43,14 +43,14 @@ describe("resolveEffortSurface", () => {
   })
 
   it("offers no dial on a model the agent's catalog says does not reason", () => {
-    const surface = resolveEffortSurface({ runtime: "external", externalModelReasoning: false })
+    const surface = resolveEffortSurface({ external: true, externalModelReasoning: false })
     expect(surface.levels).toEqual([])
     expect(surface.offered).toEqual([])
   })
 
   it("trusts a ladder the agent published over its catalog's reasoning flag", () => {
     const surface = resolveEffortSurface({
-      runtime: "external",
+      external: true,
       externalLevels: ["off", "low", "high"],
       externalModelReasoning: false,
     })
@@ -58,22 +58,22 @@ describe("resolveEffortSurface", () => {
   })
 
   it("keeps the generic ladder for a reasoning model, or one the catalog says nothing about", () => {
-    const generic = resolveEffortSurface({ runtime: "external" }).levels
-    expect(
-      resolveEffortSurface({ runtime: "external", externalModelReasoning: true }).levels
-    ).toEqual(generic)
+    const generic = resolveEffortSurface({ external: true }).levels
+    expect(resolveEffortSurface({ external: true, externalModelReasoning: true }).levels).toEqual(
+      generic
+    )
     expect(generic.length).toBeGreaterThan(0)
   })
 
   it("ignores the agent's reasoning flag on the built-in rail", () => {
-    const builtin = resolveEffortSurface({ runtime: "claude-sdk", externalModelReasoning: false })
+    const builtin = resolveEffortSurface({ externalModelReasoning: false })
     expect(builtin.levels.length).toBeGreaterThan(0)
   })
 
   it("keeps the generic external ladder until the agent has answered", () => {
     // An empty list is "not asked yet", not "this agent offers nothing".
-    const asked = resolveEffortSurface({ runtime: "external", externalLevels: [] })
-    const unasked = resolveEffortSurface({ runtime: "external" })
+    const asked = resolveEffortSurface({ external: true, externalLevels: [] })
+    const unasked = resolveEffortSurface({ external: true })
 
     expect(asked.levels).toEqual(unasked.levels)
     expect(asked.levels).not.toContain("max")
@@ -83,7 +83,6 @@ describe("resolveEffortSurface", () => {
     // The field only describes an external agent. Letting it widen the built-in
     // surface would offer tiers the session's own model rejects.
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionModel: FALLBACK_MODEL,
       sessionProvider: FALLBACK_PROVIDER,
       externalLevels: ["max"],
@@ -94,7 +93,6 @@ describe("resolveEffortSurface", () => {
 
   it("prefers the session's own model and provider over the app defaults", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionModel: "gpt-5",
       sessionProvider: "openai",
       defaultModel: "claude-opus-5",
@@ -108,13 +106,12 @@ describe("resolveEffortSurface", () => {
   it("falls back to the app defaults, then to the catalog's own", () => {
     expect(
       resolveEffortSurface({
-        runtime: "claude-sdk",
         defaultModel: "claude-opus-5",
         defaultProvider: "anthropic",
       }).modelId
     ).toBe("claude-opus-5")
 
-    const bare = resolveEffortSurface({ runtime: "claude-sdk" })
+    const bare = resolveEffortSurface({})
     expect(bare.modelId).toBe(FALLBACK_MODEL)
     expect(bare.providerId).toBe(FALLBACK_PROVIDER)
   })
@@ -122,7 +119,6 @@ describe("resolveEffortSurface", () => {
   /** A model that does not reason at all gets no depth control, not a full ladder. */
   it("empties the ladder for a model that does not reason", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionModel: "gpt-4o",
       sessionProvider: "openai",
     })
@@ -137,7 +133,6 @@ describe("resolveEffortSurface", () => {
    */
   it("narrows levels by the hidden-tier preference and keeps offered intact", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionModel: "claude-opus-5",
       sessionProvider: "anthropic",
       hiddenTiers: ["max", "ultracode"],
@@ -155,7 +150,6 @@ describe("resolveEffortSurface", () => {
    */
   it("is pure, so the same input answers the same twice", () => {
     const input = {
-      runtime: "claude-sdk",
       sessionModel: "gpt-5",
       sessionProvider: "openai",
     } as const

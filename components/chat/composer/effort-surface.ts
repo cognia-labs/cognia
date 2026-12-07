@@ -17,7 +17,6 @@ import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-ac
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { AgentRuntime } from "@cognia/plugin-contract/stores/agent/agent-runtime-store"
 
 export { FALLBACK_MODEL, FALLBACK_PROVIDER, resolveEffortSurface } from "@/lib/ai/effort-surface"
 export type { EffortSurface, EffortSurfaceInput } from "@/lib/ai/effort-surface"
@@ -37,7 +36,6 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
   // The lane belongs to THIS session, so a runtime chosen in another
   // conversation must not decide whether this one shows a thinking dial.
   const runtimeRef = useRuntimeRefForSession(session?.id)
-  const runtime: AgentRuntime = runtimeRef.kind === "builtin" ? "claude-sdk" : "external"
   // The agent's OWN ladder, from the `thought_level` option it publishes. Same
   // cached round trip the model chip already makes for this conversation, so
   // asking costs nothing extra, and it is what lets Pi's `max` appear instead
@@ -59,7 +57,7 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
   const appDefault = resolveAppDefaultModel({ defaultModel, defaultProvider })
 
   return resolveEffortSurface({
-    runtime,
+    external: runtimeRef.kind !== "builtin",
     sessionModel: session?.model,
     sessionProvider: session?.providerOverride,
     defaultModel: appDefault.model,

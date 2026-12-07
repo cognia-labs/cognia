@@ -1,12 +1,15 @@
 /**
  * The plugin contract's share of `lib/ai/effort-surface.ts`, which re-exports these.
  */
-import type { AgentRuntime } from "../../stores/agent/agent-runtime-store"
 import type { EffortTier } from "./thinking-level"
 
 export interface EffortSurfaceInput {
-  /** Which rail executes the next turn. */
-  runtime: AgentRuntime
+  /**
+   * True when an external agent (a local one or a Host configuration) runs the
+   * next turn rather than a builtin engine. That agent brings its own model, so
+   * the session's provider and model describe nothing that will run.
+   */
+  external?: boolean
   /** Per-session model override, if the user picked one. */
   sessionModel?: string
   /** Per-session provider override, if the user picked one. */

@@ -4,9 +4,9 @@
  * Three inputs decide that, and before this module each caller reached for them
  * separately (or forgot one):
  *
- *   1. the runtime that will actually execute the turn. The built-in Claude SDK
- *      rail reasons through the session's provider + model, the external rail
- *      through a CLI agent whose model the renderer never sees.
+ *   1. the lane that will actually execute the turn. A builtin engine reasons
+ *      through the session's provider + model, an external agent through a
+ *      model of its own the renderer never sees.
  *   2. that surface's own wire vocabulary (`./thinking-level`), which is what
  *      stops the control offering tiers the channel folds together.
  *   3. the user's hidden-tier preference, which narrows the offer further.
@@ -67,7 +67,7 @@ export function resolveEffortSurface(input: EffortSurfaceInput): EffortSurface {
   // `externalAgentThinkingLevels` answers from the agent's own published levels
   // when it has declared them (Pi reports `max` for the models that honour it),
   // and from the generic surface until then.
-  if (input.runtime === "external") {
+  if (input.external) {
     const agentPublished = (input.externalLevels?.length ?? 0) > 0
     const offered =
       !agentPublished && input.externalModelReasoning === false

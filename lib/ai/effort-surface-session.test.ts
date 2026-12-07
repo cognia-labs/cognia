@@ -54,7 +54,9 @@ jest.mock("@/lib/ai/agent/external/capability/model-surface-cache", () => ({
 
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   runtimeRefForSession: () =>
-    runtimeKind === "external" ? { kind: "external", agentId: "pi-1" } : { kind: runtimeKind },
+    runtimeKind === "external"
+      ? { kind: "external", agentId: "pi-1" }
+      : { kind: "builtin", engine: "claude-agent-sdk" },
   useAgentRuntimeStore: {
     subscribe: (listener: () => void) => subscriber(runtimeListeners)(listener),
   },

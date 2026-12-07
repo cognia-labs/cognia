@@ -211,7 +211,7 @@ describe("plugin-sdk root barrel", () => {
 
     // The pure half answers from values alone, so a plugin can reason about a
     // hypothetical surface without touching a store.
-    const external = sdk.resolveEffortSurface({ runtime: "external" })
+    const external = sdk.resolveEffortSurface({ external: true })
     expect(external.external).toBe(true)
     expect(external.levels).not.toContain("ultracode")
   })

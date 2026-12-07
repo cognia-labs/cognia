@@ -12,7 +12,7 @@ describe("resolveEffortSurface — built-in Claude rail", () => {
   // model must publish a ladder, or the composer's control removes itself and
   // the feature reads as missing rather than off.
   it("offers a ladder on the shipped default model", () => {
-    const surface = resolveEffortSurface({ runtime: "claude-sdk", defaultModel: SHIPPED_DEFAULT })
+    const surface = resolveEffortSurface({ defaultModel: SHIPPED_DEFAULT })
     expect(surface.levels.length).toBeGreaterThan(0)
     expect(surface.levels).toContain("ultracode")
     expect(surface.external).toBe(false)
@@ -20,7 +20,6 @@ describe("resolveEffortSurface — built-in Claude rail", () => {
 
   it("offers Anthropic's full ladder on a Claude 5 model", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionProvider: "anthropic",
       sessionModel: "claude-opus-5",
     })
@@ -29,7 +28,6 @@ describe("resolveEffortSurface — built-in Claude rail", () => {
 
   it("offers nothing on a model that rejects the effort parameter", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionProvider: "anthropic",
       sessionModel: "claude-haiku-4-5-20251001",
     })
@@ -39,7 +37,6 @@ describe("resolveEffortSurface — built-in Claude rail", () => {
 
   it("prefers the session override over the app default", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionModel: "claude-haiku-4-5",
       sessionProvider: "anthropic",
       defaultModel: "claude-opus-5",
@@ -53,7 +50,6 @@ describe("resolveEffortSurface — built-in Claude rail", () => {
   it("narrows to the tiers a generic gateway keeps distinct", () => {
     // Keep the generic-gateway contract independent of vendor catalog changes.
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionProvider: "custom-gateway",
       sessionModel: "custom-reasoning-model",
     })
@@ -70,26 +66,25 @@ describe("resolveEffortSurface — external agent rail", () => {
   // six-tier ladder no ACP agent publishes, or no control at all.
   it("offers the generic ladder regardless of the session's model", () => {
     for (const sessionModel of ["claude-opus-5", "claude-haiku-4-5", undefined]) {
-      const surface = resolveEffortSurface({ runtime: "external", sessionModel })
+      const surface = resolveEffortSurface({ external: true, sessionModel })
       expect(surface.levels).toEqual(["low", "medium", "high"])
       expect(surface.external).toBe(true)
     }
   })
 
   it("reports no model, because the renderer genuinely does not know it", () => {
-    const surface = resolveEffortSurface({ runtime: "external", sessionModel: "claude-opus-5" })
+    const surface = resolveEffortSurface({ external: true, sessionModel: "claude-opus-5" })
     expect(surface.modelId).toBeUndefined()
     expect(surface.providerId).toBeUndefined()
   })
 
   it("never offers ultracode, whose extra half belongs to the built-in rail", () => {
-    expect(resolveEffortSurface({ runtime: "external" }).levels).not.toContain("ultracode")
+    expect(resolveEffortSurface({ external: true }).levels).not.toContain("ultracode")
   })
 })
 
 describe("resolveEffortSurface — hidden-tier preference", () => {
   const base = {
-    runtime: "claude-sdk" as const,
     sessionProvider: "anthropic",
     sessionModel: "claude-opus-5",
   }
@@ -116,7 +111,6 @@ describe("resolveEffortSurface — hidden-tier preference", () => {
 
   it("does not resurrect a tier the surface never offered", () => {
     const surface = resolveEffortSurface({
-      runtime: "claude-sdk",
       sessionProvider: "custom-gateway",
       sessionModel: "custom-reasoning-model",
       hiddenTiers: ["low"],
