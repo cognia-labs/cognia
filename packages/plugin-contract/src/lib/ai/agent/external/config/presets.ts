@@ -398,23 +398,24 @@ export function isFromPreset(config: ExternalAgentConfig): string | null {
 }
 
 /**
- * Pick the preferred *executable* Codex preset. The native `codex app-server`
- * runtime is preferred when the official `codex` CLI is on PATH; otherwise we
- * fall back to the ACP shim (`codex`, run via `npx` — no local install needed).
+ * Pick the preferred *executable* Codex preset: the official CLI's own
+ * `codex app-server` (ADR-0268 §1), unless the official `codex` CLI is missing
+ * and the `codex-acp` adapter is installed, which then runs Codex instead.
+ * With neither installed, or no answer, it is still the app-server: the
+ * official CLI is the one to install.
  *
- * Drives the gallery's "Recommended" hint so adding Codex automatically prefers
- * the first-party protocol when it is available, and degrades gracefully when
- * it isn't. Returns `"codex"` on any detection failure (the safe default).
+ * Drives the gallery's "Recommended" hint and the Codex a Squad teammate is
+ * backed by.
  */
 export async function resolvePreferredCodexExecutablePresetId(): Promise<
   "codex" | "codex-app-server"
 > {
-  if (!commandExists) return "codex"
+  if (!commandExists) return "codex-app-server"
   try {
-    const hasCodexCli = await commandExists("codex")
-    return hasCodexCli ? "codex-app-server" : "codex"
+    if (await commandExists("codex")) return "codex-app-server"
+    return (await commandExists("codex-acp")) ? "codex" : "codex-app-server"
   } catch {
-    return "codex"
+    return "codex-app-server"
   }
 }
 

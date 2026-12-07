@@ -50,7 +50,7 @@ describe("ConnectRuntimeCard", () => {
     addAgentFromPreset.mockReturnValue("agent-1")
     renderCard("codex", result({ settings: { imported: 2, warnings: [] } }))
     await userEvent.click(screen.getByTestId("connect-runtime-action"))
-    expect(addAgentFromPreset).toHaveBeenCalledWith("codex")
+    expect(addAgentFromPreset).toHaveBeenCalledWith("codex-app-server")
   })
 
   it("resolves Pi to a real preset, which the map this replaced could not", async () => {
@@ -61,7 +61,7 @@ describe("ConnectRuntimeCard", () => {
   })
 
   it("says already connected instead of creating a duplicate", async () => {
-    agents = { "agent-1": { metadata: { preset: "codex" } } }
+    agents = { "agent-1": { metadata: { preset: "codex-app-server" } } }
     renderCard("codex", result({ settings: { imported: 2, warnings: [] } }))
     expect(screen.getByTestId("connect-runtime-connected")).toBeInTheDocument()
     expect(screen.queryByTestId("connect-runtime-action")).toBeNull()

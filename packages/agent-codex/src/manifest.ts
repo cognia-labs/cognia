@@ -99,10 +99,10 @@ export const CODEX_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
 export const codexManifest: AgentIntegrationManifest = Object.freeze({
   ecosystem: Object.freeze({
     id: CODEX_ECOSYSTEM_ID,
-    // ACP first: `VENDOR_RUNTIME` resolved codex to the `codex` preset, which
-    // the ACP adapter owns. Listing the app-server first would silently change
-    // which connection the post-migration offer creates.
-    runtimeIds: ["codex-acp", "codex-app-server"],
+    // App-server first (ADR-0268 §1): it is the official CLI Cognia launches
+    // itself, so it is the connection a migration offers and the name the
+    // ecosystem shows. The ACP adapter stays as the second route.
+    runtimeIds: ["codex-app-server", "codex-acp"],
     sessionSourceIds: [CODEX_SESSION_SOURCE_ID],
     migrationVendor: "codex",
     vendorRootKeys: ["codexHome"],

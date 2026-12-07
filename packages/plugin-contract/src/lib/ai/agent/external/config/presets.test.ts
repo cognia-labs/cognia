@@ -43,7 +43,7 @@ describe("before the host installs its catalog", () => {
     registerPreset("acme", preset("acme"), { pluginId: "p" })
     expect(getAvailablePresets()).toEqual(["acme"])
     expect(getPresetConfig("acme")?.name).toBe("acme")
-    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex")
+    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
   })
 })
 
@@ -82,8 +82,12 @@ describe("after the host installs its catalog", () => {
 
   it("probes the host for the Codex CLI", async () => {
     expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
-    commandExists.mockRejectedValueOnce(new Error("no host"))
+    // Only the ACP adapter installed: it runs Codex.
+    commandExists.mockImplementationOnce(async () => false)
+    commandExists.mockImplementationOnce(async (command: string) => command === "codex-acp")
     expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex")
+    commandExists.mockRejectedValueOnce(new Error("no host"))
+    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
   })
 
   it("replaces the catalog on reinstall", () => {

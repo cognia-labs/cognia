@@ -585,14 +585,16 @@ describe("explicit Codex ACP and native options", () => {
     }
   )
 
-  it("keeps codex automatic native preference and its compatibility fallback", async () => {
+  it("prefers the official app-server and falls back to an installed ACP adapter", async () => {
     const check = jest.mocked(checkExternalAgentCommandExists)
     check.mockResolvedValueOnce(true)
     expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
-    check.mockResolvedValueOnce(false)
+    check.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex")
+    check.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
     check.mockRejectedValueOnce(new Error("offline probe unavailable"))
-    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex")
+    expect(await resolvePreferredCodexExecutablePresetId()).toBe("codex-app-server")
     check.mockClear()
     expect(createAgentFromPreset("codex-acp")?.protocol).toBe("acp")
     expect(check).not.toHaveBeenCalled()

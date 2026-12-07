@@ -186,7 +186,7 @@ describe("vendorLabel", () => {
 
   it.each([
     ["claude-code", "Claude Code ACP adapter"],
-    ["codex", "Codex ACP adapter"],
+    ["codex", "OpenAI Codex (app-server)"],
     ["opencode", "OpenCode V2"],
   ] as const)("resolves %s without a scan result", (vendor, expected) => {
     expect(vendorLabel(EMPTY_SCAN, vendor)).toBe(expected)

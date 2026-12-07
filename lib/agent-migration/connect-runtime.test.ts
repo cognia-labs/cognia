@@ -4,8 +4,9 @@ const config = (preset?: string) => ({ metadata: preset ? { preset } : {} })
 
 describe("planRuntimeConnection", () => {
   it("resolves each vendor to the preset that would run it", () => {
+    // Codex's official CLI, which Cognia launches itself (ADR-0268 §1).
     expect(planRuntimeConnection({ vendor: "codex", existingConfigs: {} })).toEqual({
-      presetId: "codex",
+      presetId: "codex-app-server",
       existingAgentId: null,
     })
     expect(planRuntimeConnection({ vendor: "opencode", existingConfigs: {} })?.presetId).toBe(
@@ -22,17 +23,20 @@ describe("planRuntimeConnection", () => {
     // migrates twice ends up with two identical Codex connections.
     const plan = planRuntimeConnection({
       vendor: "codex",
-      existingConfigs: { "agent-1": config("codex"), "agent-2": config("claude-code") },
+      existingConfigs: {
+        "agent-1": config("codex-app-server"),
+        "agent-2": config("claude-code"),
+      },
     })
     expect(plan?.existingAgentId).toBe("agent-1")
   })
 
   it("ignores a config created from a different preset in the same ecosystem", () => {
-    // `codex-app-server` is the same ecosystem but a different surface, and the
-    // offer names one specific preset.
+    // The ACP adapter (`codex`) is the same ecosystem but a different surface,
+    // and the offer names one specific preset.
     const plan = planRuntimeConnection({
       vendor: "codex",
-      existingConfigs: { "agent-1": config("codex-app-server") },
+      existingConfigs: { "agent-1": config("codex") },
     })
     expect(plan?.existingAgentId).toBeNull()
   })

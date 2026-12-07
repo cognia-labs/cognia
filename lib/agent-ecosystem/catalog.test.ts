@@ -128,8 +128,8 @@ describe("lookups", () => {
 })
 
 describe("migration vendor accessors", () => {
-  it("puts Codex's ACP adapter first so the preset stays the one VENDOR_RUNTIME produced", () => {
-    expect(primaryRuntimeIdForMigrationVendor("codex")).toBe("codex-acp")
+  it("puts Codex's app-server first, so a migration offers the official CLI", () => {
+    expect(primaryRuntimeIdForMigrationVendor("codex")).toBe("codex-app-server")
   })
 
   it("prefers the current OpenCode service while retaining historical runtime lookup", () => {

@@ -392,8 +392,16 @@ it("resolves explicit Codex ACP to the canonical surface without duplicating eco
   ).toBe(legacy.surface)
   expect(findExternalAgentSurface("codex", "acp-stdio-explicit")).toBeNull()
   expect(checkSurfaceExecutability("codex", "acp-stdio")).toEqual({ executable: true })
-  expect(checkSurfaceExecutability("codex", "official-cli").executable).toBe(false)
-  expect(findExternalAgentSurfaceByPresetId("official-cli")).toBeNull()
+  expect(checkSurfaceExecutability("codex", "ide-extension").executable).toBe(false)
+  // The official CLI is the app-server surface, which Cognia launches itself.
+  expect(EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS.codex.surfaces.map((surface) => surface.id)).toEqual(
+    expect.arrayContaining(["app-server-stdio", "acp-stdio"])
+  )
+  expect(
+    EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS.codex.surfaces.some(
+      (surface) => surface.id === "official-cli"
+    )
+  ).toBe(false)
 })
 
 it("offers only the MiniMax stdio ACP surface", () => {

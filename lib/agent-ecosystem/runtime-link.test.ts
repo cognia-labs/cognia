@@ -20,13 +20,14 @@ describe("preset resolution", () => {
 
   it.each([
     ["claude-code", "claude-code"],
-    ["codex", "codex"],
-  ])("keeps %s resolving to the preset VENDOR_RUNTIME produced (%s)", (vendor, presetId) => {
+    // The official CLI Cognia launches itself (ADR-0268 §1).
+    ["codex", "codex-app-server"],
+  ])("resolves %s to the preset its primary runtime launches (%s)", (vendor, presetId) => {
     expect(primaryPresetIdForMigrationVendor(vendor)).toBe(presetId)
   })
 
   it("returns every preset an ecosystem can launch", () => {
-    expect(presetIdsForEcosystem("codex")).toEqual(["codex", "codex-acp", "codex-app-server"])
+    expect(presetIdsForEcosystem("codex")).toEqual(["codex-app-server", "codex", "codex-acp"])
   })
 
   it("expands the DeepSeek runtime's three presets", () => {
@@ -35,7 +36,7 @@ describe("preset resolution", () => {
 
   it("maps a session source to its ecosystem's presets", () => {
     expect(presetIdsForSessionSource("cursor")).toEqual(["cursor-cli"])
-    expect(presetIdsForSessionSource("codex")).toEqual(["codex", "codex-acp", "codex-app-server"])
+    expect(presetIdsForSessionSource("codex")).toEqual(["codex-app-server", "codex", "codex-acp"])
   })
 
   it("returns an empty list for a history-only source rather than throwing", () => {
@@ -44,11 +45,11 @@ describe("preset resolution", () => {
 
   it("widens a recorded preset to every preset of its ecosystem", () => {
     // An imported Codex rollout recorded `codex`; the app-server reads the same store.
-    expect(presetIdsSharingEcosystem("codex")).toEqual(["codex", "codex-acp", "codex-app-server"])
+    expect(presetIdsSharingEcosystem("codex")).toEqual(["codex-app-server", "codex", "codex-acp"])
     expect(presetIdsSharingEcosystem("codex-app-server")).toEqual([
+      "codex-app-server",
       "codex",
       "codex-acp",
-      "codex-app-server",
     ])
   })
 

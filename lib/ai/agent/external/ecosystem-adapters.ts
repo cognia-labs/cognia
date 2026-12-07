@@ -681,23 +681,6 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         icon: "openai",
       },
       {
-        id: "official-cli",
-        name: "Official Codex CLI",
-        description: "OpenAI Codex CLI installed and run outside Cognia direct ACP execution.",
-        protocol: "custom",
-        transport: "stdio",
-        supportTier: "documented-only",
-        executionMode: "external",
-        defaultPermissionMode: "default",
-        tags: ["coding", "openai", "codex", "cli"],
-        docsUrl: "https://developers.openai.com/codex/cli",
-        setupHint:
-          "Install and authenticate the official Codex CLI from OpenAI docs. Cognia currently documents this surface but executes Codex through the ACP adapter route.",
-        limitationNote:
-          "Official Codex CLI is part of the Codex product surface, but Cognia does not launch it directly in this change.",
-        icon: "openai",
-      },
-      {
         id: "ide-extension",
         name: "Codex IDE Extension",
         description:

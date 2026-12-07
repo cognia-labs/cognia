@@ -88,9 +88,9 @@ export async function resolveTeammateExternalAgent(
   const { createAgentFromPreset, resolvePreferredCodexExecutablePresetId } =
     await import("@/lib/ai/agent/external/config/presets")
 
-  // Codex ships two executable surfaces: the native `codex app-server` and the
-  // ACP shim (`@zed-industries/codex-acp`). Prefer the first-party app-server
-  // when the `codex` CLI is installed, exactly like the gallery's quick-add.
+  // Codex ships two executable surfaces: the official CLI's `codex
+  // app-server` and the `codex-acp` adapter. The app-server runs it unless
+  // only the adapter is installed, exactly like the gallery's quick-add.
   if (presetId === "codex") {
     presetId = await resolvePreferredCodexExecutablePresetId()
   }

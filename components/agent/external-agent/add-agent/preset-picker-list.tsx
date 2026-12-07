@@ -35,7 +35,7 @@ export function PresetPickerList({
   const detection = useInstalledAgentRuntimes(true)
   const [query, setQuery] = useState("")
   const [showExperimental, setShowExperimental] = useState(false)
-  const [preferredCodexPreset, setPreferredCodexPreset] = useState("codex")
+  const [preferredCodexPreset, setPreferredCodexPreset] = useState("codex-app-server")
   const experimentalId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
 
