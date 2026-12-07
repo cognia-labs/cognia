@@ -155,6 +155,25 @@ describe("loadProjectInstructions", () => {
     expect(r.files.map((f) => f.label)).toEqual(["CLAUDE.md", "sub/AGENT.md"])
   })
 
+  it("leaves the engine's own file to the engine and caches the two views apart", async () => {
+    const fs = fakeFs({
+      "/proj/CLAUDE.md": "root rules",
+      "/proj/sub/AGENT.md": "sub rules",
+    })
+    const input = {
+      ...base,
+      cwd: "/proj/sub",
+      roots: ["/proj"],
+      config: { includeGlobal: false },
+      fs,
+    }
+    const native = await loadProjectInstructions({ ...input, nativeFileName: "CLAUDE.md" })
+    expect(native.files.map((f) => f.label)).toEqual(["sub/AGENT.md"])
+    expect(native.section).not.toContain("root rules")
+    const all = await loadProjectInstructions(input)
+    expect(all.files.map((f) => f.label)).toEqual(["CLAUDE.md", "sub/AGENT.md"])
+  })
+
   it("discovers .cognia/agents subagents when enabled", async () => {
     const fs = fakeFs({
       "/proj/.cognia/agents/reviewer.md": `---\ndescription: reviews\n---\nbody`,

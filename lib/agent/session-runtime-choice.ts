@@ -1,15 +1,19 @@
 /**
- * A thread's lane and composition, kept on its row (ADR-0268 §9).
+ * A thread's lane, composition and engine mode, kept on its row (ADR-0268
+ * §2, §9).
  *
  * `ChatSession.runtimeRef` names what runs the next turn: Claude Code or the
  * Cognia loop in the sidecar, a local external agent, or a paired Host's
- * configuration. `ChatSession.composition` is its mode composition. Both are
- * written here, read from the row by code that holds it, and mirrored into the
- * runtime store's cache for components that need the lane synchronously.
+ * configuration. `ChatSession.composition` is its mode composition, and
+ * `ChatSession.engineMode` how an official engine runs (enhanced or pure).
+ * All are written here and read from the row by code that holds it; the lane
+ * and composition are also mirrored into the runtime store's cache for
+ * components that need them synchronously.
  */
 
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import {
   builtinRuntimeRef,
   type AgentRuntimeRef,
@@ -29,15 +33,15 @@ type ChoiceRow = Pick<ChatSession, "id" | "runtimeRef" | "composition">
  */
 const pendingWrites = new Map<string, number>()
 
-type ChoicePatch = Partial<Pick<ChatSession, "runtimeRef" | "composition">>
+type ChoicePatch = Partial<Pick<ChatSession, "runtimeRef" | "composition" | "engineMode">>
 
 /**
- * Write a thread's lane, composition or both in one row update, cache first so
- * the renderer follows at once.
+ * Write a thread's lane, composition, engine mode or any of them in one row
+ * update, cache first so the renderer follows at once.
  *
  * A thread the paired Host runs keeps its truth on the Host's row, so the
- * builtin engine and the composition also travel there (`session.runtime`):
- * the Host runs its turns. Another lane (a local agent, a Host
+ * builtin engine, the composition and the engine mode also travel there
+ * (`session.runtime`): the Host runs its turns. Another lane (a local agent, a Host
  * configuration) names a process relative to this device, so it stays on this
  * device's copy of the row, which `syncSessions` preserves. `local` marks a
  * repair this device makes on its own (a removed agent's fallback), which
@@ -71,8 +75,8 @@ export async function chooseSessionChoices(
 
 async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<void> {
   const engine = patch.runtimeRef?.kind === "builtin" ? patch.runtimeRef.engine : undefined
-  const composition = patch.composition
-  if (!engine && !composition) return
+  const { composition, engineMode } = patch
+  if (!engine && !composition && !engineMode) return
   const [{ enqueueHostStateIntentIfAvailable }, { HostStateActionNotOfferedError }] =
     await Promise.all([
       import("@/lib/db/mobile-outbound-queue"),
@@ -85,6 +89,7 @@ async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<voi
         kind: "session.runtime",
         ...(engine ? { engine } : {}),
         ...(composition ? { composition } : {}),
+        ...(engineMode ? { engineMode } : {}),
       },
     })
   } catch (error) {
@@ -142,6 +147,11 @@ export async function chooseSessionComposition(
   selection: AgentCompositionSelectionV1
 ): Promise<void> {
   await chooseSessionChoices(sessionId, { composition: selection })
+}
+
+/** Run this thread's official engine in `mode` from its next turn on (ADR-0268 §2). */
+export async function chooseSessionEngineMode(sessionId: string, mode: EngineMode): Promise<void> {
+  await chooseSessionChoices(sessionId, { engineMode: mode })
 }
 
 /**

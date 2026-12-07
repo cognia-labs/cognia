@@ -1,5 +1,6 @@
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type Options } from "@anthropic-ai/claude-agent-sdk"
 import { stableAppendSystemPrompt } from "@cognia/agent-contracts/session-operations"
+import type { SendOptions } from "../../shared/wire/inbound.ts"
 // Translators from cognia's sidecar-protocol prompt/thinking fields into the
 // *typed* `@anthropic-ai/claude-agent-sdk` `query()` Options shape.
 //
@@ -35,16 +36,54 @@ export function foldSystemPrompt(
       }
     if ((base as { type?: unknown }).type === "preset") {
       const folded = foldPromptParts((base as { append?: unknown }).append, append, dynamicTail)
+      // A preset's `append` is one string the CLI never splits at the dynamic
+      // boundary, so the marker would reach the model as text: drop it.
+      const text = Array.isArray(folded)
+        ? folded.filter((part) => part !== SYSTEM_PROMPT_DYNAMIC_BOUNDARY).join("\n\n")
+        : folded
       return {
         ...(base as Extract<NonNullable<Options["systemPrompt"]>, { type: "preset" }>),
-        ...(folded === undefined
-          ? {}
-          : { append: Array.isArray(folded) ? folded.join("\n\n") : folded }),
+        ...(text === undefined ? {} : { append: text }),
       }
     }
   }
   const prompt = foldPromptParts(base, append, dynamicTail)
   return prompt === undefined ? undefined : { type: "custom", prompt, snapshot: false }
+}
+
+/**
+ * The SDK prompt a send runs on (ADR-0268 §2). A caller's own SDK prompt
+ * (`claudeAgentSdk.systemPrompt`) wins. Enhanced Claude Code runs on the
+ * `claude_code` preset with Cognia's whole prompt (its base, sections and
+ * per-turn tail) appended, unrecorded because the append changes every turn;
+ * pure runs on the preset alone. A send without a mode runs on Cognia's own
+ * prompt.
+ */
+export function sendSystemPrompt(
+  sendOptions: Pick<
+    SendOptions,
+    "claudeAgentSdk" | "engineMode" | "systemPrompt" | "appendSystemPrompt" | "dynamicSystemPrompt"
+  >
+): Options["systemPrompt"] {
+  const { appendSystemPrompt, dynamicSystemPrompt } = sendOptions
+  if (sendOptions.claudeAgentSdk?.systemPrompt !== undefined)
+    return foldSystemPrompt(
+      sendOptions.claudeAgentSdk.systemPrompt,
+      appendSystemPrompt,
+      dynamicSystemPrompt
+    )
+  if (sendOptions.engineMode === "pure") return { type: "preset", preset: "claude_code" }
+  if (sendOptions.engineMode === "enhanced") {
+    const appended = [sendOptions.systemPrompt, appendSystemPrompt]
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .join("\n\n")
+    return foldSystemPrompt(
+      { type: "preset", preset: "claude_code", snapshot: false },
+      appended,
+      dynamicSystemPrompt
+    )
+  }
+  return foldSystemPrompt(sendOptions.systemPrompt, appendSystemPrompt, dynamicSystemPrompt)
 }
 
 function foldPromptParts(

@@ -82,6 +82,7 @@ import {
 } from "@/lib/chat/composer-skin"
 import { useFittedToolbar } from "./use-fitted-fold-tier"
 import { ComposerPresetChip } from "./preset-chip"
+import { ThreadEngineModeControl, useThreadEngineMode } from "./thread-engine-mode-control"
 import { ComposerCredentialBadge } from "./credential-badge"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
 import { useComposerSessionId } from "./composer-session-context"
@@ -164,6 +165,7 @@ function GenericBottomToolbar({
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const runtimeRef = useRuntimeRefForSession(session?.id)
+  const engineMode = useThreadEngineMode(session, runtimeRef)
   // Live, not derived from the `session` prop: binding a Squad has to change
   // this row in the same tick the chip changes, and the prop's freshness is
   // the caller's business.
@@ -218,6 +220,7 @@ function GenericBottomToolbar({
     JSON.stringify(runtimeRef),
     executor.squadId ?? "",
     bestOfN?.value ?? "",
+    engineMode ?? "",
   ].join("|")
   const { tier, exhausted } = useFittedToolbar(rootRef, toolbarWidth, foldSignature)
   // Past the last rung the in-box row changes arrangement instead of crushing
@@ -501,6 +504,21 @@ function GenericBottomToolbar({
     <ComposerPresetChip session={session} disabled={isStreaming} className={TOOLBAR_CHIP} />
   ) : null
 
+  // How the thread runs its official engine (ADR-0268 §2): an occasional
+  // choice, so it lives in the More menu only, which it keeps available at
+  // every width as best-of-N does. Absent on a lane without engine modes.
+  const engineModeControl =
+    session && engineMode ? (
+      <ThreadEngineModeControl
+        sessionId={session.id}
+        mode={engineMode}
+        disabled={isStreaming}
+        triggerClassName={cn(TOOLBAR_CHIP, "w-auto")}
+      />
+    ) : null
+  /** Whether the row needs "⋯" even where every session control fits inline. */
+  const moreOffered = sessionFolded || !!bestOfN || !!engineModeControl
+
   // Ambient session status that used to crowd the header: what this session
   // has cost, and the one credential state that would stop the next send. The
   // badge's short form is the tier's doing, not a media query — the viewport
@@ -576,6 +594,7 @@ function GenericBottomToolbar({
       {bestOfNMenuRow}
       {fusionFolded && menuRow(t("moreMenu.routing"), fusionChip(true))}
       {modeFolded && menuRow(t("moreMenu.mode"), modeChip(true))}
+      {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
       {sessionFolded && menuRow(t("moreMenu.preset"), presetControl)}
       {sessionFolded && menuRow(t("moreMenu.sandbox"), sandboxIndicator)}
       {costFolded && !ambientOnRail && menuRow(t("moreMenu.cost"), costBadge(false))}
@@ -608,6 +627,7 @@ function GenericBottomToolbar({
         {menuRow(t("moreMenu.permission"), permissionChip(true))}
         {menuRow(t("moreMenu.mode"), modeChip(true))}
         {menuRow(t("moreMenu.runtime"), runtimeChip(false))}
+        {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
         {menuRow(t("moreMenu.preset"), presetControl)}
         {menuRow(t("moreMenu.sandbox"), sandboxIndicator)}
         {menuRow(t("moreMenu.cost"), costBadge(false))}
@@ -694,7 +714,7 @@ function GenericBottomToolbar({
           {credentialBadge(glyphChips)}
           {contextChip(ringOnly)}
           {!sessionFolded && sandboxIndicator}
-          {(sessionFolded || bestOfN) && overflowMenu(false)}
+          {moreOffered && overflowMenu(false)}
         </div>
       </div>
     )
@@ -769,7 +789,7 @@ function GenericBottomToolbar({
         {!ambientOnRail && credentialBadge(glyphChips)}
         {!ambientOnRail && contextChip(ringOnly)}
         {!sessionFolded && sandboxIndicator}
-        {(sessionFolded || bestOfN) && overflowMenu(ambientOnRail)}
+        {moreOffered && overflowMenu(ambientOnRail)}
       </div>
     </div>
   )

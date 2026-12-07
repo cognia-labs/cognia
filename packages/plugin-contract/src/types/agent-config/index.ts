@@ -529,6 +529,17 @@ export type SendOptions = {
   /** Which on-disk settings the SDK loads — subset of "user" | "project" | "local". */
   settingSources?: AgentSettingSource[]
   /**
+   * How this Claude Code turn runs (ADR-0268 §2). `enhanced`: the
+   * `claude_code` preset prompt with Cognia's prompt appended, the trusted
+   * project's settings loaded natively, and none of Cognia's tools that
+   * duplicate native ones. `pure`: the preset alone, no Cognia tools, and the
+   * user's settings loaded too. Absent: the custom prompt Cognia assembles,
+   * with no native settings (support, workflow-editor and team sessions, side
+   * chats, dispatched subagents). The sidecar admits project and local
+   * settings only for a trusted cwd.
+   */
+  engineMode?: import("./agent-modes").EngineMode
+  /**
    * Per-send control over telemetry in the Claude Code SUBPROCESS. Whether any
    * telemetry happens at all is decided by the sidecar's own OTLP endpoint —
    * this only narrows or widens what the child does once that is configured.
@@ -2899,6 +2910,14 @@ export interface ChatSession {
    * composition.
    */
   composition?: import("./agent-composition").AgentCompositionSelectionV1
+  /**
+   * How the thread runs an official engine (ADR-0268 §2): `enhanced` or
+   * `pure`. Absent: the engine's default (Claude Code's runtime preferences, a
+   * Codex configuration's options). Travels to a paired Host with the engine
+   * pick (`session.runtime`); read and written through
+   * `lib/agent/session-runtime-choice.ts`.
+   */
+  engineMode?: import("./agent-modes").EngineMode
   /** Original Host identities captured before delivery admission; no transport credentials. */
   deliverySourceHosts?: Array<{
     kind: "local" | "remote"

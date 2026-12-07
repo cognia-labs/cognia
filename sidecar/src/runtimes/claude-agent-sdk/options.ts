@@ -22,7 +22,7 @@ import type { SendOptions } from "../../shared/wire/inbound.ts"
 
 import { buildSubprocessEnv } from "./subprocess-env.ts"
 
-import { foldSystemPrompt, thinkingFromBudget } from "./system-prompt.ts"
+import { sendSystemPrompt, thinkingFromBudget } from "./system-prompt.ts"
 import { createAnthropicCanUseTool } from "../../policy/permission/sdk-can-use-tool.ts"
 import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../../policy/tool-catalog/names.ts"
 import { restorePluginToolName } from "../../policy/tool-catalog/plugin-aliases.ts"
@@ -45,7 +45,10 @@ import {
   applyClaudeAgentSdkOptions,
   resolveClaudeRuntimeExtensions,
   buildSdkInteractionCallbacks,
+  engineModeSettingSources,
   intersectTrustedWorkspaceRoots,
+  hooksWithoutNativeLayers,
+  nativeSettingSources,
 } from "./sdk-options.ts"
 import { sessionStoreFromSendOptions } from "./session-store.ts"
 import { createWorkerToolAdmission, FenceDeniedError } from "../../policy/fence/admission.ts"
@@ -373,6 +376,19 @@ export function buildAnthropicOptions({
     }
     return decision.updatedInput ?? input
   })
+  // The settings layers Claude Code loads itself this turn (ADR-0268 §2),
+  // settled before the hooks below: the Host's hooks from those layers are
+  // left to the CLI, so none runs twice.
+  const nativeSettingWarnings: string[] = []
+  const engineLayers = sendOptions.inheritedRunAuthority?.skills?.only
+    ? []
+    : engineModeSettingSources(
+        sendOptions.engineMode,
+        sendOptions.settingSources,
+        { cwd: sendOptions.cwd, trustedRoots: sendOptions.trustedWorkspaceRoots ?? [] },
+        nativeSettingWarnings
+      )
+  const nativeLayers = nativeSettingSources(sendOptions, engineLayers)
   let options: Options & Record<string, unknown> = {
     cwd: sendOptions.cwd,
     model:
@@ -383,13 +399,10 @@ export function buildAnthropicOptions({
     fallbackModel: sdkFallbackModel,
     // SDK 0.3.x dropped the top-level `appendSystemPrompt` from the public
     // `Options` type. Fold the stable base + dynamic appended sections into the
-    // typed `systemPrompt: string | string[]` form (array = separate system
-    // blocks, stable→dynamic order) — no reliance on the untyped runtime field.
-    systemPrompt: foldSystemPrompt(
-      sendOptions.systemPrompt,
-      sendOptions.appendSystemPrompt,
-      sendOptions.dynamicSystemPrompt
-    ),
+    // typed `systemPrompt` form (array = separate system blocks, stable→dynamic
+    // order), or onto the `claude_code` preset for a turn in an engine mode —
+    // no reliance on the untyped runtime field.
+    systemPrompt: sendSystemPrompt(sendOptions),
     allowedTools: modelAllowedTools,
     disallowedTools: disallowed.size > 0 ? [...disallowed] : sendOptions.disallowedTools,
     additionalDirectories: sendOptions.additionalDirectories,
@@ -467,7 +480,7 @@ export function buildAnthropicOptions({
             },
           })
         : undefined,
-      buildAgentHooks(sendOptions.hooks, {
+      buildAgentHooks(hooksWithoutNativeLayers(sendOptions.hooks, nativeLayers), {
         emit: (frame) => emit({ ...frame }),
         emitAudit: (frame) => emit({ ...frame }),
         log,
@@ -545,6 +558,7 @@ export function buildAnthropicOptions({
     ]),
     cwd: sendOptions.cwd,
     activeWorkspaceRoots: [sendOptions.cwd, ...(sendOptions.additionalDirectories ?? [])],
+    engineSettingSources: engineLayers,
   })
   if (!withholdNativeContent && sendOptions.runtimeExtensions?.length) {
     const plugins = new Map((options.plugins ?? []).map((plugin) => [plugin.path, plugin]))
@@ -552,18 +566,14 @@ export function buildAnthropicOptions({
       plugins.set(plugin.path, plugin)
     options.plugins = [...plugins.values()]
   }
-  options.systemPrompt = foldSystemPrompt(
-    sendOptions.claudeAgentSdk?.systemPrompt ?? sendOptions.systemPrompt,
-    sendOptions.appendSystemPrompt,
-    sendOptions.dynamicSystemPrompt
-  )
+  options.systemPrompt = sendSystemPrompt(sendOptions)
   Object.assign(
     options,
     buildSdkInteractionCallbacks(sendOptions.claudeAgentSdk, (toolName, input, ctx) =>
       hostCanUseTool(toolName, input, ctx)
     )
   )
-  for (const warning of sdkOverlay.warnings) {
+  for (const warning of [...nativeSettingWarnings, ...sdkOverlay.warnings]) {
     // Surfaced, not swallowed: every one of these is a setting that did not take
     // effect, and the caller cannot tell that from behaviour alone.
     log("warn", `[claudeAgentSdk] ${warning}`)

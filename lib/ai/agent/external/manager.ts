@@ -118,6 +118,7 @@ import {
   createConfiguredProtocolAdapter,
   prepareExternalAgentConnection,
   prepareExternalAgentTaskConfig,
+  threadSystemPromptFor,
 } from "./integrations/register"
 export {
   registerBuiltinProtocolAdapters,
@@ -4053,9 +4054,15 @@ export class ExternalAgentManager {
         ? metadataPayload
         : undefined
 
+    // A thread turn's prompt is Cognia's, which an official engine replaces
+    // by its mode (ADR-0268 §2); any other run's prompt is its task.
+    const systemPrompt = options?.threadTurn
+      ? threadSystemPromptFor(instance.config, options.systemPrompt, options.threadTurn.engineMode)
+      : options?.systemPrompt
+
     return {
       cwd: cwdCandidate,
-      systemPrompt: options?.systemPrompt,
+      systemPrompt,
       context: options?.context as Record<string, unknown> | undefined,
       instructionEnvelope: options?.instructionEnvelope,
       permissionMode: this.resolveEffectivePermissionMode(instance, options?.permissionMode),

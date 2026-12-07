@@ -180,6 +180,7 @@ import {
   type SessionCreateOptions,
 } from "./protocol-adapter"
 import { AiderCliClientAdapter } from "@cognia/agent-aider/cli-client"
+import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 import { PiRpcClientAdapter } from "@cognia/agent-pi/rpc-client"
 import { AcpClientAdapter } from "@cognia/agent-acp/client"
 import { MiniMaxAcpAdapter } from "@cognia/agent-acp/minimax-adapter"
@@ -1205,6 +1206,52 @@ describe("Codex process writable scopes", () => {
     expect(connects.mock.calls[0][0].codexOptions?.writableRoots).toEqual(["/projects/shared"])
     expect(currentMock.lastSessionOptions?.metadata).toMatchObject({
       codexOptions: { writableRoots: ["/projects/shared"] },
+    })
+  })
+
+  describe("a thread turn's prompt on Codex (ADR-0268 §2)", () => {
+    const threadPrompt = "## Project instructions\n\nUse pnpm."
+    async function launch(
+      options: Parameters<ExternalAgentManager["executeStreaming"]>[2],
+      engineMode?: "enhanced" | "pure"
+    ) {
+      const manager = freshManager()
+      protocolAdapterRegistry.register("codex-app-server", () => currentMock as never)
+      await manager.addAgent(
+        buildBaseConfig({
+          protocol: "codex-app-server",
+          ...(engineMode ? { codexOptions: { engineMode } } : {}),
+        }),
+        { connect: false }
+      )
+      for await (const _event of manager.executeStreaming("agent-1", "go", options)) {
+        /* drain */
+      }
+      return currentMock.lastSessionOptions?.systemPrompt
+    }
+
+    it("sends the app note in place of an enhanced thread's prompt", async () => {
+      await expect(launch({ systemPrompt: threadPrompt, threadTurn: {} })).resolves.toBe(
+        CODEX_THREAD_APP_NOTE
+      )
+    })
+
+    it("sends no prompt for a thread that picks pure", async () => {
+      await expect(
+        launch({ systemPrompt: threadPrompt, threadTurn: { engineMode: "pure" } }, "enhanced")
+      ).resolves.toBeUndefined()
+    })
+
+    it("sends no prompt for a thread on a configuration that defaults to pure", async () => {
+      await expect(
+        launch({ systemPrompt: threadPrompt, threadTurn: {} }, "pure")
+      ).resolves.toBeUndefined()
+    })
+
+    it("passes any other run's prompt through untouched", async () => {
+      await expect(launch({ systemPrompt: "Write a commit message." }, "pure")).resolves.toBe(
+        "Write a commit message."
+      )
     })
   })
 

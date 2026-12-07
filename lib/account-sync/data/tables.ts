@@ -167,6 +167,9 @@ const SESSION_FIELDS = {
   // else. Paired clients see both through companion sync of the Host's row.
   runtimeRef: "local",
   composition: "local",
+  // How an official engine runs (ADR-0268 §2) names no process: the thread
+  // keeps it on whichever device runs its Claude Code or Codex.
+  engineMode: "sync",
   externalAgentModels: "local",
   // Delivery authority is tied to the original local Host configuration.
   deliverySourceHosts: "local",

@@ -435,6 +435,27 @@ describe("create", () => {
     })
   })
 
+  it("takes a Codex engine mode and refuses one that is not a mode (ADR-0268 §2)", async () => {
+    await api().create({
+      name: "Pure Codex",
+      protocol: "codex-app-server",
+      process: { command: "codex", args: ["app-server"] },
+      codexOptions: { engineMode: "pure" },
+    })
+    const input = mockService.createConfig.mock.calls[0][0] as CreateExternalAgentInput
+    expect(input.codexOptions).toMatchObject({ engineMode: "pure" })
+    const error = await refusal(
+      api().create({
+        name: "X",
+        protocol: "codex-app-server",
+        process: { command: "codex", args: ["app-server"] },
+        codexOptions: { engineMode: "bare" as never },
+      })
+    )
+    expect(error.code).toBe("invalid_input")
+    expect(error.message).toContain("codexOptions.engineMode")
+  })
+
   it("refuses unknown fields, unsupported protocols and incomplete configs", async () => {
     expect(
       (

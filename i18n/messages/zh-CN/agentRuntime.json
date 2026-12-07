@@ -12,5 +12,10 @@
   "tooltip": "本会话的引擎：Claude Code、Cognia 自己的循环，或某个外部代理",
   "noMatches": "没有匹配的运行时。",
   "searchPlaceholder": "筛选运行时",
-  "claudeCode": "Claude Code"
+  "claudeCode": "Claude Code",
+  "engineMode": {
+    "label": "模式",
+    "enhanced": "增强",
+    "pure": "纯净"
+  }
 }

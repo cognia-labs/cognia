@@ -37,6 +37,13 @@ export interface DiscoverInput {
   globalPath?: string
   config: ResolvedInstructionsConfig
   fs: InstructionFs
+  /**
+   * The instruction file the engine reads itself (Claude Code's `CLAUDE.md`
+   * when it loads the project natively, ADR-0268 §2). An ancestor directory
+   * holding it is the engine's, imports included, and contributes nothing
+   * here, so no file is sent twice.
+   */
+  nativeFileName?: string
 }
 
 /** The most specific root that contains `cwd`, else undefined. */
@@ -143,12 +150,17 @@ export async function discoverInstructionPaths(input: DiscoverInput): Promise<Di
     }
   }
 
-  // 2. Ancestor instruction files.
+  // 2. Ancestor instruction files, minus the directories the engine reads.
   if (cwd) {
     const root = boundaryRoot(cwd, roots)
     const chain = ancestorChain(cwd, root) // nearest-first
+    const native = input.nativeFileName
+    const engineReads = async (dir: string) =>
+      native ? Boolean(await pickInDir(dir, [native], fs)) : false
     if (config.mode === "nearest") {
       for (const dir of chain) {
+        // The nearest instructions are the engine's own file.
+        if (await engineReads(dir)) break
         const hit = await pickInDir(dir, config.fileNames, fs)
         if (hit) {
           push(hit, "project", root)
@@ -158,6 +170,7 @@ export async function discoverInstructionPaths(input: DiscoverInput): Promise<Di
     } else {
       // layered: root→cwd so the nearest dir is rendered last (highest recency).
       for (const dir of [...chain].reverse()) {
+        if (await engineReads(dir)) continue
         const hit = await pickInDir(dir, config.fileNames, fs)
         if (hit) push(hit, "project", root)
       }

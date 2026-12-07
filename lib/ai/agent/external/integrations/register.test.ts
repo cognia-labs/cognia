@@ -1,5 +1,10 @@
 import { ProtocolAdapterRegistry } from "../protocol-adapter"
-import { prepareExternalAgentConnection, registerBuiltinProtocolAdapters } from "./register"
+import {
+  prepareExternalAgentConnection,
+  registerBuiltinProtocolAdapters,
+  threadSystemPromptFor,
+} from "./register"
+import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 import { buildDshChannelManifest } from "@cognia/agent-dsh/install"
 import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
 import { dshManagedLaunchHost } from "./dsh"
@@ -88,5 +93,28 @@ it("pins which built-in runtimes report a turn's usage to a run budget (ADR-0243
     "continue-cli": "none",
     "rovo-http": "none",
     "codebuff-sdk": "none",
+  })
+})
+
+describe("threadSystemPromptFor (ADR-0268 §2)", () => {
+  const prompt = "## Project instructions\n\nUse pnpm."
+
+  it("lets a Codex configuration replace the thread prompt by its mode", () => {
+    expect(threadSystemPromptFor({ protocol: "codex-app-server" }, prompt, undefined)).toBe(
+      CODEX_THREAD_APP_NOTE
+    )
+    expect(
+      threadSystemPromptFor(
+        { protocol: "codex-siwc-app-server", codexOptions: { engineMode: "pure" } },
+        prompt,
+        undefined
+      )
+    ).toBeUndefined()
+    expect(threadSystemPromptFor({ protocol: "codex-app-server" }, prompt, "pure")).toBeUndefined()
+  })
+
+  it("leaves the thread prompt to every integration without a say", () => {
+    expect(threadSystemPromptFor({ protocol: "acp" }, prompt, "pure")).toBe(prompt)
+    expect(threadSystemPromptFor({ protocol: "a2a" }, prompt, undefined)).toBe(prompt)
   })
 })

@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { EngineModeSelect } from "@/components/agent/mode/engine-mode-select"
+import { DEFAULT_ENGINE_MODE } from "@cognia/agent-contracts/engine-mode"
 import { saveSettings } from "@/lib/db/settings"
 import { useSettingsStore } from "@/stores/settings"
 
@@ -45,8 +47,9 @@ function validDuration(value: number | undefined): value is number {
   )
 }
 
-// SDK-specific capabilities and invocation lifetime are separate from the
-// built-in tool OS sandbox controlled by SandboxEnableCard.
+// The engine's run mode (ADR-0268 §2), SDK-specific capabilities and
+// invocation lifetime; separate from the built-in tool OS sandbox controlled by
+// SandboxEnableCard.
 export function ClaudeCodeRuntimeCard() {
   const t = useTranslations("settings.sandbox.claudeCodeRuntime")
   const settings = useSettingsStore((state) => state.settings)
@@ -119,6 +122,22 @@ export function ClaudeCodeRuntimeCard() {
       <CardContent>
         <FieldGroup aria-busy={saving}>
           {saveError && <FieldError>{t("saveError")}</FieldError>}
+          <Field>
+            <FieldLabel htmlFor={`${id}-engine-mode`}>{t("engineMode.label")}</FieldLabel>
+            <EngineModeSelect
+              id={`${id}-engine-mode`}
+              describedBy={`${id}-engine-mode-description`}
+              value={stored.engineMode ?? DEFAULT_ENGINE_MODE}
+              disabled={saving}
+              triggerClassName="w-48"
+              onValueChange={(engineMode) => {
+                void saveRuntime({ engineMode })
+              }}
+            />
+            <FieldDescription id={`${id}-engine-mode-description`}>
+              {t("engineMode.description")}
+            </FieldDescription>
+          </Field>
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor={`${id}-namespaces`}>{t("namespaces.label")}</FieldLabel>

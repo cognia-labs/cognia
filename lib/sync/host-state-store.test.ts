@@ -1490,6 +1490,23 @@ describe("HostState durable store", () => {
       composition: { presetId: "minimal" },
       updatedAt: 901,
     })
+
+    // An engine-mode pick (ADR-0268 §2) moves the mode alone.
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "action-3",
+        clientSeq: 3,
+        baseRevision: undefined,
+        action: { kind: "session.runtime", engineMode: "pure" },
+      }),
+      now: 902,
+    })
+    expect(await getDb().sessions.get("session-1")).toMatchObject({
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      composition: { presetId: "minimal" },
+      engineMode: "pure",
+      updatedAt: 902,
+    })
   })
 
   describe("session.workspace", () => {

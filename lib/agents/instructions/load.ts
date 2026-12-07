@@ -50,6 +50,11 @@ export interface LoadInstructionsInput {
   homeDir?: string | null
   /** Injectable clock for the cache TTL (tests). */
   now?: () => number
+  /**
+   * The instruction file the engine reads itself in each ancestor directory
+   * (see `DiscoverInput.nativeFileName`).
+   */
+  nativeFileName?: string
 }
 
 const EMPTY: ResolvedInstructions = { section: "", files: [], markdownAgentFiles: [], warnings: [] }
@@ -186,6 +191,7 @@ async function discoverWithHome(
     globalPath,
     config,
     fs,
+    ...(input.nativeFileName ? { nativeFileName: input.nativeFileName } : {}),
   })
 }
 
@@ -240,7 +246,12 @@ export async function loadProjectInstructions(
       : EMPTY
   const now = input.now ?? Date.now
 
-  const key = JSON.stringify({ cwd: input.cwd ?? null, roots: input.roots, config })
+  const key = JSON.stringify({
+    cwd: input.cwd ?? null,
+    roots: input.roots,
+    config,
+    nativeFileName: input.nativeFileName ?? null,
+  })
   const hit = cache.get(key)
   if (hit && now() - hit.at < CACHE_TTL_MS) return hit.value
 

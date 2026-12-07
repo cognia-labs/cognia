@@ -4,6 +4,7 @@ import { NextIntlClientProvider } from "next-intl"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 import sandboxMessages from "@/i18n/messages/en/settings/sandbox.json"
+import agentRuntimeMessages from "@/i18n/messages/en/agentRuntime.json"
 
 jest.mock("@/lib/db/settings", () => ({ saveSettings: jest.fn() }))
 jest.mock("@/stores/settings", () => {
@@ -37,7 +38,10 @@ function renderCard(runtime?: Record<string, unknown>) {
   }
   useSettingsStore.setState({ settings: persistedSettings })
   return render(
-    <NextIntlClientProvider locale="en" messages={{ settings: { sandbox: sandboxMessages } }}>
+    <NextIntlClientProvider
+      locale="en"
+      messages={{ settings: { sandbox: sandboxMessages }, agentRuntime: agentRuntimeMessages }}
+    >
       <ClaudeCodeRuntimeCard />
     </NextIntlClientProvider>
   )
@@ -305,5 +309,30 @@ describe("ClaudeCodeRuntimeCard", () => {
     fireEvent.blur(screen.getByRole("spinbutton", { name: "Maximum invocation time (minutes)" }))
     expect(mockSave).not.toHaveBeenCalled()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+})
+
+describe("default engine mode (ADR-0268 §2)", () => {
+  it("shows enhanced until one is saved, and saves a pick with the other preferences", async () => {
+    const user = userEvent.setup()
+    renderCard({ allowNestedUserNamespaces: true })
+    const select = screen.getByRole("combobox", { name: "Mode" })
+    expect(select).toHaveTextContent("Enhanced")
+    expect(select).toHaveAccessibleDescription(
+      sandboxMessages.claudeCodeRuntime.engineMode.description
+    )
+    await user.click(select)
+    await user.click(screen.getByRole("option", { name: "Pure" }))
+    await waitFor(() =>
+      expect(persistedSettings.claudeCodeRuntime).toEqual({
+        allowNestedUserNamespaces: true,
+        engineMode: "pure",
+      })
+    )
+  })
+
+  it("shows the saved mode", () => {
+    renderCard({ engineMode: "pure" })
+    expect(screen.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Pure")
   })
 })

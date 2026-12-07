@@ -12,5 +12,10 @@
   "tooltip": "Engine for this conversation: Claude Code, Cognia's own loop or an external agent",
   "noMatches": "No runtime matches that.",
   "searchPlaceholder": "Filter runtimes",
-  "claudeCode": "Claude Code"
+  "claudeCode": "Claude Code",
+  "engineMode": {
+    "label": "Mode",
+    "enhanced": "Enhanced",
+    "pure": "Pure"
+  }
 }

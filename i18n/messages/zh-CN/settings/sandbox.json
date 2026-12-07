@@ -10,7 +10,11 @@
   },
   "claudeCodeRuntime": {
     "title": "Claude Code 运行时",
-    "description": "配置 Claude Agent SDK 运行时的沙盒能力和有时限的无人值守重试。",
+    "description": "配置 Claude Agent SDK 运行时的运行模式、沙盒能力和有时限的无人值守重试。",
+    "engineMode": {
+      "label": "聊天线程的默认模式",
+      "description": "增强：Claude Code 使用自己的系统提示词并追加 Cognia 的上下文，在受信任的项目里原生加载 CLAUDE.md、技能和子 agent，不再提供 Claude Code 已有的 Cognia 工具。纯净：不添加任何 Cognia 内容，同时加载你的 ~/.claude 设置，行为与 CLI 一致。每个线程可以在输入框的「更多」菜单里单独选择模式。"
+    },
     "namespaces": {
       "label": "请求嵌套 User Namespace",
       "description": "默认关闭。适用于 Linux 和 WSL2 主机，也包括远程主机。为 Chromium 等工具请求此能力；Cognia 仍会在每次运行前要求显式批准。",

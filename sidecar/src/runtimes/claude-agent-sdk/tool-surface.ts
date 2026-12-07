@@ -8,7 +8,9 @@ import type { SurfaceContext } from "./runtime-types.ts"
 import { buildCogniaToolsServer } from "../../tools/adapters/sdk-mcp.ts"
 import {
   BUILTIN_SERVER_NAME,
+  TOOL_NAMES_BY_CATEGORY,
   namesForDisabledCategories,
+  namespacedName,
 } from "../../policy/tool-catalog/catalog.ts"
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
 import { SERVER_NAME as A2UI_SERVER_NAME } from "../../tools/a2ui/tools.ts"
@@ -28,6 +30,17 @@ import { toolPermissionDecision } from "../../policy/permission/ladder.ts"
 import { passesToolLists } from "../../tools/adapters/allow-list.ts"
 import type { ToolPresentationOptions } from "../../tools/middleware/presentation.ts"
 import { createVerificationBudget } from "../../shared/verification-budget.ts"
+
+/**
+ * Cognia tools enhanced Claude Code leaves out (ADR-0268 §2): its native
+ * Bash, Grep and Glob already do what they do, and a second tool for the same
+ * job only splits the model's choice.
+ */
+export const NATIVE_DUPLICATE_TOOL_NAMES: readonly string[] = Object.freeze([
+  ...(TOOL_NAMES_BY_CATEGORY.git ?? []),
+  "file_search",
+  "content_search",
+])
 
 const nativeToolNames = new Set<string>(BUILTIN_TOOL_NAMES)
 const nativeToolAliases = new Map(
@@ -128,6 +141,11 @@ export function buildToolSurface({
 
   // Built-in cognia-tools MCP server (category-toggled).
   const builtinEnabled = sendOptions.builtinTools
+  // Pure Claude Code carries none of Cognia's tools; enhanced leaves out the
+  // ones its native tools duplicate (ADR-0268 §2).
+  const pure = sendOptions.engineMode === "pure"
+  const nativeDuplicates =
+    sendOptions.engineMode === "enhanced" ? NATIVE_DUPLICATE_TOOL_NAMES.map(namespacedName) : []
 
   const { lsp, codeGraph } = toolSession
   const { lspEnabled, lspResolver } = lsp
@@ -136,7 +154,7 @@ export function buildToolSurface({
   // Until then the broker fails closed rather than dispatching ungated calls.
   let nestedToolAuthorizer: ToolPresentationOptions["authorizeTool"]
   const allowed = sendOptions.allowedTools?.length ? new Set(sendOptions.allowedTools) : null
-  const denied = new Set(sendOptions.disallowedTools ?? [])
+  const denied = new Set([...(sendOptions.disallowedTools ?? []), ...nativeDuplicates])
   const bashVisible = () => passesToolLists("bash", BUILTIN_SERVER_NAME, allowed, denied)
   let verificationBudget: ReturnType<typeof createVerificationBudget> | undefined
   if (sendOptions.verificationBudget && bashVisible()) {
@@ -144,55 +162,58 @@ export function buildToolSurface({
     verificationBudget.reset(sendOptions.verificationBudget)
   }
 
-  const builtinServer = buildCogniaToolsServer({
-    ...(verificationBudget
-      ? {
-          verificationBudget,
-          authorizeVerificationCommand: async (input: unknown, signal?: AbortSignal) => {
-            if (!bashVisible()) throw new Error("Bash is not allowed in this tool surface")
-            if (!nestedToolAuthorizer) {
-              throw new Error("Nested tool authorization unavailable: bash")
+  const builtinServer = pure
+    ? undefined
+    : buildCogniaToolsServer({
+        ...(verificationBudget
+          ? {
+              verificationBudget,
+              authorizeVerificationCommand: async (input: unknown, signal?: AbortSignal) => {
+                if (!bashVisible()) throw new Error("Bash is not allowed in this tool surface")
+                if (!nestedToolAuthorizer) {
+                  throw new Error("Nested tool authorization unavailable: bash")
+                }
+                return nestedToolAuthorizer(`mcp__${BUILTIN_SERVER_NAME}__bash`, input, { signal })
+              },
             }
-            return nestedToolAuthorizer(`mcp__${BUILTIN_SERVER_NAME}__bash`, input, { signal })
-          },
-        }
-      : {}),
-    enabled: builtinEnabled,
-    contentSafety: sendOptions.contentSafety,
-    builtinProcessSandbox: sendOptions.builtinProcessSandbox,
-    alwaysLoad: serverAlwaysLoad(BUILTIN_SERVER_NAME),
-    alwaysLoadTools: alwaysLoadToolNames,
-    ...toolSession.toolContext(),
-    isToolAllowed: (name) => passesToolLists(name, BUILTIN_SERVER_NAME, allowed, denied),
-    isToolDenied: (name) => !passesToolLists(name, BUILTIN_SERVER_NAME, null, denied),
-    emit: (frame) => emit(frame),
-    authorizeTool: async (name, input, extra, validateInput) => {
-      if (!nestedToolAuthorizer) throw new Error(`Nested tool authorization unavailable: ${name}`)
-      return nestedToolAuthorizer(name, input, extra, validateInput)
-    },
-    cwd: sendOptions.cwd,
-    dispatchPath: "anthropic",
-    model: sendOptions.model,
-    provider: sendOptions.provider ?? "anthropic",
-    // ADR-0117: the frozen composition decides which tool surface the model
-    // sees. Read from the send spec rather than re-derived here, so renderer
-    // and sidecar cannot disagree about what this turn is.
-    toolPresentation: sendOptions.execution?.composition?.toolPresentation,
-    // ADR-0045 plan authoring (`create_plan` / `update_plan`). On unless the
-    // user turned it off (`planSettings.agentAuthoring: false`).
-    planTools: sendOptions.planTools !== false,
-    // Per-tool deadline for read-only built-ins on this channel too (parity with
-    // the ai-sdk bridge). `undefined` ⇒ buildCogniaToolsServer's 120s default;
-    // `0` disables.
-    toolExecutionTimeoutMs: sendOptions.toolExecutionTimeoutMs,
-    // Cap oversized built-in tool-result bodies (parity with the ai-sdk
-    // compaction cap). Undefined ⇒ no cap. See src/tools/middleware/result-cap.ts.
-    maxToolResultTokens: sendOptions.compaction?.maxToolResultTokens,
-  })
+          : {}),
+        enabled: builtinEnabled,
+        contentSafety: sendOptions.contentSafety,
+        builtinProcessSandbox: sendOptions.builtinProcessSandbox,
+        alwaysLoad: serverAlwaysLoad(BUILTIN_SERVER_NAME),
+        alwaysLoadTools: alwaysLoadToolNames,
+        ...toolSession.toolContext(),
+        isToolAllowed: (name) => passesToolLists(name, BUILTIN_SERVER_NAME, allowed, denied),
+        isToolDenied: (name) => !passesToolLists(name, BUILTIN_SERVER_NAME, null, denied),
+        emit: (frame) => emit(frame),
+        authorizeTool: async (name, input, extra, validateInput) => {
+          if (!nestedToolAuthorizer)
+            throw new Error(`Nested tool authorization unavailable: ${name}`)
+          return nestedToolAuthorizer(name, input, extra, validateInput)
+        },
+        cwd: sendOptions.cwd,
+        dispatchPath: "anthropic",
+        model: sendOptions.model,
+        provider: sendOptions.provider ?? "anthropic",
+        // ADR-0117: the frozen composition decides which tool surface the model
+        // sees. Read from the send spec rather than re-derived here, so renderer
+        // and sidecar cannot disagree about what this turn is.
+        toolPresentation: sendOptions.execution?.composition?.toolPresentation,
+        // ADR-0045 plan authoring (`create_plan` / `update_plan`). On unless the
+        // user turned it off (`planSettings.agentAuthoring: false`).
+        planTools: sendOptions.planTools !== false,
+        // Per-tool deadline for read-only built-ins on this channel too (parity with
+        // the ai-sdk bridge). `undefined` ⇒ buildCogniaToolsServer's 120s default;
+        // `0` disables.
+        toolExecutionTimeoutMs: sendOptions.toolExecutionTimeoutMs,
+        // Cap oversized built-in tool-result bodies (parity with the ai-sdk
+        // compaction cap). Undefined ⇒ no cap. See src/tools/middleware/result-cap.ts.
+        maxToolResultTokens: sendOptions.compaction?.maxToolResultTokens,
+      })
   // Stamp `alwaysLoad` onto user-configured MCP servers per the tool-search
   // policy (the map is keyed by server name, matching alwaysLoadServers).
   const baseUserServers = guardAnthropicRemoteMcpServers(
-    stampUserServersAlwaysLoad(sendOptions.mcpServers, serverAlwaysLoad) as Parameters<
+    stampUserServersAlwaysLoad(pure ? {} : sendOptions.mcpServers, serverAlwaysLoad) as Parameters<
       typeof guardAnthropicRemoteMcpServers
     >[0],
     {
@@ -212,23 +233,28 @@ export function buildToolSurface({
       : { ...baseUserServers, [BUILTIN_SERVER_NAME]: builtinServer }
     : { ...baseUserServers }
 
-  // A2UI bridge: always-on in-process MCP server. Interactive surfaces must
-  // never be deferred behind tool search, so this server is always-load
-  // regardless of the runtime policy (the builder defaults alwaysLoad=true).
-  const a2uiServer = buildA2UIBridgeServer({
-    sessionId,
-    emit: (payload) => emit(payload as Record<string, unknown>),
-    alwaysLoad: true,
-  })
-  const withA2UI = Object.prototype.hasOwnProperty.call(withBuiltins, A2UI_SERVER_NAME)
-    ? (() => {
-        log(
-          "warn",
-          `user-defined mcp server '${A2UI_SERVER_NAME}' shadows built-in a2ui-bridge — keeping user's`
-        )
-        return withBuiltins
-      })()
-    : { ...withBuiltins, [A2UI_SERVER_NAME]: a2uiServer }
+  // A2UI bridge: an in-process MCP server on every turn but a pure one.
+  // Interactive surfaces must never be deferred behind tool search, so this
+  // server is always-load regardless of the runtime policy (the builder
+  // defaults alwaysLoad=true).
+  const withA2UI = pure
+    ? withBuiltins
+    : Object.prototype.hasOwnProperty.call(withBuiltins, A2UI_SERVER_NAME)
+      ? (() => {
+          log(
+            "warn",
+            `user-defined mcp server '${A2UI_SERVER_NAME}' shadows built-in a2ui-bridge — keeping user's`
+          )
+          return withBuiltins
+        })()
+      : {
+          ...withBuiltins,
+          [A2UI_SERVER_NAME]: buildA2UIBridgeServer({
+            sessionId,
+            emit: (payload) => emit(payload as Record<string, unknown>),
+            alwaysLoad: true,
+          }),
+        }
 
   // Plugin tools bridge (M2). When the renderer passes a plugin tools
   // manifest, synthesize an in-process MCP server that proxies invocations
@@ -242,7 +268,7 @@ export function buildToolSurface({
   // the allow/deny lists below, `canUseTool`, and every streamed message.
   const personalEgressRelayTools = new Set<string>()
   const pluginToolNameAliases = new Map<string, string>()
-  if (Array.isArray(sendOptions.pluginTools) && sendOptions.pluginTools.length > 0) {
+  if (!pure && Array.isArray(sendOptions.pluginTools) && sendOptions.pluginTools.length > 0) {
     const pluginToolsServer = buildPluginToolsServer({
       personalEgressPolicy: sendOptions,
       ...anthropicPluginToolBridgeOptions({
@@ -333,6 +359,7 @@ export function buildToolSurface({
       sendOptions.disallowedTools ?? []
     )
   )
+  for (const name of nativeDuplicates) disallowed.add(name)
   if (builtinEnabled !== undefined) {
     // Pass the resolvers so an enabled-but-unresolvable `lsp` / `codeGraph`
     // category is denied rather than silently absent (registration guards on

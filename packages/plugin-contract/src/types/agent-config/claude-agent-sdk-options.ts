@@ -24,7 +24,7 @@
 //      from trusted managed host config, never from a renderer payload. They
 //      are deliberately absent from this type — absence is the enforcement.
 
-import type { AgentEffortLevel } from "./agent-modes"
+import type { AgentEffortLevel, EngineMode } from "./agent-modes"
 
 /** Only these Host-built SDK servers bypass registry-id MCP caps. */
 export function runAuthorityAllowsMcpServer(
@@ -101,6 +101,8 @@ export interface ClaudeCodeUnattendedRetry {
 export interface ClaudeCodeRuntimePreferences {
   allowNestedUserNamespaces?: boolean
   unattendedRetry?: Partial<ClaudeCodeUnattendedRetry> & { enabled?: boolean }
+  /** The mode chat threads run Claude Code in unless a thread picks its own (ADR-0268 §2). Absent: enhanced. */
+  engineMode?: EngineMode
 }
 
 /**

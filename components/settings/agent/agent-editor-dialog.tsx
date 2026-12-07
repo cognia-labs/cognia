@@ -32,6 +32,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
+import { EngineModeSelect } from "@/components/agent/mode/engine-mode-select"
+import { DEFAULT_ENGINE_MODE, type EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -198,6 +200,8 @@ interface AgentFormData {
   codexReasoningSummary: "" | "auto" | "concise" | "detailed" | "none"
   /** Newline-separated absolute folders registered as extra Codex skill roots */
   codexExtraSkillRoots: string
+  /** How chat threads run on this Codex configuration (ADR-0268 §2). */
+  codexEngineMode: EngineMode
   // OpenCode options (shown only for protocol === "opencode")
   opencodeAutoSpawn: boolean
   /** Empty string = let the server pick a free port (0) */
@@ -321,6 +325,7 @@ const DEFAULT_FORM_DATA: AgentFormData = {
   codexDefaultEffort: "",
   codexReasoningSummary: "",
   codexExtraSkillRoots: "",
+  codexEngineMode: DEFAULT_ENGINE_MODE,
   opencodeAutoSpawn: false,
   opencodePort: "",
   opencodeHostname: "",
@@ -713,6 +718,7 @@ export function AgentEditorDialog({
       codexDefaultEffort: agent.codexOptions?.defaultReasoningEffort ?? "",
       codexReasoningSummary: agent.codexOptions?.reasoningSummary ?? "",
       codexExtraSkillRoots: agent.codexOptions?.extraSkillRoots?.join("\n") ?? "",
+      codexEngineMode: agent.codexOptions?.engineMode ?? DEFAULT_ENGINE_MODE,
       ...opencodeFieldsFromMetadata(agent.metadata),
       piExtensionPolicy: piExtensionPolicyFromMetadata(agent.metadata),
       piPackages: piPackageRefsFromMetadata(agent.metadata),
@@ -993,6 +999,11 @@ export function AgentEditorDialog({
           : {}),
         ...(parseSkillRootLines(formData.codexExtraSkillRoots).length
           ? { extraSkillRoots: parseSkillRootLines(formData.codexExtraSkillRoots) }
+          : {}),
+        // Stored once picked, so a default config stays as it was written.
+        ...(formData.codexEngineMode !== DEFAULT_ENGINE_MODE ||
+        editingAgent?.codexOptions?.engineMode !== undefined
+          ? { engineMode: formData.codexEngineMode }
           : {}),
       }
     }
@@ -1998,6 +2009,21 @@ export function AgentEditorDialog({
             defaultOpen
             dataTestId="codex-options-section"
           >
+            <div className="grid gap-2">
+              <Label htmlFor={fid("codex-engine-mode")}>{t("codexEngineMode")}</Label>
+              <p
+                id={fid("codex-engine-mode-description")}
+                className="text-sm text-muted-foreground"
+              >
+                {t("codexEngineModeDescription")}
+              </p>
+              <EngineModeSelect
+                id={fid("codex-engine-mode")}
+                describedBy={fid("codex-engine-mode-description")}
+                value={formData.codexEngineMode}
+                onValueChange={(codexEngineMode) => setFormData({ ...formData, codexEngineMode })}
+              />
+            </div>
             <div className="grid gap-2">
               <Label htmlFor={fid("codex-sandbox-mode")}>{t("codexSandboxMode")}</Label>
               <p className="text-sm text-muted-foreground">{t("codexSandboxModeDesc")}</p>

@@ -13,6 +13,7 @@
 // Protocol Types
 // ============================================================================
 
+import type { EngineMode } from "./engine-mode"
 import type { ProtocolPermissionMode } from "./permission-lattice"
 import type {
   ExternalAgentCapabilityId,
@@ -2021,6 +2022,12 @@ export interface CodexAgentOptions {
    * `thread/start` / `thread/fork`). Requires Codex CLI ≥ 0.151.
    */
   threadSource?: string
+  /**
+   * The mode chat threads on this configuration run in unless a thread picks
+   * its own (ADR-0268 §2). Enhanced sends Codex a short note about the app
+   * in place of Cognia's thread prompt; pure sends nothing. Absent: enhanced.
+   */
+  engineMode?: EngineMode
 }
 
 // ============================================================================
@@ -3039,6 +3046,15 @@ export interface ExternalAgentExecutionOptions {
   reasoningEffort?: string
   /** System prompt override */
   systemPrompt?: string
+  /**
+   * The run is a chat thread's turn (ADR-0268 §2): `systemPrompt` is Cognia's
+   * thread prompt, which an official engine's integration replaces according
+   * to the engine mode (`AgentRuntimePolicy.threadSystemPrompt`). `engineMode`
+   * is the thread's own pick; absent, the configuration's default applies.
+   * Other runs (a commit message, a teammate's task) leave this out, and
+   * their prompt reaches the engine as given.
+   */
+  threadTurn?: { engineMode?: EngineMode }
   /** Permission mode override */
   permissionMode?: AcpPermissionMode
   /**

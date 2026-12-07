@@ -604,6 +604,29 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     expect(input.codexOptions).toEqual({ sandboxMode: "workspaceWrite", networkAccess: false })
   })
 
+  it("saves the default engine mode a Codex configuration's threads run in (ADR-0268 §2)", async () => {
+    const user = userEvent.setup()
+    render(<ExternalAgentSettings />)
+    await openAddPicker(user)
+    await act(async () => {
+      await user.click(screen.getByTestId("preset-pick-codex-app-server"))
+    })
+    await screen.findByTestId("codex-options-section")
+    const mode = screen.getByTestId("engine-mode-select")
+    expect(mode).toHaveTextContent(/enhanced/i)
+    await act(async () => {
+      await user.click(mode)
+    })
+    await act(async () => {
+      await user.click(screen.getByRole("option", { name: /pure/i }))
+    })
+    await act(async () => {
+      await user.click(screen.getByRole("button", { name: /^add$/i }))
+    })
+    const input = createConfigMock.mock.calls[0][0]
+    expect(input.codexOptions).toMatchObject({ engineMode: "pure" })
+  })
+
   it("saves trimmed, de-duped extra skill roots from the folders textarea", async () => {
     const user = userEvent.setup()
     render(<ExternalAgentSettings />)

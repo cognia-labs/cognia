@@ -29,6 +29,7 @@
  *    `agent:external:manage` (every write; dangerous, consent-tier).
  */
 
+import { ENGINE_MODES } from "@cognia/agent-contracts/engine-mode"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
 import type { AgentModelRoleOverrides } from "@cognia/agent-contracts/model-binding"
 import type {
@@ -227,6 +228,7 @@ const CODEX_OPTION_KEYS = [
   "reasoningSummary",
   "serviceTier",
   "threadSource",
+  "engineMode",
 ] as const
 const RULE_KEYS = [
   "name",
@@ -607,6 +609,13 @@ function validateCodexOptions(method: string, value: unknown): CodexAgentOptions
       "codexOptions.reasoningSummary",
       options.reasoningSummary,
       CODEX_REASONING_SUMMARIES
+    )
+  if (options.engineMode !== undefined)
+    out.engineMode = requireOneOf(
+      method,
+      "codexOptions.engineMode",
+      options.engineMode,
+      ENGINE_MODES
     )
   return out
 }

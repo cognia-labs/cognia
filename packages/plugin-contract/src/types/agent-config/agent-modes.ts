@@ -7,6 +7,8 @@
 
 import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 
+export type { EngineMode } from "@cognia/agent-contracts/engine-mode"
+
 /**
  * Every permission mode an agent run accepts: the one union and its order live
  * in the permission lattice (ADR-0268 §8), which every ceiling, clamp and

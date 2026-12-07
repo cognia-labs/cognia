@@ -6,6 +6,7 @@ import {
   chooseNewThreadRuntimeRef,
   chooseSessionChoices,
   chooseSessionComposition,
+  chooseSessionEngineMode,
   chooseSessionRuntimeRef,
   compositionFromModeId,
   fallbackBuiltinRuntimeRef,
@@ -28,6 +29,11 @@ jest.mock("@/lib/db/sessions", () => ({
   getSession: (id: string) => mockGetSession(id),
   releaseSessionsFromExternalAgent: (agentId: string, fallback: unknown) =>
     mockRelease(agentId, fallback),
+}))
+
+const mockEnqueueHostIntent = jest.fn(async (_input: unknown) => undefined)
+jest.mock("@/lib/db/mobile-outbound-queue", () => ({
+  enqueueHostStateIntentIfAvailable: (input: unknown) => mockEnqueueHostIntent(input),
 }))
 
 const mockGetActiveAccount = jest.fn()
@@ -91,6 +97,25 @@ describe("writing a thread's choice", () => {
     })
     expect(useAgentRuntimeStore.getState().sessionRuntimeRefs.s1).toEqual(CODEX)
     expect(useAgentRuntimeStore.getState().sessionCompositions.s1).toEqual({ presetId: "minimal" })
+  })
+
+  it("writes the engine mode onto the row and hands it to the Host with the thread", async () => {
+    mockEnqueueHostIntent.mockClear()
+    await chooseSessionRuntimeRef("s1", CLAUDE_CODE)
+    await chooseSessionEngineMode("s1", "pure")
+    expect(mockUpdateSession).toHaveBeenLastCalledWith("s1", { engineMode: "pure" })
+    // The cached lane is untouched by a mode pick.
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs.s1).toEqual(CLAUDE_CODE)
+    expect(mockEnqueueHostIntent).toHaveBeenLastCalledWith({
+      sessionId: "s1",
+      action: { kind: "session.runtime", engineMode: "pure" },
+    })
+  })
+
+  it("keeps a local agent's lane off the Host", async () => {
+    mockEnqueueHostIntent.mockClear()
+    await chooseSessionRuntimeRef("s1", CODEX)
+    expect(mockEnqueueHostIntent).not.toHaveBeenCalled()
   })
 
   it("seeds the next new thread from a pick made before it exists", () => {

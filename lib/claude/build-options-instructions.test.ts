@@ -98,3 +98,51 @@ describe("resolveSendOptions — project instructions", () => {
     expect(opts.systemPrompt).toBe("BASE_SYSTEM_PROMPT")
   })
 })
+
+describe("resolveSendOptions — project instructions under an engine mode (ADR-0268 §2)", () => {
+  it("leaves CLAUDE.md to enhanced Claude Code in a trusted workspace", async () => {
+    await resolveSendOptions({
+      character: baseCharacter,
+      activeProject: project,
+      trustedWorkspaceRoots: ["/proj"],
+    })
+    expect(loadProjectInstructions).toHaveBeenCalledWith(
+      expect.objectContaining({ roots: ["/proj"], nativeFileName: "CLAUDE.md" })
+    )
+  })
+
+  it("sends every instruction file when the workspace is not trusted", async () => {
+    await resolveSendOptions({ character: baseCharacter, activeProject: project })
+    expect(loadProjectInstructions.mock.calls[0]?.[0]).not.toHaveProperty("nativeFileName")
+  })
+
+  it("sends every instruction file to the Cognia loop", async () => {
+    await resolveSendOptions({
+      character: baseCharacter,
+      activeProject: project,
+      trustedWorkspaceRoots: ["/proj"],
+      engine: "ai-sdk",
+    })
+    expect(loadProjectInstructions.mock.calls[0]?.[0]).not.toHaveProperty("nativeFileName")
+  })
+
+  it("adds no instruction file to pure Claude Code", async () => {
+    loadProjectInstructions.mockResolvedValue({
+      section: "PROJECT_INSTRUCTIONS_BLOCK",
+      files: [],
+      markdownAgentFiles: [{ id: "reviewer", content: "---\ndescription: r\n---\nbody" }],
+      warnings: [],
+    })
+    const session = { id: "s1", kind: "direct", engineMode: "pure" } as unknown as ChatSession
+    const opts = await resolveSendOptions({
+      character: baseCharacter,
+      activeProject: project,
+      session,
+      trustedWorkspaceRoots: ["/proj"],
+    })
+    expect(loadProjectInstructions).not.toHaveBeenCalled()
+    expect(opts.engineMode).toBe("pure")
+    expect(opts.systemPrompt).toBeUndefined()
+    expect(opts.agents).toBeUndefined()
+  })
+})

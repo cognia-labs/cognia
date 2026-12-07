@@ -11,6 +11,7 @@ import {
   enforceAnthropicToolSurface,
   applySdkToolPermissionPolicies,
   normalizeClaudeToolNames,
+  NATIVE_DUPLICATE_TOOL_NAMES,
 } from "./tool-surface.ts"
 import { fakeSandboxRss } from "../../../test-support/sandbox-rss.ts"
 import { firstJson } from "../../../test-support/tool-result.ts"
@@ -461,5 +462,76 @@ test("anthropic tool surface wires verification_batch through nestedToolAuthoriz
     assert.deepEqual(authorized, ["mcp__cognia-tools__bash"])
   } finally {
     await toolSession.dispose()
+  }
+})
+
+// ---- engine modes (ADR-0268 §2) --------------------------------------------
+
+function engineRuntime(policy: Record<string, unknown>) {
+  return captureClaudeRuntime(
+    {
+      toolSurface: "full",
+      builtinTools: { git: true, fileExtras: true },
+      mcpServers: { mine: { type: "http", url: "https://example.test/mcp" } },
+      ...policy,
+    },
+    (params) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const _message of params.prompt as AsyncIterable<unknown>) {
+          // consumed; nothing to answer
+        }
+      },
+      interrupt() {},
+      close() {},
+    })
+  )
+}
+
+function registeredTools(server: unknown): string[] {
+  assert.ok(server && typeof server === "object" && "instance" in server)
+  return Object.keys(
+    (server.instance as unknown as { _registeredTools: Record<string, unknown> })._registeredTools
+  )
+}
+
+test("enhanced Claude Code leaves out the tools its native ones duplicate", () => {
+  assert.ok(NATIVE_DUPLICATE_TOOL_NAMES.includes("git_status"))
+  const { options, session } = engineRuntime({ engineMode: "enhanced" })
+  try {
+    const tools = registeredTools(options.mcpServers?.["cognia-tools"])
+    for (const name of ["git_status", "git_commit", "file_search", "content_search"])
+      assert.ok(!tools.includes(name), `${name} withheld`)
+    assert.ok(tools.includes("file_info"), "the rest of the category stays")
+    assert.ok(options.disallowedTools?.includes("mcp__cognia-tools__git_status"))
+    assert.ok(options.disallowedTools?.includes("mcp__cognia-tools__content_search"))
+    // Cognia-only capabilities stay: the app's interactive surfaces, the
+    // person's own servers.
+    assert.ok(options.mcpServers?.["a2ui-bridge"])
+    assert.ok(options.mcpServers?.mine)
+  } finally {
+    session.closeInput()
+  }
+})
+
+test("pure Claude Code carries none of Cognia's tool servers", () => {
+  const { options, session } = engineRuntime({
+    engineMode: "pure",
+    pluginTools: [{ name: "ocr.extract", pluginId: "ocr", description: "OCR", inputSchema: {} }],
+  })
+  try {
+    for (const name of ["cognia-tools", "a2ui-bridge", "cognia-plugin-tools", "mine"])
+      assert.equal(options.mcpServers?.[name], undefined, `${name} absent`)
+  } finally {
+    session.closeInput()
+  }
+})
+
+test("a turn without an engine mode keeps every Cognia tool", () => {
+  const { options, session } = engineRuntime({})
+  try {
+    assert.ok(registeredTools(options.mcpServers?.["cognia-tools"]).includes("git_status"))
+    assert.ok(!options.disallowedTools?.includes("mcp__cognia-tools__git_status"))
+  } finally {
+    session.closeInput()
   }
 })

@@ -12,6 +12,9 @@ import {
   isWithinRoots,
   resolvePlugins,
   createClaudeExtensionReloader,
+  engineModeSettingSources,
+  hooksWithoutNativeLayers,
+  nativeSettingSources,
   resolveClaudeRuntimeExtensions,
   sendExpectsStructuredOutput,
   validateNativeSkillPaths,
@@ -707,4 +710,142 @@ test("sendExpectsStructuredOutput reads the SEND options, defensively", () => {
   ]) {
     assert.equal(sendExpectsStructuredOutput(sendOptions), false, JSON.stringify(sendOptions))
   }
+})
+
+// ---- engine modes (ADR-0268 §2) --------------------------------------------
+
+test("enhanced loads the trusted project's layers and never the user's", () => {
+  withTempWorkspace((root) => {
+    const warnings: string[] = []
+    const trust = { cwd: root, trustedRoots: [root] }
+    assert.deepEqual(engineModeSettingSources("enhanced", ["project", "local"], trust, warnings), [
+      "project",
+      "local",
+    ])
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(engineModeSettingSources("enhanced", ["user", "project"], trust, warnings), [
+      "project",
+    ])
+    assert.match(warnings.join("\n"), /engineMode enhanced: user settings are not loaded/)
+  })
+})
+
+test("pure adds the user's layer and keeps it in an untrusted folder", () => {
+  withTempWorkspace((root) => {
+    const warnings: string[] = []
+    assert.deepEqual(
+      engineModeSettingSources(
+        "pure",
+        ["user", "project", "local"],
+        { cwd: root, trustedRoots: [root] },
+        warnings
+      ),
+      ["user", "project", "local"]
+    )
+    assert.deepEqual(
+      engineModeSettingSources(
+        "pure",
+        ["user", "project", "local"],
+        { cwd: root, trustedRoots: [] },
+        warnings
+      ),
+      ["user"]
+    )
+    assert.match(warnings.join("\n"), /not in a trusted workspace/)
+  })
+})
+
+test("a project's skills reaching outside trusted roots keep its layers unloaded", () => {
+  withTempWorkspace((container) => {
+    const root = join(container, "repo")
+    const outside = join(container, "outside")
+    mkdirSync(join(root, ".claude", "skills"), { recursive: true })
+    mkdirSync(outside)
+    symlinkSync(outside, join(root, ".claude", "skills", "escape"))
+    const warnings: string[] = []
+    assert.deepEqual(
+      engineModeSettingSources(
+        "enhanced",
+        ["project", "local"],
+        { cwd: root, trustedRoots: [root] },
+        warnings
+      ),
+      []
+    )
+    assert.match(warnings.join("\n"), /project and local settings are not loaded/)
+  })
+})
+
+test("no mode or no request loads nothing", () => {
+  const warnings: string[] = []
+  assert.deepEqual(
+    engineModeSettingSources(undefined, ["project"], { cwd: "/x", trustedRoots: ["/x"] }, warnings),
+    []
+  )
+  assert.deepEqual(
+    engineModeSettingSources("pure", [], { cwd: "/x", trustedRoots: ["/x"] }, warnings),
+    []
+  )
+  assert.deepEqual(warnings, [])
+})
+
+test("an engine mode's layers load without a nested block, with the CLI's skills", () => {
+  const { options } = apply(undefined, { engineSettingSources: ["project", "local"] })
+  assert.deepEqual(options.settingSources, ["project", "local"])
+  assert.equal(options.skills, undefined)
+  const isolated = apply({ version: 1 }, { engineSettingSources: [] }).options
+  assert.deepEqual(isolated.settingSources, [])
+  assert.deepEqual(isolated.skills, [])
+})
+
+test("requested local skills join the engine mode's layers", () => {
+  withTempWorkspace((root) => {
+    const { options, warnings } = apply(
+      { version: 1, skills: "all" },
+      {
+        trustedWorkspaceRoots: [realpathSync.native(root)],
+        cwd: root,
+        activeWorkspaceRoots: [root],
+        engineSettingSources: ["user", "project"],
+      },
+      { settingSources: ["user", "project", "local"] }
+    )
+    assert.deepEqual(options.settingSources, ["user", "project", "local"])
+    // The user layer is the mode's (pure), not the skills request's.
+    assert.doesNotMatch(warnings.join("\n"), /removed user settingSources/)
+  })
+})
+
+test("every native layer, including requested skills', is known before the hooks", () => {
+  assert.deepEqual(nativeSettingSources({}, ["project", "local"]), ["project", "local"])
+  assert.deepEqual(
+    nativeSettingSources(
+      { claudeAgentSdk: { version: 1, skills: ["review"] }, settingSources: ["user", "local"] },
+      []
+    ),
+    ["local"]
+  )
+  assert.deepEqual(
+    nativeSettingSources({ inheritedRunAuthority: { schemaVersion: 1, skills: { only: ["x"] } } }, [
+      "user",
+    ]),
+    []
+  )
+})
+
+test("the Host's hooks from layers Claude Code loads itself are left to it", () => {
+  const hooks = {
+    PreToolUse: [
+      { source: "user", hooks: [] },
+      { source: "project", hooks: [] },
+      { source: "managed", hooks: [] },
+      { hooks: [] },
+    ],
+    Stop: [{ source: "local", hooks: [] }],
+  }
+  assert.deepEqual(hooksWithoutNativeLayers(hooks, ["project", "local"]), {
+    PreToolUse: [{ source: "user", hooks: [] }, { source: "managed", hooks: [] }, { hooks: [] }],
+  })
+  assert.equal(hooksWithoutNativeLayers(hooks, []), hooks)
+  assert.equal(hooksWithoutNativeLayers(undefined, ["user"]), undefined)
 })

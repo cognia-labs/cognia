@@ -10,7 +10,11 @@
   },
   "claudeCodeRuntime": {
     "title": "Claude Code runtime",
-    "description": "Sandbox capabilities and bounded unattended retry for the Claude Agent SDK runtime.",
+    "description": "Run mode, sandbox capabilities and bounded unattended retry for the Claude Agent SDK runtime.",
+    "engineMode": {
+      "label": "Default mode for chat threads",
+      "description": "Enhanced runs Claude Code on its own system prompt with Cognia's context appended, loads a trusted project's CLAUDE.md, skills and agents natively, and leaves out Cognia tools Claude Code already has. Pure adds nothing of Cognia's and also loads your ~/.claude settings, so it behaves as the CLI does. A thread can pick its own mode from the composer's More menu."
+    },
     "namespaces": {
       "label": "Request nested user namespaces",
       "description": "Off by default. Available on Linux and WSL2 hosts, including remote hosts. Requests support for tools such as Chromium; Cognia still requires explicit approval for each run.",

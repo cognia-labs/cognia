@@ -3,7 +3,12 @@ import type { SendOptions } from "@cognia/agent-config-types"
 import { sessionExternalLane, setSessionExternalLane } from "@/lib/chat/steer-runtime"
 import type { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import type { useChatStore } from "@/stores/chat"
-import { runExternalAgentTurn, type ExternalAgentTurnContext } from "./agent-chat-external-turn"
+import {
+  resolveHostThreadSystemPrompt,
+  runExternalAgentTurn,
+  type ExternalAgentTurnContext,
+} from "./agent-chat-external-turn"
+import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 
 const ensureExternalAgentReady = jest.fn()
 jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
@@ -14,6 +19,10 @@ const getExternalAgentManagerMock = jest.fn()
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   executeOnExternalAgent: (...args: unknown[]) => executeOnExternalAgentMock(...args),
   getExternalAgentManager: () => getExternalAgentManagerMock(),
+}))
+const getRemoteHostConfigMock = jest.fn()
+jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-host-configs", () => ({
+  getRemoteHostConfig: (...args: unknown[]) => getRemoteHostConfigMock(...args),
 }))
 jest.mock("@/lib/db/messages", () => ({
   listMessages: jest.fn(async () => []),
@@ -291,5 +300,90 @@ it("hands the session's permission mode to the agent on a main-thread turn, not 
     agentId: "codex",
     permissionMode: "acceptEdits",
     permissionCeiling: { permissionMode: "acceptEdits" },
+  })
+})
+
+it("marks a main-thread turn as a thread turn with the thread's engine mode (ADR-0268 §2)", async () => {
+  ensureExternalAgentReady.mockResolvedValue({ ok: true })
+  executeOnExternalAgentMock.mockReset()
+  getExternalAgentManagerMock.mockReturnValue({
+    getAgent: () => ({ config: { id: "codex", protocol: "codex-app-server" } }),
+    resolveConversationSessionId: () => undefined,
+    canResumeSession: jest.fn(async () => false),
+    getAgentCapabilityProfile: () => ({
+      effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+    }),
+  })
+  executeOnExternalAgentMock.mockResolvedValue({
+    success: true,
+    sessionId: "codex-thread-2",
+    finalResponse: "done",
+    messages: [],
+    steps: [],
+    toolCalls: [],
+    duration: 5,
+  })
+  const coalescer = {
+    commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+    persist: { call: jest.fn(), cancel: jest.fn() },
+  }
+  const { ctx } = lane({
+    sendOptions: { systemPrompt: "COGNIA", appendSystemPrompt: "TAIL" } as SendOptions,
+    registry: {
+      get: () => coalescer,
+      release: jest.fn(),
+    } as unknown as SessionCoalescingRegistry,
+    store: {
+      getState: () => ({
+        replaceSessionMessages: jest.fn(),
+        setSessionStatus: jest.fn(),
+        clearApproval: jest.fn(),
+        sessions: { chat: { messages: [earlier, userRow] } },
+      }),
+    } as unknown as typeof useChatStore,
+    session: { id: "chat", engineMode: "pure" } as unknown as ExternalAgentTurnContext["session"],
+  })
+
+  await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+
+  const [, dispatchedOptions] = executeOnExternalAgentMock.mock.calls[0]!
+  // The manager replaces the thread prompt by the mode; the turn hands both over.
+  expect(dispatchedOptions).toMatchObject({
+    systemPrompt: "COGNIA\n\nTAIL",
+    threadTurn: { engineMode: "pure" },
+  })
+})
+
+describe("resolveHostThreadSystemPrompt (ADR-0268 §2)", () => {
+  beforeEach(() => getRemoteHostConfigMock.mockReset())
+  // What the Host answers: the head record, the configuration inside it.
+  const hostRecord = (protocol: string) => ({
+    configId: "cfg",
+    revision: "rev",
+    lifecycleGeneration: 1,
+    seq: 1,
+    config: { id: "cfg", protocol },
+    enabled: true,
+  })
+
+  it("applies the Host configuration's engine policy", async () => {
+    getRemoteHostConfigMock.mockResolvedValue(hostRecord("codex-app-server"))
+    await expect(resolveHostThreadSystemPrompt("cfg", "COGNIA", undefined)).resolves.toBe(
+      CODEX_THREAD_APP_NOTE
+    )
+    await expect(resolveHostThreadSystemPrompt("cfg", "COGNIA", "pure")).resolves.toBeUndefined()
+    expect(getRemoteHostConfigMock).toHaveBeenCalledWith("cfg")
+  })
+
+  it("keeps the thread prompt for other agents, a missing configuration or an unreachable Host", async () => {
+    getRemoteHostConfigMock.mockResolvedValueOnce(hostRecord("acp"))
+    await expect(resolveHostThreadSystemPrompt("cfg", "COGNIA", "pure")).resolves.toBe("COGNIA")
+    getRemoteHostConfigMock.mockResolvedValueOnce(null)
+    await expect(resolveHostThreadSystemPrompt("cfg", "COGNIA", "pure")).resolves.toBe("COGNIA")
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    getRemoteHostConfigMock.mockRejectedValueOnce(new Error("offline"))
+    await expect(resolveHostThreadSystemPrompt("cfg", "COGNIA", undefined)).resolves.toBe("COGNIA")
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

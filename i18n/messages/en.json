@@ -3259,6 +3259,11 @@
     "cogniaAgent": "Cognia Agent",
     "engineAiSdk": "Cognia's own agent loop, with any model",
     "engineClaudeAgentSdk": "Claude Code's own agent, in the bundled sidecar",
+    "engineMode": {
+      "enhanced": "Enhanced",
+      "label": "Mode",
+      "pure": "Pure"
+    },
     "externalEmpty": "No external agents configured yet.",
     "externalUnconfigured": "External (none selected)",
     "label": "Agent runtime",
@@ -9496,6 +9501,7 @@
           "context": "Context",
           "cost": "Cost",
           "credential": "API key",
+          "engineMode": "Engine mode",
           "mode": "Agent mode",
           "model": "Model",
           "permission": "Permissions",
@@ -21250,6 +21256,8 @@
         "usedPercent": "{percent}% used"
       },
       "codexDefaultEffort": "Default reasoning effort",
+      "codexEngineMode": "Default mode for chat threads",
+      "codexEngineModeDescription": "Enhanced keeps Codex on its own instructions and ~/.codex configuration and adds a short note about Cognia. Pure adds nothing. A thread can pick its own mode from the composer's More menu.",
       "codexExtraSkillRoots": "Extra skill folders",
       "codexExtraSkillRootsDesc": "Absolute folders Codex scans for SKILL.md files, in addition to the default .agents/skills locations. Re-applied every time this agent connects. One path per line.",
       "codexExtraSkillRootsPlaceholder": "/Users/me/my-skills\n/opt/shared/codex-skills",
@@ -60874,7 +60882,11 @@
         "title": "Canvas code sandbox"
       },
       "claudeCodeRuntime": {
-        "description": "Sandbox capabilities and bounded unattended retry for the Claude Agent SDK runtime.",
+        "description": "Run mode, sandbox capabilities and bounded unattended retry for the Claude Agent SDK runtime.",
+        "engineMode": {
+          "description": "Enhanced runs Claude Code on its own system prompt with Cognia's context appended, loads a trusted project's CLAUDE.md, skills and agents natively, and leaves out Cognia tools Claude Code already has. Pure adds nothing of Cognia's and also loads your ~/.claude settings, so it behaves as the CLI does. A thread can pick its own mode from the composer's More menu.",
+          "label": "Default mode for chat threads"
+        },
         "invalidMinutes": "Enter a whole number from 1 to 180.",
         "maximum": {
           "description": "Total elapsed time for the whole invocation, including normal work and all retries. The deadline is never reset for individual requests. Enter 1–180 minutes.",

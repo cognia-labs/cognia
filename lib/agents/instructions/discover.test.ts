@@ -87,6 +87,52 @@ describe("discoverInstructionPaths — nearest", () => {
   })
 })
 
+describe("discoverInstructionPaths — the engine's own file (ADR-0268 §2)", () => {
+  const fs = fakeFs({
+    "/proj/CLAUDE.md": "root",
+    "/proj/AGENTS.md": "root agents",
+    "/proj/sub/AGENTS.md": "sub",
+    "/proj/sub/deep/CLAUDE.md": "deep",
+  })
+
+  it("leaves every directory holding it to the engine, imports and all", async () => {
+    const r = await discoverInstructionPaths({
+      cwd: "/proj/sub/deep",
+      roots: ["/proj"],
+      config: cfg({ includeGlobal: false }),
+      fs,
+      nativeFileName: "CLAUDE.md",
+    })
+    // `/proj` holds CLAUDE.md, so its AGENTS.md is not sent either.
+    expect(r.map((f) => f.absPath)).toEqual(["/proj/sub/AGENTS.md"])
+  })
+
+  it("stops the nearest search at it", async () => {
+    const r = await discoverInstructionPaths({
+      cwd: "/proj/sub/deep",
+      roots: ["/proj"],
+      config: cfg({ includeGlobal: false, mode: "nearest" }),
+      fs,
+      nativeFileName: "CLAUDE.md",
+    })
+    expect(r).toEqual([])
+  })
+
+  it("keeps every directory without one", async () => {
+    const r = await discoverInstructionPaths({
+      cwd: "/proj/sub/deep",
+      roots: ["/proj"],
+      config: cfg({ includeGlobal: false }),
+      fs,
+    })
+    expect(r.map((f) => f.absPath)).toEqual([
+      "/proj/AGENTS.md",
+      "/proj/sub/AGENTS.md",
+      "/proj/sub/deep/CLAUDE.md",
+    ])
+  })
+})
+
 describe("discoverInstructionPaths — global + dir + extra", () => {
   it("prepends the global file and appends .cognia/instructions + extras", async () => {
     const fs = fakeFs({

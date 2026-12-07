@@ -3,6 +3,7 @@ import { aiderRuntimePolicy } from "@cognia/agent-aider/manifest"
 import { acpRuntimePolicy } from "@cognia/agent-acp/runtime-policy"
 import { codexRuntimePolicy } from "@cognia/agent-codex/runtime-policy"
 
+import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
 import type { ProtocolAdapter } from "@cognia/agent-contracts/adapter"
 import { ProtocolAdapterRegistry, protocolAdapterRegistry } from "../protocol-adapter"
@@ -67,4 +68,28 @@ export async function prepareExternalAgentTaskConfig(config: ExternalAgentConfig
   return (
     protocolAdapterRegistry.runtimePolicy(config.protocol).prepareTaskConfig?.(config) ?? config
   )
+}
+
+/**
+ * The system prompt a chat thread's turn sends `config`'s engine (ADR-0268
+ * §2): what its integration's policy makes of Cognia's thread prompt, or the
+ * prompt as given when the policy has no say. The manager applies it to a
+ * local agent's turn. A paired Host forwards a run's prompt as given, so a
+ * Host configuration's thread turn applies it on the client, from the
+ * configuration it reads; a client that never started a manager registers the
+ * built-in integrations first.
+ */
+export function threadSystemPromptFor(
+  // A Host's configuration carries its timestamps as text; the policy reads neither.
+  config: Pick<ExternalAgentConfig, "protocol"> &
+    Partial<Omit<ExternalAgentConfig, "createdAt" | "updatedAt">>,
+  prompt: string | undefined,
+  threadMode: EngineMode | undefined
+): string | undefined {
+  if (!protocolAdapterRegistry.has(config.protocol))
+    registerBuiltinProtocolAdapters(protocolAdapterRegistry)
+  const policy = protocolAdapterRegistry.runtimePolicy(config.protocol)
+  return policy.threadSystemPrompt
+    ? policy.threadSystemPrompt(config as ExternalAgentConfig, prompt, threadMode)
+    : prompt
 }

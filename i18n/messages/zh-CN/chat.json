@@ -1113,7 +1113,8 @@
         "routing": "路由",
         "runtime": "运行时",
         "sandbox": "沙盒",
-        "thinking": "思考"
+        "thinking": "思考",
+        "engineMode": "引擎模式"
       },
       "noUsageYet": "尚未完成任何一轮对话 — 首次回复后开始统计 token。",
       "pluginExtensionOverflow": "更多插件操作",

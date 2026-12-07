@@ -1,6 +1,7 @@
 "use client"
 
 import type React from "react"
+import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { drainSteerVia, tryAutoModeDecision } from "./agent-chat-events"
 import { assertPersonalContextReaders } from "./agent-chat-send-options"
 import { behaviorTurnStartedAt, finishBehaviorTurn } from "./agent-chat-tool-hooks"
@@ -1425,6 +1426,18 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const externalSystemPrompt = [sendOptions.systemPrompt, sendOptions.appendSystemPrompt]
       .filter((section): section is string => typeof section === "string" && !!section.trim())
       .join("\n\n")
+    // An official engine replaces this thread prompt by the thread's engine
+    // mode (ADR-0268 §2). A local agent's manager does it from `threadTurn`;
+    // a Host forwards a run's prompt as given, so its configuration's turn
+    // resolves it here from the configuration the Host reports.
+    const threadTurn = { ...(session?.engineMode ? { engineMode: session.engineMode } : {}) }
+    const hostThreadSystemPrompt = hostSelection
+      ? await resolveHostThreadSystemPrompt(
+          hostSelection.configId,
+          externalSystemPrompt || undefined,
+          threadTurn.engineMode
+        )
+      : undefined
 
     await assertPersonalContextReaders(sessionId, sendOptions, executionRunId)
     const currentExternalHistory = await preparePersonalHistory(
@@ -1511,7 +1524,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
                 : {}),
             newRunId: () => remoteRunId,
             ...externalModelAxes,
-            systemPrompt: externalSystemPrompt || undefined,
+            systemPrompt: hostThreadSystemPrompt,
             allowedTools: sendOptions.allowedTools,
             mcpServers: externalMcpServers,
             ...(deliveredImages.length > 0
@@ -1561,6 +1574,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
                 : {}),
               workingDirectory: sendOptions.cwd,
               systemPrompt: externalSystemPrompt || undefined,
+              threadTurn,
               allowedTools: sendOptions.allowedTools,
               ...(deliveredImages.length > 0 ? { attachments: deliveredImages } : {}),
               ...externalModelAxes,
@@ -1823,4 +1837,31 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
   }
   if (store.getState().sessions[sessionId]?.errorDiagnostic) return rejectSend()
   return true
+}
+
+/**
+ * The prompt a thread turn sends a paired Host's configuration (ADR-0268 §2):
+ * what that configuration's integration makes of the thread prompt, the same
+ * rule the manager applies to a local agent. A configuration the Host cannot
+ * report keeps the thread prompt, as every Host configuration did before.
+ */
+export async function resolveHostThreadSystemPrompt(
+  configId: string,
+  prompt: string | undefined,
+  threadMode: EngineMode | undefined
+): Promise<string | undefined> {
+  const [{ getRemoteHostConfig }, { threadSystemPromptFor }] = await Promise.all([
+    import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs"),
+    import("@/lib/ai/agent/external/integrations/register"),
+  ])
+  try {
+    const record = await getRemoteHostConfig(configId)
+    return record ? threadSystemPromptFor(record.config, prompt, threadMode) : prompt
+  } catch (error) {
+    console.warn("[external-agent] host configuration unreadable; thread prompt sent as given", {
+      configId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return prompt
+  }
 }

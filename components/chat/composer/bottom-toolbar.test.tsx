@@ -100,6 +100,15 @@ jest.mock("@/components/agent/mode/runtime-selector", () => ({
     )
   },
 }))
+// Which lanes run an engine mode, and which mode, is the control's own suite.
+// Here a thread either offers one (an official engine) or does not.
+let mockThreadEngineMode: "enhanced" | "pure" | null = null
+jest.mock("./thread-engine-mode-control", () => ({
+  useThreadEngineMode: () => mockThreadEngineMode,
+  ThreadEngineModeControl: (props: { mode: string }) => (
+    <div data-testid="thread-engine-mode-control" data-mode={props.mode} />
+  ),
+}))
 // The sandbox indicator now renders inline on the wide row, so it mounts in
 // every render here. It reads the character record through Dexie — stub the
 // live query rather than standing up a database for a status glyph.
@@ -281,6 +290,7 @@ beforeEach(() => {
   mockToolbarWidth = 0
   mockAgentContextWindow = undefined
   mockContextIndicatorProps.length = 0
+  mockThreadEngineMode = null
 })
 
 // Stub the workflow toolbar variant so the branching test doesn't need
@@ -1055,12 +1065,33 @@ describe("BottomToolbar — agent-mode wiring", () => {
 // rail, or behind the "⋯" disclosure — it may not drop one. `focus` folds the
 // most and is the interesting case; if this ever passes because a control
 // stopped mounting anywhere, the whole skin system is lying about what it does.
+describe("BottomToolbar — a thread's engine mode (ADR-0268 §2)", () => {
+  it("keeps the disclosure at tier 0 for a thread that runs an official engine", () => {
+    mockToolbarWidth = 900
+    mockThreadEngineMode = "pure"
+    render(<BottomToolbar session={session} variant="detached" />)
+    expect(screen.getByTestId("composer-footer")).toHaveAttribute("data-toolbar-tier", "0")
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.getByText("moreMenu.engineMode")).toBeInTheDocument()
+    expect(screen.getByTestId("thread-engine-mode-control")).toHaveAttribute("data-mode", "pure")
+  })
+
+  it("offers no engine mode row on a lane without one", () => {
+    mockToolbarWidth = 300
+    render(<BottomToolbar session={session} variant="detached" />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.queryByText("moreMenu.engineMode")).toBeNull()
+    expect(screen.queryByTestId("thread-engine-mode-control")).toBeNull()
+  })
+})
+
 describe("BottomToolbar — every layout keeps the whole roster reachable", () => {
   const ROSTER = [
     "permission-mode-indicator",
     "agent-runtime-selector",
     "composition-chip",
     "composer-preset-chip",
+    "thread-engine-mode-control",
   ] as const
 
   const LAYOUTS = ["detached", "embedded", "rail", "expanded", "folded"] as const
@@ -1071,6 +1102,8 @@ describe("BottomToolbar — every layout keeps the whole roster reachable", () =
   })
 
   it.each(LAYOUTS)("%s reaches every control, inline or folded", (layout) => {
+    // A thread on an official engine, so the engine mode is on the roster.
+    mockThreadEngineMode = "enhanced"
     const view = render(<BottomToolbar session={session} variant={layout} />)
     // Open the disclosure if this layout has one — that is a legitimate home.
     const more = screen.queryByTestId("composer-toolbar-more")

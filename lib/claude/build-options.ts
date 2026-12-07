@@ -21,6 +21,14 @@ import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execut
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { listBuiltinTools, namespaced } from "@/lib/settings/builtin-tools"
 import type { MarkdownAgentFile } from "@/lib/agents/markdown-agents"
+import {
+  CLAUDE_CODE_INSTRUCTION_FILE,
+  applyClaudeCodeEngineMode,
+  claudeCodeEngineMode,
+  claudeCodeSettingSources,
+  cwdIsTrusted,
+  sdkPromptIdentity,
+} from "@/lib/claude/engine-mode-options"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import type { BedrockConnectionSettings } from "@cognia/provider-types"
 import type { IVectorStore } from "@cognia/vector/store"
@@ -1146,7 +1154,8 @@ async function listDispatchAgentAvailable(
 async function resolveDispatchAgentGate(
   ctx: BuildOptionsContext,
   permissionMode?: string,
-  runtimeAdapter?: AgentRuntimeAdapterId
+  runtimeAdapter?: AgentRuntimeAdapterId,
+  nativeDelegation = false
 ): Promise<
   | {
       enabled: boolean
@@ -1180,9 +1189,13 @@ async function resolveDispatchAgentGate(
   // is in plan mode (read-only research dispatch), OR the rail has no native
   // Task tool to delegate through. Never on the workflow-editor / team
   // surfaces, which keep their SDK-native subagent surface.
+  // A Claude Code thread in an engine mode delegates through its own Task
+  // tool and its native Explore and Plan agents (ADR-0268 §2), so plan mode
+  // does not force the host tool on it; a person who turned nesting on still
+  // gets it.
   const nesting = appSettings?.subagentNesting
   const isNestingSurface = session?.kind !== "workflow-editor" && session?.kind !== "team"
-  const planMode = permissionMode === "plan"
+  const planMode = permissionMode === "plan" && !nativeDelegation
   const noNativeTaskTool = runtimeAdapter === "ai-sdk"
   if (isNestingSurface && (nesting?.enabled === true || planMode || noNativeTaskTool)) {
     const available = await listDispatchAgentAvailable(subagentRules)
@@ -2525,6 +2538,20 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const claudeCodeOffAnthropic =
     turnEngine === "claude-agent-sdk" && !claudeCodeServesNatively(providerId)
   let sdkThroughGateway = claudeCodeOffAnthropic
+  // How a Claude Code thread runs (ADR-0268 §2): enhanced or pure, decided
+  // here because it shapes what this resolver assembles. Undefined keeps
+  // Cognia's own prompt and no native settings.
+  const claudeCodeMode = claudeCodeEngineMode({
+    runtime: turnRuntime,
+    session,
+    settings: appSettings,
+    otherSurface:
+      supportAgent ||
+      Boolean(asideBinding) ||
+      scratchWorkspace ||
+      Boolean(ctx.dispatchContext) ||
+      Boolean(ctx.isDispatchedSubagent),
+  })
 
   const providerAccountId = resolveAccountId(
     providerId,
@@ -2690,10 +2717,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // further down. Skipped for `--bare` (no on-disk auto-discovery, Claude Code
   // parity) and for workflow-editor sessions (whole prompt is overwritten).
   // Best-effort: a failure never blocks the send.
+  //
+  // Pure Claude Code adds none of them (ADR-0268 §2). Enhanced Claude Code in
+  // a trusted folder loads the project natively, `CLAUDE.md` included, so
+  // the discovery skips every directory that file covers.
   let instructionSection = ""
   let projectMarkdownAgentFiles: MarkdownAgentFile[] = []
   const skipDiscovery = session?.bareMode ?? character?.bareMode ?? appSettings?.bareMode
-  if (!skipDiscovery && session?.kind !== "workflow-editor") {
+  const claudeCodeCwdTrusted = cwdIsTrusted(cwd, ctx.trustedWorkspaceRoots)
+  if (!skipDiscovery && session?.kind !== "workflow-editor" && claudeCodeMode !== "pure") {
     try {
       const { loadProjectInstructions } = await import("@/lib/agents/instructions/load")
       const instructionsConfig = character?.instructionsOverride ?? appSettings?.instructions
@@ -2701,6 +2733,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         cwd,
         roots: ctx.activeProject ? allRootPaths(ctx.activeProject) : [],
         config: instructionsConfig,
+        ...(claudeCodeMode === "enhanced" && claudeCodeCwdTrusted
+          ? { nativeFileName: CLAUDE_CODE_INSTRUCTION_FILE }
+          : {}),
         ...(ctx.instructionsHost
           ? { fs: ctx.instructionsHost.fs, homeDir: ctx.instructionsHost.homeDir }
           : {}),
@@ -2982,7 +3017,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // Filled by the collector from the identity section, which runs first.
       kernelRetrieval: { identityTexts: [] },
     },
-    { cacheOptimization: cacheOptimizationEnabled }
+    { cacheOptimization: cacheOptimizationEnabled },
+    // Pure Claude Code adds none of Cognia's context, so nothing is retrieved.
+    claudeCodeMode === "pure" ? [] : undefined
   )
   if (contributedContext.identity !== undefined && twinReaders)
     personalContextReadersDigest ??= twinReaders.visibilityDigest
@@ -3812,7 +3849,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       const dispatchAgentGate = await resolveDispatchAgentGate(
         ctx,
         opts.permissionMode,
-        turnRuntime
+        turnRuntime,
+        claudeCodeMode !== undefined
       )
       let manifest = buildPluginToolsManifest({
         ...(dispatchAgentGate ? { dispatchAgent: dispatchAgentGate } : {}),
@@ -4523,6 +4561,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     // outside the explicit `mcpServers` map we already built.
     opts.settingSources = []
     opts.strictMcpConfig = true
+  } else if (claudeCodeMode) {
+    // The layers the mode loads natively (ADR-0268 §2); the sidecar admits
+    // them. Enhanced keeps MCP to Cognia's registry; pure lets the CLI find
+    // its own servers, as it does in a terminal.
+    opts.settingSources = claudeCodeSettingSources(claudeCodeMode, claudeCodeCwdTrusted)
+    if (claudeCodeMode === "enhanced") opts.strictMcpConfig = true
   }
 
   const debugMode = session?.debugMode ?? character?.debugMode ?? appSettings?.debugMode
@@ -5960,6 +6004,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  // Every section is in: mark the thread's mode (ADR-0268 §2) before the
+  // spec and the composition digest read the options.
+  if (claudeCodeMode) applyClaudeCodeEngineMode(opts, claudeCodeMode)
+
   // ADR-0090: stamp the frozen execution spec onto the outgoing SendOptions.
   // `execution` is the secret-free wire shape the sidecar's dispatch routes
   // on; the sidecar refuses a send without it, so a stamping failure fails
@@ -6041,7 +6089,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       prompt: {
         systemPrompt: opts.systemPrompt,
         appendSystemPrompt: opts.appendSystemPrompt,
-        sdkSystemPrompt: opts.claudeAgentSdk?.systemPrompt,
+        sdkSystemPrompt: sdkPromptIdentity(opts),
       },
       toolNames: opts.allowedTools,
       executionFingerprint: spec.executionFingerprint,

@@ -1,5 +1,6 @@
 /** Optional integration behavior consumed by a Host-neutral runtime coordinator. */
 import type { ProtocolAdapter, SessionCreateOptions, CatalogModel } from "./adapter"
+import type { EngineMode } from "./engine-mode"
 import type {
   AcpPermissionMode,
   AcpSessionModelState,
@@ -55,6 +56,18 @@ export interface AgentRuntimePolicy {
     options: ExternalAgentExecutionOptions | undefined,
     scope: ProcessWriteScope | undefined
   ): Record<string, unknown>
+  /**
+   * The system prompt an official engine receives for a chat thread's turn
+   * (ADR-0268 §2), in place of Cognia's thread prompt `prompt`. `threadMode`
+   * is the thread's own pick, absent when it has none. `undefined` sends no
+   * prompt. An integration without this hook receives the thread prompt as
+   * given; a run that is not a thread turn never reaches it.
+   */
+  threadSystemPrompt?(
+    config: ExternalAgentConfig,
+    prompt: string | undefined,
+    threadMode: EngineMode | undefined
+  ): string | undefined
   authoritativeSessions?(adapter: ProtocolAdapter): boolean
   handleProcessExit?(adapter: ProtocolAdapter, processId: string): Promise<string[] | undefined>
   prepareCachedSession?(

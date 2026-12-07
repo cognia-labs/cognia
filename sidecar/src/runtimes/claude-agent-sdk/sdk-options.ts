@@ -1,4 +1,4 @@
-import type { Options, Query } from "@anthropic-ai/claude-agent-sdk"
+import type { Options, Query, SettingSource } from "@anthropic-ai/claude-agent-sdk"
 import type { ClaudeAgentSdkOptionsV1 } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import type {
   AgentExtensionReloadOptions,
@@ -6,6 +6,7 @@ import type {
   AgentLocalExtensionRef,
 } from "@cognia/agent-contracts/session-operations"
 import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
+import type { EngineMode } from "@cognia/agent-config-types/agent-modes"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { Dirent } from "node:fs"
 import type { createAnthropicCanUseTool } from "../../policy/permission/sdk-can-use-tool.ts"
@@ -458,6 +459,102 @@ export function validateNativeSkillPaths(cwd: string, trustedRoots: readonly str
   }
 }
 
+/** The order the CLI layers settings in, lowest precedence first. */
+const SETTING_LAYERS: readonly SettingSource[] = ["user", "project", "local"]
+
+/** The layers an engine mode may load (ADR-0268 §2): pure adds the user's. */
+const MODE_LAYERS: Record<EngineMode, ReadonlySet<SettingSource>> = {
+  enhanced: new Set(["project", "local"]),
+  pure: new Set(["user", "project", "local"]),
+}
+
+/**
+ * The settings layers an engine mode loads natively (ADR-0268 §2): enhanced
+ * the trusted project's `project` and `local` layers, pure the person's `user`
+ * layer too. `requested` is what the Host asked for, already narrowed by bare
+ * mode, side chats and run authority; a layer the mode does not admit is
+ * dropped with a warning. The project and local layers load only for a cwd
+ * inside a trusted workspace root whose `.claude/skills` and `.claude/plugins`
+ * stay inside trusted roots, else they are dropped with the reason.
+ */
+export function engineModeSettingSources(
+  mode: EngineMode | undefined,
+  requested: readonly string[] | undefined,
+  trust: { cwd?: string; trustedRoots: readonly string[] },
+  warnings: string[]
+): SettingSource[] {
+  if (!mode || !requested?.length) return []
+  const admitted = MODE_LAYERS[mode]
+  let layers = SETTING_LAYERS.filter((layer) => requested.includes(layer) && admitted.has(layer))
+  const refused = requested.filter((layer) => !layers.includes(layer as SettingSource))
+  if (refused.length > 0)
+    warnings.push(`engineMode ${mode}: ${refused.join(", ")} settings are not loaded in this mode`)
+  if (layers.some((layer) => layer !== "user")) {
+    let reason: string | undefined
+    if (!trust.cwd || trust.trustedRoots.length === 0)
+      reason = "the working directory is not in a trusted workspace"
+    else {
+      try {
+        validateNativeSkillPaths(trust.cwd, trust.trustedRoots)
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error)
+      }
+    }
+    if (reason) {
+      layers = layers.filter((layer) => layer === "user")
+      warnings.push(`engineMode ${mode}: project and local settings are not loaded: ${reason}`)
+    }
+  }
+  return layers
+}
+
+/** Whether a nested block asks for local skills (`skills: "all"` or a non-empty list). */
+function localSkillsRequested(nested: unknown): boolean {
+  const skills = (nested as { skills?: unknown } | undefined)?.skills
+  return skills === "all" || (Array.isArray(skills) && skills.length > 0)
+}
+
+/**
+ * Every settings layer this send's Claude Code loads itself: `engineLayers`
+ * (the engine mode's, from {@link engineModeSettingSources}) and, when the
+ * nested block asks for local skills, the project and local layers they
+ * resolve from (admitted by {@link applyClaudeAgentSdkOptions}, which refuses
+ * the send otherwise). A run whose authority names its skills loads none.
+ */
+export function nativeSettingSources(
+  sendOptions: Pick<SendOptions, "settingSources" | "claudeAgentSdk" | "inheritedRunAuthority">,
+  engineLayers: readonly SettingSource[]
+): SettingSource[] {
+  if (sendOptions.inheritedRunAuthority?.skills?.only) return []
+  const layers = new Set(engineLayers)
+  if (localSkillsRequested(sendOptions.claudeAgentSdk)) {
+    for (const layer of sendOptions.settingSources ?? SETTING_LAYERS)
+      if (layer === "project" || layer === "local") layers.add(layer)
+  }
+  return SETTING_LAYERS.filter((layer) => layers.has(layer))
+}
+
+/**
+ * The Host's settings hooks without the groups from `layers`, which Claude
+ * Code loads and runs itself, so no hook runs twice. A group with no `source`
+ * stays: nothing says the CLI loaded it.
+ */
+export function hooksWithoutNativeLayers<T extends { source?: unknown }>(
+  hooks: Record<string, T[]> | undefined,
+  layers: readonly string[]
+): Record<string, T[]> | undefined {
+  if (!hooks || layers.length === 0) return hooks
+  const kept: Record<string, T[]> = {}
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue
+    const remaining = groups.filter(
+      (group) => !(typeof group?.source === "string" && layers.includes(group.source))
+    )
+    if (remaining.length > 0) kept[event] = remaining
+  }
+  return kept
+}
+
 /**
  * Construct the SDK's live interaction callbacks from serialisable descriptors.
  * The supplied requester is the existing renderer permission round-trip, so
@@ -639,18 +736,25 @@ export function applyClaudeAgentSdkOptions<T extends Options>(
     trustedWorkspaceRoots?: string[]
     cwd?: string
     activeWorkspaceRoots?: (string | undefined)[]
+    /**
+     * The layers the engine mode loads natively, already admitted by
+     * {@link engineModeSettingSources}. Absent or empty: no native settings.
+     */
+    engineSettingSources?: readonly SettingSource[]
   } = {}
 ) {
   const warnings: string[] = []
+  const engineLayers = [...(ctx.engineSettingSources ?? [])]
   // Explicit false overrides ambient user/project sandbox settings. Enabling
   // this exception is admitted separately by the runtime's per-invocation gate.
   options.sandbox = { ...options.sandbox, allowNestedUserNamespaces: false }
   if (nested === undefined) {
     // SDK omission is not isolation: the CLI would otherwise discover user,
-    // project and local skills/plugins implicitly. Native discovery is opt-in
-    // through the trusted nested contract only.
-    options.settingSources = []
-    options.skills = []
+    // project and local skills/plugins implicitly. Native discovery is opt-in:
+    // the engine mode's admitted layers, or the trusted nested contract. With
+    // layers loaded, skills stay at the CLI default (those layers' skills).
+    options.settingSources = engineLayers
+    if (engineLayers.length === 0) options.skills = []
     return { options, warnings }
   }
   const validation = validateClaudeAgentSdkOptions(nested, {
@@ -690,15 +794,17 @@ export function applyClaudeAgentSdkOptions<T extends Options>(
       validateNativeSkillPaths(root!, trustedWorkspaceRoots)
     }
     const sources = options.settingSources ?? ["user", "project", "local"]
-    options.settingSources = sources.filter((source) => source === "project" || source === "local")
-    if (sources.includes("user")) {
+    const layers = new Set<SettingSource>(engineLayers)
+    for (const source of sources) if (source === "project" || source === "local") layers.add(source)
+    options.settingSources = SETTING_LAYERS.filter((layer) => layers.has(layer))
+    if (sources.includes("user") && !layers.has("user")) {
       warnings.push(
         "claudeAgentSdk.skills/plugins: removed user settingSources so native content resolves only from trusted project/local roots"
       )
     }
   } else {
-    options.settingSources = []
-    options.skills = []
+    options.settingSources = engineLayers
+    if (engineLayers.length === 0) options.skills = []
   }
 
   overlay(

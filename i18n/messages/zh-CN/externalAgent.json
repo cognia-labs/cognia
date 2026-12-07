@@ -652,6 +652,8 @@
     "codexNetworkAccess": "网络访问",
     "codexNetworkAccessDesc": "允许沙箱内的命令访问网络。",
     "codexReasoningSummary": "推理摘要",
+    "codexEngineMode": "聊天线程的默认模式",
+    "codexEngineModeDescription": "增强：Codex 使用自己的指令和 ~/.codex 配置，只追加一小段关于 Cognia 的说明。纯净：不添加任何内容。每个线程可以在输入框的「更多」菜单里单独选择模式。",
     "codexSandboxDangerFullAccess": "完全访问（危险）",
     "codexSandboxMode": "沙箱模式",
     "codexSandboxModeDesc": "Codex 命令默认获得的文件系统访问级别。",

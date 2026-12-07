@@ -3259,6 +3259,11 @@
     "cogniaAgent": "Cognia 智能体",
     "engineAiSdk": "Cognia 自己的 Agent 循环，可用任意模型",
     "engineClaudeAgentSdk": "Claude Code 官方 Agent，运行于随附 sidecar",
+    "engineMode": {
+      "enhanced": "增强",
+      "label": "模式",
+      "pure": "纯净"
+    },
     "externalEmpty": "尚未配置外部代理。",
     "externalUnconfigured": "外部代理（未选择）",
     "label": "代理运行时",
@@ -9496,6 +9501,7 @@
           "context": "上下文",
           "cost": "花费",
           "credential": "API 密钥",
+          "engineMode": "引擎模式",
           "mode": "Agent 模式",
           "model": "模型",
           "permission": "权限",
@@ -21250,6 +21256,8 @@
         "usedPercent": "已使用 {percent}%"
       },
       "codexDefaultEffort": "默认推理力度",
+      "codexEngineMode": "聊天线程的默认模式",
+      "codexEngineModeDescription": "增强：Codex 使用自己的指令和 ~/.codex 配置，只追加一小段关于 Cognia 的说明。纯净：不添加任何内容。每个线程可以在输入框的「更多」菜单里单独选择模式。",
       "codexExtraSkillRoots": "额外 skill 文件夹",
       "codexExtraSkillRootsDesc": "Codex 除默认的 .agents/skills 位置外,还会扫描这些绝对路径文件夹下的 SKILL.md。每次该 agent 连接时都会重新挂载。每行一个路径。",
       "codexExtraSkillRootsPlaceholder": "/Users/me/my-skills\n/opt/shared/codex-skills",
@@ -60874,7 +60882,11 @@
         "title": "Canvas 代码沙盒"
       },
       "claudeCodeRuntime": {
-        "description": "配置 Claude Agent SDK 运行时的沙盒能力和有时限的无人值守重试。",
+        "description": "配置 Claude Agent SDK 运行时的运行模式、沙盒能力和有时限的无人值守重试。",
+        "engineMode": {
+          "description": "增强：Claude Code 使用自己的系统提示词并追加 Cognia 的上下文，在受信任的项目里原生加载 CLAUDE.md、技能和子 agent，不再提供 Claude Code 已有的 Cognia 工具。纯净：不添加任何 Cognia 内容，同时加载你的 ~/.claude 设置，行为与 CLI 一致。每个线程可以在输入框的「更多」菜单里单独选择模式。",
+          "label": "聊天线程的默认模式"
+        },
         "invalidMinutes": "请输入 1 到 180 之间的整数。",
         "maximum": {
           "description": "整次调用的累计耗时，包括正常执行和所有重试。不会为单个请求重置截止时间。请输入 1–180 分钟。",

@@ -3037,9 +3037,20 @@ describe("resolveSendOptions — direct-chat subagents (opts.agents)", () => {
     }
   })
 
-  it("force-offers dispatch_agent in plan mode even when nesting is off", async () => {
+  it("leaves plan-mode delegation to a Claude Code thread's own Task tool (ADR-0268 §2)", async () => {
     ;(buildPluginToolsManifest as jest.Mock).mockClear()
     await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      appSettings: { permissionMode: "plan" } as never,
+    })
+    const lastCall = (buildPluginToolsManifest as jest.Mock).mock.calls.at(-1)?.[0]
+    expect(lastCall?.dispatchAgent).toBeUndefined()
+  })
+
+  it("force-offers dispatch_agent in plan mode, nesting off, outside an engine mode", async () => {
+    ;(buildPluginToolsManifest as jest.Mock).mockClear()
+    await resolveSendOptions({
+      session: makeSession({ id: "s1", kind: "resource-workbench" }),
       character: makeChar({ id: "c1" }),
       appSettings: { permissionMode: "plan" } as never,
     })
@@ -5266,11 +5277,13 @@ describe("resolveSendOptions — bare mode", () => {
     expect(opts.strictMcpConfig).toBe(true)
   })
 
+  // On the Cognia loop, where no engine mode asks for settings layers.
   it("does nothing when bareMode is false / unset at every level", async () => {
     const opts = await resolveSendOptions({
       session: makeSession({ id: "s1" }),
       character: makeChar(),
       appSettings: { id: "singleton" } as AppSettings,
+      engine: "ai-sdk",
     })
     expect(opts.settingSources).toBeUndefined()
     expect(opts.strictMcpConfig).toBeUndefined()
@@ -5281,8 +5294,19 @@ describe("resolveSendOptions — bare mode", () => {
       session: makeSession({ id: "s1", bareMode: false }),
       character: makeChar({ bareMode: true }),
       appSettings: { id: "singleton", bareMode: true } as AppSettings,
+      engine: "ai-sdk",
     })
     expect(opts.settingSources).toBeUndefined()
+  })
+
+  it("wins over an engine mode's settings layers", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1", bareMode: true, engineMode: "pure" }),
+      trustedWorkspaceRoots: ["/proj"],
+    })
+    expect(opts.engineMode).toBe("pure")
+    expect(opts.settingSources).toEqual([])
+    expect(opts.strictMcpConfig).toBe(true)
   })
 
   it("character.bareMode beats app default", async () => {
@@ -5303,6 +5327,79 @@ describe("resolveSendOptions — bare mode", () => {
     })
     expect(opts.settingSources).toEqual([])
     expect(opts.strictMcpConfig).toBe(true)
+  })
+})
+
+describe("resolveSendOptions — engine modes (ADR-0268 §2)", () => {
+  const cwd = "/proj"
+  const trusted = { trustedWorkspaceRoots: [cwd] }
+
+  it("runs a Claude Code thread enhanced by default, on Cognia's prompt and the trusted project", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd }),
+      character: makeChar({ systemPrompt: "BASE" }),
+      ...trusted,
+    })
+    expect(opts.engineMode).toBe("enhanced")
+    // The sidecar appends this prompt to the claude_code preset.
+    expect(opts.systemPrompt).toContain("BASE")
+    expect(opts.claudeAgentSdk?.systemPrompt).toBeUndefined()
+    expect(opts.settingSources).toEqual(["project", "local"])
+    expect(opts.strictMcpConfig).toBe(true)
+  })
+
+  it("keeps an untrusted folder's settings unloaded", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd }),
+    })
+    expect(opts.engineMode).toBe("enhanced")
+    expect(opts.settingSources).toEqual([])
+  })
+
+  it("follows the engine default, then the thread's own pick", async () => {
+    const pureDefault = { claudeCodeRuntime: { engineMode: "pure" } } as AppSettings
+    const byDefault = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd }),
+      appSettings: pureDefault,
+      ...trusted,
+    })
+    expect(byDefault.engineMode).toBe("pure")
+    const byThread = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd, engineMode: "enhanced" }),
+      appSettings: pureDefault,
+      ...trusted,
+    })
+    expect(byThread.engineMode).toBe("enhanced")
+  })
+
+  it("sends a pure thread none of Cognia's prompt and the person's own settings too", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd, engineMode: "pure" }),
+      character: makeChar({ systemPrompt: "BASE" }),
+      ...trusted,
+    })
+    expect(opts.engineMode).toBe("pure")
+    expect(opts.systemPrompt).toBeUndefined()
+    expect(opts.appendSystemPrompt).toBeUndefined()
+    expect(opts.agents).toBeUndefined()
+    expect(opts.mcpServers).toEqual({})
+    expect(opts.settingSources).toEqual(["user", "project", "local"])
+    expect(opts.strictMcpConfig).toBeUndefined()
+  })
+
+  it("keeps Cognia's own prompt off the SDK rail and on other surfaces", async () => {
+    const loop = await resolveSendOptions({
+      session: makeSession({ id: "s1", workingDir: cwd }),
+      engine: "ai-sdk",
+      ...trusted,
+    })
+    expect(loop.engineMode).toBeUndefined()
+    const team = await resolveSendOptions({
+      session: makeSession({ id: "s2", kind: "team", workingDir: cwd }),
+      ...trusted,
+    })
+    expect(team.engineMode).toBeUndefined()
+    expect(team.settingSources).toBeUndefined()
   })
 })
 

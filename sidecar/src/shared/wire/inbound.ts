@@ -9,12 +9,14 @@ import type {
   AgentSubagentRuntimeOptions,
 } from "@cognia/agent-contracts/session-operations"
 import type { ConversationMessage } from "./conversation.ts"
+import type { HookSource } from "@cognia/hooks-kernel"
 import type { VerificationBudgetStamp } from "@cognia/agent-config-types/execution-budget"
 import type { RunAuthorityV1 } from "@cognia/agent-config-types/agent-capability-grant"
 import type {
   AgentEffortLevel,
   AgentPermissionMode,
   AgentSettingSource,
+  EngineMode,
 } from "@cognia/agent-config-types/agent-modes"
 import type {
   AgentDefinition,
@@ -185,6 +187,8 @@ export interface SendOptions {
   alwaysLoadTools?: string[]
   includePartialMessages?: boolean
   settingSources?: AgentSettingSource[]
+  /** How this Claude Code turn runs (ADR-0268 §2); absent: Cognia's custom prompt, no native settings. */
+  engineMode?: EngineMode
   agent?: string
   forwardSubagentText?: boolean
   strictMcpConfig?: boolean
@@ -193,7 +197,14 @@ export interface SendOptions {
   agentKind?: string
   agentRef?: string
   telemetry?: { child?: boolean; enhanced?: boolean }
-  hooks?: Record<string, { matcher?: string; agents?: string; hooks?: Record<string, unknown>[] }[]>
+  /**
+   * The Host's settings hooks, each group stamped with the layer it came from
+   * (`managed`, `user`, `project`, `local`, `plugin`, `builtin`).
+   */
+  hooks?: Record<
+    string,
+    { matcher?: string; agents?: string; source?: HookSource; hooks?: Record<string, unknown>[] }[]
+  >
   [key: string]: unknown
 }
 export type Prompt = string | unknown[]

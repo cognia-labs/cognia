@@ -24,6 +24,7 @@
  * finished.
  */
 
+import { isEngineMode } from "@cognia/agent-contracts/engine-mode"
 import { validateAgentCompositionSelection } from "./agent-composition"
 import {
   hasOnlyKeys,
@@ -260,17 +261,19 @@ export type AllowedHostStateIntent =
    */
   | { kind: "session.model"; provider: string; model: string }
   /**
-   * The engine and the mode composition the conversation's NEXT turn runs
-   * under (ADR-0268 §9), written to the Host's `sessions` row (`runtimeRef`,
-   * `composition`) like a model pick. Only a builtin engine travels: the
-   * other lanes (a local agent, a Host configuration) name processes relative
-   * to the device that picked them, and a turn on one never reaches the Host
-   * through this channel. At least one of the two is present.
+   * The engine, the mode composition and the engine mode the conversation's
+   * NEXT turn runs under (ADR-0268 §2, §9), written to the Host's `sessions`
+   * row (`runtimeRef`, `composition`, `engineMode`) like a model pick. Only a
+   * builtin engine travels: the other lanes (a local agent, a Host
+   * configuration) name processes relative to the device that picked them,
+   * and a turn on one never reaches the Host through this channel. At least
+   * one of the three is present.
    */
   | {
       kind: "session.runtime"
       engine?: import("./runtime-ref").BuiltinEngine
       composition?: import("./agent-composition").AgentCompositionSelectionV1
+      engineMode?: import("./agent-modes").EngineMode
     }
   /**
    * Delete the conversation on the Host, with the same cascade and teardown a
@@ -2223,14 +2226,19 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
         isSeedValue(value.model)
       )
     case "session.runtime":
-      // One or both; an engine is a builtin one, a composition a valid one.
+      // One or more; an engine is a builtin one, a composition a valid one,
+      // an engine mode one of the two.
       return (
-        hasOnlyKeys(value, ["kind", "engine", "composition"]) &&
-        (value.engine !== undefined || value.composition !== undefined) &&
+        hasOnlyKeys(value, ["kind", "engine", "composition", "engineMode"]) &&
+        (value.engine !== undefined ||
+          value.composition !== undefined ||
+          value.engineMode !== undefined) &&
         (value.engine === undefined ||
           value.engine === "claude-agent-sdk" ||
           value.engine === "ai-sdk") &&
-        (value.composition === undefined || validateAgentCompositionSelection(value.composition).ok)
+        (value.composition === undefined ||
+          validateAgentCompositionSelection(value.composition).ok) &&
+        (value.engineMode === undefined || isEngineMode(value.engineMode))
       )
     case "session.delete":
       return hasOnlyKeys(value, ["kind"])

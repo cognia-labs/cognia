@@ -652,6 +652,8 @@
     "codexNetworkAccess": "Network access",
     "codexNetworkAccessDesc": "Allow sandboxed commands to reach the network.",
     "codexReasoningSummary": "Reasoning summary",
+    "codexEngineMode": "Default mode for chat threads",
+    "codexEngineModeDescription": "Enhanced keeps Codex on its own instructions and ~/.codex configuration and adds a short note about Cognia. Pure adds nothing. A thread can pick its own mode from the composer's More menu.",
     "codexSandboxDangerFullAccess": "Full access (dangerous)",
     "codexSandboxMode": "Sandbox mode",
     "codexSandboxModeDesc": "How much filesystem access Codex commands get by default.",

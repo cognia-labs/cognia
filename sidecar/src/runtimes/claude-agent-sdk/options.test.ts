@@ -1015,3 +1015,82 @@ test("inherited skill caps withhold untrusted native content before SDK validati
   assert.deepEqual(options.skills, [])
   assert.deepEqual(options.plugins ?? [], [])
 })
+
+// ---- engine modes (ADR-0268 §2) --------------------------------------------
+
+test("an engine mode loads the trusted project's settings and leaves their hooks to the CLI", () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-engine-mode-")))
+  try {
+    const run = (sendOptions: Partial<SendOptions>) => {
+      const captured = captureClaudeRuntime(
+        {
+          toolSurface: "full",
+          cwd: root,
+          trustedWorkspaceRoots: [root],
+          settingSources: ["project", "local"],
+          hooks: {
+            Stop: [{ source: "project", hooks: [{ type: "command", command: "true" }] }],
+            SessionEnd: [{ source: "managed", hooks: [{ type: "command", command: "true" }] }],
+          },
+          ...sendOptions,
+        },
+        () => ({
+          async *[Symbol.asyncIterator]() {},
+          interrupt() {},
+          close() {},
+        })
+      )
+      captured.session.closeInput()
+      return captured
+    }
+    const enhanced = run({ engineMode: "enhanced" }).options
+    assert.deepEqual(enhanced.settingSources, ["project", "local"])
+    assert.equal(enhanced.skills, undefined)
+    // The project's Stop hook runs natively; the managed one stays the Host's.
+    assert.equal(enhanced.hooks?.Stop, undefined)
+    assert.ok(enhanced.hooks?.SessionEnd)
+
+    const custom = run({}).options
+    assert.deepEqual(custom.settingSources, [])
+    assert.deepEqual(custom.skills, [])
+    assert.ok(custom.hooks?.Stop, "without native settings the Host runs the project's hook")
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("an untrusted folder keeps its settings unloaded and its hooks the Host's", () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-engine-mode-")))
+  try {
+    const captured = captureClaudeRuntime(
+      {
+        toolSurface: "full",
+        cwd: root,
+        settingSources: ["user", "project", "local"],
+        engineMode: "pure",
+        hooks: {
+          Stop: [{ source: "user", hooks: [{ type: "command", command: "true" }] }],
+          SessionEnd: [{ source: "project", hooks: [{ type: "command", command: "true" }] }],
+        },
+      },
+      () => ({
+        async *[Symbol.asyncIterator]() {},
+        interrupt() {},
+        close() {},
+      })
+    )
+    captured.session.closeInput()
+    assert.deepEqual(captured.options.settingSources, ["user"])
+    assert.equal(captured.options.hooks?.Stop, undefined)
+    assert.ok(captured.options.hooks?.SessionEnd)
+    assert.ok(
+      captured.events.some(
+        (event) =>
+          event.type === "sdk_option_warning" &&
+          /project and local settings are not loaded/.test(String(event.message))
+      )
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
