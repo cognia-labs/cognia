@@ -43,13 +43,13 @@ describe("compact-instructions", () => {
     ).toBeUndefined()
   })
 
-  it("preserves custom prompt, optical and sliding-window output contracts", () => {
+  it("preserves custom prompt and sliding-window output contracts", () => {
     expect(
       resolveCompaction({ baseSummaryPrompt: "Custom JSON contract" }).checkpointFormat
     ).toBeUndefined()
-    for (const strategy of ["optical", "sliding-window"] as const) {
-      expect(resolveCompaction({ appComp: { strategy } }).checkpointFormat).toBeUndefined()
-    }
+    expect(
+      resolveCompaction({ appComp: { strategy: "sliding-window" } }).checkpointFormat
+    ).toBeUndefined()
   })
 
   describe("resolveCompactInstructions", () => {
@@ -111,6 +111,7 @@ describe("compact-instructions", () => {
       const r = resolveCompaction({})
       expect(r.enabled).toBe(true)
       expect(r.fraction).toBe(AUTO_COMPACT_FRACTION)
+      expect(r.fractionIsDefault).toBe(true)
       expect(r.keepRecent).toBeUndefined()
       expect(DEFAULT_KEEP_RECENT).toBe(6) // legacy explicit-count default
       expect(r.focus).toBeUndefined()
@@ -119,7 +120,10 @@ describe("compact-instructions", () => {
     })
 
     it("converts the app token-threshold percentage to a fraction", () => {
-      expect(resolveCompaction({ appComp: { tokenThreshold: 70 } }).fraction).toBeCloseTo(0.7)
+      const r = resolveCompaction({ appComp: { tokenThreshold: 70 } })
+      expect(r.fraction).toBeCloseTo(0.7)
+      // A threshold the person set is theirs: Claude Code is handed it.
+      expect(r.fractionIsDefault).toBeUndefined()
     })
 
     it("applies session override over character over app", () => {
@@ -139,30 +143,6 @@ describe("compact-instructions", () => {
       expect(r.summaryPrompt).toContain("Focus especially on: the API changes")
     })
 
-    it("uses a strategy's prompt + thresholds, with focus layered on", () => {
-      const r = resolveCompaction({
-        appComp: { focus: "errors" },
-        strategy: {
-          id: "p:keyfacts",
-          summaryPrompt: "Extract only key facts.",
-          keepRecent: 12,
-          fraction: 0.75,
-        },
-      })
-      expect(r.fraction).toBe(0.75)
-      expect(r.keepRecent).toBe(12)
-      expect(r.summaryPrompt).toBe("Extract only key facts.\n\nFocus especially on: errors")
-      expect(r.checkpointFormat).toBeUndefined()
-    })
-
-    it("app threshold wins over strategy fraction", () => {
-      const r = resolveCompaction({
-        appComp: { tokenThreshold: 60 },
-        strategy: { id: "s", fraction: 0.9 },
-      })
-      expect(r.fraction).toBeCloseTo(0.6)
-    })
-
     it("threads the dormant-feature fields with documented defaults", () => {
       const r = resolveCompaction({})
       const D = DEFAULT_COMPRESSION_SETTINGS
@@ -173,10 +153,8 @@ describe("compact-instructions", () => {
       expect(r.messageCountThreshold).toBe(D.messageCountThreshold)
       expect(r.preserveSystemMessages).toBe(D.preserveSystemMessages)
       expect(r.useAISummarization).toBe(D.useAISummarization)
-      expect(r.importanceThreshold).toBe(D.importanceThreshold)
       expect(r.maxToolResultTokens).toBe(D.maxToolResultTokens)
       expect(r.preserveToolCallMetadata).toBe(D.preserveToolCallMetadata)
-      expect(r.recursiveChunkSize).toBe(D.recursiveChunkSize)
       expect(r.retainedFraction).toBeCloseTo(D.retainedThreshold / 100)
       expect(r.captureUndoSnapshot).toBe(D.enableUndo)
       // Draft-only fields are absent unless a compressionModel is configured.
@@ -187,11 +165,11 @@ describe("compact-instructions", () => {
 
     it("overrides strategy/trigger/message-count per session and character", () => {
       const r = resolveCompaction({
-        appComp: { strategy: "summary", trigger: "token-threshold", messageCountThreshold: 50 },
-        charOv: { compressionStrategy: "hybrid", messageCountThreshold: 40 },
+        appComp: { strategy: "hybrid", trigger: "token-threshold", messageCountThreshold: 50 },
+        charOv: { compressionStrategy: "sliding-window", messageCountThreshold: 40 },
         sessOv: { compressionTrigger: "message-count", messageCountThreshold: 30 },
       })
-      expect(r.strategy).toBe("hybrid") // character beats app
+      expect(r.strategy).toBe("sliding-window") // character beats app
       expect(r.trigger).toBe("message-count") // session beats app
       expect(r.messageCountThreshold).toBe(30) // session beats character/app
     })
@@ -221,16 +199,6 @@ describe("compact-instructions", () => {
       })
       expect(r.maxSummaryTokens).toBe(DEFAULT_MAX_SUMMARY_TOKENS)
       expect(r.summaryTokenBudgetIsDefault).toBeUndefined()
-    })
-
-    it("threads the optical shape/budget knobs to the wire (app override then default)", () => {
-      // App-level optical config wins.
-      const r = resolveCompaction({
-        appComp: { optical: { size: 512, variant: "bw", maxFrames: 2 } },
-      })
-      expect(r.optical).toEqual({ size: 512, variant: "bw", maxFrames: 2 })
-      // Absent → the documented default block.
-      expect(resolveCompaction({}).optical).toBe(DEFAULT_COMPRESSION_SETTINGS.optical)
     })
   })
 })

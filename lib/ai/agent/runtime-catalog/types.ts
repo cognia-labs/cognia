@@ -21,7 +21,11 @@
  *                not one, so this is not interchangeable with `external`.
  */
 
-import type { AgentRuntimeRef, BuiltinEngine } from "@cognia/agent-config-types"
+import type {
+  AgentRuntimeRef,
+  BuiltinEngine,
+  CharacterRuntimeBinding,
+} from "@cognia/agent-config-types"
 
 export type { AgentRuntimeRef, BuiltinEngine } from "@cognia/agent-config-types"
 
@@ -55,6 +59,28 @@ export function claudeCodeServesNatively(providerId: string | undefined): boolea
  */
 export function defaultEngineForProvider(providerId: string | undefined): BuiltinEngine {
   return claudeCodeServesNatively(providerId) ? "claude-agent-sdk" : "ai-sdk"
+}
+
+/**
+ * Which of the person's compaction settings reach a runtime (ADR-0268 P3). An
+ * agent's binding (`CharacterRuntimeBinding`) may leave the builtin engine to
+ * the thread; a thread's `AgentRuntimeRef` always names it.
+ *
+ * - `all`: Cognia's own loop compacts with every setting. Also when the engine
+ *   is not chosen: the thread picks it, and it may pick that one.
+ * - `threshold`: Claude Code compacts its own conversation and takes only the
+ *   switch and the trigger threshold.
+ * - `none`: an external agent or a Host's configuration compacts by its own
+ *   rules; none of the settings reach it.
+ */
+export type CompactionControls = "all" | "threshold" | "none"
+
+export function compactionControlsFor(
+  runtime: CharacterRuntimeBinding | undefined
+): CompactionControls {
+  if (!runtime) return "all"
+  if (runtime.kind !== "builtin") return "none"
+  return runtime.engine === "claude-agent-sdk" ? "threshold" : "all"
 }
 
 /**

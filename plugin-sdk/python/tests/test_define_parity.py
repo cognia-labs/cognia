@@ -59,7 +59,6 @@ PYTHON_MIRRORS: dict[str, str] = {
     # typed manifest dataclasses already living in cognia.types
     "auth-provider": "AuthProviderDef",
     "chat-middleware": "ChatMiddlewareDef",
-    "compaction-strategy": "CompactionStrategyDef",
     "context-provider": "ContextProviderDef",
     "context-panel": "ContextPanelDef",
     "density-preset": "DensityPresetContribution",

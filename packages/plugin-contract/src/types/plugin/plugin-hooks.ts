@@ -346,7 +346,6 @@ export interface PreCompactContext {
   sessionId: string
   messageCount: number
   tokenCount: number
-  compressionRatio?: number
 }
 
 /** Result of pre-compact hook */
@@ -355,8 +354,6 @@ export interface PreCompactResult {
   contextToInject?: string
   /** Skip compaction entirely */
   skipCompaction?: boolean
-  /** Custom compression strategy override */
-  customStrategy?: "aggressive" | "moderate" | "minimal"
 }
 
 /** Response data for post-chat-receive hook */

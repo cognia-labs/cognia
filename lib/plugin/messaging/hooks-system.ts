@@ -131,8 +131,6 @@ export function mergePreCompactResults(
         ? `${merged.contextToInject}\n${result.contextToInject}`
         : result.contextToInject
     }
-    if (["aggressive", "moderate", "minimal"].includes(result.customStrategy ?? ""))
-      merged.customStrategy = result.customStrategy
   }
   return merged
 }

@@ -70,6 +70,30 @@ export function childTelemetryEnv(
 }
 
 /**
+ * Claude Code compacts its own conversation (ADR-0268 P3). Of the person's
+ * compaction settings it takes the switch and a threshold they set:
+ *
+ * - off turns its automatic compaction off and leaves `/compact`
+ *   (`DISABLE_AUTO_COMPACT`);
+ * - a threshold becomes the percentage of its auto-compact window at which it
+ *   compacts (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, 1-100).
+ *
+ * The built-in default threshold is never sent: the override can only lower
+ * Claude Code's own threshold, and on a native 1M model it also widens the
+ * auto-compact window to 1M. The method, the trigger mode, keep-recent and the
+ * other knobs belong to Cognia's own loop.
+ */
+export function claudeCompactionEnv(sendOptions: SendOptions | undefined): Record<string, string> {
+  const comp = sendOptions?.compaction
+  if (!comp) return {}
+  if (comp.enabled === false) return { DISABLE_AUTO_COMPACT: "1" }
+  const fraction = comp.fraction
+  if (comp.fractionIsDefault === true || typeof fraction !== "number" || !(fraction > 0)) return {}
+  const percent = Math.min(100, Math.max(1, Math.round(fraction * 100)))
+  return { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(percent) }
+}
+
+/**
  * Build the subprocess env for a send.
  *
  * Allowlisted parent vars + child telemetry + the `sendOptions.env` overlay.
@@ -82,8 +106,10 @@ export function childTelemetryEnv(
  * The telemetry block sits BETWEEN the allowlist and the overlay: it is a host
  * decision, so it beats whatever leaked through the allowlist, and the
  * spec-approved overlay still beats it — a resolver that deliberately sets an
- * OTel variable stays authoritative. The managed proxy block is applied last
- * because routing is a host policy rather than a session credential.
+ * OTel variable stays authoritative. The person's compaction settings follow
+ * the overlay, so an account env cannot quietly override them. The managed
+ * proxy block is applied last because routing is a host policy rather than a
+ * session credential.
  *
  */
 export function buildSubprocessEnv(
@@ -141,6 +167,7 @@ export function buildSubprocessEnv(
     ...childTelemetryEnv(sendOptions, telemetry),
     ...claudeTempEnv,
     ...overlay,
+    ...claudeCompactionEnv(sendOptions),
     ...managedProxy,
     ...retryEnv,
   }

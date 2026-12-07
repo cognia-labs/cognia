@@ -5,7 +5,7 @@ description: "A new 'optical' conversation-compaction strategy that renders olde
 
 # ADR-0063 — Optical context compaction
 
-**Status**: Accepted (2026-07-06)
+**Status**: Superseded by [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) (2026-12-07). Accepted 2026-07-06. Optical compaction, its `opticalArchives` table (dropped at Dexie v273) and the frame viewer are deleted; Cognia's own loop keeps only `hybrid` and `sliding-window`. The record below describes the removed design.
 **Authors**: Max Qian + Claude Opus 4.8
 **Builds on**: the generic (AI-SDK) compaction pipeline (`sidecar/dispatch/compaction*.mjs`, `lib/claude/compact-instructions.ts`, ADR-notes on frozen-summary prefix stability), the `compact_boundary` event + undo-snapshot path (`lib/claude/adapter.ts`, `lib/claude/compaction-undo.ts`).
 **Inspiration**: [`oh-my-pi` `crates/pi-natives/src/snapcompact.rs`](https://github.com/can1357/oh-my-pi/blob/main/crates/pi-natives/src/snapcompact.rs) (the `text → PNG` hot path) and the DeepSeek-OCR line of "optical context compression" research.

@@ -52,7 +52,6 @@ import type { PluginBalanceAdapterDef } from "@/types/plugin/plugin-balance-adap
 import type { PluginLimitsSourceDef } from "@/types/plugin/plugin-limits-source"
 import type { PluginProviderOperationAdapterDef } from "@/types/plugin/plugin-provider-operation-adapter"
 import type { PluginImRateSourceDef } from "@/types/plugin/plugin-im-rate-source"
-import type { PluginCompactionStrategyDef } from "@/types/plugin/plugin-compaction-strategy"
 import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
 import type { PluginViewContainerDef } from "@/types/plugin/plugin-view-container"
 import {
@@ -109,10 +108,6 @@ import {
   registerImRateSource,
   unregisterImRateSourcesByPlugin,
 } from "@/lib/plugin/registries/im-rate-source-registry"
-import {
-  registerCompactionStrategy,
-  unregisterCompactionStrategiesByPlugin,
-} from "@/lib/plugin/registries/compaction-strategy-registry"
 import {
   refreshAllWorkflowTemplateWarnings,
   registerWorkflowTemplate,
@@ -440,17 +435,6 @@ export const OVERLAY_REGISTRY_CAPABILITIES = {
       registerImRateSource(def.id, def, ctx)
     },
     unregisterAllByPlugin: unregisterImRateSourcesByPlugin,
-  }),
-  "compaction-strategy": defineOverlayCapability<PluginCompactionStrategyDef>({
-    // Plugin contributes a conversation-compaction strategy (declarative
-    // summary prompt + threshold knobs). Registered verbatim under its `id`;
-    // `resolveSendOptions` looks it up when the compaction settings select it
-    // and threads its config into `SendOptions.compaction`.
-    manifestField: "compactionStrategies",
-    registerEntry: (def, ctx) => {
-      registerCompactionStrategy(def.id, def, ctx)
-    },
-    unregisterAllByPlugin: unregisterCompactionStrategiesByPlugin,
   }),
   "quick-action": defineOverlayCapability<PluginQuickActionDef>({
     // Quick actions surfaced in the command palette / composer menu / tray.

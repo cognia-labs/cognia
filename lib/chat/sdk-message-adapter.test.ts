@@ -648,13 +648,13 @@ describe("applySdkEvent — compact boundary", () => {
           trigger: "auto",
           pre_tokens: 1000,
           post_tokens: 200,
-          strategy: "selective",
+          strategy: "sliding-window",
           pre_messages: [{ role: "user", content: "m0" }],
         },
       })
     )
     const part = messages[0].parts[0] as { strategy?: string; undoToken?: string }
-    expect(part.strategy).toBe("selective")
+    expect(part.strategy).toBe("sliding-window")
     expect(part.undoToken).toBe("compact-cb-1")
     expect(hasUndoSnapshot("compact-cb-1")).toBe(true)
     expect(getUndoSnapshot("compact-cb-1")?.snapshot).toHaveLength(1)

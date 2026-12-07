@@ -236,7 +236,6 @@ export type PluginCapability =
   | "limits-source" // Contributes a unified subscription limits/usage source (Usage tab / TUI /limits)
   | "provider-operation-adapter" // Serves one provider operation (ADR-0163) for a provider, a protocol, or everyone
   | "im-rate-source" // Contributes a per-conversation IM send gate (connector runtime ai-run branch)
-  | "compaction-strategy" // Contributes a conversation-compaction strategy (summary prompt + thresholds)
   | "view-container" // Contributes a rail-mounted view container (B1) — own icon + middle-column panel
   | "tree-view" // Contributes tree data providers / custom React views (B2) mounted into a view container
   | "webview" // Contributes sandboxed HTML webview panels (B3) mounted into a view container
@@ -1011,15 +1010,6 @@ export interface PluginManifest {
    * the top of the connector runtime's ai-run branch (advisory/additive).
    */
   imRateSources?: import("./plugin-im-rate-source").PluginImRateSourceDef[]
-
-  /**
-   * Conversation-compaction strategies contributed by this plugin
-   * (`compaction-strategy` capability). Each strategy declaratively carries a
-   * summary prompt and/or threshold knobs; registered into
-   * `compaction-strategy-registry` on enable and resolved by
-   * `resolveSendOptions` when the compaction settings select its id.
-   */
-  compactionStrategies?: import("./plugin-compaction-strategy").PluginCompactionStrategyDef[]
 
   // Visual Workflows (ADR 0017)
   /**

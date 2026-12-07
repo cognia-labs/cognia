@@ -232,7 +232,7 @@
       "reason": "ledgered-entry",
       "entries": ["ai:streamText"],
       "seam": "sidecar/src/runtimes/ai-sdk/index.ts",
-      "note": "streamText for every sidecar AI SDK leg; for a stamped send ai-sdk.mjs reserves each leg (and compaction/optical summaries) through call-ledger-gate and passes maxRetries: 0. Unstamped sends and feature-call.mjs (its own row) are unledgered."
+      "note": "streamText for every sidecar AI SDK leg; for a stamped send ai-sdk.mjs reserves each leg (and compaction summaries) through call-ledger-gate and passes maxRetries: 0. Unstamped sends and feature-call.mjs (its own row) are unledgered."
     },
     "sidecar/src/runtimes/claude-agent-sdk/index.ts": {
       "reason": "ledgered-entry",

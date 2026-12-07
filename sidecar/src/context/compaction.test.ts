@@ -10,7 +10,6 @@ import {
   isSummaryMessage,
   summaryVersion,
   makeSummaryMessage,
-  makeOpticalMessage,
   IMAGE_TOKENS,
   collectImages,
   selectRetainedImages,
@@ -18,7 +17,6 @@ import {
   TOOL_IMAGES_LEAD_TEXT,
   type ConversationMessage,
 } from "./compaction.ts"
-import { encodeRgbPng } from "./optical/png.ts"
 
 test("token-tail selection retains short recent exchanges and keeps tool pairs whole", () => {
   const conversation: ConversationMessage[] = [
@@ -122,7 +120,13 @@ test("estimateTokens prices an image as one image, not as its base64 text", () =
   }
   assert.equal(estimateTokens([toolImage]), IMAGE_TOKENS)
   // An image whose header states its size costs w·h/750 (the cap is for unknown sizes).
-  const png = encodeRgbPng(new Uint8Array(300 * 200 * 3), 300, 200).toString("base64")
+  // The estimate reads the size from the header alone: signature + IHDR.
+  const ihdr = Buffer.alloc(25)
+  ihdr.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 0)
+  ihdr.write("IHDR", 12, "ascii")
+  ihdr.writeUInt32BE(300, 16)
+  ihdr.writeUInt32BE(200, 20)
+  const png = ihdr.toString("base64")
   assert.equal(
     estimateTokens([
       { role: "user", content: [{ type: "file", mediaType: "image/png", data: png }] },
@@ -182,14 +186,8 @@ test("estimateTokens prices native video and audio by duration, not as text", ()
   assert.equal(estimateTokens([audio]), Math.round("speak".length / 4) + 6)
 })
 
-test("collectImages finds user, re-projected and tool-result images, skipping optical frames", () => {
-  const optical = makeOpticalMessage(
-    [{ type: "image", image: "data:image/png;base64,FRAME", mediaType: "image/png" }],
-    { messageCount: 2, frameCount: 1 },
-    1
-  )
+test("collectImages finds user, re-projected and tool-result images", () => {
   const messages = [
-    optical,
     {
       role: "user",
       content: [
@@ -408,34 +406,6 @@ test("planCompaction protects leading system + frozen summaries from re-summariz
   assert.deepEqual(
     plan.tail.map((m) => m.content),
     ["u-recent", "a-recent"]
-  )
-})
-
-test("optical archives are recognized and protected as frozen artifacts", () => {
-  const imageParts = [
-    { type: "image" as const, image: "data:image/png;base64,AAAA", mediaType: "image/png" },
-  ]
-  const archive = makeOpticalMessage(imageParts, { messageCount: 4, frameCount: 1 }, 2)
-  assert.ok(isSummaryMessage(archive), "array-content optical archive is a frozen artifact")
-  assert.equal(summaryVersion(archive), 2)
-
-  // A prior optical archive right after the system head is carried forward in
-  // `frozen`, never fed back into `middle` (where its image would yield no text).
-  const conversation = [
-    { role: "system", content: "sys" },
-    archive,
-    { role: "user", content: "u-new" },
-    { role: "assistant", content: "a-new" },
-    { role: "user", content: "u-recent" },
-    { role: "assistant", content: "a-recent" },
-  ]
-  const plan = planCompaction({ conversation, keepRecentMessages: 2 })
-  assert.ok(plan)
-  assert.equal(plan.frozen.length, 1)
-  assert.equal(plan.frozen[0], archive)
-  assert.deepEqual(
-    plan.middle.map((m) => m.content),
-    ["u-new", "a-new"]
   )
 })
 

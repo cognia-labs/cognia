@@ -392,7 +392,6 @@ export { defineBalanceAdapter } from "./define/define-balance-adapter"
 export { defineLimitsSource } from "./define/define-limits-source"
 export { defineProviderOperationAdapter } from "./define/define-provider-operation-adapter"
 export { defineImRateSource } from "./define/define-im-rate-source"
-export { defineCompactionStrategy } from "./define/define-compaction-strategy"
 export { defineTrayItem } from "./define/define-tray-item"
 export { defineGlanceModule } from "./define/define-glance-module"
 

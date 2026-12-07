@@ -1489,7 +1489,6 @@ export const CANONICAL_RUNTIME_POINTS = [
   "subscription.limits-source",
   "provider.operation-adapter",
   "connectors.im-rate-source",
-  "chat.compaction-strategy",
   "quick-action",
   "appearance.font",
   "appearance.wallpaper",
@@ -1570,8 +1569,6 @@ export const RUNTIME_POINT_BINDINGS: Record<CanonicalRuntimePoint, string> = {
     "lib/plugin/registries/provider-operation-adapter-registry.ts:registerProviderOperationAdapter",
   "connectors.im-rate-source":
     "lib/plugin/registries/im-rate-source-registry.ts:registerImRateSource",
-  "chat.compaction-strategy":
-    "lib/plugin/registries/compaction-strategy-registry.ts:registerCompactionStrategy",
   "quick-action": "lib/plugin/registries/quick-action-registry.ts:registerQuickAction",
   "appearance.font": "lib/plugin/bridge/font-bridge.ts:applyPluginFonts",
   "appearance.wallpaper": "lib/plugin/bridge/wallpaper-bridge.ts:applyPluginWallpapers",
@@ -1649,7 +1646,6 @@ const RUNTIME_POINT_PERMISSIONS: Partial<Record<CanonicalRuntimePoint, string>> 
   "subscription.limits-source": "subscription:read",
   "provider.operation-adapter": "ai:chat",
   "connectors.im-rate-source": "connectors:read",
-  "chat.compaction-strategy": "agent:control",
   "quick-action": "extension:ui",
   "appearance.font": "extension:ui",
   "appearance.wallpaper": "extension:ui",

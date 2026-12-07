@@ -44,26 +44,12 @@ describe("validatePreCompactResult", () => {
     assert.equal(validatePreCompactResult({ contextToInject: "" }).contextToInject, undefined)
   })
 
-  it("maps customStrategy 'aggressive' to 'recursive'", () => {
-    const result = validatePreCompactResult({ customStrategy: "aggressive" })
-    assert.equal(result.strategyOverride, "recursive")
-  })
-
-  it("maps customStrategy 'moderate' to 'selective'", () => {
-    const result = validatePreCompactResult({ customStrategy: "moderate" })
-    assert.equal(result.strategyOverride, "selective")
-  })
-
-  it("maps customStrategy 'minimal' to 'sliding-window'", () => {
-    const result = validatePreCompactResult({ customStrategy: "minimal" })
-    assert.equal(result.strategyOverride, "sliding-window")
-  })
-
-  it("ignores unknown customStrategy values", () => {
-    assert.equal(
-      validatePreCompactResult({ customStrategy: "unknown" }).strategyOverride,
-      undefined
-    )
+  it("ignores a strategy a plugin names: compaction strategies are not plugin-owned", () => {
+    assert.deepEqual(validatePreCompactResult({ customStrategy: "aggressive" }), {
+      skip: false,
+      contextToInject: undefined,
+      source: "plugin",
+    })
   })
 })
 
@@ -73,7 +59,7 @@ describe("queryPreCompactDecision", () => {
     // answered in Rust and never reaches the renderer, which is why this hook
     // fell back on every call before.
     const result = await queryPreCompactDecision(
-      { sessionId: "s1", messageCount: 10, tokenCount: 5000, compressionRatio: 0.8 },
+      { sessionId: "s1", messageCount: 10, tokenCount: 5000 },
       { pluginHookBridge: async () => ({ skipCompaction: true }) }
     )
     assert.equal(result.source, "plugin")
@@ -87,14 +73,13 @@ describe("queryPreCompactDecision", () => {
       sessionId: "s1",
       messageCount: 10,
       tokenCount: 5000,
-      compressionRatio: 0.8,
     })
     assert.equal(result.source, "fallback")
   })
 
   it("returns fallback when the bridge throws", async () => {
     const result = await queryPreCompactDecision(
-      { sessionId: "s1", messageCount: 10, tokenCount: 5000, compressionRatio: 0.8 },
+      { sessionId: "s1", messageCount: 10, tokenCount: 5000 },
       {
         pluginHookBridge: async () => {
           throw new Error("timeout")
@@ -106,7 +91,7 @@ describe("queryPreCompactDecision", () => {
 
   it("passes the context and the hook name through the bridge", async () => {
     let received: PreCompactRequest | undefined
-    const ctx = { sessionId: "s1", messageCount: 20, tokenCount: 10000, compressionRatio: 0.75 }
+    const ctx = { sessionId: "s1", messageCount: 20, tokenCount: 10000 }
     await queryPreCompactDecision(ctx, {
       pluginHookBridge: async (req) => {
         received = req

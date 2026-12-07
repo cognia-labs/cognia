@@ -35,7 +35,6 @@
     "cli-tools": "命令行工具",
     "command-hooks": "命令 Hook",
     "commands": "命令",
-    "compaction-strategy": "上下文压缩策略",
     "companion": "伴侣设备",
     "components": "界面组件",
     "configuration": "配置",

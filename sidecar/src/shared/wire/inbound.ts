@@ -149,12 +149,11 @@ export interface SendOptions {
     messageCountThreshold?: number
     contextWindow?: number
     fraction?: number
+    fractionIsDefault?: boolean
     strategy?: string
     keepRecent?: number
     keepRecentTokens?: number
     preserveSystemMessages?: boolean
-    recursiveChunkSize?: number
-    importanceThreshold?: number
     retainedFraction?: number
     summaryPrompt?: string
     checkpointFormat?: "progress-v1"
@@ -179,7 +178,6 @@ export interface SendOptions {
       protocol?: string
       protocolAdapterSpec?: CodeAdapterSpec | OpenAiCompatibleVariantSpec
     }
-    optical?: import("./optical-options.ts").OpticalCompactionOptions
   }
   toolSearchEnabled?: boolean
   toolSearchMode?: "auto" | "on" | "off"

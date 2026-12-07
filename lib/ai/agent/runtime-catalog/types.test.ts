@@ -5,11 +5,13 @@ import {
   builtinEngineOf,
   builtinRuntimeRef,
   claudeCodeServesNatively,
+  compactionControlsFor,
   defaultEngineForProvider,
   findRuntimeByKey,
   isSameRuntimeRef,
   runtimeRefKey,
   type AgentRuntimeDescriptor,
+  type AgentRuntimeRef,
 } from "./types"
 
 describe("runtimeRefKey", () => {
@@ -59,6 +61,24 @@ describe("builtinEngineOf", () => {
     expect(builtinEngineOf("external")).toBeUndefined()
     expect(builtinEngineOf("vscode-chat")).toBeUndefined()
     expect(builtinEngineOf(undefined)).toBeUndefined()
+  })
+})
+
+describe("compactionControlsFor", () => {
+  it("gives the Cognia loop every setting, Claude Code the threshold, others none", () => {
+    expect(compactionControlsFor(builtinRuntimeRef("ai-sdk"))).toBe("all")
+    expect(compactionControlsFor(builtinRuntimeRef("claude-agent-sdk"))).toBe("threshold")
+    expect(compactionControlsFor({ kind: "external", agentId: "codex" })).toBe("none")
+    const host: AgentRuntimeRef = {
+      kind: "host",
+      configId: "c1",
+      revision: "r1",
+      lifecycleGeneration: 1,
+    }
+    expect(compactionControlsFor(host)).toBe("none")
+    // No engine chosen: the thread picks it, possibly the loop.
+    expect(compactionControlsFor(undefined)).toBe("all")
+    expect(compactionControlsFor({ kind: "builtin" })).toBe("all")
   })
 })
 

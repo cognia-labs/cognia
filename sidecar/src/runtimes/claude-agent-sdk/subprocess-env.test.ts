@@ -1,7 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { buildSubprocessEnv, childTelemetryEnv, validateRouteEnv } from "./subprocess-env.ts"
+import {
+  buildSubprocessEnv,
+  childTelemetryEnv,
+  claudeCompactionEnv,
+  validateRouteEnv,
+} from "./subprocess-env.ts"
 
 const execution = {
   specVersion: 1,
@@ -301,4 +306,42 @@ test("OTEL_* and CLAUDE_* still never arrive by inheritance", () => {
     SILENT
   )
   assert.deepEqual(framed, { PATH: "/usr/bin" })
+})
+
+test("Claude Code takes only the compaction switch and a threshold the person set", () => {
+  assert.deepEqual(claudeCompactionEnv(undefined), {})
+  assert.deepEqual(claudeCompactionEnv({ compaction: { enabled: false, fraction: 0.5 } }), {
+    DISABLE_AUTO_COMPACT: "1",
+  })
+  // The built-in default is never sent: it would widen a native 1M window.
+  assert.deepEqual(
+    claudeCompactionEnv({
+      compaction: { enabled: true, fraction: 0.835, fractionIsDefault: true },
+    }),
+    {}
+  )
+  assert.deepEqual(claudeCompactionEnv({ compaction: { enabled: true, fraction: 0.6 } }), {
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "60",
+  })
+  assert.deepEqual(claudeCompactionEnv({ compaction: { fraction: 0.004 } }), {
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "1",
+  })
+  // The method and the trigger mode belong to Cognia's own loop.
+  assert.deepEqual(
+    claudeCompactionEnv({ compaction: { strategy: "sliding-window", trigger: "manual" } }),
+    {}
+  )
+})
+
+test("the person's compaction settings outrank an account env overlay", () => {
+  const framed = buildSubprocessEnv(
+    {
+      execution,
+      env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" },
+      compaction: { enabled: true, fraction: 0.7 },
+    },
+    {},
+    SILENT
+  )
+  assert.equal(framed.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, "70")
 })

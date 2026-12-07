@@ -131,7 +131,11 @@
         "title": "对话压缩",
         "description": "每个字段单独覆盖应用设置。保持“继承”或留空即跟随设置。",
         "inheritPlaceholder": "继承",
-        "range": "{min}–{max}"
+        "range": "{min}–{max}",
+        "engine": {
+          "threshold": "Claude Code 自行压缩对话，只接收开关和触发阈值。",
+          "none": "该 Agent 的引擎按自己的规则压缩对话，压缩设置不会作用于它。"
+        }
       },
       "instructions": {
         "label": "项目指令文件",

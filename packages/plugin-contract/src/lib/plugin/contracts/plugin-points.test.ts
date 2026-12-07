@@ -495,7 +495,6 @@ describe("plugin point contracts", () => {
       { point: "subscription.balance-adapter", permission: "subscription:read" },
       { point: "subscription.limits-source", permission: "subscription:read" },
       { point: "connectors.im-rate-source", permission: "connectors:read" },
-      { point: "chat.compaction-strategy", permission: "agent:control" },
       { point: "quick-action", permission: "extension:ui" },
       { point: "appearance.font", permission: "extension:ui" },
       { point: "appearance.wallpaper", permission: "extension:ui" },

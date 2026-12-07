@@ -1791,7 +1791,6 @@ export function dispatchAiSdk({
           sendOptions.agentKind === "subagent" &&
           sendOptions.compaction?.enabled !== false &&
           sendOptions.compaction?.useAISummarization !== false &&
-          sendOptions.compaction?.strategy !== "optical" &&
           sendOptions.compaction?.strategy !== "sliding-window" &&
           sendOptions.compaction?.checkpointFormat === "progress-v1" &&
           planDeliveryReady(

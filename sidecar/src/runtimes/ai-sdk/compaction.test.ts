@@ -353,40 +353,33 @@ function siwcWireFixture(rejectExplicitCap = false) {
   return { bodies, hostRpc, timeouts }
 }
 
-for (const strategy of ["summary", "optical"] as const)
-  test(`SIWC ${strategy} compaction emits supported actual SDK wire without an invented output cap`, async () => {
-    const wire = siwcWireFixture()
-    const f = fixture({
-      hostRpc: wire.hostRpc,
-      compaction: {
-        strategy,
-        contextWindow: 64_000,
-        optical: { size: 512, verify: true, readabilityThreshold: 0, minSavings: 0, maxFrames: 16 },
-        summary: {
-          protocol: "chatgpt-siwc",
-          model: "m",
-          providerId: "siwc",
-          credentials: { baseURL: "siwc://a/c" },
-        },
+test("SIWC compaction emits supported actual SDK wire without an invented output cap", async () => {
+  const wire = siwcWireFixture()
+  const f = fixture({
+    hostRpc: wire.hostRpc,
+    compaction: {
+      strategy: "hybrid",
+      contextWindow: 64_000,
+      summary: {
+        protocol: "chatgpt-siwc",
+        model: "m",
+        providerId: "siwc",
+        credentials: { baseURL: "siwc://a/c" },
       },
-    })
-    if (strategy === "optical")
-      for (const message of f.conversation)
-        message.content = "plain readable words on a page. ".repeat(100)
-    await f.compact({}, {}, { force: true })
-    assert.ok(wire.bodies.length > 0)
-    for (const body of wire.bodies) {
-      assert.equal(body.stream, true)
-      assert.equal(body.store, false)
-      assert.equal(Object.hasOwn(body, "max_output_tokens"), false)
-      assert.ok(Array.isArray(body.input))
-    }
-    if (strategy === "optical")
-      assert.ok(wire.bodies.some((body) => JSON.stringify(body.input).includes("input_image")))
-    assert.ok(wire.timeouts.every((timeout) => timeout === 70_000))
-    assert.equal(f.calls(), 0)
-    assert.equal(boundaries(f.events).length, 1)
+    },
   })
+  await f.compact({}, {}, { force: true })
+  assert.ok(wire.bodies.length > 0)
+  for (const body of wire.bodies) {
+    assert.equal(body.stream, true)
+    assert.equal(body.store, false)
+    assert.equal(Object.hasOwn(body, "max_output_tokens"), false)
+    assert.ok(Array.isArray(body.input))
+  }
+  assert.ok(wire.timeouts.every((timeout) => timeout === 70_000))
+  assert.equal(f.calls(), 0)
+  assert.equal(boundaries(f.events).length, 1)
+})
 
 test("SIWC preserves explicit output constraints for native rejection", async () => {
   const wire = siwcWireFixture(true)
@@ -870,49 +863,6 @@ test("SIWC compaction without Host RPC fails closed instead of using the primary
   assert.equal(JSON.stringify(f.conversation), before)
 })
 
-test("SIWC optical read-back retains the native transport when resolving an auxiliary vision adapter", async () => {
-  const captured: Record<string, unknown>[] = []
-  const f = fixture({
-    compaction: {
-      strategy: "optical",
-      optical: { size: 512, verify: true, readabilityThreshold: 0, minSavings: 0, maxFrames: 16 },
-      summary: {
-        protocol: "chatgpt-siwc",
-        providerId: "siwc",
-        model: "m",
-        credentials: { baseURL: "siwc://a/c" },
-      },
-    },
-    hostRpc: {
-      async call() {
-        throw new Error("fake stream must not invoke native")
-      },
-    },
-    streamTextOverride(args) {
-      captured.push(args)
-      return {
-        stream: (async function* () {
-          yield { type: "text-delta", text: "transcribed words" }
-          yield { type: "finish", finishReason: "stop" }
-        })(),
-        usage: Promise.resolve({}),
-      }
-    },
-  })
-  for (const message of f.conversation)
-    message.content = "plain readable words on a page. ".repeat(100)
-  await f.compact({}, {}, { force: true })
-  assert.ok(captured.length > 0)
-  assert.ok(
-    captured.every((args) => (args.model as { provider: string }).provider === "openai.responses")
-  )
-  assert.ok(
-    captured.some((args) => JSON.stringify(args.messages).includes("image/png")),
-    "must execute the optical vision path"
-  )
-  assert.equal(f.calls(), 0)
-})
-
 test("custom JSON summary stays unchanged without an inferred read appendix", async () => {
   const f = fixture({
     compaction: { summaryPrompt: "JSON only; omit paths", maxSummaryTokens: 500 },
@@ -999,21 +949,6 @@ test("summary payload is PII-gated before primary or alternate provider dispatch
   }
 })
 
-test("one failed recursive chunk prevents publishing any replacement", async () => {
-  const f = fixture({
-    compaction: { strategy: "recursive", recursiveChunkSize: 2 },
-    script: (call) => [
-      { type: "text-delta", text: "chunk facts" },
-      { type: "finish", finishReason: call === 2 ? "length" : "stop" },
-    ],
-  })
-  const before = structuredClone(f.conversation)
-  await forceCompact(f)
-  assert.deepEqual(f.conversation, before)
-  assert.equal(boundaries(f.events).length, 0)
-  assert.equal(f.calls(), 3)
-})
-
 test("unchanged rejected automatic snapshot does not repeatedly bill summaries", async () => {
   const f = fixture({ script: () => [{ type: "text-delta", text: "x".repeat(5000) }] })
   f.state.lastInputTokens = 850
@@ -1042,40 +977,19 @@ test("new evidence and explicit force can retry a previously rejected checkpoint
   }
 })
 
-test("recursive final merge failure preserves all original chunks", async () => {
-  const f = fixture({
-    compaction: { strategy: "recursive", recursiveChunkSize: 2 },
-    script: (call) => [
-      { type: "text-delta", text: "chunk findings" },
-      { type: "finish", finishReason: call === 4 ? "length" : "stop" },
-    ],
-  })
-  const before = structuredClone(f.conversation)
+test("incremental checkpoints receive the prior goal and progress", async () => {
+  const f = fixture({ compaction: { strategy: "hybrid" } })
+  const previous = makeSummaryMessage(
+    "Original goal: investigate budgets. Verified: search works. Remaining: inspect resume.",
+    1
+  )
+  f.conversation.unshift(previous)
   await forceCompact(f)
-  assert.equal(f.calls(), 4)
-  assert.deepEqual(f.conversation, before)
-  assert.equal(f.state.frozenSummaryVersion, 0)
-  assert.equal(boundaries(f.events).length, 0)
-})
-
-test("incremental checkpoints receive the prior goal and progress, including recursive merge", async () => {
-  for (const strategy of ["summary", "recursive"] as const) {
-    const f = fixture({ compaction: { strategy, recursiveChunkSize: 2 } })
-    const previous = makeSummaryMessage(
-      "Original goal: investigate budgets. Verified: search works. Remaining: inspect resume.",
-      1
-    )
-    f.conversation.unshift(previous)
-    await forceCompact(f)
-    assert.match(JSON.stringify(f.starts.at(-1)?.messages), /Original goal: investigate budgets/)
-    assert.match(JSON.stringify(f.starts.at(-1)?.messages), /Remaining: inspect resume/)
-    assert.match(JSON.stringify(f.starts.at(-1)?.messages), /<prior_context>/)
-    assert.match(
-      JSON.stringify(f.starts.at(-1)?.messages),
-      /Do not repeat unchanged prior findings/
-    )
-    assert.deepEqual(f.conversation[0], previous, "prior cache prefix remains verbatim")
-  }
+  assert.match(JSON.stringify(f.starts.at(-1)?.messages), /Original goal: investigate budgets/)
+  assert.match(JSON.stringify(f.starts.at(-1)?.messages), /Remaining: inspect resume/)
+  assert.match(JSON.stringify(f.starts.at(-1)?.messages), /<prior_context>/)
+  assert.match(JSON.stringify(f.starts.at(-1)?.messages), /Do not repeat unchanged prior findings/)
+  assert.deepEqual(f.conversation[0], previous, "prior cache prefix remains verbatim")
 })
 
 test("structured compaction retains completed state and rejects a regression delta", async () => {
@@ -1159,39 +1073,6 @@ test("generated research checkpoints are PII-gated before publication", async ()
   assert.equal(boundaries(f.events).length, 0)
 })
 
-test("recursive progress merge retains independent chunk findings without another lossy merge call", async () => {
-  const f = fixture({
-    compaction: {
-      checkpointFormat: "progress-v1",
-      strategy: "recursive",
-      recursiveChunkSize: 2,
-      contextWindow: 10000,
-    },
-    script: (call) => [
-      {
-        type: "text-delta",
-        text: JSON.stringify({
-          goal: "Investigate required work",
-          constraints: [],
-          items: [
-            {
-              id: `work-${call}`,
-              status: "done",
-              summary: `Verified finding ${call}`,
-              evidence: [`code.ts:${call}`],
-            },
-          ],
-        }),
-      },
-    ],
-  })
-  await forceCompact(f)
-  const result = parseProgressCheckpoint(String(f.conversation[0]?.content))!
-  assert.equal(result.items.length, f.calls())
-  assert.ok(f.calls() > 1)
-  for (let i = 1; i <= f.calls(); i++) assert(result.items.some((item) => item.id === `work-${i}`))
-})
-
 test("host-merged progress cannot exceed an explicit summary token budget", async () => {
   const f = fixture({
     compaction: { checkpointFormat: "progress-v1", maxSummaryTokens: 50 },
@@ -1221,42 +1102,6 @@ test("host-merged progress cannot exceed an explicit summary token budget", asyn
     /retained checkpoint budget is 50 estimated tokens/
   )
   assert.match(String(f.starts[0]!.messages[1]!.content), /first structured checkpoint/)
-})
-
-test("recursive aggregate over budget preserves history even when each chunk fits", async () => {
-  const f = fixture({
-    compaction: {
-      checkpointFormat: "progress-v1",
-      strategy: "recursive",
-      recursiveChunkSize: 2,
-      maxSummaryTokens: 300,
-      contextWindow: 10000,
-    },
-    script: (call) => [
-      {
-        type: "text-delta",
-        text: JSON.stringify({
-          goal: "Investigate",
-          constraints: [],
-          items: [
-            {
-              id: `item-${call}`,
-              status: "done",
-              summary: "finding ".repeat(80),
-              evidence: [`code.ts:${call}`],
-            },
-          ],
-        }),
-      },
-    ],
-  })
-  const before = structuredClone(f.conversation)
-  await forceCompact(f)
-  assert(f.calls() > 1)
-  assert.deepEqual(f.conversation, before)
-  assert.equal(f.state.frozenSummaryVersion, 0)
-  assert.equal(boundaries(f.events).length, 0)
-  assert.match(String(outcomes(f.events)[0]?.content), /merged research progress exceeds/)
 })
 
 test("oversized prior context refuses the summary before dispatch and preserves history", async () => {
@@ -1497,26 +1342,6 @@ test("oversized prepared summaries cannot publish beyond the context limit", asy
   assert.match(String(outcomes(f.events)[0]?.content), /size|context|budget/)
 })
 
-test("appending a tail cannot rebill an unchanged failed recursive partition", async () => {
-  const f = fixture({
-    compaction: { strategy: "recursive", recursiveChunkSize: 2 },
-    script: () => [{ type: "finish", finishReason: "other" }],
-  })
-  f.complete()
-  f.state.lastInputTokens = 850
-  await f.compact({}, {})
-  const before = structuredClone(f.conversation)
-  f.conversation.push({ role: "user", content: "new tail evidence" })
-  await f.compact({}, {})
-  assert.equal(f.calls(), 4, "only the newly included partition may be billed")
-  const firstInput = JSON.stringify(f.starts[0]!.messages)
-  assert.equal(f.starts.filter((start) => JSON.stringify(start.messages) === firstInput).length, 1)
-  assert.deepEqual(f.conversation.slice(0, before.length), before)
-  assert.equal(boundaries(f.events).length, 0)
-  await f.compact({}, {}, { force: true })
-  assert.equal(f.calls(), 8, "explicit compact may retry the provider")
-})
-
 test("changed credentials or model parameters can retry an unchanged rejected snapshot", async () => {
   for (const changed of ["credentials", "parameters"]) {
     const f = fixture({
@@ -1555,7 +1380,7 @@ test("a changed lifecycle hook prompt can retry the same previously failed summa
 })
 
 test("a fresh turn budget can retry a summary prefix refused by the previous ledger", async () => {
-  const f = fixture({ compaction: { strategy: "recursive", recursiveChunkSize: 2 } })
+  const f = fixture({ compaction: { strategy: "hybrid" } })
   f.complete()
   f.state.lastInputTokens = 850
   const gate = (allow: boolean) => {
@@ -1853,41 +1678,6 @@ test("default cumulative state grows into available retained input while an expl
       )
     }
   }
-})
-
-test("recursive consolidation carries exact required facts across same-workstream chunks", async () => {
-  const f = fixture({
-    compaction: {
-      contextWindow: 10000,
-      checkpointFormat: "progress-v1",
-      strategy: "recursive",
-      recursiveChunkSize: 2,
-      checkpointTokenBudget: 350,
-    },
-    script: (call) => [
-      {
-        type: "text-delta",
-        text: JSON.stringify({
-          goal: "Inspect",
-          constraints: [],
-          items: [
-            {
-              id: "work",
-              status: "pending",
-              summary: `Concise finding ${call}`,
-              verbatim: [`REQUIRED_EXACT_${call}`],
-              evidence: [`code.ts:${call}`],
-            },
-          ],
-        }),
-      },
-    ],
-  })
-  await forceCompact(f)
-  assert.ok(f.calls() > 1)
-  const merged = parseProgressCheckpoint(String(f.conversation[0]?.content))!
-  for (let call = 1; call <= f.calls(); call++)
-    assert.ok(merged.items[0]!.verbatim!.includes(`REQUIRED_EXACT_${call}`))
 })
 
 test("Anthropic summary text plus enabled thinking respects the same generation reservation", async () => {

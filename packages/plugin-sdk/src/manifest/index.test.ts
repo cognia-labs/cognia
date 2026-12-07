@@ -19,7 +19,6 @@ import type {
   PluginCharacterPackDef,
   PluginChatMiddlewareDef,
   PluginCliToolDef,
-  PluginCompactionStrategyDef,
   PluginConfigScope,
   PluginConnectorDef,
   PluginContextProviderDef,
@@ -170,7 +169,6 @@ describe("plugin-sdk: manifest", () => {
         | PluginCharacterPackDef
         | PluginChatMiddlewareDef
         | PluginCliToolDef
-        | PluginCompactionStrategyDef
         | PluginConfigScope
         | PluginConnectorDef
         | PluginContextProviderDef
@@ -234,7 +232,6 @@ describe("plugin-sdk: manifest", () => {
       "PluginCharacterPackDef",
       "PluginChatMiddlewareDef",
       "PluginCliToolDef",
-      "PluginCompactionStrategyDef",
       "PluginConfigScope",
       "PluginConnectorDef",
       "PluginContextProviderDef",

@@ -13,17 +13,6 @@ jest.mock("@/stores/settings", () => ({
     selector({ settings: mockSettings, save: mockSave }),
 }))
 
-let mockProtocol: string | undefined = "openai"
-jest.mock("@cognia/provider-types/built-in-provider-catalog", () => ({
-  ...jest.requireActual("@cognia/provider-types/built-in-provider-catalog"),
-  getBuiltInProviderProtocol: () => mockProtocol,
-}))
-
-const mockEntries = jest.fn(() => [] as Array<{ id: string; entry: { label?: string } }>)
-jest.mock("@/lib/plugin/registries/compaction-strategy-registry", () => ({
-  listCompactionStrategyEntries: () => mockEntries(),
-}))
-
 // Mock the Radix Select as a native <select> so onValueChange is testable. The
 // aria-label rides on SelectTrigger; options come from SelectItem descendants.
 jest.mock("@/components/ui/select", () => {
@@ -71,9 +60,6 @@ jest.mock("@/components/ui/select", () => {
 
 beforeEach(() => {
   mockSave.mockClear()
-  mockEntries.mockReturnValue([])
-  mockProtocol = "openai"
-  // A non-Anthropic default provider so the generic controls are enabled.
   mockSettings = { defaultProvider: "openai" }
 })
 
@@ -161,16 +147,14 @@ describe("CompactionSettings", () => {
   })
 
   it("shows the message-count input only under the message-count trigger", () => {
+    render(<CompactionSettings />)
+    expect(screen.queryByLabelText("messageCount.label")).not.toBeInTheDocument()
+    cleanup()
     mockSettings = { defaultProvider: "openai", compaction: { trigger: "message-count" } }
     render(<CompactionSettings />)
     expect(screen.getByLabelText("messageCount.label")).toBeInTheDocument()
-    expect(screen.queryByLabelText("threshold.label")).not.toBeInTheDocument()
-  })
-
-  it("shows the importance input only for the selective strategy", () => {
-    mockSettings = { defaultProvider: "openai", compaction: { strategy: "selective" } }
-    render(<CompactionSettings />)
-    expect(screen.getByLabelText("importance.label")).toBeInTheDocument()
+    // Claude Code still reads the threshold whatever the loop's trigger.
+    expect(screen.getByLabelText("threshold.label")).toBeInTheDocument()
   })
 
   it("persists the retained, tool-result cap and message-count number rows", () => {
@@ -207,26 +191,6 @@ describe("CompactionSettings", () => {
     )
   })
 
-  it("converts the importance percentage to a fraction", () => {
-    mockSettings = { defaultProvider: "openai", compaction: { strategy: "selective" } }
-    render(<CompactionSettings />)
-    fireEvent.change(screen.getByLabelText("importance.label"), { target: { value: "60" } })
-    fireEvent.blur(screen.getByLabelText("importance.label"))
-    expect(mockSave).toHaveBeenCalledWith(
-      expect.objectContaining({ compaction: expect.objectContaining({ importanceThreshold: 0.6 }) })
-    )
-  })
-
-  it("persists the recursive chunk size for the recursive strategy", () => {
-    mockSettings = { defaultProvider: "openai", compaction: { strategy: "recursive" } }
-    render(<CompactionSettings />)
-    fireEvent.change(screen.getByLabelText("recursiveChunkSize.label"), { target: { value: "30" } })
-    fireEvent.blur(screen.getByLabelText("recursiveChunkSize.label"))
-    expect(mockSave).toHaveBeenCalledWith(
-      expect.objectContaining({ compaction: expect.objectContaining({ recursiveChunkSize: 30 }) })
-    )
-  })
-
   it("persists the preserve-tool / preserve-system / AI-summarisation toggles", () => {
     render(<CompactionSettings />)
     fireEvent.click(screen.getByLabelText("preserveToolMeta.label"))
@@ -249,19 +213,18 @@ describe("CompactionSettings", () => {
     )
   })
 
-  it("shows the strategy picker only when plugin strategies are registered", () => {
-    const { rerender } = render(<CompactionSettings />)
-    expect(screen.queryByLabelText("strategy.label")).not.toBeInTheDocument()
-    mockEntries.mockReturnValue([{ id: "p:keyfacts", entry: { label: "Key facts" } }])
-    rerender(<CompactionSettings />)
-    expect(screen.getByLabelText("strategy.label")).toBeInTheDocument()
-  })
-
-  it("persists method and trigger selections", () => {
+  it("offers the loop's two methods and persists method and trigger selections", () => {
     render(<CompactionSettings />)
-    fireEvent.change(screen.getByLabelText("algorithm.label"), { target: { value: "recursive" } })
+    const method = screen.getByLabelText("algorithm.label")
+    expect(Array.from(method.querySelectorAll("option")).map((o) => o.value)).toEqual([
+      "hybrid",
+      "sliding-window",
+    ])
+    fireEvent.change(method, { target: { value: "sliding-window" } })
     expect(mockSave).toHaveBeenCalledWith(
-      expect.objectContaining({ compaction: expect.objectContaining({ strategy: "recursive" }) })
+      expect.objectContaining({
+        compaction: expect.objectContaining({ strategy: "sliding-window" }),
+      })
     )
     fireEvent.change(screen.getByLabelText("trigger.label"), { target: { value: "message-count" } })
     expect(mockSave).toHaveBeenCalledWith(
@@ -269,33 +232,39 @@ describe("CompactionSettings", () => {
     )
   })
 
-  it("maps the built-in plugin-strategy option back to undefined", () => {
-    mockEntries.mockReturnValue([{ id: "p:keyfacts", entry: { label: "Key facts" } }])
-    render(<CompactionSettings />)
-    fireEvent.change(screen.getByLabelText("strategy.label"), { target: { value: "p:keyfacts" } })
-    expect(mockSave).toHaveBeenCalledWith(
-      expect.objectContaining({ compaction: expect.objectContaining({ strategyId: "p:keyfacts" }) })
-    )
-  })
-
-  describe("Anthropic-path honesty", () => {
-    it("disables the generic controls and shows the notice for an Anthropic default", () => {
-      mockProtocol = "anthropic"
+  describe("who reads what (ADR-0268 P3)", () => {
+    it("says which engines read the card, whatever the default provider", () => {
       mockSettings = { defaultProvider: "anthropic" }
       render(<CompactionSettings />)
-      expect(screen.getByTestId("compaction-anthropic-notice")).toBeInTheDocument()
-      expect(screen.getByLabelText("threshold.label")).toBeDisabled()
-      expect(screen.getByLabelText("keepRecent.label")).toBeDisabled()
-      expect(screen.getByLabelText("algorithm.label")).toBeDisabled()
-      // focus + notifications stay active on the Anthropic path.
-      expect(screen.getByLabelText("focus.label")).not.toBeDisabled()
-      expect(screen.getByLabelText("notify.label")).not.toBeDisabled()
+      expect(screen.getByTestId("compaction-engines-note")).toHaveTextContent("engines.description")
+      // Nothing is disabled by the provider any more: each row says who reads it.
+      expect(screen.getByLabelText("threshold.label")).not.toBeDisabled()
+      expect(screen.getByLabelText("algorithm.label")).not.toBeDisabled()
     })
 
-    it("enables everything and hides the notice for a non-Anthropic default", () => {
+    it("keeps the rows Claude Code reads above the loop-only group", () => {
       render(<CompactionSettings />)
-      expect(screen.queryByTestId("compaction-anthropic-notice")).not.toBeInTheDocument()
-      expect(screen.getByLabelText("threshold.label")).not.toBeDisabled()
+      const loop = screen.getByTestId("compaction-loop-section")
+      for (const shared of [
+        "threshold.label",
+        "toolResultCap.label",
+        "notify.label",
+        "focus.label",
+      ]) {
+        expect(loop).not.toContainElement(screen.getByLabelText(shared))
+      }
+      for (const loopOnly of [
+        "algorithm.label",
+        "trigger.label",
+        "keepRecent.label",
+        "retained.label",
+        "preserveToolMeta.label",
+        "preserveSystem.label",
+        "useAISummarization.label",
+        "enableUndo.label",
+      ]) {
+        expect(loop).toContainElement(screen.getByLabelText(loopOnly))
+      }
     })
   })
 })

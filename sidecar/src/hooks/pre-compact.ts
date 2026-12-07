@@ -3,12 +3,10 @@ export interface PreCompactContext {
   sessionId: string
   messageCount: number
   tokenCount: number
-  compressionRatio: number | undefined
 }
 export interface PreCompactDecision {
   skip: boolean
   contextToInject: string | undefined
-  strategyOverride: string | undefined
   source: "plugin" | "fallback"
 }
 export interface PreCompactRequest {
@@ -36,75 +34,26 @@ export interface PreCompactOptions {
  *   2. Rust's default branch forwards it on SIDECAR_EVENT (no special case)
  *   3. the renderer dispatches to every plugin and answers
  *   4. Rust writes { type: "plugin_hook_response", … } to the sidecar stdin
- *   5. sidecar reads the result and adjusts the compaction plan accordingly
+ *   5. sidecar reads the result: skip the compaction, or carry the injected
+ *      context into the summary
  *
  * Wire params match the existing `PreCompactContext`:
- *   { sessionId, messageCount, tokenCount, compressionRatio }
+ *   { sessionId, messageCount, tokenCount }
  *
  * Wire result matches the existing `PreCompactResult`:
- *   { skipCompaction?, contextToInject?, customStrategy? }
+ *   { skipCompaction?, contextToInject? }
  *
  * Fallback: when the bridge times out, errors, or is absent (headless), the
- * compaction falls back to the already-selected built-in strategy — the plugin
- * decision is NEVER required for compaction to proceed.
+ * compaction proceeds as configured: the plugin decision is NEVER required
+ * for compaction to proceed.
  */
 
 // The timeout for the pre-compact host callback. Plugins that take too long
 // lose their vote rather than blocking the model turn indefinitely.
 export const PRE_COMPACT_TIMEOUT_MS = 5_000
 
-/**
- * Wire shapes of the renderer's `PreCompactContext` / `PreCompactResult`
- * (types/plugin/plugin-hooks.ts). Declared here because the sidecar type-checks
- * standalone and cannot reach the app's `@/` aliases.
- *
- * @typedef {object} PreCompactContext
- * @property {string} sessionId
- * @property {number} messageCount
- * @property {number} tokenCount
- * @property {number} compressionRatio
- *
- * @typedef {object} PreCompactResult
- * @property {string} [contextToInject] - context to inject into the compressed summary
- * @property {boolean} [skipCompaction] - skip compaction entirely
- * @property {"aggressive" | "moderate" | "minimal"} [customStrategy] - compression strategy override
- */
-
-/**
- * @typedef {object} PreCompactDecision
- * @property {boolean} skip - true iff a plugin requested skipping compaction
- * @property {string | undefined} contextToInject - bounded context to prepend to the summary
- * @property {string | undefined} strategyOverride - mapped strategy name
- * @property {"plugin" | "fallback"} source - whether the decision came from a plugin or fell back
- */
-
 /** Max length for injected context (prevents plugin abuse / unbounded growth). */
 const MAX_INJECT_LENGTH = 4096
-
-/**
- * Map the legacy `customStrategy` values from PreCompactResult to the
- * CompressionStrategy names the sidecar's planStrategy() accepts.
- *
- * The legacy `"aggressive" | "moderate" | "minimal"` enum predates the unified
- * strategy registry. We map them to the closest built-in strategies and emit a
- * deprecation event. New plugins should use `strategyId` from the registry.
- *
- * @param {string | undefined} legacy
- * @returns {string | undefined}
- */
-function mapLegacyStrategy(legacy: unknown): string | undefined {
-  if (!legacy) return undefined
-  switch (legacy) {
-    case "aggressive":
-      return "recursive"
-    case "moderate":
-      return "selective"
-    case "minimal":
-      return "sliding-window"
-    default:
-      return undefined
-  }
-}
 
 /**
  * Validate and clamp a PreCompactResult from the host_rpc callback.
@@ -117,7 +66,6 @@ export function validatePreCompactResult(raw: unknown): PreCompactDecision {
   const fallback: PreCompactDecision = {
     skip: false,
     contextToInject: undefined,
-    strategyOverride: undefined,
     source: "fallback",
   }
   if (!raw || typeof raw !== "object") return fallback
@@ -128,9 +76,7 @@ export function validatePreCompactResult(raw: unknown): PreCompactDecision {
   if (typeof result.contextToInject === "string" && result.contextToInject.length > 0) {
     contextToInject = result.contextToInject.slice(0, MAX_INJECT_LENGTH)
   }
-  const strategyOverride = mapLegacyStrategy(/** @type {string|undefined} */ result.customStrategy)
-
-  return { skip, contextToInject, strategyOverride, source: "plugin" }
+  return { skip, contextToInject, source: "plugin" }
 }
 
 /**
@@ -149,12 +95,11 @@ export async function queryPreCompactDecision(
   const fallback: PreCompactDecision = {
     skip: false,
     contextToInject: undefined,
-    strategyOverride: undefined,
     source: "fallback",
   }
 
   // The renderer bridge is supplied through `opts`; without it (headless, or a
-  // rail with no renderer) compaction proceeds on its built-in strategy.
+  // rail with no renderer) compaction proceeds as configured.
   const bridge = opts.pluginHookBridge
   if (typeof bridge !== "function") {
     return fallback
@@ -173,13 +118,10 @@ export async function queryPreCompactDecision(
     if (decision.contextToInject) {
       log("info", `preCompact plugin injecting ${decision.contextToInject.length} chars`)
     }
-    if (decision.strategyOverride) {
-      log("info", `preCompact plugin overriding strategy to "${decision.strategyOverride}"`)
-    }
     return decision
   } catch (err) {
     // Timeout / unavailable / renderer not connected — all fall back silently.
-    log("warn", `preCompact host callback failed: ${errorMessage(err)}; using built-in strategy`)
+    log("warn", `preCompact host callback failed: ${errorMessage(err)}; compacting as configured`)
     return fallback
   }
 }

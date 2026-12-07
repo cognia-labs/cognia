@@ -11,6 +11,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { SessionCompressionOverrides } from "@cognia/agent-config-types/compression"
 
+import type { CompactionControls } from "@/lib/ai/agent/runtime-catalog/types"
+
 import { CompactionOverride, parseBoundedInteger } from "./compaction-override"
 
 /** Blur commits through an async draft; settle it inside act. */
@@ -23,14 +25,17 @@ async function commitBlur(element: HTMLElement) {
 function Harness({
   initial,
   onChange,
+  controls,
 }: {
   initial: SessionCompressionOverrides | undefined
   onChange: (next: SessionCompressionOverrides | undefined) => void
+  controls?: CompactionControls
 }) {
   const [value, setValue] = useState(initial)
   return (
     <CompactionOverride
       value={value}
+      controls={controls}
       onChange={(next) => {
         setValue(next)
         onChange(next)
@@ -56,6 +61,37 @@ describe("CompactionOverride", () => {
     expect(screen.getByRole("combobox", { name: "algorithm.heading" })).toHaveTextContent("inherit")
     expect(screen.getByRole("combobox", { name: "trigger.heading" })).toHaveTextContent("inherit")
     expect(screen.getByLabelText("threshold.label")).toHaveValue(null)
+  })
+
+  it("offers only the loop's two methods", async () => {
+    const user = userEvent.setup()
+    render(<Harness initial={undefined} onChange={jest.fn()} />)
+    await user.click(screen.getByRole("combobox", { name: "algorithm.heading" }))
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "inherit",
+      "algorithm.options.hybrid",
+      "algorithm.options.sliding-window",
+    ])
+  })
+
+  it("shows Claude Code only the switch and the threshold", () => {
+    render(<Harness initial={{ tokenThreshold: 70 }} onChange={jest.fn()} controls="threshold" />)
+    expect(screen.getByTestId("agent-override-compaction-engine")).toHaveTextContent(
+      "engine.threshold"
+    )
+    expect(screen.getByRole("combobox", { name: "enabled.heading" })).toBeInTheDocument()
+    expect(screen.getByLabelText("threshold.label")).toHaveValue(70)
+    expect(screen.queryByRole("combobox", { name: "algorithm.heading" })).toBeNull()
+    expect(screen.queryByRole("combobox", { name: "trigger.heading" })).toBeNull()
+    expect(screen.queryByLabelText("keepRecent.label")).toBeNull()
+    expect(screen.queryByLabelText("messageCount.label")).toBeNull()
+  })
+
+  it("shows an engine that compacts by its own rules no controls, only why", () => {
+    render(<Harness initial={{ tokenThreshold: 70 }} onChange={jest.fn()} controls="none" />)
+    expect(screen.getByTestId("agent-override-compaction-engine")).toHaveTextContent("engine.none")
+    expect(screen.queryByRole("combobox")).toBeNull()
+    expect(screen.queryByLabelText("threshold.label")).toBeNull()
   })
 
   it("overrides one field at a time", async () => {

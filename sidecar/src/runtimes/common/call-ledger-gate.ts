@@ -407,8 +407,8 @@ export function createCallLedgerGate(options: LedgerGateOptions) {
 }
 
 /**
- * One model call outside the turn's leg loop (a compaction summary, an optical
- * transcription) under the same ledger. Without an active gate — or after a
+ * One model call outside the turn's leg loop (a compaction summary) under the
+ * same ledger. Without an active gate — or after a
  * bypass — `send` runs exactly as before. A refusal sends nothing and returns
  * `{ sent: false }`; the caller treats it like a failed side call. The call is
  * a single transport attempt: a side call is never retried.

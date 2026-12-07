@@ -114,7 +114,6 @@ describe("plugin-sdk root barrel", () => {
       "defineBalanceAdapter",
       "defineLimitsSource",
       "defineImRateSource",
-      "defineCompactionStrategy",
       "defineTrayItem",
       "defineGlanceModule",
     ]
@@ -247,9 +246,6 @@ describe("plugin-sdk root barrel", () => {
       "registerImRateSource",
       "unregisterImRateSourcesByPlugin",
       "listImRateSourceEntries",
-      "registerCompactionStrategy",
-      "unregisterCompactionStrategiesByPlugin",
-      "listCompactionStrategyEntries",
       "registerSharedMemoryAdapter",
       "unregisterSharedMemoryAdaptersByPlugin",
       "listSharedMemoryAdapterEntries",

@@ -76,7 +76,6 @@ interface ContributionManifestShape {
   subscriptionProviders?: Array<{ id?: string; name?: string }>
   balanceAdapters?: Array<{ id?: string; name?: string; key?: string }>
   limitsSources?: Array<{ id?: string; name?: string; key?: string }>
-  compactionStrategies?: Array<{ id?: string; label?: string }>
   workflowTemplates?: Array<{ id?: string; name?: string }>
   quickActions?: Array<{ id?: string; title?: string }>
   cliTools?: Array<{ id?: string; name?: string }>
@@ -136,7 +135,7 @@ export function getContributionsForCapability(
     case "external-agent-preset":
       return compact(asArray(m.externalAgentPresets).map((s) => entry(s.id, s.name)))
     case "external-agent-adapter":
-      // Adapters carry `label` (not `name`), mirroring authProviders/compactionStrategies.
+      // Adapters carry `label` (not `name`), mirroring authProviders.
       return compact(asArray(m.externalAgentAdapters).map((s) => entry(s.id, s.label)))
     case "session-importer":
       // Session importers carry `label` (not `name`), like external-agent-adapters.
@@ -222,8 +221,6 @@ export function getContributionsForCapability(
       return compact(
         asArray(m.providerOperationAdapters).map((s) => entry(s.id, s.name ?? s.operationId))
       )
-    case "compaction-strategy":
-      return compact(asArray(m.compactionStrategies).map((s) => entry(s.id, s.label)))
     case "workflow-template":
       return compact(asArray(m.workflowTemplates).map((s) => entry(s.id, s.name)))
     case "quick-action":

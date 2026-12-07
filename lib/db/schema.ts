@@ -429,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 272
+export const CURRENT_SCHEMA_VERSION = 273
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -624,7 +624,8 @@ const SCHEMA_V240: Record<string, string | null> = {
   gatewayRequestLog: "&id, at, status, model, keyId",
   projectChunks:
     "&id, projectId, fileId, vectorDocId, generationId, [projectId+fileId], [projectId+generationId]",
-  opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
+  // v273 — optical compaction deleted (ADR-0268 P3).
+  opticalArchives: null,
   teamPrObservations: "&id, teamId, [teamId+updatedAt], runId, derivedStatus",
   sessionPrObservations: "&id, sessionId, projectId, derivedStatus, updatedAt",
   // v234 — durable video-generation jobs (ADR-0205). See
@@ -2097,8 +2098,6 @@ export class CogniaDB extends Dexie {
   knowledgeNotes!: Table<import("./knowledge-notes").KnowledgeNoteRow, string>
   // v99 — Inbound gateway durable request log. See `lib/db/gateway-request-log.ts`.
   gatewayRequestLog!: Table<import("@/types/gateway").GatewayRequestLogRow, string>
-  // v101 — Optical-compaction archives (ADR-0063). See `lib/db/optical-archives.ts`.
-  opticalArchives!: Table<import("./optical-archives").OpticalArchiveRow, string>
   // v108 — Local code-adoption tracking (write-attribution). See `lib/code-adoption/types.ts`.
   codeAdoptionTurns!: Table<import("@/lib/code-adoption/types").CodeAdoptionTurnRow, string>
   // v110 — Recorded browser flows (ADR-0072). See `lib/db/browser-recordings.ts`.
@@ -2186,7 +2185,6 @@ export type {
   EvalOnlinePolicyRow,
   EvalOnlineQueueRow,
 } from "./eval-online-types"
-export type { OpticalArchiveRow, OpticalArchiveFrame } from "./optical-archives"
 export type { TeamPrObservationRow } from "./team-pr-observations"
 export type { TraceAnnotationRow } from "./trace-annotations"
 export type { CalibrationItemRow } from "./calibration-items"

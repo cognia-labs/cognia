@@ -355,7 +355,7 @@ test("a side call in a ledgered turn is reserved on its own deployment and settl
 test("a refused side call sends nothing", async () => {
   const { gate, events } = harness()
   let sent = false
-  const pending = runLedgeredSideCall(gate, { logicalStepId: "optical:1" }, async () => {
+  const pending = runLedgeredSideCall(gate, { logicalStepId: "compact:1" }, async () => {
     sent = true
     return { value: "" }
   })

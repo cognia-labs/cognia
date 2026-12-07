@@ -706,7 +706,7 @@ async function runRepositoryCompactionAcceptance() {
               ...context.appSettings,
               compaction: {
                 enabled: true,
-                strategy: "summary",
+                strategy: "hybrid",
                 trigger: "message-count",
                 messageCountThreshold: 12,
               },

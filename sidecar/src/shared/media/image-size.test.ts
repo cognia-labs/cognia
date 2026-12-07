@@ -1,13 +1,38 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
+import { crc32, deflateSync } from "node:zlib"
+
 import { imagePixelSize } from "./image-size.ts"
-import { encodeRgbPng } from "../../context/optical/png.ts"
 
 const b64 = (bytes: number[] | Uint8Array) => Buffer.from(bytes).toString("base64")
 
+/** A complete black RGB PNG of the given size. */
+function encodeRgbPng(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data])
+    const length = Buffer.alloc(4)
+    length.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body) >>> 0)
+    return Buffer.concat([length, body, crc])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2, 0, 0, 0], 8)
+  // Each row: filter byte 0, then width × RGB.
+  const raw = Buffer.alloc((width * 3 + 1) * height)
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ])
+}
+
 test("reads a real PNG's size, from base64 and from a data URL", () => {
-  const png = encodeRgbPng(new Uint8Array(37 * 21 * 3), 37, 21).toString("base64")
+  const png = encodeRgbPng(37, 21).toString("base64")
   assert.deepEqual(imagePixelSize(png), { width: 37, height: 21 })
   assert.deepEqual(imagePixelSize(`data:image/png;base64,${png}`), { width: 37, height: 21 })
 })

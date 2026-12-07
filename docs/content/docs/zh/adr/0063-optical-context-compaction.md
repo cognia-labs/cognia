@@ -5,7 +5,7 @@ description: "一种新的“光学”对话压缩策略，将旧帧转换为视
 
 # ADR-0063 — 光学上下文压缩（snapcompact“文本即图像”）
 
-**状态**：已接受（2026-07-06） **作者**：Max Qian + Claude Opus 4.8 **构建于**基础：通用（AI-SDK）压缩流水线（`sidecar/dispatch/compaction*.mjs`、`lib/claude/compact-instructions.ts`、ADR-notes 冻结摘要前缀稳定性）、`compact_boundary`事件 + 撤销快照路径（`lib/claude/adapter.ts`、`lib/claude/compaction-undo.ts`）。**灵感来源**：[`oh-my-pi` `crates/pi-natives/src/snapcompact.rs`](https://github.com/can1357/oh-my-pi/blob/main/crates/pi-natives/src/snapcompact.rs)（`text → PNG`热路径）以及“光学上下文压缩”研究的DeepSeek-OCR线。
+**状态**：已被 [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) 取代（2026-12-07）。原于 2026-07-06 接受。光学压缩、`opticalArchives` 表（Dexie v273 删除）和图像帧查看器均已删除；Cognia 自有 loop 只保留 `hybrid` 和 `sliding-window`。下文记录的是已删除的设计。 **作者**：Max Qian + Claude Opus 4.8 **构建于**基础：通用（AI-SDK）压缩流水线（`sidecar/dispatch/compaction*.mjs`、`lib/claude/compact-instructions.ts`、ADR-notes 冻结摘要前缀稳定性）、`compact_boundary`事件 + 撤销快照路径（`lib/claude/adapter.ts`、`lib/claude/compaction-undo.ts`）。**灵感来源**：[`oh-my-pi` `crates/pi-natives/src/snapcompact.rs`](https://github.com/can1357/oh-my-pi/blob/main/crates/pi-natives/src/snapcompact.rs)（`text → PNG`热路径）以及“光学上下文压缩”研究的DeepSeek-OCR线。
 
 ## 背景
 

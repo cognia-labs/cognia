@@ -27,6 +27,8 @@ import { useUtilityProviderOptions } from "@/components/settings/common/model-ov
 import { OUTPUT_STYLE_IDS, type OutputStyleId } from "@/lib/ai/agent/execution/output-styles"
 import { DEFAULT_CATALOG_ID, getCatalog, getRegisteredCatalogIds } from "@/lib/a2ui/catalog"
 import { countAgentOverrides, type AgentOverrides } from "@/lib/agents/agent-overrides"
+import { compactionControlsFor } from "@/lib/ai/agent/runtime-catalog/types"
+import type { CharacterRuntimeBinding } from "@cognia/agent-config-types"
 import { CompactionOverride, parseBoundedInteger } from "./compaction-override"
 import { InheritBooleanSelect, InheritSelect } from "./inherit-select"
 import { InstructionsOverride } from "./instructions-override"
@@ -42,9 +44,15 @@ export const THINKING_BUDGET_MAX = 64000
 export interface AdvancedOverridesSectionProps {
   value: AgentOverrides
   onChange: (next: AgentOverrides) => void
+  /** The agent's runtime, to show only the overrides that reach it. */
+  runtime?: CharacterRuntimeBinding
 }
 
-export function AdvancedOverridesSection({ value, onChange }: AdvancedOverridesSectionProps) {
+export function AdvancedOverridesSection({
+  value,
+  onChange,
+  runtime,
+}: AdvancedOverridesSectionProps) {
   const t = useTranslations("settings.characters.editor.advanced")
   const count = countAgentOverrides(value)
   return (
@@ -61,7 +69,7 @@ export function AdvancedOverridesSection({ value, onChange }: AdvancedOverridesS
           </span>
         </AccordionTrigger>
         <AccordionContent>
-          <AdvancedOverridesFields value={value} onChange={onChange} />
+          <AdvancedOverridesFields value={value} onChange={onChange} runtime={runtime} />
         </AccordionContent>
       </AccordionItem>
     </Accordion>
@@ -72,7 +80,11 @@ export function AdvancedOverridesSection({ value, onChange }: AdvancedOverridesS
  * The controls themselves. Rendered only while the section is open, so the
  * catalog and provider lookups they need never run for a collapsed editor.
  */
-export function AdvancedOverridesFields({ value, onChange }: AdvancedOverridesSectionProps) {
+export function AdvancedOverridesFields({
+  value,
+  onChange,
+  runtime,
+}: AdvancedOverridesSectionProps) {
   const t = useTranslations("settings.characters.editor.advanced")
   const tDefaults = useTranslations("settings.agentRuntimeSection.defaults")
   const tA2UIRuntime = useTranslations("settings.a2ui.runtime")
@@ -217,6 +229,7 @@ export function AdvancedOverridesFields({ value, onChange }: AdvancedOverridesSe
         <CompactionOverride
           value={value.compactionOverride}
           onChange={(next) => set("compactionOverride", next)}
+          controls={compactionControlsFor(runtime)}
         />
         <InstructionsOverride
           value={value.instructionsOverride}

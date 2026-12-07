@@ -131,7 +131,11 @@
         "title": "Conversation compaction",
         "description": "Each field overrides the app setting on its own. Leave a field on Inherit or empty to follow Settings.",
         "inheritPlaceholder": "Inherit",
-        "range": "{min}–{max}"
+        "range": "{min}–{max}",
+        "engine": {
+          "threshold": "Claude Code compacts its own conversation. Only the switch and the trigger threshold reach it.",
+          "none": "This agent's engine compacts its own conversation by its own rules. Compaction settings do not reach it."
+        }
       },
       "instructions": {
         "label": "Project instruction files",

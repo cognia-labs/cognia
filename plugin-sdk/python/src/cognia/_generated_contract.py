@@ -215,7 +215,6 @@ VALID_CAPABILITIES = (
     "limits-source",
     "provider-operation-adapter",
     "im-rate-source",
-    "compaction-strategy",
     "workflow-template",
     "connectors",
     "integrations",
@@ -391,9 +390,6 @@ CAPABILITY_FIELDS = {
     "im-rate-source": [
         "imRateSources",
     ],
-    "compaction-strategy": [
-        "compactionStrategies",
-    ],
     "workflow-template": [
         "workflowTemplates",
     ],
@@ -522,7 +518,6 @@ CAPABILITY_SUPPORT = {
     "limits-source": "supported",
     "provider-operation-adapter": "supported",
     "im-rate-source": "supported",
-    "compaction-strategy": "supported",
     "workflow-template": "supported",
     "connectors": "supported",
     "integrations": "supported",
@@ -606,7 +601,6 @@ CAPABILITY_INTRODUCED_VERSIONS = {
     "limits-source": "0.1.0",
     "provider-operation-adapter": "0.1.0",
     "im-rate-source": "0.1.0",
-    "compaction-strategy": "0.1.0",
     "workflow-template": "0.1.0",
     "connectors": "0.1.0",
     "integrations": "0.1.0",
@@ -690,7 +684,6 @@ CAPABILITY_MINIMUM_HOST_VERSIONS = {
     "limits-source": "0.1.0",
     "provider-operation-adapter": "0.1.0",
     "im-rate-source": "0.1.0",
-    "compaction-strategy": "0.1.0",
     "workflow-template": "0.1.0",
     "connectors": "0.1.0",
     "integrations": "0.1.0",
@@ -1063,13 +1056,6 @@ MANIFEST_CONTRIBUTIONS = [
         "field": "imRateSources",
         "capabilities": [
             "im-rate-source",
-        ],
-        "execution": "host",
-    },
-    {
-        "field": "compactionStrategies",
-        "capabilities": [
-            "compaction-strategy",
         ],
         "execution": "host",
     },
@@ -3570,14 +3556,6 @@ PLUGIN_POINT_CONTRACTS = [
         "status": "implemented",
         "introducedIn": "0.5.0",
         "permission": "connectors:read",
-    },
-    {
-        "id": "chat.compaction-strategy",
-        "kind": "runtime",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.5.0",
-        "permission": "agent:control",
     },
     {
         "id": "quick-action",

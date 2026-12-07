@@ -35,7 +35,6 @@
     "cli-tools": "CLI tools",
     "command-hooks": "Command hooks",
     "commands": "Commands",
-    "compaction-strategy": "Compaction strategies",
     "companion": "Companion",
     "components": "UI components",
     "configuration": "Configuration",

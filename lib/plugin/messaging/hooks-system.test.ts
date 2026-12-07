@@ -357,7 +357,6 @@ describe("Chat Hook System", () => {
         sessionId: "session-1",
         messageCount: 50,
         tokenCount: 8000,
-        compressionRatio: 0.8,
       }
 
       const result = await hooks.dispatchPreCompact(context)
@@ -370,7 +369,6 @@ describe("Chat Hook System", () => {
         sessionId: "long-session",
         messageCount: 100,
         tokenCount: 15000,
-        compressionRatio: 1.2,
       }
 
       const result = await hooks.dispatchPreCompact(context)
@@ -381,9 +379,6 @@ describe("Chat Hook System", () => {
       }
       if (result.contextToInject !== undefined) {
         expect(typeof result.contextToInject).toBe("string")
-      }
-      if (result.customStrategy !== undefined) {
-        expect(["aggressive", "moderate", "minimal"]).toContain(result.customStrategy)
       }
     })
   })
@@ -807,14 +802,13 @@ describe("Hook Type Definitions", () => {
   it("should have valid PreCompactResult structure", () => {
     const empty: PreCompactResult = {}
     const skip: PreCompactResult = { skipCompaction: true }
-    const custom: PreCompactResult = {
-      customStrategy: "aggressive",
+    const inject: PreCompactResult = {
       contextToInject: "Important context to preserve",
     }
 
     expect(empty).toEqual({})
     expect(skip.skipCompaction).toBe(true)
-    expect(custom.customStrategy).toBe("aggressive")
+    expect(inject.contextToInject).toBe("Important context to preserve")
   })
 
   it("should have valid PostChatReceiveResult structure", () => {

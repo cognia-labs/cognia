@@ -230,7 +230,6 @@
   "openApiImports": "metadata-only",
   "openVsxCache": "metadata-only",
   "openrouterCatalog": "metadata-only",
-  "opticalArchives": "metadata-only",
   "orgMemberships": "metadata-only",
   "orgs": "metadata-only",
   "outboundQueue": "encrypted-content",

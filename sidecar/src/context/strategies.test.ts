@@ -20,7 +20,7 @@ function tailOf(plan: StrategyPlan): ConversationMessage[] {
 }
 
 test("returns none when nothing is old enough", () => {
-  const plan = planStrategy({ strategy: "summary", conversation: convo(2), keepRecent: 6 })
+  const plan = planStrategy({ strategy: "hybrid", conversation: convo(2), keepRecent: 6 })
   assert.equal(plan.kind, "none")
 })
 
@@ -33,22 +33,22 @@ test("strategy forwards an explicit token suffix, including zero, without changi
     })),
   ]
   const tokens = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 2,
     keepRecentTokens: 100,
   })
   assert.ok(tailOf(tokens).length > 2)
-  assert.equal(tailOf(planStrategy({ strategy: "summary", conversation, keepRecent: 2 })).length, 2)
+  assert.equal(tailOf(planStrategy({ strategy: "hybrid", conversation, keepRecent: 2 })).length, 2)
   assert.equal(
-    tailOf(planStrategy({ strategy: "summary", conversation, keepRecentTokens: 0 })).length,
+    tailOf(planStrategy({ strategy: "hybrid", conversation, keepRecentTokens: 0 })).length,
     0
   )
 })
 
-test("summary / hybrid produce a single-summary plan over the middle", () => {
+test("hybrid produces a single-summary plan over the middle", () => {
   const conversation = convo(10)
-  const plan = planStrategy({ strategy: "summary", conversation, keepRecent: 2 })
+  const plan = planStrategy({ strategy: "hybrid", conversation, keepRecent: 2 })
   assert.equal(plan.kind, "single")
   assert.deepEqual(
     plan.systemHead.map((m) => m.content),
@@ -57,9 +57,9 @@ test("summary / hybrid produce a single-summary plan over the middle", () => {
   assert.equal(plan.tail.length, 2)
   // middle = everything between system head and the last 2.
   assert.equal(plan.middle.length, 8)
-
-  const hybrid = planStrategy({ strategy: "hybrid", conversation, keepRecent: 2 })
-  assert.equal(hybrid.kind, "single")
+  // A strategy this planner does not know plans as hybrid.
+  assert.deepEqual(planStrategy({ strategy: "hybrid", conversation, keepRecent: 2 }), plan)
+  assert.deepEqual(planStrategy({ conversation, keepRecent: 2 }), plan)
 })
 
 test("sliding-window rebuilds without an LLM call", () => {
@@ -71,47 +71,6 @@ test("sliding-window rebuilds without an LLM call", () => {
     plan.rebuilt.map((m) => m.content),
     ["sys", "m7", "m8", "m9"]
   )
-})
-
-test("selective keeps important messages and summarizes the rest", () => {
-  const conversation = [
-    { role: "system", content: "sys" },
-    { role: "user", content: "we decided to use Postgres" }, // decision → important
-    { role: "assistant", content: "ok" }, // chatter → summarized
-    { role: "user", content: "fix lib/x.ts" }, // artifact → important
-    { role: "assistant", content: "hmm" }, // chatter → summarized
-    { role: "user", content: "recent-1" },
-    { role: "assistant", content: "recent-2" },
-  ]
-  const plan = planStrategy({
-    strategy: "selective",
-    conversation,
-    keepRecent: 2,
-    importanceThreshold: 0.4,
-  })
-  assert.equal(plan.kind, "selective")
-  const keptText = plan.keep.map((m) => m.content)
-  assert.ok(keptText.includes("we decided to use Postgres"))
-  assert.ok(keptText.includes("fix lib/x.ts"))
-  assert.ok(plan.summarizeSet.length >= 1)
-  assert.deepEqual(
-    plan.tail.map((m) => m.content),
-    ["recent-1", "recent-2"]
-  )
-})
-
-test("recursive chunks the middle by recursiveChunkSize", () => {
-  const conversation = convo(13) // middle of 11 with keepRecent 2
-  const plan = planStrategy({
-    strategy: "recursive",
-    conversation,
-    keepRecent: 2,
-    recursiveChunkSize: 5,
-  })
-  assert.equal(plan.kind, "chunked")
-  assert.equal(plan.chunks.length, 3) // 11 → 5 + 5 + 1
-  assert.equal(plan.chunks[0]?.length, 5)
-  assert.equal(plan.chunks[2]?.length, 1)
 })
 
 test("drain-line evicts oldest tail into the summarize set when retained is over budget", () => {
@@ -130,7 +89,7 @@ test("drain-line evicts oldest tail into the summarize set when retained is over
   // keepRecent 4 would keep all four huge messages; a tiny retained budget on a
   // 128k window forces eviction down to MIN_TAIL.
   const plan = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 4,
     retainedFraction: 0.01, // 1% of 128k = 1280 tokens
@@ -153,7 +112,7 @@ test("preserveSystemMessages keeps interleaved system messages out of the summar
     { role: "user", content: "recent-2" },
   ]
   const plan = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 2,
     preserveSystemMessages: true,
@@ -168,7 +127,7 @@ test("drain-line prefers the caller's authoritative contextWindow", () => {
   const conversation = Array.from({ length: 20 }, (_, i) => mk(i))
   // With a huge window the budget is never exceeded → tail stays full-length.
   const wide = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 8,
     retainedFraction: 0.5,
@@ -179,7 +138,7 @@ test("drain-line prefers the caller's authoritative contextWindow", () => {
   // same fraction still fits here — so instead prove the small-window case
   // drains: an explicit tiny window must evict tail messages into the middle.
   const tight = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 8,
     retainedFraction: 0.5,
@@ -191,13 +150,14 @@ test("drain-line prefers the caller's authoritative contextWindow", () => {
   assert.ok(tailOf(tight).length >= MIN_TAIL)
 })
 
-test("hybrid engages the drain-line by default (distinct from summary)", () => {
+test("hybrid engages the drain-line by default; a whole-window fraction turns it off", () => {
   const mk = (i: number) => ({ role: i % 2 ? "assistant" : "user", content: "m".repeat(400_000) })
   const conversation = Array.from({ length: 20 }, (_, i) => mk(i))
-  const summary = planStrategy({
-    strategy: "summary",
+  const undrained = planStrategy({
+    strategy: "hybrid",
     conversation,
     keepRecent: 8,
+    retainedFraction: 1,
     contextWindow: 128_000,
   })
   const hybrid = planStrategy({
@@ -206,23 +166,8 @@ test("hybrid engages the drain-line by default (distinct from summary)", () => {
     keepRecent: 8,
     contextWindow: 128_000,
   })
-  // summary (no retainedFraction) keeps the full tail; hybrid drains to MIN_TAIL.
-  assert.equal(tailOf(summary).length, 8)
+  assert.equal(tailOf(undrained).length, 8)
   assert.equal(tailOf(hybrid).length, MIN_TAIL)
-})
-
-test("optical produces an optical plan carrying the middle (fallback-compatible)", () => {
-  const conversation = convo(10)
-  const plan = planStrategy({ strategy: "optical", conversation, keepRecent: 2 })
-  assert.equal(plan.kind, "optical")
-  // Same shape as "single" so the orchestrator can summarize this middle as text
-  // if the optical render or round-trip check fails.
-  assert.equal(plan.middle.length, 8)
-  assert.equal(plan.tail.length, 2)
-  assert.deepEqual(
-    plan.systemHead.map((m) => m.content),
-    ["sys"]
-  )
 })
 
 // ── tool call ↔ result pairs ───────────────────────────────────────────────
@@ -264,7 +209,7 @@ test("drain-line carries a call's results along when it evicts the call", () => 
     { role: "assistant", content: "done" },
   ]
   const plan = planStrategy({
-    strategy: "summary",
+    strategy: "hybrid",
     conversation,
     keepRecent: 4,
     retainedFraction: 0.01,
@@ -276,35 +221,6 @@ test("drain-line carries a call's results along when it evicts the call", () => 
   assert.notEqual(plan.tail[0]?.role, "tool")
 })
 
-test("selective keeps or summarizes a tool call together with its result", () => {
-  const conversation = [
-    { role: "system", content: "sys" },
-    { role: "user", content: "hi" },
-    toolCall("a", { command: "ls" }),
-    toolResult("a", "edited lib/x.ts"),
-    { role: "assistant", content: "hmm" },
-    toolCall("b"),
-    toolResult("b"),
-    { role: "user", content: "recent-1" },
-    { role: "assistant", content: "recent-2" },
-  ]
-  // Score exactly one half of each pair as important — the default scorer rates
-  // every tool message alike, so only a custom scorer or threshold splits them.
-  const important = new Set<unknown>([conversation[3], conversation[5]])
-  const plan = planStrategy({
-    strategy: "selective",
-    conversation,
-    keepRecent: 2,
-    importanceThreshold: 0.5,
-    scoreMessage: (m) => ({ score: important.has(m) ? 1 : 0, signals: [] }),
-  })
-  assert.equal(plan.kind, "selective")
-  assertPaired(plan.keep)
-  assertPaired(plan.summarizeSet)
-  assert.deepEqual(plan.keep, [conversation[2], conversation[3], conversation[5], conversation[6]])
-  assert.deepEqual(plan.summarizeSet, [conversation[1], conversation[4]])
-})
-
 test("every strategy's retained messages stay pair-safe on a tool-heavy history", () => {
   const conversation: ConversationMessage[] = [{ role: "system", content: "sys" }]
   for (let i = 0; i < 12; i++) {
@@ -314,14 +230,7 @@ test("every strategy's retained messages stay pair-safe on a tool-heavy history"
       toolResult(`c${i}`)
     )
   }
-  for (const strategy of [
-    "summary",
-    "hybrid",
-    "sliding-window",
-    "selective",
-    "recursive",
-    "optical",
-  ]) {
+  for (const strategy of ["hybrid", "sliding-window"]) {
     for (let keepRecent = 1; keepRecent <= 8; keepRecent++) {
       const plan = planStrategy({ strategy, conversation, keepRecent, retainedFraction: 0.5 })
       const retained =

@@ -36,6 +36,29 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v273 drops the optical compaction archive store (ADR-0268 P3)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(273)
+  expect(CURRENT_SCHEMA.opticalArchives).toBeNull()
+  const name = "cognia-optical-archives-v273-upgrade"
+  const previous = new Dexie(name)
+  previous.version(272).stores({
+    ...CURRENT_SCHEMA,
+    opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
+  })
+  await previous.open()
+  await previous.table("opticalArchives").put({ id: "b1", sessionId: "s1", createdAt: 1 })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(current.tables.map((table) => table.name)).not.toContain("opticalArchives")
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v272 indexes saved plugin permission decisions by plugin only (A12)", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(272)
   expect(CURRENT_SCHEMA.pluginPermissions).toBe("[pluginId+permission], pluginId")

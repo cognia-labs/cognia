@@ -75,7 +75,6 @@ describe("plugin-sdk: contracts", () => {
       "subscription.balance-adapter",
       "subscription.limits-source",
       "connectors.im-rate-source",
-      "chat.compaction-strategy",
       "quick-action",
       "appearance.font",
       "appearance.wallpaper",

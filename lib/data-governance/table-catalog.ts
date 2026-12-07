@@ -297,7 +297,6 @@ export const CORE_TABLE_NAMES = [
   "openApiImports",
   "openVsxCache",
   "openrouterCatalog",
-  "opticalArchives",
   "orgMemberships",
   "orgs",
   "outboundQueue",

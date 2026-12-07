@@ -42,7 +42,6 @@ import type {
   CompressionSettings,
   CompressionStrategy,
   CompressionTrigger,
-  OpticalCompactionOptions,
   SessionCompressionOverrides,
 } from "./compression"
 import type { AgentCapabilityId, AgentExecutionSendSpec } from "./agent-execution"
@@ -85,6 +84,12 @@ export interface ResolvedCompaction {
   enabled?: boolean
   /** Window fraction (0..1) at which auto-compaction triggers. Default `AUTO_COMPACT_FRACTION`. */
   fraction?: number
+  /**
+   * `fraction` is the built-in default, not a threshold the person set. Claude
+   * Code then keeps its own threshold (ADR-0268 P3): an override would also
+   * widen a native 1M model's auto-compact window.
+   */
+  fractionIsDefault?: boolean
   /**
    * Authoritative context-window size (tokens) for the active model, resolved
    * from the provider catalog by `resolveSendOptions`. The generic (AI-SDK)
@@ -153,8 +158,8 @@ export interface ResolvedCompaction {
     protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
   }
   /**
-   * Compaction strategy (generic path): summary | sliding-window | selective |
-   * hybrid | recursive. Drives `planStrategy` in the sidecar.
+   * Compaction strategy (generic path): hybrid | sliding-window. Drives
+   * `planStrategy` in the sidecar.
    */
   strategy?: CompressionStrategy
   /** Trigger mode (generic path): token-threshold | message-count | manual. */
@@ -165,21 +170,14 @@ export interface ResolvedCompaction {
   preserveSystemMessages?: boolean
   /** When false, summarize deterministically (extractive) instead of an LLM call. */
   useAISummarization?: boolean
-  /** Importance score (0..1) above which a message is kept by the selective strategy. */
-  importanceThreshold?: number
   /** Per-tool-result token cap applied during compaction (default 500). */
   maxToolResultTokens?: number
   /** Keep tool name/args/status metadata when capping a tool result. */
   preserveToolCallMetadata?: boolean
-  /** Messages per chunk for the recursive strategy (default 20). */
-  recursiveChunkSize?: number
   /** Drain line (0..1): compact down to at most this window fraction. */
   retainedFraction?: number
   /** Attach the pre-compaction message snapshot to the boundary event (enables undo). */
   captureUndoSnapshot?: boolean
-  /** Shape + budget knobs for the "optical" strategy (ADR-0063); read only when
-   * `strategy === "optical"`. Absent ⇒ the sidecar renderer's own defaults. */
-  optical?: OpticalCompactionOptions
 }
 
 /**

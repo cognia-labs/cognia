@@ -1866,14 +1866,6 @@
       "permission": "connectors:read"
     },
     {
-      "id": "chat.compaction-strategy",
-      "kind": "runtime",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.5.0",
-      "permission": "agent:control"
-    },
-    {
       "id": "quick-action",
       "kind": "runtime",
       "stability": "stable",

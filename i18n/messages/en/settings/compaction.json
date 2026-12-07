@@ -5,17 +5,8 @@
     "label": "Compaction method",
     "options": {
       "hybrid": "Hybrid (recent verbatim + summary)",
-      "optical": "Optical (older turns rendered as images)",
-      "recursive": "Recursive (chunked summary)",
-      "selective": "Selective (keep important, summarise rest)",
-      "sliding-window": "Sliding window (drop oldest)",
-      "summary": "Summary"
+      "sliding-window": "Sliding window (drop oldest)"
     }
-  },
-  "anthropicNotice": {
-    "description": "These controls only apply to non-Anthropic models. Anthropic self-manages compaction; only compact instructions and notifications take effect.",
-    "fieldDisabledTooltip": "Not applicable on the Anthropic path.",
-    "heading": "Anthropic manages compaction itself"
   },
   "description": "Summarise older turns so long chats stay within the model's context window.",
   "enableUndo": {
@@ -28,22 +19,23 @@
     "heading": "Auto-compaction",
     "label": "Enable auto-compaction"
   },
+  "engines": {
+    "description": "Claude Code compacts its own conversation and takes only the switch, a threshold you set, the tool-result cap, compact instructions and notifications. Codex and other external agents compact by their own rules."
+  },
   "focus": {
     "description": "Steer what a compaction preserves and seed the default for /compact.",
     "heading": "Compact instructions",
     "label": "Compact instructions",
     "placeholder": "e.g. Focus on decisions, file paths, and unresolved threads."
   },
-  "importance": {
-    "description": "Selective strategy keeps messages scoring at or above this importance.",
-    "heading": "Importance threshold",
-    "label": "Importance threshold percentage",
-    "suffix": "%"
-  },
   "keepRecent": {
     "description": "How many of the most recent turns are kept verbatim, never summarised.",
     "heading": "Keep recent turns",
     "label": "Recent turns to keep"
+  },
+  "loop": {
+    "heading": "Cognia's own loop",
+    "description": "How Cognia's own loop compacts. Claude Code and external agents ignore these."
   },
   "messageCount": {
     "description": "Compact once the conversation reaches this many messages.",
@@ -65,22 +57,11 @@
     "heading": "Preserve tool metadata",
     "label": "Preserve tool-call metadata"
   },
-  "recursiveChunkSize": {
-    "description": "Messages per chunk when summarising recursively.",
-    "heading": "Recursive chunk size",
-    "label": "Recursive chunk size"
-  },
   "retained": {
     "description": "Compact down to at most this fraction of the window, leaving headroom.",
     "heading": "Retained threshold",
     "label": "Retained threshold percentage",
     "suffix": "% of window"
-  },
-  "strategy": {
-    "builtin": "Built-in",
-    "description": "Choose a plugin-contributed compaction strategy, or the built-in default.",
-    "heading": "Plugin strategy",
-    "label": "Compaction strategy"
   },
   "threshold": {
     "description": "Fraction of the context window at which auto-compaction triggers.",

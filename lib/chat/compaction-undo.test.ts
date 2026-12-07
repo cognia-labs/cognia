@@ -13,7 +13,7 @@ describe("compaction-undo registry", () => {
   it("registers and reads a snapshot by token", () => {
     registerUndoSnapshot({
       token: "compact-1",
-      strategy: "summary",
+      strategy: "hybrid",
       tokensBefore: 45000,
       tokensAfter: 8000,
       createdAt: 123,
@@ -21,7 +21,7 @@ describe("compaction-undo registry", () => {
     })
     expect(hasUndoSnapshot("compact-1")).toBe(true)
     const e = getUndoSnapshot("compact-1")
-    expect(e?.strategy).toBe("summary")
+    expect(e?.strategy).toBe("hybrid")
     expect(e?.snapshot).toHaveLength(1)
   })
 

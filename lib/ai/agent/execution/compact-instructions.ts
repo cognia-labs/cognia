@@ -25,7 +25,6 @@ import {
   type CompressionSettings,
   type SessionCompressionOverrides,
 } from "@/types/system/compression"
-import type { PluginCompactionStrategyDef } from "@/types/plugin/plugin-compaction-strategy"
 import { definePrompt } from "@/lib/prompts/types"
 
 /** Default number of most-recent turns kept verbatim (mirrors the sidecar). */
@@ -156,11 +155,9 @@ export interface ResolveCompactionInput {
   charOv?: SessionCompressionOverrides
   /** Per-session override (highest precedence). */
   sessOv?: SessionCompressionOverrides
-  /** The resolved active strategy def (built-in → undefined). */
-  strategy?: PluginCompactionStrategyDef
   /**
-   * The resolved conversation-summary prompt (ADR-0236), used when no strategy
-   * supplies its own. Resolved by the caller so this function stays pure.
+   * The resolved conversation-summary prompt (ADR-0236). Resolved by the
+   * caller so this function stays pure.
    */
   baseSummaryPrompt?: string
 }
@@ -172,13 +169,12 @@ function pctToFraction(p: number | undefined): number | undefined {
 
 /**
  * Pure resolver for the sidecar compaction config. Precedence per field is
- * session ← character ← appSettings ← strategy ← built-in default. The summary
- * prompt comes from the active strategy (or the canonical prompt) with the
- * user `focus` layered on top. Kept pure (no registry / I/O) so it is unit
- * tested directly — `resolveSendOptions` looks the strategy up and calls this.
+ * session ← character ← appSettings ← built-in default. The summary prompt is
+ * the canonical prompt with the user `focus` layered on top. Kept pure (no
+ * registry / I/O) so it is unit tested directly.
  */
 export function resolveCompaction(input: ResolveCompactionInput): ResolvedCompactionDraft {
-  const { appComp, charOv, sessOv, strategy, baseSummaryPrompt } = input
+  const { appComp, charOv, sessOv, baseSummaryPrompt } = input
   const D = DEFAULT_COMPRESSION_SETTINGS
 
   const enabled =
@@ -186,24 +182,18 @@ export function resolveCompaction(input: ResolveCompactionInput): ResolvedCompac
 
   const focus = appComp?.focus?.trim() || undefined
 
-  const fraction =
+  const explicitFraction =
     pctToFraction(sessOv?.tokenThreshold) ??
     pctToFraction(charOv?.tokenThreshold) ??
-    pctToFraction(appComp?.tokenThreshold) ??
-    strategy?.fraction ??
-    AUTO_COMPACT_FRACTION
+    pctToFraction(appComp?.tokenThreshold)
+  const fraction = explicitFraction ?? AUTO_COMPACT_FRACTION
 
   const explicitRecent =
     sessOv?.preserveRecentMessages ??
     charOv?.preserveRecentMessages ??
-    appComp?.preserveRecentMessages ??
-    strategy?.keepRecent
+    appComp?.preserveRecentMessages
 
-  const summaryPrompt = strategy?.summaryPrompt
-    ? focus
-      ? `${strategy.summaryPrompt}\n\nFocus especially on: ${focus}`
-      : strategy.summaryPrompt
-    : buildCompactionSummaryPrompt(focus, baseSummaryPrompt)
+  const summaryPrompt = buildCompactionSummaryPrompt(focus, baseSummaryPrompt)
 
   // --- Strategy / trigger (overridable per session + character) ---
   const compStrategy =
@@ -219,10 +209,8 @@ export function resolveCompaction(input: ResolveCompactionInput): ResolvedCompac
   // --- App-level knobs (no per-session override field) ---
   const preserveSystemMessages = appComp?.preserveSystemMessages ?? D.preserveSystemMessages
   const useAISummarization = appComp?.useAISummarization ?? D.useAISummarization
-  const importanceThreshold = appComp?.importanceThreshold ?? D.importanceThreshold
   const maxToolResultTokens = appComp?.maxToolResultTokens ?? D.maxToolResultTokens
   const preserveToolCallMetadata = appComp?.preserveToolCallMetadata ?? D.preserveToolCallMetadata
-  const recursiveChunkSize = appComp?.recursiveChunkSize ?? D.recursiveChunkSize
   const retainedFraction =
     pctToFraction(appComp?.retainedThreshold) ?? pctToFraction(D.retainedThreshold)
   const captureUndoSnapshot = appComp?.enableUndo ?? D.enableUndo
@@ -236,21 +224,14 @@ export function resolveCompaction(input: ResolveCompactionInput): ResolvedCompac
   const summaryProvider = appComp?.compressionModel?.provider?.trim() || undefined
   const summaryModel = appComp?.compressionModel?.model?.trim() || undefined
 
-  // Optical (snapcompact) shape/budget knobs — app-level only for now (no
-  // per-session override field). Only consulted by the sidecar when
-  // `strategy === "optical"`; harmless to carry otherwise.
-  const optical = appComp?.optical ?? D.optical
-
   return {
-    optical,
     enabled,
     fraction,
+    ...(explicitFraction === undefined ? { fractionIsDefault: true } : {}),
     keepRecent: explicitRecent,
     focus,
     summaryPrompt,
-    ...(compStrategy !== "optical" &&
-    compStrategy !== "sliding-window" &&
-    !strategy?.summaryPrompt &&
+    ...(compStrategy !== "sliding-window" &&
     (!baseSummaryPrompt || baseSummaryPrompt === CONVERSATION_SUMMARY_PROMPT.defaultBody)
       ? { checkpointFormat: "progress-v1" as const }
       : {}),
@@ -272,10 +253,8 @@ export function resolveCompaction(input: ResolveCompactionInput): ResolvedCompac
     messageCountThreshold,
     preserveSystemMessages,
     useAISummarization,
-    importanceThreshold,
     maxToolResultTokens,
     preserveToolCallMetadata,
-    recursiveChunkSize,
     retainedFraction,
     captureUndoSnapshot,
     summaryProvider,

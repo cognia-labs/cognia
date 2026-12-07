@@ -1240,7 +1240,7 @@ test("maybeCompact: caps the summary call output, reuses frozen summaries, emits
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         maxSummaryTokens: 64,
         summaryPrompt: "SUMMARIZE",
       },
@@ -1273,7 +1273,7 @@ test("maybeCompact: caps the summary call output, reuses frozen summaries, emits
     if (b.event.compact_metadata.frozenSummaryDecision) {
       assert.equal(b.event.compact_metadata.frozenSummaryDecision, "reused")
     }
-    assert.equal(b.event.compact_metadata.strategy, "summary")
+    assert.equal(b.event.compact_metadata.strategy, "hybrid")
   }
 })
 
@@ -1305,7 +1305,7 @@ test("maybeCompact: the summary call inherits the turn's providerId (codex relay
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         maxSummaryTokens: 64,
         summaryPrompt: "SUMMARIZE",
       },
@@ -1351,7 +1351,7 @@ test("OpenCode compaction preserves the conversation session header", async () =
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         maxSummaryTokens: 64,
         summaryPrompt: "SUMMARIZE",
       },
@@ -1403,7 +1403,7 @@ test("maybeCompact: a DISTINCT summary provider keeps its own id, not the turn's
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         maxSummaryTokens: 64,
         summaryPrompt: "SUMMARIZE",
         summary: {
@@ -1473,65 +1473,6 @@ test("maybeCompact: sliding-window strategy compacts WITHOUT an LLM summary call
   }
 })
 
-test("maybeCompact: optical strategy renders the middle to image frames and emits optical metadata", async () => {
-  const { events, emit } = captureEmit()
-  // Long ASCII so the archive is worthwhile vs. its text tokens.
-  const LONG =
-    "the assistant refactored the authentication module to use rotating refresh tokens and updated the co located unit tests across several files without regressions. ".repeat(
-      4
-    )
-  const { calls, fn } = capturingStream(
-    [
-      { type: "text-delta", id: "1", text: LONG },
-      { type: "finish", finishReason: "stop" },
-    ],
-    { promptTokens: 50_000, completionTokens: 3 }
-  )
-  const session = startSession({
-    provider: "openai",
-    sessionId: "s1",
-    firstPrompt: LONG,
-    sendOptions: {
-      // model id resolves to the anthropic vision family → cheap frame estimate.
-      model: "claude-test",
-      providerCredentials: { apiKey: "k", protocol: "openai" },
-      compaction: {
-        enabled: true,
-        keepRecent: 2,
-        fraction: 0.1,
-        strategy: "optical",
-        // verify off → no vision round-trip call needed in the test harness.
-        optical: { size: 512, verify: false },
-      },
-    },
-    emit,
-    log: () => {},
-    streamText: fn,
-  })
-  const waitForTurns = waitForTurnsFactory(events)
-  await waitForTurns(1)
-  session.pushUserMessage(LONG)
-  await waitForTurns(2)
-  session.pushUserMessage(LONG)
-  await waitForTurns(3)
-  session.closeInput()
-
-  const boundaries = events.filter(
-    (e) => e.type === "event" && e.event?.subtype === "compact_boundary"
-  )
-  assert.ok(boundaries.length >= 1, "optical strategy emits a boundary")
-  const optical = boundaries.find((b) => b.event.compact_metadata.optical)
-  assert.ok(optical, "a boundary carries optical metadata")
-  const meta = optical.event.compact_metadata
-  assert.equal(meta.strategy, "optical")
-  assert.ok(meta.optical.frameCount >= 1)
-  assert.equal(meta.optical.frames.length, meta.optical.frameCount)
-  assert.ok(meta.optical.frames[0]!.base64.length > 0, "rendered frame is carried on the event")
-  assert.ok(meta.optical.estImageTokens < meta.optical.estTextTokens, "cheaper than text")
-  // No text-summary call was made (no summarizer prompt message).
-  assert.ok(!calls.some((a) => a.instructions?.[0]?.content === "SUMMARIZE"))
-})
-
 test("maybeCompact: captures a pre-compaction snapshot when undo is enabled", async () => {
   const { events, emit } = captureEmit()
   const { fn } = capturingStream(
@@ -1552,7 +1493,7 @@ test("maybeCompact: captures a pre-compaction snapshot when undo is enabled", as
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         captureUndoSnapshot: true,
       },
     },
@@ -1592,7 +1533,7 @@ test("restoreConversation puts the pre-compaction snapshot back for the next tur
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         captureUndoSnapshot: true,
       },
     },
@@ -4715,7 +4656,6 @@ test("pending research, custom summary formats and Explore retain their tools", 
     { role: "Explore", format: "progress-v1" as const, status: "done" },
     { role: "Plan", format: "progress-v1" as const, status: "done", enabled: false },
     { role: "Plan", format: "progress-v1" as const, status: "done", useAISummarization: false },
-    { role: "Plan", format: "progress-v1" as const, status: "done", strategy: "optical" },
     { role: "Plan", format: "progress-v1" as const, status: "done", strategy: "sliding-window" },
   ]) {
     const { events, emit } = captureEmit()

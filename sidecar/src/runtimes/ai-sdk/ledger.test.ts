@@ -275,7 +275,7 @@ test("a refused compaction summary is skipped, not sent, and never fails the tur
         enabled: true,
         keepRecent: 2,
         fraction: 0.1,
-        strategy: "summary",
+        strategy: "hybrid",
         maxSummaryTokens: 64,
         summaryPrompt: "SUMMARIZE",
       },
@@ -310,57 +310,6 @@ test("a refused compaction summary is skipped, not sent, and never fails the tur
     events.filter(ended).every((e) => e.error === undefined),
     true
   )
-})
-
-test("an optical compaction's read-back call is reserved like any other model call", async () => {
-  const LONG =
-    "the assistant refactored the authentication module to use rotating refresh tokens and updated the co located unit tests across several files without regressions. ".repeat(
-      4
-    )
-  const big = {
-    events: [
-      { type: "text-delta", text: LONG },
-      { type: "finish", finishReason: "stop" },
-    ],
-    usage: { inputTokens: 50_000, outputTokens: 3 },
-  }
-  const { events, session } = harness({
-    sendOptions: {
-      ledger: STAMP,
-      // Resolves to the anthropic vision family → cheap frame estimate.
-      model: "claude-test",
-      compaction: {
-        enabled: true,
-        keepRecent: 2,
-        fraction: 0.1,
-        strategy: "optical",
-        // `verify` left on: the read-back is the call under test.
-        optical: { size: 512 },
-      },
-    },
-    script: [big],
-  })
-  await waitFor(events, ended)
-  session.setNextTurnLedger({ ...STAMP, runId: "run-2" })
-  session.pushUserMessage(LONG)
-  await waitFor(events, ended, 2)
-  session.setNextTurnLedger({ ...STAMP, runId: "run-3" })
-  session.pushUserMessage(LONG)
-  await waitFor(events, ended, 3)
-  session.closeInput()
-
-  const reads = events.filter(
-    (e) => e.type === "call_reserve_request" && e.logicalStepId.startsWith("optical:")
-  )
-  assert.ok(reads.length >= 1, "the vision read-back is reserved")
-  assert.equal(reads[0]!.deploymentId, "openai::claude-test")
-  assert.equal(reads[0]!.maxOutputTokens, 1024)
-  // The image is billed as input the text estimate cannot see.
-  assert.ok(reads[0]!.estimatedInputTokens > 0)
-  const settled = events.filter(
-    (e) => e.type === "call_attempt_result" && e.logicalStepId === reads[0]!.logicalStepId
-  )
-  assert.equal(settled.length, 1)
 })
 
 test("each send brings its own ledger stamp into the live session", async () => {

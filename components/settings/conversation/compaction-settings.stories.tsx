@@ -5,10 +5,10 @@ import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
 
-// Context-compaction controls wiring `AppSettings.compaction`. The Anthropic
-// path self-manages compaction, so when the default provider is Anthropic most
-// fields are disabled behind an explanatory notice; a generic provider unlocks
-// the full strategy/trigger/threshold control set.
+// Context-compaction controls wiring `AppSettings.compaction`. The rows at the
+// top reach Claude Code too (the switch, the threshold, the tool-result cap,
+// compact instructions, notifications); the method and its knobs sit in a
+// group that only Cognia's own loop reads (ADR-0268 P3).
 const meta = {
   title: "Settings/Conversation/CompactionSettings",
   component: CompactionSettings,
@@ -17,7 +17,7 @@ const meta = {
     resetStore(useSettingsStore)
     seedStore(useSettingsStore, {
       loaded: true,
-      settings: makeAppSettings({ defaultProvider: "anthropic" }),
+      settings: makeAppSettings({}),
     })
   },
 } satisfies Meta<typeof CompactionSettings>
@@ -25,18 +25,17 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Anthropic default provider → fields disabled behind the self-manage notice.
-export const AnthropicPath: Story = {}
+// Defaults: hybrid method, token-threshold trigger.
+export const Default: Story = {}
 
-// A generic provider unlocks every strategy/trigger/threshold control.
-export const GenericProvider: Story = {
+// The loop's sliding window under a message-count trigger.
+export const SlidingWindowByMessageCount: Story = {
   beforeEach: () => {
     resetStore(useSettingsStore)
     seedStore(useSettingsStore, {
       loaded: true,
       settings: makeAppSettings({
-        defaultProvider: "openai",
-        compaction: { enabled: true, strategy: "selective", trigger: "token-threshold" },
+        compaction: { enabled: true, strategy: "sliding-window", trigger: "message-count" },
       }),
     })
   },
@@ -48,7 +47,7 @@ export const Disabled: Story = {
     resetStore(useSettingsStore)
     seedStore(useSettingsStore, {
       loaded: true,
-      settings: makeAppSettings({ defaultProvider: "openai", compaction: { enabled: false } }),
+      settings: makeAppSettings({ compaction: { enabled: false } }),
     })
   },
 }

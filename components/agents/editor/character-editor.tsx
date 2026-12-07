@@ -1236,6 +1236,7 @@ export function CharacterEditor({
       <AdvancedOverridesSection
         value={s.overrides}
         onChange={(overrides) => setS((current) => ({ ...current, overrides }))}
+        runtime={s.runtime}
       />
 
       <div className="flex items-center justify-end gap-2 pt-1">

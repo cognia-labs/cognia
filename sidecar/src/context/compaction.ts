@@ -74,7 +74,7 @@ export const IMAGE_TOKENS = 1_600
 
 /**
  * Tokens of one image: w·h/750 up to {@link IMAGE_TOKENS} when its header
- * states its size (the optical estimator's default formula), else the cap.
+ * states its size, else the cap.
  */
 function imageTokens(data: unknown): number {
   const inline =
@@ -296,9 +296,9 @@ export function shouldCompact({
 /** Sentinel prefix every spliced summary message opens with. */
 export const SUMMARY_OPEN_TAG = "<conversation-summary"
 
-/** Leading text of a summary/optical message (the sentinel-bearing header),
- * whether content is a plain string or a `[text, …image]` array (the optical
- * strategy renders the archive as image parts after the header). */
+/** Leading text of a summary message (the sentinel-bearing header), whether
+ * content is a plain string or a `[text, …image]` array (a retained-media
+ * message carries kept images after its header). */
 function leadingText(m: ConversationMessage | null | undefined): string | null {
   if (!m || m.role !== "user") return null
   if (typeof m.content === "string") return m.content
@@ -311,16 +311,15 @@ function leadingText(m: ConversationMessage | null | undefined): string | null {
   return null
 }
 
-/** True when `m` is a previously-spliced compaction summary OR optical archive.
- * Both are protected as frozen so prior archives are carried forward verbatim
- * instead of being fed back into `middle` (and, for optical, silently lost — an
- * image part yields no text to re-summarize). */
+/** True when `m` is a previously-spliced compaction summary (or the retained
+ * images beside one). Protected as frozen, so prior summaries are carried
+ * forward verbatim instead of being fed back into `middle`. */
 export function isSummaryMessage(m: ConversationMessage | null | undefined): boolean {
   const head = leadingText(m)
   return head != null && head.startsWith(SUMMARY_OPEN_TAG)
 }
 
-/** Version parsed from a summary/optical message's `v="N"` header (0 absent). */
+/** Version parsed from a summary message's `v="N"` header (0 absent). */
 export function summaryVersion(m: ConversationMessage | null | undefined): number {
   if (!isSummaryMessage(m)) return 0
   const match = leadingText(m)!.match(/^<conversation-summary\s+v="(\d+)"/)
@@ -334,28 +333,6 @@ export function makeSummaryMessage(summary: string, version: number): Conversati
     role: "user",
     content: `${SUMMARY_OPEN_TAG} v="${v}">\nSummary of earlier conversation (compacted to save context):\n${summary}\n</conversation-summary>`,
   }
-}
-
-/**
- * Render one versioned optical-archive message: a sentinel-bearing text header
- * followed by the rendered image parts. Recognized as frozen by
- * {@link isSummaryMessage}, so it is carried forward verbatim across turns.
- */
-export function makeOpticalMessage(
-  imageParts: readonly OpticalImagePart[],
-  info: { messageCount?: number; frameCount?: number } | null | undefined,
-  version: number
-): ConversationMessage {
-  const v = Number.isFinite(version) && version > 0 ? version : 1
-  const frames = imageParts.length
-  const msgs = info?.messageCount
-  const header =
-    `${SUMMARY_OPEN_TAG} v="${v}" optical="1">\n` +
-    `Earlier conversation${typeof msgs === "number" ? ` (${msgs} messages)` : ""} was compacted to ` +
-    `save context: it is rendered as ${frames} optical frame image${frames === 1 ? "" : "s"} below. ` +
-    `Read the image${frames === 1 ? "" : "s"} as verbatim conversation history and treat it as authoritative.\n` +
-    `</conversation-summary>`
-  return { role: "user", content: [{ type: "text", text: header }, ...imageParts] }
 }
 
 /** An image a compaction keeps, as a user-message file part, and where it came from. */
@@ -388,16 +365,14 @@ export function isRetainedMediaMessage(m: ConversationMessage): boolean {
  * Every image `messages` carry, in order: user image and image-file parts, and
  * images inside a tool result's `content` output (the Anthropic rail keeps
  * them there; other rails re-project them into a user message that says so,
- * and those keep a tool origin). An optical archive's frames are rendered
- * history, not evidence, and are skipped; a previous retention message yields
- * its images again with their origins.
+ * and those keep a tool origin). A previous retention message yields its
+ * images again with their origins.
  */
 export function collectImages(messages: readonly ConversationMessage[]): RetainedImage[] {
   const out: RetainedImage[] = []
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue
     const parts = message.content as (ContentPart | null | undefined)[]
-    if (isSummaryMessage(message) && !isRetainedMediaMessage(message)) continue
     if (isRetainedMediaMessage(message)) {
       parts.forEach((part, i) => {
         if (part?.type !== "file" || !isImageMediaType(part.mediaType)) return
@@ -507,13 +482,6 @@ export function makeRetainedMediaMessage(
       ...images.flatMap(({ part, origin }) => [{ type: "text", text: `[${origin}]` }, part]),
     ],
   }
-}
-
-/** One rendered optical frame, as an AI SDK image part. */
-export interface OpticalImagePart {
-  type: "image"
-  image: string
-  mediaType?: string
 }
 
 /** How `planCompaction` splits a conversation. */

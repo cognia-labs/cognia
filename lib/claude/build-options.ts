@@ -167,7 +167,6 @@ import {
   resolveCompaction,
   resolveCompactInstructions,
 } from "@/lib/ai/agent/execution/compact-instructions"
-import { getCompactionStrategy } from "@/lib/plugin/registries/compaction-strategy-registry"
 import { loggers } from "@cognia/logging"
 import { startRootTrace, toTraceparent } from "@/lib/agent-trace/trace-context"
 import { providerNameFromId } from "@cognia/agent-trace/provider-name"
@@ -4623,13 +4622,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // --- Conversation compaction (context-compression maturation) ------------
   // Resolve compaction config session ← character ← appSettings and serialise
   // it onto `opts.compaction` for the sidecar (absent ≡ sidecar defaults). The
-  // active strategy (built-in default, or a plugin-contributed
-  // `compaction-strategy` looked up in the overlay registry) supplies the
-  // summary prompt + optional threshold overrides; the user `focus` (compact
-  // instructions) layers on top. When compaction is enabled, also append the
-  // built-in compaction/memory instruction fragment so the live agent keeps
-  // durable notes ahead of a compaction boundary. The generic (AI-SDK) path
-  // honours every field; the Anthropic path only reads `focus`.
+  // canonical summary prompt carries the user `focus` (compact instructions).
+  // When compaction is enabled, also append the built-in compaction/memory
+  // instruction fragment so the live agent keeps durable notes ahead of a
+  // compaction boundary. Cognia's own loop honours every field; Claude Code
+  // compacts natively and takes only the switch, a threshold the person set
+  // and the tool-result cap (ADR-0268 P3, `claudeCompactionEnv`).
   {
     opts.compactionCheckpointContext = {
       selectedSkills: skills.map((skill) => ({
@@ -4643,13 +4641,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         },
       ],
     }
-    const appComp = appSettings?.compaction
-    const strategy = appComp?.strategyId ? getCompactionStrategy(appComp.strategyId) : undefined
     const draft = resolveCompaction({
-      appComp,
+      appComp: appSettings?.compaction,
       charOv: character?.compactionOverride,
       sessOv: session?.compactionOverride,
-      strategy,
       baseSummaryPrompt: resolveTurnPrompt(CONVERSATION_SUMMARY_PROMPT),
     })
     // `summaryProvider`/`summaryModel` are draft-only — strip them before the

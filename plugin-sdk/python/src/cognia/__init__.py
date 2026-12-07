@@ -152,7 +152,6 @@ from .runtime import (
 from .types import (
     AuthProviderDef,
     ChatMiddlewareDef,
-    CompactionStrategyDef,
     ContextPanelDef,
     ContextProviderDef,
     DensityPresetContribution,
@@ -346,7 +345,6 @@ __all__ = [
     "ModalMountDef",
     "TerminalCompletionProviderDef",
     "RoutingStrategyDef",
-    "CompactionStrategyDef",
     "DeploymentFilterDef",
     "ProtocolAdapterDef",
     "ToolRouteDef",

@@ -524,13 +524,6 @@
       "minimumHostVersion": "0.1.0"
     },
     {
-      "id": "compaction-strategy",
-      "support": "supported",
-      "manifestFields": ["compactionStrategies"],
-      "introducedIn": "0.1.0",
-      "minimumHostVersion": "0.1.0"
-    },
-    {
       "id": "workflow-template",
       "support": "supported",
       "manifestFields": ["workflowTemplates"],
@@ -1355,11 +1348,6 @@
     {
       "field": "imRateSources",
       "capabilities": ["im-rate-source"],
-      "execution": "host"
-    },
-    {
-      "field": "compactionStrategies",
-      "capabilities": ["compaction-strategy"],
       "execution": "host"
     },
     {

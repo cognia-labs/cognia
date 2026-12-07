@@ -14,8 +14,7 @@ import { MODULE_BRIDGE_CAPABILITY_KEYS } from "./module-bridge-map"
  * the symbol the contract claims, which is where staleness historically hid (a
  * file listed in the contract whose helper/type was later renamed or deleted).
  *
- * It generalizes the former `compaction-strategy-parity.test.ts` (now subsumed)
- * across every `supported` capability that ships a `define-*` helper, and adds
+ * It checks every `supported` capability that ships a `define-*` helper, and adds
  * the experimental-drift guard (③) that would have caught the cli-tools /
  * lsp-server promotion miss.
  */
@@ -35,7 +34,7 @@ describe("plugin SDK helper parity (content-level)", () => {
 
   // Broad TS guard: every supported capability advertising a `define-*.ts`
   // helper must have that file still expose the matching `define<Symbol>` export.
-  // A substring match (like the prior compaction test) tolerates harmless suffix
+  // A substring match tolerates harmless suffix
   // differences such as `define-terminal-completion` → `defineTerminalCompletionProvider`.
   const tsCases = supported.flatMap((contract) =>
     contract.typescriptSdk
@@ -46,7 +45,7 @@ describe("plugin SDK helper parity (content-level)", () => {
 
   it("discovers the define-helper-backed capabilities to guard", () => {
     // Sanity: the broad scan actually found helpers (cli-tools, lsp-server,
-    // compaction-strategy, theme, exporter, … all ship a define-*.ts). Guards
+    // theme, exporter, … all ship a define-*.ts). Guards
     // against a refactor silently zeroing the matcher.
     expect(tsCases.length).toBeGreaterThan(10)
   })
@@ -59,14 +58,17 @@ describe("plugin SDK helper parity (content-level)", () => {
   // Python parity is heterogeneous (snake_case modules, dataclass names without a
   // uniform `Def` suffix, most caps share the generic `types.py` / `context.py`),
   // so it is asserted per-capability where a concrete type name is known rather
-  // than derived. Ported verbatim from the former compaction-strategy-parity test.
-  it("compaction-strategy ships its Python SDK type", () => {
-    const contract = getPluginCapabilityContract("compaction-strategy")
+  // than derived.
+  it.each([
+    ["routing-strategy", "RoutingStrategyDef"],
+    ["deployment-filter", "DeploymentFilterDef"],
+    ["tool-route", "ToolRouteDef"],
+    ["context-provider", "ContextProviderDef"],
+  ])("%s ships its Python SDK type %s", (capability, typeName) => {
+    const contract = getPluginCapabilityContract(capability)
     const paths = (contract?.pythonSdk ?? []) as string[]
     expect(paths.length).toBeGreaterThan(0)
-    const found = paths.some((rel) =>
-      readFileSync(join(REPO_ROOT, rel), "utf8").includes("CompactionStrategyDef")
-    )
+    const found = paths.some((rel) => readFileSync(join(REPO_ROOT, rel), "utf8").includes(typeName))
     expect(found).toBe(true)
   })
 

@@ -417,7 +417,6 @@ export function createCompactor({
     const comp = sendOptions.compaction ?? {}
     const progressFormat =
       comp.checkpointFormat === "progress-v1" &&
-      comp.strategy !== "optical" &&
       comp.strategy !== "sliding-window" &&
       sendOptions.agentKind === "subagent" &&
       (sendOptions.agentRef === "Plan" || sendOptions.agentRef === "Explore") &&
@@ -432,15 +431,14 @@ export function createCompactor({
       signal.throwIfAborted()
     }
     // ── PreCompact plugin hook ─────────────────────────────────────────────
-    // Gives plugins a chance to skip compaction, inject context, or override
-    // the strategy over the plugin-hook round-trip. Falls back gracefully when
-    // no renderer is attached.
+    // Gives plugins a chance to skip compaction or inject context over the
+    // plugin-hook round-trip. Falls back gracefully when no renderer is
+    // attached.
     const preCompactDecision = await queryPreCompactDecision(
       {
         sessionId,
         messageCount: conversation.length,
         tokenCount: state.lastInputTokens ?? estimateTokens(conversation),
-        compressionRatio: undefined,
       },
       {
         log,
@@ -492,8 +490,7 @@ export function createCompactor({
     let totalTarget = postCompactionTarget()
 
     const plan = planStrategy({
-      // Plugin strategy override takes precedence, then user-configured strategy
-      strategy: preCompactDecision.strategyOverride ?? comp.strategy,
+      strategy: comp.strategy,
       conversation,
       keepRecent,
       keepRecentTokens:
@@ -502,8 +499,6 @@ export function createCompactor({
           ? Math.min(12_000, (comp.contextWindow ?? 128_000) * 0.1)
           : undefined),
       preserveSystemMessages: comp.preserveSystemMessages,
-      recursiveChunkSize: comp.recursiveChunkSize,
-      importanceThreshold: comp.importanceThreshold,
       retainedFraction: comp.retainedFraction,
       ...(totalTarget !== undefined
         ? {
@@ -1229,7 +1224,6 @@ export function createCompactor({
     let next
     let decision = "reused"
     let summaryProduced = false
-    let opticalMeta
 
     // The images the replaced messages carried, kept whole right after their
     // replacement while the retained-input room allows: the summary model
@@ -1272,160 +1266,19 @@ export function createCompactor({
       ]
     }
 
-    // Optical strategy (ADR-0063): render the `middle` to image frame(s) the
-    // vision state.model reads back. `buildOpticalCompaction` gates on coverage,
-    // budget, and a round-trip readability check; on any failure it returns null
-    // and we drop through to summarize the same `middle` as text below.
-    if (plan.kind === "optical") {
-      const { buildOpticalCompaction } = await import("../../context/optical/compact.ts")
-      const opticalTranscribe = async (dataUrl: string) => {
-        signal.throwIfAborted()
-        const sum = comp.summary ?? {}
-        let visionAdapter = protocolAdapter
-        if (sum.protocol) {
-          const alt = resolveAdapter(sum.protocol, sum.protocolAdapterSpec, {
-            ...(hostRpc
-              ? {
-                  nativeCall: (method: string, params: Record<string, unknown>) =>
-                    hostRpc.call(method, params, { timeoutMs: 70_000 }),
-                }
-              : {}),
-            emit,
-            sessionId,
-            pendingProtocolExecs,
-          })
-          if (alt) visionAdapter = alt
-        }
-        const visionModel = sum.model || state.model
-        const visionProviderId = sum.credentials ? sum.providerId : provider
-        if (siwcSummary && state.turnLedgerGate?.active) {
-          throw new Error(
-            "SIWC preview cannot enforce the output-token cap required for a ledgered vision call"
-          )
-        }
-        const outcome = await runLedgeredSideCall(
-          state.turnLedgerGate,
-          {
-            logicalStepId: `optical:${++state.ledgerSideCalls}`,
-            deploymentId: `${visionProviderId}::${visionModel}`,
-            // An image part is billed as input tokens the text estimate cannot see.
-            estimatedInputTokens: estimatePromptTokens([dataUrl]),
-            maxOutputTokens: 1024,
-          },
-          () =>
-            abortable(signal, async () => {
-              const run = await visionAdapter.start({
-                model: visionModel,
-                messages: [
-                  {
-                    role: "user",
-                    content: [
-                      { type: "file", data: dataUrl, mediaType: "image/png" },
-                      {
-                        type: "text",
-                        text: "Transcribe ALL text visible in this image verbatim, preserving reading order. Output only the transcription, no commentary.",
-                      },
-                    ],
-                  },
-                ],
-                modelParams: siwcSummary
-                  ? { ...modelParams }
-                  : { ...modelParams, maxOutputTokens: 1024 },
-                tools: undefined,
-                maxSteps: 1,
-                credentials: sum.credentials || creds,
-                // Same pairing as the summary call above.
-                providerId: visionProviderId,
-                ...(state.activeAbortController
-                  ? { abortSignal: state.activeAbortController.signal }
-                  : {}),
-                streamTextFn: streamTextOverride,
-              })
-              return drainSideCallStream(run, {
-                withBilling: state.turnLedgerGate?.active === true,
-              })
-            }),
-          { isCancelled: () => signal.aborted || isCancelled() }
-        )
-        if (!outcome.sent) {
-          throw new Error(
-            `optical transcription refused by Router + Fusion: ${outcome.refusal.code}`
-          )
-        }
-        return outcome.value.trim()
-      }
-      signal.throwIfAborted()
-      const optical = await buildOpticalCompaction({
-        middle: plan.middle,
-        modelId: state.model,
-        version: nextVersion,
-        options: comp.optical ?? {},
-        transcribe: comp.optical?.verify === false ? undefined : opticalTranscribe,
-        log,
-      })
-      if (optical) {
-        next = withRetainedImages(
-          [...plan.systemHead, ...frozen, ...(plan.keep ?? []), optical.message, ...plan.tail],
-          optical.message,
-          plan.middle
-        )
-        opticalMeta = optical.meta
-        summaryProduced = true
-      }
-    }
-
-    if (next === undefined && plan.kind === "rebuild") {
+    if (plan.kind === "rebuild") {
       // Sliding-window (or a no-op fallback) — no LLM call.
       next = plan.rebuilt
-    } else if (next === undefined && plan.kind !== "rebuild") {
-      let summaryText
-      if (plan.kind === "chunked") {
-        // Chunks are independent — summarize them concurrently (order is
-        // preserved by Promise.all's positional results).
-        const prior = progressFormat || !regenerate ? summaryPrior : []
-        const parts: (string | null)[] = []
-        if (progressFormat) {
-          let context = prior
-          for (const chunk of plan.chunks) {
-            const part = await summarize(summaryMaterial(chunk), context)
-            parts.push(part)
-            if (!part) break
-            context = [{ role: "user", content: part }]
-          }
-        } else
-          parts.push(...(await Promise.all(plan.chunks.map((chunk) => summarize(chunk, prior)))))
-        if (parts.some((part) => !part)) {
-          reportSummaryFailure()
-          return
-        }
-        if (!progressFormat && regenerate && frozen.length) parts.unshift(renderForSummary(frozen))
-        if (parts.length === 0) {
-          reportSummaryFailure()
-          return
-        }
-        if (progressFormat) {
-          summaryText = parts.at(-1)!
-          if (estimateTokens([{ role: "user", content: summaryText }]) > checkpointBudget) {
-            summaryFailure = "merged research progress exceeds the retained checkpoint budget"
-            reportSummaryFailure()
-            return
-          }
-        } else
-          summaryText =
-            parts.length > 1 && useAI
-              ? await summarize([{ role: "user", content: parts.join("\n\n") }], prior)
-              : parts.join("\n\n")
-      } else {
-        const material = plan.kind === "selective" ? plan.summarizeSet : plan.middle
-        const full =
-          !progressFormat && regenerate && frozen.length ? [...frozen, ...material] : material
-        // Prior context informs a delta without paying output tokens to copy
-        // unchanged findings into each independently preserved cached checkpoint.
-        summaryText = await summarize(
-          summaryMaterial(full),
-          progressFormat || !regenerate ? summaryPrior : []
-        )
-      }
+    } else {
+      const material = plan.middle
+      const full =
+        !progressFormat && regenerate && frozen.length ? [...frozen, ...material] : material
+      // Prior context informs a delta without paying output tokens to copy
+      // unchanged findings into each independently preserved cached checkpoint.
+      let summaryText = await summarize(
+        summaryMaterial(full),
+        progressFormat || !regenerate ? summaryPrior : []
+      )
       if (!summaryText) {
         reportSummaryFailure()
         return
@@ -1501,12 +1354,7 @@ export function createCompactor({
       decision = regenerate ? "regenerated" : "reused"
       const summaryMsg = makeSummaryMessage(summaryText, nextVersion)
       const keep = plan.keep ?? []
-      const summarized =
-        plan.kind === "chunked"
-          ? plan.chunks.flat()
-          : plan.kind === "selective"
-            ? plan.summarizeSet
-            : plan.middle
+      const summarized = plan.middle
       // A regeneration replaces the frozen messages too, images kept by an
       // earlier compaction included.
       next = withRetainedImages(
@@ -1533,10 +1381,8 @@ export function createCompactor({
       captureUndo: comp.captureUndoSnapshot,
       metadata: {
         trigger: trigger ?? (force ? "manual" : "auto"),
-        strategy: comp.strategy ?? "summary",
+        strategy: comp.strategy === "sliding-window" ? "sliding-window" : "hybrid",
         ...(summaryProduced ? { frozenSummaryDecision: decision } : {}),
-        ...(opticalMeta ? { optical: { ...opticalMeta, sessionId } } : {}),
-        ...(plan.kind === "optical" && !opticalMeta ? { opticalFallback: true } : {}),
       },
     }
   }
@@ -1632,7 +1478,7 @@ export function createCompactor({
           post_compaction_token_budget: target,
           checkpoint_token_budget: job.result.checkpointBudget,
           summary_generation_token_budget: comp?.maxSummaryTokens,
-          // Text checkpoints only: never include optical image payloads or
+          // Text checkpoints only: never include image payloads or
           // reasoning. Budget-stop capture retains this bounded model summary.
           continuation_summary: continuationSummary,
           // Serialization length, not another configurable budget. The whole

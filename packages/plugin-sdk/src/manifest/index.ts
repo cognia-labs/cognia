@@ -113,7 +113,6 @@ export type { PluginBalanceAdapterDef } from "@cognia/plugin-contract/types/plug
 export type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 export type { PluginChatMiddlewareDef } from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 export type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/plugin-cli-tool"
-export type { PluginCompactionStrategyDef } from "@cognia/plugin-contract/types/plugin/plugin-compaction-strategy"
 export type { PluginContextProviderDef } from "@cognia/plugin-contract/types/plugin/plugin-context-provider"
 export type {
   PluginContextPanelDef,
