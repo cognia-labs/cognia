@@ -11,7 +11,6 @@ export function createAnthropicSession({
   doomGuard,
   sessionId,
   emit,
-  ledgerGate,
   pendingApprovals,
   pendingPluginToolCalls,
   pendingPluginHookCalls,
@@ -76,17 +75,15 @@ export function createAnthropicSession({
     // `q.interrupt()` doesn't settle `pendingPluginToolCalls`, so without this a
     // closed/crashed renderer would keep the turn alive until the per-call
     // timeout. See `drainPendingRoundTrips`.
-    /** Router + Fusion: resolve a pending envelope check (`call_reserve_decision`). */
-    resolveCallReserve: (message: unknown) => ledgerGate.resolveDecision(message),
     drainPending: (reason?: string) => {
       // Every drain is a stop this process asked for (a host interrupt or
       // close, an aborted protected query, a fence denial), so a turn that
       // ends after one without a finished `result` was interrupted. A cause
-      // recorded first (a budget, a fence, a ledger refusal) is kept.
+      // recorded first (a budget, a fence) is kept.
       state.stopCause ??= "interrupted"
       const effectiveReason = typeof reason === "string" && reason !== "" ? reason : "interrupted"
       drainPendingRoundTrips(
-        { pendingApprovals, pendingPluginToolCalls, pendingPluginHookCalls, ledgerGate },
+        { pendingApprovals, pendingPluginToolCalls, pendingPluginHookCalls },
         reason,
         (requestId) =>
           emit({

@@ -2,8 +2,11 @@
  * A chat turn as a Router + Fusion direct run, on the renderer (ADR-0188 B1).
  *
  *   route (build options) → begin (before dispatch: tenant hold, session lock,
- *   lease, running; envelope stage) → per-call reserve / result (AI SDK lane)
- *   or observed messages (Agent SDK envelope) → finalize (turn end).
+ *   lease, running) → per-call reserve / result → finalize (turn end).
+ *
+ * Only Cognia's own loop on a metered key is a direct run: Claude Code keeps its
+ * own retries and fallback, and a plan's quota is left to the account
+ * (ADR-0268 R7).
  *
  * The renderer is the ledger's only writer. The sidecar asks before each model
  * call and reports what happened; this module turns those frames into ledger
@@ -11,8 +14,7 @@
  * routed through Router + Fusion, and it is loaded only behind the gate.
  *
  * Writes for one run go through a per-run queue in arrival order: the sidecar's
- * frames race each other on the IPC channel, and envelope reconciliation must
- * see every message booked before it compares against the SDK's totals.
+ * frames race each other on the IPC channel.
  */
 
 import {
@@ -20,10 +22,8 @@ import {
   sha256Hex,
   type CompiledFusionConfig,
   type DataClass,
-  type RawUsage,
   type RoleCallErrorClass,
   type RouteDecision,
-  type UsageSemantics,
 } from "@cognia/router-fusion"
 import { ROUTER_FUSION_SURFACES } from "@cognia/router-fusion/settings/switches"
 import type {
@@ -38,13 +38,7 @@ import { drainFusionOutbox, type OutboxAppliers } from "../db/outbox"
 import type { FusionRunRow } from "../db/types"
 import { RouterFusionInfrastructureError, toInfrastructureFault } from "../gate/faults"
 
-export const ENVELOPE_STAGE_ID = "envelope"
 export const CHAT_RUN_LEASE_MS = 60_000
-export const ANTHROPIC_NATIVE_SEMANTICS: UsageSemantics = {
-  inputIncludesCacheRead: false,
-  inputIncludesCacheWrite: false,
-  outputIncludesReasoning: true,
-}
 
 /** Everything routing decided for one turn, kept until the run is sealed. */
 export interface PreparedChatRoute {
@@ -65,25 +59,10 @@ export interface PreparedChatRoute {
   liveRefusal: (deploymentId: string) => string | null
 }
 
-interface EnvelopeState {
-  openMessageId: string | null
-  openModel: string | null
-  openUsage: RawUsage | null
-  sums: {
-    inputTokens: number
-    outputTokens: number
-    cacheReadTokens: number
-    cacheWriteTokens: number
-  }
-  reconciled: number
-  retries: number
-}
-
 interface ActiveChatRun {
   runId: string
   route: PreparedChatRoute
   fencingToken: number
-  envelope: EnvelopeState | null
   /** The last refusal the ledger gave this run, for the run card. */
   refusal: { code: string; at: number } | null
   /**
@@ -246,38 +225,10 @@ export async function beginChatRun(
         `Router + Fusion start refused: ${started.code}`
       )
     }
-    let envelope: EnvelopeState | null = null
-    if (route.ledger.mode === "envelope") {
-      // The Agent SDK loops on its own: hold everything the run may still spend
-      // as the envelope stage, so every observed call converts from it.
-      const stage = await store.reserveStage(
-        runId,
-        fencingToken,
-        ENVELOPE_STAGE_ID,
-        store.runAvailable(started.run)
-      )
-      if (stage.kind === "refused") {
-        await store.finalizeRun(runId, fencingToken, {
-          status: "failed",
-          error: { code: stage.code, message: "The envelope could not be reserved." },
-        })
-        prepared.delete(runId)
-        return { kind: "refused", code: stage.code, capMicrousd: route.stamp.capMicrousd }
-      }
-      envelope = {
-        openMessageId: null,
-        openModel: null,
-        openUsage: null,
-        sums: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        reconciled: 0,
-        retries: 0,
-      }
-    }
     const run: ActiveChatRun = {
       runId,
       route,
       fencingToken,
-      envelope,
       refusal: null,
       finalLegFailed: null,
       queue: Promise.resolve(),
@@ -389,11 +340,10 @@ export async function recoverStaleFusionRuns(deps: ChatRunDeps): Promise<number>
   return recovered
 }
 
-// ── per-call reservations (AI SDK lane) and envelope checks ─────────────────────
+// ── per-call reservations ─────────────────────────────────────────────────────
 
 export type ReserveAnswer =
-  // An envelope check grants continuation, not a call: no attempt.
-  | { decision: "granted"; attemptId?: string; attemptNo?: number }
+  | { decision: "granted"; attemptId: string; attemptNo: number }
   | { decision: "refused"; code: string; message?: string }
   | { decision: "bypass"; code: string }
 
@@ -442,35 +392,10 @@ async function reserve(
   // never be how restricted data reaches a provider it was refused for.
   const liveRefusal = run.route.liveRefusal(event.deploymentId)
   if (liveRefusal) return refuse(run, liveRefusal, now)
-  const amount = event.kind === "envelope_check" ? null : callReserveFor(run.route, event)
-  if (amount?.kind === "refused") return refuse(run, amount.code, now)
+  const amount = callReserveFor(run.route, event)
+  if (amount.kind === "refused") return refuse(run, amount.code, now)
 
   const store = await deps.store()
-  if (event.kind === "envelope_check" || !amount) {
-    const row = await store.getRun(run.runId)
-    if (!row) {
-      const fault = new RouterFusionInfrastructureError("internal", `Run ${run.runId} vanished`)
-      return { answer: { decision: "bypass", code: "run_state_lost" }, fault }
-    }
-    // Envelope mode is an estimated cap (D34): the SDK's next call cannot be
-    // sized in advance, so the run continues while money is left and stops the
-    // moment it is spent, frozen, out of calls or out of time.
-    const code =
-      row.status !== "running"
-        ? "RUN_NOT_RUNNING"
-        : row.budget.frozen
-          ? "BUDGET_FROZEN"
-          : now >= row.deadlineAt
-            ? "DEADLINE_EXCEEDED"
-            : row.budget.modelCalls >= row.budget.maxModelCalls
-              ? "MAX_MODEL_CALLS"
-              : row.budget.capMicrousd - row.budget.spentMicrousd <= 0
-                ? "RUN_BUDGET_EXHAUSTED"
-                : null
-    if (code) return refuse(run, code, now)
-    return { answer: { decision: "granted" }, fault: null }
-  }
-
   const outcome = await store.prepareCall(run.runId, run.fencingToken, {
     logicalStepId: event.logicalStepId,
     // Compaction and transcription side calls are not the answer's solver.
@@ -589,185 +514,6 @@ export function roleCallErrorClassOf(value: string | undefined): RoleCallErrorCl
   return value && ROLE_CALL_ERROR_CLASSES.has(value) ? (value as RoleCallErrorClass) : undefined
 }
 
-// ── envelope observation (Claude Agent SDK lane) ────────────────────────────────
-
-interface AnthropicUsage {
-  input_tokens?: number
-  output_tokens?: number
-  cache_read_input_tokens?: number
-  cache_creation_input_tokens?: number
-  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
-}
-
-function n(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
-}
-
-/** Anthropic's native usage block as the ledger's raw usage (input excludes both cache tiers). */
-export function rawUsageFromAnthropic(usage: AnthropicUsage | undefined | null): RawUsage | null {
-  if (!usage || typeof usage !== "object") return null
-  const split5m = n(usage.cache_creation?.ephemeral_5m_input_tokens)
-  const split1h = n(usage.cache_creation?.ephemeral_1h_input_tokens)
-  const flatWrite = n(usage.cache_creation_input_tokens)
-  return {
-    inputTokens: n(usage.input_tokens),
-    outputTokens: n(usage.output_tokens),
-    cacheReadTokens: n(usage.cache_read_input_tokens),
-    ...(split5m > 0 || split1h > 0
-      ? { cacheWrite5mTokens: split5m, cacheWrite1hTokens: split1h }
-      : { cacheWriteTokens: flatWrite }),
-  }
-}
-
-function cacheWriteOf(usage: RawUsage): number {
-  return n(usage.cacheWriteTokens) + n(usage.cacheWrite5mTokens) + n(usage.cacheWrite1hTokens)
-}
-
-/** The class of the request an `api_retry` frame says failed. */
-export function apiRetryErrorClass(status: number | null): RoleCallErrorClass {
-  if (status === 429 || status === 529) return "rate_limited"
-  if (status === 401 || status === 403) return "auth"
-  if (status !== null && status >= 500) return "server_error"
-  if (status !== null && status >= 400) return "invalid_request"
-  // No HTTP response: the request may have been processed before the transport broke.
-  return "timeout_after_send"
-}
-
-function deploymentOfModel(route: PreparedChatRoute, model: string | null): string {
-  if (!model || model === route.stamp.modelId) return route.stamp.deploymentId
-  return `${route.stamp.providerId}::${model}`
-}
-
-async function bookEnvelopeMessage(
-  run: ActiveChatRun,
-  messageId: string,
-  model: string | null,
-  usage: RawUsage | null,
-  deps: ChatRunDeps
-): Promise<void> {
-  const store = await deps.store()
-  const booked = await store.recordObservedCall(run.runId, {
-    logicalStepId: `msg:${messageId}`,
-    role: "solver",
-    deploymentId: deploymentOfModel(run.route, model),
-    stageId: ENVELOPE_STAGE_ID,
-    status: "succeeded",
-    usage,
-    semantics: usage ? ANTHROPIC_NATIVE_SEMANTICS : null,
-    providerRequestId: messageId.startsWith("reconcile-") ? null : messageId,
-    conservativeMicrousd: run.route.stamp.reserveEstimateMicrousd,
-  })
-  if (!booked.duplicate && usage && run.envelope) {
-    run.envelope.sums.inputTokens += n(usage.inputTokens)
-    run.envelope.sums.outputTokens += n(usage.outputTokens)
-    run.envelope.sums.cacheReadTokens += n(usage.cacheReadTokens)
-    run.envelope.sums.cacheWriteTokens += cacheWriteOf(usage)
-  }
-}
-
-async function bookOpenEnvelopeMessage(run: ActiveChatRun, deps: ChatRunDeps): Promise<void> {
-  const envelope = run.envelope
-  if (!envelope?.openMessageId) return
-  const { openMessageId, openModel, openUsage } = envelope
-  envelope.openMessageId = null
-  envelope.openModel = null
-  envelope.openUsage = null
-  await bookEnvelopeMessage(run, openMessageId, openModel, openUsage, deps)
-}
-
-/**
- * Observe one SDK message of an envelope run (the inner `SDKMessage` of an
- * `event` frame). An assistant message is booked once, with the last usage
- * snapshot seen for its id, when the next message starts or the turn ends. An
- * `api_retry` frame is a failed request the SDK made: booked as a failed attempt
- * so the retry is visible — and, when the transport broke without an HTTP
- * answer, billed at the conservative estimate. The `result` message closes the
- * envelope against the SDK's own turn totals.
- */
-export function observeEnvelopeMessage(
-  sessionId: string,
-  message: Record<string, unknown>,
-  deps: ChatRunDeps
-): Promise<void> {
-  const runId = runBySession.get(sessionId)
-  const run = runId ? active.get(runId) : undefined
-  if (!run?.envelope) return Promise.resolve()
-  const envelope = run.envelope
-
-  if (message.type === "assistant") {
-    const inner = message.message as
-      { id?: unknown; model?: unknown; usage?: AnthropicUsage } | undefined
-    const id = typeof inner?.id === "string" ? inner.id : null
-    if (!id) return Promise.resolve()
-    const model = typeof inner?.model === "string" ? inner.model : null
-    const usage = rawUsageFromAnthropic(inner?.usage)
-    return enqueue(run, deps, async () => {
-      if (envelope.openMessageId && envelope.openMessageId !== id) {
-        await bookOpenEnvelopeMessage(run, deps)
-      }
-      envelope.openMessageId = id
-      envelope.openModel = model ?? envelope.openModel
-      envelope.openUsage = usage ?? envelope.openUsage
-    })
-  }
-
-  if (message.type === "system" && message.subtype === "api_retry") {
-    const status = typeof message.error_status === "number" ? message.error_status : null
-    const errorClass = apiRetryErrorClass(status)
-    return enqueue(run, deps, async () => {
-      envelope.retries += 1
-      const store = await deps.store()
-      await store.recordObservedCall(run.runId, {
-        logicalStepId: `retry:${typeof message.uuid === "string" ? message.uuid : envelope.retries}`,
-        role: "solver",
-        deploymentId: run.route.stamp.deploymentId,
-        stageId: ENVELOPE_STAGE_ID,
-        status: "failed",
-        usage: null,
-        semantics: null,
-        providerRequestId: null,
-        errorClass,
-        outcomeUnknown: errorClass === "timeout_after_send",
-        conservativeMicrousd: run.route.stamp.reserveEstimateMicrousd,
-      })
-    })
-  }
-
-  if (message.type === "result") {
-    const totals = rawUsageFromAnthropic(message.usage as AnthropicUsage | undefined)
-    return enqueue(run, deps, () => closeEnvelope(run, totals, deps))
-  }
-  return Promise.resolve()
-}
-
-async function closeEnvelope(
-  run: ActiveChatRun,
-  turnTotals: RawUsage | null,
-  deps: ChatRunDeps
-): Promise<void> {
-  const envelope = run.envelope
-  if (!envelope) return
-  await bookOpenEnvelopeMessage(run, deps)
-  if (!turnTotals) return
-  // The SDK's turn totals include calls this stream never showed (e.g. a
-  // subagent's), so whatever the totals exceed the booked messages by is booked
-  // too. Money is never dropped to make the envelope look tidy.
-  const diff: RawUsage = {
-    inputTokens: Math.max(0, n(turnTotals.inputTokens) - envelope.sums.inputTokens),
-    outputTokens: Math.max(0, n(turnTotals.outputTokens) - envelope.sums.outputTokens),
-    cacheReadTokens: Math.max(0, n(turnTotals.cacheReadTokens) - envelope.sums.cacheReadTokens),
-    cacheWriteTokens: Math.max(0, cacheWriteOf(turnTotals) - envelope.sums.cacheWriteTokens),
-  }
-  if (
-    diff.inputTokens + diff.outputTokens + n(diff.cacheReadTokens) + n(diff.cacheWriteTokens) ===
-    0
-  ) {
-    return
-  }
-  envelope.reconciled += 1
-  await bookEnvelopeMessage(run, `reconcile-${run.runId}-${envelope.reconciled}`, null, diff, deps)
-}
-
 // ── end of turn ─────────────────────────────────────────────────────────────────
 
 export interface ChatRunSeal {
@@ -800,7 +546,6 @@ export async function finalizeChatRun(
   let seal: ChatRunSeal | null = null
   await enqueue(run, deps, async () => {
     const store = await deps.store()
-    if (run.envelope) await closeEnvelope(run, null, deps)
     // A turn that ended because a call was refused, or whose last model call
     // failed, did not succeed — even when the host closed it with a clean
     // result around what it had produced so far.

@@ -3,16 +3,18 @@
 // Composer chip for the Router + Fusion run mode of this conversation
 // (ADR-0188 B3, D23): Auto, Direct, Cascade or Panel.
 //
-// Auto lets the router decide — a direct turn unless a cascade or panel rule
-// the person approved matches. Cascade and Panel ask for a verified run
-// explicitly, and the answer appears once it is checked. On Cognia's loop the
-// roles are provider calls with no agent tools; on a Claude Code or Codex
-// thread each role is one read-only turn of that engine (ADR-0268 R4), and
-// Auto stays direct there. The choice is remembered per conversation on this
-// device.
+// Cascade and Panel ask for a verified run explicitly, and the answer appears
+// once it is checked; they need Router + Fusion on, not chat routing. On
+// Cognia's loop the roles are provider calls with no agent tools; on a Claude
+// Code or Codex thread each role is one read-only turn of that engine
+// (ADR-0268 R4). Auto is an ordinary turn, which chat routing (the chat
+// surface) routes as a direct run and may answer with a cascade or panel rule
+// the person approved; Direct pins that direct run, so it is offered only
+// where it differs from Auto: chat routing on, on Cognia's loop. The choice is
+// remembered per conversation on this device.
 //
-// Renders nothing while Router + Fusion chat is off, and wherever the send
-// path would ignore the choice: another external agent, a paired Host's
+// Renders nothing while Router + Fusion is off, and wherever the send path
+// would ignore the choice: another external agent, a paired Host's
 // configuration, or a shell other than the desktop app never routes a chat
 // turn through Router + Fusion. A paused surface keeps the chip, flagged,
 // because an explicit cascade or panel is refused rather than quietly answered
@@ -33,7 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
-import { routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
+import { routerFusionExplicitGate, routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
 import { fusionRoleLaneOf } from "@/lib/router-fusion/gate/thread-engine-lane"
 import { isTauri } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
@@ -71,8 +73,11 @@ export function FusionModeChip({
   glyph,
 }: FusionModeChipProps) {
   const t = useTranslations("routerFusion.modePicker")
-  const gate = useSettingsStore((state) => routerFusionGate(state.settings, "chat"))
-  const mode = useChatFusionMode(session?.id)
+  const gate = useSettingsStore((state) => routerFusionExplicitGate(state.settings, "chat"))
+  const chatRouting = useSettingsStore(
+    (state) => routerFusionGate(state.settings, "chat") !== "off"
+  )
+  const stored = useChatFusionMode(session?.id)
   const setMode = useChatFusionModeStore((state) => state.setMode)
   const externalProtocol = useExternalAgentStore((state) =>
     runtime.kind === "external" ? state.agents[runtime.agentId]?.protocol : undefined
@@ -83,6 +88,22 @@ export function FusionModeChip({
   if (session.kind === "workflow-editor") return null
   const sessionId = session.id
   const tripped = gate === "tripped"
+  const offersDirect = chatRouting && roleLane === "providers"
+  const options = offersDirect
+    ? CHAT_FUSION_MODES
+    : CHAT_FUSION_MODES.filter((option) => option !== "direct")
+  // A Direct pin where Direct is not offered runs as Auto, so it reads as Auto.
+  const mode = stored === "direct" && !offersDirect ? "auto" : stored
+  // What Auto is on this thread: routed only on Cognia's loop with chat
+  // routing on; on an engine thread it is the engine's own turn.
+  const autoDesc =
+    roleLane === "claude-code"
+      ? t("autoDescClaudeCode")
+      : roleLane === "codex"
+        ? t("autoDescCodex")
+        : chatRouting
+          ? t("autoDesc")
+          : t("autoDescOrdinary")
   const label = t(mode)
 
   return (
@@ -128,7 +149,7 @@ export function FusionModeChip({
             if (isChatFusionMode(value)) setMode(sessionId, value)
           }}
         >
-          {CHAT_FUSION_MODES.map((option) => (
+          {options.map((option) => (
             <DropdownMenuRadioItem
               key={option}
               value={option}
@@ -137,7 +158,9 @@ export function FusionModeChip({
             >
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-xs font-medium">{t(option)}</span>
-                <span className="text-[11px] text-muted-foreground">{t(`${option}Desc`)}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {option === "auto" ? autoDesc : t(`${option}Desc`)}
+                </span>
               </div>
             </DropdownMenuRadioItem>
           ))}

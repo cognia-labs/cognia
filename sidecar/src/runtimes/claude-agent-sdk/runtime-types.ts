@@ -9,7 +9,6 @@ import type { ToolSessionContext } from "../../tools/session.ts"
 import type { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import type { createStderrLogSink } from "../../mcp/client/log.ts"
 import type { createMcpAutoReconnector } from "../../mcp/client/auto-reconnect.ts"
-import type { CallRefusal, createCallLedgerGate } from "../common/call-ledger-gate.ts"
 import type { buildToolSurface } from "./tool-surface.ts"
 import type { createAnthropicSession } from "./session.ts"
 import type { warmPool } from "./warm-pool.ts"
@@ -50,23 +49,20 @@ export interface SurfaceContext extends BaseContext {
   toolSession: ToolSessionContext
   pendingPluginToolCalls: PendingPluginToolCalls
 }
-export type LedgerGate = ReturnType<typeof createCallLedgerGate>
 export interface OptionsContext extends BaseContext {
   mcpStderrSink: ReturnType<typeof createStderrLogSink>
-  ledgerGate: LedgerGate
   sdkFallbackModel: string | undefined
   sdkMaxBudgetUsd: number | undefined
   toolSession: ToolSessionContext
   pendingApprovals: Map<string, PendingApproval>
   pendingPluginHookCalls: PendingPluginHooks
   doomGuard: ReturnType<typeof createDoomLoopGuard>
-  interruptForLedger(refusal?: CallRefusal): void
   surface: ReturnType<typeof buildToolSurface>
 }
 /**
  * Why this process stopped the turn, when it did: a Stop or teardown
  * (`"interrupted"`), or a stop that is a failure the turn must report — a
- * spent run budget, a worker fence, a ledger refusal. The SDK answers every
+ * spent run budget, a worker fence. The SDK answers every
  * one of them with the same `aborted_*` result frame, so the pump reads the
  * cause from here to end the turn honestly (`pump.ts`).
  */
@@ -75,7 +71,6 @@ export type TurnStopCause =
   | {
       error: string
       code?: string
-      routerFusionRefusal?: { code: string; message?: string }
     }
 
 /** Per-query turn state shared by the session, the runtime and the pump. */
@@ -90,7 +85,6 @@ export interface SessionContext {
   doomGuard: ReturnType<typeof createDoomLoopGuard>
   sessionId: string
   emit: Emit
-  ledgerGate: LedgerGate
   pendingApprovals: Map<string, PendingApproval>
   pendingPluginToolCalls: PendingPluginToolCalls
   pendingPluginHookCalls: PendingPluginHooks

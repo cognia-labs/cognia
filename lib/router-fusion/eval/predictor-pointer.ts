@@ -43,7 +43,10 @@ export class RoutingPredictorTargetUnavailableError extends Error {
 
 async function assertAvailable(): Promise<void> {
   const settings = await currentRouterFusionGateSettings()
-  const routerFusion = (settings as { routerFusion?: unknown } | null)?.routerFusion as
+  // Settings not read yet are off, like every gate; a read account falls back
+  // to the switches' defaults for anything it never set.
+  if (!settings) throw new RoutingPredictorTargetUnavailableError()
+  const routerFusion = (settings as { routerFusion?: unknown }).routerFusion as
     Parameters<typeof effectiveSurface>[0] | undefined
   const on = ROUTER_FUSION_SURFACES.some((surface) => effectiveSurface(routerFusion, surface))
   if (!on) throw new RoutingPredictorTargetUnavailableError()

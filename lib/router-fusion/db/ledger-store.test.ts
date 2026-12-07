@@ -794,66 +794,6 @@ describe("FusionLedgerStore (fake-indexeddb)", () => {
     expect(sealed.ok && sealed.run.error?.code).toBe("CALL_OUTCOME_UNKNOWN")
   })
 
-  it("books observed envelope calls from the stage, then overspends and freezes past it", async () => {
-    const { store, db } = harness()
-    const token = await running(store, "run-1", { capMicrousd: 1 * USD })
-    await store.reserveStage("run-1", token, "envelope", 300_000)
-    const observe = (step: string) =>
-      store.recordObservedCall("run-1", {
-        logicalStepId: step,
-        role: "solver",
-        deploymentId: "fake-baseline",
-        stageId: "envelope",
-        status: "succeeded",
-        // $0.20 each on fake-baseline
-        usage: usageCosting(100_000, 50_000),
-        semantics: SEMANTICS,
-        providerRequestId: step,
-        conservativeMicrousd: 50_000,
-      })
-    const first = await observe("msg_1")
-    expect(first).toMatchObject({ actualMicrousd: 200_000, frozen: false, duplicate: false })
-    expect(await observe("msg_1")).toMatchObject({ duplicate: true, attemptId: first.attemptId })
-    let run = await store.getRun("run-1")
-    expect(run?.budget).toMatchObject({
-      spentMicrousd: 200_000,
-      activeReservationsMicrousd: 100_000,
-    })
-
-    const second = await observe("msg_2")
-    expect(second.frozen).toBe(true)
-    run = await store.getRun("run-1")
-    expect(run?.budget).toMatchObject({
-      spentMicrousd: 400_000,
-      overspendMicrousd: 100_000,
-      activeReservationsMicrousd: 0,
-      frozen: true,
-      modelCalls: 2,
-    })
-    expect(await db.fusionLedger.where("kind").equals("settle").count()).toBe(2)
-    // A frozen run admits nothing else, but the tenant hold never went negative.
-    expect(run?.budget.tenantHoldMicrousd).toBe(600_000)
-    expect((await store.getAccount()).activeHoldsMicrousd).toBe(600_000)
-  })
-
-  it("books an observed call without a bill at its conservative estimate", async () => {
-    const { store } = harness()
-    await running(store, "run-1")
-    const booked = await store.recordObservedCall("run-1", {
-      logicalStepId: "msg_x",
-      role: "solver",
-      deploymentId: "fake-baseline",
-      stageId: "envelope",
-      status: "succeeded",
-      usage: null,
-      semantics: null,
-      providerRequestId: null,
-      conservativeMicrousd: 70_000,
-    })
-    expect(booked.actualMicrousd).toBe(70_000)
-    expect((await store.getRun("run-1"))?.costStatus).toBe("estimated")
-  })
-
   it("verifies artifact integrity on read", async () => {
     const { store, db } = harness()
     const artifacts = store.artifactStore("run-1")

@@ -161,7 +161,6 @@ describe("buildRouterFusionRunMetadata", () => {
     reserveEstimateMicrousd: 12_000,
     priceKnown: true,
     acceptanceProfile: "text_basic",
-    lane: "ai-sdk",
   }
   const sealed = {
     status: "succeeded",

@@ -10590,7 +10590,6 @@ describe("useAgentChat — Router + Fusion dispatch (ADR-0188)", () => {
     routerFusion: stamp,
     ledger: {
       runId: "rf-run-1",
-      mode: "per_call",
       transportAttempts: 2,
       deploymentId: "openai::gpt-5",
     },

@@ -67,10 +67,6 @@ export function createClaudeProcessTracker() {
 export function unattendedRetryPolicy(sendOptions: SendOptions | undefined) {
   const retry = sendOptions?.claudeAgentSdk?.unattendedRetry
   if (retry === undefined) return undefined
-  if (sendOptions?.ledger?.mode === "envelope")
-    throw new Error(
-      "unattended retry is unavailable with the call ledger: hidden retries bypass reservations"
-    )
   for (const key of ["maxWaitMs", "usageLimitRecheckMs"] as const) {
     const value = retry?.[key]
     if (key === "usageLimitRecheckMs" && value === undefined) continue

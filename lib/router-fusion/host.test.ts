@@ -24,7 +24,6 @@ describe("router-fusion host surface", () => {
       "beginChatRun",
       "answerCallReserve",
       "recordCallAttemptResult",
-      "observeEnvelopeMessage",
       "finalizeChatRun",
       "cancelChatRun",
       "abortChatRunBeforeDispatch",

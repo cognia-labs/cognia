@@ -31,7 +31,7 @@ const ACTION_BUTTONS = [
 ]
 
 const ON_SETTINGS = { routerFusion: { enabled: true, surfaces: { chat: true } } }
-const OFF_SETTINGS = { routerFusion: { enabled: true, surfaces: { chat: false } } }
+const OFF_SETTINGS = { routerFusion: { enabled: false, surfaces: { chat: true } } }
 
 const SHA_A = `${"a".repeat(16)}${"1".repeat(48)}`
 const SHA_B = `${"b".repeat(16)}${"2".repeat(48)}`

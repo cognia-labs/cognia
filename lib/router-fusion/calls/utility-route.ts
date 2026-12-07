@@ -21,7 +21,6 @@ import {
   dataClassFor,
   exclusionsOf,
   factsFor,
-  laneOfProvider,
   liveRefusalFor,
   routeRequestFor,
   type RouteFactsHost,
@@ -99,11 +98,13 @@ export function routeUtilityCall(host: RouteFactsHost, input: UtilityRouteInput)
   const ref: DeploymentRef = { providerId: input.providerId, modelId: input.modelId }
   const deploymentId = deploymentIdOf(ref)
   const dataClass = dataClassFor(host.settings, input.workspaceId)
-  const lane = laneOfProvider(ref.providerId)
   // A utility call never runs on the Claude Agent SDK's internal loop: it is one
   // renderer-side AI SDK request, billed per call whatever the provider is.
   const facts = () =>
-    factsFor(host, ref, { subscription: host.subscriptionCapable(ref.providerId), lane })
+    factsFor(host, ref, {
+      subscription: host.subscriptionCapable(ref.providerId),
+      lane: "ai-sdk",
+    })
   const registry = buildFusionRegistry({
     deployments: [ref],
     // Every tier alias resolves to the one deployment the feature chose: there

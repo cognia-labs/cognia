@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import type { RouterFusionSettings } from "@cognia/router-fusion/settings/settings"
+import { effectiveSurface, type RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import {
   carriedFromJudge,
   disableLlmClassifier,
@@ -88,6 +89,12 @@ function IntegerField({ id, label, description, value, min, max, onCommit }: Int
   )
 }
 
+/**
+ * Where the classifier answers: Auto chat turns, Run API requests, and legacy
+ * Auto's difficulty judge among ledgered utility calls.
+ */
+const CLASSIFIED_SURFACES: readonly RouterFusionSurface[] = ["chat", "gatewayRuns", "utilityLedger"]
+
 export function RouterFusionClassifierSection({
   settings,
   persist,
@@ -98,6 +105,9 @@ export function RouterFusionClassifierSection({
   const classifier = settings.llmClassifier
   const hasModel = Boolean(classifier.routerProviderId && classifier.routerModelId)
   const carried = carriedFromJudge(settings)
+  const answersSomewhere = CLASSIFIED_SURFACES.some((surface) =>
+    effectiveSurface(settings, surface)
+  )
 
   const setEnabled = (on: boolean) =>
     persist((current) =>
@@ -118,8 +128,8 @@ export function RouterFusionClassifierSection({
             {t("title")}
           </h4>
           <p className="text-[11px] text-muted-foreground">{t("desc")}</p>
-          {settings.enabled ? null : (
-            <p className="text-[11px] text-muted-foreground">{t("needsMaster")}</p>
+          {answersSomewhere ? null : (
+            <p className="text-[11px] text-muted-foreground">{t("inactive")}</p>
           )}
         </div>
         <Switch

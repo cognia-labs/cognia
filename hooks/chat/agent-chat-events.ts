@@ -39,7 +39,6 @@ import {
   finishAllRouterFusionTurns,
   finishRouterFusionTurn,
   handleRouterFusionSidecarFrame,
-  observeRouterFusionTurnMessage,
   routerFusionOutcomeOfResult,
   routerFusionOutcomeOfSessionEnd,
   routerFusionTurnActive,
@@ -1334,10 +1333,6 @@ export async function handleEvent(
       }
       await projectDirectChatSdkMessage(sessionId, env.event)
       if (!isCurrentEvent()) return
-      // Router + Fusion (ADR-0188): a ledgered Claude Agent SDK turn books its
-      // model calls from the stream. Undefined — no await — for any other turn.
-      const observingRouterFusion = observeRouterFusionTurnMessage(sessionId, env.event)
-      if (observingRouterFusion) await observingRouterFusion
       // A call with a result is past its approval, however it was answered:
       // stand its backstop deny down (Remote Session Control). Other progress
       // is not an answer — parallel calls and subagents keep streaming while

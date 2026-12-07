@@ -1858,7 +1858,6 @@ export function dispatchAiSdk({
         if (ledgerGate.active) {
           const logicalStepId = `leg:${ledgerLegIndex}`
           const reservation = await ledgerGate.reserve({
-            kind: "call",
             logicalStepId,
             estimatedInputTokens: Math.max(
               lastInputTokens,

@@ -452,8 +452,8 @@ describe("ledgerUtilityCalls", () => {
     expect(
       ledgerUtilityCalls(client, {
         binding: BINDING,
-        // The master switch alone is not enough; the surface has to be on too.
-        settings: { routerFusion: { enabled: true, surfaces: {} } },
+        // The master switch on does not override the surface switched off.
+        settings: { routerFusion: { enabled: true, surfaces: { utilityLedger: false } } },
       })
     ).toBe(client)
   })

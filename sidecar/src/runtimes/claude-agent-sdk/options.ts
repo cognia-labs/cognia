@@ -34,7 +34,6 @@ import {
 
 import { buildLspHooks } from "../../hooks/lsp-diagnostics.ts"
 import { buildAgentHooks, mergeHookMaps } from "../../hooks/agent-hooks.ts"
-import { buildLedgerToolHooks } from "./ledger.ts"
 import { buildProfileToolHooks } from "./profile-hooks.ts"
 import { createNativeHookExecutor } from "../../hooks/native-executor.ts"
 import { callOneMcpTool } from "../../mcp/client/call-tool.ts"
@@ -211,13 +210,11 @@ export function buildAnthropicOptions({
   log,
   hostRpc,
   mcpStderrSink,
-  ledgerGate,
   sdkFallbackModel,
   sdkMaxBudgetUsd,
   pendingApprovals,
   pendingPluginHookCalls,
   doomGuard,
-  interruptForLedger,
   surface,
   onFenceDenied,
 }: OptionsContext & { onFenceDenied?: (error: FenceDeniedError) => void }) {
@@ -267,9 +264,6 @@ export function buildAnthropicOptions({
   // subagent behavior unless the portable context policy explicitly enables it.
   baseEnv.CLAUDE_CODE_FORK_SUBAGENT =
     sendOptions.subagentRuntime?.contextMode === "fork" ? "1" : "0"
-  // A ledgered envelope must not hide transport retries inside the CLI: each
-  // retry is another billed request the ledger never saw.
-  if (ledgerGate.active) baseEnv.CLAUDE_CODE_MAX_RETRIES = "0"
 
   // M5 Computer Use — merge `sendOptions.appendHeaders` into
   // ANTHROPIC_DEFAULT_HEADERS. The renderer's `resolveSendOptions` populates
@@ -508,10 +502,6 @@ export function buildAnthropicOptions({
         // next dispatch (D08); a hook already running finishes.
         ...(trustGate ? { projectContentAllowed: () => trustGate.projectContentAllowed() } : {}),
       }),
-      buildLedgerToolHooks({
-        gate: ledgerGate,
-        onRefused: (refusal) => interruptForLedger(refusal),
-      }) as unknown as HookMap,
       buildProfileToolHooks({
         sendOptions,
         pluginToolNameAliases,

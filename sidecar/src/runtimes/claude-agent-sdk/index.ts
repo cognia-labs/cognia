@@ -21,12 +21,6 @@ import { traceAsyncIterable } from "../../platform/telemetry/index.ts"
 
 import { makeInputStream } from "../../shared/input-stream.ts"
 
-import {
-  createCallLedgerGate,
-  refusalSessionEnded,
-  type CallRefusal,
-} from "../common/call-ledger-gate.ts"
-
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import type { FenceDeniedError } from "../../policy/fence/admission.ts"
 import { createStderrLogSink, buildMcpLogEvent } from "../../mcp/client/log.ts"
@@ -85,25 +79,11 @@ export function dispatchAnthropic(
   // Shared with the ai-sdk path's permission gate — see src/policy/doom-loop.ts.
   const doomGuard = createDoomLoopGuard()
 
-  // Router + Fusion envelope mode (ADR-0188). Active only for a send carrying a
-  // ledger stamp; the SDK's own model fallback and hidden transport retries are
-  // off for such a turn, and every tool use re-checks the run with the renderer.
-  const ledgerGate = createCallLedgerGate({
-    ledger: sendOptions.ledger?.mode === "envelope" ? sendOptions.ledger : null,
-    sessionId,
-    emit,
-    log,
-    remoteExecutionContext: sendOptions.remoteExecutionContext,
-  })
-  const sdkFallbackModel = ledgerGate.active
-    ? undefined
-    : (sendOptions.execution?.modelBindings?.fast ?? sendOptions.fallbackModel)
-  const sdkMaxBudgetUsd =
-    ledgerGate.active && typeof sendOptions.ledger?.envelopeMaxBudgetUsd === "number"
-      ? Math.min(sendOptions.maxBudgetUsd ?? Infinity, sendOptions.ledger.envelopeMaxBudgetUsd)
-      : sendOptions.maxBudgetUsd
-  /** Late-bound so a ledger refusal inside a hook can stop the query built below. */
-  let interruptForLedger = (_refusal?: CallRefusal) => {}
+  // A Claude Code turn is never a Router + Fusion direct run (ADR-0268 R7): it
+  // keeps the SDK's own model fallback and transport retries.
+  const sdkFallbackModel = sendOptions.execution?.modelBindings?.fast ?? sendOptions.fallbackModel
+  const sdkMaxBudgetUsd = sendOptions.maxBudgetUsd
+  /** Late-bound so a fence denial inside a hook can stop the query built below. */
   let interruptForFence = (_error: FenceDeniedError) => {}
 
   const toolSession = createToolSessionContext({
@@ -132,14 +112,12 @@ export function dispatchAnthropic(
     log,
     hostRpc,
     mcpStderrSink,
-    ledgerGate,
     sdkFallbackModel,
     sdkMaxBudgetUsd,
     toolSession,
     pendingApprovals,
     pendingPluginHookCalls,
     doomGuard,
-    interruptForLedger: (refusal) => interruptForLedger(refusal),
     onFenceDenied: (error) => interruptForFence(error),
     surface,
   })
@@ -238,21 +216,6 @@ export function dispatchAnthropic(
     }
   )
 
-  // A ledger refusal inside the PreToolUse hook stops the query: the SDK must
-  // not make another model call on a run the ledger closed.
-  interruptForLedger = (refusal) => {
-    // The turn ends on this refusal, not on the `aborted_*` frame it causes.
-    if (refusal) {
-      const ended = refusalSessionEnded(sessionId, refusal)
-      state.stopCause ??= {
-        error: ended.error,
-        routerFusionRefusal: ended.routerFusionRefusal,
-      }
-    }
-    void Promise.resolve()
-      .then(() => q.interrupt())
-      .catch((err) => log("warn", `ledger interrupt failed: ${err?.message ?? err}`))
-  }
   interruptForFence = (error) => {
     log("warn", error.code)
     state.stopCause ??= { error: error.message, code: error.code }
@@ -280,7 +243,6 @@ export function dispatchAnthropic(
     doomGuard,
     sessionId,
     emit,
-    ledgerGate,
     pendingApprovals,
     pendingPluginToolCalls,
     pendingPluginHookCalls,

@@ -147,17 +147,40 @@ describe("agentsWorkflows runs in the cockpit", () => {
     ).resolves.toBeNull()
   })
 
-  it("gates a delegate decision on the agentsWorkflows switch, not the Run API's", async () => {
+  it("decides a delegate like the explicit work that started it: on the master switch", async () => {
     const loadHost = jest.fn()
     await expect(
       decideRouterFusionApproval("run-a", "approve", {
-        settings: ON,
+        settings: { routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } } },
         surface: "agentsWorkflows",
         interruptId: "approval-1",
         loadHost,
       })
     ).rejects.toThrow(/switched off/)
     expect(loadHost).not.toHaveBeenCalled()
+    // The surface switch governs the Agents ledger, not a run the person
+    // started: the decision reaches the engine (and its fault here).
+    const surfaceOff = await decideRouterFusionApproval("run-a", "approve", {
+      settings: { routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } } },
+      surface: "agentsWorkflows",
+      interruptId: "approval-1",
+      loadHost: async () => {
+        throw new RouterFusionInfrastructureError("db_unavailable", "blocked")
+      },
+    }).catch((error) => error)
+    expect(surfaceOff).toBeInstanceOf(RouterFusionUnavailableError)
+  })
+
+  it("stops a chat Panel with chat routing off", async () => {
+    const cancelled = await cancelRouterFusionRun("run-c", {
+      settings: { routerFusion: { enabled: true } },
+      surface: "chat",
+      loadHost: async () => {
+        throw new RouterFusionInfrastructureError("db_unavailable", "blocked")
+      },
+    }).catch((error) => error)
+    // Reached the engine (and its fault), instead of "switched off".
+    expect(cancelled).toBeInstanceOf(RouterFusionUnavailableError)
   })
 
   it("decides through the engine and hands the resumed run to a driver", async () => {

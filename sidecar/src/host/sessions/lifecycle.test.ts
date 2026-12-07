@@ -889,7 +889,7 @@ test("a live loop is handed this send's turn id and ledger stamp before the prom
       order.push(["ledger", ledger, remoteExecutionContext]),
     pushUserMessage: (prompt: unknown) => order.push(["prompt", prompt]),
   }
-  const ledger = { runId: "run-2", mode: "per_call" }
+  const ledger = { runId: "run-2" }
   const remoteExecutionContext = { originDeviceId: "device-a", sessionId: "s", generation: 2 }
   await routeSendIntoLiveLoop(loop, { turnId: "turn-2", ledger, remoteExecutionContext }, "again")
   assert.equal(loop.turnRef.id, "turn-2")

@@ -32,11 +32,14 @@ The spec assumes a standalone multi-tenant service (Python, Postgres, Redis, Lan
 
 ### Opt-in, and off means untouched (D36–D37)
 
-`AppSettings.routerFusion` has a master switch plus one switch per surface: `chat`, `gatewayRuns`, `gatewayPassthroughLedger`, `agentsWorkflows`, `utilityLedger`, `companion`. Every switch defaults to `false`.
+`AppSettings.routerFusion` has a master switch plus one switch per surface: `chat`, `gatewayRuns`, `gatewayPassthroughLedger`, `agentsWorkflows`, `utilityLedger`, `companion`. As first shipped every switch defaulted to `false`. Since the 2026-12-07 revision the master switch defaults to on, and so do `agentsWorkflows` and `utilityLedger`, which ledger the Agent, workflow and utility calls the person already makes. `chat`, `gatewayRuns`, `gatewayPassthroughLedger` and `companion` route ordinary traffic and stay off until turned on.
+
+- A switch that is unset or not a boolean reads as its default (`@cognia/router-fusion/settings/switches`). Settings that are not loaded yet are off.
+- Explicit work the person asked for by name (a Cascade or Panel from the composer, a workflow node's or Squad member's fusion action) needs only the master switch and the surface's breaker (`routerFusionExplicitGate`). A run already started is stopped, decided and reserved under the gate that let it start (`routerFusionRunGate`).
 
 - Shared modules reach Router + Fusion only through `lib/router-fusion/gate/*` and the zero-import leaf `@cognia/router-fusion/settings/switches`. Everything else loads with a dynamic `import()` after the gate says `on`. `scripts/gates/check-router-fusion-gate.mjs` (`pnpm audit:router-fusion-gate`) fails any static import of the engine or a host module from a shared file.
 - With a switch off, the send options carry no `ledger` stamp. The sidecar's ledger paths key on that stamp, so `fallbackModel`, default retries, the step chunking and the legacy cost gate are exactly what they were.
-- The legacy-Auto migration (D31) runs only on first enable. It turns the Auto ladder into an enabled `economy_simple` rule row (provenance `migrated_legacy_auto`), turns `maxCostPerRequestCents` into the direct run cap, and keeps the previous `autoRouting` so the settings pane can restore it in one click.
+- The legacy-Auto migration (D31) runs only the first time chat routing is turned on (`enableChatRouting`). It turns the Auto ladder into an enabled `economy_simple` rule row (provenance `migrated_legacy_auto`), turns `maxCostPerRequestCents` into the direct run cap, and keeps the previous `autoRouting` so the settings pane can restore it in one click.
 
 ### Fault isolation (D38)
 
@@ -76,25 +79,19 @@ An infrastructure fault is a fusion-database error, a failed module import, a re
   - The controller decides host-state eligibility before it builds the options (`hostStateSendEligible`, `hooks/chat/host-state-send-eligibility.ts`) and passes `routerFusionHostState`, so `resolveSendOptions` neither selects fusion nor seals such a turn.
   - A turn that was sealed anyway is always dispatched locally, never handed to the host, so its run is created.
 - **Run creation.** `prepareRouterFusionSend` creates the run right before dispatch. It takes the fusion session lock and the tenant hold, which is reserved against the existing `costBudget` remainder (D22). A durable replay or a reused send reseals as a new run on the same deployment.
-  - A reseal (retry, reroute, durable replay) routes on the original turn's routing inputs, carried in the renderer-only `SendOptions.routerFusionRouting` (stripped before IPC), and on the lane from the stamp, never a guess from the provider.
+  - A reseal (retry, reroute, durable replay) routes on the original turn's routing inputs, carried in the renderer-only `SendOptions.routerFusionRouting` (stripped before IPC), and only for a turn that ran on Cognia's own loop (the runtime it was dispatched on), never a guess from the provider.
   - Options frozen by an older build carry no routing inputs. They go out unledgered with the notice `routing_inputs_missing`, which is not a breaker fault.
-- **AI SDK lane.**
+- **Cognia's loop (the AI SDK lane), the only lane the chat ledger seals.**
   - `perLegCap = 1` and `maxRetries: 0`.
   - Before each leg the sidecar sends `call_reserve_request` and waits for the renderer's `claude_call_reserve_decision` (30 s, then a bypass).
   - After the leg it reports `call_attempt_result` with the provider's usage and the semantics of that report.
-- **Claude Agent SDK lane (envelope mode, D34).**
-  - `CLAUDE_CODE_MAX_RETRIES=0` and no SDK fallback model.
-  - The stage envelope is reserved up front.
-  - Each assistant `message.id` is settled.
-  - `api_retry` is recorded as a failed attempt.
-  - Every tool use re-checks the run through a PreToolUse hook.
-  - The card labels the result "estimated cap" (`estimatedCapEnvelope`), a line separate from the unaudited-price notice.
+- **Claude Code and plan quotas are not sealed.** A Claude Code turn keeps its own retries and fallback model, and a turn on a subscription sign-in (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_ACCESS_TOKEN`) is bounded by its plan, so `sealChatRoute` answers `unledgered` for it. The envelope mode that used to ledger Claude Agent SDK turns (D34: no retries, no fallback model, a per-message estimate, a PreToolUse budget check) was deleted in the 2026-12-07 revision. Cascade and Panel still run on Claude Code, through the engine role backends.
 - **Sealing the run.** A run seals at the turn's `result`, not at `session_ended`, because goal, loop and steer continuations start the next run first. `session_ended` seals a turn that produced no result, and `sidecar_exited` seals every registered turn. Because the AI SDK lane emits a success `result` even when its last leg failed, a failed final leg downgrades the run to failed (`CALL_FAILED`).
 - **Reroutes (D5).** A cross-provider retry is a new, ledgered run, at most 2 per turn (`MAX_LEDGERED_REROUTES`), and only before anything visible was committed. The content-policy chain is off for ledgered turns.
 - **Budget gates (D35).** The legacy `enforceCostBudget` is skipped for a stamped send, and runs again if the send ended up bypassing. A durable replay that falls back to unledgered re-runs it too, and fails with `cost_budget_exceeded` (`lib/work-submission/stored-chat-dispatch.ts`).
 - **Money shown once.** The chat usage row is keyed by the assistant message with `costSource: "ledger"`, and its cost is the run's settled `spentMicrousd`. Non-chat surfaces project their usage rows through the outbox instead.
 - **UI.**
-  - `RouterFusionRunCard` renders `MessageRunMetadata.routerFusion` under the assistant message: action, mode, rule, model, lane, budget, cap, cost and cost status, calls, overspend, frozen, and the `schema_only` acceptance label.
+  - `RouterFusionRunCard` renders `MessageRunMetadata.routerFusion` under the assistant message: action, mode, rule, model, budget, cap, cost and cost status, calls, overspend, frozen, and the `schema_only` acceptance label.
   - The routing settings pane gains a collapsible "Router + Fusion" card:
     - master and surface switches (as shipped in B1, dormant surfaces showed "Later release"; since B2's companion RPC none is dormant);
     - breaker state with re-arm;
@@ -359,15 +356,14 @@ One part stays dormant: the learned router. A promoted predictor is recorded and
 ## Consequences
 
 - **The off path is protected by tests, not care.**
-  - OFF-01 through OFF-04 pin that every switch defaults off.
+  - OFF-01 pins each switch's default (since the 2026-12-07 revision: Router + Fusion and the two ledgers on, ordinary routing off). OFF-02 through OFF-04 pin that a switched-off surface is untouched.
   - With switches off, `resolveSendOptions` and the sidecar dispatch match the baseline.
   - No Router + Fusion module loads and the fusion database is never opened.
   - ISO-01 through ISO-05 pin fault isolation and idempotent outbox replay.
 - **Two Dexie databases can be half-committed relative to each other.** The outbox makes the cross-database effects idempotent and replayable; a crash between them repairs on the next boot.
-- **Chat turns on a ledgered surface are slower to start.** Each AI SDK leg waits for a reservation round trip to the renderer. The Claude Agent SDK lane pays one envelope reservation per turn.
+- **Chat turns on a ledgered surface are slower to start.** Each AI SDK leg waits for a reservation round trip to the renderer.
 - **The acceptance registry is the definition of done.** `packages/router-fusion/src/acceptance/registry.ts` maps the 79 spec cases plus the Cognia OFF/ISO cases to batches. `registry.test.ts` fails when a delivered batch has a case with no `[ACC:<ID>]` test in the scanned roots. `DELIVERED_BATCHES` is B1–B6.
 - **Some things cannot be verified offline.**
-  - Whether `CLAUDE_CODE_MAX_RETRIES=0` fully disables CLI retries.
   - Real provider usage semantics and request ids.
   - Tauri bridge timing.
   - These are covered by the authorized live smoke ($5 total, ledger-enforced), delivered in B5.
@@ -377,7 +373,7 @@ One part stays dormant: the learned router. A promoted predictor is recorded and
 - **A separate Python service, as the spec assumes.** Rejected: it adds a second runtime and datastore to a desktop app, and every send would cross a process boundary it does not cross today.
 - **Tables in the main Dexie database.** Rejected: every main schema bump rewrites `messages` and `workflowRuns`, and it would put Router + Fusion on every user's upgrade path even with the feature off.
 - **Keep the soft cap and hidden retries, and only add reporting.** Rejected: the spec's budget invariants (no unreserved dispatch, no silent model switch) cannot hold with them.
-- **Enable for everyone with a kill switch.** Rejected: the user required opt-in, with failures never affecting normal work.
+- **Enable for everyone with a kill switch.** Rejected: the user required opt-in, with failures never affecting normal work. The 2026-12-07 revision turned on only the ledgers of calls the person already makes: fault isolation (D38) keeps a failure off normal work, and ordinary routing stays opt-in.
 
 ## Implementation
 
@@ -402,7 +398,7 @@ One part stays dormant: the learned router. A promoted predictor is recorded and
 | A workspace's data class (D30), which every route honoured but nothing could set, is chosen on the workspace's Environments tab | implemented |
 | Session affinity (ROUTE-07): a session's next run keeps the deployment its last successful run used per alias, unless another is cheaper by more than the switch margin | implemented |
 | Engine role backends: `claude-code::<model>` and `cognia:external-agent:<agentId>::<model>` deployments run each role call as one read-only turn in the run's directory, through the engine's own sign-in (Claude Code: Read, Grep, Glob, WebSearch, WebFetch in plan mode; Codex: plan mode, reads allowed once, everything else refused). Data policy, grants and health judge the provider behind the lane; a plan's quota is booked at zero and marked estimated. An engine Panel is judged with `text_review`, since its members cannot cite run artifacts | implemented |
-| The chat picker on Claude Code and Codex threads: an explicit Cascade or Panel runs its roles on the thread's engine, Auto stays a direct turn there, and a Codex thread's ordinary turn is the configuration's own. Each alias offers the engine's twin of the models it names (Anthropic on Claude Code, OpenAI on Codex, OpenAI on a Claude Code thread's enabled Codex configuration, so a Panel can pair Claude with GPT), else Claude Code's Haiku, Sonnet or Opus tier or the Codex configuration's model, with the provider deployments behind as fallbacks. A fusion answer is foreign to every lane's memory, so the next engine turn is handed it. Settings show each role alias on the keys, on Claude Code and on Codex, warn when a Panel cannot seat two models, and fill missing aliases in one step | implemented |
+| The chat picker on Claude Code and Codex threads: an explicit Cascade or Panel runs its roles on the thread's engine, Auto is the engine's own turn there, and a Codex thread's ordinary turn is the configuration's own. Each alias offers the engine's twin of the models it names (Anthropic on Claude Code, OpenAI on Codex, OpenAI on a Claude Code thread's enabled Codex configuration, so a Panel can pair Claude with GPT), else Claude Code's Haiku, Sonnet or Opus tier or the Codex configuration's model, with the provider deployments behind as fallbacks. A fusion answer is foreign to every lane's memory, so the next engine turn is handed it. Settings show each role alias on the keys, on Claude Code and on Codex, warn when a Panel cannot seat two models, and fill missing aliases in one step | implemented |
 | Council and Ensemble fold into Panel; `lib/ai/council/` and `lib/ai/ensemble/` are deleted | planned |
 | Panel or Cascade as an optional changeset review | planned |
-| Ledger defaults for utilities and Agent/workflow surfaces; the chat ledger leaves Claude Code and subscription lanes their own retries | planned |
+| Router + Fusion is on by default, with the ledgers of Agent, workflow and utility calls; ordinary chat, gateway and companion routing stay opt-in. An explicit Cascade, Panel or fusion action needs only the master switch, and its run is stopped and decided under the same gate. The chat ledger seals only Cognia's own loop on metered keys: Claude Code keeps its own retries and fallback model, a plan's quota is left unledgered, and the envelope mode, its sidecar hooks, its observed-call booking and its card line are deleted | implemented |

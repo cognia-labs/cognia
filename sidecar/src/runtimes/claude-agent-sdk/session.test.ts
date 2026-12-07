@@ -3,7 +3,6 @@ import { test } from "node:test"
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { makeInputStream } from "../../shared/input-stream.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
-import { createCallLedgerGate } from "../common/call-ledger-gate.ts"
 import { createAnthropicSession } from "./session.ts"
 
 function makeSession() {
@@ -18,7 +17,6 @@ function makeSession() {
     doomGuard: createDoomLoopGuard(),
     sessionId: "session",
     emit,
-    ledgerGate: createCallLedgerGate({ ledger: null, sessionId: "session", emit }),
     pendingApprovals: new Map(),
     pendingPluginToolCalls: new Map(),
     pendingPluginHookCalls: new Map(),

@@ -478,10 +478,11 @@ export interface DelegateReviewDeps {
 }
 
 async function routerFusionEnabled(): Promise<boolean> {
-  const { currentRouterFusionGateSettings } =
-    await import("@/lib/router-fusion/gate/current-settings")
-  const settings = await currentRouterFusionGateSettings()
-  return settings?.routerFusion?.enabled === true
+  const [{ currentRouterFusionGateSettings }, { routerFusionOn }] = await Promise.all([
+    import("@/lib/router-fusion/gate/current-settings"),
+    import("@/lib/router-fusion/gate/feature-gate"),
+  ])
+  return routerFusionOn(await currentRouterFusionGateSettings())
 }
 
 /** The whole delegate record of one run, or why there is nothing to show. */

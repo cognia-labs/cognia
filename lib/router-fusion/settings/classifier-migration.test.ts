@@ -40,8 +40,8 @@ describe("the LLM classifier absorbs the difficulty judge (D18)", () => {
     })
     expect(carriedFromJudge(next)).toEqual(["routerModel", "timeoutMs", "cacheTtlSeconds"])
     // Nothing else about Router + Fusion changes: the master and surfaces stay as they were.
-    expect(next.enabled).toBe(false)
-    expect(Object.values(next.surfaces).every((on) => on === false)).toBe(true)
+    expect(next.enabled).toBe(DEFAULT_ROUTER_FUSION_SETTINGS.enabled)
+    expect(next.surfaces).toEqual(DEFAULT_ROUTER_FUSION_SETTINGS.surfaces)
   })
 
   it("keeps the classifier's 1500 ms when the judge had less, and keeps a switched-off cache off", () => {

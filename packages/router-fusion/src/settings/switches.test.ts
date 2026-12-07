@@ -1,17 +1,42 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { effectiveSurface, ROUTER_FUSION_SURFACES } from "./switches"
+import {
+  DEFAULT_ROUTER_FUSION_SURFACES,
+  effectiveSurface,
+  routerFusionAvailable,
+  ROUTER_FUSION_SURFACES,
+  surfaceSwitch,
+} from "./switches"
 
 const REPO_ROOT = join(__dirname, "..", "..", "..", "..")
 
 describe("Router + Fusion switches", () => {
-  it("[ACC:OFF-01] is off unless the master and the surface are literally true", () => {
-    expect(effectiveSurface(undefined, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: true }, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: "true", surfaces: { chat: true } }, "chat")).toBe(false)
+  it("[ACC:OFF-01] reads each switch as set, or by its default when unset or malformed", () => {
+    // Never configured: Router + Fusion is available; the ledgers of Agents,
+    // workflows and utility calls are on; ordinary chat, the gateway and the
+    // companion are not routed until the person turns them on.
+    expect(routerFusionAvailable(undefined)).toBe(true)
+    expect(DEFAULT_ROUTER_FUSION_SURFACES).toEqual({
+      chat: false,
+      gatewayRuns: false,
+      gatewayPassthroughLedger: false,
+      agentsWorkflows: true,
+      utilityLedger: true,
+      companion: false,
+    })
+    for (const surface of ROUTER_FUSION_SURFACES) {
+      expect(effectiveSurface(undefined, surface)).toBe(DEFAULT_ROUTER_FUSION_SURFACES[surface])
+      expect(effectiveSurface(null, surface)).toBe(DEFAULT_ROUTER_FUSION_SURFACES[surface])
+    }
+    // A malformed value is the default, never a truthy guess.
+    expect(effectiveSurface({ enabled: "false", surfaces: { chat: true } }, "chat")).toBe(true)
     expect(effectiveSurface({ enabled: true, surfaces: { chat: 1 } }, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: true, surfaces: { chat: true } }, "chat")).toBe(true)
+    expect(surfaceSwitch({ surfaces: null }, "utilityLedger")).toBe(true)
+    // As set: the master turns every surface off; a surface switch overrides its default.
+    expect(effectiveSurface({ enabled: false }, "agentsWorkflows")).toBe(false)
+    expect(effectiveSurface({ surfaces: { utilityLedger: false } }, "utilityLedger")).toBe(false)
+    expect(effectiveSurface({ surfaces: { chat: true } }, "chat")).toBe(true)
   })
 
   it("declares chat, both gateway lanes, agents/workflows, utilities and the companion", () => {

@@ -69,7 +69,7 @@ export interface MemberFusionTurnInput {
 }
 
 /** The refusal code each configuration issue is reported with. */
-const ISSUE_CODE: Record<Exclude<FusionActionIssue, "surfaceOff">, string> = {
+const ISSUE_CODE: Record<Exclude<FusionActionIssue, "routerFusionOff">, string> = {
   workspaceRequired: "WORKSPACE_REQUIRED",
 }
 
@@ -101,7 +101,7 @@ export async function runMemberFusionTurn(
     hasWorkspace: action === "delegate" ? projectRoot !== null : true,
   })
   // D37: a switched-off surface is the member's ordinary channel, unchanged.
-  if (issue === "surfaceOff") return null
+  if (issue === "routerFusionOff") return null
   if (issue) {
     throw new RouterFusionRefusalError(
       ISSUE_CODE[issue],

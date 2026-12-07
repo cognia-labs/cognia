@@ -92,39 +92,43 @@ describe("routing evaluation mode constants", () => {
 })
 
 describe("routingExperimentAvailable", () => {
-  it("is off without settings, without a Router + Fusion block or with the master switch off", () => {
+  const allOff = Object.fromEntries(ROUTER_FUSION_SURFACES.map((surface) => [surface, false]))
+
+  it("is off without settings or with the master switch off", () => {
     expect(routingExperimentAvailable(null)).toBe(false)
     expect(routingExperimentAvailable(undefined)).toBe(false)
-    expect(routingExperimentAvailable({})).toBe(false)
-    expect(routingExperimentAvailable({ routerFusion: null })).toBe(false)
     expect(
       routingExperimentAvailable({ routerFusion: { enabled: false, surfaces: { chat: true } } })
     ).toBe(false)
   })
 
+  it("is on for a never-configured account, whose ledgers are on by default", () => {
+    expect(routingExperimentAvailable({})).toBe(true)
+    expect(routingExperimentAvailable({ routerFusion: null })).toBe(true)
+  })
+
   it("is off when the master switch is on but every surface is off", () => {
-    expect(routingExperimentAvailable({ routerFusion: { enabled: true } })).toBe(false)
-    expect(routingExperimentAvailable({ routerFusion: { enabled: true, surfaces: null } })).toBe(
-      false
-    )
-    const allOff = Object.fromEntries(ROUTER_FUSION_SURFACES.map((surface) => [surface, false]))
     expect(routingExperimentAvailable({ routerFusion: { enabled: true, surfaces: allOff } })).toBe(
       false
     )
   })
 
-  it("treats a truthy value that is not literally true as off", () => {
+  it("reads a malformed switch as its default", () => {
     expect(
-      routingExperimentAvailable({ routerFusion: { enabled: "true", surfaces: { chat: true } } })
+      routingExperimentAvailable({ routerFusion: { enabled: "true", surfaces: allOff } })
     ).toBe(false)
     expect(
-      routingExperimentAvailable({ routerFusion: { enabled: true, surfaces: { chat: 1 } } })
+      routingExperimentAvailable({
+        routerFusion: { enabled: true, surfaces: { ...allOff, chat: 1 } },
+      })
     ).toBe(false)
   })
 
   it.each(ROUTER_FUSION_SURFACES)("is on when only the %s surface is on", (surface) => {
     expect(
-      routingExperimentAvailable({ routerFusion: { enabled: true, surfaces: { [surface]: true } } })
+      routingExperimentAvailable({
+        routerFusion: { enabled: true, surfaces: { ...allOff, [surface]: true } },
+      })
     ).toBe(true)
   })
 })
@@ -390,7 +394,7 @@ describe("openRoutingEvalWorkspace", () => {
       "Router + Fusion is off on every surface; the routing experiment is unavailable"
     )
     await expect(
-      openRoutingEvalWorkspace({ routerFusion: { enabled: true, surfaces: { chat: false } } })
+      openRoutingEvalWorkspace({ routerFusion: { enabled: false, surfaces: { chat: true } } })
     ).rejects.toThrow(/unavailable/)
     expect(hostStoreMock).not.toHaveBeenCalled()
   })

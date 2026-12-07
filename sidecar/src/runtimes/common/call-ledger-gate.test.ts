@@ -17,7 +17,6 @@ import {
 
 const STAMP = {
   runId: "run-1",
-  mode: "per_call",
   transportAttempts: 2,
   deploymentId: "openai:gpt-5",
 }
@@ -41,20 +40,20 @@ function harness(
 test("[ACC:OFF-04] a send without a ledger stamp is never gated", async () => {
   const { gate, events } = harness(null)
   assert.equal(gate.active, false)
-  assert.deepEqual(await gate.reserve({ kind: "call", logicalStepId: "leg:1" }), {
+  assert.deepEqual(await gate.reserve({ logicalStepId: "leg:1" }), {
     decision: "bypass",
     reason: "inactive",
   })
   gate.report({ attemptId: "a", status: "succeeded", logicalStepId: "leg:1" })
   assert.deepEqual(events, [])
-  assert.equal(isLedgerStamp({ runId: "", mode: "per_call" }), false)
-  assert.equal(isLedgerStamp({ runId: "r", mode: "other" }), false)
+  assert.equal(isLedgerStamp({ runId: "" }), false)
+  assert.equal(isLedgerStamp({ runId: 7 }), false)
+  assert.equal(isLedgerStamp({ runId: "r" }), true)
 })
 
 test("asks before a call and resolves a grant", async () => {
   const { gate, events } = harness()
   const pending = gate.reserve({
-    kind: "call",
     logicalStepId: "leg:1",
     estimatedInputTokens: 900,
     maxOutputTokens: 4096,
@@ -64,7 +63,6 @@ test("asks before a call and resolves a grant", async () => {
     sessionId: "s1",
     runId: "run-1",
     requestId: "req-1",
-    kind: "call",
     logicalStepId: "leg:1",
     deploymentId: "openai:gpt-5",
     estimatedInputTokens: 900,
@@ -95,7 +93,7 @@ test("a reservation on a paired device's turn carries that device's execution co
     expiresAt: 2,
   }
   const { gate, events } = harness(STAMP, { remoteExecutionContext })
-  const pending = gate.reserve({ kind: "call", logicalStepId: "leg:1" })
+  const pending = gate.reserve({ logicalStepId: "leg:1" })
   // The host routes the request to this device only and accepts the answer
   // from no other (`claude_call_reserve_respond`).
   assert.deepEqual(events[0]?.remoteExecutionContext, remoteExecutionContext)
@@ -104,14 +102,14 @@ test("a reservation on a paired device's turn carries that device's execution co
 
   // A host-started turn carries none, so no paired device can answer it.
   const local = harness()
-  void local.gate.reserve({ kind: "call", logicalStepId: "leg:1" })
+  void local.gate.reserve({ logicalStepId: "leg:1" })
   assert.equal("remoteExecutionContext" in local.events[0]!, false)
   local.gate.resolveDecision({ requestId: "req-1", decision: "granted" })
 })
 
 test("a refusal is returned as-is and keeps the gate active", async () => {
   const { gate } = harness()
-  const pending = gate.reserve({ kind: "call", logicalStepId: "leg:1" })
+  const pending = gate.reserve({ logicalStepId: "leg:1" })
   gate.resolveDecision({
     requestId: "req-1",
     decision: "refused",
@@ -131,7 +129,7 @@ test("a refusal is returned as-is and keeps the gate active", async () => {
 
 test("[ACC:ISO-01] an unanswered reservation becomes a reported bypass, not a hang", async () => {
   const { gate, events } = harness(STAMP, { timeoutMs: 5 })
-  const outcome = await gate.reserve({ kind: "call", logicalStepId: "leg:1" })
+  const outcome = await gate.reserve({ logicalStepId: "leg:1" })
   assert.deepEqual(outcome, { decision: "bypass", reason: "renderer_unanswered" })
   assert.equal(gate.active, false)
   assert.deepEqual(events.at(-1), {
@@ -141,13 +139,13 @@ test("[ACC:ISO-01] an unanswered reservation becomes a reported bypass, not a ha
     reason: "renderer_unanswered",
   })
   // Later calls go straight through without asking again.
-  assert.equal((await gate.reserve({ kind: "call", logicalStepId: "leg:2" })).decision, "bypass")
+  assert.equal((await gate.reserve({ logicalStepId: "leg:2" })).decision, "bypass")
   assert.equal(events.filter((e) => e.type === "call_reserve_request").length, 1)
 })
 
 test("a renderer bypass answer stops gating the rest of the turn", async () => {
   const { gate, events } = harness()
-  const pending = gate.reserve({ kind: "call", logicalStepId: "leg:1" })
+  const pending = gate.reserve({ logicalStepId: "leg:1" })
   gate.resolveDecision({ requestId: "req-1", decision: "bypass", code: "db_unavailable" })
   assert.deepEqual(await pending, { decision: "bypass", reason: "db_unavailable" })
   assert.equal(gate.active, false)
@@ -176,7 +174,7 @@ test("reports results with usage semantics and drains on close", async () => {
     providerRequestId: "resp_1",
     finishReason: "stop",
   })
-  const pending = gate.reserve({ kind: "call", logicalStepId: "leg:2" })
+  const pending = gate.reserve({ logicalStepId: "leg:2" })
   gate.drain("closed")
   assert.deepEqual(await pending, {
     decision: "refused",

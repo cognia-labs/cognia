@@ -1,12 +1,14 @@
 /**
  * Router + Fusion user settings (ADR-0188 D36–D39).
  *
- * Opt-in by construction: the master switch and every surface switch default
- * to false, and `effectiveSurface` is the only reader call sites use. With the
- * master off, nothing in the system may behave differently from before the
- * feature existed. Persisted values from older or newer builds are normalized
- * here — unknown rule rows, malformed money and out-of-range limits are dropped
- * back to defaults rather than trusted.
+ * The switches' defaults live in `./switches` (the master switch, the utility
+ * ledger and the Agents/workflows ledger on; every surface that changes how an
+ * ordinary turn is routed or what a network caller can reach off), and
+ * `effectiveSurface` is the only reader call sites use. With the master off,
+ * nothing in the system may behave differently from before the feature
+ * existed. Persisted values from older or newer builds are normalized here —
+ * unknown rule rows, malformed money and out-of-range limits are dropped back
+ * to defaults rather than trusted.
  */
 
 import type { ActionConfig, DataClass, ExecutionMode } from "../contracts/schemas"
@@ -16,7 +18,12 @@ import type { ActionLimits } from "../config/types"
 import { MoneyError, usdToMicrousd } from "../money/microusd"
 import { RULE_ROWS, type RuleRowId } from "../routing/action-router"
 import { sanitizeActionOverride, sanitizeCustomAction } from "./action-catalog"
-import { ROUTER_FUSION_SURFACES, type RouterFusionSurface } from "./switches"
+import {
+  DEFAULT_ROUTER_FUSION_ENABLED,
+  DEFAULT_ROUTER_FUSION_SURFACES,
+  ROUTER_FUSION_SURFACES,
+  type RouterFusionSurface,
+} from "./switches"
 
 export { ROUTER_FUSION_SURFACES, effectiveSurface } from "./switches"
 export type { RouterFusionSurface, RouterFusionSwitches } from "./switches"
@@ -116,15 +123,8 @@ export interface RouterFusionSettings {
 }
 
 export const DEFAULT_ROUTER_FUSION_SETTINGS: RouterFusionSettings = {
-  enabled: false,
-  surfaces: {
-    chat: false,
-    gatewayRuns: false,
-    gatewayPassthroughLedger: false,
-    agentsWorkflows: false,
-    utilityLedger: false,
-    companion: false,
-  },
+  enabled: DEFAULT_ROUTER_FUSION_ENABLED,
+  surfaces: { ...DEFAULT_ROUTER_FUSION_SURFACES },
   budgetMode: "tracked",
   approvedRuleRows: [],
   ruleRowProvenance: {},
@@ -256,7 +256,7 @@ export function normalizeRouterFusionSettings(raw: unknown): RouterFusionSetting
     unknown
   >
   const surfaces = Object.fromEntries(
-    ROUTER_FUSION_SURFACES.map((s) => [s, bool(rawSurfaces[s], false)])
+    ROUTER_FUSION_SURFACES.map((s) => [s, bool(rawSurfaces[s], d.surfaces[s])])
   ) as RouterFusionSettings["surfaces"]
 
   const approved = Array.isArray(r.approvedRuleRows)
@@ -304,7 +304,7 @@ export function normalizeRouterFusionSettings(raw: unknown): RouterFusionSetting
   ) as Record<string, unknown>
 
   return {
-    enabled: bool(r.enabled, false),
+    enabled: bool(r.enabled, d.enabled),
     surfaces,
     budgetMode: r.budgetMode === "strict" ? "strict" : "tracked",
     approvedRuleRows: approved,

@@ -17,7 +17,11 @@ import type {
 
 import { recordFusionFault } from "./breaker"
 import { RouterFusionRefusalError, toInfrastructureFault } from "./faults"
-import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
+import {
+  breakerThresholdOf,
+  routerFusionExplicitGate,
+  type RouterFusionGateSettings,
+} from "./feature-gate"
 import { runExplicitFusion, trippedSurfaceError } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
 
@@ -51,20 +55,18 @@ export function routerFusionChatRunActive(sessionId: string): boolean {
 /**
  * Create and execute the turn's run. Resolves with the run's outcome; throws
  * `RouterFusionUnavailableError` on an infrastructure fault or when the chat
- * surface is off or paused.
+ * surface is paused, and refuses when Router + Fusion is off. A Cascade or
+ * Panel is explicit work: it needs the master switch, not chat routing.
  */
 export async function runRouterFusionChatTurn(
   input: RunRouterFusionChatTurnInput
 ): Promise<RouterFusionChatRunOutcome> {
-  const gate = routerFusionGate(input.settings, "chat")
+  const gate = routerFusionExplicitGate(input.settings, "chat")
   if (gate === "tripped") throw trippedSurfaceError("chat")
   if (gate === "off") {
     // The switch went off between routing and dispatch: explicit work does not
     // quietly become an ordinary turn.
-    throw new RouterFusionRefusalError(
-      "ROUTER_FUSION_DISABLED",
-      "Router + Fusion is switched off for chat."
-    )
+    throw new RouterFusionRefusalError("ROUTER_FUSION_DISABLED", "Router + Fusion is switched off.")
   }
   running.set(input.sessionId, (running.get(input.sessionId) ?? 0) + 1)
   try {

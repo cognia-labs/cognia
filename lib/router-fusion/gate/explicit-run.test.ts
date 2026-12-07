@@ -23,6 +23,10 @@ const ON = {
   routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } },
 } as unknown as AppSettings
 const OFF = {
+  routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } },
+} as unknown as AppSettings
+/** Router + Fusion on, its ledger of ordinary Agent/workflow calls off. */
+const LEDGER_OFF = {
   routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } },
 } as unknown as AppSettings
 
@@ -91,9 +95,13 @@ describe("validateFusionActionChoice", () => {
   it("refuses a chosen mode the current settings do not allow", () => {
     expect(
       validateFusionActionChoice({ action: "cascade", settings: OFF, hasWorkspace: true })
-    ).toBe("surfaceOff")
+    ).toBe("routerFusionOff")
     expect(
       validateFusionActionChoice({ action: "cascade", settings: ON, hasWorkspace: false })
+    ).toBeNull()
+    // A mode chosen by name needs Router + Fusion, not the surface's ordinary ledger.
+    expect(
+      validateFusionActionChoice({ action: "panel", settings: LEDGER_OFF, hasWorkspace: false })
     ).toBeNull()
   })
 
@@ -129,11 +137,18 @@ describe("fusionWorkspaceRootOf", () => {
 })
 
 describe("runExplicitAgentFusionTurn", () => {
-  it("[ACC:OFF-AGENTS] skips, and loads nothing, while the surface is off", async () => {
+  it("[ACC:OFF-AGENTS] skips, and loads nothing, while Router + Fusion is off", async () => {
     const loadHost = jest.fn(hostWith(async () => ANSWER))
     const outcome = await runExplicitAgentFusionTurn(turn({ settings: OFF, loadHost }))
     expect(outcome).toEqual({ kind: "skipped" })
     expect(loadHost).not.toHaveBeenCalled()
+  })
+
+  it("runs a mode chosen by name while the surface's ordinary ledger is off", async () => {
+    const outcome = await runExplicitAgentFusionTurn(
+      turn({ settings: LEDGER_OFF, loadHost: hostWith(async () => ANSWER) })
+    )
+    expect(outcome).toMatchObject({ kind: "answered", runId: "run-1" })
   })
 
   it("runs the chosen mode and hands back the run's answer", async () => {

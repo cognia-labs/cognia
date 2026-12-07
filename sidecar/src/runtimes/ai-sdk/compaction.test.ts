@@ -407,7 +407,7 @@ test("SIWC ledgered auxiliary work refuses an unenforceable hard output budget b
   })
   f.state.turnLedgerGate = createCallLedgerGate({
     sessionId: "s",
-    ledger: { runId: "run", mode: "per_call", deploymentId: "siwc::m" },
+    ledger: { runId: "run", deploymentId: "siwc::m" },
     emit: (event) => frames.push(event),
   })
   await f.compact({}, {}, { force: true })
@@ -492,7 +492,7 @@ test("turn cleanup drains a pending reservation without dispatching a late summa
   const frames: Record<string, unknown>[] = []
   const ledger = createCallLedgerGate({
     sessionId: "s",
-    ledger: { runId: "run", mode: "per_call", deploymentId: "test::test" },
+    ledger: { runId: "run", deploymentId: "test::test" },
     emit: (event) => frames.push(event),
   })
   f.state.turnLedgerGate = ledger
@@ -511,7 +511,7 @@ test("an aborted reserved summary is accounted as unknown on its original ledger
   const frames: Record<string, unknown>[] = []
   const ledger = createCallLedgerGate({
     sessionId: "s",
-    ledger: { runId: "original-run", mode: "per_call", deploymentId: "test::test" },
+    ledger: { runId: "original-run", deploymentId: "test::test" },
     emit(event) {
       frames.push(event)
       if (event.type === "call_reserve_request")
@@ -1386,7 +1386,7 @@ test("a fresh turn budget can retry a summary prefix refused by the previous led
   const gate = (allow: boolean) => {
     const current = createCallLedgerGate({
       sessionId: "s",
-      ledger: { runId: allow ? "new-turn" : "old-turn", mode: "per_call" },
+      ledger: { runId: allow ? "new-turn" : "old-turn" },
       emit(event) {
         if (event.type === "call_reserve_request")
           setImmediate(() =>

@@ -224,17 +224,15 @@ describe("selectChatDeployment", () => {
 })
 
 describe("sealChatRoute", () => {
-  it("stamps a metered AI SDK turn: per-call ledger, run cap, pinned output bound", async () => {
+  it("stamps a metered turn on Cognia's loop: per-call ledger, run cap, pinned output bound", async () => {
     const { host } = makeHost()
     const selection = await selected(host, selectionInput())
     const seal = sealChatRoute(host, {
       selection,
       ...GPT,
-      lane: "ai-sdk",
       env: { OPENAI_API_KEY: "sk" },
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
     expect(seal.kind).toBe("stamped")
     if (seal.kind !== "stamped") return
@@ -245,14 +243,13 @@ describe("sealChatRoute", () => {
       capMicrousd: 500_000,
       priceKnown: true,
       acceptanceProfile: "text_basic",
-      lane: "ai-sdk",
       budgetMode: "tracked",
     })
+    expect(seal.stamp).not.toHaveProperty("lane")
     // 1,000 input tokens at the highest input tier (1h cache write, $2/M) + 8,192 output at $2/M.
     expect(seal.stamp.reserveEstimateMicrousd).toBe(2_000 + 16_384)
     expect(seal.ledger).toEqual({
       runId: seal.stamp.runId,
-      mode: "per_call",
       transportAttempts: 2,
       deploymentId: "openai::gpt-5",
     })
@@ -267,7 +264,7 @@ describe("sealChatRoute", () => {
     })
   })
 
-  it("prices a subscription credential at zero and envelopes the Agent SDK turn", async () => {
+  it("leaves a turn on a plan's quota unledgered: the plan, not the ledger, bounds it", async () => {
     const { host } = makeHost()
     const selection = await selected(
       host,
@@ -276,21 +273,24 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...CLAUDE,
-      lane: "claude-agent-sdk",
       env: { CLAUDE_CODE_OAUTH_TOKEN: "oat" },
       sessionId: "session-1",
       maxOutputTokens: 4_000,
-      existingMaxBudgetUsd: 0.2,
     })
-    expect(seal.kind).toBe("stamped")
-    if (seal.kind !== "stamped") return
-    expect(seal.stamp.reserveEstimateMicrousd).toBe(0)
-    expect(seal.ledger).toMatchObject({ mode: "envelope", envelopeMaxBudgetUsd: 0.2 })
-    expect(seal.maxOutputTokens).toBe(4_000)
-    expect(seal.decision.reason_codes).toContain("billing:subscription")
+    expect(seal).toEqual({ kind: "unledgered" })
+    // A Codex sign-in is a plan too.
+    expect(
+      sealChatRoute(host, {
+        selection,
+        ...CLAUDE,
+        env: { CODEX_ACCESS_TOKEN: "ct" },
+        sessionId: "session-1",
+        maxOutputTokens: undefined,
+      })
+    ).toEqual({ kind: "unledgered" })
   })
 
-  it("prices the same Agent SDK model from its API key when the account is metered", async () => {
+  it("prices the same model from its API key when the account is metered", async () => {
     const { host } = makeHost()
     const selection = await selected(
       host,
@@ -299,17 +299,16 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...CLAUDE,
-      lane: "claude-agent-sdk",
       // A gateway ticket blanks the OAuth token: that is a metered key.
       env: { ANTHROPIC_API_KEY: "ticket", CLAUDE_CODE_OAUTH_TOKEN: "" },
       sessionId: "session-1",
       maxOutputTokens: 4_000,
-      existingMaxBudgetUsd: undefined,
     })
     expect(seal.kind).toBe("stamped")
     if (seal.kind !== "stamped") return
     expect(seal.stamp.reserveEstimateMicrousd).toBeGreaterThan(0)
-    expect(seal.ledger.envelopeMaxBudgetUsd).toBe(0.5)
+    expect(seal.maxOutputTokens).toBe(4_000)
+    expect(seal.decision.reason_codes).toContain("billing:metered")
   })
 
   it("[ACC:ROUTE-08] refuses a deployment whose reserve exceeds the run cap", async () => {
@@ -321,11 +320,9 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...PRICEY,
-      lane: "ai-sdk",
       env: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
     expect(seal.kind).toBe("refused")
     if (seal.kind !== "refused") return
@@ -343,11 +340,9 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...unpriced,
-      lane: "ai-sdk",
       env: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
     expect(seal.kind).toBe("refused")
     if (seal.kind !== "refused") return
@@ -360,11 +355,9 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...MINI,
-      lane: "ai-sdk",
       env: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
     expect(seal.kind === "stamped" && seal.stamp.deploymentId).toBe("openai::gpt-5-mini")
   })
@@ -381,6 +374,27 @@ describe("route helpers", () => {
     expect(liveRefusalFor(host, "openai::gpt-5", "internal")).toBe("PROVIDER_UNAVAILABLE")
     const off = makeHost({ current: {} as AppSettings }).host
     expect(liveRefusalFor(off, "openai::gpt-5", "internal")).toBe("ROUTER_FUSION_DISABLED")
+  })
+
+  it("lets explicit work run with only Router + Fusion on, and ordinary traffic by its switch", () => {
+    // Never configured: Router + Fusion is on, chat routing is off, the Agents ledger is on.
+    const fresh = makeHost({ current: {} as AppSettings }).host
+    expect(liveRefusalFor(fresh, "openai::gpt-5", "internal", "chat", true)).toBeNull()
+    expect(liveRefusalFor(fresh, "openai::gpt-5", "internal", "agentsWorkflows")).toBeNull()
+    expect(liveRefusalFor(fresh, "openai::gpt-5", "internal", "gatewayRuns")).toBe(
+      "ROUTER_FUSION_DISABLED"
+    )
+    const masterOff = makeHost({
+      current: { routerFusion: { enabled: false, surfaces: { chat: true } } } as AppSettings,
+    }).host
+    expect(liveRefusalFor(masterOff, "openai::gpt-5", "internal", "chat", true)).toBe(
+      "ROUTER_FUSION_DISABLED"
+    )
+    expect(liveRefusalFor(masterOff, "openai::gpt-5", "internal")).toBe("ROUTER_FUSION_DISABLED")
+    // An engine lane answers for the provider behind it.
+    expect(liveRefusalFor(fresh, "claude-code::sonnet", "restricted", "chat", true)).toBe(
+      "RESTRICTED_NOT_GRANTED"
+    )
   })
 
   it("lets a workspace raise the data class but never lower it", () => {
@@ -500,13 +514,13 @@ describe("selectChatDeployment with the LLM classifier (D18)", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...MINI,
-      lane: "ai-sdk",
       env: { OPENAI_API_KEY: "sk" },
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
-    if (seal.kind !== "stamped") throw new Error(`refused: ${seal.reasons.join(", ")}`)
+    if (seal.kind !== "stamped") {
+      throw new Error(seal.kind === "refused" ? `refused: ${seal.reasons.join(", ")}` : seal.kind)
+    }
     expect(seal.decision.classifier_version).toBe("classifier-1")
     expect(seal.decision.reason_codes).toEqual(
       expect.arrayContaining([
@@ -554,11 +568,9 @@ describe("selectChatDeployment with the LLM classifier (D18)", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...GPT,
-      lane: "ai-sdk",
       env: undefined,
       sessionId: "session-1",
       maxOutputTokens: undefined,
-      existingMaxBudgetUsd: undefined,
     })
     if (seal.kind !== "stamped") throw new Error("refused")
     expect(seal.decision.classifier_version).toBe("rules-1")

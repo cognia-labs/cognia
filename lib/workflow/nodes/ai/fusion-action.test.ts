@@ -10,7 +10,7 @@ const ON = {
   routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } },
 } as unknown as AppSettings
 const OFF = {
-  routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } },
+  routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } },
 } as unknown as AppSettings
 
 const ANSWER = {
@@ -58,7 +58,7 @@ describe("runAiPromptFusionAction", () => {
     expect(settings).not.toHaveBeenCalled()
   })
 
-  it("[ACC:OFF-AGENTS] answers null while the surface is off, so the node runs as before", async () => {
+  it("[ACC:OFF-AGENTS] answers null while Router + Fusion is off, so the node runs as before", async () => {
     const host = jest.fn()
     expect(
       await runAiPromptFusionAction(ctx({ userPrompt: "hi", action: "panel" }), {

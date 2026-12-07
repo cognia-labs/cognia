@@ -38,7 +38,7 @@ import {
 import { getBreakerSnapshot, subscribeBreaker } from "@/lib/router-fusion/gate/breaker"
 import { rearmRouterFusionSurface } from "@/lib/router-fusion/gate/breaker-persistence"
 import {
-  enableRouterFusion,
+  enableChatRouting,
   restoreLegacyAuto,
   showsLegacyAutoNotice,
 } from "@/lib/router-fusion/settings/legacy-auto-migration"
@@ -112,9 +112,15 @@ export function RouterFusionSection() {
       toast.error(t("saveFailed"))
     })
 
-  const setMaster = (on: boolean) =>
+  const setMaster = (on: boolean) => persist({ enabled: on })
+
+  // Chat routing takes over ordinary chat turns from the legacy Auto ladder,
+  // so switching it on carries that ladder over (the first time).
+  const setSurface = (surface: RouterFusionSurface, on: boolean) =>
     persist((current) =>
-      on ? enableRouterFusion(current, autoRouting, Date.now()) : { enabled: false }
+      surface === "chat" && on
+        ? enableChatRouting(current, autoRouting, Date.now())
+        : { surfaces: { ...current.surfaces, [surface]: on } }
     )
 
   const restore = () => {
@@ -238,9 +244,7 @@ export function RouterFusionSection() {
                     id={`router-fusion-surface-${surface}-switch`}
                     checked={settings.surfaces[surface]}
                     disabled={!settings.enabled}
-                    onCheckedChange={(on) =>
-                      persist((current) => ({ surfaces: { ...current.surfaces, [surface]: on } }))
-                    }
+                    onCheckedChange={(on) => setSurface(surface, on)}
                     aria-label={label}
                   />
                 </div>

@@ -63,17 +63,6 @@ test("only validated unattended retry policy reconstructs watchdog controls", ()
       ),
     /maxWaitMs/
   )
-  assert.throws(
-    () =>
-      buildSubprocessEnv(
-        {
-          ledger: { mode: "envelope" },
-          claudeAgentSdk: { version: 1, unattendedRetry: { maxWaitMs: 60000 } },
-        },
-        {}
-      ),
-    /ledger/
-  )
 })
 
 const hostileParent = {

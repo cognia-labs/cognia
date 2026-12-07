@@ -91,7 +91,7 @@ export interface SendOptions {
     /** Per-call human approval: no grant, mode or auto-answer may skip it. */
     requiresApproval?: unknown
   }[]
-  ledger?: { mode?: string; runId?: string; envelopeMaxBudgetUsd?: number }
+  ledger?: { runId?: string; transportAttempts?: number; deploymentId?: string }
   claudeAgentSdk?: ClaudeAgentSdkOptionsV1
   execution?: {
     identity?: { runId?: string; attemptId?: string; parentRunId?: string }

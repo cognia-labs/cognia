@@ -11,15 +11,19 @@ import {
   normalizeRouterFusionSettings,
   resolveDataClass,
 } from "./settings"
+import { DEFAULT_ROUTER_FUSION_SURFACES } from "./switches"
 
 describe("router-fusion settings", () => {
-  it("[ACC:OFF-01] is off everywhere by default", () => {
+  it("[ACC:OFF-01] is available with the ledgers on and ordinary routing off by default", () => {
     const settings = normalizeRouterFusionSettings(undefined)
-    expect(settings.enabled).toBe(false)
+    expect(settings.enabled).toBe(true)
     for (const surface of ROUTER_FUSION_SURFACES) {
-      expect(settings.surfaces[surface]).toBe(false)
-      expect(effectiveSurface(settings, surface)).toBe(false)
+      expect(settings.surfaces[surface]).toBe(DEFAULT_ROUTER_FUSION_SURFACES[surface])
+      expect(effectiveSurface(settings, surface)).toBe(DEFAULT_ROUTER_FUSION_SURFACES[surface])
     }
+    expect(effectiveSurface(settings, "chat")).toBe(false)
+    expect(effectiveSurface(settings, "agentsWorkflows")).toBe(true)
+    expect(effectiveSurface(settings, "utilityLedger")).toBe(true)
     expect(settings.budgetMode).toBe("tracked")
     expect(settings).toEqual(DEFAULT_ROUTER_FUSION_SETTINGS)
     expect(settings).not.toBe(DEFAULT_ROUTER_FUSION_SETTINGS)
@@ -30,19 +34,22 @@ describe("router-fusion settings", () => {
     expect(effectiveSurface(masterOnly, "chat")).toBe(false)
     const surfaceOnly = normalizeRouterFusionSettings({ enabled: false, surfaces: { chat: true } })
     expect(effectiveSurface(surfaceOnly, "chat")).toBe(false)
+    expect(effectiveSurface(surfaceOnly, "utilityLedger")).toBe(false)
     const both = normalizeRouterFusionSettings({ enabled: true, surfaces: { chat: true } })
     expect(effectiveSurface(both, "chat")).toBe(true)
     expect(effectiveSurface(both, "gatewayRuns")).toBe(false)
-    expect(effectiveSurface(undefined, "chat")).toBe(false)
   })
 
-  it("[ACC:OFF-01] treats anything but a literal true as off", () => {
-    expect(effectiveSurface({ enabled: "true", surfaces: { chat: true } }, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: 1, surfaces: { chat: true } }, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: true, surfaces: { chat: 1 } }, "chat")).toBe(false)
+  it("[ACC:OFF-01] reads a malformed switch as its default", () => {
+    expect(normalizeRouterFusionSettings({ enabled: "no" }).enabled).toBe(true)
+    expect(normalizeRouterFusionSettings({ enabled: 0 }).enabled).toBe(true)
+    const surfaces = normalizeRouterFusionSettings({
+      surfaces: { chat: "true", utilityLedger: 0, agentsWorkflows: false },
+    }).surfaces
+    expect(surfaces.chat).toBe(false)
+    expect(surfaces.utilityLedger).toBe(true)
+    expect(surfaces.agentsWorkflows).toBe(false)
     expect(effectiveSurface({ enabled: true, surfaces: null }, "chat")).toBe(false)
-    expect(effectiveSurface({ enabled: true }, "chat")).toBe(false)
-    expect(effectiveSurface(null, "chat")).toBe(false)
   })
 
   it("maps every rule row to built-in actions that exist", () => {
@@ -72,7 +79,7 @@ describe("router-fusion settings", () => {
       llmClassifier: { enabled: true, timeoutMs: 999_999, cacheTtlSeconds: 30, routerModelId: "m" },
       budgetMode: "loose",
     })
-    expect(settings.enabled).toBe(false)
+    expect(settings.enabled).toBe(true)
     expect(settings.approvedRuleRows).toEqual(["panel_research"])
     expect(settings.ruleRowProvenance).toEqual({ panel_research: "migrated_legacy_auto" })
     expect(settings.runCapUsdByMode).toEqual({

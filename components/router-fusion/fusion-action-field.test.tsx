@@ -70,8 +70,8 @@ describe("FusionActionField", () => {
     expect(onChange).toHaveBeenCalledWith("cascade")
   })
 
-  it("disables every mode and explains why while the surface is off", async () => {
-    setSettings({ enabled: true, surfaces: { agentsWorkflows: false } })
+  it("disables every mode and explains why while Router + Fusion is off", async () => {
+    setSettings({ enabled: false, surfaces: { agentsWorkflows: true } })
     render(<FusionActionField id="f" value="cascade" onChange={jest.fn()} />)
     expect(screen.getByRole("alert")).toHaveTextContent(/Router \+ Fusion is off/)
     await userEvent.click(screen.getByTestId("fusion-action-trigger"))
@@ -80,6 +80,12 @@ describe("FusionActionField", () => {
   })
 
   it("says nothing is wrong about a mode the account can run", () => {
+    render(<FusionActionField id="f" value="panel" onChange={jest.fn()} />)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("offers every mode with the Agents ledger off: a chosen mode is explicit work", () => {
+    setSettings({ enabled: true, surfaces: { agentsWorkflows: false } })
     render(<FusionActionField id="f" value="panel" onChange={jest.fn()} />)
     expect(screen.queryByRole("alert")).toBeNull()
   })

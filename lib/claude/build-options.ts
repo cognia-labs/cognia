@@ -107,7 +107,11 @@ import {
   toInfrastructureFault,
 } from "@/lib/router-fusion/gate/faults"
 import { trippedSurfaceError } from "@/lib/router-fusion/gate/guard"
-import { breakerThresholdOf, routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
+import {
+  breakerThresholdOf,
+  routerFusionExplicitGate,
+  routerFusionGate,
+} from "@/lib/router-fusion/gate/feature-gate"
 import { loadRouterFusionHost, type RouterFusionHost } from "@/lib/router-fusion/gate/load-engine"
 import { threadEngineLane } from "@/lib/router-fusion/gate/thread-engine-lane"
 import { ASK_USER_TOOL_NAME } from "@/lib/ai/agent/execution/ask-user-tool"
@@ -2104,23 +2108,27 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
 
   // --- Router + Fusion gate (ADR-0188 D36–D38) ----------------------------
   // Only chat composer turns of a real session on the built-in runtimes or a
-  // Codex configuration can be Router + Fusion runs. Off (the default) or not
-  // applicable: this block and the seal below do nothing and the send is
-  // resolved exactly as before. A Claude Code or Codex thread's Cascade and
-  // Panel run their roles on that engine (ADR-0268 R4): the engine the thread
-  // chose, as the composer's chip reads it, never one guessed from a provider.
+  // Codex configuration can be Router + Fusion runs. Two gates: chat routing
+  // (the chat surface, off by default) routes and ledgers ordinary turns; an
+  // explicit Cascade or Panel from the composer needs only Router + Fusion on.
+  // Off or not applicable: this block and the seal below do nothing and the
+  // send is resolved exactly as before. A Claude Code or Codex thread's Cascade
+  // and Panel run their roles on that engine (ADR-0268 R4): the engine the
+  // thread chose, as the composer's chip reads it, never one guessed from a
+  // provider.
   const fusionThreadLane = threadEngineLane(
     ctx.externalRuntimeId
       ? { externalAgentId: ctx.externalRuntimeId, model }
       : { ...(ctx.engine ? { engine: ctx.engine } : {}) }
   )
-  const fusionGate =
+  const fusionApplies = Boolean(
     ctx.routerFusionSurface === "chat" &&
     session?.id &&
     (!ctx.externalRuntimeId || fusionThreadLane) &&
     appSettings
-      ? routerFusionGate(appSettings, "chat")
-      : "off"
+  )
+  const fusionGate = fusionApplies ? routerFusionGate(appSettings, "chat") : "off"
+  const explicitFusionGate = fusionApplies ? routerFusionExplicitGate(appSettings, "chat") : "off"
   let fusionHost: RouterFusionHost | null = null
   let fusionRouteHost: import("@/lib/router-fusion/host").ChatRouteHost | null = null
   let fusionSelection: Extract<
@@ -2158,10 +2166,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // is not off: an explicit cascade or panel is work the person asked for, so
   // a paused surface refuses it rather than answering with an ordinary turn.
   const requestedRunMode =
-    fusionGate === "off" || !session?.id ? "auto" : chatFusionModeOf(session.id)
+    explicitFusionGate === "off" || !session?.id ? "auto" : chatFusionModeOf(session.id)
   const explicitRunMode = requestedRunMode === "cascade" || requestedRunMode === "panel"
-  if (fusionGate === "tripped") {
-    if (explicitRunMode) throw trippedSurfaceError("chat")
+  if (explicitRunMode && explicitFusionGate === "tripped") throw trippedSurfaceError("chat")
+  if (fusionGate === "tripped" && !explicitRunMode) {
     opts.routerFusionBypass = { code: "breaker_tripped", justTripped: false }
   }
 
@@ -2169,7 +2177,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // the conversation named: it enters the routing block even when no model is
   // resolved yet, rather than becoming the direct turn the provider default
   // would fill in below (D38).
-  const explicitFusionRoute = fusionGate === "on" && explicitRunMode
+  const explicitFusionRoute = explicitFusionGate === "on" && explicitRunMode
   if (appSettings && (autoRequested || aliasRequested || manualRequested || explicitFusionRoute)) {
     const registry = createMappingRegistry(appSettings.modelMappings ?? [])
     const routingConfig = appSettings.routingConfig ?? DEFAULT_ROUTING_CONFIG
@@ -2262,8 +2270,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
     // Router + Fusion selection: the same engine, none of the silent fallbacks
     // below. No route is an explicit refusal; an infrastructure fault falls
-    // through to the original planner.
-    if (fusionGate === "on") {
+    // through to the original planner. Auto considers a fusion only under chat
+    // routing; an explicit Cascade or Panel runs whenever Router + Fusion is on.
+    if (fusionGate === "on" || explicitFusionRoute) {
       try {
         const fusion = await loadRouterFusionHost()
         const routeHost = fusion.createChatRouteHost({
@@ -2280,7 +2289,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         const hasImages = taskHints.attachmentKinds?.includes("image") ?? false
         if (
           explicitRunMode ||
-          (requestedRunMode === "auto" &&
+          (fusionGate === "on" &&
+            requestedRunMode === "auto" &&
             fusion.chatAutoConsidersFusion(routeHost.settings, needsTools))
         ) {
           const run = await fusion.selectChatFusionRun(routeHost, {
@@ -2334,14 +2344,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         bypassRouterFusion(error)
       }
     }
-    // A Codex thread's direct turn is the configuration's own: Router + Fusion
-    // routes it only as a Cascade or Panel.
+    // A Claude Code or Codex thread's ordinary turn is the engine's own, with
+    // its own retries and fallback: Router + Fusion routes it only as a
+    // Cascade or Panel, never as a ledgered direct run (ADR-0268 R4/R7).
     if (
       fusionGate === "on" &&
       !fusionRunStamp &&
       !opts.routerFusionBypass &&
       !ctx.routerFusionHostState &&
-      !ctx.externalRuntimeId
+      !fusionThreadLane
     ) {
       try {
         const fusion = await loadRouterFusionHost()
@@ -6271,12 +6282,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     session?.id &&
     appSettings
   ) {
-    const lane =
-      turnRuntime === "claude-agent-sdk"
-        ? "claude-agent-sdk"
-        : turnRuntime === "ai-sdk"
-          ? "ai-sdk"
-          : null
+    // Only Cognia's own loop is sealed: Claude Code keeps its own retries and
+    // fallback model, which a ledgered run would have to switch off (ADR-0268
+    // R7). A plan's quota is left to the account too (`sealChatRoute`).
+    const lane = turnRuntime === "ai-sdk" ? "ai-sdk" : null
     const sealProvider = opts.provider ?? providerId
     if (lane && sealProvider && opts.model) {
       try {
@@ -6337,11 +6346,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           selection,
           providerId: sealProvider,
           modelId: opts.model,
-          lane,
           env: opts.env,
           sessionId: session.id,
           maxOutputTokens: opts.modelParams?.maxOutputTokens,
-          existingMaxBudgetUsd: opts.maxBudgetUsd,
         })
         if (seal.kind === "refused") {
           throw new RouterFusionRefusalError(
@@ -6353,17 +6360,19 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             }
           )
         }
-        opts.ledger = seal.ledger
-        opts.routerFusion = seal.stamp
-        if (fusionRoutingInputs) opts.routerFusionRouting = fusionRoutingInputs
-        // A per-call reservation holds the output bound, so the call must not
-        // be allowed more than was reserved.
-        if (lane === "ai-sdk" && opts.modelParams?.maxOutputTokens === undefined) {
-          opts.modelParams = { ...opts.modelParams, maxOutputTokens: seal.maxOutputTokens }
+        if (seal.kind === "stamped") {
+          opts.ledger = seal.ledger
+          opts.routerFusion = seal.stamp
+          if (fusionRoutingInputs) opts.routerFusionRouting = fusionRoutingInputs
+          // A per-call reservation holds the output bound, so the call must not
+          // be allowed more than was reserved.
+          if (opts.modelParams?.maxOutputTokens === undefined) {
+            opts.modelParams = { ...opts.modelParams, maxOutputTokens: seal.maxOutputTokens }
+          }
+          // No silent in-turn model switch on a ledgered turn (D5).
+          delete opts.fallbackModel
+          fusion.rememberChatRoute(seal.prepared)
         }
-        // No silent in-turn model switch on a ledgered turn (D5).
-        delete opts.fallbackModel
-        fusion.rememberChatRoute(seal.prepared)
         // No breaker success here: the turn has not run yet. Its seal records
         // one once the whole turn stayed ledgered (ADR-0188 D38).
       } catch (error) {

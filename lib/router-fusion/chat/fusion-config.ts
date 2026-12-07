@@ -44,9 +44,6 @@ import { resolveCustomRolePrompts } from "../prompts/role-prompts"
  */
 export type ChatLane = "ai-sdk" | "claude-agent-sdk" | "codex"
 
-/** The lanes a direct chat turn runs on; a Codex thread's turns are not ledgered by chat. */
-export type DirectChatLane = Exclude<ChatLane, "codex">
-
 export interface DeploymentRef {
   providerId: string
   modelId: string

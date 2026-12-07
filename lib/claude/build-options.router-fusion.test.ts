@@ -394,10 +394,16 @@ function comparable(opts: SendOptions): Record<string, unknown> {
   }
 }
 
+/**
+ * A composer send. The composer always names the thread's engine; Cognia's
+ * loop is the default here, the only lane whose ordinary turns the chat
+ * ledger seals (ADR-0268 R7).
+ */
 function send(ctx: Partial<BuildOptionsContext>): Promise<SendOptions> {
   return resolveSendOptions({
     session: makeSession(),
     routingContextHint: { promptText: "What is the capital of France?" },
+    engine: "ai-sdk",
     ...ctx,
   } as BuildOptionsContext)
 }
@@ -438,7 +444,10 @@ describe("resolveSendOptions — Router + Fusion off", () => {
     for (const routerFusion of [
       { enabled: false, surfaces: { chat: true } },
       { enabled: true, surfaces: { chat: false } },
-      { enabled: "true", surfaces: { chat: true } },
+      // A malformed switch reads as its default: chat routing is off by default.
+      { enabled: true, surfaces: { chat: "true" } },
+      // Never configured: Router + Fusion is on, chat routing is not.
+      {},
     ]) {
       const off = await send({
         appSettings: appSettings(routerFusion),
@@ -477,13 +486,11 @@ describe("resolveSendOptions — Router + Fusion on", () => {
       actionId: "direct_baseline",
       mode: "direct",
       deploymentId: "anthropic::claude-opus-4-8",
-      lane: "claude-agent-sdk",
     })
-    expect(opts.ledger).toMatchObject({
+    expect(opts.ledger).toEqual({
       runId: opts.routerFusion?.runId,
-      mode: "envelope",
+      transportAttempts: 2,
       deploymentId: "anthropic::claude-opus-4-8",
-      envelopeMaxBudgetUsd: 0.5,
     })
     expect(opts.aliasResolution?.fallbackEntries).toEqual([
       { providerId: "anthropic", modelId: "claude-opus-4-7" },
@@ -498,6 +505,15 @@ describe("resolveSendOptions — Router + Fusion on", () => {
       hints: { workspaceBound: false },
     })
     expect(opts.routerFusionRouting?.estimatedInputTokens).toBeGreaterThan(1)
+  })
+
+  it("leaves a turn on a plan's quota unledgered and without a notice", async () => {
+    ;(resolveAccountEnv as jest.Mock).mockResolvedValue({ CLAUDE_CODE_OAUTH_TOKEN: "oat" })
+    const opts = await send({ appSettings: appSettings(ON), routerFusionSurface: "chat" })
+    expect(opts.model).toBe("claude-opus-4-8")
+    expect(opts.ledger).toBeUndefined()
+    expect(opts.routerFusion).toBeUndefined()
+    expect(opts.routerFusionBypass).toBeUndefined()
   })
 
   it("keeps the image of a routed turn in its routing inputs", async () => {
@@ -650,8 +666,7 @@ describe("resolveSendOptions — Router + Fusion on", () => {
       providerSettings: { openai: { enabled: true, apiKey: "sk-test" } },
     })
     const opts = await send({ appSettings: settings, routerFusionSurface: "chat" })
-    expect(opts.routerFusion?.lane).toBe("ai-sdk")
-    expect(opts.ledger?.mode).toBe("per_call")
+    expect(opts.ledger?.runId).toBe(opts.routerFusion?.runId)
     expect(opts.modelParams?.maxOutputTokens).toBeGreaterThan(0)
   })
 })
@@ -891,7 +906,28 @@ describe("resolveSendOptions — Router + Fusion runs (B3)", () => {
     expect(ordinary.routerFusionBypass).toEqual({ code: "breaker_tripped", justTripped: false })
   })
 
-  it("[ACC:OFF-02] ignores a stored composer mode while chat is off", async () => {
+  it("runs an explicit panel with chat routing off, and leaves Auto turns alone", async () => {
+    // Never configured: the master is on by default, chat routing off.
+    useChatFusionModeStore.getState().setMode("s1", "panel")
+    const panel = await send({
+      appSettings: tieredSettings({}),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+    })
+    expect(panel.routerFusionRun).toMatchObject({ mode: "panel", actionId: "panel_review" })
+
+    useChatFusionModeStore.getState().setMode("s1", "auto")
+    const auto = await send({
+      appSettings: tieredSettings({ approvedRuleRows: ["panel_research"] }),
+      routerFusionSurface: "chat",
+      routingContextHint: research,
+    })
+    expect(auto.routerFusionRun).toBeUndefined()
+    expect(auto.routerFusion).toBeUndefined()
+    expect(auto.ledger).toBeUndefined()
+  })
+
+  it("[ACC:OFF-02] ignores a stored composer mode while Router + Fusion is off", async () => {
     useChatFusionModeStore.getState().setMode("s1", "panel")
     const baseline = await send({ appSettings: appSettings() })
     const off = await send({
@@ -966,15 +1002,18 @@ describe("resolveSendOptions — engine threads (ADR-0268 R4)", () => {
     expect(opts.model).toBe("gpt-5")
   })
 
-  it("keeps Auto a direct turn on a Claude Code thread, whatever rule rows are approved", async () => {
+  it("leaves a Claude Code thread's Auto turn to Claude Code, unledgered, whatever rule rows are approved", async () => {
     const opts = await send({
-      appSettings: tieredSettings({ ...ON, approvedRuleRows: ["panel_research"] }),
+      appSettings: appSettings({ ...ON, approvedRuleRows: ["panel_research"] }),
       routerFusionSurface: "chat",
       routingContextHint: research,
       engine: "claude-agent-sdk",
     })
     expect(opts.routerFusionRun).toBeUndefined()
-    expect(opts.routerFusion?.mode).toBe("direct")
+    expect(opts.routerFusion).toBeUndefined()
+    expect(opts.ledger).toBeUndefined()
+    // Claude Code keeps its own in-turn fallback.
+    expect(opts.fallbackModel).toBe("claude-opus-4-7")
   })
 
   it("runs a Codex thread's cascade on the configuration, keeping the thread's lane", async () => {

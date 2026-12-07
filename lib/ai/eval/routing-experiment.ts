@@ -52,16 +52,18 @@ export interface RoutingExperimentSettings {
 /**
  * Is the routing experiment reachable for these settings?
  *
- * True when Router + Fusion is on for at least one surface — which is exactly
- * when routed traffic exists to learn from. The master switch alone is not
- * enough: with every surface off nothing is ever routed, so an experiment would
- * have nothing but an empty sample set to report on.
+ * True when Router + Fusion is on for at least one surface (as set, or by
+ * default) — which is exactly when routed traffic exists to learn from. The
+ * master switch alone is not enough: with every surface off nothing is ever
+ * routed, so an experiment would have nothing but an empty sample set to
+ * report on.
  */
 export function routingExperimentAvailable(
   settings: RoutingExperimentSettings | null | undefined
 ): boolean {
-  const routerFusion = settings?.routerFusion
-  return ROUTER_FUSION_SURFACES.some((surface) => effectiveSurface(routerFusion, surface))
+  // Settings not read yet are off, like every Router + Fusion gate.
+  if (!settings) return false
+  return ROUTER_FUSION_SURFACES.some((surface) => effectiveSurface(settings.routerFusion, surface))
 }
 
 export interface SimulatedRoutingExperimentOptions {

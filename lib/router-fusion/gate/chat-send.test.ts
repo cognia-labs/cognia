@@ -21,7 +21,7 @@ const stamped: SendOptions = {
   provider: "openai",
   model: "gpt-5",
   routerFusion: STAMP,
-  ledger: { runId: "run-1", mode: "per_call", transportAttempts: 2, deploymentId: "openai::gpt-5" },
+  ledger: { runId: "run-1", transportAttempts: 2, deploymentId: "openai::gpt-5" },
 }
 
 function host(overrides: Partial<RouterFusionHost>): () => Promise<RouterFusionHost> {

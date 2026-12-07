@@ -29,18 +29,14 @@ import { extractHttpErrorMeta } from "../../providers/http-error-meta.ts"
 
 export interface LedgerStamp {
   runId: string
-  mode: "per_call" | "envelope"
   transportAttempts?: number
   deploymentId?: string
-  envelopeMaxBudgetUsd?: number
 }
 export interface CallRequest {
-  kind: "call" | "envelope_check"
   logicalStepId: string
   deploymentId?: string
   estimatedInputTokens?: number
   maxOutputTokens?: number | null
-  toolName?: string
 }
 export interface CallRefusal {
   code: string
@@ -103,18 +99,14 @@ export const AI_SDK_USAGE_SEMANTICS = Object.freeze({
   outputIncludesReasoning: true,
 })
 
-/**
- * @param {unknown} ledger
- * @returns {ledger is { runId: string, mode: "per_call" | "envelope", transportAttempts: number, deploymentId: string, envelopeMaxBudgetUsd?: number }}
- */
+/** A ledger stamp names the run every call of the turn is reserved against. */
 export function isLedgerStamp(ledger: unknown): ledger is LedgerStamp {
   const value = record(ledger)
   return (
     !!ledger &&
     typeof ledger === "object" &&
     typeof value.runId === "string" &&
-    value.runId.length > 0 &&
-    (value.mode === "per_call" || value.mode === "envelope")
+    value.runId.length > 0
   )
 }
 
@@ -312,7 +304,7 @@ export function createCallLedgerGate(options: LedgerGateOptions) {
      * `deploymentId` names a different deployment than the turn's (a compaction
      * summary on its own model); it defaults to the stamp's.
      *
-     * @param {{ kind: "call" | "envelope_check", logicalStepId: string, deploymentId?: string, estimatedInputTokens?: number, maxOutputTokens?: number | null, toolName?: string }} request
+     * @param {{ logicalStepId: string, deploymentId?: string, estimatedInputTokens?: number, maxOutputTokens?: number | null }} request
      * @returns {Promise<{ decision: "granted", attemptId?: string, attemptNo?: number } | { decision: "refused", code: string, message?: string } | { decision: "bypass", reason: string }>}
      */
     reserve(request: CallRequest): Promise<CallDecision> {
@@ -331,14 +323,12 @@ export function createCallLedgerGate(options: LedgerGateOptions) {
           sessionId,
           runId: stamp.runId,
           requestId,
-          kind: request.kind,
           logicalStepId: request.logicalStepId,
           deploymentId: request.deploymentId ?? stamp.deploymentId,
           ...(request.estimatedInputTokens !== undefined
             ? { estimatedInputTokens: request.estimatedInputTokens }
             : {}),
           ...(request.maxOutputTokens ? { maxOutputTokens: request.maxOutputTokens } : {}),
-          ...(request.toolName ? { toolName: request.toolName } : {}),
           ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
         })
       })
@@ -435,7 +425,7 @@ export async function runLedgeredSideCall<T>(
   options: { isCancelled?: () => boolean } = {}
 ): Promise<{ sent: true; value: T } | { sent: false; refusal: CallRefusal }> {
   if (!gate?.active) return { sent: true, value: (await send()).value }
-  const reservation = await gate.reserve({ kind: "call", ...request })
+  const reservation = await gate.reserve(request)
   if (reservation.decision === "refused") {
     return {
       sent: false,

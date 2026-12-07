@@ -17,7 +17,11 @@
  * not happen (D38).
  */
 
-import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
+import {
+  breakerThresholdOf,
+  routerFusionRunGate,
+  type RouterFusionGateSettings,
+} from "./feature-gate"
 import { runExplicitFusion, trippedSurfaceError } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
 
@@ -38,8 +42,8 @@ export const PROJECTED_RUN_SURFACES = ["gatewayRuns", "chat", "companion"] as co
  * of its own — the workflow or team run that owns the step already is one —
  * but a delegate among them can park on a person. Its `fusion_approval`
  * interrupt rides on that owner's execution run, and approve / deny reach
- * {@link decideRouterFusionApproval} from there, gated by the
- * `agentsWorkflows` switch. Stopping one is stopping its owner: the caller's
+ * {@link decideRouterFusionApproval} from there, gated like the explicit
+ * work that started it (`routerFusionRunGate`). Stopping one is stopping its owner: the caller's
  * signal cancels the run. Every other Router + Fusion run is controlled
  * through the engine that owns it.
  */
@@ -76,7 +80,7 @@ export async function projectedRunSurfaceOf(
   }
 ): Promise<ControlledRunSurface | null> {
   const readable = CONTROLLED_RUN_SURFACES.some(
-    (surface) => routerFusionGate(deps.settings, surface) === "on"
+    (surface) => routerFusionRunGate(deps.settings, surface) === "on"
   )
   if (!readable) return null
   try {
@@ -104,7 +108,7 @@ export async function cancelRouterFusionRun(
   deps: CancelRouterFusionRunDeps
 ): Promise<boolean> {
   const surface = deps.surface ?? "gatewayRuns"
-  const gate = routerFusionGate(deps.settings, surface)
+  const gate = routerFusionRunGate(deps.settings, surface)
   if (gate === "tripped") throw trippedSurfaceError(surface)
   if (gate !== "on") {
     // The row is in the cockpit because the run happened; the switch went off
@@ -153,7 +157,7 @@ export async function decideRouterFusionApproval(
   deps: DecideRouterFusionApprovalDeps
 ): Promise<void> {
   const surface = deps.surface ?? "gatewayRuns"
-  const gate = routerFusionGate(deps.settings, surface)
+  const gate = routerFusionRunGate(deps.settings, surface)
   if (gate === "tripped") throw trippedSurfaceError(surface)
   if (gate !== "on") {
     throw new Error("Router + Fusion runs are switched off for this host")

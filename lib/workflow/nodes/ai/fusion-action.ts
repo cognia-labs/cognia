@@ -79,8 +79,8 @@ export interface FusionNodeOutputTrace {
 }
 
 /**
- * Why a stored choice cannot run at execution time. `surfaceOff` is not here:
- * a switched-off surface is not an error, it is the existing path (D37).
+ * Why a stored choice cannot run at execution time. `routerFusionOff` is not
+ * here: Router + Fusion switched off is not an error, it is the existing path (D37).
  */
 const ISSUE_MESSAGE: Record<string, string> = {
   workspaceRequired: "the delegate action needs a workspace to work in",
@@ -133,7 +133,7 @@ export async function runAiPromptFusionAction(
   // Off is not a configuration error: D37 says a switched-off surface runs the
   // existing code, byte for byte. The inspector is where an author is told
   // their choice is currently inert; a 3 a.m. cron run just runs the node.
-  if (issue === "surfaceOff") return null
+  if (issue === "routerFusionOff") return null
   if (issue) {
     throw nonRetryable(`ai.prompt: action "${action}" cannot run — ${ISSUE_MESSAGE[issue]}`)
   }

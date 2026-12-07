@@ -8,20 +8,28 @@ import {
 import { RouterFusionInfrastructureError } from "./faults"
 import type { RouterFusionHost } from "./load-engine"
 
-const on = { routerFusion: { enabled: true, surfaces: { chat: true } } }
+/** Every surface off, so a test names exactly the surfaces it turns on. */
+const ALL_OFF = {
+  chat: false,
+  gatewayRuns: false,
+  gatewayPassthroughLedger: false,
+  agentsWorkflows: false,
+  utilityLedger: false,
+  companion: false,
+}
+const only = (surfaces: Record<string, boolean>, enabled: unknown = true) => ({
+  routerFusion: { enabled, surfaces: { ...ALL_OFF, ...surfaces } },
+})
+const on = only({ chat: true })
 
 describe("recoverRouterFusionRuns", () => {
   afterEach(() => __resetBreakerForTesting())
 
-  it("[ACC:OFF-03] loads nothing and opens no database while chat is off", async () => {
+  it("[ACC:OFF-03] loads nothing and opens no database while every surface is off", async () => {
     const loadHost = jest.fn()
+    // Settings not read yet are off.
     await expect(recoverRouterFusionRuns(undefined, loadHost)).resolves.toBeNull()
-    await expect(
-      recoverRouterFusionRuns(
-        { routerFusion: { enabled: true, surfaces: { chat: false } } },
-        loadHost
-      )
-    ).resolves.toBeNull()
+    await expect(recoverRouterFusionRuns(only({}), loadHost)).resolves.toBeNull()
     await expect(
       recoverRouterFusionRuns(
         { routerFusion: { enabled: false, surfaces: { chat: true } } },
@@ -29,6 +37,19 @@ describe("recoverRouterFusionRuns", () => {
       )
     ).resolves.toBeNull()
     expect(loadHost).not.toHaveBeenCalled()
+  })
+
+  it("sweeps on a never-configured account, whose Agent and utility ledgers are on", async () => {
+    const host = {
+      recoverStaleFusionRuns: jest.fn().mockResolvedValue(0),
+      chatRunDeps: jest.fn().mockReturnValue({}),
+      orchestratedRunResumer: jest.fn().mockReturnValue(() => false),
+    } as unknown as RouterFusionHost
+    await expect(recoverRouterFusionRuns({}, async () => host)).resolves.toBe(0)
+    expect(host.orchestratedRunResumer).toHaveBeenCalledWith({}, [
+      "agentsWorkflows",
+      "utilityLedger",
+    ])
   })
 
   it("sweeps the chat runs earlier windows left behind", async () => {
@@ -55,30 +76,25 @@ describe("recoverRouterFusionRuns", () => {
       chatRunDeps: jest.fn().mockReturnValue({}),
       orchestratedRunResumer: jest.fn().mockReturnValue(() => false),
     } as unknown as RouterFusionHost
-    const utilities = { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+    const utilities = only({ utilityLedger: true })
     await expect(recoverRouterFusionRuns(utilities, async () => host)).resolves.toBe(1)
     // The companion surface is wired since WP-C: a run a paired phone started
     // and a closed window left behind is swept and carried on like any other.
-    const companion = { routerFusion: { enabled: true, surfaces: { companion: true } } }
+    const companion = only({ companion: true })
     await expect(recoverRouterFusionRuns(companion, async () => host)).resolves.toBe(1)
     expect(host.orchestratedRunResumer).toHaveBeenLastCalledWith(companion, ["companion"])
     // A surface this build does not declare, switched on in stored settings,
     // still sweeps nothing: only wired switches count.
     const loadHost = jest.fn()
     await expect(
-      recoverRouterFusionRuns(
-        { routerFusion: { enabled: true, surfaces: { notASurface: true } } } as never,
-        loadHost
-      )
+      recoverRouterFusionRuns(only({ notASurface: true }) as never, loadHost)
     ).resolves.toBeNull()
     expect(loadHost).not.toHaveBeenCalled()
   })
 
   it("counts a recovery fault against every live surface", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    const both = {
-      routerFusion: { enabled: true, surfaces: { chat: true, gatewayRuns: true } },
-    }
+    const both = only({ chat: true, gatewayRuns: true })
     await recoverRouterFusionRuns(both, async () => {
       throw new RouterFusionInfrastructureError("db_unavailable", "blocked")
     })
@@ -127,12 +143,7 @@ describe("Router + Fusion retention schedule", () => {
   it("[ACC:OFF-03] loads nothing and opens no database while every surface is off", async () => {
     const loadHost = jest.fn()
     await expect(pruneRouterFusionData(undefined, loadHost)).resolves.toBeNull()
-    await expect(
-      pruneRouterFusionData(
-        { routerFusion: { enabled: true, surfaces: { chat: false } } },
-        loadHost
-      )
-    ).resolves.toBeNull()
+    await expect(pruneRouterFusionData(only({}), loadHost)).resolves.toBeNull()
     // With the master switch off every surface is off, the companion's
     // included, and a key the build does not declare is never a surface.
     await expect(
@@ -142,10 +153,7 @@ describe("Router + Fusion retention schedule", () => {
       )
     ).resolves.toBeNull()
     await expect(
-      pruneRouterFusionData(
-        { routerFusion: { enabled: true, surfaces: { notASurface: true } } } as never,
-        loadHost
-      )
+      pruneRouterFusionData(only({ notASurface: true }) as never, loadHost)
     ).resolves.toBeNull()
     expect(loadHost).not.toHaveBeenCalled()
   })

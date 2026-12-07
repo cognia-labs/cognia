@@ -44415,13 +44415,16 @@
       "aria": "Router + Fusion run mode: {mode}",
       "auto": "Auto",
       "autoDesc": "Direct, unless a cascade or panel rule you approved matches the turn.",
+      "autoDescClaudeCode": "Claude Code's own turn, with its own retries and fallback model.",
+      "autoDescCodex": "The Codex configuration's own turn.",
+      "autoDescOrdinary": "An ordinary turn. Router + Fusion routes ordinary chat turns only while chat routing is on in Settings.",
       "buffered": "Cascade and panel answers appear once they are verified.",
       "cascade": "Cascade",
       "cascadeDesc": "A cheap model drafts, the draft is checked, and a strong model takes over if it fails. Text only, no agent tools.",
       "direct": "Direct",
       "directDesc": "One model answers and streams as it writes, with the agent's tools.",
-      "engineNoteClaudeCode": "On Claude Code, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Claude Code turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
-      "engineNoteCodex": "On Codex, Auto stays a direct turn. A Cascade or Panel you pick runs each role as one read-only Codex turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
+      "engineNoteClaudeCode": "A Cascade or Panel you pick runs each role as one read-only Claude Code turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
+      "engineNoteCodex": "A Cascade or Panel you pick runs each role as one read-only Codex turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
       "panel": "Panel",
       "panelDesc": "Independent models answer, a judge compares them against evidence, and one answer is written. Text only, no agent tools.",
       "paused": "Router + Fusion is paused for chat after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing.",
@@ -44513,7 +44516,6 @@
       "costStatusParenthesized": "({status})",
       "details": "Run details",
       "estimatedCap": "Estimated cap: this model has no audited price, so the run may overspend its cap.",
-      "estimatedCapEnvelope": "Estimated cap: the Claude Agent SDK sizes its own model calls, so the run is checked between calls and may overspend its cap.",
       "frozen": "Stopped at the cap",
       "fusion": {
         "candidates": "Candidates",
@@ -44596,9 +44598,6 @@
         "verificationValue": "{status} ({level})"
       },
       "label": "Router + Fusion",
-      "lane": "Runtime",
-      "laneAgentSdk": "Claude Agent SDK",
-      "laneAiSdk": "AI SDK",
       "mode": "Mode",
       "modeDirect": "Direct",
       "model": "Model",
@@ -44735,13 +44734,13 @@
       },
       "desc": "Budget-capped, ledgered routing. Off by default: while it is off, routing works exactly as it did before.",
       "master": "Enable Router + Fusion",
-      "masterDesc": "The master switch. Nothing is routed differently until a surface below is also on.",
+      "masterDesc": "The master switch. While it is on, a Cascade or Panel you ask for by name runs: from the composer, /council, a workflow node or a Squad. The surfaces below decide which ordinary traffic it also routes or records.",
       "migration": {
         "dismiss": "Got it",
         "notice": "Your Auto routing was carried over: the economy rule is approved and your per-request cost limit became the chat run cap.",
         "restore": "Restore legacy Auto",
-        "restoreDesc": "Switch Router + Fusion off and put Auto back exactly as it was before you enabled it.",
-        "restored": "Legacy Auto restored and Router + Fusion switched off."
+        "restoreDesc": "Switch chat routing off and put Auto back exactly as it was before you turned chat routing on.",
+        "restored": "Legacy Auto restored and chat routing switched off."
       },
       "roleModels": {
         "codexDefault": "The thread's model",
@@ -44793,11 +44792,11 @@
       "saveFailed": "Could not save the Router + Fusion settings.",
       "surface": {
         "agentsWorkflows": {
-          "desc": "Model calls made by agents, Squads and workflows.",
+          "desc": "Record the model calls agents, Squads and workflows make in the ledger.",
           "label": "Agents and workflows"
         },
         "chat": {
-          "desc": "Chat turns in the desktop app run as direct runs: capped, ledgered, rerouted only visibly, and refused rather than silently downgraded.",
+          "desc": "Ordinary chat turns in the desktop app run as direct runs: capped, ledgered, rerouted only visibly, and refused rather than silently downgraded. Auto may also pick a Cascade or Panel rule you approved. Claude Code and Codex threads keep their own turns.",
           "label": "Chat"
         },
         "companion": {
@@ -44813,12 +44812,12 @@
           "label": "Gateway runs"
         },
         "utilityLedger": {
-          "desc": "Titles, memory, judges and other background model calls.",
+          "desc": "Record titles, memory, judges and other background model calls in the ledger.",
           "label": "Background generations"
         }
       },
       "surfaceNeedsMaster": "Turn on the master switch first.",
-      "surfacesDesc": "Each surface is switched on on its own and can be switched off alone if it misbehaves.",
+      "surfacesDesc": "Each surface is switched on its own and can be switched off alone if it misbehaves. Background generations and Agents and workflows are recorded by default, so their usage shows up in the run list.",
       "surfacesTitle": "Surfaces",
       "title": "Router + Fusion"
     }
@@ -44831,6 +44830,7 @@
       "desc": "Labels Auto requests with one small model call instead of keyword rules: Auto chat turns while chat is on, Run API and cognia/auto requests while the Run API is on. While background utilities are ledgered, it also answers for legacy Auto's difficulty judge.",
       "enable": "Classify Auto requests with a model",
       "fallbackNote": "A timeout, an unusable answer, personal data in the prompt or an unavailable model falls back to the rules classifier. A call that was already sent stays billed.",
+      "inactive": "Takes effect once chat routing, the Run API or the utility-call ledger is on.",
       "invalidNumber": "Enter a whole number from {min} to {max}.",
       "migrated": "Carried over from the difficulty judge: {fields}.",
       "migratedField": {
@@ -44842,7 +44842,6 @@
       "modelClear": "Clear",
       "modelDesc": "A small, fast model. It only labels the request; it never answers it.",
       "modelUnset": "Pick a router model. Until then every request is labelled by the rules classifier.",
-      "needsMaster": "Takes effect once Router + Fusion and the surface are on.",
       "timeout": "Timeout (ms)",
       "timeoutDesc": "The whole classification, reservation included, must finish within this. Default 1500.",
       "title": "LLM classifier"
@@ -45129,7 +45128,7 @@
       }
     },
     "errors": {
-      "surfaceOff": "Router + Fusion is off for agents and workflows, so this runs as Auto. Turn it on in Settings → AI connections → Routing.",
+      "routerFusionOff": "Router + Fusion is off, so this runs as Auto. Turn it on in Settings → AI connections → Routing.",
       "workspaceRequired": "Delegate edits files, so it needs a project with a folder to work in."
     },
     "field": {

@@ -12,7 +12,6 @@ import { test } from "node:test"
 
 const STAMP = {
   runId: "run-1",
-  mode: "per_call",
   transportAttempts: 2,
   deploymentId: "openai:gpt-x",
 }
@@ -141,10 +140,10 @@ test("reserves every model call, one per leg, with SDK retries off", async () =>
   await waitFor(events, ended)
   const reserves = events.filter((e) => e.type === "call_reserve_request")
   assert.deepEqual(
-    reserves.map((r) => [r.kind, r.logicalStepId, r.runId, r.deploymentId]),
+    reserves.map((r) => [r.logicalStepId, r.runId, r.deploymentId]),
     [
-      ["call", "leg:0", "run-1", "openai:gpt-x"],
-      ["call", "leg:1", "run-1", "openai:gpt-x"],
+      ["leg:0", "run-1", "openai:gpt-x"],
+      ["leg:1", "run-1", "openai:gpt-x"],
     ]
   )
   assert.ok(reserves[0]!.estimatedInputTokens > 0)

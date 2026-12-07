@@ -11,7 +11,6 @@ import {
   finishRouterFusionTurn,
   handleRouterFusionSidecarFrame,
   isRouterFusionSidecarFrame,
-  observeRouterFusionTurnMessage,
   routerFusionOutcomeOfResult,
   routerFusionOutcomeOfSessionEnd,
   routerFusionTurnActive,
@@ -31,7 +30,6 @@ const reserve: RouterFusionSidecarFrame = {
   sessionId: "s1",
   runId: "run-1",
   requestId: "req-1",
-  kind: "call",
   logicalStepId: "leg:0",
   deploymentId: "openai::gpt-5",
 }
@@ -93,41 +91,29 @@ describe("router-fusion chat events", () => {
     })
   })
 
-  it("observes and finishes only a session with a ledgered turn", async () => {
-    const observeRouterFusionSdkMessage = jest.fn().mockResolvedValue(undefined)
+  it("cancels and finishes only a session with a ledgered turn", async () => {
     const finishRouterFusionChatTurn = jest.fn().mockResolvedValue({ runId: "run-1" })
     const cancelRouterFusionChatTurn = jest.fn().mockResolvedValue(undefined)
     const loadHost = jest.fn(
       async () =>
         ({
-          observeRouterFusionSdkMessage,
           finishRouterFusionChatTurn,
           cancelRouterFusionChatTurn,
         }) as unknown as RouterFusionHost
     )
     expect(routerFusionTurnActive("s1")).toBe(false)
-    expect(
-      observeRouterFusionTurnMessage("s1", { type: "assistant" }, { loadHost })
-    ).toBeUndefined()
     expect(await finishRouterFusionTurn("s1", { status: "succeeded" }, { loadHost })).toBeNull()
     await cancelRouterFusionTurn("s1", { loadHost })
     expect(loadHost).not.toHaveBeenCalled()
 
     markFusionTurn("s1", "run-1")
     expect(routerFusionTurnActive("s1")).toBe(true)
-    // Token deltas never reach the envelope; the handler's hot path stays synchronous.
-    expect(
-      observeRouterFusionTurnMessage("s1", { type: "stream_event" }, { loadHost })
-    ).toBeUndefined()
-    await observeRouterFusionTurnMessage("s1", { type: "assistant" }, { loadHost })
     await cancelRouterFusionTurn("s1", { loadHost })
     await expect(
       finishRouterFusionTurn("s1", { status: "cancelled" }, { loadHost })
     ).resolves.toEqual({
       runId: "run-1",
     })
-    expect(observeRouterFusionSdkMessage).toHaveBeenCalledTimes(1)
-    expect(observeRouterFusionSdkMessage).toHaveBeenCalledWith("s1", { type: "assistant" })
     expect(cancelRouterFusionChatTurn).toHaveBeenCalledWith("s1")
     expect(finishRouterFusionChatTurn).toHaveBeenCalledWith("s1", { status: "cancelled" })
   })
@@ -154,11 +140,9 @@ describe("router-fusion chat events", () => {
     expect(finishRouterFusionChatTurn).toHaveBeenCalledWith("s2", { status: "failed", error })
   })
 
-  it("never rejects out of observing a message when the host is gone", async () => {
+  it("never rejects out of cancelling a turn when the host is gone", async () => {
     markFusionTurn("s1", "run-1")
-    await expect(
-      observeRouterFusionTurnMessage("s1", { type: "result" }, { loadHost: failingLoad })
-    ).resolves.toBeUndefined()
+    await expect(cancelRouterFusionTurn("s1", { loadHost: failingLoad })).resolves.toBeUndefined()
     expect(fusionTurnBypassOf("s1")).toEqual({ code: "import_failed", justTripped: false })
   })
 })

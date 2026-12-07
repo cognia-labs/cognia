@@ -135,7 +135,7 @@ describe("routeUtilityCall", () => {
     const chatOnly = routeUtilityCall(
       makeHost({
         current: {
-          routerFusion: { enabled: true, surfaces: { chat: true } },
+          routerFusion: { enabled: true, surfaces: { chat: true, utilityLedger: false } },
         } as unknown as AppSettings,
       }),
       input()

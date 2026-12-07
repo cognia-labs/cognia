@@ -12,7 +12,6 @@ import { makeLazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
 import { createLspResolver } from "../../services/lsp/resolver.ts"
 import { withProcessSandbox } from "../../platform/process/exec.ts"
 import { createToolSessionContext } from "../../tools/session.ts"
-import { createCallLedgerGate } from "../common/call-ledger-gate.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { createStderrLogSink } from "../../mcp/client/log.ts"
 
@@ -127,13 +126,11 @@ test("SDK overlays and a grant's empty finalized surface survive the final ances
         pendingPluginToolCalls: new Map(),
       }),
       mcpStderrSink: createStderrLogSink({ sessionId, emit, source: "stderr" }),
-      ledgerGate: createCallLedgerGate({ ledger: null, sessionId, emit }),
       sdkFallbackModel: undefined,
       sdkMaxBudgetUsd: undefined,
       pendingApprovals: new Map(),
       pendingPluginHookCalls: new Map(),
       doomGuard: createDoomLoopGuard(),
-      interruptForLedger() {},
     })
     assert.deepEqual(options.tools, tools)
   }
@@ -416,13 +413,11 @@ test("native PostToolUse starts LSP with host ports before the first tool reques
     log,
     toolSession,
     mcpStderrSink: createStderrLogSink({ sessionId, emit, source: "stderr" }),
-    ledgerGate: createCallLedgerGate({ ledger: null, sessionId, emit }),
     sdkFallbackModel: undefined,
     sdkMaxBudgetUsd: undefined,
     pendingApprovals: new Map(),
     pendingPluginHookCalls: new Map(),
     doomGuard: createDoomLoopGuard(),
-    interruptForLedger() {},
     surface: {
       setNestedToolAuthorizer() {},
       mergedMcpServers: {},
@@ -516,13 +511,11 @@ test("options bind nested authorization to the session canUseTool with approval 
       emit: (event) => emit({ ...event }),
       source: "stderr",
     }),
-    ledgerGate: createCallLedgerGate({ ledger: null, sessionId, emit }),
     sdkFallbackModel: undefined,
     sdkMaxBudgetUsd: undefined,
     pendingApprovals,
     pendingPluginHookCalls: new Map(),
     doomGuard: createDoomLoopGuard(),
-    interruptForLedger() {},
   })
   assert.ok(authorize)
   const controller = new AbortController()

@@ -46,9 +46,15 @@ import type {
   ExternalAgentResult,
 } from "@/types/agent/external-agent"
 
-import { ANTHROPIC_NATIVE_SEMANTICS } from "../chat/chat-runs"
 import { engineOfDeployment, engineTurnPrompt } from "../engine/engine-lane"
 import { jsonSystemInstruction } from "./role-call-executor"
+
+/** How Anthropic reports usage: input excludes both cache tiers. */
+export const ANTHROPIC_NATIVE_SEMANTICS: UsageSemantics = Object.freeze({
+  inputIncludesCacheRead: false,
+  inputIncludesCacheWrite: false,
+  outputIncludesReasoning: true,
+})
 
 /** The tools a Claude Code role may use: reading the workspace and the web. */
 export const CLAUDE_CODE_ROLE_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] as const

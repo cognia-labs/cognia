@@ -44415,13 +44415,16 @@
       "aria": "Router + Fusion 运行模式：{mode}",
       "auto": "自动",
       "autoDesc": "默认直接运行；若轮次匹配你批准的级联或评审团规则，则改用对应模式。",
+      "autoDescClaudeCode": "Claude Code 自己的轮次，保留它自己的重试和备用模型。",
+      "autoDescCodex": "该 Codex 配置自己的轮次。",
+      "autoDescOrdinary": "普通回合。只有在设置中开启聊天路由时，Router + Fusion 才会路由普通聊天回合。",
       "buffered": "级联和评审团的回答通过验证后才会显示。",
       "cascade": "级联",
       "cascadeDesc": "低成本模型先起草并接受检查，未通过则由强模型接手。仅文本，不使用智能体工具。",
       "direct": "直接",
       "directDesc": "由一个模型作答并流式输出，可使用智能体工具。",
-      "engineNoteClaudeCode": "在 Claude Code 上，自动模式保持直接运行。你选择的级联或评审团会把每个角色作为一次只读的 Claude Code 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
-      "engineNoteCodex": "在 Codex 上，自动模式保持直接运行。你选择的级联或评审团会把每个角色作为一次只读的 Codex 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
+      "engineNoteClaudeCode": "你选择的级联或评审团会把每个角色作为一次只读的 Claude Code 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
+      "engineNoteCodex": "你选择的级联或评审团会把每个角色作为一次只读的 Codex 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
       "panel": "评审团",
       "panelDesc": "多个模型独立作答，由裁判对照证据比较，再写出一个回答。仅文本，不使用智能体工具。",
       "paused": "Router + Fusion 因连续失败已暂停聊天。在「设置 → AI 连接 → 路由」中重新启用前，级联和评审团轮次会被拒绝。",
@@ -44513,7 +44516,6 @@
       "costStatusParenthesized": "（{status}）",
       "details": "运行详情",
       "estimatedCap": "估算上限：该模型没有审计价格，本次运行可能超出上限。",
-      "estimatedCapEnvelope": "估算上限：Claude Agent SDK 自行决定每次模型调用的规模，本次运行只能在调用之间检查，可能超出上限。",
       "frozen": "已在上限处停止",
       "fusion": {
         "candidates": "候选回答",
@@ -44596,9 +44598,6 @@
         "verificationValue": "{status}（{level}）"
       },
       "label": "Router + Fusion",
-      "lane": "运行时",
-      "laneAgentSdk": "Claude Agent SDK",
-      "laneAiSdk": "AI SDK",
       "mode": "模式",
       "modeDirect": "直接",
       "model": "模型",
@@ -44735,13 +44734,13 @@
       },
       "desc": "带预算上限、计入账本的路由。默认关闭：关闭时，路由行为与之前完全一致。",
       "master": "启用 Router + Fusion",
-      "masterDesc": "总开关。只有同时打开下方某个入口，路由才会发生变化。",
+      "masterDesc": "总开关。开启时，你点名要求的级联或评审团会运行：来自输入框、/council、工作流节点或小队。下方各入口决定它还会路由或记录哪些普通流量。",
       "migration": {
         "dismiss": "知道了",
         "notice": "你的自动路由设置已迁移：经济规则已批准，原来的单次请求费用上限已成为聊天运行上限。",
         "restore": "恢复旧版自动路由",
-        "restoreDesc": "关闭 Router + Fusion，并把自动路由恢复到启用前的原样。",
-        "restored": "已恢复旧版自动路由，并关闭 Router + Fusion。"
+        "restoreDesc": "关闭聊天路由，并把自动路由恢复到开启聊天路由前的原样。",
+        "restored": "已恢复旧版自动路由，并关闭聊天路由。"
       },
       "roleModels": {
         "codexDefault": "线程所用的模型",
@@ -44793,11 +44792,11 @@
       "saveFailed": "无法保存 Router + Fusion 设置。",
       "surface": {
         "agentsWorkflows": {
-          "desc": "智能体、小队与工作流发起的模型调用。",
+          "desc": "在账本中记录智能体、小队与工作流发起的模型调用。",
           "label": "智能体与工作流"
         },
         "chat": {
-          "desc": "桌面应用中的聊天轮次以直接运行方式执行：有上限、计入账本，只做可见的改道，宁可拒绝也不静默降级。",
+          "desc": "桌面应用中的普通聊天轮次以直接运行方式执行：有上限、计入账本，只做可见的改道，宁可拒绝也不静默降级。自动模式还可以选用你批准的级联或评审团规则。Claude Code 与 Codex 线程保持各自的回合。",
           "label": "聊天"
         },
         "companion": {
@@ -44813,12 +44812,12 @@
           "label": "网关运行"
         },
         "utilityLedger": {
-          "desc": "标题、记忆、裁判等后台模型调用。",
+          "desc": "在账本中记录标题、记忆、裁判等后台模型调用。",
           "label": "后台生成"
         }
       },
       "surfaceNeedsMaster": "请先打开总开关。",
-      "surfacesDesc": "每个入口单独开启；某个入口出问题时可以单独关闭。",
+      "surfacesDesc": "每个入口单独开启；某个入口出问题时可以单独关闭。后台生成与智能体和工作流默认记账，它们的用量会出现在运行列表中。",
       "surfacesTitle": "入口",
       "title": "Router + Fusion"
     }
@@ -44831,6 +44830,7 @@
       "desc": "用一次小模型调用代替关键词规则，为自动路由请求打标签：聊天界面开启时作用于聊天中的自动路由轮次，Run API 开启时作用于 Run API 与 cognia/auto 请求。后台工具记账开启时，它还代替旧版自动路由的难度裁判给出判断。",
       "enable": "用模型为自动路由请求分类",
       "fallbackNote": "超时、回答不可用、提示中含个人数据或模型不可用时，回退到规则分类器。已经发出的调用照常计费。",
+      "inactive": "开启聊天路由、Run API 或实用调用记账后生效。",
       "invalidNumber": "请输入 {min} 到 {max} 之间的整数。",
       "migrated": "已从难度裁判沿用：{fields}。",
       "migratedField": {
@@ -44842,7 +44842,6 @@
       "modelClear": "清除",
       "modelDesc": "选择一个小而快的模型。它只为请求打标签，从不回答请求。",
       "modelUnset": "请选择路由模型。在此之前，每个请求都由规则分类器打标签。",
-      "needsMaster": "开启 Router + Fusion 及相应界面后生效。",
       "timeout": "超时（毫秒）",
       "timeoutDesc": "包括预留在内的整个分类必须在此时间内完成。默认 1500。",
       "title": "LLM 分类器"
@@ -45129,7 +45128,7 @@
       }
     },
     "errors": {
-      "surfaceOff": "Router + Fusion 的智能体与工作流开关已关闭，此处按自动路由执行。可在「设置 → AI 连接 → 路由」中开启。",
+      "routerFusionOff": "Router + Fusion 已关闭，此处按自动路由执行。可在「设置 → AI 连接 → 路由」中开启。",
       "workspaceRequired": "委派需要改动文件，因此所属项目必须有可工作的文件夹。"
     },
     "field": {

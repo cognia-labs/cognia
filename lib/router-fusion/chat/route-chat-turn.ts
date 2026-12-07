@@ -13,12 +13,14 @@
  *    rows the user approved (none approved → `direct_baseline`), and the engine
  *    resolves that action's tier alias to a deployment.
  *
- * 2. `sealChatRoute` — at the end of the pipeline, once the provider, model,
- *    runtime lane and account environment are final (a plugin can still change
- *    the model late). Billing becomes definitive here: an OAuth subscription
- *    token means quota, not a bill. The RouteDecision is recomputed for the
- *    deployment that will actually be called, the run cap and per-call output
- *    bound are fixed, and the turn is stamped for the sidecar and the renderer.
+ * 2. `sealChatRoute` — at the end of the pipeline, once the provider, model
+ *    and account environment are final (a plugin can still change the model
+ *    late). Only a turn of Cognia's own loop on a metered key is sealed: an
+ *    OAuth subscription token means quota, not a bill, and is left to the
+ *    account (`unledgered`); a Claude Code turn never reaches the seal. The
+ *    RouteDecision is recomputed for the deployment that will actually be
+ *    called, the run cap and per-call output bound are fixed, and the turn is
+ *    stamped for the sidecar and the renderer.
  *
  * Neither step writes anything: the run is created by `beginChatRun` right
  * before dispatch.
@@ -55,7 +57,11 @@ import {
   type RuntimeEnvironment,
 } from "@cognia/router-fusion"
 import type { RouterFusionSettings } from "@cognia/router-fusion/settings/settings"
-import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
+import {
+  effectiveSurface,
+  routerFusionAvailable,
+  type RouterFusionSurface,
+} from "@cognia/router-fusion/settings/switches"
 import type {
   AppSettings,
   RouterFusionLedgerStamp,
@@ -82,7 +88,6 @@ import {
   listFusionActions,
   type ChatLane,
   type DeploymentFacts,
-  type DirectChatLane,
   type DeploymentRef,
 } from "./fusion-config"
 import { runRolePromptsFor } from "../prompts/role-prompts"
@@ -310,10 +315,6 @@ export function factsFor(
   }
 }
 
-export function laneOfProvider(providerId: string): DirectChatLane {
-  return providerId === "anthropic" ? "claude-agent-sdk" : "ai-sdk"
-}
-
 export function routeRequestFor(
   host: RouteFactsHost,
   input: {
@@ -528,11 +529,12 @@ export async function selectChatDeployment(
     deployments: refs,
     aliases: aliasRefs,
     // Billing is provisional here: a subscription-capable provider is assumed
-    // to be on quota; the seal decides from the account actually used.
+    // to be on quota; the seal decides from the account actually used. A
+    // direct chat run is always one of Cognia's own loop.
     factsOf: (ref) =>
       factsFor(host, ref, {
         subscription: host.subscriptionCapable(ref.providerId),
-        lane: laneOfProvider(ref.providerId),
+        lane: "ai-sdk",
       }),
   })
   const { config, omittedActions } = buildFusionConfig(host.settings, registry, host.environment, {
@@ -608,14 +610,11 @@ export interface ChatSealInput {
   /** The provider and model the send will actually use (a late plugin patch included). */
   providerId: string
   modelId: string
-  lane: DirectChatLane
   /** The turn's final environment overlay (account credentials included). */
   env: Record<string, string> | undefined
   sessionId: string
   /** The send's own output bound, when the user configured one. */
   maxOutputTokens: number | undefined
-  /** The Agent SDK budget the send already carries (a goal budget), if any. */
-  existingMaxBudgetUsd: number | undefined
 }
 
 export type ChatSeal =
@@ -628,6 +627,8 @@ export type ChatSeal =
       maxOutputTokens: number
       decision: RouteDecision
     }
+  /** A plan's quota: the account keeps its own retries and nothing is booked. */
+  | { kind: "unledgered" }
   | ChatRouteRefusal
 
 /** Quota or bill: decided by the credential the account environment actually carries. */
@@ -643,10 +644,10 @@ export function isSubscriptionEnv(env: Record<string, string> | undefined): bool
  * no audited price) is an explicit refusal.
  */
 export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSeal {
-  const { selection, lane } = input
+  if (isSubscriptionEnv(input.env)) return { kind: "unledgered" }
+  const { selection } = input
   const ref: DeploymentRef = { providerId: input.providerId, modelId: input.modelId }
   const deploymentId = deploymentIdOf(ref)
-  const subscription = isSubscriptionEnv(input.env)
   const actions = listFusionActions(host.settings)
   const action = actions.find((candidate) => candidate.id === selection.actionId)
   const solverAlias = action?.roles.solver
@@ -660,12 +661,13 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
     // A model the user picked by name is taken at its word for capabilities it did not deny.
     ...(selection.selectionKind === "manual" ? { pinned: ref } : {}),
     factsOf: (candidate) =>
-      deploymentIdOf(candidate) === deploymentId
-        ? factsFor(host, candidate, { subscription, lane })
-        : factsFor(host, candidate, {
-            subscription: host.subscriptionCapable(candidate.providerId),
-            lane: laneOfProvider(candidate.providerId),
-          }),
+      factsFor(host, candidate, {
+        subscription:
+          deploymentIdOf(candidate) === deploymentId
+            ? false
+            : host.subscriptionCapable(candidate.providerId),
+        lane: "ai-sdk",
+      }),
   })
   const { config, omittedActions } = buildFusionConfig(host.settings, registry, host.environment)
   const runId = host.newId()
@@ -715,7 +717,7 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
       ...result.decision.reason_codes,
       `selection:${selection.selectionKind}`,
       ...(ruleId ? [`selected_by:${ruleId}`] : []),
-      `billing:${subscription ? "subscription" : "metered"}`,
+      "billing:metered",
       ...(selection.classification?.reasonCodes ?? []),
     ],
   }
@@ -733,22 +735,11 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
     reserveEstimateMicrousd: estimate.reserveMicrousd,
     priceKnown: estimate.priceKnown,
     acceptanceProfile: result.acceptanceProfile ?? "text_basic",
-    lane,
   }
-  const capUsd = capMicrousd / 1_000_000
   const ledger: RouterFusionLedgerStamp = {
     runId,
-    mode: lane === "claude-agent-sdk" ? "envelope" : "per_call",
     transportAttempts: extension.limits.transport_attempts_per_call,
     deploymentId,
-    ...(lane === "claude-agent-sdk"
-      ? {
-          envelopeMaxBudgetUsd:
-            input.existingMaxBudgetUsd !== undefined
-              ? Math.min(input.existingMaxBudgetUsd, capUsd)
-              : capUsd,
-        }
-      : {}),
   }
   const dataClass = selection.dataClass
   const prepared: PreparedChatRoute = {
@@ -768,15 +759,21 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
 
 /**
  * AUTH-07, evaluated against the settings of this moment: a provider switched
- * off, a restricted-data grant withdrawn, or Router + Fusion itself switched off
- * for chat since the route was made. A deployment id outside the app's
+ * off, a restricted-data grant withdrawn, or Router + Fusion itself (or, for
+ * ordinary traffic, the surface) switched off since the route was made. A deployment id outside the app's
  * `provider::model` shape (never produced here) is refused as unknown.
  */
 export function liveRefusalFor(
   host: RouteFactsHost,
   deploymentId: string,
   dataClass: DataClass,
-  surface: RouterFusionSurface = "chat"
+  surface: RouterFusionSurface = "chat",
+  /**
+   * Explicit work a person asked for by name (a Cascade or Panel, an Agent or
+   * workflow fusion action) needs Router + Fusion on, not the surface switch
+   * that governs that surface's ordinary traffic.
+   */
+  explicit = false
 ): string | null {
   const separator = deploymentId.indexOf("::")
   if (separator <= 0) return "DEPLOYMENT_UNKNOWN"
@@ -784,14 +781,15 @@ export function liveRefusalFor(
   // availability are that provider's (ADR-0268 R3).
   const providerId = underlyingProviderOf(deploymentId.slice(0, separator))
   const settings = host.currentSettings()
-  const fusion = settings?.routerFusion
-  if (!fusion || fusion.enabled !== true || fusion.surfaces?.[surface] !== true)
-    return "ROUTER_FUSION_DISABLED"
+  const switchedOn = explicit
+    ? routerFusionAvailable(settings?.routerFusion)
+    : effectiveSurface(settings?.routerFusion, surface)
+  if (!settings || !switchedOn) return "ROUTER_FUSION_DISABLED"
   if (!host.engineDeps.isProviderAvailable(providerId)) return "PROVIDER_UNAVAILABLE"
   if (
     dataClass === "restricted" &&
     !(host.engineDeps.isLocalProvider?.(providerId) ?? false) &&
-    !(fusion.restrictedGrantProviderIds ?? []).includes(providerId)
+    !(settings.routerFusion?.restrictedGrantProviderIds ?? []).includes(providerId)
   ) {
     return "RESTRICTED_NOT_GRANTED"
   }

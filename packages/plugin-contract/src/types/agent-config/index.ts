@@ -1521,23 +1521,20 @@ export function isProtocolAdapterCancelEvent(evt: ClaudeEvent): evt is ProtocolA
  * inside the SDK subprocess and are observe-only.
  */
 /**
- * Router + Fusion (ADR-0188): the sidecar asks before a model call (`call`), or
- * before a tool use inside an Agent SDK envelope (`envelope_check`). Answered
- * with `claude_call_reserve_decision`. Only emitted for a send carrying
- * `SendOptions.ledger`.
+ * Router + Fusion (ADR-0188): Cognia's own loop asks before every model call.
+ * Answered with `claude_call_reserve_decision`. Only emitted for a send
+ * carrying `SendOptions.ledger`.
  */
 export interface CallReserveRequestEvent {
   type: "call_reserve_request"
   sessionId: string
   runId: string
   requestId: string
-  kind: "call" | "envelope_check"
   logicalStepId: string
   /** The deployment the call goes to — the turn's, or a side call's own (a compaction summary model). */
   deploymentId: string
   estimatedInputTokens?: number
   maxOutputTokens?: number
-  toolName?: string
   turnId?: string
 }
 
@@ -3955,18 +3952,10 @@ export type SubscriptionAccountProvider = string
  */
 export interface RouterFusionLedgerStamp {
   runId: string
-  /**
-   * `per_call`: the AI SDK loop asks before every model call. `envelope`: the
-   * Claude Agent SDK loops internally, so the renderer settles each assistant
-   * message from the stream and the sidecar re-checks the run before each tool.
-   */
-  mode: "per_call" | "envelope"
   /** Transport attempts one logical call may use, counting the first. */
   transportAttempts: number
   /** The deployment the run pinned for its solver role. */
   deploymentId: string
-  /** Envelope mode: the USD ceiling handed to the Agent SDK as a backstop. */
-  envelopeMaxBudgetUsd?: number
 }
 
 /** Renderer-side summary of how Router + Fusion routed a turn. */
@@ -3985,8 +3974,6 @@ export interface RouterFusionTurnStamp {
   reserveEstimateMicrousd: number
   priceKnown: boolean
   acceptanceProfile: string | null
-  /** The runtime lane the turn dispatches on, which decides the ledger mode. */
-  lane: "ai-sdk" | "claude-agent-sdk"
 }
 
 /**

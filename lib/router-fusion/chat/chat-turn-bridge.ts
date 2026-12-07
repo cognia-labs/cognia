@@ -7,8 +7,7 @@
  *             D35 when the cost budget is short), session lock, lease; the turn
  *             is registered so the event handler can see it synchronously.
  *   events  — answer the sidecar's reservation requests, book its call results,
- *             observe Agent SDK messages of an envelope run, and turn a ledger
- *             the sidecar gave up on into a visible notice.
+ *             and turn a ledger the sidecar gave up on into a visible notice.
  *   finish  — seal the run and hand back what the transcript and usage row need.
  *
  * Infrastructure faults while the turn runs never reach the chat: the sidecar
@@ -51,7 +50,6 @@ import {
   beginChatRun,
   cancelChatRun,
   finalizeChatRun,
-  observeEnvelopeMessage,
   preparedChatRoute,
   recordCallAttemptResult,
   rememberChatRoute,
@@ -220,17 +218,21 @@ function withoutFusion(options: SendOptions, bypass: FusionTurnBypass | null): S
  */
 export const ROUTING_INPUTS_MISSING = "routing_inputs_missing"
 
-/** The runtime lane the original turn was sealed for, never a guess from the provider. */
-function sealedLaneOf(options: SendOptions): "ai-sdk" | "claude-agent-sdk" | null {
-  const lane = options.routerFusion?.lane ?? options.execution?.runtimeAdapter
-  return lane === "ai-sdk" || lane === "claude-agent-sdk" ? lane : null
+/**
+ * Whether the original turn ran on Cognia's own loop, the only lane the chat
+ * ledger seals: the runtime the turn was dispatched on, else its stamp (only
+ * that loop's turns carry one) — never a guess from the provider.
+ */
+function sealedOnCogniaLoop(options: SendOptions): boolean {
+  const runtime = options.execution?.runtimeAdapter
+  return runtime !== undefined ? runtime === "ai-sdk" : options.routerFusion !== undefined
 }
 
 /**
  * A send that reuses cached options (a retry, a loop continuation, a reroute
  * to another model, a durable replay) is a NEW run: its old stamp names a run
  * that was already sealed. Route it again for the provider and model it now
- * carries, on the original turn's routing inputs and runtime lane.
+ * carries, on the original turn's routing inputs.
  */
 export async function resealRouterFusionOptions(input: {
   sessionId: string
@@ -242,8 +244,7 @@ export async function resealRouterFusionOptions(input: {
   if (!settings || routerFusionGate(settings, "chat") !== "on") {
     return { kind: "bypassed", options: withoutFusion(options, null) }
   }
-  const lane = sealedLaneOf(options)
-  if (!lane || !options.provider || !options.model) {
+  if (!sealedOnCogniaLoop(options) || !options.provider || !options.model) {
     return { kind: "bypassed", options: withoutFusion(options, null) }
   }
   const inputs = options.routerFusionRouting
@@ -283,13 +284,14 @@ export async function resealRouterFusionOptions(input: {
       selection,
       providerId: options.provider,
       modelId: options.model,
-      lane,
       env: options.env,
       sessionId: input.sessionId,
       maxOutputTokens: options.modelParams?.maxOutputTokens,
-      existingMaxBudgetUsd: options.maxBudgetUsd,
     })
     if (seal.kind === "refused") return { kind: "refused", code: seal.code, reasons: seal.reasons }
+    // A plan's quota keeps its own retries: the resend goes out unledgered, no notice.
+    if (seal.kind === "unledgered")
+      return { kind: "bypassed", options: withoutFusion(options, null) }
     rememberChatRoute(seal.prepared)
     const next: SendOptions = {
       ...withoutFusion(options, null),
@@ -298,7 +300,7 @@ export async function resealRouterFusionOptions(input: {
       // The next resend of these options is the same turn again.
       routerFusionRouting: inputs,
     }
-    if (lane === "ai-sdk" && next.modelParams?.maxOutputTokens === undefined) {
+    if (next.modelParams?.maxOutputTokens === undefined) {
       next.modelParams = { ...next.modelParams, maxOutputTokens: seal.maxOutputTokens }
     }
     delete next.fallbackModel
@@ -392,12 +394,6 @@ export async function handleRouterFusionSidecarEvent(
       )
       return
   }
-}
-
-/** Observe an SDK message of the session's ledgered turn (a no-op for the AI SDK lane). */
-export function observeRouterFusionSdkMessage(sessionId: string, message: unknown): Promise<void> {
-  if (!message || typeof message !== "object") return Promise.resolve()
-  return observeEnvelopeMessage(sessionId, message as Record<string, unknown>, depsFor(sessionId))
 }
 
 // ── finish ────────────────────────────────────────────────────────────────────

@@ -93,29 +93,6 @@ export function routerFusionTurnActive(sessionId: string): boolean {
   return fusionTurnOf(sessionId) !== undefined
 }
 
-/** The SDK messages an envelope books from: assistant usage, retries, the turn result. */
-function envelopeRelevant(message: unknown): boolean {
-  const type = (message as { type?: unknown } | null)?.type
-  return type === "assistant" || type === "system" || type === "result"
-}
-
-/**
- * Feed an SDK message of a ledgered turn to its envelope. Returns undefined —
- * synchronously — for every other session and for token deltas; otherwise a
- * promise the handler awaits, so the run books this message before it seals
- * the turn. Never rejects.
- */
-export function observeRouterFusionTurnMessage(
-  sessionId: string,
-  message: unknown,
-  io: ChatEventsIo = {}
-): Promise<void> | undefined {
-  if (!fusionTurnOf(sessionId) || !envelopeRelevant(message)) return undefined
-  return (io.loadHost ?? loadRouterFusionHost)()
-    .then((host) => host.observeRouterFusionSdkMessage(sessionId, message))
-    .catch((error) => hostFault(sessionId, error, io))
-}
-
 export type RouterFusionTurnOutcome = {
   status: "succeeded" | "failed" | "cancelled"
   error?: { code: string; message: string }

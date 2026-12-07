@@ -100,7 +100,7 @@ export const ACCEPTANCE_BATCH: Record<string, AcceptanceBatch> = {
  * guarantees (D36/D37 — off means untouched) and fault isolation (D38/D39).
  */
 export const COGNIA_ACCEPTANCE_BATCH: Record<string, AcceptanceBatch> = {
-  /** Every switch defaults off. */
+  /** Each switch reads as set, or by its default: Router + Fusion and the two ledgers on, ordinary routing off (ADR-0268 R7). */
   "OFF-01": "B1",
   /** With switches off the send path's output is identical to the pre-feature baseline. */
   "OFF-02": "B1",

@@ -58,7 +58,6 @@ import {
   cancelRouterFusionChatTurn,
   finishRouterFusionChatTurn,
   handleRouterFusionSidecarEvent,
-  observeRouterFusionSdkMessage,
   requestRouterFusionGrant,
   rerouteRouterFusionTurn,
   resealRouterFusionOptions,
@@ -85,11 +84,10 @@ function prepared(runId: string, capMicrousd = 500_000): PreparedChatRoute {
     reserveEstimateMicrousd: 10_000,
     priceKnown: true,
     acceptanceProfile: "text_basic",
-    lane: "ai-sdk" as const,
   }
   return {
     stamp,
-    ledger: { runId, mode: "per_call", transportAttempts: 2, deploymentId: "fake-baseline" },
+    ledger: { runId, transportAttempts: 2, deploymentId: "fake-baseline" },
     decision,
     config,
     sessionId: "s1",
@@ -137,7 +135,6 @@ describe("chat turn bridge", () => {
         sessionId: "s1",
         runId: "run-1",
         requestId: "req-1",
-        kind: "call",
         logicalStepId: "leg:0",
         deploymentId: "fake-baseline",
         estimatedInputTokens: 1_000,
@@ -319,9 +316,9 @@ describe("chat turn bridge", () => {
         provider: "openai",
         model: "gpt-5",
         fallbackModel: "gpt-5-mini",
-        routerFusion: { runId: "sealed-run", lane: "ai-sdk" },
+        routerFusion: { runId: "sealed-run" },
         routerFusionRouting: routing,
-        ledger: { runId: "sealed-run", mode: "per_call" },
+        ledger: { runId: "sealed-run" },
         ...extra,
       }) as never
 
@@ -378,29 +375,56 @@ describe("chat turn bridge", () => {
       ).toEqual(routing)
     })
 
-    it("seals the lane the original turn ran on, not one guessed from the provider", async () => {
+    it("reseals only a turn that ran on Cognia's loop, whatever its provider", async () => {
       mockSettings.current = on
       sealAs(prepared("resealed-lane"))
-      // An Anthropic model on the AI SDK runtime stays on the AI SDK lane.
+      // An Anthropic model on Cognia's loop is ledgered like any other.
       await resealRouterFusionOptions({
         sessionId: "s1",
-        options: cached({ provider: "anthropic", model: "claude-sonnet-5" }),
+        options: cached({
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+          execution: { runtimeAdapter: "ai-sdk" },
+        }),
         workspaceId: null,
       })
       expect(routeMocks.seal).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ lane: "ai-sdk", providerId: "anthropic" })
+        expect.objectContaining({ providerId: "anthropic", modelId: "claude-sonnet-5" })
       )
       routeMocks.seal.mockClear()
-      await resealRouterFusionOptions({
+      // A Claude Code turn keeps its own retries, even when it carried an old stamp.
+      const claudeCode = await resealRouterFusionOptions({
         sessionId: "s1",
-        options: cached({ routerFusion: { runId: "sealed-run", lane: "claude-agent-sdk" } }),
+        options: cached({ execution: { runtimeAdapter: "claude-agent-sdk" } }),
         workspaceId: null,
       })
-      expect(routeMocks.seal).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ lane: "claude-agent-sdk", providerId: "openai" })
-      )
+      expect(claudeCode).toEqual({
+        kind: "bypassed",
+        options: {
+          provider: "openai",
+          model: "gpt-5",
+          fallbackModel: "gpt-5-mini",
+          execution: { runtimeAdapter: "claude-agent-sdk" },
+        },
+      })
+      expect(routeMocks.seal).not.toHaveBeenCalled()
+    })
+
+    it("sends a resend on a plan's quota unledgered, without a notice", async () => {
+      mockSettings.current = on
+      routeMocks.select.mockResolvedValue({ kind: "selected" })
+      routeMocks.seal.mockReturnValue({ kind: "unledgered" })
+      const outcome = await resealRouterFusionOptions({
+        sessionId: "s1",
+        options: cached(),
+        workspaceId: null,
+      })
+      expect(outcome).toEqual({
+        kind: "bypassed",
+        options: { provider: "openai", model: "gpt-5", fallbackModel: "gpt-5-mini" },
+      })
+      expect(getBreakerSnapshot("chat").consecutiveFaults).toBe(0)
     })
 
     it("sends options sealed without routing inputs unledgered, with the notice and no fault", async () => {
@@ -573,15 +597,6 @@ describe("chat turn bridge", () => {
         workspaceId: null,
       })
       expect(busy.kind).toBe("refused")
-    })
-
-    it("only hands a real SDK message to the envelope observer", async () => {
-      await expect(observeRouterFusionSdkMessage("s1", null)).resolves.toBeUndefined()
-      await expect(observeRouterFusionSdkMessage("s1", "assistant")).resolves.toBeUndefined()
-      // No turn is running, so an object message is observed and ignored.
-      await expect(
-        observeRouterFusionSdkMessage("s1", { type: "assistant", message: { id: "msg-1" } })
-      ).resolves.toBeUndefined()
     })
   })
 

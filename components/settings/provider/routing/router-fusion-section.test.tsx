@@ -66,12 +66,22 @@ beforeEach(() => {
 })
 
 describe("RouterFusionSection", () => {
-  it("[ACC:OFF-01] starts with everything off and every surface switch disabled", () => {
+  it("[ACC:OFF-01] starts available, recording background and Agent work, with chat routing off", () => {
     render(<RouterFusionSection />)
-    expect(screen.getByRole("switch", { name: "Enable Router + Fusion" })).not.toBeChecked()
+    expect(screen.getByRole("switch", { name: "Enable Router + Fusion" })).toBeChecked()
+    expect(screen.getByRole("switch", { name: "Chat" })).toBeEnabled()
+    expect(screen.getByRole("switch", { name: "Chat" })).not.toBeChecked()
+    expect(screen.getByRole("switch", { name: "Background generations" })).toBeChecked()
+    expect(screen.getByRole("switch", { name: "Agents and workflows" })).toBeChecked()
+    expect(screen.getByRole("switch", { name: "Gateway runs" })).not.toBeChecked()
+    expect(screen.getByRole("switch", { name: "Web and mobile" })).not.toBeChecked()
+  })
+
+  it("disables every surface switch while the master is off", () => {
+    withSettings({ routerFusion: { enabled: false } })
+    render(<RouterFusionSection />)
     expect(screen.getByText("Turn on the master switch first.")).toBeInTheDocument()
     expect(screen.getByRole("switch", { name: "Chat" })).toBeDisabled()
-    expect(screen.getByRole("switch", { name: "Chat" })).not.toBeChecked()
   })
 
   it("offers every surface", () => {
@@ -93,13 +103,13 @@ describe("RouterFusionSection", () => {
     }
   })
 
-  it("migrates a legacy Auto user on the first enable and offers a one-click restore", async () => {
+  it("migrates a legacy Auto user when chat routing first goes on and offers a one-click restore", async () => {
     const user = userEvent.setup()
     const autoRouting = { ...DEFAULT_AUTO_ROUTER_SETTINGS, enabled: true, maxCostPerRequest: 25 }
     withSettings({ autoRouting, providerSettings: {}, customProviders: [] })
     const { rerender } = render(<RouterFusionSection />)
-    await user.click(screen.getByRole("switch", { name: "Enable Router + Fusion" }))
-    await waitFor(() => expect(saved().enabled).toBe(true))
+    await user.click(screen.getByRole("switch", { name: "Chat" }))
+    await waitFor(() => expect(saved().surfaces.chat).toBe(true))
     expect(saved().approvedRuleRows).toEqual(["economy_simple"])
     expect(saved().runCapUsdByMode.direct).toBe("0.250000")
 
@@ -115,12 +125,24 @@ describe("RouterFusionSection", () => {
       routerFusion: RouterFusionSettings
       autoRouting: unknown
     }
-    expect(restored.routerFusion.enabled).toBe(false)
+    expect(restored.routerFusion.surfaces.chat).toBe(false)
+    expect(restored.routerFusion.enabled).toBe(true)
     expect(restored.routerFusion.approvedRuleRows).toEqual([])
     expect(restored.autoRouting).toEqual(autoRouting)
     expect(mockToast.success).toHaveBeenCalledWith(
-      "Legacy Auto restored and Router + Fusion switched off."
+      "Legacy Auto restored and chat routing switched off."
     )
+  })
+
+  it("switches the master alone, migrating nothing", async () => {
+    const user = userEvent.setup()
+    const autoRouting = { ...DEFAULT_AUTO_ROUTER_SETTINGS, enabled: true, maxCostPerRequest: 25 }
+    withSettings({ autoRouting, routerFusion: { enabled: false } })
+    render(<RouterFusionSection />)
+    await user.click(screen.getByRole("switch", { name: "Enable Router + Fusion" }))
+    await waitFor(() => expect(saved().enabled).toBe(true))
+    expect(saved().approvedRuleRows).toEqual([])
+    expect(saved().surfaces.chat).toBe(false)
   })
 
   it("turns chat on once the master is on", async () => {

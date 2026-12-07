@@ -82,9 +82,6 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => {
 // session has a ledgered turn, so nothing is observed, sealed or loaded.
 const mockRouterFusionGate = {
   handleRouterFusionSidecarFrame: jest.fn(async (..._args: unknown[]) => undefined),
-  observeRouterFusionTurnMessage: jest.fn(
-    (..._args: unknown[]): Promise<void> | undefined => undefined
-  ),
   routerFusionTurnActive: jest.fn((_sessionId: string) => false),
   finishRouterFusionTurn: jest.fn(async (..._args: unknown[]): Promise<unknown> => null),
   finishAllRouterFusionTurns: jest.fn(
@@ -95,8 +92,6 @@ jest.mock("@/lib/router-fusion/gate/chat-events", () => ({
   ...jest.requireActual("@/lib/router-fusion/gate/chat-events"),
   handleRouterFusionSidecarFrame: (...args: unknown[]) =>
     mockRouterFusionGate.handleRouterFusionSidecarFrame(...args),
-  observeRouterFusionTurnMessage: (...args: unknown[]) =>
-    mockRouterFusionGate.observeRouterFusionTurnMessage(...args),
   routerFusionTurnActive: (sessionId: string) =>
     mockRouterFusionGate.routerFusionTurnActive(sessionId),
   finishRouterFusionTurn: (...args: unknown[]) =>
@@ -1724,7 +1719,6 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     reserveEstimateMicrousd: 12_000,
     priceKnown: true,
     acceptanceProfile: "text_basic",
-    lane: "ai-sdk",
   }
   const summary = {
     runId: "rf-1",
@@ -1792,7 +1786,6 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     mockRouterFusionGate.routerFusionTurnActive.mockReturnValue(false)
     mockRouterFusionGate.finishRouterFusionTurn.mockResolvedValue(null)
     mockRouterFusionGate.finishAllRouterFusionTurns.mockReturnValue(undefined)
-    mockRouterFusionGate.observeRouterFusionTurnMessage.mockReturnValue(undefined)
     mockAttemptRoutingFallback.mockReset().mockResolvedValue(false)
     mockRecordProviderOutcome.mockReset()
     mockRecordResultUsage.mockReset().mockResolvedValue(null)
@@ -1814,7 +1807,6 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     seed({ provider: "anthropic", model: "sonnet" })
     resultTurn()
     await dispatch({ type: "event", sessionId: "rf", event: { type: "result" } })
-    expect(mockRouterFusionGate.observeRouterFusionTurnMessage).toHaveBeenCalledTimes(1)
     expect(mockRouterFusionGate.finishRouterFusionTurn).not.toHaveBeenCalled()
     expect(assistantRun()).not.toHaveProperty("routerFusion")
     expect(mockRecordResultUsage).toHaveBeenCalledTimes(1)
@@ -1851,17 +1843,6 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     seed({ provider: "openai", model: "gpt-5", routerFusion: route })
     mockRouterFusionGate.routerFusionTurnActive.mockReturnValue(true)
     mockRouterFusionGate.finishRouterFusionTurn.mockResolvedValue(summary)
-    let booked = false
-    mockRouterFusionGate.observeRouterFusionTurnMessage.mockImplementation(() =>
-      Promise.resolve().then(() => {
-        booked = true
-      })
-    )
-    mockRouterFusionGate.finishRouterFusionTurn.mockImplementation(async () => {
-      // The envelope booked the result before the seal read it.
-      expect(booked).toBe(true)
-      return summary
-    })
     resultTurn()
     await dispatch({ type: "event", sessionId: "rf", event: { type: "result" } })
     expect(mockRouterFusionGate.finishRouterFusionTurn).toHaveBeenCalledWith("rf", {

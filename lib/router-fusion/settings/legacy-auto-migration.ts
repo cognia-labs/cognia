@@ -1,13 +1,15 @@
 /**
- * Turning Router + Fusion on for a user of the legacy Auto ladder (ADR-0188
+ * Turning chat routing on for a user of the legacy Auto ladder (ADR-0188
  * D31/D37), and the one-click way back.
  *
- * The first enable carries the ladder's intent over: an Auto user gets the
- * economy rule row approved (labelled "migrated from legacy Auto", not
- * eval-proven) and their per-request cost limit becomes the direct run cap.
- * `autoRouting` itself is never modified, and the settings it had at that
- * moment are snapshotted, so "restore" puts back exactly what was there and
- * switches Router + Fusion off.
+ * Router + Fusion is available by default, but it routes ordinary chat turns
+ * only once its chat surface is on, and until then the legacy ladder keeps
+ * routing them. So the first time the chat surface is switched on, the
+ * ladder's intent is carried over: an Auto user gets the economy rule row
+ * approved (labelled "migrated from legacy Auto", not eval-proven) and their
+ * per-request cost limit becomes the direct run cap. `autoRouting` itself is
+ * never modified, and the settings it had at that moment are snapshotted, so
+ * "restore" puts back exactly what was there and switches chat routing off.
  *
  * Pure functions over plain settings; the settings UI saves the results.
  */
@@ -29,19 +31,23 @@ function centsToRunCap(cents: unknown): string | null {
 }
 
 /**
- * The settings after the user switches the master on. Migrates only the first
- * time (no snapshot yet); a later re-enable just flips the switch.
+ * The settings after the user switches chat routing on (which needs Router +
+ * Fusion on too). Migrates only the first time (no snapshot yet); a later
+ * re-enable just flips the switches.
  */
-export function enableRouterFusion(
+export function enableChatRouting(
   current: RouterFusionSettings,
   autoRouting: AutoRoutingSettings | undefined,
   now: number
 ): RouterFusionSettings {
-  if (current.legacyAutoSnapshot)
-    return normalizeRouterFusionSettings({ ...current, enabled: true })
+  const surfaces = { ...current.surfaces, chat: true }
+  if (current.legacyAutoSnapshot) {
+    return normalizeRouterFusionSettings({ ...current, enabled: true, surfaces })
+  }
   const next: RouterFusionSettings = {
     ...structuredClone(current),
     enabled: true,
+    surfaces,
     legacyAutoSnapshot: {
       capturedAt: now,
       autoRouting: autoRouting ? structuredClone(autoRouting) : null,
@@ -69,6 +75,7 @@ export function enableRouterFusion(
 export function showsLegacyAutoNotice(settings: RouterFusionSettings): boolean {
   return (
     settings.enabled &&
+    settings.surfaces.chat &&
     !settings.migrationNoticeDismissed &&
     Object.values(settings.ruleRowProvenance).includes("migrated_legacy_auto")
   )
@@ -81,9 +88,9 @@ export interface LegacyAutoRestore {
 }
 
 /**
- * One-click restore: Router + Fusion off, the migrated rule rows withdrawn, and
- * `autoRouting` back to the snapshot. The snapshot is consumed, so enabling
- * again migrates from whatever Auto looks like then.
+ * One-click restore: chat routing off, the migrated rule rows withdrawn, and
+ * `autoRouting` back to the snapshot. The snapshot is consumed, so switching
+ * chat routing on again migrates from whatever Auto looks like then.
  */
 export function restoreLegacyAuto(current: RouterFusionSettings): LegacyAutoRestore {
   const migrated = new Set(
@@ -94,7 +101,7 @@ export function restoreLegacyAuto(current: RouterFusionSettings): LegacyAutoRest
   const { legacyAutoSnapshot, ...rest } = structuredClone(current)
   const routerFusion = normalizeRouterFusionSettings({
     ...rest,
-    enabled: false,
+    surfaces: { ...current.surfaces, chat: false },
     approvedRuleRows: current.approvedRuleRows.filter((row) => !migrated.has(row)),
     ruleRowProvenance: Object.fromEntries(
       Object.entries(current.ruleRowProvenance).filter(([row]) => !migrated.has(row))

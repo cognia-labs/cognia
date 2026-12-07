@@ -11,7 +11,9 @@
  *                       it ran before. `auto` is today's behaviour, which on an
  *                       enabled surface already means a ledgered ordinary call
  *                       (`utility-ledger.ts`) that falls back on a fault (D38).
- *   surface off       → `{ kind: "skipped" }` as well (D37).
+ *   Router + Fusion off → `{ kind: "skipped" }` as well (D37). The surface
+ *                       switch governs only the surface's ordinary traffic:
+ *                       a mode chosen by name needs the master switch alone.
  *   surface tripped   → `RouterFusionUnavailableError`. Explicitly chosen fusion
  *                       work is never answered by something else (§2.1.3, D38).
  *   otherwise         → the run, through `runExplicitFusion`: an infrastructure
@@ -19,13 +21,17 @@
  *                       towards the surface breaker; a refusal is a value.
  *
  * Everything behind the gate is loaded dynamically by `load-engine.ts`, so an
- * account with `agentsWorkflows` off evaluates this module and nothing else.
+ * account with Router + Fusion off evaluates this module and nothing else.
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
 
 import { routerFusionChatRunActive } from "./chat-fusion-run"
-import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
+import {
+  breakerThresholdOf,
+  routerFusionExplicitGate,
+  type RouterFusionGateSettings,
+} from "./feature-gate"
 import { runExplicitFusion, trippedSurfaceError } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
 import type {
@@ -58,8 +64,8 @@ export function fusionActionChoiceOf(value: unknown): FusionActionChoice {
 
 /** Why a stored action choice cannot run. Each value is an i18n key of `routerFusionModes.errors`. */
 export type FusionActionIssue =
-  /** Router + Fusion (or its agents/workflows surface) is switched off. */
-  | "surfaceOff"
+  /** Router + Fusion is switched off. */
+  | "routerFusionOff"
   /** `delegate` edits files, so it needs a workspace to edit them in. */
   | "workspaceRequired"
 
@@ -78,7 +84,9 @@ export function validateFusionActionChoice(input: {
   // A tripped surface still counts as on: the breaker is a runtime pause the
   // person re-arms, and a choice made while it is open is reported at run time
   // rather than silently downgraded here.
-  if (routerFusionGate(input.settings, AGENTS_WORKFLOWS_SURFACE) === "off") return "surfaceOff"
+  if (routerFusionExplicitGate(input.settings, AGENTS_WORKFLOWS_SURFACE) === "off") {
+    return "routerFusionOff"
+  }
   if (action === "delegate" && !input.hasWorkspace) return "workspaceRequired"
   return null
 }
@@ -207,7 +215,7 @@ export type ExplicitFusionTurnOutcome =
 export async function runExplicitAgentFusionTurn(
   input: ExplicitFusionTurnInput
 ): Promise<ExplicitFusionTurnOutcome> {
-  const gate = routerFusionGate(input.settings, AGENTS_WORKFLOWS_SURFACE)
+  const gate = routerFusionExplicitGate(input.settings, AGENTS_WORKFLOWS_SURFACE)
   if (gate === "off") return { kind: "skipped" }
   if (gate === "tripped") throw trippedSurfaceError(AGENTS_WORKFLOWS_SURFACE)
   const hasFusionAncestor = input.hasFusionAncestor ?? fusionAncestorActive(input.scopeId)

@@ -54,16 +54,24 @@ function harness(initial: Record<string, unknown> = {}, extra: Record<string, un
 const toggle = () => screen.getByRole("switch", { name: "Classify Auto requests with a model" })
 
 describe("RouterFusionClassifierSection", () => {
-  it("[ACC:OFF-01] starts off, says what the classifier costs, and that it needs the master switch", () => {
+  it("[ACC:OFF-01] starts off and says what the classifier costs", () => {
     harness()
     expect(toggle()).not.toBeChecked()
     expect(screen.getByTestId("router-fusion-classifier-cost")).toHaveTextContent(
       "Costs one small call per routed turn."
     )
-    expect(
-      screen.getByText("Takes effect once Router + Fusion and the surface are on.")
-    ).toBeInTheDocument()
+    // By default the utility ledger is on, so the classifier has somewhere to answer.
+    expect(screen.queryByText(/Takes effect once/)).toBeNull()
     expect(screen.queryByTestId("router-fusion-classifier-migrated")).toBeNull()
+  })
+
+  it("says when nothing it answers for is on", () => {
+    harness({ surfaces: { utilityLedger: false } })
+    expect(
+      screen.getByText(
+        "Takes effect once chat routing, the Run API or the utility-call ledger is on."
+      )
+    ).toBeInTheDocument()
   })
 
   it("carries the difficulty judge's settings over on the first enable and says what came across", async () => {

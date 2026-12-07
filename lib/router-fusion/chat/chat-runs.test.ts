@@ -12,15 +12,12 @@ import {
   abortChatRunBeforeDispatch,
   activeChatRunId,
   answerCallReserve,
-  apiRetryErrorClass,
   beginChatRun,
   callReserveFor,
   cancelChatRun,
   finalizeChatRun,
   MAX_PREPARED_CHAT_ROUTES,
-  observeEnvelopeMessage,
   preparedChatRoute,
-  rawUsageFromAnthropic,
   recordCallAttemptResult,
   recoverStaleFusionRuns,
   rememberChatRoute,
@@ -78,15 +75,11 @@ function harness(
   return { store, deps, clock, applied, faults }
 }
 
-function route(
-  runId: string,
-  overrides: Partial<PreparedChatRoute> & { mode?: "per_call" | "envelope" } = {}
-): PreparedChatRoute {
+function route(runId: string, overrides: Partial<PreparedChatRoute> = {}): PreparedChatRoute {
   const { decision } = routeAction(
     config,
     fixtureRouteRequest({ runId, decisionId: `decision-${runId}` })
   )
-  const mode = overrides.mode ?? "per_call"
   return {
     stamp: {
       runId,
@@ -102,9 +95,8 @@ function route(
       reserveEstimateMicrousd: 50_000,
       priceKnown: true,
       acceptanceProfile: "text_basic",
-      lane: mode === "envelope" ? "claude-agent-sdk" : "ai-sdk",
     },
-    ledger: { runId, mode, transportAttempts: 2, deploymentId: "fake-baseline" },
+    ledger: { runId, transportAttempts: 2, deploymentId: "fake-baseline" },
     decision,
     config,
     sessionId: "session-1",
@@ -126,7 +118,6 @@ function reserveRequest(
     sessionId: "session-1",
     runId,
     requestId: "req-1",
-    kind: "call",
     logicalStepId: "leg:0",
     deploymentId: "fake-baseline",
     estimatedInputTokens: 10_000,
@@ -574,169 +565,8 @@ describe("chat runs", () => {
     expect(await h.store.getRun("run-1")).toBeUndefined()
   })
 
-  describe("envelope (Claude Agent SDK)", () => {
-    const assistant = (id: string, usage: Record<string, number>, model = "mock/baseline-v1") => ({
-      type: "assistant",
-      message: { id, model, usage },
-    })
-
-    it("books each message once from its last usage snapshot and reconciles the SDK totals", async () => {
-      const h = harness()
-      await started("run-1", h, { mode: "envelope" })
-      // Two snapshots of message A, then message B.
-      void observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_a", { input_tokens: 1000, output_tokens: 10 }),
-        h.deps
-      )
-      void observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_a", { input_tokens: 1000, output_tokens: 400 }),
-        h.deps
-      )
-      void observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_b", {
-          input_tokens: 2000,
-          output_tokens: 100,
-          cache_read_input_tokens: 1000,
-        }),
-        h.deps
-      )
-      // Totals exceed what the stream showed by 500 input tokens (a subagent's call).
-      await observeEnvelopeMessage(
-        "session-1",
-        {
-          type: "result",
-          usage: { input_tokens: 3500, output_tokens: 500, cache_read_input_tokens: 1000 },
-        },
-        h.deps
-      )
-      const seal = await finalizeChatRun("session-1", { status: "succeeded" }, h.deps)
-      const summary = await h.store.runSummary("run-1")
-      const steps = summary?.attempts.map((a) => a.logicalStepId).sort()
-      expect(steps).toEqual(["msg:msg_a", "msg:msg_b", "msg:reconcile-run-1-1"])
-      // 1000×$1 + 400×$2 | 2000×$1 + 100×$2 + 1000×$0 | 500×$1
-      expect(seal?.run.budget.spentMicrousd).toBe(1_800 + 2_200 + 500)
-      expect(seal?.run.budget.modelCalls).toBe(3)
-      expect((await h.store.getAccount()).activeHoldsMicrousd).toBe(0)
-    })
-
-    it("stops the SDK at the next tool once observed spend froze the run", async () => {
-      const h = harness()
-      await started("run-1", h, {
-        mode: "envelope",
-        stamp: { ...route("run-1").stamp, capMicrousd: 2_000 },
-      })
-      const check = () =>
-        answerCallReserve(
-          reserveRequest("run-1", { kind: "envelope_check", logicalStepId: "tool:1" }),
-          h.deps
-        )
-      expect((await check()).answer).toEqual({ decision: "granted" })
-      await observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_a", { input_tokens: 1500, output_tokens: 400 }),
-        h.deps
-      )
-      await observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_b", { input_tokens: 10, output_tokens: 10 }),
-        h.deps
-      )
-      expect((await check()).answer).toEqual({ decision: "refused", code: "BUDGET_FROZEN" })
-      const seal = await finalizeChatRun("session-1", { status: "failed" }, h.deps)
-      // msg_a (2,300 µ$) overran the 2,000 µ$ cap by 300; msg_b, booked at seal, is all overspend (30).
-      expect(seal?.run.budget.overspendMicrousd).toBe(330)
-    })
-
-    it("books an api_retry: an explicit 429 costs nothing, a broken transport is estimated", async () => {
-      const h = harness()
-      await started("run-1", h, { mode: "envelope" })
-      await observeEnvelopeMessage(
-        "session-1",
-        { type: "system", subtype: "api_retry", uuid: "u1", error_status: 429 },
-        h.deps
-      )
-      await observeEnvelopeMessage(
-        "session-1",
-        { type: "system", subtype: "api_retry", uuid: "u2", error_status: null },
-        h.deps
-      )
-      const seal = await finalizeChatRun("session-1", { status: "succeeded" }, h.deps)
-      expect(seal?.run.budget.spentMicrousd).toBe(50_000)
-      expect(seal?.run.costStatus).toBe("estimated")
-      const attempts = (await h.store.runSummary("run-1"))?.attempts ?? []
-      expect(attempts.map((a) => [a.logicalStepId, a.state, a.errorClass]).sort()).toEqual([
-        ["retry:u1", "FAILED", "rate_limited"],
-        ["retry:u2", "FAILED", "timeout_after_send"],
-      ])
-    })
-
-    it("attributes a message from another model to that model's deployment", async () => {
-      const h = harness()
-      await started("run-1", h, { mode: "envelope" })
-      await observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_a", { input_tokens: 10, output_tokens: 10 }, "mock/other"),
-        h.deps
-      )
-      await finalizeChatRun("session-1", { status: "succeeded" }, h.deps)
-      const attempts = (await h.store.runSummary("run-1"))?.attempts ?? []
-      expect(attempts[0]).toMatchObject({
-        deploymentId: "fake::mock/other",
-        costStatus: "estimated",
-      })
-    })
-
-    it("ignores messages of a session without an envelope run", async () => {
-      const h = harness()
-      await started("run-1", h)
-      await observeEnvelopeMessage(
-        "session-1",
-        assistant("msg_a", { input_tokens: 10, output_tokens: 10 }),
-        h.deps
-      )
-      await observeEnvelopeMessage(
-        "session-2",
-        assistant("msg_a", { input_tokens: 10, output_tokens: 10 }),
-        h.deps
-      )
-      expect((await h.store.runSummary("run-1"))?.attempts).toEqual([])
-    })
-  })
-
   describe("pure helpers", () => {
-    it("reads Anthropic usage with the TTL split when reported", () => {
-      expect(
-        rawUsageFromAnthropic({
-          input_tokens: 5,
-          output_tokens: 7,
-          cache_read_input_tokens: 3,
-          cache_creation: { ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 1 },
-        })
-      ).toEqual({
-        inputTokens: 5,
-        outputTokens: 7,
-        cacheReadTokens: 3,
-        cacheWrite5mTokens: 2,
-        cacheWrite1hTokens: 1,
-      })
-      expect(rawUsageFromAnthropic({ input_tokens: 5, cache_creation_input_tokens: 4 })).toEqual({
-        inputTokens: 5,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 4,
-      })
-      expect(rawUsageFromAnthropic(null)).toBeNull()
-    })
-
-    it("classifies api_retry statuses and sidecar error classes", () => {
-      expect(apiRetryErrorClass(529)).toBe("rate_limited")
-      expect(apiRetryErrorClass(503)).toBe("server_error")
-      expect(apiRetryErrorClass(401)).toBe("auth")
-      expect(apiRetryErrorClass(400)).toBe("invalid_request")
-      expect(apiRetryErrorClass(null)).toBe("timeout_after_send")
+    it("classifies sidecar error classes", () => {
       expect(roleCallErrorClassOf("cancelled")).toBe("cancelled")
       expect(roleCallErrorClassOf("teapot")).toBeUndefined()
       expect(roleCallErrorClassOf(undefined)).toBeUndefined()

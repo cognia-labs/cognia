@@ -68,13 +68,8 @@ beforeEach(() => {
 })
 
 describe("FusionModeChip", () => {
-  it("[ACC:OFF-02] renders nothing while Router + Fusion chat is off", () => {
-    for (const settings of [
-      null,
-      {},
-      OFF_MASTER,
-      { routerFusion: { enabled: true, surfaces: {} } },
-    ]) {
+  it("[ACC:OFF-02] renders nothing while Router + Fusion is off or the settings are not read", () => {
+    for (const settings of [null, OFF_MASTER]) {
       mockSettings = settings
       const view = renderChip(<FusionModeChip session={session} runtime={LOOP} />)
       expect(screen.queryByTestId("fusion-mode-chip")).toBeNull()
@@ -123,17 +118,35 @@ describe("FusionModeChip", () => {
     expect(labelled).toHaveTextContent("Panel")
   })
 
+  it("offers Cascade and Panel with chat routing off, where Auto is an ordinary turn", async () => {
+    const user = userEvent.setup()
+    // A fresh install: Router + Fusion on by default, chat routing off.
+    mockSettings = {}
+    useChatFusionModeStore.getState().setMode("s1", "direct")
+    renderChip(<FusionModeChip session={session} runtime={LOOP} />)
+    const chip = screen.getByTestId("fusion-mode-chip")
+    // A stored Direct pin runs as Auto here, so it reads as Auto.
+    expect(chip).toHaveAttribute("data-mode", "auto")
+    await user.click(chip)
+    const menu = await screen.findByTestId("fusion-mode-menu")
+    expect(menu).toHaveTextContent("An ordinary turn.")
+    expect(screen.queryByTestId("fusion-mode-direct")).toBeNull()
+    expect(screen.getByTestId("fusion-mode-cascade")).toBeInTheDocument()
+    expect(screen.getByTestId("fusion-mode-panel")).toBeInTheDocument()
+  })
+
   it.each([
-    [CLAUDE_CODE, "On Claude Code"],
-    [CODEX, "On Codex"],
+    [CLAUDE_CODE, "one read-only Claude Code turn", "Claude Code's own turn"],
+    [CODEX, "one read-only Codex turn", "The Codex configuration's own turn"],
   ] as const)(
     "offers Cascade and Panel on %j, with the engine's terms",
-    async (runtime, engine) => {
+    async (runtime, engine, auto) => {
       const user = userEvent.setup()
       renderChip(<FusionModeChip session={session} runtime={runtime} />)
       await user.click(screen.getByTestId("fusion-mode-chip"))
       const note = await screen.findByTestId("fusion-mode-engine-note")
-      expect(note).toHaveTextContent(`${engine}, Auto stays a direct turn.`)
+      expect(note).toHaveTextContent(engine)
+      expect(screen.getByTestId("fusion-mode-auto")).toHaveTextContent(auto)
       expect(note).toHaveTextContent("can read this workspace but not change it")
     }
   )

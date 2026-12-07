@@ -57,9 +57,22 @@ describe("buildRendererLlmClient", () => {
     mockCreateHostLlmClient.mockClear()
   })
 
-  it("[ACC:OFF-01] hands back the client it built while Router + Fusion is off", () => {
-    // The default for every user: the ledger seam is a pass-through, so a
-    // utility call is byte-for-byte the call it was before ADR-0188.
+  it("[ACC:OFF-01] hands back the client it built while the utility ledger is off", () => {
+    // Switched off, the ledger seam is a pass-through: a utility call is
+    // byte-for-byte the call it was before ADR-0188.
+    for (const routerFusion of [{ enabled: false }, { surfaces: { utilityLedger: false } }]) {
+      const built = { complete: jest.fn() }
+      mockCreateLlmClient.mockReturnValueOnce(built)
+      const client = buildRendererLlmClient({
+        session: makeSession(),
+        appSettings: makeSettings({ routerFusion }),
+        featureId: "conversation-title",
+      })
+      expect(client).toBe(built)
+    }
+  })
+
+  it("ledgers a utility call by default", () => {
     const built = { complete: jest.fn() }
     mockCreateLlmClient.mockReturnValueOnce(built)
     const client = buildRendererLlmClient({
@@ -67,7 +80,7 @@ describe("buildRendererLlmClient", () => {
       appSettings: makeSettings(),
       featureId: "conversation-title",
     })
-    expect(client).toBe(built)
+    expect(client).not.toBe(built)
   })
 
   it("wraps the client for the ledger once the utility switch is on", () => {
@@ -88,12 +101,15 @@ describe("buildRendererLlmClient", () => {
     const built = { complete: jest.fn() }
     mockCreateLlmClient.mockReturnValueOnce(built)
     // `agentsWorkflows` is off here, so this one is untouched even though the
-    // utility switch is on: a surface is opted into on its own (D36).
+    // utility switch is on: each surface has its own switch (D36).
     expect(
       buildRendererLlmClient({
         session: makeSession(),
         appSettings: makeSettings({
-          routerFusion: { enabled: true, surfaces: { utilityLedger: true } },
+          routerFusion: {
+            enabled: true,
+            surfaces: { utilityLedger: true, agentsWorkflows: false },
+          },
         }),
         featureId: "workflow-node",
         ledgerSurface: "agentsWorkflows",

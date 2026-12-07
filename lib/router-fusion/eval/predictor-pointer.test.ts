@@ -119,20 +119,21 @@ describe("RoutingPredictorTargetUnavailableError", () => {
   })
 })
 
+const EVERY_SURFACE_OFF = Object.fromEntries(
+  ROUTER_FUSION_SURFACES.map((surface) => [surface, false])
+)
+
 const OFF_SETTINGS: Array<[string, unknown]> = [
   ["unreadable settings (null)", null],
-  ["settings without a Router + Fusion block", {}],
-  ["a null Router + Fusion block", { routerFusion: null }],
   ["the master switch off", { routerFusion: { enabled: false, surfaces: { chat: true } } }],
+  ["every surface off", { routerFusion: { enabled: true, surfaces: EVERY_SURFACE_OFF } }],
   [
-    "a truthy-but-not-boolean master switch",
-    { routerFusion: { enabled: "true", surfaces: { chat: true } } },
+    "a malformed master switch and every surface off",
+    { routerFusion: { enabled: "true", surfaces: EVERY_SURFACE_OFF } },
   ],
-  ["every surface off", { routerFusion: { enabled: true, surfaces: {} } }],
-  ["no surfaces map", { routerFusion: { enabled: true, surfaces: null } }],
   [
-    "a truthy-but-not-boolean surface switch",
-    { routerFusion: { enabled: true, surfaces: { chat: 1 } } },
+    "a malformed surface switch and every other surface off",
+    { routerFusion: { enabled: true, surfaces: { ...EVERY_SURFACE_OFF, chat: 1 } } },
   ],
 ]
 
@@ -148,10 +149,20 @@ describe("readActivePredictorPointer", () => {
     }
   )
 
+  it.each([
+    ["settings without a Router + Fusion block", {}],
+    ["a null Router + Fusion block", { routerFusion: null }],
+  ])("is available by default, with %s", async (_label, settings) => {
+    useSettings(settings)
+    await expect(readActivePredictorPointer()).resolves.toEqual({ manifestSha256: null })
+  })
+
   it.each([...ROUTER_FUSION_SURFACES])(
     "is available when only the %s surface is on",
     async (surface) => {
-      useSettings({ routerFusion: { enabled: true, surfaces: { [surface]: true } } })
+      useSettings({
+        routerFusion: { enabled: true, surfaces: { ...EVERY_SURFACE_OFF, [surface]: true } },
+      })
       await expect(readActivePredictorPointer()).resolves.toEqual({ manifestSha256: null })
       expect(storeMock).toHaveBeenCalledTimes(1)
     }

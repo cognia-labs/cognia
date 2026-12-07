@@ -8,7 +8,7 @@ const ON = {
   routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } },
 } as unknown as AppSettings
 const OFF = {
-  routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } },
+  routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } },
 } as unknown as AppSettings
 
 const ANSWER = {
@@ -70,7 +70,7 @@ describe("runMemberFusionTurn", () => {
     expect(loadHost).not.toHaveBeenCalled()
   })
 
-  it("[ACC:OFF-AGENTS] answers null while the agentsWorkflows surface is off", async () => {
+  it("[ACC:OFF-AGENTS] answers null while Router + Fusion is off", async () => {
     const loadHost = jest.fn()
     expect(
       await runMemberFusionTurn(input({ settings: OFF, loadHost: loadHost as never }))

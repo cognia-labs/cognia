@@ -67,6 +67,7 @@ import { drainFusionOutbox, type OutboxAppliers } from "../db/outbox"
 import { decodeRunInput, type StoredRunInput } from "../db/run-input"
 import type { FusionRunRow } from "../db/types"
 import { RouterFusionInfrastructureError } from "../gate/faults"
+import { EXPLICIT_RUN_SURFACES } from "../gate/feature-gate"
 import {
   createHostToolRuntime,
   createRunEvidenceResolver,
@@ -961,7 +962,10 @@ export function outcomeOfSeal(
 /**
  * The live check the chat path runs before every reservation, for a run this
  * host executes: the provider is still enabled, restricted data still has its
- * grant, and the surface is still switched on.
+ * grant, and Router + Fusion is still switched on for it. A chat or Agent/
+ * workflow run here is explicit work (a Cascade, Panel or fusion action the
+ * person chose), which needs the master switch, not the surface's ordinary
+ * routing; a gateway or paired-device run needs its surface.
  */
 async function productionLiveRefusal(
   appSettings: AppSettings
@@ -972,5 +976,11 @@ async function productionLiveRefusal(
   ])
   const host = utilityRouteHost(appSettings)
   return (run, deploymentId) =>
-    liveRefusalFor(host, deploymentId, run.dataClass ?? "internal", run.surface)
+    liveRefusalFor(
+      host,
+      deploymentId,
+      run.dataClass ?? "internal",
+      run.surface,
+      EXPLICIT_RUN_SURFACES.includes(run.surface)
+    )
 }

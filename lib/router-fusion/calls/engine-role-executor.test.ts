@@ -7,8 +7,8 @@ import {
 } from "@/lib/ai/agent/execution/capture-types"
 import type { ExternalAgentResult } from "@/types/agent/external-agent"
 
-import { ANTHROPIC_NATIVE_SEMANTICS } from "../chat/chat-runs"
 import {
+  ANTHROPIC_NATIVE_SEMANTICS,
   classifyClaudeCodeFailure,
   createDispatchingRoleCallExecutor,
   createEngineRoleExecutor,

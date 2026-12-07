@@ -91,10 +91,11 @@ ADR-0268 §11 原定删除 Fusion、Council、Ensemble。2026-12-07 使用者改
 
 - 在 SCM 变更审查（`lib/scm/review/review-changeset.ts`）中，把 Panel/Cascade 作为可选审查方式，使用同一套角色映射，在变更卡片上显示结果。
 
-### R7　账本默认值
+### R7　账本默认值（已完成）
 
-- 默认打开 `utilityLedger` 和 `agentsWorkflows`，作为用量观测。
-- chat 账本跳过 Claude Code 和订阅渠道，保留重试与备用模型。
+- 默认打开 `utilityLedger` 和 `agentsWorkflows`，作为用量观测；总开关默认打开，普通聊天、网关和 companion 路由仍需手动开启。
+- 显式的 Cascade、Panel 和融合动作只需总开关（`routerFusionExplicitGate`），已开始的运行按同一道门停止和审批（`routerFusionRunGate`）。
+- chat 账本跳过 Claude Code 和订阅渠道，保留重试与备用模型；envelope 模式整条链（sidecar hook、观测调用入账、卡片上的通道行）已删除。
 
 ### R8　其余部分逐项定案
 

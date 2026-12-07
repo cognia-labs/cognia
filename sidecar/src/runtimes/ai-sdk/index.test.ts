@@ -3734,7 +3734,7 @@ for (const scenario of [
           role: i % 2 ? "assistant" : "user",
           content: `history-${i}: ${"old context ".repeat(100)}`,
         })),
-        ledger: { runId: "overflow-run", mode: "per_call" },
+        ledger: { runId: "overflow-run" },
         compaction: {
           enabled: scenario !== "disabled",
           trigger: scenario === "manual" ? "manual" : "token-based",
