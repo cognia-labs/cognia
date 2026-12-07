@@ -6,8 +6,8 @@
  * Replaces `AgentModeSelector` on the composer row. Two reasons, both defects
  * rather than preferences:
  *
- * 1. **It was session-blind.** It wrote `setModeId`, which is the *app default*
- *    composition. `compositionForSession` prefers the per-session entry, so once
+ * 1. **It was session-blind.** It wrote the *app default*
+ *    composition. The session's own composition wins over it, so once
  *    the settings sheet had written one, this chip silently stopped affecting
  *    the conversation it sits under while still rendering as the active mode.
  *
@@ -64,7 +64,8 @@ import { COMPOSER_TOOLBAR_CHIP } from "@/lib/chat/composer-skin"
 import { CompositionPicker } from "./composition-picker"
 import { usePresetCatalog } from "@/hooks/agent/use-preset-catalog"
 import { useCodeHostCapability } from "@/hooks/agent/use-code-host-capability"
-import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { useAgentRuntimeStore, useCompositionForSession } from "@/stores/agent/agent-runtime-store"
+import { chooseSessionComposition } from "@/lib/agent/session-runtime-choice"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { resolveComposition } from "@/lib/agent/composition/resolve-composition"
 import { presetDisplayName } from "@/lib/agent/composition/preset-label"
@@ -113,12 +114,7 @@ export function CompositionChip({
 
   // Subscribed, not read via getState(): the settings sheet writes the same
   // entry, and the chip has to follow it or the two disagree again.
-  const selection = useAgentRuntimeStore((s) =>
-    sessionId && Object.hasOwn(s.sessionCompositions, sessionId)
-      ? s.sessionCompositions[sessionId]
-      : s.defaultComposition
-  )
-  const setSessionComposition = useAgentRuntimeStore((s) => s.setSessionComposition)
+  const selection = useCompositionForSession(sessionId)
   const setDefaultComposition = useAgentRuntimeStore((s) => s.setDefaultComposition)
 
   const executor = useChatExecutor(sessionId)
@@ -159,8 +155,10 @@ export function CompositionChip({
   const overrideCount = AXES.filter((axis) => selection[axis] !== undefined).length
 
   function commit(next: typeof selection): void {
-    if (sessionId) setSessionComposition(sessionId, next)
-    else setDefaultComposition(next)
+    if (!sessionId) return setDefaultComposition(next)
+    void chooseSessionComposition(sessionId, next).catch((error: unknown) =>
+      console.warn("saving the conversation's mode failed", error)
+    )
   }
 
   // The same quiet chip as the rest of the composer row — literally the same

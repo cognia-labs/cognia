@@ -224,4 +224,11 @@ ai-sdk loop 的默认工具集约 13 个：`read`、`write`、`edit`、`bash`（
 
 ## 实施记录
 
-尚未落地。P0–P6 各阶段见计划。
+各阶段按计划推进（`docs/plans/2026-12-06-coding-daily-driver.md`）。
+
+- **P0，度量**（76038aa525）。启动、切换线程和发送的各段都有计时（`boot:*`、`app:composer-ready`、`chat:dispatch:*`），`scripts/bench/coding-replay` 可以在应用里或引擎自己的 CLI 里回放十个 dev 提交。回放尚未运行：每次都要使用者确认端点和模型。
+- **P1，权限 lattice**（248fc2a99c）。`@cognia/agent-contracts/permission-lattice` 用一个顺序（`plan < dontAsk < default < acceptEdits < auto < bypassPermissions`）取代四张排序表。外部代理的主线程也收到会话的模式，在受限工作区只读运行，`gh` 写操作走外发授权的同一个关口（§7）。
+- **P1，`engineSession`**（0b98b69326）。会话行上的一个指针取代七个引擎会话字段，账号同步把它留在本机（§9）。
+- **P1，显式引擎**（§1、§9）。`AgentRuntimeRef` 写明内置引擎（`claude-agent-sdk` 或 `ai-sdk`），选择器每个引擎一行。provider 不再决定走哪条轨：`runtimeFromLegacy` 已删除，发送路径把线程的引擎交给 `resolveSendOptions`，路由回退也保持引擎不变，跳过 Claude Code 没有新 gateway 租约就到不了的候选。Claude Code 使用 Anthropic 以外的 provider 时一律走 gateway 路由 ticket，所以按 deployment 的 `experimentalAgentSdk` 开关、它的设置卡片和 `experimentalAnthropicDeploymentAgentSdk` 都已删除。没有线程的入口（bot、工作流节点、定时任务、CLI 后端）使用 `defaultEngineForProvider`。
+  - 轨道和组合存在会话行上（`ChatSession.runtimeRef`、`composition`），统一经 `lib/agent/session-runtime-choice.ts` 写入；运行时 store 只留缓存和本机默认值。新线程沿用所在工作区上次的选择，其次是本机的选择，再其次是首次运行检测（优先已登录的 Claude Code）。
+  - 配对客户端选的引擎或模式通过 HostState 意图 `session.runtime` 写到 Host 的会话行。本机代理或 Host 配置指向的是做选择那台设备上的进程，所以表同步把它留在那台设备上（`lib/sync/handlers/sessions.ts` 的 `deviceLane`），账号同步也把这两个字段留在本机。

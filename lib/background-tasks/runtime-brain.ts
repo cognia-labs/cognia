@@ -25,7 +25,7 @@ export async function start(): Promise<() => void> {
     { getSession },
     { listWorkSubmissions },
     { getDb },
-    { runtimeRefForSession },
+    { sessionRuntimeRef },
   ] = await Promise.all([
     import("./result-delivery"),
     import("./host-delivery-lane"),
@@ -38,7 +38,7 @@ export async function start(): Promise<() => void> {
     import("@/lib/db/sessions"),
     import("@/lib/db/work-submissions"),
     import("@/lib/db/schema"),
-    import("@/stores/agent/agent-runtime-store"),
+    import("@/lib/agent/session-runtime-choice"),
   ])
 
   const hasOpenTurn = async (sessionId: string) =>
@@ -53,7 +53,7 @@ export async function start(): Promise<() => void> {
   const unregisterLane = delivery.registerBackgroundDeliveryLane(
     createHostDeliveryLane({
       getSession,
-      isBuiltinRuntime: (sessionId) => runtimeRefForSession(sessionId).kind === "builtin",
+      isBuiltinRuntime: (session) => sessionRuntimeRef(session).kind === "builtin",
       hasOpenTurn,
       databaseName: () => getDb().name,
       send: (text, sessionId, deliveryId, personalRunIds) =>

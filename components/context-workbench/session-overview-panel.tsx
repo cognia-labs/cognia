@@ -116,11 +116,7 @@ export function SessionOverviewPanel({
           {session.kind !== "workflow-editor" ? (
             <div className="flex flex-wrap items-center gap-2" aria-label={t("execution")}>
               <CompositionChip sessionId={session.id} disabled={busy} />
-              <AgentRuntimeSelector
-                sessionId={session.id}
-                providerId={session.providerOverride}
-                disabled={busy}
-              />
+              <AgentRuntimeSelector sessionId={session.id} disabled={busy} />
             </div>
           ) : null}
           <SessionEnvironmentChip executionContext={session.executionContext} onManage={manage} />

@@ -29,8 +29,8 @@ const i18n = {
     },
   },
   agentRuntime: {
-    engineAiSdk: "AI SDK, running {provider}",
-    engineClaudeAgentSdk: "Anthropic Agent SDK, in the bundled sidecar",
+    engineAiSdk: "Cognia's own agent loop, with any model",
+    engineClaudeAgentSdk: "Claude Code's own agent, in the bundled sidecar",
   },
   chat: {
     composer: {
@@ -81,11 +81,11 @@ const teammateAlice: MentionTarget = {
 }
 
 const BUILTIN: AgentRuntimeDescriptor = {
-  ref: { kind: "builtin" },
-  key: "builtin",
+  ref: { kind: "builtin", engine: "claude-agent-sdk" },
+  key: "builtin:claude-agent-sdk",
   group: "builtin",
-  descriptionKey: "engineAiSdk",
-  descriptionValues: { provider: "deepseek" },
+  nameKey: "claudeCode",
+  descriptionKey: "engineClaudeAgentSdk",
 }
 
 function renderRow(
@@ -118,10 +118,10 @@ describe("AgentMentionRow", () => {
 
   it("names the engine that will really answer an @claude turn", () => {
     renderRow(virtualClaude, {
-      lane: { ok: true, runtimeRef: { kind: "builtin" } },
+      lane: { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
       descriptor: BUILTIN,
     })
-    expect(screen.getByText("AI SDK, running deepseek")).toBeInTheDocument()
+    expect(screen.getByText("Claude Code's own agent, in the bundled sidecar")).toBeInTheDocument()
   })
 
   it("names the configured agent that will answer an @codex turn", () => {

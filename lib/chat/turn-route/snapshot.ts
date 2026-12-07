@@ -26,7 +26,7 @@ import { getSession } from "@/lib/db/sessions"
 import { catalogInputFromState } from "@/hooks/agent/use-agent-runtime-catalog"
 import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { whenAgentTeamDexieBridgeHydrated } from "@/stores/squads/agent-team-store/dexie-bridge"
-import { runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -164,7 +164,7 @@ export interface RouteContextSnapshot extends RouteResolutionContext {
  */
 export async function snapshotRouteContext(
   sessionId: string | null | undefined,
-  options: { providerId?: string; session?: ChatSession | null } = {}
+  options: { session?: ChatSession | null } = {}
 ): Promise<RouteContextSnapshot> {
   const [session, hostConfigs] = await Promise.all([
     options.session !== undefined
@@ -182,12 +182,11 @@ export async function snapshotRouteContext(
     targets: routeTargetsFromStores(session),
     runtimes: listAgentRuntimes(
       catalogInputFromState({
-        providerId: options.providerId ?? session?.providerOverride,
         external,
         hostConfigs,
       })
     ),
-    currentRef: runtimeRefForSession(sessionId ?? undefined),
+    currentRef: sessionRuntimeRef(session),
     teams,
     teammates,
   }

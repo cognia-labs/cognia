@@ -17,7 +17,7 @@ import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
-import { runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { getSession } from "@/lib/db/sessions"
 import { resolveCharacterById } from "@/lib/db/characters"
@@ -29,9 +29,9 @@ import {
   recordResolvedPermissionCeiling,
 } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
-  runtimeRefForSession: jest.fn(() => ({ kind: "builtin" })),
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  ...jest.requireActual("@/lib/agent/session-runtime-choice"),
+  sessionRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
 }))
 const mockGetExternalAgent = jest.fn()
 const mockResolveExternalSession = jest.fn()
@@ -92,7 +92,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   __clearAllDispatchContextsForTesting()
   jest.mocked(getSession).mockResolvedValue(parent)
-  jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "builtin" })
+  jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "builtin", engine: "claude-agent-sdk" })
   mockGetExternalAgent.mockReturnValue(undefined)
   mockResolveExternalSession.mockReturnValue(null)
   mockGetExternalSession.mockReturnValue(undefined)
@@ -224,7 +224,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("falls back from an unattested external parent to the default builtin persona and app model", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp" },
       capabilities: { permissionModes: ["default"] },
@@ -246,7 +246,10 @@ describe("session-bound aside capability grants", () => {
       } as AppSettings,
     })
     expect(opts.model).toBe("claude-sonnet-4-5")
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(opts.systemPrompt ?? "").not.toContain("Persona")
     expect(opts.permissionMode).toBe("plan")
     expect(opts.claudeAgentSdk?.tools).toContain("Read")
@@ -255,7 +258,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("retains personal OAuth after the actual external-parent permission Aside fallback", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp" },
       capabilities: { permissionModes: ["default"] },
@@ -277,7 +280,10 @@ describe("session-bound aside capability grants", () => {
       personalCredentialContext: { localAuthorization: LOCAL_PERSON_RUN, externalEngine: true },
       agentMode: null,
     })
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(buildRunMcpServerMap).toHaveBeenCalledWith(
       expect.any(Array),
       expect.objectContaining({
@@ -288,7 +294,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("keeps a plan-attested external parent without imposing builtin tool names", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "claude-code" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "claude-code" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp" },
       capabilities: { permissionModes: ["plan", "default", "acceptEdits"] },
@@ -309,7 +315,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("returns an unlocked unattested aside to the same external model at the parent's permission", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp", defaultPermissionMode: "acceptEdits" },
       capabilities: { permissionModes: ["default", "acceptEdits"] },
@@ -329,7 +335,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("falls back before dispatch when a caller grant requires plan on an unlocked unattested agent", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp" },
       capabilities: { permissionModes: ["default"] },
@@ -351,14 +357,17 @@ describe("session-bound aside capability grants", () => {
       } as AppSettings,
     })
     expect(opts.model).toBe("claude-sonnet-4-5")
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(opts.permissionMode).toBe("plan")
     expect(opts.claudeAgentSdk?.tools).toContain("Read")
   })
 
   it("normalizes non-direct aside orchestration to the builtin app model", async () => {
     jest.mocked(getSession).mockResolvedValue({ ...parent, squadId: "squad" })
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
     const opts = await resolveSendOptions({
       session: aside({
         asideWriteAccess: true,
@@ -380,7 +389,10 @@ describe("session-bound aside capability grants", () => {
       } as AppSettings,
     })
     expect(opts.model).toBe("claude-sonnet-4-5")
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(opts.routerFusionRun).toBeUndefined()
     expect(opts.routerFusion).toBeUndefined()
     expect(opts.execution?.runtimeAdapter).not.toBe("external")
@@ -496,11 +508,14 @@ describe("session-bound aside capability grants", () => {
       recordResolvedPermissionCeiling(parent.id, {
         mcpServers: [{ name: "ReadServer" }, { name: "WriteServer" }],
       })
-      jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "pi" })
+      jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "pi" })
       mockGetExternalAgent.mockReturnValue({ config: { protocol: "acp" } })
       try {
         const opts = await resolve(aside({ asideWriteAccess: true, toolFilter: { mode: "all" } }))
-        expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+        expect(resolvedSessionAsideRuntime(opts)).toEqual({
+          kind: "builtin",
+          engine: "claude-agent-sdk",
+        })
         expect(opts.mcpServers).toEqual({ ReadServer: { command: "read-server" } })
         expect(opts.settingSources).toEqual([])
         expect(listEnabledMcpServers).toHaveBeenCalledWith({ projectId: "parent-workspace" })
@@ -511,7 +526,7 @@ describe("session-bound aside capability grants", () => {
   )
 
   it("caps the parent's UI authority by the external process configured mode", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "claude-code" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "claude-code" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp", defaultPermissionMode: "plan" },
       capabilities: { permissionModes: ["plan"] },
@@ -527,7 +542,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("uses the parent's retained external mode when its process has no configured mode", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "claude-code" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "claude-code" })
     mockGetExternalAgent.mockReturnValue({ config: { protocol: "acp" } })
     mockResolveExternalSession.mockReturnValue("parent-native-session")
     mockGetExternalSession.mockReturnValue({ permissionMode: "plan" })
@@ -571,7 +586,7 @@ describe("session-bound aside capability grants", () => {
   })
 
   it("preserves an inherited MCP ceiling after builtin fallback", async () => {
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "agent" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "agent" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp", defaultPermissionMode: "acceptEdits" },
     })
@@ -580,7 +595,10 @@ describe("session-bound aside capability grants", () => {
       .mocked(buildMcpServerMapResolved)
       .mockResolvedValue({ writeServer: { command: "tool-server" } })
     const opts = await resolve(aside({ asideWriteAccess: true }))
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(opts.mcpServers).toEqual({})
     expect(opts.settingSources).toEqual([])
   })
@@ -606,14 +624,17 @@ describe("session-bound aside capability grants", () => {
       sandboxEnabled: true,
       sandboxPolicy: policy,
     })
-    jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "agent" })
+    jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "agent" })
     mockGetExternalAgent.mockReturnValue({
       config: { protocol: "acp", defaultPermissionMode: "acceptEdits" },
       capabilities: { permissionModes: ["default"] },
     })
     const bind = jest.spyOn(sandboxSessionRuntime, "bindSession")
     const opts = await resolve(aside({ characterId: "parent-character" }))
-    expect(resolvedSessionAsideRuntime(opts)).toEqual({ kind: "builtin" })
+    expect(resolvedSessionAsideRuntime(opts)).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ sandboxEnabled: true, policy }))
   })
 

@@ -24,10 +24,16 @@ jest.mock("next-intl", () => ({
     params ? `${key}:${JSON.stringify(params)}` : key,
 }))
 
+const chooseSessionCompositionMock = jest.fn(async (_id: string, _selection: unknown) => {})
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  chooseSessionComposition: (id: string, selection: unknown) =>
+    chooseSessionCompositionMock(id, selection),
+  compositionFromModeId: (modeId: string) => ({ presetId: modeId }),
+}))
+
 import { act, renderHook } from "@testing-library/react"
 import { useApplyPreset } from "./use-apply-preset"
 import { useChatStore } from "@/stores/chat/chat-store"
-import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 
 const mkPreset = (over: Partial<SystemPromptPreset> = {}): SystemPromptPreset =>
   ({
@@ -49,7 +55,7 @@ beforeEach(() => {
   toastError.mockClear()
   useChatStore.getState().setEphemeralSkillIds([])
   useChatStore.getState().setPermissionMode(null)
-  useAgentRuntimeStore.setState({ defaultComposition: { presetId: "standard" } })
+  chooseSessionCompositionMock.mockClear()
 })
 
 describe("useApplyPreset", () => {
@@ -89,7 +95,8 @@ describe("useApplyPreset", () => {
       )
     })
     expect(useChatStore.getState().ephemeralSkillIds.sort()).toEqual(["existing", "s_a"])
-    expect(useAgentRuntimeStore.getState().defaultComposition.presetId).toBe("research")
+    // The conversation's own composition, not the device default.
+    expect(chooseSessionCompositionMock).toHaveBeenCalledWith("s1", { presetId: "research" })
   })
 
   it("guards a null session: toasts an error and applies nothing", async () => {

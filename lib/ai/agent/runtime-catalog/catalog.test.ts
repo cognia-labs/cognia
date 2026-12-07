@@ -1,4 +1,4 @@
-import { deriveBuiltinAdapter, listAgentRuntimes } from "./catalog"
+import { builtinEngineLabelKeys, listAgentRuntimes } from "./catalog"
 import type { ExternalAgentConfig } from "@/types/agent/external-agent"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 
@@ -39,42 +39,44 @@ function hostRecord(overrides: Partial<ExternalAgentConfigRecord> = {}): Externa
 
 const base = { externalAgents: [], runtimeSupportsExternalAgents: true }
 
-describe("deriveBuiltinAdapter", () => {
-  it("answers the Anthropic SDK for anthropic and for an unset provider", () => {
-    expect(deriveBuiltinAdapter("anthropic")).toBe("claude-agent-sdk")
-    expect(deriveBuiltinAdapter(undefined)).toBe("claude-agent-sdk")
-  })
-
-  it("answers the AI SDK for every other provider", () => {
-    expect(deriveBuiltinAdapter("deepseek")).toBe("ai-sdk")
-    expect(deriveBuiltinAdapter("openai")).toBe("ai-sdk")
-  })
-})
-
 describe("listAgentRuntimes", () => {
-  it("always offers the builtin lane first", () => {
+  it("offers each builtin engine as its own row, Claude Code first", () => {
     const rows = listAgentRuntimes(base)
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ key: "builtin", group: "builtin", nameKey: "cogniaAgent" })
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      ref: { kind: "builtin", engine: "claude-agent-sdk" },
+      key: "builtin:claude-agent-sdk",
+      group: "builtin",
+      nameKey: "claudeCode",
+      descriptionKey: "engineClaudeAgentSdk",
+    })
+    expect(rows[1]).toMatchObject({
+      ref: { kind: "builtin", engine: "ai-sdk" },
+      key: "builtin:ai-sdk",
+      group: "builtin",
+      nameKey: "cogniaAgent",
+      descriptionKey: "engineAiSdk",
+    })
   })
 
-  it("names the engine that will really run the turn", () => {
-    expect(listAgentRuntimes({ ...base, providerId: "anthropic" })[0]).toMatchObject({
+  it("names each engine from one table", () => {
+    expect(builtinEngineLabelKeys("claude-agent-sdk")).toEqual({
+      nameKey: "claudeCode",
       descriptionKey: "engineClaudeAgentSdk",
-      derivedAdapter: "claude-agent-sdk",
     })
-    // The regression this catalog exists for: the row used to claim the
-    // Anthropic SDK sidecar on every provider.
-    expect(listAgentRuntimes({ ...base, providerId: "deepseek" })[0]).toMatchObject({
+    expect(builtinEngineLabelKeys("ai-sdk")).toEqual({
+      nameKey: "cogniaAgent",
       descriptionKey: "engineAiSdk",
-      descriptionValues: { provider: "deepseek" },
-      derivedAdapter: "ai-sdk",
     })
   })
 
   it("offers configured agents without a global availability gate", () => {
     const rows = listAgentRuntimes({ ...base, externalAgents: [agent()] })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "external:a1"])
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:a1",
+    ])
   })
 
   it("sorts external rows by name and carries the protocol badge", () => {
@@ -82,8 +84,13 @@ describe("listAgentRuntimes", () => {
       ...base,
       externalAgents: [agent({ id: "a2", name: "Zed" }), agent({ id: "a1", name: "Codex" })],
     })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "external:a1", "external:a2"])
-    expect(rows[1].protocolLabel).toBe("ACP")
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:a1",
+      "external:a2",
+    ])
+    expect(rows[2].protocolLabel).toBe("ACP")
   })
 
   it("blocks a disabled agent and suppresses its warning", () => {
@@ -93,8 +100,8 @@ describe("listAgentRuntimes", () => {
       externalAgents: [agent({ enabled: false })],
       describeWarning,
     })
-    expect(rows[1].blockedReason).toBeTruthy()
-    expect(rows[1].warning).toBeUndefined()
+    expect(rows[2].blockedReason).toBeTruthy()
+    expect(rows[2].warning).toBeUndefined()
     expect(describeWarning).not.toHaveBeenCalled()
   })
 
@@ -104,8 +111,8 @@ describe("listAgentRuntimes", () => {
       externalAgents: [agent()],
       describeWarning: () => "needs sign-in",
     })
-    expect(rows[1].blockedReason).toBeUndefined()
-    expect(rows[1].warning).toBe("needs sign-in")
+    expect(rows[2].blockedReason).toBeUndefined()
+    expect(rows[2].warning).toBe("needs sign-in")
   })
 
   it("carries the plane's reason and its transient marker onto the row", () => {
@@ -119,8 +126,8 @@ describe("listAgentRuntimes", () => {
       externalAgents: [agent()],
       runtimeSupportsExternalAgents: { ok: false, reason: "manifest-missing" },
     })
-    expect(rows[1].blockedReason).toMatch(/has not finished/i)
-    expect(rows[1].blockTransient).toBe(true)
+    expect(rows[2].blockedReason).toMatch(/has not finished/i)
+    expect(rows[2].blockTransient).toBe(true)
 
     // Every reach failure is environment scoped, so the marker rides all of
     // them: the row still refuses, but the selection behind it is not rewritten.
@@ -129,8 +136,8 @@ describe("listAgentRuntimes", () => {
       externalAgents: [agent()],
       runtimeSupportsExternalAgents: { ok: false, reason: "not-granted" },
     })
-    expect(notGranted[1].blockedReason).toMatch(/agent control/i)
-    expect(notGranted[1].blockTransient).toBe(true)
+    expect(notGranted[2].blockedReason).toMatch(/agent control/i)
+    expect(notGranted[2].blockTransient).toBe(true)
   })
 
   it("runs an agent through a paired host that can start the process", () => {
@@ -139,7 +146,7 @@ describe("listAgentRuntimes", () => {
       externalAgents: [agent()],
       runtimeSupportsExternalAgents: { ok: true, via: "remote" },
     })
-    expect(rows[1].blockedReason).toBeUndefined()
+    expect(rows[2].blockedReason).toBeUndefined()
   })
 
   it("folds a copy of the same agent into one row instead of listing it twice", () => {
@@ -165,8 +172,12 @@ describe("listAgentRuntimes", () => {
       ],
       runtimeSupportsExternalAgents: { ok: true, via: "remote" },
     })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "host:eac_1"])
-    expect(rows[1]).toMatchObject({
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "host:eac_1",
+    ])
+    expect(rows[2]).toMatchObject({
       placement: "both",
       name: "Pi (native RPC)",
       group: "host",
@@ -194,8 +205,12 @@ describe("listAgentRuntimes", () => {
       ],
       runtimeSupportsExternalAgents: { ok: true, via: "local" },
     })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "external:local_pi"])
-    expect(rows[1]).toMatchObject({
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:local_pi",
+    ])
+    expect(rows[2]).toMatchObject({
       placement: "both",
       group: "external",
       alternateRef: { kind: "host", configId: "eac_1" },
@@ -224,8 +239,8 @@ describe("listAgentRuntimes", () => {
       ],
       runtimeSupportsExternalAgents: { ok: false, reason: "not-granted" },
     })
-    expect(rows[1]).toMatchObject({ placement: "both", group: "host" })
-    expect(rows[1].blockedReason).toBeUndefined()
+    expect(rows[2]).toMatchObject({ placement: "both", group: "host" })
+    expect(rows[2].blockedReason).toBeUndefined()
   })
 
   it("leaves unrelated agents on both sides alone", () => {
@@ -247,9 +262,14 @@ describe("listAgentRuntimes", () => {
       ],
       runtimeSupportsExternalAgents: { ok: true, via: "remote" },
     })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "external:local_codex", "host:eac_1"])
-    expect(rows[1].placement).toBeUndefined()
-    expect(rows[2].placement).toBe("host")
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:local_codex",
+      "host:eac_1",
+    ])
+    expect(rows[2].placement).toBeUndefined()
+    expect(rows[3].placement).toBe("host")
   })
 
   it("names the preset each external row was created from", () => {
@@ -284,7 +304,7 @@ describe("listAgentRuntimes", () => {
       ...base,
       hostConfigs: [hostRecord({ config: hostConfig })],
     })
-    expect(hostOnly[1].presetId).toBe("codex-app-server")
+    expect(hostOnly[2].presetId).toBe("codex-app-server")
 
     const merged = listAgentRuntimes({
       ...base,
@@ -293,7 +313,7 @@ describe("listAgentRuntimes", () => {
       hostConfigs: [hostRecord({ config: hostConfig })],
       runtimeSupportsExternalAgents: { ok: true, via: "remote" },
     })
-    expect(merged[1]).toMatchObject({ placement: "both", presetId: "codex-app-server" })
+    expect(merged[2]).toMatchObject({ placement: "both", presetId: "codex-app-server" })
   })
 
   it("keeps host rows in their own group and only when ready and enabled", () => {
@@ -305,8 +325,12 @@ describe("listAgentRuntimes", () => {
         hostRecord({ configId: "eac_3", lifecycleStatus: "draft" as never }),
       ],
     })
-    expect(rows.map((row) => row.key)).toEqual(["builtin", "host:eac_1"])
-    expect(rows[1]).toMatchObject({
+    expect(rows.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "host:eac_1",
+    ])
+    expect(rows[2]).toMatchObject({
       group: "host",
       name: "Pi on the box",
       protocolLabel: "PI-RPC",

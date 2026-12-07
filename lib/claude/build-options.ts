@@ -71,16 +71,24 @@ import {
   recordResolvedPermissionCeiling,
 } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 import { getSession } from "@/lib/db/sessions"
-import { compositionForSession, runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import {
+  fallbackBuiltinRuntimeRef,
+  sessionComposition,
+  sessionRuntimeRef,
+} from "@/lib/agent/session-runtime-choice"
 import { resolveSessionAsideRuntimeWithAgent } from "@/lib/context-workbench/session-aside-runtime"
-import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  claudeCodeServesNatively,
+  defaultEngineForProvider,
+  type AgentRuntimeRef,
+  type BuiltinEngine,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import { adaptPermissionMode } from "@/lib/ai/agent/external/policy/permission-modes"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import {
   DISPATCH_AGENT_TOOL_NAME,
   TASK_TOOL_NAME,
 } from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
-import { runtimeFromLegacy } from "@/lib/ai/agent/execution/legacy-mapping"
 // Router + Fusion (ADR-0188 D37): only the zero-cost gate is imported here;
 // everything behind it is loaded dynamically once the chat switch is on.
 import { recordFusionFault } from "@/lib/router-fusion/gate/breaker"
@@ -171,7 +179,10 @@ import {
   sidecarStorage,
   withoutPendingFork,
 } from "@/lib/chat/engine-session"
-import type { AgentExecutionIdentity } from "@cognia/agent-config-types/agent-execution"
+import type {
+  AgentExecutionIdentity,
+  AgentRuntimeAdapterId,
+} from "@cognia/agent-config-types/agent-execution"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 import type { Project } from "@/types"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
@@ -844,11 +855,9 @@ export interface BuildOptionsContext {
    * Pre-resolved composition selection (ADR-0117 axes).
    *
    * Set by the connector runtime so an IM turn composes from its own Dexie
-   * config stack. Without it `resolveTurnComposition` falls through to
-   * `compositionForSession()`, which reads the localStorage-backed zustand
-   * store — meaning every IM turn silently inherited whatever the desktop user
-   * last picked in the composer chip. Direct chat leaves this undefined and
-   * keeps that store read, which is correct there.
+   * config stack. Without it the turn composes from the session row's own
+   * choice (`ChatSession.composition`), falling back to the device default
+   * for a row without one. Direct chat leaves this undefined.
    */
   compositionSelection?: AgentCompositionSelectionV1
   /**
@@ -930,11 +939,16 @@ export interface BuildOptionsContext {
    * Without it the frozen execution spec described every turn as a sidecar
    * runtime, including the ones dispatched to Codex or Claude Code, so the
    * agent trace and the execution fingerprint both named a runtime that was
-   * not running. `runtimeFromLegacy` only distinguishes "claude" from anything
-   * else, but the id is carried rather than a flag so the decision trace says
-   * WHICH agent.
+   * not running. The id is carried rather than a flag so the decision trace
+   * says WHICH agent.
    */
   externalRuntimeId?: string
+  /**
+   * The sidecar engine the turn's thread chose (ADR-0268 §9): Claude Code or
+   * the Cognia loop, whatever the model's provider. Absent on an external lane
+   * and on a turn no thread chose for, which takes `defaultEngineForProvider`.
+   */
+  engine?: BuiltinEngine
   /** Frozen logical turn id shared by every attempt and plugin tool call. */
   turnId?: string
   /** Final per-run identity supplied by durable execution owners before minting. */
@@ -1131,7 +1145,7 @@ async function listDispatchAgentAvailable(
 async function resolveDispatchAgentGate(
   ctx: BuildOptionsContext,
   permissionMode?: string,
-  runtimeAdapter?: ReturnType<typeof runtimeFromLegacy>
+  runtimeAdapter?: AgentRuntimeAdapterId
 ): Promise<
   | {
       enabled: boolean
@@ -1257,7 +1271,10 @@ export async function resolveSessionAsideParentPermission(
   const parentCharacter = parent.characterId
     ? await resolveCharacterById(parent.characterId)
     : undefined
-  const parentMode = resolveTurnAgentMode({ sessionId: parent.id })
+  const parentMode = resolveTurnAgentMode({
+    sessionId: parent.id,
+    selection: sessionComposition(parent),
+  })
   const parentIsReadOnlyAside =
     parent.kind === "resource-workbench" &&
     parent.surfaceBinding?.kind === "session" &&
@@ -1308,7 +1325,7 @@ export async function resolveSessionAsideParentPermission(
   let permissionMode = capPermissionModeByGrant(requested, {
     permissionMode: ceiling?.permissionMode,
   })
-  const parentRuntime = runtimeRefForSession(parent.id)
+  const parentRuntime = sessionRuntimeRef(parent)
   if (parentRuntime.kind === "external") {
     const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
     const manager = getExternalAgentManager()
@@ -1349,7 +1366,7 @@ export async function resolveSessionAsideReadOnly(
   const mode = resolveTurnAgentMode({
     explicitMode: overrides.agentMode,
     sessionId: session.id,
-    selection: overrides.compositionSelection,
+    selection: overrides.compositionSelection ?? sessionComposition(session),
   })
   // A module's contributed permission cap binds the aside's authority too.
   const { collectContributedGrants } =
@@ -1571,7 +1588,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const asideParentPermission = asideBinding
     ? await resolveSessionAsideParentPermission(asideParent, ctx.appSettings)
     : undefined
-  const asideParentComposition = asideBinding ? compositionForSession(asideParent?.id) : undefined
+  const asideParentComposition = asideParent ? sessionComposition(asideParent) : undefined
   const requiresReadOnlyAside =
     asideBinding && ctx.session
       ? await resolveSessionAsideReadOnly(ctx.session, asideParentPermission, ctx.appSettings, ctx)
@@ -1583,8 +1600,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             ? { ...ctx.session, asideWriteAccess: false }
             : ctx.session,
           parentRuntimeRef: asideParent
-            ? runtimeRefForSession(asideParent.id)
-            : { kind: "builtin" },
+            ? sessionRuntimeRef(asideParent)
+            : fallbackBuiltinRuntimeRef(),
+          builtinFallback: fallbackBuiltinRuntimeRef(),
           parentPermission: asideParentPermission,
           forceBuiltin: Boolean(
             asideParent?.teamId ||
@@ -1625,7 +1643,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             ? asideRuntime.runtimeRef.configId
             : undefined,
       compositionSelection: {
-        ...(ctx.compositionSelection ?? compositionForSession(ctx.session.id)),
+        ...(ctx.compositionSelection ?? sessionComposition(ctx.session)),
         orchestration: "direct",
         orchestrationRef: undefined,
       },
@@ -1885,8 +1903,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     explicitMode: ctx.agentMode,
     sessionId: session?.id,
     // A caller-owned selection (the connector's own config stack, a bot's
-    // projected composition) beats the desktop store's per-session entry.
-    selection: ctx.compositionSelection,
+    // projected composition) beats the session row's own choice.
+    selection: ctx.compositionSelection ?? sessionComposition(session),
   })
   const activeMode = turnMode.mode
   const activePreset = turnMode.preset
@@ -2492,19 +2510,17 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
-  const customSdkProvider = appSettings?.customProviders?.find(
-    (provider) => provider.id === providerId && provider.experimentalAgentSdk === true
-  )
-  const experimentalSdk = Boolean(customSdkProvider && !ctx.externalRuntimeId)
-  if (experimentalSdk && customSdkProvider?.apiProtocol !== "anthropic") {
-    throw new Error("Claude Agent SDK requires an Anthropic protocol deployment")
-  }
-  const turnRuntime = experimentalSdk
-    ? "claude-agent-sdk"
-    : runtimeFromLegacy({
-        provider: providerId,
-        ...(ctx.externalRuntimeId ? { teammateRuntime: ctx.externalRuntimeId } : {}),
-      })
+  // The engine is the thread's choice; the model's provider never moves a turn
+  // between Claude Code and the Cognia loop (ADR-0268 §9).
+  const turnEngine: BuiltinEngine | undefined = ctx.externalRuntimeId
+    ? undefined
+    : (ctx.engine ?? defaultEngineForProvider(providerId))
+  const turnRuntime: AgentRuntimeAdapterId = turnEngine ?? "external"
+  // Claude Code reaches a provider it does not talk to directly through the
+  // local gateway, which speaks Anthropic to it and the provider's own
+  // protocol upstream.
+  const sdkThroughGateway =
+    turnEngine === "claude-agent-sdk" && !claudeCodeServesNatively(providerId)
 
   const providerAccountId = resolveAccountId(
     providerId,
@@ -2525,10 +2541,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       // An external-runtime turn authenticates inside the agent process, so a
       // missing subscription account must not refuse it. The lane is known
       // here and only here: the send path picks it several hundred lines
-      // later, by which point this resolver has already thrown.
+      // later, by which point this resolver has already thrown. A Claude Code
+      // turn through the gateway carries no provider credential of its own:
+      // the gateway holds it, and the ticket is all the process sees.
       ctx.externalRuntimeId
         ? resolveAccountEnvForExternalRuntime(providerId, providerAccountId)
-        : resolveAccountEnv(providerId, providerAccountId),
+        : sdkThroughGateway
+          ? Promise.resolve({})
+          : resolveAccountEnv(providerId, providerAccountId),
       resolveProxyEnv(session?.id ?? null),
     ])
   }
@@ -3944,7 +3964,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   let externalWebRuntime = false
   const externalNativeWeb = await (async () => {
     try {
-      const runtimeRef = runtimeRefForSession(session?.id)
+      const runtimeRef = sessionRuntimeRef(session)
       externalWebRuntime = runtimeRef.kind !== "builtin"
       if (runtimeRef.kind !== "external") {
         return { search: false, fetch: false }
@@ -5953,18 +5973,17 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       environment: resolveAgentExecutionEnvironment(),
       flags: {
         ...getAgentExecutionFlags(),
-        ...(experimentalSdk ? { gatewayAgentRouteTickets: true } : {}),
+        ...(sdkThroughGateway ? { gatewayAgentRouteTickets: true } : {}),
       },
-      // Chat sessions are agent sessions by definition; the legacy
-      // provider id still drives the runtime mapping.
+      // Chat sessions are agent sessions by definition, on the engine the
+      // turn resolved above; an external lane is named by `legacy.runtime`.
       policy: {
         executionKind: "agent",
         requires: (
           await import("@cognia/agent-contracts/session-operations")
         ).requestedRuntimeCapabilities(opts),
-        ...(experimentalSdk
-          ? { runtimePolicy: "claude-agent-sdk" as const, routePolicy: "gateway-required" as const }
-          : {}),
+        ...(turnEngine ? { runtimePolicy: turnEngine } : {}),
+        ...(sdkThroughGateway ? { routePolicy: "gateway-required" as const } : {}),
       },
       legacy: {
         providerId: opts.provider,
@@ -5980,7 +5999,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     // `sendSpecFromResolved` degrades to `direct`, which is why the route
     // ticket panel could never list anything. Minting is best-effort — a
     // refusal falls back to the direct shape rather than failing the send.
-    const minted = experimentalSdk
+    const minted = sdkThroughGateway
       ? await (
           await import("@/lib/gateway/mint-session-ticket")
         ).prepareExternalAgentGatewayRoute({
@@ -6016,7 +6035,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       },
       toolNames: opts.allowedTools,
       executionFingerprint: spec.executionFingerprint,
-      selection: ctx.compositionSelection,
+      selection: ctx.compositionSelection ?? sessionComposition(session),
     })
 
     if (minted) {
@@ -6035,7 +6054,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         ...opts.env,
         ANTHROPIC_BASE_URL: minted.endpoint,
         ANTHROPIC_API_KEY: minted.secret,
-        ...(experimentalSdk ? { CLAUDE_CODE_OAUTH_TOKEN: "", ANTHROPIC_AUTH_TOKEN: "" } : {}),
+        ...(sdkThroughGateway ? { CLAUDE_CODE_OAUTH_TOKEN: "", ANTHROPIC_AUTH_TOKEN: "" } : {}),
       }
     } else {
       opts.execution = sendSpecFromResolved(spec, undefined, composition)
@@ -6072,9 +6091,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
     ctx.onResolvedExecutionSpec?.(spec)
   } catch (err) {
-    // An explicitly chosen SDK runtime keeps its own failure (a refused
-    // gateway lease, a wrong wire protocol) so the caller sees why.
-    if (experimentalSdk) throw err
+    // A Claude Code turn through the gateway keeps its own failure (a refused
+    // lease, a provider the gateway cannot reach) so the caller sees why.
+    if (sdkThroughGateway) throw err
     throw new Error("execution spec stamping failed; the send was not dispatched", {
       cause: err,
     })

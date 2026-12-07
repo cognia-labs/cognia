@@ -22,7 +22,7 @@
 
 import { useAgentRuntimeStore } from "@/stores/agent"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import { BUILTIN_RUNTIME_REF } from "@/lib/ai/agent/runtime-catalog/types"
+import { releaseExternalAgentChoices } from "@/lib/agent/session-runtime-choice"
 
 /** Point both stores at `agentId` (or clear the manager's selection with `null`). */
 export function selectExternalAgent(agentId: string | null): void {
@@ -39,29 +39,19 @@ export function selectExternalAgent(agentId: string | null): void {
 }
 
 /**
- * Drop the selection if, and only if, it points at `agentId`.
+ * Drop every selection that points at `agentId`.
  *
- * Called when an agent is deleted or disabled. Without it the runtime store
- * keeps a dangling ref that outlives the record it names, and that ref is what
- * `use-agent-chat-controller` would still hand to the manager on the next
- * external turn.
+ * Called when an agent is deleted or disabled. Without it the device pick,
+ * the project picks and the threads that ran on it keep a dangling ref that
+ * outlives the record it names, and a send from a chip that is not mounted (a
+ * scheduled leg, a background run) would still be handed the dead id. They
+ * fall back to the builtin lane rather than to a replacement: inventing a
+ * different agent for the user is a worse surprise.
  */
 export function clearExternalAgentSelectionIfActive(agentId: string): void {
-  const runtime = useAgentRuntimeStore.getState()
+  void releaseExternalAgentChoices(agentId).catch((error: unknown) =>
+    console.warn("releasing the removed agent's threads failed", error)
+  )
   const external = useExternalAgentStore.getState()
-  if (runtime.runtimeRef.kind === "external" && runtime.runtimeRef.agentId === agentId) {
-    // Fall back to the default lane rather than picking a replacement.
-    // Inventing a different agent for the user is a worse surprise than
-    // landing back on Cognia's own runtime.
-    runtime.setRuntimeRef(BUILTIN_RUNTIME_REF)
-  }
-  // Sessions that pinned this agent are dangling too. Their composer chip would
-  // repair itself on the next render, but a send from a chip that is not mounted
-  // (a scheduled leg, a background run) would still be handed the dead id.
-  for (const [sessionId, ref] of Object.entries(runtime.sessionRuntimeRefs)) {
-    if (ref.kind === "external" && ref.agentId === agentId) {
-      runtime.clearSessionRuntimeRef(sessionId)
-    }
-  }
   if (external.activeAgentId === agentId) external.setActiveAgent(null)
 }

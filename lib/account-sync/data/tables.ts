@@ -162,6 +162,11 @@ const SESSION_FIELDS = {
   // The engine conversation, its transcript fence and its visibility digest
   // prove only the engine memory retained on this Host.
   engineSession: "local",
+  // The lane names a local agent or a paired Host's configuration, and the
+  // composition's verified resume belongs to that lane: neither runs anywhere
+  // else. Paired clients see both through companion sync of the Host's row.
+  runtimeRef: "local",
+  composition: "local",
   externalAgentModels: "local",
   // Delivery authority is tied to the original local Host configuration.
   deliverySourceHosts: "local",

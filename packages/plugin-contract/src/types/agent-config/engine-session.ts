@@ -57,7 +57,7 @@ export interface EngineSession {
 }
 
 /** `claude-agent-sdk` is Claude Code; `ai-sdk` is Cognia's own loop. */
-export type EngineSessionEngine = "claude-agent-sdk" | "ai-sdk" | "external"
+export type EngineSessionEngine = import("./runtime-ref").BuiltinEngine | "external"
 
 export interface EngineSessionStorage {
   backend: "filesystem" | "host-sqlite"

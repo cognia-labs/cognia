@@ -1,7 +1,11 @@
 /** Shared continuation semantics; protocols keep their existing send/session machinery. */
 import type { UIMessage } from "ai"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
-import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinEngineOf,
+  builtinRuntimeRef,
+  type AgentRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 
 export type ChatTurnOutcomeState = "running" | "completed" | "interrupted" | "failed"
 
@@ -74,7 +78,12 @@ export function continuationRuntimeOf(metadata: unknown): AgentRuntimeRef | unde
   const value = (metadata as { continuationRuntime?: unknown } | null)?.continuationRuntime
   if (!value || typeof value !== "object") return undefined
   const ref = value as Record<string, unknown>
-  if (ref.kind === "builtin") return { kind: "builtin" }
+  // A stamp without a valid engine names no lane; the continuation then runs
+  // on the thread's own.
+  if (ref.kind === "builtin") {
+    const engine = builtinEngineOf(typeof ref.engine === "string" ? ref.engine : undefined)
+    return engine ? builtinRuntimeRef(engine) : undefined
+  }
   if (ref.kind === "external" && typeof ref.agentId === "string" && ref.agentId) {
     return { kind: "external", agentId: ref.agentId }
   }

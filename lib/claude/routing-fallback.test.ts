@@ -1093,7 +1093,7 @@ describe("subscription billing boundary on automatic routing retry", () => {
     expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
-  it("re-resolves execution runtimeAdapter, clears stale runtime session ids, and records fallback attribution", async () => {
+  it("keeps the thread's engine, clears stale runtime session ids, and records fallback attribution", async () => {
     useSettingsStore.setState({
       settings: {
         routingFallbackEnabled: true,
@@ -1137,7 +1137,9 @@ describe("subscription billing boundary on automatic routing retry", () => {
     const sent = sendPromptMock.mock.calls.at(-1)?.[2] as SendOptions
     expect(sent.provider).toBe("anthropic")
     expect(sent.model).toBe("claude-sonnet-4-6")
-    expect(sent.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    // The provider never moves the engine (ADR-0268 §9): a Cognia-loop thread
+    // stays on the Cognia loop when its fallback lands on Anthropic.
+    expect(sent.execution?.runtimeAdapter).toBe("ai-sdk")
     expect(sent.expectedRuntimeSessionId).toBeUndefined()
     expect(sent.resumeSessionId).toBeUndefined()
     expect(useChatStore.getState().lastSendBySession["s-xprov"]).toMatchObject({
@@ -1145,5 +1147,103 @@ describe("subscription billing boundary on automatic routing retry", () => {
       requestedModelId: "gpt-4o",
       fallbackReason: expect.stringContaining("fallback-transient"),
     })
+  })
+
+  it("walks a Claude Code turn past providers it reaches only through a gateway lease", async () => {
+    useSettingsStore.setState({
+      settings: {
+        routingFallbackEnabled: true,
+        routingConfig: { maxFallbackAttempts: 2 },
+        providerSettings: {
+          deepseek: { enabled: true, apiKey: "ds-key" },
+          openai: { enabled: true, apiKey: "oa-key" },
+          anthropic: { enabled: true, apiKey: "an-key" },
+        },
+      } as never,
+    })
+    useChatStore.getState().setLastSend("s-cc", {
+      content: "hello",
+      attemptIndex: 0,
+      options: {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        // The lease the send resolver minted for the first provider: a replay
+        // has no new one, so none of it may reach the next attempt.
+        env: {
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:9/route/t1",
+          ANTHROPIC_API_KEY: "ticket-secret",
+          ANTHROPIC_AUTH_TOKEN: "",
+          CLAUDE_CODE_OAUTH_TOKEN: "",
+        },
+        execution: {
+          specVersion: 2,
+          runtimeAdapter: "claude-agent-sdk",
+          executionKind: "agent",
+          executionFingerprint: "fp-old",
+          route: { kind: "gateway", endpoint: "http://127.0.0.1:9/route/t1", ticketId: "t1" },
+          modelBindings: { primary: "deepseek-chat" },
+          capabilities: { effective: [], disabledOptional: [], support: {} },
+          identity: { runId: "run-1", attemptId: "att-1" },
+          hostRef: "desktop-local",
+        },
+        aliasResolution: {
+          alias: "balanced",
+          resolvedTo: { providerId: "deepseek", modelId: "deepseek-chat" },
+          fallbackEntries: [
+            { providerId: "deepseek", modelId: "deepseek-chat" },
+            { providerId: "openai", modelId: "gpt-4o" },
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          ],
+        },
+      } as SendOptions,
+    })
+    expect(await attemptRoutingFallback("s-cc", "HTTP 429 rate limit")).toBe(true)
+    const sent = sendPromptMock.mock.calls.at(-1)?.[2] as SendOptions
+    expect(sent.provider).toBe("anthropic")
+    expect(sent.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    expect(sent.env?.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(sent.env?.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(sent.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(useChatStore.getState().lastSendBySession["s-cc"]?.attemptIndex).toBe(2)
+  })
+
+  it("ends a Claude Code turn's fallback when only gateway-reached providers remain", async () => {
+    useSettingsStore.setState({
+      settings: {
+        routingFallbackEnabled: true,
+        routingConfig: { maxFallbackAttempts: 2 },
+        providerSettings: { anthropic: { enabled: true, apiKey: "an-key" } },
+      } as never,
+    })
+    const before = sendPromptMock.mock.calls.length
+    useChatStore.getState().setLastSend("s-cc2", {
+      content: "hello",
+      attemptIndex: 0,
+      options: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        execution: {
+          specVersion: 2,
+          runtimeAdapter: "claude-agent-sdk",
+          executionKind: "agent",
+          executionFingerprint: "fp-old",
+          route: { kind: "direct" },
+          modelBindings: { primary: "claude-sonnet-4-6" },
+          capabilities: { effective: [], disabledOptional: [], support: {} },
+          identity: { runId: "run-1", attemptId: "att-1" },
+          hostRef: "desktop-local",
+        },
+        aliasResolution: {
+          alias: "balanced",
+          resolvedTo: { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          fallbackEntries: [
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+            { providerId: "openai", modelId: "gpt-4o" },
+          ],
+        },
+      } as SendOptions,
+    })
+    expect(await attemptRoutingFallback("s-cc2", "HTTP 429 rate limit")).toBe(false)
+    expect(sendPromptMock.mock.calls.length).toBe(before)
   })
 })

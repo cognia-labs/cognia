@@ -52,9 +52,9 @@ export const Highlighted: Story = {
 export const Virtual: Story = {
   args: {
     target: virtualTarget,
-    lane: { ok: true, runtimeRef: { kind: "builtin" } },
+    lane: { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
     descriptor: {
-      ref: { kind: "builtin" },
+      ref: { kind: "builtin", engine: "claude-agent-sdk" },
       key: "builtin",
       group: "builtin",
       descriptionKey: "engineClaudeAgentSdk",

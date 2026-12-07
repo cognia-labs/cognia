@@ -61,8 +61,8 @@ jest.mock("@/lib/db/work-submissions", () => ({
   },
 }))
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ name: "cognia-acct-1" }) }))
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  runtimeRefForSession: () => ({ kind: "builtin" }),
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  sessionRuntimeRef: () => ({ kind: "builtin", engine: "claude-agent-sdk" }),
 }))
 
 import { start } from "./runtime-brain"

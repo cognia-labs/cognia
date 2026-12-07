@@ -45,7 +45,7 @@ import {
   resumeImportedSessionNative,
   type NativeResumeChoice,
 } from "@/lib/session-import/native-resume"
-import { compositionForSession, useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { chooseSessionChoices, sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { cn } from "@/lib/utils"
 
 export function ImportedOriginChip({
@@ -202,16 +202,18 @@ export function ImportedOriginChip({
       })
       return
     }
-    const runtime = useAgentRuntimeStore.getState()
     // A marker, not an id. `result.nativeSessionId` is the one already on the
     // session row, so storing it here only recorded that verification had
-    // happened, while squatting on a field that means something else.
-    runtime.setSessionComposition(session.id, {
-      ...compositionForSession(session.id),
-      verifiedNativeResume: true,
-      verifiedNativeResumeAgentId: result.agentId,
+    // happened, while squatting on a field that means something else. One row
+    // write: the lane and the verified resume belong together.
+    await chooseSessionChoices(session.id, {
+      runtimeRef: { kind: "external", agentId: result.agentId },
+      composition: {
+        ...sessionComposition(session),
+        verifiedNativeResume: true,
+        verifiedNativeResumeAgentId: result.agentId,
+      },
     })
-    runtime.setSessionRuntimeRef(session.id, { kind: "external", agentId: result.agentId })
     toast.success(t("resumeReady"))
   }
 

@@ -98,9 +98,9 @@ export function AgentMentionRow({ target, highlighted, lane, descriptor }: Agent
   } else if (target.kind === "teammate") {
     detail = target.description || null
   } else if (descriptor?.group === "builtin" && descriptor.descriptionKey) {
-    // `@claude` names the engine that will REALLY answer: the Anthropic SDK on
-    // an Anthropic conversation, the AI SDK on every other provider.
-    detail = tEngine(descriptor.descriptionKey, descriptor.descriptionValues ?? {})
+    // `@claude` names the engine that will REALLY answer: the conversation's
+    // own builtin engine, whatever provider it runs (ADR-0268 §9).
+    detail = tEngine(descriptor.descriptionKey)
   } else if (descriptor?.name) {
     detail = tRoute("runsOn", { name: descriptor.name })
   }

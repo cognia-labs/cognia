@@ -224,4 +224,11 @@ The main coding path is finished; everything else is demoted (kept, off by defau
 
 ## Implementation record
 
-Nothing has landed yet. Phases P0–P6 are in the plan.
+Phases follow the plan (`docs/plans/2026-12-06-coding-daily-driver.md`).
+
+- **P0, measurement** (76038aa525). Boot, thread switch and send segments are timed (`boot:*`, `app:composer-ready`, `chat:dispatch:*`), and `scripts/bench/coding-replay` replays ten dev commits in the app or the engine's own CLI. No replay has run yet: each run needs an endpoint and a model the person confirms.
+- **P1, permission lattice** (248fc2a99c). One order (`plan < dontAsk < default < acceptEdits < auto < bypassPermissions`) in `@cognia/agent-contracts/permission-lattice` replaces four rank tables. External agents receive the session's mode on main turns, run read-only in a restricted workspace and plan their `gh` writes through the outbound chokepoint (§7).
+- **P1, `engineSession`** (0b98b69326). One pointer on the row replaces the seven engine-conversation fields; account sync keeps it local (§9).
+- **P1, explicit engine** (§1, §9). `AgentRuntimeRef` names its builtin engine (`claude-agent-sdk` or `ai-sdk`) and the selector offers one row per engine. The provider no longer picks the rail: `runtimeFromLegacy` is gone, the send path passes the thread's engine to `resolveSendOptions`, and a routing fallback keeps it, skipping candidates Claude Code cannot reach without a new gateway lease. Claude Code on a provider other than Anthropic always runs through a gateway route ticket, so the per-deployment `experimentalAgentSdk` opt-in, its settings card and the `experimentalAnthropicDeploymentAgentSdk` flag are deleted. Surfaces without a thread (bots, workflow nodes, scheduled tasks, the CLI backend) use `defaultEngineForProvider`.
+  - The lane and the composition live on the row (`ChatSession.runtimeRef`, `composition`), written through `lib/agent/session-runtime-choice.ts`; the runtime store keeps only a cache and the device's defaults. A new thread starts on its workspace's last pick, else the device's, else the first-run detection that prefers a signed-in Claude Code.
+  - A paired client's engine or mode pick reaches the Host's row as the HostState intent `session.runtime`. A local agent or Host configuration names a process relative to the device that picked it, so table sync keeps it on that device (`deviceLane` in `lib/sync/handlers/sessions.ts`), and account sync keeps both fields local.

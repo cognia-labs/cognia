@@ -27,7 +27,7 @@ function deps(patch: Partial<ApplyAgentRuntimeDeps> = {}): ApplyAgentRuntimeDeps
   return {
     hasLocalExternalAgent: (id) => id === "codex",
     getHostConfig: async (id) => (id === "cfg-1" ? hostRecord() : null),
-    setSessionRuntimeRef: jest.fn(),
+    chooseSessionRuntimeRef: jest.fn(async () => undefined),
     selectExternalAgent: jest.fn(),
     ...patch,
   }
@@ -49,14 +49,19 @@ describe("runtimeBindingFromRef", () => {
       agentId: "codex",
       name: "Codex",
     })
-    expect(runtimeBindingFromRef({ kind: "builtin" })).toEqual({ kind: "builtin" })
+    expect(runtimeBindingFromRef({ kind: "builtin", engine: "ai-sdk" })).toEqual({
+      kind: "builtin",
+      engine: "ai-sdk",
+    })
   })
 })
 
 describe("runtimeBindingKey", () => {
   it("matches the catalog key of the lane it resolves to", () => {
-    expect(runtimeBindingKey(undefined)).toBe("builtin")
-    expect(runtimeBindingKey({ kind: "builtin" })).toBe("builtin")
+    expect(runtimeBindingKey(undefined)).toBe("builtin:claude-agent-sdk")
+    expect(runtimeBindingKey({ kind: "builtin", engine: "ai-sdk" })).toBe("builtin:ai-sdk")
+    // A binding saved before the engine was a choice runs on Claude Code.
+    expect(runtimeBindingKey({ kind: "builtin" })).toBe("builtin:claude-agent-sdk")
     expect(runtimeBindingKey({ kind: "external", agentId: "codex" })).toBe("external:codex")
     expect(runtimeBindingKey({ kind: "host", configId: "cfg-1" })).toBe("host:cfg-1")
   })
@@ -69,6 +74,9 @@ describe("runtimeBindingKey", () => {
       )
     ).toBe(true)
     expect(isSameRuntimeBinding(undefined, { kind: "builtin" })).toBe(true)
+    expect(isSameRuntimeBinding({ kind: "builtin", engine: "ai-sdk" }, { kind: "builtin" })).toBe(
+      false
+    )
     expect(isSameRuntimeBinding({ kind: "external", agentId: "a" }, { kind: "builtin" })).toBe(
       false
     )
@@ -76,6 +84,16 @@ describe("runtimeBindingKey", () => {
 })
 
 describe("resolveRuntimeBinding", () => {
+  it("resolves a builtin binding to its engine's lane", async () => {
+    await expect(
+      resolveRuntimeBinding({ kind: "builtin", engine: "ai-sdk" }, deps())
+    ).resolves.toEqual({ ok: true, ref: { kind: "builtin", engine: "ai-sdk" } })
+    await expect(resolveRuntimeBinding({ kind: "builtin" }, deps())).resolves.toEqual({
+      ok: true,
+      ref: { kind: "builtin", engine: "claude-agent-sdk" },
+    })
+  })
+
   it("re-reads the host stamp at resolution time", async () => {
     await expect(
       resolveRuntimeBinding({ kind: "host", configId: "cfg-1", name: "old" }, deps())
@@ -127,14 +145,14 @@ describe("applyAgentRuntimeToSession", () => {
   it("does nothing for an agent without a default runtime", async () => {
     const d = deps()
     await expect(applyAgentRuntimeToSession("s1", {}, d)).resolves.toBeUndefined()
-    expect(d.setSessionRuntimeRef).not.toHaveBeenCalled()
+    expect(d.chooseSessionRuntimeRef).not.toHaveBeenCalled()
   })
 
   it("pins the session and mirrors the manager's active agent for an external lane", async () => {
     const d = deps()
     await applyAgentRuntimeToSession("s1", { runtime: { kind: "external", agentId: "codex" } }, d)
     expect(d.selectExternalAgent).toHaveBeenCalledWith("codex")
-    expect(d.setSessionRuntimeRef).toHaveBeenCalledWith("s1", {
+    expect(d.chooseSessionRuntimeRef).toHaveBeenCalledWith("s1", {
       kind: "external",
       agentId: "codex",
     })
@@ -145,7 +163,7 @@ describe("applyAgentRuntimeToSession", () => {
     await expect(
       applyAgentRuntimeToSession("s1", { runtime: { kind: "external", agentId: "gone" } }, d)
     ).resolves.toEqual({ ok: false, reason: "missing-external-agent" })
-    expect(d.setSessionRuntimeRef).not.toHaveBeenCalled()
+    expect(d.chooseSessionRuntimeRef).not.toHaveBeenCalled()
     expect(d.selectExternalAgent).not.toHaveBeenCalled()
   })
 })

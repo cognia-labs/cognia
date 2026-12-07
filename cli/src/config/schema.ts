@@ -634,15 +634,6 @@ export const providerConfigSchema = z
         z.object({ contextWindow: z.number().int().positive().optional() }).strict()
       )
       .optional(),
-    /**
-     * ADR-0090 Phase 4 — EXPLICIT experimental opt-in: run this Anthropic-
-     * protocol deployment through the Claude Agent SDK via the built-in
-     * Gateway (`runtimePolicy: claude-agent-sdk` + `routePolicy:
-     * gateway-required`). Never implied, never written by `auto`, and never a
-     * compatibility record — certification is a separate, versioned artifact
-     * (Phase 5).
-     */
-    experimentalAgentSdk: z.boolean().optional(),
   })
   .strict()
 

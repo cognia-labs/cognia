@@ -7,7 +7,7 @@ description: Feature flags, provider profiles, gateway route tickets, and the si
 
 ## Feature flags
 
-Five flags (env `NEXT_PUBLIC_*` > `localStorage` > default **off**; reader in
+Rollout flags (env `NEXT_PUBLIC_*` > `localStorage` > default **off**; reader in
 `lib/ai/agent/execution/feature-flags.ts`, same idiom as the canvas flags —
 env/localStorage only, no settings writer; this is an ops-gated rollout):
 
@@ -17,7 +17,10 @@ env/localStorage only, no settings writer; this is an ops-gated rollout):
 | `genericAgentHostCommands` | `agent_*` Tauri commands + `agent://message` channel |
 | `gatewayAgentRouteTickets` | Gateway route-ticket minting + ticket-scoped requests |
 | `headlessLlmGateway` | `cognia-server` gateway hosting |
-| `experimentalAnthropicDeploymentAgentSdk` | Per-deployment opt-in card for Claude-Agent-SDK-over-gateway |
+
+Claude Code over the gateway is no longer an opt-in. The engine is the
+thread's (ADR-0268 §9), and a Claude Code thread on a provider other than
+Anthropic always reaches it through a gateway route ticket.
 
 ## Provider profiles (ADR-0090 Phase 1)
 

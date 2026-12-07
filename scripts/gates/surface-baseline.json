@@ -200,7 +200,6 @@
   "components/settings/project-environment-repo-config.tsx": 1,
   "components/settings/provider/batch-test-progress.tsx": 1,
   "components/settings/provider/cliproxyapi-settings.tsx": 1,
-  "components/settings/provider/deployment-agent-sdk-card.tsx": 1,
   "components/settings/provider/deployment-profile-card.tsx": 1,
   "components/settings/provider/diagnostics/history-section.tsx": 1,
   "components/settings/provider/diagnostics/run-composer.tsx": 1,

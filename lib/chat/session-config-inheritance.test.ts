@@ -1,5 +1,6 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import {
+  inheritableComposition,
   inheritableSessionConfig,
   missingInheritedSessionConfig,
 } from "./session-config-inheritance"
@@ -35,6 +36,8 @@ const parent: ChatSession = {
   briefMode: true,
   messageDisplayOverride: { preset: "inspector" },
   engineSession: { engine: "claude-agent-sdk", nativeId: "sdk" },
+  runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+  composition: { presetId: "minimal", authority: "plan" },
   branchSeed: { kind: "transcript", content: "History" },
 } as ChatSession
 
@@ -54,6 +57,26 @@ it("inherits all branch configuration while leaving thread state and identity be
   expect(config).toEqual(expected)
   expect(config).not.toHaveProperty("engineSession")
   expect(config).not.toHaveProperty("branchSeed")
+  // The engine and the mode carry over (ADR-0268 §9).
+  expect(config.runtimeRef).toEqual({ kind: "builtin", engine: "ai-sdk" })
+  expect(config.composition).toEqual({ presetId: "minimal", authority: "plan" })
+})
+
+it("never carries the parent's verified native resume into a new conversation", () => {
+  const verified = {
+    ...parent,
+    runtimeRef: { kind: "external", agentId: "claude-code" },
+    composition: {
+      presetId: "standard",
+      verifiedNativeResume: true,
+      verifiedNativeResumeAgentId: "claude-code",
+    },
+  } as ChatSession
+  expect(inheritableSessionConfig(verified).composition).toEqual({ presetId: "standard" })
+  expect(inheritableSessionConfig(verified, "aside").composition).toEqual({
+    presetId: "standard",
+  })
+  expect(inheritableComposition(undefined)).toBeUndefined()
 })
 
 it("asides inherit the same configuration without launching a team or squad", () => {

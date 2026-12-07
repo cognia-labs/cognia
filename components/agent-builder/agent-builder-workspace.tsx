@@ -30,7 +30,6 @@ import { AgentRuntimeSelector } from "@/components/agent/mode/runtime-selector"
 import { useAgentCatalogs } from "@/hooks/agents/use-agent-catalogs"
 import { useBuilderToolSupport } from "@/hooks/agent-builder/use-builder-tool-support"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
-import { useSettingsStore } from "@/stores/settings"
 import { getDb } from "@/lib/db/schema"
 import { isAgentBuilderSession } from "@/lib/agent-builder/builder-session"
 import { deleteSessionsRouted } from "@/lib/chat/session-archive-writes"
@@ -53,7 +52,6 @@ export function AgentBuilderWorkspace({
   const compact = useCompactLayout()
   const catalogs = useAgentCatalogs()
   const toolSupport = useBuilderToolSupport(sessionId)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const session = useLiveQuery(
     async () => (await getDb().sessions.get(sessionId)) ?? null,
     [sessionId]
@@ -87,14 +85,13 @@ export function AgentBuilderWorkspace({
   }
 
   const state = session.agentBuilder
-  const providerId = session.providerOverride ?? defaultProvider ?? "anthropic"
   const openCreated = (agent: Character) => onOpenAgent(agent.id)
 
   const header = (
     <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
       <h2 className="text-sm font-semibold">{t("title")}</h2>
       <div className="ml-auto flex min-w-0 items-center gap-2">
-        <AgentRuntimeSelector sessionId={sessionId} providerId={providerId} />
+        <AgentRuntimeSelector sessionId={sessionId} />
         {toolSupport === "unsupported" ? (
           <span
             className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400"

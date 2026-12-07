@@ -16,19 +16,14 @@ const mockToastError = jest.fn()
 jest.mock("sonner", () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
 }))
-jest.mock("@/stores/settings", () => ({ useSettingsStore: jest.fn() }))
 jest.mock("@/hooks/agents/use-agent-catalogs", () => ({ useAgentCatalogs: jest.fn() }))
 jest.mock("@/hooks/agent-builder/use-builder-tool-support", () => ({
   useBuilderToolSupport: jest.fn(),
 }))
 jest.mock("@/hooks/ui/use-compact-layout", () => ({ useCompactLayout: jest.fn() }))
 jest.mock("@/components/agent/mode/runtime-selector", () => ({
-  AgentRuntimeSelector: (props: { sessionId: string; providerId: string }) => (
-    <div
-      data-testid="runtime-selector"
-      data-session={props.sessionId}
-      data-provider={props.providerId}
-    />
+  AgentRuntimeSelector: (props: { sessionId: string }) => (
+    <div data-testid="runtime-selector" data-session={props.sessionId} />
   ),
 }))
 jest.mock("./agent-builder-chat", () => ({
@@ -60,7 +55,6 @@ jest.mock("./agent-builder-draft-panel", () => ({
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { deleteSessionsRouted } from "@/lib/chat/session-archive-writes"
-import { useSettingsStore } from "@/stores/settings"
 import { useAgentCatalogs } from "@/hooks/agents/use-agent-catalogs"
 import { useBuilderToolSupport } from "@/hooks/agent-builder/use-builder-tool-support"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
@@ -69,7 +63,6 @@ import { AgentBuilderWorkspace, type AgentBuilderWorkspaceProps } from "./agent-
 const useLiveQueryMock = useLiveQuery as jest.Mock
 const getDbMock = getDb as jest.Mock
 const deleteMock = deleteSessionsRouted as jest.Mock
-const useSettingsStoreMock = useSettingsStore as unknown as jest.Mock
 const useCatalogsMock = useAgentCatalogs as jest.Mock
 const useToolSupportMock = useBuilderToolSupport as jest.Mock
 const useCompactMock = useCompactLayout as jest.Mock
@@ -98,22 +91,16 @@ function builderSession(over: Partial<ChatSession> = {}): ChatSession {
 }
 
 let mockSession: ChatSession | null | undefined
-let defaultProvider: string | undefined
 const sessionsGet = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
   panelProps = undefined
   mockSession = builderSession()
-  defaultProvider = "openai"
   useLiveQueryMock.mockImplementation(() => mockSession)
   sessionsGet.mockResolvedValue(mockSession)
   getDbMock.mockReturnValue({ sessions: { get: sessionsGet } })
   deleteMock.mockResolvedValue(undefined)
-  useSettingsStoreMock.mockImplementation(
-    (selector: (s: { settings?: { defaultProvider?: string } }) => unknown) =>
-      selector({ settings: { defaultProvider } })
-  )
   useCatalogsMock.mockReturnValue(catalogs)
   useToolSupportMock.mockReturnValue("supported")
   useCompactMock.mockReturnValue(false)
@@ -169,21 +156,12 @@ describe("desktop layout", () => {
     expect(useToolSupportMock).toHaveBeenCalledWith("s1")
   })
 
-  it("names the runtime on the session's provider, falling back to the default, then Anthropic", () => {
+  // The engine is the thread's (ADR-0268 §9): the chip names the session, never
+  // a provider it would have derived an engine from.
+  it("binds the runtime chip to the builder session", () => {
     mockSession = builderSession({ providerOverride: "deepseek" })
-    const { unmount } = render(<AgentBuilderWorkspace {...props()} />)
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-provider", "deepseek")
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-session", "s1")
-    unmount()
-
-    mockSession = builderSession()
-    const second = render(<AgentBuilderWorkspace {...props()} />)
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-provider", "openai")
-    second.unmount()
-
-    defaultProvider = undefined
     render(<AgentBuilderWorkspace {...props()} />)
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-provider", "anthropic")
+    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-session", "s1")
   })
 
   it("warns when the runtime cannot edit the draft", () => {

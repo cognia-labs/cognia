@@ -592,10 +592,6 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
             // destination must not keep its own stale values for them.
             apiFlavor: readImportedApiFlavor(providerData.apiFlavor, apiProtocol),
             customHeaders: readImportedHeaders(providerData.customHeaders),
-            experimentalAgentSdk:
-              providerData.experimentalAgentSdk === true && apiProtocol === "anthropic"
-                ? true
-                : undefined,
             inferenceDefaults: isPlainRecord(providerData.inferenceDefaults)
               ? (providerData.inferenceDefaults as CustomProviderSettings["inferenceDefaults"])
               : undefined,

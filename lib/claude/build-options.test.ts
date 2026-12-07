@@ -142,13 +142,13 @@ jest.mock("@/stores/agent", () => ({
   useAgentRuntimeStore: { getState: jest.fn() },
 }))
 
-// The send path resolves the turn's mode from the SESSION's composition
-// (`compositionForSession`) and its lane from `runtimeRefForSession`, both read
-// off the store module directly, so it needs its own mock.
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useAgentRuntimeStore: { getState: jest.fn(() => ({})) },
-  compositionForSession: jest.fn(() => ({ presetId: "standard" })),
-  runtimeRefForSession: jest.fn(() => ({ kind: "builtin" })),
+// The send path resolves the turn's mode from the SESSION row's composition
+// (`sessionComposition`) and its lane from `sessionRuntimeRef`, so the row
+// reader needs its own mock.
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  sessionComposition: jest.fn(() => ({ presetId: "standard" })),
+  sessionRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
+  fallbackBuiltinRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
 }))
 
 jest.mock("@/lib/ai/agent/external/manager", () => ({
@@ -440,7 +440,7 @@ import { hasInterceptors } from "@/lib/plugin/interceptors/registry"
 import { ProviderRoutingEngine, RoutingNoCandidatesError } from "@cognia/provider-routing"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useAgentRuntimeStore } from "@/stores/agent"
-import { compositionForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
@@ -488,9 +488,7 @@ const mListMcp = listEnabledMcpServers as jest.Mock
 const mBuildMap = buildMcpServerMapResolved as jest.Mock
 const mGetTeam = getTeam as jest.Mock
 const mRuntimeGet = (useAgentRuntimeStore as unknown as { getState: jest.Mock }).getState
-const mCompositionForSession = compositionForSession as jest.MockedFunction<
-  typeof compositionForSession
->
+const mCompositionForSession = sessionComposition as jest.MockedFunction<typeof sessionComposition>
 
 /** Point the turn at a preset the way a session selection would. */
 function selectPreset(presetId: string, authority?: string) {
@@ -7765,8 +7763,10 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     (opts.pluginTools ?? []).map((t) => t.name)
 
   afterEach(() => {
-    const { runtimeRefForSession } = jest.requireMock("@/stores/agent/agent-runtime-store")
-    runtimeRefForSession.mockReturnValue({ kind: "builtin" })
+    const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
+      "@/lib/agent/session-runtime-choice"
+    )
+    runtimeRefForSession.mockReturnValue({ kind: "builtin", engine: "claude-agent-sdk" })
   })
 
   // Native-first. The SDK already exposes WebSearch/WebFetch on an unnarrowed
@@ -7857,7 +7857,9 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
   })
 
   it("keeps Cognia's Reader for an external agent that only declares native search", async () => {
-    const { runtimeRefForSession } = jest.requireMock("@/stores/agent/agent-runtime-store")
+    const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
+      "@/lib/agent/session-runtime-choice"
+    )
     const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
     getExternalAgentManager.mockReturnValue({
@@ -7901,7 +7903,9 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
   })
 
   it("gives an external agent without native search both Cognia tools", async () => {
-    const { runtimeRefForSession } = jest.requireMock("@/stores/agent/agent-runtime-store")
+    const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
+      "@/lib/agent/session-runtime-choice"
+    )
     const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
     getExternalAgentManager.mockReturnValue({
@@ -7918,7 +7922,9 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
   })
 
   it("routes an external agent's page reads through Cognia even when the selected provider is Anthropic", async () => {
-    const { runtimeRefForSession } = jest.requireMock("@/stores/agent/agent-runtime-store")
+    const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
+      "@/lib/agent/session-runtime-choice"
+    )
     const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
     getExternalAgentManager.mockReturnValue({
@@ -9292,7 +9298,21 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
     }
   })
 
-  it("routes opted-in custom Anthropic providers through SDK with isolated credentials", async () => {
+  const acmeSettings = (apiProtocol: "anthropic" | "openai") =>
+    ({
+      customProviders: [
+        {
+          id: "acme",
+          isCustom: true,
+          apiProtocol,
+          baseURL: "https://llm.acme.dev",
+          apiKey: "test-acme-key",
+        },
+      ],
+      providerSettings: {},
+    }) as unknown as AppSettings
+
+  it("runs Claude Code on a provider it does not serve natively through the gateway", async () => {
     mockPrepareSdkGatewayRoute.mockResolvedValue({
       endpoint: "http://127.0.0.1:9111/v1",
       ticketId: "sdk-ticket",
@@ -9301,23 +9321,12 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
     const onResolvedExecutionSpec = jest.fn()
     const opts = await resolveSendOptions({
       onResolvedExecutionSpec,
+      engine: "claude-agent-sdk",
       character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
-      appSettings: {
-        customProviders: [
-          {
-            id: "acme",
-            isCustom: true,
-            apiProtocol: "anthropic",
-            baseURL: "https://llm.acme.dev",
-            apiKey: "test-acme-key",
-            experimentalAgentSdk: true,
-          },
-        ],
-        providerSettings: {},
-      } as unknown as AppSettings,
+      appSettings: acmeSettings("anthropic"),
     })
     expect(opts.execution?.runtimeAdapter).toBe("claude-agent-sdk")
-    expect(onResolvedExecutionSpec.mock.calls[0][0].compatibility.evidence).toBe("experimental")
+    expect(onResolvedExecutionSpec.mock.calls[0][0].runtimePolicySource).toBe("explicit")
     expect(opts.execution?.route.kind).toBe("gateway")
     expect(opts.env).toMatchObject({
       ANTHROPIC_BASE_URL: "http://127.0.0.1:9111/v1",
@@ -9334,68 +9343,66 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
     )
   })
 
-  it("does not silently change engines when the custom SDK gateway is unavailable", async () => {
+  it("runs Claude Code on an OpenAI-protocol provider through the same gateway", async () => {
+    mockPrepareSdkGatewayRoute.mockResolvedValue({
+      endpoint: "http://127.0.0.1:9111/v1",
+      ticketId: "sdk-ticket",
+      secret: "test-ticket-key",
+    })
+    const opts = await resolveSendOptions({
+      engine: "claude-agent-sdk",
+      character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
+      appSettings: acmeSettings("openai"),
+    })
+    expect(opts.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    expect(opts.execution?.route.kind).toBe("gateway")
+    expect(mockPrepareSdkGatewayRoute).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "acme", ingressProtocol: "anthropic" })
+    )
+  })
+
+  it("does not silently change engines when the gateway is unavailable", async () => {
     mockPrepareSdkGatewayRoute.mockRejectedValueOnce(new Error("gateway unavailable"))
     await expect(
       resolveSendOptions({
+        engine: "claude-agent-sdk",
         character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
-        appSettings: {
-          customProviders: [
-            {
-              id: "acme",
-              isCustom: true,
-              apiProtocol: "anthropic",
-              experimentalAgentSdk: true,
-              baseURL: "https://llm.acme.dev",
-              apiKey: "test-acme-key",
-            },
-          ],
-          providerSettings: {},
-        } as unknown as AppSettings,
+        appSettings: acmeSettings("anthropic"),
       })
     ).rejects.toThrow("gateway unavailable")
   })
 
-  it("keeps custom SDK opt-in from overriding external runtime selection", async () => {
+  it("keeps a thread on the Cognia loop when it picks an Anthropic model", async () => {
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      character: makeChar({ id: "c1", providerId: "anthropic", model: "claude-sonnet-4-5" }),
+    })
+    expect(opts.execution?.runtimeAdapter).toBe("ai-sdk")
+    expect(opts.execution?.route.kind).toBe("direct")
+    expect(mockPrepareSdkGatewayRoute).not.toHaveBeenCalled()
+  })
+
+  it("gives a turn no thread chose for the default engine of its provider", async () => {
+    const anthropic = await resolveSendOptions({
+      character: makeChar({ id: "c1", providerId: "anthropic" }),
+    })
+    expect(anthropic.execution?.runtimeAdapter).toBe("claude-agent-sdk")
+    const acme = await resolveSendOptions({
+      character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
+      appSettings: acmeSettings("openai"),
+    })
+    expect(acme.execution?.runtimeAdapter).toBe("ai-sdk")
+    expect(mockPrepareSdkGatewayRoute).not.toHaveBeenCalled()
+  })
+
+  it("keeps an external lane external whatever the provider", async () => {
     const opts = await resolveSendOptions({
       character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
       externalRuntimeId: "codex-1",
-      appSettings: {
-        customProviders: [
-          {
-            id: "acme",
-            isCustom: true,
-            apiProtocol: "anthropic",
-            baseURL: "https://llm.acme.dev",
-            apiKey: "test-acme-key",
-            experimentalAgentSdk: true,
-          },
-        ],
-        providerSettings: {},
-      } as unknown as AppSettings,
+      appSettings: acmeSettings("anthropic"),
     })
     expect(opts.execution?.runtimeAdapter).toBe("external")
-  })
-
-  it("refuses custom SDK opt-in on a non-Anthropic wire protocol", async () => {
-    await expect(
-      resolveSendOptions({
-        character: makeChar({ id: "c1", providerId: "acme" }),
-        appSettings: {
-          customProviders: [
-            {
-              id: "acme",
-              isCustom: true,
-              apiProtocol: "openai",
-              baseURL: "https://llm.acme.dev",
-              apiKey: "test-acme-key",
-              experimentalAgentSdk: true,
-            },
-          ],
-          providerSettings: {},
-        } as unknown as AppSettings,
-      })
-    ).rejects.toThrow(/Anthropic/)
+    expect(mockPrepareSdkGatewayRoute).not.toHaveBeenCalled()
   })
 
   afterEach(() => {

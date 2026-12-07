@@ -575,11 +575,14 @@ describe("useExternalAgent core actions", () => {
   // must not reroute a chat that is running on Cognia's own runtime.
   it("setActiveAgent leaves the builtin lane alone", async () => {
     seedAgent("a1")
-    useAgentRuntimeStore.getState().setRuntimeRef({ kind: "builtin" })
+    useAgentRuntimeStore.getState().setRuntimeRef({ kind: "builtin", engine: "claude-agent-sdk" })
     const { result } = renderHook(() => useExternalAgent())
     await flush()
     act(() => result.current.setActiveAgent("a1"))
-    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({ kind: "builtin" })
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(storeSetActiveAgent).toHaveBeenCalledWith("a1")
   })
 
@@ -732,7 +735,10 @@ describe("useExternalAgent core actions", () => {
     await act(async () => {
       await result.current.removeAgent("a1")
     })
-    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({ kind: "builtin" })
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
   })
 
   it("removeAgent leaves a selection that names a different agent", async () => {

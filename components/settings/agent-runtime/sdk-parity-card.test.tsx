@@ -16,7 +16,6 @@ jest.mock("@/lib/ai/agent/execution/feature-flags", () => ({
     genericAgentHostCommands: false,
     gatewayAgentRouteTickets: false,
     headlessLlmGateway: false,
-    experimentalAnthropicDeploymentAgentSdk: false,
     ...values,
   }),
   isAgentExecutionFlagEnabled: (flag: string) => values[flag] ?? false,

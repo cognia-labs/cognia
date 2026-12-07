@@ -16,7 +16,7 @@
 
 import { useEffect, useReducer } from "react"
 import { useTranslations } from "next-intl"
-import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useLaneRuntimeRef } from "@/hooks/agent/use-lane-runtime-ref"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { hydrateAgentConfig } from "@/stores/agent/external-agent-store/selectors"
 import { useHostExternalAgentConfigs } from "@/hooks/agent/use-host-external-agent-configs"
@@ -76,13 +76,11 @@ function makeWarningDescriber(t: (key: string) => string) {
  * and the snapshot loads them once per send.
  */
 export function catalogInputFromState(input: {
-  providerId?: string
   external: Pick<ExternalAgentState, "agents" | "agentValidity">
   hostConfigs: readonly ExternalAgentConfigRecord[]
   describeWarning?: AgentRuntimeCatalogInput["describeWarning"]
 }): AgentRuntimeCatalogInput {
   return {
-    providerId: input.providerId,
     externalAgents: Object.values(input.external.agents ?? {}).map(hydrateAgentConfig),
     agentValidity: input.external.agentValidity,
     hostConfigs: input.hostConfigs,
@@ -100,19 +98,17 @@ export function catalogInputFromState(input: {
 
 /**
  * @param sessionId The conversation whose lane is being described. Omitting it
- * resolves against the app default, which is right for a composer that has no
- * conversation yet and wrong everywhere else: the lane is per session, so a
+ * resolves against the lane the next new thread in the active workspace
+ * starts on, which is right for a composer that has no conversation yet and
+ * wrong everywhere else: the lane is per session, so a
  * catalog resolved against the default reports the default's row as `selected`
  * no matter what the session chose. That is what made the runtime chip refuse
  * to move. The click wrote the session's ref, the radio group's value came back
  * from the default, and the menu reopened on the row the user had just left.
  */
-export function useAgentRuntimeCatalog(
-  providerId?: string,
-  sessionId?: string
-): AgentRuntimeCatalogState {
+export function useAgentRuntimeCatalog(sessionId?: string): AgentRuntimeCatalogState {
   const t = useTranslations("agentRuntime")
-  const runtimeRef = useRuntimeRefForSession(sessionId)
+  const runtimeRef = useLaneRuntimeRef(sessionId)
   const storedAgents = useExternalAgentStore((s) => s.agents)
   const agentValidity = useExternalAgentStore((s) => s.agentValidity)
   const { configs: hostConfigs, unavailable: hostUnavailable } = useHostExternalAgentConfigs()
@@ -127,7 +123,6 @@ export function useAgentRuntimeCatalog(
 
   const runtimes = listAgentRuntimes(
     catalogInputFromState({
-      providerId,
       external: { agents: storedAgents, agentValidity },
       hostConfigs: hostUnavailable ? [] : hostConfigs,
       describeWarning: makeWarningDescriber(t),

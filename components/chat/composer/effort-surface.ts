@@ -17,7 +17,7 @@ import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-ac
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { AgentRuntime } from "@/stores/agent/agent-runtime-store"
+import type { AgentRuntime } from "@cognia/plugin-contract/stores/agent/agent-runtime-store"
 
 export { FALLBACK_MODEL, FALLBACK_PROVIDER, resolveEffortSurface } from "@/lib/ai/effort-surface"
 export type { EffortSurface, EffortSurfaceInput } from "@/lib/ai/effort-surface"

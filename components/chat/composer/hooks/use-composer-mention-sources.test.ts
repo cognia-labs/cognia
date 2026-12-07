@@ -40,7 +40,6 @@ it("gives a direct chat the combined panel and routes on the session's provider"
   const { result } = renderHook(() =>
     useComposerMentionSources({
       cwd: "/repo",
-      defaultProvider: "openai",
       props: { session: session({ providerOverride: "deepseek" }) },
     })
   )
@@ -51,7 +50,6 @@ it("gives a direct chat the combined panel and routes on the session's provider"
   expect(useRouteTargets).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: true,
-      providerId: "deepseek",
       reservedHandles: ["reviewer"],
     })
   )
@@ -66,7 +64,6 @@ it("lets project markdown agents override a colliding registered subagent so pic
   const { result } = renderHook(() =>
     useComposerMentionSources({
       cwd: "/repo",
-      defaultProvider: undefined,
       props: { session: session({}) },
     })
   )
@@ -81,7 +78,6 @@ it("makes `@` mean a workflow node in the copilot and turns routing off", () => 
   const { result } = renderHook(() =>
     useComposerMentionSources({
       cwd: null,
-      defaultProvider: undefined,
       props: { session: session({}), workflowMention: { elements: [] } },
     })
   )
@@ -95,7 +91,6 @@ it("reads the members of a team room and keeps the file picker elsewhere", () =>
   const team = renderHook(() =>
     useComposerMentionSources({
       cwd: null,
-      defaultProvider: undefined,
       props: { session: session({ kind: "team", teamId: "t1" } as Partial<ChatSession>) },
     })
   )
@@ -105,7 +100,6 @@ it("reads the members of a team room and keeps the file picker elsewhere", () =>
   const other = renderHook(() =>
     useComposerMentionSources({
       cwd: null,
-      defaultProvider: undefined,
       props: { session: session({ kind: "workflow-editor" } as Partial<ChatSession>) },
     })
   )

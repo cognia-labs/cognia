@@ -21,7 +21,7 @@ describe("session aside runtime selection", () => {
         parentPermission: { permissionMode: "plan" },
       })
     ).toMatchObject({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       permissionCeiling: { permissionMode: "plan" },
       readOnly: true,
     })
@@ -41,7 +41,7 @@ describe("session aside runtime selection", () => {
   it("uses builtin for unknown or incapable read-only agents and restores external on unlock", () => {
     for (const external of [undefined, { protocol: "http" as const }]) {
       expect(resolveSessionAsideRuntime({ session, parentRuntimeRef, external })).toMatchObject({
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         usesBuiltinFallback: true,
       })
       expect(
@@ -67,7 +67,7 @@ describe("session aside runtime selection", () => {
       { session: { ...session, asideWriteAccess: true, permissionMode: "plan" as const } },
     ]) {
       expect(resolveSessionAsideRuntime({ ...input, parentRuntimeRef })).toMatchObject({
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         readOnly: true,
         usesBuiltinFallback: true,
       })
@@ -82,7 +82,10 @@ describe("session aside runtime selection", () => {
         external: capable,
         parentPermission: { allowedTools: ["Read"] },
       })
-    ).toMatchObject({ runtimeRef: { kind: "builtin" }, fallbackReason: "permission-unattested" })
+    ).toMatchObject({
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+      fallbackReason: "permission-unattested",
+    })
   })
 
   it("forces non-direct compositions builtin and keeps host execution opt-in", () => {
@@ -94,7 +97,7 @@ describe("session aside runtime selection", () => {
         forceBuiltin: true,
       })
     ).toMatchObject({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       fallbackReason: "non-direct",
     })
     const host = {
@@ -122,7 +125,7 @@ describe("session aside runtime selection", () => {
     )
     expect(loader).toHaveBeenCalledWith("parent-agent")
     await resolveSessionAsideRuntimeWithAgent(
-      { session, parentRuntimeRef: { kind: "builtin" } },
+      { session, parentRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
       loader
     )
     expect(loader).toHaveBeenCalledTimes(1)

@@ -2,7 +2,9 @@ import { runtimeToolSupport } from "./runtime-tool-support"
 
 describe("runtimeToolSupport", () => {
   it("always supports the built-in lane", () => {
-    expect(runtimeToolSupport({ kind: "builtin" }, () => undefined)).toBe("supported")
+    expect(
+      runtimeToolSupport({ kind: "builtin", engine: "claude-agent-sdk" }, () => undefined)
+    ).toBe("supported")
   })
 
   it("supports protocols that carry MCP natively or through a bridge", () => {

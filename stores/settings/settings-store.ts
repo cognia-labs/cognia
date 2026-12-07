@@ -460,8 +460,6 @@ interface SettingsState {
       discoveredModelsLastFetched?: number
       /** Static request headers (tenant, version, gateway routing). */
       customHeaders?: Record<string, string>
-      /** Opt an Anthropic-wire custom provider into the Agent SDK path. */
-      experimentalAgentSdk?: boolean
       inferenceDefaults?: import("@cognia/provider-types/provider").ProviderInferenceDefaults
       connectionParams?: import("@cognia/provider-types/provider").ProviderConnectionParams
       providerSpecificParams?: Record<string, unknown>
@@ -1894,7 +1892,6 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         ...(provider.customHeaders && Object.keys(provider.customHeaders).length > 0
           ? { customHeaders: { ...provider.customHeaders } }
           : {}),
-        ...(provider.experimentalAgentSdk ? { experimentalAgentSdk: true } : {}),
         ...(provider.inferenceDefaults ? { inferenceDefaults: provider.inferenceDefaults } : {}),
         ...(provider.connectionParams ? { connectionParams: provider.connectionParams } : {}),
         ...(provider.providerSpecificParams

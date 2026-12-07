@@ -31,11 +31,14 @@ const mockRuntimeState = {
     string,
     { agentId: string; sessionId: string; host?: unknown }
   >,
-  setSessionRuntimeRef: jest.fn(),
   setSessionExternalLink: jest.fn(),
 }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useAgentRuntimeStore: { getState: () => mockRuntimeState },
+}))
+const mockChooseSessionRuntimeRef = jest.fn(async (_id: string, _ref: unknown) => undefined)
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  chooseSessionRuntimeRef: (id: string, ref: unknown) => mockChooseSessionRuntimeRef(id, ref),
 }))
 
 function fakeDeps(overrides: Partial<OpenNativeSessionInChatDeps> = {}) {
@@ -51,7 +54,9 @@ function fakeDeps(overrides: Partial<OpenNativeSessionInChatDeps> = {}) {
       calls.push("startChat")
       return { id: "chat-new" }
     }),
-    setRuntime: jest.fn(() => calls.push("setRuntime")),
+    setRuntime: jest.fn(() => {
+      calls.push("setRuntime")
+    }),
     setLink: jest.fn(() => calls.push("setLink")),
     bind: jest.fn(() => {
       calls.push("bind")
@@ -161,8 +166,9 @@ describe("createOpenNativeSessionInChatDeps", () => {
     expect(deps.isLive("agent-1", "native-2")).toBe(false)
     expect(deps.resume).toBe(resume)
 
-    deps.setRuntime("chat-1", "agent-1")
-    expect(mockRuntimeState.setSessionRuntimeRef).toHaveBeenCalledWith("chat-1", {
+    await deps.setRuntime("chat-1", "agent-1")
+    // On the conversation's row, not only this window's cache.
+    expect(mockChooseSessionRuntimeRef).toHaveBeenCalledWith("chat-1", {
       kind: "external",
       agentId: "agent-1",
     })

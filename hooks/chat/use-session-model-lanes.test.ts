@@ -10,7 +10,7 @@ import { recordedRuntimeRef, useSessionModelLanes } from "./use-session-model-la
 describe("useSessionModelLanes", () => {
   beforeEach(() => {
     useAgentRuntimeStore.setState({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       sessionRuntimeRefs: { s1: { kind: "external", agentId: "kimi" } },
     })
     useExternalAgentStore.setState({ agents: {} })
@@ -18,7 +18,10 @@ describe("useSessionModelLanes", () => {
 
   it("reads this device's per-conversation lanes and its default", () => {
     const { result } = renderHook(() => useSessionModelLanes())
-    expect(result.current.defaultRuntimeRef).toEqual({ kind: "builtin" })
+    expect(result.current.defaultRuntimeRef).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
     expect(result.current.sessionRuntimeRefs).toEqual({ s1: { kind: "external", agentId: "kimi" } })
   })
 
@@ -38,8 +41,8 @@ describe("useSessionModelLanes", () => {
 
 describe("recordedRuntimeRef", () => {
   it("returns only what the device recorded for that conversation", () => {
-    const refs = { s1: { kind: "builtin" } as const }
-    expect(recordedRuntimeRef(refs, "s1")).toEqual({ kind: "builtin" })
+    const refs = { s1: { kind: "builtin", engine: "claude-agent-sdk" } as const }
+    expect(recordedRuntimeRef(refs, "s1")).toEqual({ kind: "builtin", engine: "claude-agent-sdk" })
     expect(recordedRuntimeRef(refs, "s2")).toBeUndefined()
     expect(recordedRuntimeRef(refs, "constructor")).toBeUndefined()
   })

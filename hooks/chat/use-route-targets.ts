@@ -54,8 +54,6 @@ export interface UseRouteTargetsInput {
    */
   enabled: boolean
   session: Pick<ChatSession, "id" | "squadId" | "projectId"> | null | undefined
-  /** The provider the builtin lane would use, for the engine it names. */
-  providerId?: string
   /** Handles the subagent section already uses; a member never shadows one. */
   reservedHandles: readonly string[]
 }
@@ -78,9 +76,7 @@ function runtimeSignature(runtimes: readonly AgentRuntimeDescriptor[]): string {
         row.brandId ?? "",
         row.blockedReason ?? "",
         row.blockTransient ? "t" : "",
-        row.derivedAdapter ?? "",
         row.descriptionKey ?? "",
-        JSON.stringify(row.descriptionValues ?? {}),
       ].join("|")
     )
     .join("\n")
@@ -89,7 +85,6 @@ function runtimeSignature(runtimes: readonly AgentRuntimeDescriptor[]): string {
 export function useRouteTargets({
   enabled,
   session,
-  providerId,
   reservedHandles,
 }: UseRouteTargetsInput): RouteTargetsState {
   const sessionId = session?.id
@@ -97,7 +92,7 @@ export function useRouteTargets({
   const teammates = useAgentTeamStore(selectTeammates)
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   const liveRef = useRuntimeRefForSession(sessionId)
-  const { runtimes } = useAgentRuntimeCatalog(providerId, sessionId)
+  const { runtimes } = useAgentRuntimeCatalog(sessionId)
 
   const signature = runtimeSignature(runtimes)
   // Keyed on the signature on purpose — see `runtimeSignature`.

@@ -1453,6 +1453,45 @@ describe("HostState durable store", () => {
     })
   })
 
+  it("records an engine and mode pick on the sessions row with no channel mutation", async () => {
+    await acquireWritableLease()
+    await getDb().sessions.update("session-1", {
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+      composition: { presetId: "standard" },
+    })
+    const picked = await commitHostStateAction({
+      action: draftAction({
+        baseRevision: undefined,
+        action: { kind: "session.runtime", engine: "ai-sdk" },
+      }),
+      now: 900,
+    })
+
+    expect(picked.event).toMatchObject({ outcome: "applied", hostSeq: 1 })
+    expect(picked.event.mutation).toBeUndefined()
+    // Only what the pick names moves: the composition stays the thread's.
+    expect(await getDb().sessions.get("session-1")).toMatchObject({
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      composition: { presetId: "standard" },
+      updatedAt: 900,
+    })
+
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "action-2",
+        clientSeq: 2,
+        baseRevision: undefined,
+        action: { kind: "session.runtime", composition: { presetId: "minimal" } },
+      }),
+      now: 901,
+    })
+    expect(await getDb().sessions.get("session-1")).toMatchObject({
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      composition: { presetId: "minimal" },
+      updatedAt: 901,
+    })
+  })
+
   describe("session.workspace", () => {
     const moveAction = (projectId: string, overrides: Partial<HostStateAction> = {}) =>
       draftAction({
@@ -1643,6 +1682,7 @@ describe("HostState durable store", () => {
       { kind: "session.order", manualOrder: 0, sectionKey: "recent" },
       { kind: "session.workspace", projectId: "p-b" },
       { kind: "session.model", provider: "deepseek", model: "ds-flash" },
+      { kind: "session.runtime", engine: "ai-sdk" },
       { kind: "session.delete" },
     ] as const) {
       await expect(

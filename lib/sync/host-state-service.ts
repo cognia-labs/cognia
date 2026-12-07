@@ -524,8 +524,8 @@ export function createAgentRpcHostStateDispatcher(
             // stamp the host's composer runtime pick (Codex, OpenCode, ...)
             // onto a built-in `agent_send`, and the sidecar refuses that
             // adapter by throwing.
-            const { runtimeRefForSession } = await import("@/stores/agent/agent-runtime-store")
-            const runtimeRef = runtimeRefForSession(sessionId)
+            const { sessionRuntimeRef } = await import("@/lib/agent/session-runtime-choice")
+            const runtimeRef = sessionRuntimeRef(session)
             if (runtimeRef.kind !== "builtin") {
               throw new Error(`host_state_runtime_not_builtin:${runtimeRef.kind}`)
             }
@@ -3798,9 +3798,11 @@ function mutationForAction(
     case "session.order":
     // A workspace move lands on the `sessions` row too (`projectId`,
     // `executionContext`, `folderId`); the channel carries none of them. So
-    // does a model pick (`model`, `providerOverride`).
+    // does a model pick (`model`, `providerOverride`), and an engine or mode
+    // pick (`runtimeRef`, `composition`).
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
       return {}
     // Folder and workspace intents address the session index, which returns
     // above before this switch; listed so a new intent cannot fall through

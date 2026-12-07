@@ -2,14 +2,15 @@
   "addExternalAgent": "Add an external agent…",
   "ariaLabel": "Choose agent runtime",
   "cogniaAgent": "Cognia Agent",
-  "engineAiSdk": "AI SDK, running {provider}",
-  "engineClaudeAgentSdk": "Anthropic Agent SDK, in the bundled sidecar",
+  "engineAiSdk": "Cognia's own agent loop, with any model",
+  "engineClaudeAgentSdk": "Claude Code's own agent, in the bundled sidecar",
   "externalEmpty": "No external agents configured yet.",
   "externalUnconfigured": "External (none selected)",
   "label": "Agent runtime",
   "lastCheckFailed": "Last check failed — it may not start.",
   "needsAuth": "Needs sign-in — connect it under Manage agents.",
-  "tooltip": "Active agent runtime: Cognia's own runtime or an external agent",
+  "tooltip": "Engine for this conversation: Claude Code, Cognia's own loop or an external agent",
   "noMatches": "No runtime matches that.",
-  "searchPlaceholder": "Filter runtimes"
+  "searchPlaceholder": "Filter runtimes",
+  "claudeCode": "Claude Code"
 }

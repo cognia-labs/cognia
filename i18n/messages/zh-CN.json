@@ -3255,9 +3255,10 @@
   "agentRuntime": {
     "addExternalAgent": "添加外部代理…",
     "ariaLabel": "选择代理运行时",
+    "claudeCode": "Claude Code",
     "cogniaAgent": "Cognia 智能体",
-    "engineAiSdk": "AI SDK，运行 {provider}",
-    "engineClaudeAgentSdk": "Anthropic Agent SDK，运行于随附 sidecar",
+    "engineAiSdk": "Cognia 自己的 Agent 循环，可用任意模型",
+    "engineClaudeAgentSdk": "Claude Code 官方 Agent，运行于随附 sidecar",
     "externalEmpty": "尚未配置外部代理。",
     "externalUnconfigured": "外部代理（未选择）",
     "label": "代理运行时",
@@ -3265,7 +3266,7 @@
     "needsAuth": "需要登录 — 请在“管理代理”中连接。",
     "noMatches": "没有匹配的运行时。",
     "searchPlaceholder": "筛选运行时",
-    "tooltip": "当前代理运行时：Cognia 自带运行时，或某个外部代理"
+    "tooltip": "本会话的引擎：Claude Code、Cognia 自己的循环，或某个外部代理"
   },
   "agentStatus": {
     "cancelled": "已取消",
@@ -41853,10 +41854,6 @@
     "advanced": "高级",
     "advancedDesc": "更多控制和自定义选项",
     "advancedSettings": "高级设置",
-    "agentSdkExperimentalBadge": "实验性",
-    "agentSdkExperimentalBody": "让该 Anthropic 协议部署通过 Claude Agent SDK 运行，且只经 Cognia 内置 Gateway 路由（gateway-required，无直连回退）。",
-    "agentSdkExperimentalConsequence": "Anthropic 官方不支持将 Claude Code 路由到非 Claude 模型。真实调用可能按该部署计费。此开关只记录执行策略，绝不将该部署标记为已验证或已兼容。",
-    "agentSdkExperimentalTitle": "经内置 Gateway 使用 Claude Agent SDK",
     "allModels": "所有模型",
     "anthropic": "Anthropic",
     "anthropicDescription": "Claude 4 Sonnet、Claude 4 Opus",

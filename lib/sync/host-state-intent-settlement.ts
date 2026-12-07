@@ -64,6 +64,7 @@ const ANNOUNCED_REFUSALS: ReadonlySet<HostStateAction["action"]["kind"]> = new S
   "session.order",
   "session.workspace",
   "session.model",
+  "session.runtime",
   "session.delete",
   "folder.create",
   "folder.rename",

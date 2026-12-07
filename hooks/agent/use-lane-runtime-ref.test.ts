@@ -1,0 +1,44 @@
+/** @jest-environment jsdom */
+import { act, renderHook } from "@testing-library/react"
+
+import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { useProjectStore } from "@/stores/project/project-store"
+import { useLaneRuntimeRef } from "./use-lane-runtime-ref"
+
+const CLAUDE_CODE = builtinRuntimeRef("claude-agent-sdk")
+const COGNIA_LOOP = builtinRuntimeRef("ai-sdk")
+const CODEX = { kind: "external", agentId: "codex" } as const
+
+beforeEach(() => {
+  useAgentRuntimeStore.setState({
+    runtimeRef: CLAUDE_CODE,
+    runtimeRefChosen: true,
+    projectRuntimeRefs: { p1: CODEX },
+    sessionRuntimeRefs: { s1: COGNIA_LOOP },
+    sessionCompositions: {},
+    sessionExternalLinks: {},
+  })
+  useProjectStore.setState({ activeProjectId: null })
+})
+
+describe("useLaneRuntimeRef", () => {
+  it("names a conversation's own lane", () => {
+    const { result } = renderHook(() => useLaneRuntimeRef("s1"))
+    expect(result.current).toEqual(COGNIA_LOOP)
+  })
+
+  it("names the device default for a conversation this window has not read", () => {
+    const { result } = renderHook(() => useLaneRuntimeRef("unread"))
+    expect(result.current).toEqual(CLAUDE_CODE)
+  })
+
+  it("names the lane the next thread in the active workspace starts on", () => {
+    const { result } = renderHook(() => useLaneRuntimeRef(undefined))
+    expect(result.current).toEqual(CLAUDE_CODE)
+    act(() => useProjectStore.setState({ activeProjectId: "p1" }))
+    expect(result.current).toEqual(CODEX)
+    act(() => useProjectStore.setState({ activeProjectId: "p2" }))
+    expect(result.current).toEqual(CLAUDE_CODE)
+  })
+})

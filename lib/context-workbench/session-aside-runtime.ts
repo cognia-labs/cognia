@@ -1,7 +1,11 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { AcpCapabilities, ExternalAgentProtocol } from "@/types/agent/external-agent"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
-import { BUILTIN_RUNTIME_REF, type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinRuntimeRef,
+  type AgentRuntimeRef,
+  type BuiltinRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import {
@@ -23,6 +27,11 @@ export interface SessionAsideRuntimeInput {
   parentPermission?: AgentPermissionCeiling
   /** Router/Fusion and other non-direct compositions use Cognia's resolver. */
   forceBuiltin?: boolean
+  /**
+   * The builtin lane an external parent's aside falls back to: the device's
+   * builtin pick. Claude Code when absent. A builtin parent keeps its own.
+   */
+  builtinFallback?: BuiltinRuntimeRef
 }
 
 /** One routing decision shared by the send resolver and the side-chat indicator. */
@@ -63,7 +72,10 @@ export function resolveSessionAsideRuntime(input: SessionAsideRuntimeInput): {
         : undefined
   const usesBuiltinFallback = input.parentRuntimeRef.kind !== "builtin" && Boolean(fallbackReason)
   return {
-    runtimeRef: fallbackReason ? BUILTIN_RUNTIME_REF : input.parentRuntimeRef,
+    runtimeRef:
+      !fallbackReason || input.parentRuntimeRef.kind === "builtin"
+        ? input.parentRuntimeRef
+        : (input.builtinFallback ?? builtinRuntimeRef("claude-agent-sdk")),
     readOnly,
     usesBuiltinFallback,
     ...(fallbackReason ? { fallbackReason } : {}),

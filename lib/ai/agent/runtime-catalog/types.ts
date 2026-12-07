@@ -10,10 +10,10 @@
  * The three lanes are genuinely different in kind, which is why this is a union
  * and not an id plus a flag:
  *
- *   - `builtin`  runs inside the bundled Node sidecar. Which sidecar runtime
- *                serves it (`claude-agent-sdk` for Anthropic, `ai-sdk` for
- *                every other provider) is DERIVED from the provider, so the
- *                lane is one choice even though two runtimes implement it.
+ *   - `builtin`  runs inside the bundled Node sidecar, on the engine the
+ *                thread chose: Claude Code (`claude-agent-sdk`) or Cognia's
+ *                own loop (`ai-sdk`). The engine is chosen, never derived from
+ *                the model's provider (ADR-0268 §9).
  *   - `external` runs a locally configured agent process (Codex, Claude Code,
  *                Gemini CLI, a plugin-contributed protocol) on this machine.
  *   - `host`     runs a configuration the PAIRED HOST owns. A local agent
@@ -21,49 +21,41 @@
  *                not one, so this is not interchangeable with `external`.
  */
 
-import type { AgentRuntimeAdapterId } from "@cognia/agent-config-types/agent-execution"
+import type { AgentRuntimeRef, BuiltinEngine } from "@cognia/agent-config-types"
 
-export type AgentRuntimeRef =
-  | {
-      kind: "builtin"
-      /**
-       * Pin the sidecar runtime instead of deriving it from the provider.
-       *
-       * DELIBERATELY INERT in this release. No surface writes it, and
-       * `deriveBuiltinAdapter` ignores a value that is set, because the
-       * sidecar's dispatch still resolves its adapter from the frozen spec
-       * that `runtimeFromLegacy` produces. The field exists so the shape
-       * matches `TeammateExecutionBinding.runtimePolicy`
-       * (`types/agent/agent-team.ts`), which offers exactly this pin one level
-       * down. Honouring it is a resolver change, not a type change.
-       *
-       * Pinned by `types.test.ts` ("the builtin adapter pin is inert").
-       */
-      adapter?: AgentRuntimeAdapterId
-    }
-  | { kind: "external"; agentId: string }
-  | {
-      kind: "host"
-      configId: string
-      /**
-       * Captured when the row is picked. The host admits the run against it, so
-       * a configuration edited between the click and the send is refused rather
-       * than run quietly.
-       */
-      revision: string
-      lifecycleGeneration: number
-      /**
-       * Cached label, never sent anywhere. The host resolves what actually runs
-       * from the stamp above. It exists because the host configuration list
-       * loads asynchronously, and without a remembered label the composer chip
-       * reads "External (none selected)" for the first frames after a reload,
-       * on a selection that is perfectly valid.
-       */
-      name?: string
-    }
+export type { AgentRuntimeRef, BuiltinEngine } from "@cognia/agent-config-types"
 
-/** The default lane: Cognia's own runtime, adapter derived per turn. */
-export const BUILTIN_RUNTIME_REF: AgentRuntimeRef = { kind: "builtin" }
+/** The builtin lane: Claude Code or the Cognia loop, in the bundled sidecar. */
+export type BuiltinRuntimeRef = Extract<AgentRuntimeRef, { kind: "builtin" }>
+
+/** The builtin lane on one engine. */
+export function builtinRuntimeRef(engine: BuiltinEngine): BuiltinRuntimeRef {
+  return { kind: "builtin", engine }
+}
+
+/** The sidecar engine an execution adapter id names, if it names one. */
+export function builtinEngineOf(adapter: string | null | undefined): BuiltinEngine | undefined {
+  return adapter === "claude-agent-sdk" || adapter === "ai-sdk" ? adapter : undefined
+}
+
+/**
+ * Claude Code talks to this provider itself. Every other provider reaches it
+ * through the local gateway, which speaks Anthropic to Claude Code and the
+ * provider's own protocol upstream.
+ */
+export function claudeCodeServesNatively(providerId: string | undefined): boolean {
+  return (providerId ?? "anthropic") === "anthropic"
+}
+
+/**
+ * The engine a turn runs on when no thread chose one: a bot reply, a workflow
+ * node, a scheduled task, the CLI's built-in backend. Claude Code takes the
+ * providers it serves natively and the Cognia loop takes the rest. A chat
+ * thread always names its engine (`AgentRuntimeRef.engine`) and never asks.
+ */
+export function defaultEngineForProvider(providerId: string | undefined): BuiltinEngine {
+  return claudeCodeServesNatively(providerId) ? "claude-agent-sdk" : "ai-sdk"
+}
 
 /**
  * Stable string form, used as the radio value, the test id suffix and the
@@ -74,7 +66,7 @@ export const BUILTIN_RUNTIME_REF: AgentRuntimeRef = { kind: "builtin" }
 export function runtimeRefKey(ref: AgentRuntimeRef): string {
   switch (ref.kind) {
     case "builtin":
-      return "builtin"
+      return `builtin:${ref.engine}`
     case "external":
       return `external:${ref.agentId}`
     case "host":
@@ -120,14 +112,6 @@ export interface AgentRuntimeDescriptor {
   nameKey?: string
   /** i18n key for the row's sub-label. */
   descriptionKey?: string
-  /** Interpolation values for {@link descriptionKey}. */
-  descriptionValues?: Record<string, string>
-  /**
-   * The sidecar runtime that will really serve a `builtin` turn, derived from
-   * the provider. This is the field that stops the row from claiming
-   * "Anthropic SDK sidecar" on a DeepSeek session.
-   */
-  derivedAdapter?: AgentRuntimeAdapterId
   /** Wire protocol shown as a badge (`ACP`, `CODEX-APP-SERVER`, …). */
   protocolLabel?: string
   /** Brand icon id for the row glyph. */

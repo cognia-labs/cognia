@@ -159,10 +159,14 @@ const character = {
   mcpServerIds: ["m1", "m2"],
   maxTurns: 10,
 } as Character
+// A thread names its engine (ADR-0268 §9). The matrix exercises run authority
+// on the Cognia loop, which serves its OpenAI fixture directly; Claude Code
+// would reach that provider through a gateway lease the matrix does not stage.
 const session = {
   id: "matrix-session",
   title: "Matrix",
   kind: "direct",
+  runtimeRef: { kind: "builtin", engine: "ai-sdk" },
   createdAt: 1,
   updatedAt: 1,
 } as ChatSession
@@ -2476,7 +2480,10 @@ it("a non-thread deferred typed turn uses its own readers, sandbox binding, spec
       { runId: typed.id, turnId: "r11-turn", attemptId: "a7" },
       undefined,
       { deferExecutionRun: true, localAuthorization: LOCAL_PERSON_RUN },
-      { runtimeRef: { kind: "builtin" }, character: { ...character, sandboxEnabled: true } }
+      {
+        runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+        character: { ...character, sandboxEnabled: true },
+      }
     )
     const index = history.mock.calls.findIndex((call) => call[1][0]?.id === "branch-seed")
     expect(index).toBeGreaterThanOrEqual(0)

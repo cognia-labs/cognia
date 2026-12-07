@@ -39,7 +39,7 @@ import type {
   AgentCapabilityId,
   AgentRuntimeAdapterId,
 } from "@cognia/agent-config-types/agent-execution"
-import { runtimeFromLegacy } from "@/lib/ai/agent/execution/legacy-mapping"
+import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
 import { RUNTIME_CAPABILITIES } from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
 import type { AgentStructuredError } from "@cognia/agent-config-types/agent-run-result"
 import {
@@ -185,7 +185,7 @@ export function selectBackend(
 
   let candidate: SelectedBackend
   if (!requested || requested === BUILTIN_BACKEND) {
-    const runtimeAdapter = runtimeFromLegacy({ provider: options.provider })
+    const runtimeAdapter = defaultEngineForProvider(options.provider)
     candidate = {
       id: BUILTIN_BACKEND,
       kind: "builtin",

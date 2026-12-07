@@ -9,7 +9,6 @@ export type AgentExecutionFlag =
   | "genericAgentHostCommands"
   | "gatewayAgentRouteTickets"
   | "headlessLlmGateway"
-  | "experimentalAnthropicDeploymentAgentSdk"
   | "claudeSdkParityV1"
   | "claudeSdkSessionStore"
   | "claudeSdkCheckpoint"
@@ -22,7 +21,6 @@ export const AGENT_EXECUTION_FLAGS: readonly AgentExecutionFlag[] = [
   "genericAgentHostCommands",
   "gatewayAgentRouteTickets",
   "headlessLlmGateway",
-  "experimentalAnthropicDeploymentAgentSdk",
   "claudeSdkParityV1",
   "claudeSdkSessionStore",
   "claudeSdkCheckpoint",
@@ -34,7 +32,6 @@ const DEFAULT_AGENT_EXECUTION_FLAGS: Record<AgentExecutionFlag, boolean> = {
   genericAgentHostCommands: false,
   gatewayAgentRouteTickets: false,
   headlessLlmGateway: false,
-  experimentalAnthropicDeploymentAgentSdk: false,
   claudeSdkParityV1: false,
   claudeSdkSessionStore: false,
   claudeSdkCheckpoint: false,
@@ -55,8 +52,6 @@ function readEnvFlags(): Partial<Record<AgentExecutionFlag, boolean>> {
     genericAgentHostCommands: process.env.NEXT_PUBLIC_GENERIC_AGENT_HOST_COMMANDS,
     gatewayAgentRouteTickets: process.env.NEXT_PUBLIC_GATEWAY_AGENT_ROUTE_TICKETS,
     headlessLlmGateway: process.env.NEXT_PUBLIC_HEADLESS_LLM_GATEWAY,
-    experimentalAnthropicDeploymentAgentSdk:
-      process.env.NEXT_PUBLIC_EXPERIMENTAL_ANTHROPIC_DEPLOYMENT_AGENT_SDK,
     claudeSdkParityV1: process.env.NEXT_PUBLIC_CLAUDE_SDK_PARITY_V1,
     claudeSdkSessionStore: process.env.NEXT_PUBLIC_CLAUDE_SDK_SESSION_STORE,
     claudeSdkCheckpoint: process.env.NEXT_PUBLIC_CLAUDE_SDK_CHECKPOINT,

@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge"
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { findRuntimeByKey } from "@/lib/ai/agent/runtime-catalog/types"
 import { runtimeBindingKey } from "@/lib/agents/runtime-binding"
+import { builtinEngineLabelKeys } from "@/lib/ai/agent/runtime-catalog/catalog"
 import type { AgentLiveStatus } from "@/lib/agents/agent-activity"
 import type { AgentSource } from "@/lib/agents/agent-source"
 import { formatPackWarnings } from "@/components/settings/character/pack-trust-badges"
@@ -105,7 +106,7 @@ export function AgentRuntimeLabel({
 }) {
   const t = useTranslations("agentsConsole.runtime")
   const tRuntime = useTranslations("agentRuntime")
-  const { runtimes } = useAgentRuntimeCatalog(undefined, undefined)
+  const { runtimes } = useAgentRuntimeCatalog()
   if (!runtime) {
     return (
       <span
@@ -120,7 +121,7 @@ export function AgentRuntimeLabel({
     return (
       <span className={cn("inline-flex items-center gap-1 text-xs", className)}>
         <BotIcon className="size-3.5 shrink-0" aria-hidden />
-        {tRuntime("cogniaAgent")}
+        {tRuntime(builtinEngineLabelKeys(runtime.engine ?? "claude-agent-sdk").nameKey)}
       </span>
     )
   }

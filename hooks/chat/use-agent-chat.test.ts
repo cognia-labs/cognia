@@ -1478,7 +1478,7 @@ afterEach(() => {
   // The external-branch test flips the (real) agent-runtime store; reset it so
   // subsequent tests keep taking the default claude-sdk path.
   useAgentRuntimeStore.setState({
-    runtimeRef: { kind: "builtin" },
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
     sessionCompositions: {},
     sessionExternalLinks: {},
   })
@@ -2997,7 +2997,7 @@ describe("useAgentChat — actions", () => {
     }
 
     beforeEach(() => {
-      useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" } })
+      useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
       // What the real bundle seam does for that context on such a shell.
       ensureSessionExecutionBundleMock.mockRejectedValue(
         new Error("managed workspace is not available on this device")
@@ -3860,7 +3860,9 @@ describe("useAgentChat — actions", () => {
     async (kind) => {
       useAgentRuntimeStore
         .getState()
-        .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+        ])
       checkDelegationMock.mockReturnValue({ shouldDelegate: false })
       let release!: () => void
       const secondGate = new Promise<void>((resolve) => {
@@ -3914,7 +3916,7 @@ describe("useAgentChat — actions", () => {
           await lease?.()
         })
         chatState.steerQueue = undefined
-        useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+        useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
       }
     }
   )
@@ -3922,7 +3924,11 @@ describe("useAgentChat — actions", () => {
   it.each(["plan", "steer"])(
     "lets an SDK turn's %s continuation join its lease before the dispatch returns",
     async (kind) => {
-      useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+      useAgentRuntimeStore
+        .getState()
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+        ])
       checkDelegationMock.mockReturnValue({ shouldDelegate: false })
       if (kind === "plan") {
         const adapterMock = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
@@ -3967,13 +3973,17 @@ describe("useAgentChat — actions", () => {
       } finally {
         chatState.steerQueue = undefined
         unmount()
-        useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+        useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
       }
     }
   )
 
   it("binds a plan step's SDK turn to the ids its frames carry and settles that step", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const planStep = { planId: "plan-1", stepId: "step-1", generationId: "gen-1" }
     const { result, unmount } = renderHook(() => useAgentChat())
@@ -4017,12 +4027,16 @@ describe("useAgentChat — actions", () => {
       })
     } finally {
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("holds an SDK turn's lease through its session_ended steer drain", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const { result, unmount } = renderHook(() => useAgentChat())
     await flush()
@@ -4045,12 +4059,16 @@ describe("useAgentChat — actions", () => {
     } finally {
       chatState.steerQueue = undefined
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("refuses a desktop turn when Stop begins right after its admission resolved", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const lock = await import("@/lib/execution/session-turn-lock")
     const actual = jest.requireActual<typeof import("@/lib/execution/session-turn-lock")>(
@@ -4077,12 +4095,16 @@ describe("useAgentChat — actions", () => {
     } finally {
       releaseStop?.()
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("keeps a joined follow-up on its session when focus moves during admission", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const { result, unmount } = renderHook(() => useAgentChat())
     await flush()
@@ -4107,12 +4129,16 @@ describe("useAgentChat — actions", () => {
     } finally {
       chatState.activeSessionId = "sess-1"
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("refuses a follow-up when Stop begins while the cross-window probe is in flight", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const { result, unmount } = renderHook(() => useAgentChat())
     await flush()
@@ -4134,12 +4160,16 @@ describe("useAgentChat — actions", () => {
     } finally {
       releaseStop?.()
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("refuses a follow-up into a running turn while another window's Stop is pending", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     const { result, unmount } = renderHook(() => useAgentChat())
     await flush()
@@ -4158,12 +4188,16 @@ describe("useAgentChat — actions", () => {
       expect(steerSessionMock).not.toHaveBeenCalled()
     } finally {
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("keeps a settle continuation out of a lease whose Stop is still pending", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     let finishInterrupt!: () => void
     interruptSessionMock.mockImplementationOnce(
@@ -4198,7 +4232,7 @@ describe("useAgentChat — actions", () => {
     } finally {
       chatState.steerQueue = undefined
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
@@ -4642,7 +4676,7 @@ describe("useAgentChat — actions", () => {
   it("hands native-bound history to builtin without reusing the external SDK session", async () => {
     const id = "import:codex:thread-1"
     useAgentRuntimeStore.setState({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       sessionCompositions: {
         [id]: {
           presetId: "standard",
@@ -4705,7 +4739,7 @@ describe("useAgentChat — actions", () => {
     "prepares complete %s import history before the first builtin send",
     async (handoffSource) => {
       const id = "received-task"
-      useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" } })
+      useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
       getSessionMock.mockResolvedValue({
         id,
         title: "Imported",
@@ -4754,7 +4788,7 @@ describe("useAgentChat — actions", () => {
 
   it("refuses oversized imported builtin continuation without a summary client", async () => {
     const id = "oversized-import"
-    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" } })
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
     getSessionMock.mockResolvedValue({
       id,
       handoffSource: "cli",
@@ -4783,7 +4817,7 @@ describe("useAgentChat — actions", () => {
       importCanonicalState: { goals: [{ goalId: "goal", description: "Never change production" }] },
       handoffLock: { ticketId: "ticket", state: "frozen" },
     }
-    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" } })
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
     getSessionMock.mockResolvedValue(imported)
     listMessagesMock.mockResolvedValue([
       { id: "prior", role: "user", parts: [{ type: "text", text: "history ".repeat(4000) }] },
@@ -7412,10 +7446,14 @@ describe("useAgentChat — actions", () => {
     async (kind) => {
       useAgentRuntimeStore.setState({
         runtimeRef:
-          kind === "builtin" ? { kind: "external", agentId: "ext-1" } : { kind: "builtin" },
+          kind === "builtin"
+            ? { kind: "external", agentId: "ext-1" }
+            : { kind: "builtin", engine: "claude-agent-sdk" },
       })
       const previousRuntime =
-        kind === "builtin" ? { kind: "builtin" } : { kind: "external", agentId: "ext-1" }
+        kind === "builtin"
+          ? { kind: "builtin", engine: "claude-agent-sdk" }
+          : { kind: "external", agentId: "ext-1" }
       chatState.messages = [
         {
           id: "original",
@@ -7477,7 +7515,7 @@ describe("useAgentChat — actions", () => {
   })
 
   it("updates the real user anchor when a delegated turn falls back to builtin", async () => {
-    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" } })
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
     chatState.messages = [
       {
         id: "original",
@@ -7495,7 +7533,7 @@ describe("useAgentChat — actions", () => {
     })
     expect((chatState.messages[0] as { metadata: Record<string, unknown> }).metadata).toMatchObject(
       {
-        continuationRuntime: { kind: "builtin" },
+        continuationRuntime: { kind: "builtin", engine: "claude-agent-sdk" },
       }
     )
     expect(sendPromptMock).toHaveBeenCalled()
@@ -9406,7 +9444,11 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
   )
 
   it("accepts a new message while a settled turn's goal judge is still pending", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal())
     buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
@@ -9426,12 +9468,16 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       expect(sendPromptMock).toHaveBeenCalledTimes(2)
     } finally {
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
   it("fences admission for a Stop pressed after the turn already released its lease", async () => {
-    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
     goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal())
     buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
@@ -9487,7 +9533,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       expect(botStarted).toBe(true)
     } finally {
       unmount()
-      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+      useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "sess-1" }])
     }
   })
 
@@ -11542,7 +11588,7 @@ describe("useAgentChat — @agent turn routing", () => {
     label: "Critic",
   }
   const BUILTIN_ROW: AgentRuntimeDescriptor = {
-    ref: { kind: "builtin" },
+    ref: { kind: "builtin", engine: "claude-agent-sdk" },
     key: "builtin",
     group: "builtin",
   }
@@ -11579,7 +11625,7 @@ describe("useAgentChat — @agent turn routing", () => {
     return {
       targets: buildRouteTargets({ squads: [{ team: reviewSquad, teammates: [critic] }] }),
       runtimes: [BUILTIN_ROW, CODEX_ROW],
-      currentRef: { kind: "builtin" },
+      currentRef: { kind: "builtin", engine: "claude-agent-sdk" },
       teams: { [reviewSquad.id]: reviewSquad },
       teammates: { [critic.id]: critic },
       ...overrides,
@@ -13503,7 +13549,9 @@ describe("precise external steering ownership", () => {
     chatState.status = "streaming"
     useAgentRuntimeStore
       .getState()
-      .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+      ])
     useAgentRuntimeStore
       .getState()
       .setSessionExternalLink("sess-1", { agentId: "ext-1", sessionId: "native" })
@@ -13554,7 +13602,9 @@ describe("precise external steering ownership", () => {
     async (linked) => {
       useAgentRuntimeStore
         .getState()
-        .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+        ])
       if (linked)
         useAgentRuntimeStore
           .getState()
@@ -13637,7 +13687,9 @@ describe("precise external steering ownership", () => {
       if (lane === "external") {
         useAgentRuntimeStore
           .getState()
-          .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+          .rememberSessionChoices([
+            { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+          ])
       }
       const { result } = renderHook(() => useAgentChat())
       await flush()
@@ -13690,10 +13742,14 @@ describe("precise external steering ownership", () => {
       chatState.status = "streaming"
       useAgentRuntimeStore
         .getState()
-        .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+        ])
       useAgentRuntimeStore
         .getState()
-        .setSessionRuntimeRef("other-chat", { kind: "external", agentId: "ext-1" })
+        .rememberSessionChoices([
+          { id: "other-chat", runtimeRef: { kind: "external", agentId: "ext-1" } },
+        ])
       useAgentRuntimeStore
         .getState()
         .setSessionExternalLink("other-chat", { agentId: "ext-1", sessionId: "wrong-native" })
@@ -13731,7 +13787,9 @@ describe("precise external steering ownership", () => {
     chatState.status = "streaming"
     useAgentRuntimeStore
       .getState()
-      .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+      .rememberSessionChoices([
+        { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+      ])
     useAgentRuntimeStore
       .getState()
       .setSessionExternalLink("sess-1", { agentId: "ext-1", sessionId: "native" })
@@ -13851,7 +13909,11 @@ it.each(["send", "regenerate", "edit", "steer"])(
 )
 
 it("holds session admission through desktop preflight so a Bot cannot claim between checks", async () => {
-  useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+  useAgentRuntimeStore
+    .getState()
+    .rememberSessionChoices([
+      { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    ])
   checkDelegationMock.mockReturnValue({ shouldDelegate: false })
   const { withSessionTurnLock } = await import("@/lib/execution/session-turn-lock")
   let continuePreflight!: (value: SendOptions) => void
@@ -13895,7 +13957,11 @@ it("holds session admission through desktop preflight so a Bot cannot claim betw
 })
 
 it("keeps a waiting Bot behind Stop until its interrupt completes", async () => {
-  useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+  useAgentRuntimeStore
+    .getState()
+    .rememberSessionChoices([
+      { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    ])
   checkDelegationMock.mockReturnValue({ shouldDelegate: false })
   const { withSessionTurnLock } = await import("@/lib/execution/session-turn-lock")
   let finishInterrupt!: () => void
@@ -13939,7 +14005,11 @@ it("keeps a waiting Bot behind Stop until its interrupt completes", async () => 
 })
 
 it("lifts the Stop fence when Stop fails before sending its interrupt", async () => {
-  useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+  useAgentRuntimeStore
+    .getState()
+    .rememberSessionChoices([
+      { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    ])
   checkDelegationMock.mockReturnValue({ shouldDelegate: false })
   const { withSessionTurnLock } = await import("@/lib/execution/session-turn-lock")
   const { result, unmount } = renderHook(() => useAgentChat())
@@ -14315,7 +14385,9 @@ it.each(["hook-block", "resolver-throw", "provider-cap", "feature-throw"])(
     if (exit === "feature-throw") {
       useAgentRuntimeStore
         .getState()
-        .setSessionRuntimeRef("sess-1", { kind: "external", agentId: "ext-1" })
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "external", agentId: "ext-1" } },
+        ])
     }
     const journal = jest.requireActual<typeof import("@/lib/execution/direct-chat-run")>(
       "@/lib/execution/direct-chat-run"
@@ -14349,7 +14421,11 @@ it.each(["hook-block", "resolver-throw", "provider-cap", "feature-throw"])(
       expect(sendPromptMock).not.toHaveBeenCalled()
       expect(acceptChatTurnMock).not.toHaveBeenCalled()
       isAtCapacityMock.mockReturnValue(false)
-      useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+      useAgentRuntimeStore
+        .getState()
+        .rememberSessionChoices([
+          { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+        ])
       resolveSendOptionsMock.mockResolvedValue({ model: "sonnet", systemPrompt: "sys" })
       const actual = jest.requireActual<typeof import("@/lib/work-submission/chat-adapter")>(
         "@/lib/work-submission/chat-adapter"

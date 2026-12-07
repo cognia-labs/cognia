@@ -2,6 +2,11 @@ import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { createSession, deleteSession, updateSession } from "@/lib/db/sessions"
 import { createSessionOnPairedHost, HostSessionRefusedError } from "@/lib/chat/host-session-create"
 import { resolveCharacterById } from "@/lib/db/characters"
+import {
+  chooseSessionRuntimeRef,
+  newThreadRuntimeChoice,
+  rememberSessionRuntimeChoices,
+} from "@/lib/agent/session-runtime-choice"
 import { projectDefaultAgentId } from "@/lib/workspace/project-default-agent"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -60,6 +65,8 @@ type SessionSeed = Partial<
     | "issueId"
     | "executionContext"
     | "engineSession"
+    | "runtimeRef"
+    | "composition"
     | "programmaticCreator"
   >
 >
@@ -179,11 +186,18 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     activate: partial?.activate,
     resolveAgent: resolveCharacterById,
   })
+  // The lane and mode composition live on the row (ADR-0268 §9): a caller's
+  // own, else the lane last picked in this workspace and the device's default
+  // composition. An agent with a default runtime moves it below.
+  const runtimeChoice = await newThreadRuntimeChoice(seededProjectId)
   let session = await createSession({
     ...sessionSeed,
+    runtimeRef: sessionSeed.runtimeRef ?? runtimeChoice.runtimeRef,
+    composition: sessionSeed.composition ?? runtimeChoice.composition,
     ...(seededProjectId ? { projectId: seededProjectId } : {}),
     ...(defaultAgentId ? { characterId: defaultAgentId } : {}),
   })
+  rememberSessionRuntimeChoices([session])
   // After creation, not into it: a model in the create input would skip the
   // default preset `createSession` applies to a quick start.
   const memberModel = memberModelSeed(sessionSeed, session)
@@ -417,12 +431,10 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
 async function applyCharacterDefaultRuntime(sessionId: string, characterId: string): Promise<void> {
   const agent = await resolveCharacterById(characterId)
   if (!agent?.runtime) return
-  const [{ applyAgentRuntimeToSession }, { useAgentRuntimeStore }, { useExternalAgentStore }] =
-    await Promise.all([
-      import("@/lib/agents/runtime-binding"),
-      import("@/stores/agent"),
-      import("@/stores/agent/external-agent-store"),
-    ])
+  const [{ applyAgentRuntimeToSession }, { useExternalAgentStore }] = await Promise.all([
+    import("@/lib/agents/runtime-binding"),
+    import("@/stores/agent/external-agent-store"),
+  ])
   const { selectExternalAgent } = await import("@/lib/agent/external-agent-selection")
   const { getRemoteHostConfig } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs")
@@ -432,8 +444,7 @@ async function applyCharacterDefaultRuntime(sessionId: string, characterId: stri
       return external.agents[agentId]?.enabled === true
     },
     getHostConfig: getRemoteHostConfig,
-    setSessionRuntimeRef: (id, ref) =>
-      useAgentRuntimeStore.getState().setSessionRuntimeRef(id, ref),
+    chooseSessionRuntimeRef,
     selectExternalAgent,
   })
   if (resolution && !resolution.ok) {

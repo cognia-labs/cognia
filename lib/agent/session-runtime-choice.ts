@@ -1,0 +1,266 @@
+/**
+ * A thread's lane and composition, kept on its row (ADR-0268 §9).
+ *
+ * `ChatSession.runtimeRef` names what runs the next turn: Claude Code or the
+ * Cognia loop in the sidecar, a local external agent, or a paired Host's
+ * configuration. `ChatSession.composition` is its mode composition. Both are
+ * written here, read from the row by code that holds it, and mirrored into the
+ * runtime store's cache for components that need the lane synchronously.
+ */
+
+import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
+import type { ChatSession } from "@cognia/agent-config-types"
+import {
+  builtinRuntimeRef,
+  type AgentRuntimeRef,
+  type BuiltinEngine,
+  type BuiltinRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
+import { selectNewThreadRuntimeRef, useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { appPresetIds } from "@/lib/agent/composition/app-preset-catalog"
+import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
+
+type ChoiceRow = Pick<ChatSession, "id" | "runtimeRef" | "composition">
+
+/**
+ * Rows with a choice written here and not yet committed. A read that started
+ * before the write must not put the old choice back into the cache, and a
+ * send that reads the row in that window must still run on the new choice.
+ */
+const pendingWrites = new Map<string, number>()
+
+type ChoicePatch = Partial<Pick<ChatSession, "runtimeRef" | "composition">>
+
+/**
+ * Write a thread's lane, composition or both in one row update, cache first so
+ * the renderer follows at once.
+ *
+ * A thread the paired Host runs keeps its truth on the Host's row, so the
+ * builtin engine and the composition also travel there (`session.runtime`):
+ * the Host runs its turns. Another lane (a local agent, a Host
+ * configuration) names a process relative to this device, so it stays on this
+ * device's copy of the row, which `syncSessions` preserves. `local` marks a
+ * repair this device makes on its own (a removed agent's fallback), which
+ * the Host is not told about.
+ */
+export async function chooseSessionChoices(
+  sessionId: string,
+  patch: ChoicePatch,
+  options: { local?: boolean } = {}
+): Promise<void> {
+  const store = useAgentRuntimeStore.getState()
+  store.rememberSessionChoices([
+    {
+      id: sessionId,
+      runtimeRef: "runtimeRef" in patch ? patch.runtimeRef : store.sessionRuntimeRefs[sessionId],
+      composition:
+        "composition" in patch ? patch.composition : store.sessionCompositions[sessionId],
+    },
+  ])
+  pendingWrites.set(sessionId, (pendingWrites.get(sessionId) ?? 0) + 1)
+  try {
+    const { updateSession } = await import("@/lib/db/sessions")
+    await updateSession(sessionId, patch)
+    if (!options.local) await shareWithHost(sessionId, patch)
+  } finally {
+    const left = (pendingWrites.get(sessionId) ?? 1) - 1
+    if (left > 0) pendingWrites.set(sessionId, left)
+    else pendingWrites.delete(sessionId)
+  }
+}
+
+async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<void> {
+  const engine = patch.runtimeRef?.kind === "builtin" ? patch.runtimeRef.engine : undefined
+  const composition = patch.composition
+  if (!engine && !composition) return
+  const [{ enqueueHostStateIntentIfAvailable }, { HostStateActionNotOfferedError }] =
+    await Promise.all([
+      import("@/lib/db/mobile-outbound-queue"),
+      import("@/lib/sync/host-state-offered-actions"),
+    ])
+  try {
+    await enqueueHostStateIntentIfAvailable({
+      sessionId,
+      action: {
+        kind: "session.runtime",
+        ...(engine ? { engine } : {}),
+        ...(composition ? { composition } : {}),
+      },
+    })
+  } catch (error) {
+    // A Host from before the intent keeps its own pick for its turns.
+    if (error instanceof HostStateActionNotOfferedError) return
+    throw error
+  }
+}
+
+/**
+ * Run this thread on `ref` from its next turn on. A person's pick
+ * (`rememberForProject`) also becomes the lane the thread's project starts
+ * its next thread on; a lane the app settles for a thread (an aside's
+ * resolved lane, an agent's default) does not.
+ */
+export async function chooseSessionRuntimeRef(
+  sessionId: string,
+  ref: AgentRuntimeRef,
+  options: { rememberForProject?: boolean; local?: boolean } = {}
+): Promise<void> {
+  await chooseSessionChoices(sessionId, { runtimeRef: ref }, { local: options.local })
+  if (options.rememberForProject) {
+    const { getSession } = await import("@/lib/db/sessions")
+    const projectId = (await getSession(sessionId))?.projectId
+    if (projectId) useAgentRuntimeStore.getState().setProjectRuntimeRef(projectId, ref)
+  }
+}
+
+/**
+ * The lane the next new thread starts on, picked before it exists (the
+ * new-chat surface): this device's pick, and the pick of `projectId`, which
+ * would otherwise win over it.
+ */
+export function chooseNewThreadRuntimeRef(ref: AgentRuntimeRef, projectId?: string | null): void {
+  const store = useAgentRuntimeStore.getState()
+  store.setRuntimeRef(ref)
+  if (projectId) store.setProjectRuntimeRef(projectId, ref)
+}
+
+/**
+ * The composition a flat `agentModeId` (a prompt preset's mode) names.
+ *
+ * The known set is the FULL app catalog — built-ins plus the user's custom modes
+ * plus enabled plugin modes. Using the built-in catalog alone made every custom
+ * mode look like an unrecognised legacy id, so applying one silently stored
+ * `presetId: "standard"` while the send path still applied the custom prompt.
+ */
+export function compositionFromModeId(modeId: string): AgentCompositionSelectionV1 {
+  return selectionFromLegacyModeId(modeId, appPresetIds()).selection
+}
+
+/** Run this thread under `selection` from its next turn on. */
+export async function chooseSessionComposition(
+  sessionId: string,
+  selection: AgentCompositionSelectionV1
+): Promise<void> {
+  await chooseSessionChoices(sessionId, { composition: selection })
+}
+
+/**
+ * Refresh the cache from rows this window just read. Rows with a write in
+ * flight keep the value the write is putting there.
+ */
+export function rememberSessionRuntimeChoices(rows: readonly ChoiceRow[]): void {
+  const settled = rows.filter((row) => !pendingWrites.has(row.id))
+  if (settled.length > 0) useAgentRuntimeStore.getState().rememberSessionChoices(settled)
+}
+
+/**
+ * The lane `session` runs its next turn on, read from the row. A write still
+ * in flight wins over a row read before it; a row object without the field
+ * (read before the choice existed) takes what this window knows of the same
+ * row, then the device default.
+ */
+export function sessionRuntimeRef(
+  session: Pick<ChatSession, "id" | "runtimeRef"> | null | undefined
+): AgentRuntimeRef {
+  const state = useAgentRuntimeStore.getState()
+  const cached = session ? state.sessionRuntimeRefs[session.id] : undefined
+  if (session && pendingWrites.has(session.id) && cached) return cached
+  return session?.runtimeRef ?? cached ?? state.runtimeRef
+}
+
+/** The composition `session` runs its next turn under, read like {@link sessionRuntimeRef}. */
+export function sessionComposition(
+  session: Pick<ChatSession, "id" | "composition"> | null | undefined
+): AgentCompositionSelectionV1 {
+  const state = useAgentRuntimeStore.getState()
+  const cached = session ? state.sessionCompositions[session.id] : undefined
+  if (session && pendingWrites.has(session.id) && cached) return cached
+  return session?.composition ?? cached ?? state.defaultComposition
+}
+
+/** The builtin lane a thread falls back to: the device's builtin pick, else Claude Code. */
+export function fallbackBuiltinRuntimeRef(): BuiltinRuntimeRef {
+  const ref = useAgentRuntimeStore.getState().runtimeRef
+  return ref.kind === "builtin" ? ref : builtinRuntimeRef("claude-agent-sdk")
+}
+
+/**
+ * The local agent `agentId` was deleted or disabled: every pick that names it
+ * (the device's, each project's, each thread's row) falls back to the builtin
+ * lane rather than to a replacement agent nobody chose.
+ */
+export async function releaseExternalAgentChoices(agentId: string): Promise<void> {
+  const store = useAgentRuntimeStore.getState()
+  const fallback = fallbackBuiltinRuntimeRef()
+  const names = (ref: AgentRuntimeRef) => ref.kind === "external" && ref.agentId === agentId
+  if (names(store.runtimeRef)) store.setRuntimeRef(fallback)
+  for (const [projectId, ref] of Object.entries(store.projectRuntimeRefs)) {
+    if (names(ref)) store.setProjectRuntimeRef(projectId, fallback)
+  }
+  const cached = Object.entries(store.sessionRuntimeRefs)
+    .filter(([, ref]) => names(ref))
+    .map(([id]) => ({ id, runtimeRef: fallback, composition: store.sessionCompositions[id] }))
+  if (cached.length > 0) store.rememberSessionChoices(cached)
+  const { releaseSessionsFromExternalAgent } = await import("@/lib/db/sessions")
+  await releaseSessionsFromExternalAgent(agentId, fallback)
+}
+
+/**
+ * The lane and composition a new thread starts on: the lane last picked in its
+ * project, else the device's own pick, else Claude Code when this device is
+ * signed in to it and the Cognia loop when it is not.
+ */
+export async function newThreadRuntimeChoice(
+  projectId: string | undefined,
+  detect: () => Promise<BuiltinEngine> = preferredFirstEngine
+): Promise<{ runtimeRef: AgentRuntimeRef; composition: AgentCompositionSelectionV1 }> {
+  const state = useAgentRuntimeStore.getState()
+  if (state.runtimeRefChosen || (projectId && state.projectRuntimeRefs[projectId])) {
+    return {
+      runtimeRef: selectNewThreadRuntimeRef(state, projectId),
+      composition: state.defaultComposition,
+    }
+  }
+  // Nobody picked yet: ask the device, and show the answer as the default
+  // from now on without counting it as a pick.
+  const runtimeRef = builtinRuntimeRef(await detect())
+  useAgentRuntimeStore.setState({ runtimeRef })
+  return { runtimeRef, composition: state.defaultComposition }
+}
+
+/**
+ * Claude Code when this device can sign it in: an active Anthropic account
+ * (a reused Claude Code login or one added in Settings) or an Anthropic key
+ * the sidecar holds. A device that cannot tell (a paired client, whose Host
+ * runs the turn) keeps Claude Code, the primary engine. A sign-in found once
+ * is remembered for the process; a missing one is asked again next time, so a
+ * login made later counts.
+ */
+export async function preferredFirstEngine(): Promise<BuiltinEngine> {
+  if (signedIn) return "claude-agent-sdk"
+  const engine = await detectFirstEngine()
+  if (engine === "claude-agent-sdk") signedIn = true
+  return engine
+}
+
+let signedIn = false
+
+/** Forget a remembered sign-in. For tests. */
+export function resetPreferredFirstEngine(): void {
+  signedIn = false
+}
+
+async function detectFirstEngine(): Promise<BuiltinEngine> {
+  try {
+    const [{ getActiveAccount }, { hasApiKey }] = await Promise.all([
+      import("@/lib/subscription/core/transport"),
+      import("@/lib/ai/providers/sidecar-credentials"),
+    ])
+    const active = await getActiveAccount("anthropic").catch(() => undefined)
+    if (active?.activeAccountId) return "claude-agent-sdk"
+    if (await hasApiKey().catch(() => false)) return "claude-agent-sdk"
+    return active ? "ai-sdk" : "claude-agent-sdk"
+  } catch {
+    return "claude-agent-sdk"
+  }
+}

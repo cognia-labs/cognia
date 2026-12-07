@@ -16,7 +16,6 @@ const flags: Record<AgentExecutionFlag, boolean> = {
   genericAgentHostCommands: true,
   gatewayAgentRouteTickets: true,
   headlessLlmGateway: false,
-  experimentalAnthropicDeploymentAgentSdk: true,
   claudeSdkParityV1: false,
   claudeSdkSessionStore: false,
   claudeSdkCheckpoint: false,

@@ -38,7 +38,7 @@ const HOST_IDLE_POLL_MS = 250
 export interface HostAutomatedTurnDeps {
   getSession: (sessionId: string) => Promise<ChatSession | undefined>
   /** Whether the session's turns run on the built-in runtime here. */
-  isBuiltinRuntime: (sessionId: string) => boolean
+  isBuiltinRuntime: (session: ChatSession) => boolean
   /** The open submission for this delivery, when one was already accepted. */
   existingSubmission: (runId: string) => Promise<{ sessionId?: string } | undefined>
   /** The visible transcript, oldest first: what the accepted turn names. */
@@ -108,7 +108,7 @@ export async function runHostAutomatedTurn(
     : { ...(await defaultTurnDeps()), ...overrides }
   const { sessionId, text, deliveryId } = input
   const session = await deps.getSession(sessionId)
-  if (!session || !deps.isBuiltinRuntime(sessionId)) return false
+  if (!session || !deps.isBuiltinRuntime(session)) return false
   // The run and the user row share the delivery id, as a window's delivery
   // does: a second attempt finds the first one's receipt.
   const runId = deliveryId
@@ -182,7 +182,7 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
     { getSession },
     { listMessages, commitMessageDelta },
     { getDb },
-    { runtimeRefForSession },
+    { sessionRuntimeRef },
     { startWorkSubmissionLeaseHeartbeat },
     { bindPersonalMessageRun },
     { bindToolCallRun },
@@ -191,14 +191,14 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
     import("@/lib/db/sessions"),
     import("@/lib/db/messages"),
     import("@/lib/db/schema"),
-    import("@/stores/agent/agent-runtime-store"),
+    import("@/lib/agent/session-runtime-choice"),
     import("@/lib/work-submission/lease-heartbeat"),
     import("@/lib/execution/personal-marks"),
     import("@/lib/execution/acting-authority"),
   ])
   return {
     getSession,
-    isBuiltinRuntime: (sessionId) => runtimeRefForSession(sessionId).kind === "builtin",
+    isBuiltinRuntime: (session) => sessionRuntimeRef(session).kind === "builtin",
     existingSubmission: (runId) => getDb().workSubmissions.get(chatAdapter.chatSubmissionId(runId)),
     listMessageIds: async (sessionId) =>
       (await listMessages(sessionId)).map((message) => message.id),
@@ -257,7 +257,7 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
 
 export interface HostDeliveryLaneDeps {
   getSession: (sessionId: string) => Promise<ChatSession | undefined>
-  isBuiltinRuntime: (sessionId: string) => boolean
+  isBuiltinRuntime: (session: ChatSession) => boolean
   /** Whether a turn of the session is open in the work ledger. */
   hasOpenTurn: (sessionId: string) => Promise<boolean>
   send: BackgroundReplaySend
@@ -272,7 +272,7 @@ export function createHostDeliveryLane(deps: HostDeliveryLaneDeps): BackgroundDe
       const session = await deps.getSession(sessionId)
       // An archived conversation is not woken; its results wait for a reader.
       if (!session || session.archivedAt !== undefined) return false
-      return deps.isBuiltinRuntime(sessionId)
+      return deps.isBuiltinRuntime(session)
     },
     isIdle: async (sessionId) => !(await deps.hasOpenTurn(sessionId)),
     send: deps.send,

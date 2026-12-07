@@ -41,7 +41,7 @@ export interface OpenNativeSessionInChatDeps {
   findChat: (agentId: string, nativeSessionId: string) => Promise<string | null>
   startChat: (seed: { title?: string; workingDir?: string }) => Promise<{ id: string }>
   /** Pin the conversation's runtime lane to this agent. */
-  setRuntime: (chatSessionId: string, agentId: string) => void
+  setRuntime: (chatSessionId: string, agentId: string) => Promise<void> | void
   setLink: (chatSessionId: string, link: ExternalSessionLink) => void
   /** Stamp the manager's conversation marker on the live session. */
   bind: (agentId: string, nativeSessionId: string, chatSessionId: string) => boolean
@@ -94,7 +94,7 @@ export async function openNativeSessionInChat(
 
   // Lane first: the store refuses a link that does not match the lane the
   // conversation runs on, which for a brand-new conversation is the default.
-  deps.setRuntime(chatSessionId, agentId)
+  await deps.setRuntime(chatSessionId, agentId)
   if (!deps.bind(agentId, nativeSessionId, chatSessionId)) {
     throw new NativeSessionBindError(nativeSessionId)
   }
@@ -109,13 +109,19 @@ export async function openNativeSessionInChat(
 export async function createOpenNativeSessionInChatDeps(
   resume: OpenNativeSessionInChatDeps["resume"]
 ): Promise<OpenNativeSessionInChatDeps> {
-  const [{ getExternalAgentManager }, { useAgentRuntimeStore }, { startNewSession }, db] =
-    await Promise.all([
-      import("@/lib/ai/agent/external/manager"),
-      import("@/stores/agent/agent-runtime-store"),
-      import("@/lib/chat/start-session"),
-      import("@/lib/db/sessions"),
-    ])
+  const [
+    { getExternalAgentManager },
+    { useAgentRuntimeStore },
+    { startNewSession },
+    db,
+    { chooseSessionRuntimeRef },
+  ] = await Promise.all([
+    import("@/lib/ai/agent/external/manager"),
+    import("@/stores/agent/agent-runtime-store"),
+    import("@/lib/chat/start-session"),
+    import("@/lib/db/sessions"),
+    import("@/lib/agent/session-runtime-choice"),
+  ])
   const manager = getExternalAgentManager()
   return {
     isLive: (agentId, nativeSessionId) =>
@@ -139,10 +145,7 @@ export async function createOpenNativeSessionInChatDeps(
     },
     startChat: (seed) => startNewSession(seed),
     setRuntime: (chatSessionId, agentId) =>
-      useAgentRuntimeStore.getState().setSessionRuntimeRef(chatSessionId, {
-        kind: "external",
-        agentId,
-      }),
+      chooseSessionRuntimeRef(chatSessionId, { kind: "external", agentId }),
     setLink: (chatSessionId, link) =>
       useAgentRuntimeStore.getState().setSessionExternalLink(chatSessionId, link),
     bind: (agentId, nativeSessionId, chatSessionId) =>

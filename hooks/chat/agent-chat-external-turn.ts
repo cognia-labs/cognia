@@ -96,10 +96,10 @@ import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
 import { useExternalAgentStore } from "@/stores/agent"
 import {
-  compositionForSession,
   externalSessionLinkForSession,
   useAgentRuntimeStore,
 } from "@/stores/agent/agent-runtime-store"
+import { chooseSessionComposition, sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { selectVisibleMessages, useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -1112,7 +1112,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
       const manager = getExternalAgentManager()
       const agentConfig = manager.getAgent(extAgentId)?.config
-      const composition = compositionForSession(sessionId)
+      const composition = sessionComposition(session)
       if (nativeRoute) {
         const resolved = manager.resolveConversationSessionId(extAgentId, sessionId)
         nativeConversationSessionId =
@@ -1259,7 +1259,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         externalMcpServers.unshift(...hosted.mcpServers)
       }
     }
-    if (!verifiedNativeResume && compositionForSession(sessionId).verifiedNativeResume) {
+    const turnComposition = sessionComposition(session)
+    if (!verifiedNativeResume && turnComposition.verifiedNativeResume) {
       // Once another runtime takes a turn the original native history no
       // longer contains the full conversation. Returning to it needs a
       // fresh contextual handoff, not the stale verification marker.
@@ -1267,8 +1268,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         verifiedNativeResume: _verified,
         verifiedNativeResumeAgentId: _agentId,
         ...composition
-      } = compositionForSession(sessionId)
-      useAgentRuntimeStore.getState().setSessionComposition(sessionId, composition)
+      } = turnComposition
+      await chooseSessionComposition(sessionId, composition)
     }
     if (resetExternalSession)
       useAgentRuntimeStore.getState().setSessionExternalLink(sessionId, undefined)

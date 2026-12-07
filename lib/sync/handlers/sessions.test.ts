@@ -251,6 +251,81 @@ describe("syncSessions managed workspace boundary", () => {
     })
   })
 
+  it("takes the source Host's builtin engine but keeps this device's own agent lane", async () => {
+    await getDb().sessions.bulkPut([
+      {
+        id: "on-builtin",
+        title: "Local",
+        createdAt: 1,
+        updatedAt: 10,
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+      },
+      {
+        id: "on-host-agent",
+        title: "Local",
+        createdAt: 1,
+        updatedAt: 10,
+        runtimeRef: {
+          kind: "host",
+          configId: "cfg-1",
+          revision: "r1",
+          lifecycleGeneration: 1,
+        },
+      },
+    ])
+    await syncSessions(
+      transportFor(
+        ["on-builtin", "on-host-agent", "fresh"].map((id) => ({
+          id,
+          title: "Incoming",
+          createdAt: 1,
+          updatedAt: 20,
+          runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+        }))
+      ),
+      { since: 0 }
+    )
+    expect((await getDb().sessions.get("on-builtin"))?.runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "ai-sdk",
+    })
+    expect((await getDb().sessions.get("on-host-agent"))?.runtimeRef).toMatchObject({
+      kind: "host",
+      configId: "cfg-1",
+    })
+    expect((await getDb().sessions.get("fresh"))?.runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "ai-sdk",
+    })
+  })
+
+  it("never adopts an agent local to the source Host as this device's lane", async () => {
+    await getDb().sessions.put({
+      id: "mine",
+      title: "Local",
+      createdAt: 1,
+      updatedAt: 10,
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+    })
+    await syncSessions(
+      transportFor(
+        ["mine", "new"].map((id) => ({
+          id,
+          title: "Incoming",
+          createdAt: 1,
+          updatedAt: 20,
+          runtimeRef: { kind: "external", agentId: "codex-on-host" },
+        }))
+      ),
+      { since: 0 }
+    )
+    expect((await getDb().sessions.get("mine"))?.runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "ai-sdk",
+    })
+    expect(await getDb().sessions.get("new")).not.toHaveProperty("runtimeRef")
+  })
+
   it("ignores an inbound Host binding on both new and existing unbound rows", async () => {
     await getDb().sessions.put({ id: "existing", title: "Local", createdAt: 1, updatedAt: 10 })
     await syncSessions(

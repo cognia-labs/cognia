@@ -3121,17 +3121,15 @@ describe("custom provider writes keep the submitted transport", () => {
     dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings({ ...patch }))
   })
 
-  it("keeps headers and the Agent SDK opt-in on first creation", async () => {
+  it("keeps headers and inference defaults on first creation", async () => {
     useSettingsStore.setState({ settings: baseSettings({ customProviders: [] }) })
     await useSettingsStore.getState().addCustomProvider({
       ...draft,
       customHeaders: { "x-tenant-id": "acme" },
-      experimentalAgentSdk: true,
       inferenceDefaults: { temperature: 0.1 },
     })
     expect(savedCustomProviders()[0]).toMatchObject({
       customHeaders: { "x-tenant-id": "acme" },
-      experimentalAgentSdk: true,
       inferenceDefaults: { temperature: 0.1 },
     })
   })

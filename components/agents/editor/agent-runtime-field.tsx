@@ -23,7 +23,7 @@ export interface AgentRuntimeFieldProps {
 
 export function AgentRuntimeField({ value, onChange, disabled }: AgentRuntimeFieldProps) {
   const t = useTranslations("agentsConsole.runtimeField")
-  const { runtimes } = useAgentRuntimeCatalog(undefined, undefined)
+  const { runtimes } = useAgentRuntimeCatalog()
   const key = value ? runtimeBindingKey(value) : undefined
   const row = key ? findRuntimeByKey(runtimes, key) : undefined
   // The builtin lane always resolves; a named agent that has no row here was

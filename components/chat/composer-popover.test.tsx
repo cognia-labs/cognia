@@ -1093,9 +1093,15 @@ describe("ComposerPopover — route targets at the leading @", () => {
     ],
   })
   const routeOptions: RouteOption[] = [
-    { target: routeTargets[0], lane: { ok: true, runtimeRef: { kind: "builtin" } } },
+    {
+      target: routeTargets[0],
+      lane: { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    },
     { target: routeTargets[1], lane: { ok: false, reason: "not-configured", runtime: "codex" } },
-    { target: routeTargets[2], lane: { ok: true, runtimeRef: { kind: "builtin" } } },
+    {
+      target: routeTargets[2],
+      lane: { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    },
   ]
 
   function setupRoutes(

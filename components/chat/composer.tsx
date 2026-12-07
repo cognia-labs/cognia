@@ -677,8 +677,6 @@ function ComposerInner(props: ComposerInnerProps) {
     }
   }, [sessionId, textValue, attachments.files])
 
-  // The default provider, for the `@claude` route's engine (see `routeProviderId`).
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const {
     routes,
     chatAgents,
@@ -690,7 +688,7 @@ function ComposerInner(props: ComposerInnerProps) {
     chatSkills,
     chatPresets,
     entityContext,
-  } = useComposerMentionSources({ cwd, defaultProvider, props })
+  } = useComposerMentionSources({ cwd, props })
   const { customCommands, memoryFilesAccess } = useComposerCustomCommands({ isDesktop, cwd, props })
   useComposerPermissionModeSync({ setPermissionMode, permissionMode, updateSession, props })
 

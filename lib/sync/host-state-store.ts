@@ -1305,6 +1305,7 @@ function sessionWriteOperationFor(
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
       return "metadata"
     case "session.delete":
       return "delete"
@@ -1787,6 +1788,19 @@ async function persistBusinessProjection(
         model: action.action.model,
         providerOverride: action.action.provider,
         ...(clearStaleAccount ? { accountId: undefined } : {}),
+        updatedAt: now,
+      })
+      return
+    }
+    // The engine and mode pick a paired client makes through
+    // `lib/agent/session-runtime-choice.ts`, field for field. The next turn
+    // reads them from this row (`sessionRuntimeRef` / `sessionComposition`).
+    case "session.runtime": {
+      assertSessionWritable(session, "metadata")
+      const { engine, composition } = action.action
+      await db.sessions.update(action.sessionId, {
+        ...(engine ? { runtimeRef: { kind: "builtin" as const, engine } } : {}),
+        ...(composition ? { composition } : {}),
         updatedAt: now,
       })
       return

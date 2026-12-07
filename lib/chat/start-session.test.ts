@@ -887,6 +887,16 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
     const { useExternalAgentStore } = jest.requireActual("@/stores/agent/external-agent-store")
     return { useAgentRuntimeStore, useExternalAgentStore }
   }
+  // Every thread starts with a lane on its row (ADR-0268 §9). An agent that
+  // names no usable runtime leaves it on the builtin lane the workspace's next
+  // thread starts on, rather than on a replacement nobody chose.
+  function expectStartLane(sessionId: string) {
+    const { useAgentRuntimeStore } = stores()
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[sessionId]).toEqual({
+      kind: "builtin",
+      engine: expect.any(String),
+    })
+  }
 
   it("starts a conversation on its enabled agent despite a retired global flag", async () => {
     const { useAgentRuntimeStore, useExternalAgentStore } = stores()
@@ -913,8 +923,8 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
     )
   })
 
-  it("keeps the app default and says so when the bound agent is gone", async () => {
-    const { useAgentRuntimeStore, useExternalAgentStore } = stores()
+  it("keeps the start lane and says so when the bound agent is gone", async () => {
+    const { useExternalAgentStore } = stores()
     useExternalAgentStore.setState({ agents: {} })
     const agent = await createCharacter({
       name: "Reviewer",
@@ -924,7 +934,7 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
 
     const session = await startNewSession({ characterId: agent.id })
 
-    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[session.id]).toBeUndefined()
+    expectStartLane(session.id)
     expect(mockDispatchDiagnostic).toHaveBeenCalledWith(
       expect.objectContaining({ code: "agentRuntimeUnavailable" }),
       undefined,
@@ -933,7 +943,7 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
   })
 
   it("refuses the disabled bound agent while leaving enabled siblings intact", async () => {
-    const { useAgentRuntimeStore, useExternalAgentStore } = stores()
+    const { useExternalAgentStore } = stores()
     useExternalAgentStore.setState({
       agents: {
         off: { id: "off", name: "Off", enabled: false },
@@ -946,7 +956,7 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
       runtime: { kind: "external", agentId: "off" },
     })
     const session = await startNewSession({ characterId: agent.id })
-    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[session.id]).toBeUndefined()
+    expectStartLane(session.id)
     expect(useExternalAgentStore.getState().agents.on.enabled).toBe(true)
     expect(mockDispatchDiagnostic).toHaveBeenCalledWith(
       expect.objectContaining({ code: "agentRuntimeUnavailable" }),
@@ -955,12 +965,11 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
     )
   })
 
-  it("does not touch the lane of a conversation whose agent names no runtime", async () => {
-    const { useAgentRuntimeStore } = stores()
+  it("keeps the start lane of a conversation whose agent names no runtime", async () => {
     const agent = await createCharacter({ name: "Plain", systemPrompt: "Hi." })
 
     const session = await startNewSession({ characterId: agent.id })
 
-    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[session.id]).toBeUndefined()
+    expectStartLane(session.id)
   })
 })

@@ -4,7 +4,7 @@ import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
-import type { SendContent } from "@cognia/agent-config-types"
+import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { useChatScope } from "@/components/chat/chat-scope-provider"
 import { useAgentChat } from "@/hooks/chat/use-agent-chat"
@@ -19,10 +19,14 @@ import { useSideChatRequestStore } from "@/stores/chat/side-chat-request-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { useChatStore } from "@/stores/chat"
 import { useChatFusionMode } from "@/stores/chat/fusion-mode-store"
-import { useAgentRuntimeStore, useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import {
+  useCompositionForSession,
+  useRuntimeRefForSession,
+} from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveSessionAsideRuntimeWithAgent } from "@/lib/context-workbench/session-aside-runtime"
+import { rememberSessionRuntimeChoices } from "@/lib/agent/session-runtime-choice"
 import { useContextWorkbench } from "./context-workbench"
 import { AsideTargetProvider } from "./aside-target"
 import { AsideSwitcher } from "./aside-switcher"
@@ -115,6 +119,12 @@ export function ResourceWorkbenchChatPanel({
     () => (parentSessionId ? getDb().sessions.get(parentSessionId) : undefined),
     [parentSessionId]
   )
+  // Asides and their parent need not be in the conversation list, which is
+  // what fills the lane cache; these two rows fill it here.
+  useEffect(() => {
+    const rows = [session, parentSession].filter((row): row is ChatSession => Boolean(row))
+    if (rows.length > 0) rememberSessionRuntimeChoices(rows)
+  }, [session, parentSession])
   const parentRuntimeRef = useRuntimeRefForSession(parentSessionId)
   const asideRuntimeRef = useRuntimeRefForSession(sessionId)
   // Re-evaluate the capability after the paired Host's handshake changes.
@@ -124,14 +134,8 @@ export function ResourceWorkbenchChatPanel({
   )
   const remoteMayRemember = asideRuntimeRef.kind === "host" && !hostSupportsSessionResetTurns()
   const parentFusionMode = useChatFusionMode(parentSessionId)
-  const parentComposition = useAgentRuntimeStore((state) =>
-    parentSessionId
-      ? (state.sessionCompositions[parentSessionId] ?? state.defaultComposition)
-      : state.defaultComposition
-  )
-  const asideComposition = useAgentRuntimeStore(
-    (state) => state.sessionCompositions[sessionId] ?? state.defaultComposition
-  )
+  const parentComposition = useCompositionForSession(parentSessionId)
+  const asideComposition = useCompositionForSession(sessionId)
   const parentAgentId = parentRuntimeRef.kind === "external" ? parentRuntimeRef.agentId : undefined
   const parentAgent = useExternalAgentStore((state) =>
     parentAgentId ? state.agents[parentAgentId] : undefined

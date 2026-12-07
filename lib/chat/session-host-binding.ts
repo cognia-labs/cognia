@@ -19,7 +19,7 @@ import {
 } from "@/lib/runtime/runtime-target-context"
 import type { ExecutionHostSwitch } from "@/hooks/devices/use-execution-host-switch"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import { runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import { isTauri, isHeadlessHost } from "@/lib/platform/detect"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
@@ -266,7 +266,7 @@ export async function guardBuiltinSessionHostSend(
   sessionId: string,
   options: { interactive?: boolean } = {}
 ): Promise<SessionHostSendPermit | false | undefined> {
-  if (runtimeRefForSession(sessionId).kind !== "builtin") return undefined
+  if (sessionRuntimeRef(await getSession(sessionId)).kind !== "builtin") return undefined
   const db = getDb()
   const origin = await guardSessionHostSend(
     sessionId,

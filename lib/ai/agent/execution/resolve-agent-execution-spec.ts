@@ -25,11 +25,8 @@ import type { ResolvedAgentCompositionV1 } from "@cognia/agent-config-types/agen
 
 import type { AgentExecutionFlag } from "./feature-flags"
 import { computeExecutionFingerprint } from "./fingerprint"
-import {
-  executionKindFromTools,
-  routePolicyFromProxyMode,
-  runtimeFromLegacy,
-} from "./legacy-mapping"
+import { executionKindFromTools, routePolicyFromProxyMode } from "./legacy-mapping"
+import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
 
 /**
  * Per-capability verdicts for a resolved spec (contract v2).
@@ -323,14 +320,11 @@ function resolveRuntimeAdapter(input: AgentExecutionResolveInput): {
   if (runtimePolicy === "claude-agent-sdk" || runtimePolicy === "ai-sdk") {
     return { adapter: runtimePolicy, source: "explicit" }
   }
-  const adapter = runtimeFromLegacy({
-    provider: input.legacy?.providerId,
-    teammateRuntime: input.legacy?.runtime,
-  })
-  return {
-    adapter,
-    source: runtimePolicy === "auto" ? "auto" : "legacy-mapped",
-  }
+  const source = runtimePolicy === "auto" ? "auto" : "legacy-mapped"
+  // A teammate bound to an agent other than Claude runs on that agent.
+  const teammate = input.legacy?.runtime
+  if (teammate !== undefined && teammate !== "claude") return { adapter: "external", source }
+  return { adapter: defaultEngineForProvider(input.legacy?.providerId), source }
 }
 
 function resolveHostRef(input: AgentExecutionResolveInput): string {

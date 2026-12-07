@@ -24,23 +24,24 @@ jest.mock("@/stores/agent/external-agent-store", () => ({
 }))
 const refs: Record<string, AgentRuntimeRef> = {}
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useRuntimeRefForSession: (id?: string) => (id && refs[id]) || { kind: "builtin" },
+  useRuntimeRefForSession: (id?: string) =>
+    (id && refs[id]) || { kind: "builtin", engine: "claude-agent-sdk" },
 }))
 let runtimes: AgentRuntimeDescriptor[] = []
-const catalogCalls: Array<[string | undefined, string | undefined]> = []
+const catalogCalls: Array<string | undefined> = []
 jest.mock("@/hooks/agent/use-agent-runtime-catalog", () => ({
-  useAgentRuntimeCatalog: (providerId?: string, sessionId?: string) => {
-    catalogCalls.push([providerId, sessionId])
+  useAgentRuntimeCatalog: (sessionId?: string) => {
+    catalogCalls.push(sessionId)
     // A fresh array per render, exactly like the real (unmemoised) catalog.
     return { runtimes: runtimes.map((row) => ({ ...row })) }
   },
 }))
 
 const BUILTIN: AgentRuntimeDescriptor = {
-  ref: { kind: "builtin" },
-  key: "builtin",
+  ref: { kind: "builtin", engine: "claude-agent-sdk" },
+  key: "builtin:claude-agent-sdk",
   group: "builtin",
-  nameKey: "cogniaAgent",
+  nameKey: "claudeCode",
   descriptionKey: "engineClaudeAgentSdk",
 }
 const CODEX: AgentRuntimeDescriptor = {
@@ -89,8 +90,8 @@ describe("useRouteTargets", () => {
     const { result } = renderHook(() => useRouteTargets(base))
     expect(result.current.targets.map((t) => t.handle)).toEqual(["claude", "codex"])
     expect(result.current.options[0]).toMatchObject({
-      lane: { ok: true, runtimeRef: { kind: "builtin" } },
-      descriptor: { key: "builtin" },
+      lane: { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+      descriptor: { key: "builtin:claude-agent-sdk" },
     })
     expect(result.current.options[1]).toMatchObject({
       lane: { ok: true, runtimeRef: { kind: "external", agentId: "cx" } },
@@ -98,9 +99,9 @@ describe("useRouteTargets", () => {
     })
   })
 
-  it("reads the catalog for the pane's own session and provider", () => {
-    renderHook(() => useRouteTargets({ ...base, providerId: "deepseek" }))
-    expect(catalogCalls.at(-1)).toEqual(["deepseek", "chat-1"])
+  it("reads the catalog for the pane's own session", () => {
+    renderHook(() => useRouteTargets(base))
+    expect(catalogCalls.at(-1)).toBe("chat-1")
   })
 
   it("marks unconfigured and individually disabled agents as unavailable", () => {

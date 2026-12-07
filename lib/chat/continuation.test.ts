@@ -111,7 +111,8 @@ it("retains the latest outcome and runtime across stale streaming snapshots", ()
 
 it("keeps builtin, external and stamped Host routes and rejects malformed identities", () => {
   for (const runtime of [
-    { kind: "builtin" },
+    { kind: "builtin", engine: "claude-agent-sdk" },
+    { kind: "builtin", engine: "ai-sdk" },
     { kind: "external", agentId: "codex" },
     { kind: "host", configId: "a", revision: "v1", lifecycleGeneration: 3 },
   ]) {
@@ -122,6 +123,11 @@ it("keeps builtin, external and stamped Host routes and rejects malformed identi
   ).toBeUndefined()
   expect(
     continuationRuntimeOf({ continuationRuntime: { kind: "external", agentId: "" } })
+  ).toBeUndefined()
+  // A builtin stamp names its engine; without a valid one it names no lane.
+  expect(continuationRuntimeOf({ continuationRuntime: { kind: "builtin" } })).toBeUndefined()
+  expect(
+    continuationRuntimeOf({ continuationRuntime: { kind: "builtin", engine: "codex" } })
   ).toBeUndefined()
 })
 

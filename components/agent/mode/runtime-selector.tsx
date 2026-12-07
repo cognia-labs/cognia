@@ -72,12 +72,17 @@ import {
   ADD_EXTERNAL_AGENT_ROUTE,
   EXTERNAL_AGENTS_ROUTE,
 } from "@/components/mobile/external-agents/routes"
-import { useAgentRuntimeStore } from "@/stores/agent"
-import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useLaneRuntimeRef } from "@/hooks/agent/use-lane-runtime-ref"
+import { useProjectStore } from "@/stores/project/project-store"
+import {
+  chooseNewThreadRuntimeRef,
+  chooseSessionRuntimeRef,
+  fallbackBuiltinRuntimeRef,
+} from "@/lib/agent/session-runtime-choice"
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { selectExternalAgent } from "@/lib/agent/external-agent-selection"
 import { ensureExternalAgentReady } from "@/lib/agent/ensure-external-agent-ready"
-import { BUILTIN_RUNTIME_REF, findRuntimeByKey } from "@/lib/ai/agent/runtime-catalog/types"
+import { findRuntimeByKey } from "@/lib/ai/agent/runtime-catalog/types"
 import type { AgentRuntimeDescriptor, AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 
 interface Props {
@@ -90,12 +95,6 @@ interface Props {
    * the app default and retarget every other conversation.
    */
   sessionId?: string
-  /**
-   * The provider the next turn will use. It decides which sidecar runtime the
-   * builtin row is really describing, which is the whole reason the row can
-   * stop claiming "Anthropic SDK sidecar" on a DeepSeek session.
-   */
-  providerId?: string
   /**
    * The row this chip sits on has run out of width — go glyph-only on EVERY
    * lane, not just the builtin one.
@@ -135,7 +134,6 @@ export function AgentRuntimeSelector({
   className,
   dense = false,
   disabled,
-  providerId,
   sessionId,
   controlled,
   variant = "chip",
@@ -147,25 +145,27 @@ export function AgentRuntimeSelector({
   const [open, setOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
 
-  const runtimeRef = useRuntimeRefForSession(sessionId)
-  const setDefaultRuntimeRef = useAgentRuntimeStore((s) => s.setRuntimeRef)
-  const setSessionRuntimeRef = useAgentRuntimeStore((s) => s.setSessionRuntimeRef)
+  const runtimeRef = useLaneRuntimeRef(sessionId)
+  const activeProjectId = useProjectStore((s) => s.activeProjectId)
 
-  // Writing the app default when there is no session is what a composer on the
-  // new-chat surface should do: the choice seeds the conversation it starts.
+  // A conversation's pick goes onto its row and becomes its workspace's next
+  // lane. With no conversation (the new-chat surface) the pick seeds the
+  // conversation it starts.
   const setRuntimeRef = useCallback(
     (ref: AgentRuntimeRef) => {
-      if (sessionId) setSessionRuntimeRef(sessionId, ref)
-      else setDefaultRuntimeRef(ref)
+      if (!sessionId) return chooseNewThreadRuntimeRef(ref, activeProjectId)
+      void chooseSessionRuntimeRef(sessionId, ref, { rememberForProject: true }).catch(
+        (error: unknown) => console.warn("saving the conversation's runtime failed", error)
+      )
     },
-    [sessionId, setSessionRuntimeRef, setDefaultRuntimeRef]
+    [sessionId, activeProjectId]
   )
 
   const {
     runtimes,
     selected: sessionSelected,
     configuredExternalCount,
-  } = useAgentRuntimeCatalog(providerId, sessionId)
+  } = useAgentRuntimeCatalog(sessionId)
   const selected = controlled
     ? controlled.selectedKey
       ? findRuntimeByKey(runtimes, controlled.selectedKey)
@@ -207,24 +207,31 @@ export function AgentRuntimeSelector({
   const missingLocalAgent = !controlled && runtimeRef.kind === "external" && !selected
   const settledBlock = !controlled && !!selected?.blockedReason && selected.blockTransient !== true
   const needsFallback = missingLocalAgent || settledBlock
+  // A repair this device makes on its own: not a pick, so it is neither the
+  // workspace's next lane nor news for the paired Host.
   useEffect(() => {
-    if (needsFallback) setRuntimeRef(BUILTIN_RUNTIME_REF)
-  }, [needsFallback, setRuntimeRef])
+    if (!needsFallback) return
+    const fallback = fallbackBuiltinRuntimeRef()
+    if (!sessionId) return chooseNewThreadRuntimeRef(fallback, activeProjectId)
+    void chooseSessionRuntimeRef(sessionId, fallback, { local: true }).catch((error: unknown) =>
+      console.warn("repairing the conversation's runtime failed", error)
+    )
+  }, [needsFallback, sessionId, activeProjectId])
 
   const onDefaultOption = controlled?.defaultOption?.active === true
   const onBuiltin = controlled
-    ? !onDefaultOption && controlled.selectedKey === "builtin"
+    ? !onDefaultOption && selected?.group === "builtin"
     : runtimeRef.kind === "builtin"
   const value = controlled
     ? onDefaultOption
       ? DEFAULT_OPTION_VALUE
       : (selected?.key ?? controlled.selectedKey ?? "")
-    : (selected?.key ?? (onBuiltin ? "builtin" : ""))
+    : (selected?.key ?? "")
   const Icon = onBuiltin || onDefaultOption ? BotIcon : PlugZapIcon
   const label = onDefaultOption
     ? (controlled?.defaultOption?.label ?? t("cogniaAgent"))
     : onBuiltin
-      ? t("cogniaAgent")
+      ? t(selected?.nameKey ?? "claudeCode")
       : controlled
         ? (selected?.name ?? controlled.unavailableLabel ?? t("externalUnconfigured"))
         : // The cached host label covers the frames before the host list resolves,
@@ -378,12 +385,12 @@ export function AgentRuntimeSelector({
                     row={row}
                     active={value === row.key}
                     onSelect={handleValueChange}
-                    testId="runtime-builtin"
+                    testId={`runtime-${row.key}`}
                     media={<BotIcon className="size-4 shrink-0" />}
-                    name={t(row.nameKey ?? "cogniaAgent")}
-                    // The engine that will ACTUALLY serve this turn. The row
-                    // used to say "Anthropic SDK sidecar" on every provider.
-                    detail={t(row.descriptionKey ?? "engineClaudeAgentSdk", row.descriptionValues)}
+                    name={t(row.nameKey ?? "claudeCode")}
+                    // One row per engine: the thread keeps the engine it is
+                    // on whatever model it picks (ADR-0268 §9).
+                    detail={t(row.descriptionKey ?? "engineClaudeAgentSdk")}
                   />
                 ))}
             </CommandGroup>

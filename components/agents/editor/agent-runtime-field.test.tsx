@@ -50,7 +50,10 @@ function row(
   return { group: over.ref.kind, ...over } as AgentRuntimeDescriptor
 }
 
-const BUILTIN = row({ ref: { kind: "builtin" }, key: "builtin" })
+const BUILTIN = row({
+  ref: { kind: "builtin", engine: "ai-sdk" },
+  key: "builtin:ai-sdk",
+})
 const CODEX = row({
   ref: { kind: "external", agentId: "codex" },
   key: "external:codex",
@@ -107,8 +110,8 @@ describe("AgentRuntimeField", () => {
 
   it("marks the built-in lane without a warning or an unavailable label", () => {
     mockRuntimes = []
-    renderField({ kind: "builtin" })
-    expect(mockSelectorProps?.controlled?.selectedKey).toBe("builtin")
+    renderField({ kind: "builtin", engine: "ai-sdk" })
+    expect(mockSelectorProps?.controlled?.selectedKey).toBe("builtin:ai-sdk")
     expect(mockSelectorProps?.controlled?.defaultOption?.active).toBe(false)
     expect(mockSelectorProps?.controlled?.unavailableLabel).toBeUndefined()
     // The built-in lane always resolves, even with no catalog row.
@@ -165,11 +168,11 @@ describe("AgentRuntimeField", () => {
     expect(onChange).toHaveBeenCalledWith({ kind: "host", configId: "cfg-1", name: "Box" })
   })
 
-  it("stores the built-in row as a builtin binding", () => {
+  it("stores a built-in row as a builtin binding on its engine", () => {
     mockPick = BUILTIN
     const onChange = renderField({ kind: "external", agentId: "codex" })
     fireEvent.click(screen.getByText("pick-row"))
-    expect(onChange).toHaveBeenCalledWith({ kind: "builtin" })
+    expect(onChange).toHaveBeenCalledWith({ kind: "builtin", engine: "ai-sdk" })
   })
 
   it("clears the binding when the app default is picked", () => {

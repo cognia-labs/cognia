@@ -56,7 +56,10 @@ describe("public built-in send Host guard before turn admission", () => {
     promptSessionHostSend.mockReset().mockResolvedValue(false)
     registerSessionHostPromptHandler(promptSessionHostSend)
     jest.mocked(acquireSessionTurnLease).mockReset()
-    useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" }, sessionRuntimeRefs: {} })
+    useAgentRuntimeStore.setState({
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+      sessionRuntimeRefs: {},
+    })
     useRemoteHostStore.setState({
       hosts: ["a", "b"].map(
         (id) =>

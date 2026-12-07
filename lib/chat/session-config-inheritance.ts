@@ -22,6 +22,9 @@ export function inheritableSessionConfig(
     // belongs to one conversation, and two rows resuming it would interleave
     // two threads in one memory, and deleting either would delete the other's.
     externalAgentModels: parent.externalAgentModels,
+    // The engine and the mode the conversation runs on (ADR-0268 §9).
+    runtimeRef: parent.runtimeRef,
+    composition: inheritableComposition(parent.composition),
     sandboxEnabled: parent.sandboxEnabled,
     computerUseTarget: parent.computerUseTarget,
     // The third sandbox column, and the one that kept being missed. Without it
@@ -54,6 +57,23 @@ export function inheritableSessionConfig(
     delete config.squadId
   }
   return config
+}
+
+/**
+ * A composition a new conversation may start from: the parent's, without the
+ * verified native resume, which names the parent's own engine conversation and
+ * would send the child to resume it.
+ */
+export function inheritableComposition(
+  composition: ChatSession["composition"]
+): ChatSession["composition"] {
+  if (!composition) return undefined
+  const {
+    verifiedNativeResume: _verified,
+    verifiedNativeResumeAgentId: _agentId,
+    ...rest
+  } = composition
+  return rest
 }
 
 /** Fill legacy aside gaps without replacing explicit per-aside choices. */

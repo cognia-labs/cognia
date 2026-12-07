@@ -122,7 +122,10 @@ it("redacts fresh parent context at the session-aside controller to standalone b
     sessionId: parentId,
     createdAt: 1,
   })
-  useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" }, sessionRuntimeRefs: {} })
+  useAgentRuntimeStore.setState({
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+    sessionRuntimeRefs: {},
+  })
   useChatStore.getState().replaceSessionMessages(parentId, parentMessages)
   useChatStore.getState().setActiveSession(asideId)
   const { result, unmount } = renderHook(useAgentChat)
@@ -215,7 +218,10 @@ it("sends the empty-parent snapshot after a clear even when the parent UI cache 
       createdAt: 2,
     },
   ])
-  useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" }, sessionRuntimeRefs: {} })
+  useAgentRuntimeStore.setState({
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+    sessionRuntimeRefs: {},
+  })
   useChatStore.getState().replaceSessionMessages(parentId, [staleParent])
   useChatStore.getState().replaceSessionMessages(asideId, [ownMessage])
   useChatStore.getState().setActiveSession(asideId)
@@ -266,7 +272,7 @@ it("keeps the remote reset pending through refusal and consumes it only after ac
   ])
   mockHostRuntime = { kind: "host", configId: "cfg", revision: "rev", lifecycleGeneration: 1 }
   useAgentRuntimeStore.setState({
-    runtimeRef: { kind: "builtin" },
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
     sessionRuntimeRefs: { [parentId]: mockHostRuntime },
     sessionExternalLinks: {},
   })

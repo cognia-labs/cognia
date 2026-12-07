@@ -29,6 +29,7 @@ import {
   createSession,
   getSession,
   getSessionsByIds,
+  releaseSessionsFromExternalAgent,
   updateSession,
   updateSessionAgentModel,
   updateSessionHostBinding,
@@ -698,6 +699,22 @@ describe("createSession — external-agent default model", () => {
 })
 
 describe("forkSessionFromParent", () => {
+  it("continues on the parent's engine and mode, without its verified native resume", async () => {
+    const parent = await createSession({
+      title: "Engine parent",
+      engineSession: { engine: "ai-sdk", nativeId: "loop-1" },
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      composition: {
+        presetId: "minimal",
+        verifiedNativeResume: true,
+        verifiedNativeResumeAgentId: "claude-code",
+      },
+    })
+    const fork = await forkSessionFromParent(parent.id)
+    expect(fork.runtimeRef).toEqual({ kind: "builtin", engine: "ai-sdk" })
+    expect(fork.composition).toEqual({ presetId: "minimal" })
+  })
+
   it("keeps the SDK source Host binding instead of adopting the active Host", async () => {
     const hostBinding = {
       origin: { kind: "remote" as const, hostId: "a" },
@@ -893,6 +910,39 @@ describe("forkSessionFromParent", () => {
     await updateSession(session.id, { messageDisplayOverride: undefined })
 
     expect((await getSession(session.id))?.messageDisplayOverride).toBeUndefined()
+  })
+})
+
+describe("releaseSessionsFromExternalAgent", () => {
+  it("moves only the threads on the removed agent, keeping their place in the list", async () => {
+    const onAgent = await createSession({
+      title: "On codex",
+      runtimeRef: { kind: "external", agentId: "codex" },
+    })
+    const onOther = await createSession({
+      title: "On gemini",
+      runtimeRef: { kind: "external", agentId: "gemini" },
+    })
+    const builtin = await createSession({
+      title: "Builtin",
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+    })
+    const fallback = { kind: "builtin", engine: "ai-sdk" } as const
+    const before = (await getSession(onAgent.id))!.updatedAt
+
+    await expect(releaseSessionsFromExternalAgent("codex", fallback)).resolves.toEqual([onAgent.id])
+    const moved = (await getSession(onAgent.id))!
+    expect(moved.runtimeRef).toEqual(fallback)
+    expect(moved.updatedAt).toBe(before)
+    expect((await getSession(onOther.id))?.runtimeRef).toEqual({
+      kind: "external",
+      agentId: "gemini",
+    })
+    expect((await getSession(builtin.id))?.runtimeRef).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
+    await expect(releaseSessionsFromExternalAgent("codex", fallback)).resolves.toEqual([])
   })
 })
 

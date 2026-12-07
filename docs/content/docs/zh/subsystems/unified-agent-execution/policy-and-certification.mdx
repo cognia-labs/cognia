@@ -7,7 +7,7 @@ description: 特性开关、Provider 档案、Gateway 路由 ticket，以及门�
 
 ## 特性开关
 
-五个开关（env `NEXT_PUBLIC_*` > `localStorage` > 默认**关**;reader 在 `lib/ai/agent/execution/feature-flags.ts`,与 canvas flags 同惯例——仅 env/localStorage、无设置页 writer,属 ops 灰度）:
+灰度开关（env `NEXT_PUBLIC_*` > `localStorage` > 默认**关**;reader 在 `lib/ai/agent/execution/feature-flags.ts`,与 canvas flags 同惯例——仅 env/localStorage、无设置页 writer,属 ops 灰度）:
 
 | 开关 | 门控 |
 | --- | --- |
@@ -15,7 +15,8 @@ description: 特性开关、Provider 档案、Gateway 路由 ticket，以及门�
 | `genericAgentHostCommands` | `agent_*` Tauri 命令 + `agent://message` 通道 |
 | `gatewayAgentRouteTickets` | Gateway 路由 ticket 签发与 ticket 作用域请求 |
 | `headlessLlmGateway` | `cognia-server` 承载 gateway |
-| `experimentalAnthropicDeploymentAgentSdk` | 按 deployment 的 Claude-Agent-SDK-over-gateway 实验开关 |
+
+Claude Code 经 gateway 不再是实验开关。引擎属于线程（ADR-0268 §9），Claude Code 线程用 Anthropic 以外的 provider 时，一律通过 gateway 路由 ticket 访问。
 
 ## Provider 档案（Phase 1）
 

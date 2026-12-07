@@ -576,10 +576,7 @@ export async function runComposerTurn(
       toast.error(tRoute("emptyPrompt", { handle: route.handle }))
       return false
     }
-    const snapshot = await snapshotRouteContext(session?.id ?? null, {
-      providerId: session?.providerOverride ?? readSettings()?.defaultProvider ?? "anthropic",
-      session: session ?? null,
-    })
+    const snapshot = await snapshotRouteContext(session?.id ?? null, { session: session ?? null })
     const lane = resolveRouteLane(route.target, snapshot)
     if (!lane.ok) {
       toast.error(tRoute("unavailable", { handle: route.handle }), {

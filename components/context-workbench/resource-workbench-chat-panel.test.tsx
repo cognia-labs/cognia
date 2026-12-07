@@ -27,8 +27,8 @@ let mockSession: Record<string, unknown> = { id: "resource-session", title: "Res
 const updateSession = jest.fn().mockResolvedValue(undefined)
 const setSessionOverride = jest.fn()
 let mockParentSession: Record<string, unknown> | undefined
-let mockParentRuntime: AgentRuntimeRef = { kind: "builtin" }
-let mockAsideRuntime: AgentRuntimeRef = { kind: "builtin" }
+let mockParentRuntime: AgentRuntimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
+let mockAsideRuntime: AgentRuntimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
 let mockHostSupportsReset = true
 let mockParentFusionMode = "auto"
 const mockRuntimeState = {
@@ -51,8 +51,14 @@ jest.mock("next-intl", () => ({
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: (id: string) =>
     id === mockScopeId ? mockAsideRuntime : mockParentRuntime,
-  useAgentRuntimeStore: (selector: (state: typeof mockRuntimeState) => unknown) =>
-    selector(mockRuntimeState),
+  useCompositionForSession: (id: string | undefined) =>
+    (id ? mockRuntimeState.sessionCompositions[id] : undefined) ??
+    mockRuntimeState.defaultComposition,
+}))
+// The panel fills the lane cache from the two rows it holds.
+const mockRememberChoices = jest.fn()
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  rememberSessionRuntimeChoices: (rows: unknown) => mockRememberChoices(rows),
 }))
 jest.mock("@/hooks/use-runtime-snapshot", () => ({ useRuntimeSnapshot: () => ({}) }))
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-host-configs", () => ({
@@ -216,7 +222,7 @@ const mockListMessages = listMessages as jest.MockedFunction<typeof listMessages
 
 beforeEach(() => {
   mockParentSession = undefined
-  mockParentRuntime = { kind: "builtin" }
+  mockParentRuntime = { kind: "builtin", engine: "claude-agent-sdk" }
   mockParentFusionMode = "auto"
   mockRuntimeState.sessionCompositions = {}
   mockExternalState.agents = {}
@@ -229,7 +235,7 @@ beforeEach(() => {
         session.asideWriteAccess !== true || permission?.permissionMode === "plan"
     )
   resolveAsideRuntime.mockReset().mockResolvedValue({
-    runtimeRef: { kind: "builtin" },
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
     usesBuiltinFallback: false,
     permissionCeiling: { permissionMode: "plan" },
   })
@@ -239,7 +245,7 @@ describe("ResourceWorkbenchChatPanel", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockScopeId = "resource-session"
-    mockAsideRuntime = { kind: "builtin" }
+    mockAsideRuntime = { kind: "builtin", engine: "claude-agent-sdk" }
     mockHostSupportsReset = true
     mockListMessages.mockResolvedValue([])
     ;(useChatStore.getState().setPendingArtifactEditTarget as jest.Mock).mockClear()
@@ -663,7 +669,7 @@ describe("side-chat runtime note", () => {
 
   it("shows the main agent name only when the shared resolver chooses a read-only built-in fallback", async () => {
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -702,7 +708,7 @@ describe("side-chat runtime note", () => {
     mockSession = { ...mockSession, asideWriteAccess: true }
     resolveParentPermission.mockResolvedValue({ permissionMode: "plan" })
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -723,7 +729,7 @@ describe("side-chat runtime note", () => {
     mockRuntimeState.sessionCompositions[mockScopeId] = ownComposition
     resolveAsideReadOnly.mockResolvedValue(true)
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -748,7 +754,7 @@ describe("side-chat runtime note", () => {
     mockSession = { ...mockSession, asideWriteAccess: true }
     mockRuntimeState.sessionCompositions.main = { presetId: "standard", orchestration: "team" }
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "acceptEdits" },
     })
@@ -764,7 +770,7 @@ describe("side-chat runtime note", () => {
     async (executor) => {
       mockParentSession = { ...mockParentSession, [executor]: "main-executor" }
       resolveAsideRuntime.mockResolvedValue({
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         usesBuiltinFallback: true,
         permissionCeiling: { permissionMode: "plan" },
       })
@@ -789,7 +795,7 @@ describe("side-chat runtime note", () => {
       )
     )
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -803,7 +809,7 @@ describe("side-chat runtime note", () => {
 
   it("refreshes the note after external capabilities are renegotiated", async () => {
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -828,7 +834,7 @@ describe("side-chat runtime note", () => {
       name: "Host Codex",
     }
     resolveAsideRuntime.mockResolvedValue({
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       usesBuiltinFallback: true,
       permissionCeiling: { permissionMode: "plan" },
     })
@@ -839,7 +845,7 @@ describe("side-chat runtime note", () => {
   })
 
   it("omits the note for a main conversation already using the built-in agent", async () => {
-    mockParentRuntime = { kind: "builtin" }
+    mockParentRuntime = { kind: "builtin", engine: "claude-agent-sdk" }
     render(<ResourceWorkbenchChatPanel />)
     await screen.findByTestId("chat-pane")
     expect(resolveAsideRuntime).not.toHaveBeenCalled()

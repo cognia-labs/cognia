@@ -134,7 +134,6 @@ import {
   dispatchOnAssistantMessage as dispatchPluginAssistantMessage,
 } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
-import { runtimeFromLegacy } from "@/lib/ai/agent/execution/legacy-mapping"
 import type {
   ClaudeEvent,
   PendingApproval,
@@ -142,6 +141,7 @@ import type {
   SDKEventEnvelope,
 } from "@cognia/agent-config-types"
 import { mayBeOutboundCall } from "@/lib/policy/risk/outbound-tools"
+import { claudeCodeServesNatively } from "@/lib/ai/agent/runtime-catalog/types"
 import { isSubSessionId } from "@/lib/ai/agent/team/session-id"
 import { useChatStore } from "@/stores/chat"
 import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
@@ -1797,13 +1797,14 @@ export async function handleEvent(
             characterId: session?.characterId,
             model: servedModel ?? session?.model,
             providerId: servedProvider,
-            // Only the Claude Agent SDK computes a turn's cost itself, so only
-            // its zero is a figure. The browser engine is the AI SDK mapper
-            // whatever the provider.
+            // Only the Claude Agent SDK computes a turn's cost itself, and only
+            // for a provider it talks to directly: through the gateway it
+            // prices another provider's model as if it were Anthropic's. The
+            // browser engine is the AI SDK mapper whatever the provider.
             costAuthority:
               !isStandaloneChatMode() &&
-              (sentOptions?.execution?.runtimeAdapter ??
-                runtimeFromLegacy({ provider: sentOptions?.provider })) === "claude-agent-sdk",
+              sentOptions?.execution?.runtimeAdapter === "claude-agent-sdk" &&
+              claudeCodeServesNatively(sentOptions.provider),
             // Per-workspace spend (ADR-0204 project budgets) sums on this.
             ...(session?.projectId ? { projectId: session.projectId } : {}),
             result: sdkResult,

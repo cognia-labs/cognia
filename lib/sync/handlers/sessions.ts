@@ -38,7 +38,13 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                     ),
                   }
                 : row
-              return local?.hostBinding ? { ...merged, hostBinding: local.hostBinding } : merged
+              const { runtimeRef: incomingLane, ...rest } = merged
+              const lane = deviceLane(incomingLane, local?.runtimeRef)
+              return {
+                ...rest,
+                ...(lane ? { runtimeRef: lane } : {}),
+                ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
+              }
             })
           )
         })
@@ -47,4 +53,18 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
     transport,
     cursor
   )
+}
+
+/**
+ * A lane names a process relative to the device that runs it (ADR-0268 §9).
+ * The source Host's builtin engine is the thread's, because its turns run
+ * there; a local agent or a Host configuration picked on this device stays
+ * this device's, and an agent local to the source Host names nothing here.
+ */
+export function deviceLane(
+  incoming: ChatSession["runtimeRef"],
+  local: ChatSession["runtimeRef"]
+): ChatSession["runtimeRef"] {
+  if (local && local.kind !== "builtin") return local
+  return incoming?.kind === "builtin" ? incoming : local
 }

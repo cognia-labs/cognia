@@ -1947,7 +1947,7 @@ describe("an external agent's own models", () => {
   it("accepts a new selection after the same Host configuration changes revision", async () => {
     const runtime = useAgentRuntimeStore.getState()
     const host = { kind: "host" as const, configId: "pi-1", revision: "r1", lifecycleGeneration: 1 }
-    runtime.setSessionRuntimeRef(session.id, host)
+    runtime.rememberSessionChoices([{ id: session.id, runtimeRef: host }])
     let finishOld!: () => void
     mockAgentModels.select.mockImplementationOnce(
       () =>
@@ -1959,7 +1959,9 @@ describe("an external agent's own models", () => {
     fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
     fireEvent.click(screen.getByRole("option", { name: /Agent GPT/ }))
     act(() =>
-      runtime.setSessionRuntimeRef(session.id, { ...host, revision: "r2", lifecycleGeneration: 2 })
+      runtime.rememberSessionChoices([
+        { id: session.id, runtimeRef: { ...host, revision: "r2", lifecycleGeneration: 2 } },
+      ])
     )
     await act(async () => {
       await waitForModelSelection(session.id)
@@ -1976,7 +1978,7 @@ describe("an external agent's own models", () => {
       kind: "native",
       modelId: "anthropic/agent-sonnet",
     })
-    act(() => runtime.clearSessionRuntimeRef(session.id))
+    act(() => runtime.rememberSessionChoices([{ id: session.id }]))
   })
 
   it("keeps an intentional selection saving when only the picker unmounts", async () => {

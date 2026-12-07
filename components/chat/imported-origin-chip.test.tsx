@@ -8,19 +8,16 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 const acknowledge = jest.fn(async (_id: string) => {})
 const resumeNative = jest.fn()
-const setSessionRuntimeRef = jest.fn()
-const setSessionComposition = jest.fn()
+const chooseChoices = jest.fn(async (_id: string, _patch: unknown) => undefined)
 jest.mock("@/lib/db/sessions", () => ({
   acknowledgeImportDivergence: (id: string) => acknowledge(id),
 }))
 jest.mock("@/lib/session-import/native-resume", () => ({
   resumeImportedSessionNative: (...args: unknown[]) => resumeNative(...args),
 }))
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  compositionForSession: () => ({ presetId: "standard" }),
-  useAgentRuntimeStore: {
-    getState: () => ({ setSessionRuntimeRef, setSessionComposition }),
-  },
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  chooseSessionChoices: (id: string, patch: unknown) => chooseChoices(id, patch),
+  sessionComposition: () => ({ presetId: "standard" }),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("next-intl", () => ({
@@ -52,8 +49,7 @@ function session(over: Partial<ChatSession> = {}): ChatSession {
 beforeEach(() => {
   acknowledge.mockClear()
   resumeNative.mockReset()
-  setSessionRuntimeRef.mockClear()
-  setSessionComposition.mockClear()
+  chooseChoices.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
 })
@@ -152,17 +148,19 @@ describe("ImportedOriginChip", () => {
     render(<ImportedOriginChip session={imported} />)
     fireEvent.click(screen.getByTestId("imported-native-resume"))
     await waitFor(() => expect(resumeNative).toHaveBeenCalledWith(imported))
-    expect(setSessionComposition).toHaveBeenCalledWith(imported.id, {
-      presetId: "standard",
-      verifiedNativeResume: true,
-      verifiedNativeResumeAgentId: "agent-1",
-    })
-    // One write picks the lane AND the agent, so the chip can no longer leave
-    // the composer on an external lane with nothing selected.
-    expect(setSessionRuntimeRef).toHaveBeenCalledWith(imported.id, {
-      kind: "external",
-      agentId: "agent-1",
-    })
+    // One row write picks the lane AND records the verified resume, so the
+    // chip can no longer leave the composer on an external lane with nothing
+    // selected, or a marker without its lane.
+    await waitFor(() =>
+      expect(chooseChoices).toHaveBeenCalledWith(imported.id, {
+        runtimeRef: { kind: "external", agentId: "agent-1" },
+        composition: {
+          presetId: "standard",
+          verifiedNativeResume: true,
+          verifiedNativeResumeAgentId: "agent-1",
+        },
+      })
+    )
   })
 
   it("keeps the current runtime when native resume verification fails", async () => {
@@ -176,7 +174,7 @@ describe("ImportedOriginChip", () => {
     )
     fireEvent.click(screen.getByTestId("imported-native-resume"))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
-    expect(setSessionRuntimeRef).not.toHaveBeenCalled()
+    expect(chooseChoices).not.toHaveBeenCalled()
   })
 
   it("lets the user choose among several connected agents instead of failing", async () => {
@@ -205,10 +203,10 @@ describe("ImportedOriginChip", () => {
       expect(resumeNative).toHaveBeenLastCalledWith(imported, {}, { agentId: "agent-2" })
     )
     await waitFor(() =>
-      expect(setSessionRuntimeRef).toHaveBeenCalledWith(imported.id, {
-        kind: "external",
-        agentId: "agent-2",
-      })
+      expect(chooseChoices).toHaveBeenCalledWith(
+        imported.id,
+        expect.objectContaining({ runtimeRef: { kind: "external", agentId: "agent-2" } })
+      )
     )
   })
 

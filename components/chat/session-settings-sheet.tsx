@@ -5,7 +5,11 @@ import { useTranslations } from "next-intl"
 import { CompositionPicker } from "@/components/agent/composition/composition-picker"
 import { usePresetCatalog } from "@/hooks/agent/use-preset-catalog"
 import { useCodeHostCapability } from "@/hooks/agent/use-code-host-capability"
-import { useAgentRuntimeStore, useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import {
+  useCompositionForSession,
+  useRuntimeRefForSession,
+} from "@/stores/agent/agent-runtime-store"
+import { chooseSessionComposition } from "@/lib/agent/session-runtime-choice"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import {
   ActivityIcon,
@@ -277,10 +281,7 @@ export function SessionSettingsSheet({
   const codeHost = useCodeHostCapability()
   // Reactive per-session selection, falling back to the app default for a
   // session that predates the field.
-  const sessionComposition = useAgentRuntimeStore(
-    (s) => s.sessionCompositions[session.id] ?? s.defaultComposition
-  )
-  const setSessionComposition = useAgentRuntimeStore((s) => s.setSessionComposition)
+  const sessionComposition = useCompositionForSession(session.id)
   const developerMode = usePluginStore((s) => s.pluginSettings.developerModeEnabled)
   const [insightsOpen, setInsightsOpen] = useState(false)
   const [communicationOpen, setCommunicationOpen] = useState(false)
@@ -834,7 +835,11 @@ export function SessionSettingsSheet({
               <CompositionPicker
                 presets={compositionPresets}
                 selection={sessionComposition}
-                onChange={(selection) => setSessionComposition(session.id, selection)}
+                onChange={(selection) =>
+                  void chooseSessionComposition(session.id, selection).catch((error: unknown) =>
+                    console.warn("saving the conversation's mode failed", error)
+                  )
+                }
                 developerMode={developerMode}
                 advancedOpen={compositionAdvancedOpen}
                 onAdvancedOpenChange={setCompositionAdvancedOpen}

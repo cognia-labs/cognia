@@ -50,7 +50,7 @@ import { selectComposerEphemeralSkillIds, selectVisibleMessages, useChatStore } 
 import { useSettingsStore } from "@/stores/settings"
 import { getSettings } from "@/lib/db/settings"
 import { isHeadlessHost } from "@/lib/platform/detect"
-import { runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import { isTauri } from "@/lib/tauri"
 import { renderWorkingSetForCompaction } from "@/lib/chat/working-set"
 import { loadCapturedCompactionCheckpoint } from "@/lib/rag/compaction-runtime"
@@ -524,7 +524,7 @@ export async function buildSendOptions(
 ): Promise<SendOptions> {
   // The Headless brain has no renderer to hydrate the settings store.
   const appSettings = isHeadlessHost() ? await getSettings() : useSettingsStore.getState().settings
-  const runtimeRef = overrides?.runtimeRef ?? runtimeRefForSession(session?.id)
+  const runtimeRef = overrides?.runtimeRef ?? sessionRuntimeRef(session)
   const externalRuntimeId =
     runtimeRef.kind === "external"
       ? runtimeRef.agentId
@@ -957,7 +957,9 @@ export async function buildSendOptions(
     // the agent trace stop naming a sidecar runtime for a turn dispatched to an
     // external agent. An addressed turn hands its lane in (`overrides`) — the
     // same value the send path dispatches on; every other turn reads the
-    // session's lane from the store, which is what the send path takes too.
+    // session's lane from its row, which is what the send path takes too. A
+    // built-in lane names its engine: the model's provider never picks it.
     ...(externalRuntimeId ? { externalRuntimeId } : {}),
+    ...(runtimeRef.kind === "builtin" ? { engine: runtimeRef.engine } : {}),
   }).finally(endResolveTiming)
 }

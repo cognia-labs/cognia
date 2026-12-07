@@ -16,7 +16,10 @@ jest.mock("@/hooks/chat/use-credential-status", () => ({
 }))
 
 const mockRoute = {
-  runtime: { kind: "builtin" } as import("@/lib/ai/agent/runtime-catalog/types").AgentRuntimeRef,
+  runtime: {
+    kind: "builtin",
+    engine: "claude-agent-sdk",
+  } as import("@/lib/ai/agent/runtime-catalog/types").AgentRuntimeRef,
   settings: {} as import("@cognia/agent-config-types").AppSettings,
   character: undefined as import("@cognia/agent-config-types").Character | null | undefined,
   agents: {} as Record<string, unknown>,
@@ -42,7 +45,7 @@ jest.mock("@/hooks/agent/use-cognia-gateway-models", () => ({
 }))
 jest.mock("@/hooks/chat/use-person-agents", () => ({ usePersonAgents: () => ({ agents: null }) }))
 beforeEach(() => {
-  mockRoute.runtime = { kind: "builtin" }
+  mockRoute.runtime = { kind: "builtin", engine: "claude-agent-sdk" }
   mockRoute.character = undefined
   mockRoute.agents = {}
   mockRoute.settings = {} as never

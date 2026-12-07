@@ -110,7 +110,7 @@ beforeEach(() => {
   mockUseSettings.mockReset()
   mockUseLiveQuery.mockReset()
   updateSessionMock.mockClear()
-  useAgentRuntimeStore.getState().clearSessionRuntimeRef("s1")
+  useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "s1" }])
 })
 
 // Radix tooltips throw without a provider — app/layout mounts one in production.
@@ -221,7 +221,7 @@ describe("SandboxShield component", () => {
     mockUseLiveQuery.mockReturnValue(undefined)
     useAgentRuntimeStore
       .getState()
-      .setSessionRuntimeRef("s1", { kind: "external", agentId: "pi-agent" })
+      .rememberSessionChoices([{ id: "s1", runtimeRef: { kind: "external", agentId: "pi-agent" } }])
     withIntl(<SandboxShield session={{ ...session, sandboxTier: "os" }} />)
     const shield = screen.getByTestId("sandbox-shield")
     expect(shield).toHaveAttribute("data-state", "external")

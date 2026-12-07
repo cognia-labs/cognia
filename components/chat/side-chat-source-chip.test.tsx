@@ -148,7 +148,10 @@ it.each(["message:broken", "session:source-aside", "message:#answer"])(
 )
 
 it("persists a sent user row's side-chat source once through the real controller", async () => {
-  useAgentRuntimeStore.setState({ runtimeRef: { kind: "builtin" }, sessionRuntimeRefs: {} })
+  useAgentRuntimeStore.setState({
+    runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+    sessionRuntimeRefs: {},
+  })
   useChatStore.getState().clear()
   useChatStore.getState().setActiveSession(parent.id)
   const { result, unmount } = renderHook(useAgentChat)

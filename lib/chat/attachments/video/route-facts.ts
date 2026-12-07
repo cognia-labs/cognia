@@ -9,7 +9,7 @@
 
 import type { AgentRuntimeAdapterId } from "@cognia/agent-config-types/agent-execution"
 import type { CustomProviderSettings, UserProviderSettings } from "@cognia/provider-types/provider"
-import { runtimeFromLegacy } from "@/lib/ai/agent/execution/legacy-mapping"
+import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
 import { resolveModelMeta } from "@/lib/ai/model-options"
 import { resolveVideoRouteProtocol, type VideoRouteFacts } from "./delivery-gate"
 
@@ -31,7 +31,7 @@ export interface VideoRouteInput {
 export function videoRouteFacts(input: VideoRouteInput): VideoRouteFacts {
   const providerId = input.providerId ?? undefined
   const modelId = input.modelId ?? undefined
-  const runtimeAdapter = input.runtimeAdapter ?? runtimeFromLegacy({ provider: providerId })
+  const runtimeAdapter = input.runtimeAdapter ?? defaultEngineForProvider(providerId)
   const meta =
     providerId && modelId
       ? resolveModelMeta(providerId, modelId, input.providerSettings, input.customProviders)

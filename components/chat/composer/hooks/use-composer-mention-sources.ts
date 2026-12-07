@@ -15,7 +15,6 @@ import { useMemo } from "react"
 
 export interface ComposerMentionSourcesInput {
   cwd: string | null
-  defaultProvider: string | undefined
   props: Pick<ComposerInnerProps, "routing" | "session" | "workflowMention">
 }
 
@@ -24,7 +23,7 @@ export interface ComposerMentionSourcesInput {
  * routes, entity scope, skills and presets.
  */
 export function useComposerMentionSources(input: ComposerMentionSourcesInput) {
-  const { cwd, defaultProvider, props } = input
+  const { cwd, props } = input
 
   // `@` mode resolution: a direct chat AND a team room get the combined panel,
   // so every general-chat composer gets `@agent` and every team room gets
@@ -67,7 +66,6 @@ export function useComposerMentionSources(input: ComposerMentionSourcesInput) {
     props.routing !== false && !props.workflowMention && isRoutableSession(props.session)
   // The provider the builtin lane would use, so `@claude` names the engine
   // that will really answer. Same resolution as the toolbar's runtime chip.
-  const routeProviderId = props.session?.providerOverride ?? defaultProvider ?? "anthropic"
   // A member never shadows a subagent handle the same panel offers.
   const routeReservedHandles = useMemo(
     () => (chatAgents ?? mentionableSubagents).map((agent) => agent.handle),
@@ -76,7 +74,6 @@ export function useComposerMentionSources(input: ComposerMentionSourcesInput) {
   const routes = useRouteTargets({
     enabled: routeEnabled,
     session: props.session,
-    providerId: routeProviderId,
     reservedHandles: routeReservedHandles,
   })
   // `@skill:` / `@preset:` namespaced mention sources (general chat only).

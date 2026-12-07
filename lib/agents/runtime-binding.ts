@@ -10,8 +10,11 @@
  */
 
 import type { Character, CharacterRuntimeBinding } from "@cognia/agent-config-types"
-import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
-import { BUILTIN_RUNTIME_REF } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinRuntimeRef,
+  runtimeRefKey,
+  type AgentRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 
 /** The binding a picked lane is stored as. `name` caches the row's label. */
@@ -21,7 +24,7 @@ export function runtimeBindingFromRef(
 ): CharacterRuntimeBinding {
   switch (ref.kind) {
     case "builtin":
-      return { kind: "builtin" }
+      return { kind: "builtin", engine: ref.engine }
     case "external":
       return { kind: "external", agentId: ref.agentId, ...(name ? { name } : {}) }
     case "host": {
@@ -36,8 +39,15 @@ export function runtimeBindingFromRef(
  * resolves to, so a picker can mark the stored row without resolving it.
  */
 export function runtimeBindingKey(binding: CharacterRuntimeBinding | undefined): string {
-  if (!binding || binding.kind === "builtin") return "builtin"
+  if (!binding || binding.kind === "builtin") return runtimeRefKey(builtinBindingRef(binding))
   return binding.kind === "external" ? `external:${binding.agentId}` : `host:${binding.configId}`
+}
+
+/** The builtin lane a builtin binding (or no binding) names. */
+function builtinBindingRef(
+  binding: Extract<CharacterRuntimeBinding, { kind: "builtin" }> | undefined
+): AgentRuntimeRef {
+  return builtinRuntimeRef(binding?.engine ?? "claude-agent-sdk")
 }
 
 /** True when two bindings name the same lane and target. Labels do not count. */
@@ -70,7 +80,7 @@ export async function resolveRuntimeBinding(
 ): Promise<RuntimeBindingResolution> {
   switch (binding.kind) {
     case "builtin":
-      return { ok: true, ref: BUILTIN_RUNTIME_REF }
+      return { ok: true, ref: builtinBindingRef(binding) }
     case "external":
       return deps.hasLocalExternalAgent(binding.agentId)
         ? { ok: true, ref: { kind: "external", agentId: binding.agentId } }
@@ -100,7 +110,8 @@ export async function resolveRuntimeBinding(
 }
 
 export interface ApplyAgentRuntimeDeps extends RuntimeBindingDeps {
-  setSessionRuntimeRef: (sessionId: string, ref: AgentRuntimeRef) => void
+  /** Write the thread's lane onto its row. */
+  chooseSessionRuntimeRef: (sessionId: string, ref: AgentRuntimeRef) => Promise<void>
   /** Mirrors the manager's active agent, as the composer chip does. */
   selectExternalAgent: (agentId: string) => void
 }
@@ -119,6 +130,6 @@ export async function applyAgentRuntimeToSession(
   const resolution = await resolveRuntimeBinding(agent.runtime, deps)
   if (!resolution.ok) return resolution
   if (resolution.ref.kind === "external") deps.selectExternalAgent(resolution.ref.agentId)
-  deps.setSessionRuntimeRef(sessionId, resolution.ref)
+  await deps.chooseSessionRuntimeRef(sessionId, resolution.ref)
   return resolution
 }

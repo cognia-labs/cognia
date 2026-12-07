@@ -71,12 +71,12 @@ describe("agent execution feature flags", () => {
       STORAGE_KEY,
       JSON.stringify({
         gatewayAgentRouteTickets: true,
-        experimentalAnthropicDeploymentAgentSdk: true,
+        claudeSdkPrewarm: true,
       })
     )
 
     expect(isAgentExecutionFlagEnabled("gatewayAgentRouteTickets")).toBe(true)
-    expect(isAgentExecutionFlagEnabled("experimentalAnthropicDeploymentAgentSdk")).toBe(true)
+    expect(isAgentExecutionFlagEnabled("claudeSdkPrewarm")).toBe(true)
   })
 
   it("activates remote team dispatch on its own flag alone", () => {

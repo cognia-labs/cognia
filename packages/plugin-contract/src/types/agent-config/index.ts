@@ -69,6 +69,7 @@ export * from "./unattended-permission"
 export * from "./web-reader"
 export * from "./agent-harness"
 export * from "./engine-session"
+export * from "./runtime-ref"
 
 // ---- Outbound (UI → Tauri → sidecar) -------------------------------------
 
@@ -2881,6 +2882,23 @@ export interface ChatSession {
    * and written whole by `updateEngineSession` (`lib/db/sessions.ts`).
    */
   engineSession?: import("./engine-session").EngineSession
+  /**
+   * What runs this thread's next turn: a sidecar engine, an external agent or a
+   * Host configuration (ADR-0268 §9). Seeded when the thread is created and
+   * changed only by a person's pick, never by a model change. Paired clients
+   * see the Host's row; account sync keeps it on this device, because a local
+   * agent or a Host configuration runs nowhere else. Absent on a row created
+   * before the choice moved here; readers fall back to the device default.
+   * Read and written through `lib/agent/session-runtime-choice.ts`.
+   */
+  runtimeRef?: import("./runtime-ref").AgentRuntimeRef
+  /**
+   * The thread's mode composition (ADR-0117): preset, permission, tool
+   * presentation, orchestration. Seeded when the thread is created; kept on
+   * this device like {@link runtimeRef}. Absent: the device default
+   * composition.
+   */
+  composition?: import("./agent-composition").AgentCompositionSelectionV1
   /** Original Host identities captured before delivery admission; no transport credentials. */
   deliverySourceHosts?: Array<{
     kind: "local" | "remote"
@@ -7417,9 +7435,11 @@ export type AgentProfile = Character
  * host admission stamp: a stored default outlives any one revision of a host
  * configuration, so the stamp is re-read when the binding is applied.
  * `name` is a cached label for when the target is not resolvable here.
+ * A builtin binding names its engine (ADR-0268 §9); one saved before the
+ * engine was a choice has none and runs on Claude Code, the primary engine.
  */
 export type CharacterRuntimeBinding =
-  | { kind: "builtin" }
+  | { kind: "builtin"; engine?: import("./runtime-ref").BuiltinEngine }
   | { kind: "external"; agentId: string; name?: string }
   | { kind: "host"; configId: string; name?: string }
 

@@ -55,7 +55,12 @@ import {
 import { assertExternalRuntimeFeatureSupport } from "@/lib/ai/agent/external/session/session-models"
 
 import { planHaltCauseForCode } from "@/lib/ai/agent/external/turn-failure"
-import { type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinEngineOf,
+  builtinRuntimeRef,
+  defaultEngineForProvider,
+  type AgentRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import { runStandaloneTurn } from "@/lib/ai/chat/standalone-engine"
 import { markAttachedSessionRunning } from "@/lib/chat/attached-session"
 import { withoutNativeConversation } from "@/lib/chat/engine-session"
@@ -271,12 +276,13 @@ import {
 } from "@/lib/work-submission/chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "@/lib/work-submission/lease-heartbeat"
 import { useExternalAgentStore } from "@/stores/agent"
+import { externalSessionLinkForSession } from "@/stores/agent/agent-runtime-store"
 import {
-  compositionForSession,
-  externalSessionLinkForSession,
-  runtimeRefForSession,
-  useAgentRuntimeStore,
-} from "@/stores/agent/agent-runtime-store"
+  chooseSessionRuntimeRef,
+  rememberSessionRuntimeChoices,
+  sessionComposition,
+  sessionRuntimeRef,
+} from "@/lib/agent/session-runtime-choice"
 import {
   selectComposerCitedRefs,
   selectComposerEphemeralSkillIds,
@@ -313,6 +319,17 @@ import { toast } from "sonner"
 const sharedReferenceWarnedSessions = new Set<string>()
 
 /** What a chat send reads from the chat controller (`useAgentChat`): its stores, refs, translators and the lanes' shared callbacks. */
+
+/** The builtin lane the sidecar ran a turn on, read from its stamped spec. */
+function builtinRuntimeOfOptions(options: {
+  execution?: { runtimeAdapter?: string }
+  provider?: string
+}): AgentRuntimeRef {
+  return builtinRuntimeRef(
+    builtinEngineOf(options.execution?.runtimeAdapter) ?? defaultEngineForProvider(options.provider)
+  )
+}
+
 export interface AgentChatSendContext {
   store: typeof useChatStore
   tRouting: ReturnType<typeof useTranslations<"providers.routingView">>
@@ -1211,7 +1228,7 @@ export async function runChatSend(
   // the pick refuses here, not mid-dispatch; every other turn runs on the
   // session's own lane. Every "which runtime" question below reads
   // `turnLane`, never the store again.
-  const sessionLane = runtimeRefForSession(sessionId)
+  const sessionLane = sessionRuntimeRef(session)
   let routeSnapshot: RouteContextSnapshot | null = null
   let routeLane: Extract<RouteLane, { ok: true }> | null = null
   if (turnRoute) {
@@ -1230,7 +1247,7 @@ export async function runChatSend(
   if (isSessionAside && session?.surfaceBinding?.kind === "session") {
     // The resolver chooses the safe lane and returns its exact decision.
     // Until then use the parent's runtime rather than the app-wide default.
-    turnLane = runtimeRefForSession(session.surfaceBinding.sessionId)
+    turnLane = sessionRuntimeRef(await getSession(session.surfaceBinding.sessionId))
   }
   // Explicit options bypass the builder; refuse before editor flushes,
   // prompt hooks or provider work on the selected external lane.
@@ -1311,10 +1328,16 @@ export async function runChatSend(
         })
       ).text
     } else builtinHandoffContext = projected.text
+    const {
+      verifiedNativeResume: _verified,
+      verifiedNativeResumeAgentId: _agentId,
+      ...unverifiedComposition
+    } = sessionComposition(session)
     const patch = {
       // The native-bound import's conversation and any agent link describe
       // the source runtime; the built-in lane starts from the handoff seed.
       engineSession: withoutNativeConversation(session.engineSession),
+      composition: unverifiedComposition,
       importOwnership: "cognia-owned" as const,
       importFrozen: true,
       branchSeed: builtinHandoffContext
@@ -1323,12 +1346,7 @@ export async function runChatSend(
     }
     await updateSession(sessionId, patch)
     session = { ...session, ...patch }
-    const {
-      verifiedNativeResume: _verified,
-      verifiedNativeResumeAgentId: _agentId,
-      ...composition
-    } = compositionForSession(sessionId)
-    useAgentRuntimeStore.getState().setSessionComposition(sessionId, composition)
+    rememberSessionRuntimeChoices([session])
     await releaseExternalToolHost(sessionId)
   }
   const identityMessages = store.getState().sessions[sessionId]?.messages ?? []
@@ -1548,7 +1566,7 @@ export async function runChatSend(
       turnOverride:
         isSessionAside || turnRoute
           ? {
-              ...(callOptions?.compositionOverride ?? compositionForSession(sessionId)),
+              ...(callOptions?.compositionOverride ?? sessionComposition(session)),
               orchestration: "direct" as const,
             }
           : (callOptions?.compositionOverride ?? null),
@@ -1592,7 +1610,7 @@ export async function runChatSend(
   // authority. Its final adapter is authoritative if those changed while
   // resolving, so a fallback must dispatch on the built-in lane too.
   if (isSessionAside) {
-    turnLane = resolvedSessionAsideRuntime(sendOptions) ?? { kind: "builtin" }
+    turnLane = resolvedSessionAsideRuntime(sendOptions) ?? builtinRuntimeOfOptions(sendOptions)
   }
   if (
     isSessionAside &&
@@ -1605,7 +1623,9 @@ export async function runChatSend(
     // Native links are filtered by the session's runtime, not by this
     // function's local lane. Bind only the aside so later turns and live
     // steering can find its own session without borrowing its parent's.
-    useAgentRuntimeStore.getState().setSessionRuntimeRef(sessionId, turnLane)
+    void chooseSessionRuntimeRef(sessionId, turnLane).catch((error: unknown) =>
+      console.warn("aside lane write failed", error)
+    )
   }
   const asideToolCeiling =
     isSessionAside && turnLane.kind === "builtin" && sendOptions.permissionMode === "plan"
@@ -2247,7 +2267,7 @@ export async function runChatSend(
   const turnComposition =
     isSessionAside || turnRoute
       ? {
-          ...(callOptions?.compositionOverride ?? compositionForSession(sessionId)),
+          ...(callOptions?.compositionOverride ?? sessionComposition(session)),
           orchestration: "direct" as const,
         }
       : (callOptions?.compositionOverride ?? null)
@@ -2768,7 +2788,7 @@ export async function runChatSend(
   // turn's context. A companion shell is refused with a reason rather
   // than left to hang, and the picker shows the same reason.
   const turnOrchestration =
-    turnComposition?.orchestration ?? compositionForSession(sessionId).orchestration
+    turnComposition?.orchestration ?? sessionComposition(session).orchestration
   if (turnOrchestration === "verified-fresh-agent") {
     // Snapshot pre-reply message ids synchronously BEFORE the async import so
     // a fast main reply that finishes before subscription installation is still
@@ -2894,7 +2914,7 @@ export async function runChatSend(
   // re-evaluate prompt-matching rules and silently change agents.
   {
     const anchor = skipAppend ? lastUserMessage(previousMessages) : userMsg
-    const actualRuntime: AgentRuntimeRef = turnRuntimeRef ?? { kind: "builtin" }
+    const actualRuntime: AgentRuntimeRef = turnRuntimeRef ?? builtinRuntimeOfOptions(sendOptions)
     if (
       anchor &&
       JSON.stringify(continuationRuntimeOf(anchor.metadata)) !== JSON.stringify(actualRuntime)

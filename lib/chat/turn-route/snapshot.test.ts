@@ -41,10 +41,10 @@ jest.mock("@/stores/agent/external-agent-store", () => ({
 jest.mock("@/stores/agent/external-agent-store/selectors", () => ({
   hydrateAgentConfig: (stored: unknown) => stored,
 }))
-const refs: Record<string, unknown> = {}
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  runtimeRefForSession: (id?: string) => (id && refs[id]) || { kind: "builtin" },
-  useRuntimeRefForSession: () => ({ kind: "builtin" }),
+// The lane is read from the row; a row without one reads the device default.
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  sessionRuntimeRef: (row?: { runtimeRef?: unknown } | null) =>
+    row?.runtimeRef ?? { kind: "builtin", engine: "claude-agent-sdk" },
 }))
 jest.mock("@/lib/ai/agent/external/capability/process-plane", () => ({
   PROCESS_PLANE_COMMANDS: { spawn: "spawn" },
@@ -97,7 +97,6 @@ beforeEach(() => {
   hostConfigs.list.mockReset()
   subagentHandles.length = 0
   for (const key of Object.keys(sessions)) delete sessions[key]
-  for (const key of Object.keys(refs)) delete refs[key]
 })
 
 describe("routeSquadsFor", () => {
@@ -191,8 +190,12 @@ describe("loadHostRuntimeConfigs", () => {
 
 describe("snapshotRouteContext", () => {
   it("gathers the pane's own session, lane, catalog and Squads", async () => {
-    sessions["chat-1"] = { id: "chat-1", squadId: "a", projectId: undefined }
-    refs["chat-1"] = { kind: "external", agentId: "cx" }
+    sessions["chat-1"] = {
+      id: "chat-1",
+      squadId: "a",
+      projectId: undefined,
+      runtimeRef: { kind: "external", agentId: "cx" },
+    }
     teamState.teams = { a: team("a", "Alpha", ["m1"]) }
     teamState.teammates = { m1: mate("m1", "a", "Ann") }
     externalState.agents = {
@@ -208,16 +211,24 @@ describe("snapshotRouteContext", () => {
     const snapshot = await snapshotRouteContext("chat-1")
     expect(snapshot.currentRef).toEqual({ kind: "external", agentId: "cx" })
     expect(snapshot.targets.map((t) => t.handle)).toEqual(["claude", "codex", "ann"])
-    expect(snapshot.runtimes.map((r) => r.key)).toEqual(["builtin", "external:cx", "external:hand"])
-    expect(snapshot.runtimes[1].presetId).toBe("codex-app-server")
+    expect(snapshot.runtimes.map((r) => r.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:cx",
+      "external:hand",
+    ])
+    expect(snapshot.runtimes[2].presetId).toBe("codex-app-server")
     expect(snapshot).not.toHaveProperty("externalEnabled")
     expect(snapshot.teams).toBe(teamState.teams)
   })
 
   it("resolves the new-chat composer against the app defaults", async () => {
     const snapshot = await snapshotRouteContext(null)
-    expect(snapshot.currentRef).toEqual({ kind: "builtin" })
-    expect(snapshot.runtimes.map((r) => r.key)).toEqual(["builtin"])
+    expect(snapshot.currentRef).toEqual({ kind: "builtin", engine: "claude-agent-sdk" })
+    expect(snapshot.runtimes.map((r) => r.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+    ])
   })
 
   it("uses a session row the caller already holds instead of reading it", async () => {

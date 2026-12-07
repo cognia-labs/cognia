@@ -143,10 +143,15 @@ describe("AgentRuntimeLabel", () => {
     expect(screen.queryByTestId("agent-runtime-label")).not.toBeInTheDocument()
   })
 
-  it("names the built-in lane", () => {
-    render(<AgentRuntimeLabel runtime={{ kind: "builtin" }} />)
+  it("names the built-in lane by its engine", () => {
+    const { rerender } = render(
+      <AgentRuntimeLabel runtime={{ kind: "builtin", engine: "ai-sdk" }} />
+    )
     expect(screen.getByText("Cognia Agent")).toBeInTheDocument()
     expect(screen.queryByTestId("agent-runtime-label")).not.toBeInTheDocument()
+    // A binding saved before the engine was a choice runs on Claude Code.
+    rerender(<AgentRuntimeLabel runtime={{ kind: "builtin" }} />)
+    expect(screen.getByText("Claude Code")).toBeInTheDocument()
   })
 
   it("shows an available external agent by the catalog's name", () => {

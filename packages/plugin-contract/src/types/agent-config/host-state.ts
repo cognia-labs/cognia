@@ -24,6 +24,7 @@
  * finished.
  */
 
+import { validateAgentCompositionSelection } from "./agent-composition"
 import {
   hasOnlyKeys,
   isNonEmptyString as nonEmptyString,
@@ -259,6 +260,19 @@ export type AllowedHostStateIntent =
    */
   | { kind: "session.model"; provider: string; model: string }
   /**
+   * The engine and the mode composition the conversation's NEXT turn runs
+   * under (ADR-0268 §9), written to the Host's `sessions` row (`runtimeRef`,
+   * `composition`) like a model pick. Only a builtin engine travels: the
+   * other lanes (a local agent, a Host configuration) name processes relative
+   * to the device that picked them, and a turn on one never reaches the Host
+   * through this channel. At least one of the two is present.
+   */
+  | {
+      kind: "session.runtime"
+      engine?: import("./runtime-ref").BuiltinEngine
+      composition?: import("./agent-composition").AgentCompositionSelectionV1
+    }
+  /**
    * Delete the conversation on the Host, with the same cascade and teardown a
    * desktop delete runs. Confirmed as `session.tombstoned`.
    */
@@ -411,6 +425,7 @@ const INTENT_KINDS: readonly HostStateIntentKind[] = [
   "session.order",
   "session.workspace",
   "session.model",
+  "session.runtime",
   "session.delete",
   "folder.create",
   "folder.rename",
@@ -457,6 +472,7 @@ export function intentRequiresRuntimeDispatch(kind: HostStateIntentKind): boolea
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
     case "session.delete":
     case "folder.create":
     case "folder.rename":
@@ -506,6 +522,7 @@ export function hostStateIntentTargetsSessionIndex(kind: HostStateIntentKind): b
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
     case "session.delete":
     case "draft.replace":
     case "message.enqueue":
@@ -593,6 +610,7 @@ export function hostStateIntentKindCapability(
     // A model pick is the same: it re-points the next turn, the turn in flight
     // keeps its model, and the owner can pick the old one back.
     case "session.model":
+    case "session.runtime":
     // Folders are the same organization one level up. Deleting one unfiles its
     // conversations and deletes none of them, so it stays Remote Control too.
     case "folder.create":
@@ -687,6 +705,7 @@ export function personPartitionIntentDecision(
     // serves that model is decided at the turn, by the same policy read that
     // decides the agent, so a pick never widens what the member may run.
     case "session.model":
+    case "session.runtime":
       return { allowed: true }
     case "message.enqueue":
     case "turn.abort":
@@ -746,6 +765,7 @@ export function hostStateIntentRequiresLiveControl(kind: HostStateIntentKind): b
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
     case "session.delete":
     case "folder.create":
     case "folder.rename":
@@ -1751,6 +1771,7 @@ export function reduceHostStateIntent<TState extends HostStateChannelState>(
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.runtime":
     case "session.delete":
     // Folder and workspace intents address the session index, which this
     // reducer leaves to the Host (see the early return above); listed for
@@ -2200,6 +2221,16 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
         value.model !== undefined &&
         isSeedValue(value.provider) &&
         isSeedValue(value.model)
+      )
+    case "session.runtime":
+      // One or both; an engine is a builtin one, a composition a valid one.
+      return (
+        hasOnlyKeys(value, ["kind", "engine", "composition"]) &&
+        (value.engine !== undefined || value.composition !== undefined) &&
+        (value.engine === undefined ||
+          value.engine === "claude-agent-sdk" ||
+          value.engine === "ai-sdk") &&
+        (value.composition === undefined || validateAgentCompositionSelection(value.composition).ok)
       )
     case "session.delete":
       return hasOnlyKeys(value, ["kind"])

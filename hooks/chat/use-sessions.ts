@@ -55,6 +55,7 @@ import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { subscribeRemoteChanges } from "@/lib/account-sync/data/remote-changes"
 import { dedupeSessionsById, shareUnchangedSessions } from "@/lib/chat/conversation-list-model"
 import { readCachedPaneRows, rememberPaneRows } from "@/lib/chat/pane-row-cache"
+import { rememberSessionRuntimeChoices } from "@/lib/agent/session-runtime-choice"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import {
@@ -291,6 +292,15 @@ export function useSessions({
     [listOnly, enabled, projectStoreLoaded, activeProjectId, paneCacheScope, paneIds, paneQueryKey]
   )
   const paneRows = livePaneRows ?? cachedPaneRows
+  // Each row carries its thread's lane and composition (ADR-0268 §9). The
+  // composer chips read them synchronously from the runtime store's cache,
+  // which these reads keep current, including a pick made on another device.
+  useEffect(() => {
+    if (sessions) rememberSessionRuntimeChoices(sessions)
+  }, [sessions])
+  useEffect(() => {
+    if (livePaneRows) rememberSessionRuntimeChoices(livePaneRows)
+  }, [livePaneRows])
 
   // Resolve the active session's ROW, rather than leaving every consumer to
   // search `sessions` for it.

@@ -8,7 +8,15 @@ import {
 } from "./external-agent-selection"
 import { useAgentRuntimeStore } from "@/stores/agent"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import { BUILTIN_RUNTIME_REF } from "@/lib/ai/agent/runtime-catalog/types"
+import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+
+const mockRelease = jest.fn(async (_agentId: string, _fallback: unknown) => [] as string[])
+jest.mock("@/lib/db/sessions", () => ({
+  releaseSessionsFromExternalAgent: (agentId: string, fallback: unknown) =>
+    mockRelease(agentId, fallback),
+}))
+
+const BUILTIN_RUNTIME_REF = builtinRuntimeRef("claude-agent-sdk")
 
 function selection() {
   const ref = useAgentRuntimeStore.getState().runtimeRef
@@ -19,7 +27,11 @@ function selection() {
 }
 
 beforeEach(() => {
-  useAgentRuntimeStore.setState({ sessionRuntimeRefs: {} })
+  useAgentRuntimeStore.setState({
+    sessionRuntimeRefs: {},
+    sessionCompositions: {},
+    projectRuntimeRefs: {},
+  })
   useAgentRuntimeStore.getState().setRuntimeRef(BUILTIN_RUNTIME_REF)
   useExternalAgentStore.getState().setActiveAgent(null)
 })
@@ -74,17 +86,39 @@ describe("clearExternalAgentSelectionIfActive", () => {
     expect(selection()).toEqual({ runtime: null, external: "agent-2" })
   })
 
-  // A session that pinned the deleted agent is dangling too. Its composer chip
-  // would repair itself on the next render, but a send from a chip that is not
-  // mounted (a scheduled leg, a background run) would still be handed the id.
-  it("drops every session override that named the removed agent", () => {
+  // A thread that ran on the deleted agent is dangling too, and a send from a
+  // chip that is not mounted (a scheduled leg, a background run) would still be
+  // handed the id. Its row and the project's next-thread pick fall back too.
+  it("moves every thread and project pick that named the removed agent", async () => {
     const store = useAgentRuntimeStore.getState()
-    store.setSessionRuntimeRef("s1", { kind: "external", agentId: "agent-1" })
-    store.setSessionRuntimeRef("s2", { kind: "external", agentId: "agent-2" })
+    store.rememberSessionChoices([
+      { id: "s1", runtimeRef: { kind: "external", agentId: "agent-1" } },
+      { id: "s2", runtimeRef: { kind: "external", agentId: "agent-2" } },
+    ])
+    store.setProjectRuntimeRef("p1", { kind: "external", agentId: "agent-1" })
+    store.setProjectRuntimeRef("p2", { kind: "external", agentId: "agent-2" })
     clearExternalAgentSelectionIfActive("agent-1")
     expect(useAgentRuntimeStore.getState().sessionRuntimeRefs).toEqual({
+      s1: BUILTIN_RUNTIME_REF,
       s2: { kind: "external", agentId: "agent-2" },
     })
+    expect(useAgentRuntimeStore.getState().projectRuntimeRefs).toEqual({
+      p1: BUILTIN_RUNTIME_REF,
+      p2: { kind: "external", agentId: "agent-2" },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockRelease).toHaveBeenCalledWith("agent-1", BUILTIN_RUNTIME_REF)
+  })
+
+  it("falls back to the device's builtin engine when it has one", () => {
+    useAgentRuntimeStore.getState().setRuntimeRef(builtinRuntimeRef("ai-sdk"))
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([{ id: "s1", runtimeRef: { kind: "external", agentId: "agent-1" } }])
+    clearExternalAgentSelectionIfActive("agent-1")
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs.s1).toEqual(
+      builtinRuntimeRef("ai-sdk")
+    )
   })
 
   it("never touches the lane while it is on the builtin runtime", () => {

@@ -18,19 +18,17 @@ jest.mock("@/lib/agent-builder/builder-session", () => ({
   writeBuilderDraft: jest.fn(),
 }))
 jest.mock("@/lib/agents/runtime-binding", () => ({ runtimeBindingFromRef: jest.fn() }))
-jest.mock("@/stores/settings", () => ({ useSettingsStore: jest.fn() }))
 jest.mock("@/stores/agent/agent-runtime-store", () => ({ useRuntimeRefForSession: jest.fn() }))
 jest.mock("@/hooks/agent/use-agent-runtime-catalog", () => ({ useAgentRuntimeCatalog: jest.fn() }))
 jest.mock("@/hooks/agent-builder/use-builder-tool-support", () => ({
   useBuilderToolSupport: jest.fn(),
 }))
 jest.mock("@/components/agent/mode/runtime-selector", () => ({
-  AgentRuntimeSelector: (props: { variant?: string; sessionId: string; providerId: string }) => (
+  AgentRuntimeSelector: (props: { variant?: string; sessionId: string }) => (
     <div
       data-testid="runtime-selector"
       data-variant={props.variant}
       data-session={props.sessionId}
-      data-provider={props.providerId}
     />
   ),
 }))
@@ -53,7 +51,6 @@ import { getDb } from "@/lib/db/schema"
 import { startNewSession } from "@/lib/chat/start-session"
 import { ensureSetupBuilderSession, writeBuilderDraft } from "@/lib/agent-builder/builder-session"
 import { runtimeBindingFromRef } from "@/lib/agents/runtime-binding"
-import { useSettingsStore } from "@/stores/settings"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { useBuilderToolSupport } from "@/hooks/agent-builder/use-builder-tool-support"
@@ -69,7 +66,6 @@ const useLiveQueryMock = useLiveQuery as jest.Mock
 const getDbMock = getDb as jest.Mock
 const startNewSessionMock = startNewSession as jest.Mock
 const bindingMock = runtimeBindingFromRef as jest.Mock
-const useSettingsStoreMock = useSettingsStore as unknown as jest.Mock
 const useRuntimeRefMock = useRuntimeRefForSession as jest.Mock
 const useCatalogMock = useAgentRuntimeCatalog as jest.Mock
 const useToolSupportMock = useBuilderToolSupport as jest.Mock
@@ -84,24 +80,18 @@ const runtimeRef = { kind: "external", agentId: "codex" }
 const binding = { kind: "external", agentId: "codex", name: "Codex" }
 
 let mockSession: ChatSession | null | undefined
-let defaultProvider: string | undefined
 const sessionsGet = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
   draftsOnResume = undefined
   mockSession = session
-  defaultProvider = "openai"
   ensureMock.mockResolvedValue(session)
   writeMock.mockResolvedValue(undefined)
   useLiveQueryMock.mockImplementation(() => mockSession)
   sessionsGet.mockResolvedValue(session)
   getDbMock.mockReturnValue({ sessions: { get: sessionsGet } })
   bindingMock.mockReturnValue(binding)
-  useSettingsStoreMock.mockImplementation(
-    (selector: (s: { settings?: { defaultProvider?: string } }) => unknown) =>
-      selector({ settings: { defaultProvider } })
-  )
   useRuntimeRefMock.mockReturnValue(runtimeRef)
   useCatalogMock.mockReturnValue({ selected: { name: "Codex" } })
   useToolSupportMock.mockReturnValue("supported")
@@ -206,12 +196,11 @@ describe("fields", () => {
     const selector = screen.getByTestId("runtime-selector")
     expect(selector).toHaveAttribute("data-variant", "field")
     expect(selector).toHaveAttribute("data-session", "s1")
-    expect(selector).toHaveAttribute("data-provider", "openai")
     expect(screen.getByTestId("model-picker")).toHaveAttribute("data-session", "s1")
     expect(screen.getByText("Runtime")).toBeInTheDocument()
     expect(screen.getByText("Model")).toBeInTheDocument()
     expect(useRuntimeRefMock).toHaveBeenLastCalledWith("s1")
-    expect(useCatalogMock).toHaveBeenLastCalledWith("openai", "s1")
+    expect(useCatalogMock).toHaveBeenLastCalledWith("s1")
     expect(useToolSupportMock).toHaveBeenLastCalledWith("s1")
   })
 
@@ -220,19 +209,7 @@ describe("fields", () => {
     render(<AgentBuilderSetup onStart={jest.fn()} />)
     expect(useRuntimeRefMock).toHaveBeenCalledWith(undefined)
     expect(useToolSupportMock).toHaveBeenCalledWith(undefined)
-    expect(useCatalogMock).toHaveBeenCalledWith("openai", undefined)
-  })
-
-  it("prefers the session's provider override, then the default, then Anthropic", async () => {
-    mockSession = { ...session, providerOverride: "deepseek" } as ChatSession
-    const { unmount } = await renderReady()
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-provider", "deepseek")
-    unmount()
-
-    mockSession = session
-    defaultProvider = undefined
-    await renderReady()
-    expect(screen.getByTestId("runtime-selector")).toHaveAttribute("data-provider", "anthropic")
+    expect(useCatalogMock).toHaveBeenCalledWith(undefined)
   })
 
   it("warns when the runtime cannot call the builder's tools", async () => {

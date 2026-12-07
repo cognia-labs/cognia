@@ -191,13 +191,24 @@ jest.mock("@/lib/ai/agent/external/config/presets", () => ({
   isFromPreset: () => null,
 }))
 
+// The two writers the chip goes through: a conversation's row, or the next
+// new thread's lane on the new-chat surface.
 const mockSetRuntimeRef = jest.fn()
 const mockSetSessionRuntimeRef = jest.fn()
 const runtimeState = {
-  runtimeRef: { kind: "builtin" } as AgentRuntimeRef,
-  setRuntimeRef: mockSetRuntimeRef,
-  setSessionRuntimeRef: mockSetSessionRuntimeRef,
+  runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } as AgentRuntimeRef,
 }
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  chooseNewThreadRuntimeRef: (ref: unknown, projectId: unknown) =>
+    mockSetRuntimeRef(ref, projectId),
+  chooseSessionRuntimeRef: async (id: string, ref: unknown, options: unknown) =>
+    mockSetSessionRuntimeRef(id, ref, options),
+  fallbackBuiltinRuntimeRef: () => ({ kind: "builtin", engine: "claude-agent-sdk" }),
+}))
+const projectState = { activeProjectId: null as string | null }
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: (selector: (s: typeof projectState) => unknown) => selector(projectState),
+}))
 
 // Configurations the paired host owns. The hook itself is covered by its own
 // suite; here it only has to supply rows and the "no host" verdict.
@@ -225,13 +236,10 @@ function hostConfig(
   }
 }
 
-jest.mock("@/stores/agent", () => ({
-  useAgentRuntimeStore: (selector: (s: typeof runtimeState) => unknown) => selector(runtimeState),
-}))
-// The lane is per session, so the chip reads it through the selector rather
-// than off the store's default field.
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useRuntimeRefForSession: () => runtimeState.runtimeRef,
+// The lane is per session (or, with none, the next new thread's), so the chip
+// reads it through the lane hook rather than off the store's default field.
+jest.mock("@/hooks/agent/use-lane-runtime-ref", () => ({
+  useLaneRuntimeRef: () => runtimeState.runtimeRef,
 }))
 
 const externalAgentState = {
@@ -274,7 +282,8 @@ function agent(id: string, name: string, enabled = true) {
 }
 
 beforeEach(() => {
-  runtimeState.runtimeRef = { kind: "builtin" }
+  runtimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
+  projectState.activeProjectId = null
   hostConfigsState.configs = []
   hostConfigsState.unavailable = null
   externalAgentState.enabled = true
@@ -303,14 +312,14 @@ describe("AgentRuntimeSelector — chip label", () => {
     const trigger = screen.getByTestId("agent-runtime-trigger")
     expect(trigger).not.toHaveAttribute("data-labelled")
     expect(trigger).toHaveTextContent("")
-    expect(trigger.getAttribute("aria-label")).toContain("cogniaAgent")
+    expect(trigger.getAttribute("aria-label")).toContain("claudeCode")
   })
 
   it("spells the built-in runtime out when the row has the width", () => {
     render(<AgentRuntimeSelector />)
     const trigger = screen.getByTestId("agent-runtime-trigger")
     expect(trigger).toHaveAttribute("data-labelled", "true")
-    expect(trigger).toHaveTextContent("cogniaAgent")
+    expect(trigger).toHaveTextContent("claudeCode")
   })
 
   // A long agent name used to keep its words at any width — and on a narrow
@@ -348,7 +357,8 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
   it("lists each configured agent as a peer of the built-in runtime", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex"), a2: agent("a2", "Gemini") }
     render(<AgentRuntimeSelector />)
-    expect(screen.getByTestId("runtime-builtin")).toBeInTheDocument()
+    expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).toBeInTheDocument()
+    expect(screen.getByTestId("runtime-builtin:ai-sdk")).toBeInTheDocument()
     expect(screen.getByTestId("runtime-external-a1")).toBeInTheDocument()
     expect(screen.getByTestId("runtime-external-a2")).toBeInTheDocument()
     // The old two-control split is gone: there is no bare "external" lane to
@@ -356,16 +366,24 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     expect(screen.queryByTestId("runtime-external")).toBeNull()
   })
 
-  // The defect this catalog exists for: the builtin row claimed the Anthropic
-  // SDK sidecar under every provider, including in the accessible name, where
-  // the glyph-only chip means it is the ONLY wording a screen reader gets.
-  it("names the engine that will really serve the turn", () => {
-    const { rerender } = render(<AgentRuntimeSelector providerId="anthropic" />)
-    expect(screen.getByTestId("runtime-builtin")).toHaveTextContent("engineClaudeAgentSdk")
+  // The engine is a choice the thread keeps, so each is its own row rather
+  // than one row whose engine a model pick derives (ADR-0268 §9).
+  it("offers Claude Code and the Cognia loop as two rows, each naming its engine", () => {
+    render(<AgentRuntimeSelector />)
+    const claude = screen.getByTestId("runtime-builtin:claude-agent-sdk")
+    expect(claude).toHaveTextContent("claudeCode")
+    expect(claude).toHaveTextContent("engineClaudeAgentSdk")
+    expect(claude).toHaveAttribute("aria-current", "true")
+    const loop = screen.getByTestId("runtime-builtin:ai-sdk")
+    expect(loop).toHaveTextContent("cogniaAgent")
+    expect(loop).toHaveTextContent("engineAiSdk")
+    expect(loop).not.toHaveAttribute("aria-current")
+  })
 
-    rerender(<AgentRuntimeSelector providerId="deepseek" />)
-    expect(screen.getByTestId("runtime-builtin")).toHaveTextContent("engineAiSdk")
-    expect(screen.getByTestId("runtime-builtin")).not.toHaveTextContent("engineClaudeAgentSdk")
+  it("names the Cognia loop on the chip when the thread runs on it", () => {
+    runtimeState.runtimeRef = { kind: "builtin", engine: "ai-sdk" }
+    render(<AgentRuntimeSelector />)
+    expect(screen.getByTestId("agent-runtime-trigger")).toHaveTextContent("cogniaAgent")
   })
 
   it("sorts agent rows by name", () => {
@@ -375,7 +393,12 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
       .getAllByRole("option")
       .map((el) => el.dataset.value)
       .filter(Boolean)
-    expect(items).toEqual(["builtin", "external:a2", "external:a1"])
+    expect(items).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+      "external:a2",
+      "external:a1",
+    ])
   })
 
   it("selects the runtime AND the agent record in a single click", () => {
@@ -383,7 +406,7 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
     expect(mockSelectExternalAgent).toHaveBeenCalledWith("a1")
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" })
+    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" }, null)
   })
 
   it("says so here when the agent it just picked cannot be reached", async () => {
@@ -424,8 +447,8 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     runtimeState.runtimeRef = { kind: "external", agentId: "a1" }
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
-    fireEvent.click(screen.getByTestId("runtime-builtin"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "builtin" })
+    fireEvent.click(screen.getByTestId("runtime-builtin:ai-sdk"))
+    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "builtin", engine: "ai-sdk" }, null)
     expect(mockSelectExternalAgent).not.toHaveBeenCalled()
   })
 
@@ -606,20 +629,37 @@ describe("AgentRuntimeSelector — the lane belongs to the session", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector sessionId="s1" />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
-    expect(mockSetSessionRuntimeRef).toHaveBeenCalledWith("s1", {
-      kind: "external",
-      agentId: "a1",
-    })
+    // On the row, and as the lane its workspace starts its next thread on.
+    expect(mockSetSessionRuntimeRef).toHaveBeenCalledWith(
+      "s1",
+      { kind: "external", agentId: "a1" },
+      { rememberForProject: true }
+    )
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
+  })
+
+  // The agent the conversation ran on is gone here. Walking it back is this
+  // device's repair, not a pick: the workspace's next lane and the paired
+  // Host's row stay as they are.
+  it("repairs a conversation whose agent is gone on this device only", () => {
+    runtimeState.runtimeRef = { kind: "external", agentId: "gone" }
+    render(<AgentRuntimeSelector sessionId="s1" />)
+    expect(mockSetSessionRuntimeRef).toHaveBeenCalledWith(
+      "s1",
+      { kind: "builtin", engine: "claude-agent-sdk" },
+      { local: true }
+    )
     expect(mockSetRuntimeRef).not.toHaveBeenCalled()
   })
 
   // On the new-chat surface there is no conversation yet, so the choice seeds
-  // the one it is about to start.
-  it("writes the app default when there is no session", () => {
+  // the one it is about to start, in the workspace it will start in.
+  it("seeds the next new thread when there is no session", () => {
+    projectState.activeProjectId = "p1"
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" })
+    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" }, "p1")
     expect(mockSetSessionRuntimeRef).not.toHaveBeenCalled()
   })
 })
@@ -684,13 +724,16 @@ describe("AgentRuntimeSelector — host-owned agents", () => {
     ]
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-host:eac_1"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({
-      kind: "host",
-      configId: "eac_1",
-      revision: "eacr_7",
-      lifecycleGeneration: 4,
-      name: "Pi",
-    })
+    expect(mockSetRuntimeRef).toHaveBeenCalledWith(
+      {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_7",
+        lifecycleGeneration: 4,
+        name: "Pi",
+      },
+      null
+    )
   })
 
   it("names the host agent on the chip", () => {
@@ -804,9 +847,15 @@ describe("AgentRuntimeSelector — which lane is active", () => {
   it("marks the active lane with aria-current, not aria-selected", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
-    expect(screen.getByTestId("runtime-builtin")).toHaveAttribute("aria-current", "true")
+    expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).toHaveAttribute(
+      "aria-current",
+      "true"
+    )
     expect(screen.getByTestId("runtime-external-a1")).not.toHaveAttribute("aria-current")
-    expect(screen.getByTestId("runtime-builtin")).toHaveAttribute("aria-selected", "false")
+    expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).toHaveAttribute(
+      "aria-selected",
+      "false"
+    )
   })
 
   it("moves the mark with the selection", () => {
@@ -814,7 +863,9 @@ describe("AgentRuntimeSelector — which lane is active", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     expect(screen.getByTestId("runtime-external-a1")).toHaveAttribute("aria-current", "true")
-    expect(screen.getByTestId("runtime-builtin")).not.toHaveAttribute("aria-current")
+    expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).not.toHaveAttribute(
+      "aria-current"
+    )
   })
 
   it("ticks exactly one row", () => {
@@ -881,10 +932,17 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
     it("ignores the session lane when deciding what is selected", () => {
       runtimeState.runtimeRef = { kind: "external", agentId: "a1" }
       externalAgentState.agents = { a1: agent("a1", "Codex") }
-      render(<AgentRuntimeSelector controlled={makeControlled({ selectedKey: "builtin" })} />)
+      render(
+        <AgentRuntimeSelector
+          controlled={makeControlled({ selectedKey: "builtin:claude-agent-sdk" })}
+        />
+      )
       const trigger = screen.getByTestId("agent-runtime-trigger")
-      expect(trigger).toHaveTextContent("cogniaAgent")
-      expect(screen.getByTestId("runtime-builtin")).toHaveAttribute("aria-current", "true")
+      expect(trigger).toHaveTextContent("claudeCode")
+      expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).toHaveAttribute(
+        "aria-current",
+        "true"
+      )
       expect(screen.getByTestId("runtime-external-a1")).not.toHaveAttribute("aria-current")
     })
 
@@ -893,7 +951,7 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
       render(
         <AgentRuntimeSelector
           sessionId="s1"
-          controlled={makeControlled({ selectedKey: "builtin" })}
+          controlled={makeControlled({ selectedKey: "builtin:claude-agent-sdk" })}
         />
       )
       fireEvent.click(screen.getByTestId("runtime-external-a1"))
@@ -908,7 +966,7 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
   describe("selecting", () => {
     it("hands the picked external descriptor to onSelectRuntime", () => {
       externalAgentState.agents = { a1: agent("a1", "Codex") }
-      const controlled = makeControlled({ selectedKey: "builtin" })
+      const controlled = makeControlled({ selectedKey: "builtin:claude-agent-sdk" })
       render(<AgentRuntimeSelector controlled={controlled} />)
       fireEvent.click(screen.getByTestId("runtime-external-a1"))
       expect(controlled.onSelectRuntime).toHaveBeenCalledTimes(1)
@@ -925,9 +983,12 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
       externalAgentState.agents = { a1: agent("a1", "Codex") }
       const controlled = makeControlled({ selectedKey: "external:a1" })
       render(<AgentRuntimeSelector controlled={controlled} />)
-      fireEvent.click(screen.getByTestId("runtime-builtin"))
+      fireEvent.click(screen.getByTestId("runtime-builtin:claude-agent-sdk"))
       expect(controlled.onSelectRuntime).toHaveBeenCalledWith(
-        expect.objectContaining({ key: "builtin", ref: { kind: "builtin" } })
+        expect.objectContaining({
+          key: "builtin:claude-agent-sdk",
+          ref: { kind: "builtin", engine: "claude-agent-sdk" },
+        })
       )
     })
 
@@ -935,7 +996,7 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
       hostConfigsState.configs = [
         hostConfig("eac_1", "Pi", { revision: "eacr_7", lifecycleGeneration: 4 }),
       ]
-      const controlled = makeControlled({ selectedKey: "builtin" })
+      const controlled = makeControlled({ selectedKey: "builtin:claude-agent-sdk" })
       render(<AgentRuntimeSelector controlled={controlled} />)
       fireEvent.click(screen.getByTestId("runtime-host:eac_1"))
       expect(controlled.onSelectRuntime).toHaveBeenCalledWith(
@@ -954,7 +1015,7 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
 
     it("ignores a click on a blocked row", () => {
       externalAgentState.agents = { a1: agent("a1", "Codex", false) }
-      const controlled = makeControlled({ selectedKey: "builtin" })
+      const controlled = makeControlled({ selectedKey: "builtin:claude-agent-sdk" })
       render(<AgentRuntimeSelector controlled={controlled} />)
       fireEvent.click(screen.getByTestId("runtime-external-a1"))
       expect(controlled.onSelectRuntime).not.toHaveBeenCalled()
@@ -965,7 +1026,9 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
       render(<AgentRuntimeSelector controlled={makeControlled({ selectedKey: "external:a2" })} />)
       expect(screen.getByTestId("runtime-external-a2")).toHaveAttribute("aria-current", "true")
       expect(screen.getByTestId("runtime-external-a1")).not.toHaveAttribute("aria-current")
-      expect(screen.getByTestId("runtime-builtin")).not.toHaveAttribute("aria-current")
+      expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).not.toHaveAttribute(
+        "aria-current"
+      )
       expect(screen.getAllByTestId("picker-check")).toHaveLength(1)
       expect(screen.getByTestId("agent-runtime-trigger")).toHaveTextContent("Gemini")
     })
@@ -980,7 +1043,11 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
 
   describe("the app-default option", () => {
     it("renders no default row unless a defaultOption is supplied", () => {
-      render(<AgentRuntimeSelector controlled={makeControlled({ selectedKey: "builtin" })} />)
+      render(
+        <AgentRuntimeSelector
+          controlled={makeControlled({ selectedKey: "builtin:claude-agent-sdk" })}
+        />
+      )
       expect(screen.queryByTestId("runtime-default-option")).toBeNull()
     })
 
@@ -1012,17 +1079,19 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
     })
 
     it("marks the default row, not the builtin row, while it is active", () => {
-      // `selectedKey` would also read "builtin" for an unset binding; active wins.
+      // `selectedKey` would also name a builtin row for an unset binding; active wins.
       render(
         <AgentRuntimeSelector
           controlled={makeControlled({
-            selectedKey: "builtin",
+            selectedKey: "builtin:claude-agent-sdk",
             defaultOption: defaultOption(true),
           })}
         />
       )
       expect(screen.getByTestId("runtime-default-option")).toHaveAttribute("aria-current", "true")
-      expect(screen.getByTestId("runtime-builtin")).not.toHaveAttribute("aria-current")
+      expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).not.toHaveAttribute(
+        "aria-current"
+      )
       expect(screen.getAllByTestId("picker-check")).toHaveLength(1)
     })
 
@@ -1030,7 +1099,7 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
       render(
         <AgentRuntimeSelector
           controlled={makeControlled({
-            selectedKey: "builtin",
+            selectedKey: "builtin:claude-agent-sdk",
             defaultOption: defaultOption(true),
           })}
         />
@@ -1057,7 +1126,10 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
 
     it("maps __app-default__ to defaultOption.onSelect, not to onSelectRuntime", () => {
       const option = defaultOption(false)
-      const controlled = makeControlled({ selectedKey: "builtin", defaultOption: option })
+      const controlled = makeControlled({
+        selectedKey: "builtin:claude-agent-sdk",
+        defaultOption: option,
+      })
       render(<AgentRuntimeSelector controlled={controlled} />)
       fireEvent.click(screen.getByTestId("runtime-default-option"))
       expect(option.onSelect).toHaveBeenCalledTimes(1)
@@ -1104,7 +1176,9 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
         />
       )
       expect(screen.queryAllByTestId("picker-check")).toHaveLength(0)
-      expect(screen.getByTestId("runtime-builtin")).not.toHaveAttribute("aria-current")
+      expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).not.toHaveAttribute(
+        "aria-current"
+      )
       expect(screen.getByTestId("runtime-external-a1")).not.toHaveAttribute("aria-current")
     })
 
@@ -1135,10 +1209,17 @@ describe("AgentRuntimeSelector — controlled mode (ADR-0220)", () => {
   })
 
   describe("builtin selection", () => {
-    it("reads the Cognia agent label for selectedKey builtin", () => {
-      render(<AgentRuntimeSelector controlled={makeControlled({ selectedKey: "builtin" })} />)
-      expect(screen.getByTestId("agent-runtime-trigger")).toHaveTextContent("cogniaAgent")
-      expect(screen.getByTestId("runtime-builtin")).toHaveAttribute("aria-current", "true")
+    it("reads the engine's label for a builtin selectedKey", () => {
+      render(
+        <AgentRuntimeSelector
+          controlled={makeControlled({ selectedKey: "builtin:claude-agent-sdk" })}
+        />
+      )
+      expect(screen.getByTestId("agent-runtime-trigger")).toHaveTextContent("claudeCode")
+      expect(screen.getByTestId("runtime-builtin:claude-agent-sdk")).toHaveAttribute(
+        "aria-current",
+        "true"
+      )
     })
   })
 })
@@ -1160,20 +1241,20 @@ describe('AgentRuntimeSelector — variant="field"', () => {
     render(<AgentRuntimeSelector variant="field" dense />)
     const trigger = screen.getByTestId("agent-runtime-trigger")
     expect(trigger).toHaveAttribute("data-labelled", "true")
-    expect(trigger).toHaveTextContent("cogniaAgent")
+    expect(trigger).toHaveTextContent("claudeCode")
     expect(trigger.className).not.toContain("w-7")
   })
 
   it("left-aligns and stretches the label inside the field", () => {
     render(<AgentRuntimeSelector variant="field" />)
-    const label = within(screen.getByTestId("agent-runtime-trigger")).getByText("cogniaAgent")
+    const label = within(screen.getByTestId("agent-runtime-trigger")).getByText("claudeCode")
     expect(label.className).toContain("flex-1")
     expect(label.className).toContain("text-left")
   })
 
   it("does not stretch the label in the chip variant", () => {
     render(<AgentRuntimeSelector />)
-    const label = within(screen.getByTestId("agent-runtime-trigger")).getByText("cogniaAgent")
+    const label = within(screen.getByTestId("agent-runtime-trigger")).getByText("claudeCode")
     expect(label.className).not.toContain("flex-1")
   })
 

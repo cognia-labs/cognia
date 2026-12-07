@@ -29,7 +29,11 @@ import {
   checkPinnedExternalAgent,
   presetFamilyOf,
 } from "@/lib/ai/agent/external/config/agent-binding"
-import { isSameRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinRuntimeRef,
+  defaultEngineForProvider,
+  isSameRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import { resolveTeammateCapabilities } from "@/lib/squads/teammate/capability-resolver"
 import {
   resolveTeammatePinnedConfigId,
@@ -147,7 +151,9 @@ function laneForPinnedConfig(
 /** The lane `target` runs on, or why it cannot run. */
 export function resolveRouteLane(target: TurnRouteTarget, ctx: RouteResolutionContext): RouteLane {
   if (target.kind === "runtime") {
-    if (target.runtime === "claude") return { ok: true, runtimeRef: { kind: "builtin" } }
+    // `@claude` names Claude Code, whatever the thread's own lane.
+    if (target.runtime === "claude")
+      return { ok: true, runtimeRef: builtinRuntimeRef("claude-agent-sdk") }
     return laneForPresetFamily("codex", ctx)
   }
   const team = ctx.teams[target.squadId]
@@ -156,7 +162,14 @@ export function resolveRouteLane(target: TurnRouteTarget, ctx: RouteResolutionCo
     return { ok: false, reason: "member-missing" }
   }
   const presetId = memberPresetId(team, teammate)
-  if (!presetId) return { ok: true, runtimeRef: { kind: "builtin" }, member: { team, teammate } }
+  // A member on the builtin rail keeps its own definition (ADR-0268 §16): the
+  // engine its model's provider runs on, as the team's own dispatch does.
+  if (!presetId)
+    return {
+      ok: true,
+      runtimeRef: builtinRuntimeRef(defaultEngineForProvider(teammate.config.provider)),
+      member: { team, teammate },
+    }
   const pinnedConfigId = resolveTeammatePinnedConfigId(teammate)
   const lane = pinnedConfigId
     ? laneForPinnedConfig(presetId, pinnedConfigId, ctx)

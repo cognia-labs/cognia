@@ -52,10 +52,10 @@ jest.mock("@/lib/db/settings", () => ({
   ...jest.requireActual("@/lib/db/settings"),
   getSettings: jest.fn(),
 }))
-import { runtimeRefForSession } from "@/stores/agent/agent-runtime-store"
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
-  runtimeRefForSession: jest.fn(() => ({ kind: "builtin" })),
+import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  ...jest.requireActual("@/lib/agent/session-runtime-choice"),
+  sessionRuntimeRef: jest.fn(() => ({ kind: "builtin", engine: "claude-agent-sdk" })),
 }))
 
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
@@ -1282,7 +1282,7 @@ describe("Claude chat send-option seam", () => {
   describe("addressed-turn overrides", () => {
     const lastOptions = () => jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]
     it("admits OAuth for @claude and builtin Squad overrides in an external session", async () => {
-      jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "external", agentId: "codex" })
+      jest.mocked(sessionRuntimeRef).mockReturnValue({ kind: "external", agentId: "codex" })
       try {
         for (const character of [undefined, { id: "squad-member" }]) {
           await buildSendOptions(
@@ -1293,7 +1293,7 @@ describe("Claude chat send-option seam", () => {
             undefined,
             { localAuthorization: LOCAL_PERSON_RUN },
             {
-              runtimeRef: { kind: "builtin" },
+              runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
               ...(character ? { character: character as never } : {}),
             }
           )
@@ -1305,7 +1305,9 @@ describe("Claude chat send-option seam", () => {
         await buildSendOptions({ id: "external-session" } as never, "go")
         expect(lastOptions()?.personalCredentialContext?.externalEngine).toBe(true)
       } finally {
-        jest.mocked(runtimeRefForSession).mockReturnValue({ kind: "builtin" })
+        jest
+          .mocked(sessionRuntimeRef)
+          .mockReturnValue({ kind: "builtin", engine: "claude-agent-sdk" })
       }
     })
     const session = {
@@ -1330,14 +1332,14 @@ describe("Claude chat send-option seam", () => {
       })
       expect(lastOptions()).toMatchObject({ externalRuntimeId: "codex-1", session })
       await buildSendOptions(session, "go", undefined, undefined, undefined, undefined, {
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       })
       expect(lastOptions()).not.toHaveProperty("externalRuntimeId")
     })
 
     it("answers as the member: its character, and its prompt over the session's", async () => {
       await buildSendOptions(session, "go", undefined, undefined, undefined, undefined, {
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         character: member,
       })
       const options = lastOptions()
@@ -1350,7 +1352,7 @@ describe("Claude chat send-option seam", () => {
 
     it("lets the member's own model win for the turn, without touching the row", async () => {
       await buildSendOptions(session, "go", undefined, undefined, undefined, undefined, {
-        runtimeRef: { kind: "builtin" },
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         character: member,
         clearSessionModel: true,
       })

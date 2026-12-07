@@ -21,37 +21,16 @@ import {
 } from "@/lib/ai/agent/external/config/config-normalizer"
 import { isFromPreset } from "@/lib/ai/agent/external/config/presets"
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
-import { runtimeFromLegacy } from "@/lib/ai/agent/execution/legacy-mapping"
-import type { AgentRuntimeAdapterId } from "@cognia/agent-config-types/agent-execution"
 import type {
   ExternalAgentConfig,
   ExternalAgentValiditySnapshot,
 } from "@/types/agent/external-agent"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
-import type { AgentRuntimeDescriptor } from "./types"
-import { runtimeRefKey } from "./types"
+import type { AgentRuntimeDescriptor, BuiltinEngine } from "./types"
+import { builtinRuntimeRef, runtimeRefKey } from "./types"
 import { pairRuntimeConfigs } from "./pairing"
 
-/**
- * Which sidecar runtime a builtin turn really lands on.
- *
- * Delegates to `runtimeFromLegacy`, the same mapping the frozen execution spec
- * uses (`lib/claude/build-options.ts` stamps it on every send), so the label
- * cannot drift from what dispatch does. A ref that pins an adapter is ignored
- * on purpose, see `AgentRuntimeRef.adapter`.
- */
-export function deriveBuiltinAdapter(providerId: string | undefined): AgentRuntimeAdapterId {
-  const adapter = runtimeFromLegacy({ provider: providerId })
-  // `runtimeFromLegacy` can also answer "external" (for a teammate runtime),
-  // which is not a sidecar runtime and cannot describe the builtin lane. Chat
-  // never passes that signal, but narrowing here rather than casting means a
-  // future caller cannot label the builtin row with a lane it is not on.
-  return adapter === "external" ? "claude-agent-sdk" : adapter
-}
-
 export interface AgentRuntimeCatalogInput {
-  /** Provider the next turn will use. Decides the builtin row's sub-label. */
-  providerId?: string
   /** Locally configured agents, already hydrated. */
   externalAgents: readonly ExternalAgentConfig[]
   /** Last known contact per agent id, from the manager's validity snapshots. */
@@ -76,25 +55,30 @@ export interface AgentRuntimeCatalogInput {
   describeWarning?: (validity: ExternalAgentValiditySnapshot | undefined) => string | null
 }
 
-/** The builtin lane, always first and always selectable. */
-function builtinDescriptor(providerId: string | undefined): AgentRuntimeDescriptor {
-  const derivedAdapter = deriveBuiltinAdapter(providerId)
-  return {
-    ref: { kind: "builtin" },
-    key: "builtin",
+/**
+ * The two builtin engines, always first and always selectable: Claude Code and
+ * Cognia's own loop. Each is its own row because the engine is a choice the
+ * thread keeps, not something a model pick derives (ADR-0268 §9).
+ */
+const BUILTIN_ENGINES: readonly BuiltinEngine[] = ["claude-agent-sdk", "ai-sdk"]
+
+function builtinDescriptors(): AgentRuntimeDescriptor[] {
+  return BUILTIN_ENGINES.map((engine) => ({
+    ref: builtinRuntimeRef(engine),
+    key: runtimeRefKey(builtinRuntimeRef(engine)),
     group: "builtin",
-    nameKey: "cogniaAgent",
-    // The sub-label names the runtime that will actually serve the turn. The
-    // row used to read "Anthropic SDK sidecar" unconditionally, which was wrong
-    // for every non-anthropic provider, and wrong exactly where a screen reader
-    // and a first-time user look (the tooltip, the aria-label and the menu),
-    // because the chip itself is glyph-only on this lane.
-    descriptionKey: derivedAdapter === "claude-agent-sdk" ? "engineClaudeAgentSdk" : "engineAiSdk",
-    ...(derivedAdapter === "ai-sdk" && providerId
-      ? { descriptionValues: { provider: providerId } }
-      : {}),
-    derivedAdapter,
-  }
+    ...builtinEngineLabelKeys(engine),
+  }))
+}
+
+/** The `agentRuntime` message keys that name and describe a builtin engine. */
+export function builtinEngineLabelKeys(engine: BuiltinEngine): {
+  nameKey: "claudeCode" | "cogniaAgent"
+  descriptionKey: "engineClaudeAgentSdk" | "engineAiSdk"
+} {
+  return engine === "claude-agent-sdk"
+    ? { nameKey: "claudeCode", descriptionKey: "engineClaudeAgentSdk" }
+    : { nameKey: "cogniaAgent", descriptionKey: "engineAiSdk" }
 }
 
 /**
@@ -184,7 +168,7 @@ function prefersHostLane(reach: ExternalAgentRuntimeReach): boolean {
 /**
  * Every runtime this shell can point the next turn at, builtin first.
  *
- * The builtin row is unconditional. A catalog that could return zero rows would
+ * The builtin rows are unconditional. A catalog that could return zero rows would
  * leave the composer with nothing to name, and "no runtime" is not a state chat
  * can be in.
  *
@@ -209,7 +193,7 @@ export function listAgentRuntimes(input: AgentRuntimeCatalogInput): AgentRuntime
   }
 
   return [
-    builtinDescriptor(input.providerId),
+    ...builtinDescriptors(),
     ...local.map((row) => mergedByLocalKey.get(row.key) ?? row),
     ...hostOnly.map(hostDescriptor),
   ]

@@ -17,12 +17,19 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// The default lane, described by the engine that will really serve the turn.
-export const BuiltinAnthropic: Story = { args: { providerId: "anthropic" } }
+// The default lane: Claude Code, in the bundled sidecar.
+export const ClaudeCode: Story = { args: {} }
 
-// Same lane, different engine. The row used to claim the Anthropic SDK sidecar
-// here too, which was wrong for every non-anthropic provider.
-export const BuiltinAiSdk: Story = { args: { providerId: "deepseek" } }
+// The Cognia loop, the other builtin engine. A thread keeps its engine
+// whatever model it picks (ADR-0268 §9).
+export const CogniaLoop: Story = {
+  decorators: [
+    (Story) => {
+      seedStore(useAgentRuntimeStore, { runtimeRef: { kind: "builtin", engine: "ai-sdk" } })
+      return <Story />
+    },
+  ],
+}
 
 // A stale external selection (the agent it named is gone). The chip repairs
 // itself back to the builtin runtime rather than sitting on a lane that cannot

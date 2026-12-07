@@ -40,6 +40,7 @@ import {
   subscriptionAccountProviderFor,
 } from "@/lib/ai/agent/execution/account-environment"
 import { getAgentExecutionFlags } from "@/lib/ai/agent/execution/feature-flags"
+import { builtinEngineOf, claudeCodeServesNatively } from "@/lib/ai/agent/runtime-catalog/types"
 import { resolveAgentExecutionEnvironment } from "@/lib/ai/agent/execution/host-environment"
 import {
   resolveAgentExecutionSpec,
@@ -97,6 +98,19 @@ export function classifyError(message: string): ErrorClass {
   if (PERMANENT_PATTERNS.some((p) => p.test(message))) return "permanent"
   if (TRANSIENT_PATTERNS.some((p) => p.test(message))) return "transient"
   return "permanent"
+}
+
+/**
+ * Whether a candidate provider can carry the thread's engine on a retry. The
+ * engine never moves with the provider (ADR-0268 §9), and Claude Code reaches
+ * a provider other than Anthropic only through a gateway lease the send
+ * resolver mints, which a replay of the frozen options does not.
+ */
+function servesEngine(options: SendOptions, providerId: string): boolean {
+  return (
+    builtinEngineOf(options.execution?.runtimeAdapter) !== "claude-agent-sdk" ||
+    claudeCodeServesNatively(providerId)
+  )
 }
 
 /** Re-issue the cached turn against `nextEntry`, updating the cache first. */
@@ -200,18 +214,13 @@ async function issueRetry(
     return false
 
   // Re-resolve the frozen execution spec when switching providers so the
-  // sidecar dispatches under the new provider's runtime adapter (e.g.
-  // `ai-sdk` ↔ `claude-agent-sdk`) instead of reusing the failed provider's
-  // stale adapter and retained runtime session expectation.
+  // sidecar drops the failed provider's retained runtime session expectation.
+  // The engine stays the thread's (ADR-0268 §9): a fallback never moves a
+  // Claude Code turn to the Cognia loop (`servesEngine` kept the candidates
+  // it cannot reach off the chain).
   let nextExecution = cached.options.execution
   if (providerChanged && cached.options.execution) {
-    const customSdkProvider = settings?.customProviders?.find(
-      (provider) => provider.id === nextEntry.providerId && provider.experimentalAgentSdk === true
-    )
-    const experimentalSdk = Boolean(customSdkProvider)
-    if (experimentalSdk && customSdkProvider?.apiProtocol !== "anthropic") {
-      return false
-    }
+    const engine = builtinEngineOf(cached.options.execution.runtimeAdapter)
     const baseRetryForCaps: SendOptions = {
       ...cached.options,
       provider: nextEntry.providerId,
@@ -224,16 +233,11 @@ async function issueRetry(
     const { spec } = resolveAgentExecutionSpec({
       surface: "chat",
       environment: resolveAgentExecutionEnvironment(),
-      flags: {
-        ...getAgentExecutionFlags(),
-        ...(experimentalSdk ? { gatewayAgentRouteTickets: true } : {}),
-      },
+      flags: getAgentExecutionFlags(),
       policy: {
         executionKind: cached.options.execution.executionKind ?? "agent",
         requires: requestedRuntimeCapabilities(baseRetryForCaps),
-        ...(experimentalSdk
-          ? { runtimePolicy: "claude-agent-sdk" as const, routePolicy: "gateway-required" as const }
-          : {}),
+        ...(engine ? { runtimePolicy: engine } : {}),
       },
       legacy: {
         providerId: nextEntry.providerId,
@@ -257,6 +261,7 @@ async function issueRetry(
       if (
         key === "CLAUDE_CONFIG_DIR" ||
         key === "CLAUDE_CODE_OAUTH_TOKEN" ||
+        key === "ANTHROPIC_AUTH_TOKEN" ||
         key === "ANTHROPIC_BASE_URL" ||
         key === "ANTHROPIC_API_KEY" ||
         key.startsWith("ANTHROPIC_CUSTOM_HEADER_")
@@ -491,6 +496,7 @@ export async function attemptRoutingFallback(
   )
   const totalFallbacksUsed = cached.attemptIndex + totalSpecialAttempts
   const isCandidateAllowedByPolicy = (entry: ModelMappingEntry) =>
+    servesEngine(cached.options, entry.providerId) &&
     isProviderAllowedByDataPolicy(
       entry.providerId,
       settings?.autoRouting?.dataPolicy,

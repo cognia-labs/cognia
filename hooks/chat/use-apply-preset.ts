@@ -17,7 +17,7 @@ import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types
 import { buildPresetApplicationPlan } from "@/lib/presets/apply-to-session"
 import { useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
 import { useChatStore } from "@/stores/chat/chat-store"
-import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { chooseSessionComposition, compositionFromModeId } from "@/lib/agent/session-runtime-choice"
 import { useTranslations } from "next-intl"
 import { loggers } from "@cognia/logging"
 
@@ -64,8 +64,10 @@ export function useApplyPreset(): ApplyPresetFn {
         const merged = [...new Set([...current, ...plan.extended.skillIds])]
         useChatStore.getState().setEphemeralSkillIds(merged)
       }
+      // The preset's mode is this conversation's composition, not the
+      // device default a conversation with its own composition ignores.
       if (plan.extended.agentModeId) {
-        useAgentRuntimeStore.getState().setModeId(plan.extended.agentModeId)
+        await chooseSessionComposition(session.id, compositionFromModeId(plan.extended.agentModeId))
       }
 
       void recordPresetUsage(preset.id).catch((err) => {

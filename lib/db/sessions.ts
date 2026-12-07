@@ -43,6 +43,7 @@ import { assertSessionWritable, type SessionWriteOperation } from "@/lib/chat/se
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { surfaceBindingKey } from "@/lib/context-workbench/resource-session"
+import { inheritableComposition } from "@/lib/chat/session-config-inheritance"
 import { readVerifiedSessionListRows } from "./session-list"
 import { isTauri } from "@/lib/platform/detect"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
@@ -1073,6 +1074,8 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
     sandboxTierFollowsDefault: parent.sandboxTierFollowsDefault,
     effort: parent.effort,
     thinkingLevel: parent.thinkingLevel,
+    runtimeRef: parent.runtimeRef,
+    composition: inheritableComposition(parent.composition),
     engineSession,
   })
 }
@@ -1195,6 +1198,28 @@ async function releaseSandboxSessionWithRetry(
     }
   }
   throw lastError
+}
+
+/**
+ * Move every thread whose lane is the local agent `agentId` onto `fallback`,
+ * for an agent that was deleted or disabled. Returns the ids it moved. The
+ * thread's `updatedAt` is kept: nothing the person did happened in it.
+ */
+export async function releaseSessionsFromExternalAgent(
+  agentId: string,
+  fallback: NonNullable<ChatSession["runtimeRef"]>
+): Promise<string[]> {
+  return withDbReopenRetry(async () => {
+    const db = getDb()
+    return db.transaction("rw", db.sessions, async () => {
+      const pinned = db.sessions.filter(
+        (row) => row.runtimeRef?.kind === "external" && row.runtimeRef.agentId === agentId
+      )
+      const ids = (await pinned.primaryKeys()) as string[]
+      if (ids.length > 0) await pinned.modify({ runtimeRef: fallback })
+      return ids
+    })
+  })
 }
 
 /**

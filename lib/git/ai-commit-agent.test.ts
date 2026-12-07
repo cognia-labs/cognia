@@ -70,7 +70,9 @@ describe("commitMessageTarget", () => {
   })
 
   it("uses the model for the built-in lane", () => {
-    expect(commitMessageTarget("agent", { kind: "builtin" })).toEqual({ kind: "model" })
+    expect(commitMessageTarget("agent", { kind: "builtin", engine: "claude-agent-sdk" })).toEqual({
+      kind: "model",
+    })
   })
 
   it("uses the model whenever the source says so", () => {

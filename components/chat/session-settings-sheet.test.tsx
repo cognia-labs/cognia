@@ -207,7 +207,9 @@ describe("SessionSettingsSheet", () => {
 
   it("does not borrow builtin credentials for an external runtime", () => {
     const runtime = useAgentRuntimeStore.getState()
-    runtime.setSessionRuntimeRef("external-sheet", { kind: "external", agentId: "agent" })
+    runtime.rememberSessionChoices([
+      { id: "external-sheet", runtimeRef: { kind: "external", agentId: "agent" } },
+    ])
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -222,7 +224,7 @@ describe("SessionSettingsSheet", () => {
       providerId: null,
       accountId: undefined,
     })
-    runtime.clearSessionRuntimeRef("external-sheet")
+    runtime.rememberSessionChoices([{ id: "external-sheet" }])
   })
   beforeEach(() => {
     mockCredentialStatus.mockReturnValue({ keyOk: true, plan: null })

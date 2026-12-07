@@ -9,7 +9,7 @@ import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 const runtimeState = {
-  runtimeRef: { kind: "builtin" } as AgentRuntimeRef,
+  runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } as AgentRuntimeRef,
   sessionRuntimeRefs: {} as Record<string, AgentRuntimeRef>,
 }
 jest.mock("@/stores/agent", () => ({
@@ -17,8 +17,8 @@ jest.mock("@/stores/agent", () => ({
 }))
 // The real resolver: a session that chose a lane wins, everything else falls
 // back to the app default.
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useRuntimeRefForSession: (sessionId?: string) =>
+jest.mock("@/hooks/agent/use-lane-runtime-ref", () => ({
+  useLaneRuntimeRef: (sessionId?: string) =>
     sessionId && Object.hasOwn(runtimeState.sessionRuntimeRefs, sessionId)
       ? runtimeState.sessionRuntimeRefs[sessionId]
       : runtimeState.runtimeRef,
@@ -58,7 +58,7 @@ function agent(id: string, name: string, enabled = true) {
 }
 
 beforeEach(() => {
-  runtimeState.runtimeRef = { kind: "builtin" }
+  runtimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
   runtimeState.sessionRuntimeRefs = {}
   externalState.agents = {}
   externalState.agentValidity = {}
@@ -67,10 +67,16 @@ beforeEach(() => {
 })
 
 describe("useAgentRuntimeCatalog", () => {
-  it("always offers the builtin lane and resolves it as the selection", () => {
-    const { result } = renderHook(() => useAgentRuntimeCatalog("anthropic"))
-    expect(result.current.runtimes.map((row) => row.key)).toEqual(["builtin"])
-    expect(result.current.selected?.derivedAdapter).toBe("claude-agent-sdk")
+  it("always offers both builtin engines and resolves the lane's as the selection", () => {
+    const { result } = renderHook(() => useAgentRuntimeCatalog())
+    expect(result.current.runtimes.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+    ])
+    expect(result.current.selected?.key).toBe("builtin:claude-agent-sdk")
+    runtimeState.runtimeRef = { kind: "builtin", engine: "ai-sdk" }
+    const { result: loop } = renderHook(() => useAgentRuntimeCatalog())
+    expect(loop.current.selected?.key).toBe("builtin:ai-sdk")
   })
 
   it("resolves the selection through the ref rather than a separate field", () => {
@@ -85,9 +91,9 @@ describe("useAgentRuntimeCatalog", () => {
     // here. Resolving against the default made the radio group answer with the
     // row the user had just left, so the chip looked like it refused to move.
     externalState.agents = { a1: agent("a1", "Codex") }
-    runtimeState.runtimeRef = { kind: "builtin" }
+    runtimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
     runtimeState.sessionRuntimeRefs = { "chat-1": { kind: "external", agentId: "a1" } }
-    const { result } = renderHook(() => useAgentRuntimeCatalog(undefined, "chat-1"))
+    const { result } = renderHook(() => useAgentRuntimeCatalog("chat-1"))
     expect(result.current.selected?.name).toBe("Codex")
   })
 
@@ -95,7 +101,7 @@ describe("useAgentRuntimeCatalog", () => {
     externalState.agents = { a1: agent("a1", "Codex") }
     runtimeState.runtimeRef = { kind: "external", agentId: "a1" }
     runtimeState.sessionRuntimeRefs = {}
-    const { result } = renderHook(() => useAgentRuntimeCatalog(undefined, "chat-untouched"))
+    const { result } = renderHook(() => useAgentRuntimeCatalog("chat-untouched"))
     expect(result.current.selected?.name).toBe("Codex")
   })
 
@@ -109,7 +115,7 @@ describe("useAgentRuntimeCatalog", () => {
     externalState.agents = { a1: agent("a1", "Codex") }
     externalState.agentValidity = { a1: { executable: true, negotiation: { authRequired: true } } }
     const { result } = renderHook(() => useAgentRuntimeCatalog())
-    expect(result.current.runtimes[1].warning).toBe("needsAuth")
+    expect(result.current.runtimes[2].warning).toBe("needsAuth")
   })
 
   it("shows the runtime's own wording for a failed start, not a paraphrase", () => {
@@ -118,19 +124,20 @@ describe("useAgentRuntimeCatalog", () => {
       a1: { executable: false, blockingReason: "codex: command not found" },
     }
     const { result } = renderHook(() => useAgentRuntimeCatalog())
-    expect(result.current.runtimes[1].warning).toBe("codex: command not found")
+    expect(result.current.runtimes[2].warning).toBe("codex: command not found")
   })
 
   it("keeps enabled agents available independently of disabled siblings", () => {
     externalState.agents = { a1: agent("a1", "Codex"), a2: agent("a2", "Disabled", false) }
     const { result } = renderHook(() => useAgentRuntimeCatalog())
     expect(result.current.runtimes.map((row) => row.key)).toEqual([
-      "builtin",
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
       "external:a1",
       "external:a2",
     ])
-    expect(result.current.runtimes[1].blockedReason).toBeUndefined()
-    expect(result.current.runtimes[2].blockedReason).toBe("Agent is disabled.")
+    expect(result.current.runtimes[2].blockedReason).toBeUndefined()
+    expect(result.current.runtimes[3].blockedReason).toBe("Agent is disabled.")
     expect(result.current.configuredExternalCount).toBe(2)
   })
 
@@ -147,7 +154,10 @@ describe("useAgentRuntimeCatalog", () => {
     ]
     hostState.unavailable = "no-host"
     const { result } = renderHook(() => useAgentRuntimeCatalog())
-    expect(result.current.runtimes.map((row) => row.key)).toEqual(["builtin"])
+    expect(result.current.runtimes.map((row) => row.key)).toEqual([
+      "builtin:claude-agent-sdk",
+      "builtin:ai-sdk",
+    ])
   })
 })
 
@@ -156,7 +166,6 @@ describe("catalogInputFromState", () => {
     const describeWarning = () => null
     const hostConfigs = [{ configId: "eac_1" }] as never[]
     const input = catalogInputFromState({
-      providerId: "deepseek",
       external: {
         agents: { a1: agent("a1", "Codex") } as never,
         agentValidity: {},
@@ -165,7 +174,6 @@ describe("catalogInputFromState", () => {
       describeWarning,
     })
     expect(input).toMatchObject({
-      providerId: "deepseek",
       externalAgents: [agent("a1", "Codex")],
       agentValidity: {},
       hostConfigs,

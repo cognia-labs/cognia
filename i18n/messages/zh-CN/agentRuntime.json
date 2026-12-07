@@ -2,14 +2,15 @@
   "addExternalAgent": "添加外部代理…",
   "ariaLabel": "选择代理运行时",
   "cogniaAgent": "Cognia 智能体",
-  "engineAiSdk": "AI SDK，运行 {provider}",
-  "engineClaudeAgentSdk": "Anthropic Agent SDK，运行于随附 sidecar",
+  "engineAiSdk": "Cognia 自己的 Agent 循环，可用任意模型",
+  "engineClaudeAgentSdk": "Claude Code 官方 Agent，运行于随附 sidecar",
   "externalEmpty": "尚未配置外部代理。",
   "externalUnconfigured": "外部代理（未选择）",
   "label": "代理运行时",
   "lastCheckFailed": "上次检查失败 — 可能无法启动。",
   "needsAuth": "需要登录 — 请在“管理代理”中连接。",
-  "tooltip": "当前代理运行时：Cognia 自带运行时，或某个外部代理",
+  "tooltip": "本会话的引擎：Claude Code、Cognia 自己的循环，或某个外部代理",
   "noMatches": "没有匹配的运行时。",
-  "searchPlaceholder": "筛选运行时"
+  "searchPlaceholder": "筛选运行时",
+  "claudeCode": "Claude Code"
 }

@@ -21,7 +21,7 @@ import {
 const catalogMock = useAgentRuntimeCatalog as jest.Mock
 
 const builtin: AgentRuntimeDescriptor = {
-  ref: { kind: "builtin" },
+  ref: { kind: "builtin", engine: "claude-agent-sdk" },
   key: "builtin",
   group: "builtin",
   nameKey: "cogniaAgent",

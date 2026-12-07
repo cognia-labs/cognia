@@ -20,7 +20,6 @@ import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { AgentRuntimeSelector } from "@/components/agent/mode/runtime-selector"
 import { ModelPicker } from "@/components/chat/composer/model-picker"
-import { useSettingsStore } from "@/stores/settings"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { useBuilderToolSupport } from "@/hooks/agent-builder/use-builder-tool-support"
@@ -57,10 +56,8 @@ export function AgentBuilderSetup({ onStart }: { onStart: (sessionId: string) =>
     async () => (sessionId ? ((await getDb().sessions.get(sessionId)) ?? null) : null),
     [sessionId]
   )
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const providerId = session?.providerOverride ?? defaultProvider ?? "anthropic"
   const runtimeRef = useRuntimeRefForSession(sessionId ?? undefined)
-  const { selected } = useAgentRuntimeCatalog(providerId, sessionId ?? undefined)
+  const { selected } = useAgentRuntimeCatalog(sessionId ?? undefined)
   const toolSupport = useBuilderToolSupport(sessionId ?? undefined)
 
   const start = async () => {
@@ -94,12 +91,7 @@ export function AgentBuilderSetup({ onStart }: { onStart: (sessionId: string) =>
           {t("preparing")}
         </div>
       ) : (
-        <SetupFields
-          session={session}
-          sessionId={sessionId}
-          providerId={providerId}
-          toolSupport={toolSupport}
-        />
+        <SetupFields session={session} sessionId={sessionId} toolSupport={toolSupport} />
       )}
       <div className="flex justify-end">
         <Button
@@ -123,12 +115,10 @@ export function AgentBuilderSetup({ onStart }: { onStart: (sessionId: string) =>
 function SetupFields({
   session,
   sessionId,
-  providerId,
   toolSupport,
 }: {
   session: ChatSession
   sessionId: string
-  providerId: string
   toolSupport: ReturnType<typeof useBuilderToolSupport>
 }) {
   const t = useTranslations("agentsConsole.builderSetup")
@@ -136,7 +126,7 @@ function SetupFields({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <Label>{t("runtime")}</Label>
-        <AgentRuntimeSelector variant="field" sessionId={sessionId} providerId={providerId} />
+        <AgentRuntimeSelector variant="field" sessionId={sessionId} />
         <p className="text-xs text-muted-foreground">{t("runtimeHint")}</p>
       </div>
       <div className="space-y-1.5">

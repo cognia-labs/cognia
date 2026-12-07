@@ -27,7 +27,7 @@ describe("sessionAgentLane", () => {
       sessionAgentLane(
         session({ engineSession: { engine: "external", agentId: "kimi", nativeId: "x" } }),
         {
-          sessionRuntimeRef: { kind: "builtin" },
+          sessionRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
           defaultRuntimeRef: { kind: "external", agentId: "codex" },
         }
       )
@@ -43,7 +43,7 @@ describe("sessionAgentLane", () => {
       sessionAgentLane(
         session({ engineSession: { engine: "external", agentId: "kimi", nativeId: "x" } }),
         {
-          defaultRuntimeRef: { kind: "builtin" },
+          defaultRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         }
       )
     ).toBeNull()
@@ -66,7 +66,11 @@ describe("sessionAgentLane", () => {
         },
       })
     ).toEqual({ agentId: "cfg-1", name: "Host Claude Code" })
-    expect(sessionAgentLane(session(), { defaultRuntimeRef: { kind: "builtin" } })).toBeNull()
+    expect(
+      sessionAgentLane(session(), {
+        defaultRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+      })
+    ).toBeNull()
   })
 })
 
@@ -74,7 +78,7 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
   it("does not display an external Agent's old app default on the builtin lane", () => {
     expect(
       resolveSessionModelIdentity(session(), {
-        defaultRuntimeRef: { kind: "builtin" },
+        defaultRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         defaultProvider: externalAgentProviderId("kimi"),
         defaultModel: "kimi-native-model",
       })
@@ -192,7 +196,11 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
   it("ignores a stale agent marker on a conversation this device runs built-in", () => {
     const identity = resolveSessionModelIdentity(
       session({ model: "kimi-k2", providerOverride: externalAgentProviderId("kimi") }),
-      { sessionRuntimeRef: { kind: "builtin" }, defaultModel: "gpt-5.6", defaultProvider: "openai" }
+      {
+        sessionRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+        defaultModel: "gpt-5.6",
+        defaultProvider: "openai",
+      }
     )
     expect(identity).toEqual({ lane: "builtin", modelId: "gpt-5.6", providerId: "openai" })
   })
