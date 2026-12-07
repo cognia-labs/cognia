@@ -1,6 +1,6 @@
 ---
 title: "0268 — Daily coding drives the official harnesses through one converged loop"
-description: "Cognia's coding agent has most of the features mature coding-agent GUIs ship, yet it is hard to use for real work. The defaults were not built for coding, the official harnesses are not run as themselves, and the same concept is implemented several times, so every main path forks. Claude Code (Agent SDK rail) and Codex (app-server) become the first-class engines, chosen explicitly and reusing the person's local logins; Cognia's own loop becomes a slim fallback. Each official engine runs enhanced (native prompt plus a short append) or pure. Functional work comes first; existing surfaces on the desktop and the phone's core loop are then enhanced where they fall short, and this work leaves the navigation rail alone. Permissions, task tracking, plans, delegation, session state, rewind and compaction each converge to one model. Optical compaction, the plugin compaction-strategy API, Fusion/Council/Ensemble and Best-of-N are deleted. Settings shrink from 71 sections to 8 groups. Startup and thread switching get budgets. Every phase is accepted by replaying real commits against the same model's CLI."
+description: "Cognia's coding agent has most of the features mature coding-agent GUIs ship, yet it is hard to use for real work. The defaults were not built for coding, the official harnesses are not run as themselves, and the same concept is implemented several times, so every main path forks. Claude Code (Agent SDK rail) and Codex (app-server) become the first-class engines, chosen explicitly and reusing the person's local logins; Cognia's own loop becomes a slim fallback. Each official engine runs enhanced (native prompt plus a short append) or pure. Functional work comes first; existing surfaces on the desktop and the phone's core loop are then enhanced where they fall short, and this work leaves the navigation rail alone. Permissions, task tracking, plans, delegation, session state, rewind and compaction each converge to one model. Optical compaction, the plugin compaction-strategy API and Best-of-N are deleted; Council and Ensemble fold into Router + Fusion's Panel, which, with Cascade, runs on the official engines. Settings shrink from 71 sections to 8 groups. Startup and thread switching get budgets. Every phase is accepted by replaying real commits against the same model's CLI."
 ---
 
 # ADR 0268 — Daily coding drives the official harnesses through one converged loop
@@ -17,7 +17,7 @@ description: "Cognia's coding agent has most of the features mature coding-agent
 - [ADR-0220](./0220-agents-console-and-builder) and [ADR-0199](./0199-an-agent-variant-follows-its-base): Characters and variants, which become the optional profile of a new thread.
 - [ADR-0063](./0063-optical-context-compaction): superseded; optical compaction is deleted.
 - [ADR-0230](./0230-best-of-n-attempts-share-a-frozen-base): superseded; Best-of-N is deleted.
-- [ADR-0188](./0188-a-routed-turn-spends-only-what-its-ledger-reserved): its fusion modes (panel, cascade) are deleted together with Council and Ensemble. The exact boundary against parts other paths depend on is inventoried before deletion (plan P4).
+- [ADR-0188](./0188-a-routed-turn-spends-only-what-its-ledger-reserved): revised. Router + Fusion stays; Cascade and Panel gain Claude Code and Codex role backends, Council and Ensemble fold into Panel, and its dead parts are deleted (plan `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`).
 - [ADR-0260](./0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads) and [ADR-0259](./0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate): the safe-boot recovery gate that currently holds first paint, and the journey SLO work the performance budgets join.
 - [ADR-0236](./0236-built-in-prompts-are-owned-slots-behind-one-prompt-center): the Prompt Center, where the built-in loop's base coding prompt becomes an owned slot.
 - [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds) §14: where module code, settings sections and tools go.
@@ -156,16 +156,21 @@ ADR-0267's plan to give Best-of-N runs turn records is dropped, because Best-of-
 - **Rewind.** Files revert through the task-workspace ledger for every engine (ADR-0267). Conversation rewind uses the engine's native rollback (§6). CLI `/rewind` stays in the CLI.
 - **Compaction.** Official engines use only their native compaction; Cognia passes the threshold and hides strategy settings for them. The ai-sdk loop keeps one compactor with `hybrid` and `sliding-window`.
 
-### 11. Four features are deleted
+### 11. Three features are deleted, and Router + Fusion is put to work
 
 The person who uses Cognia confirmed they never use these; the repository has no usage telemetry, so their word is the evidence:
 
 - **Optical compaction** (`sidecar/src/context/optical/`, Dexie `opticalArchives`, ADR-0063).
 - **The plugin compaction-strategy API** (`packages/plugin-sdk/src/define/define-compaction-strategy.ts`), which no first-party plugin uses.
-- **Fusion, Council and Ensemble** (`lib/router-fusion/` fusion modes, `lib/ai/council/`, `lib/ai/ensemble/`). The audit's 100-question eval scored a single model above serial and parallel fusion while fusion spent more tokens (`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`). ADR-0188 also built a call ledger, a gateway Run API and companion RPC; anything another path depends on is inventoried and brought back to the person before it is removed.
 - **Best-of-N** (`lib/best-of-n/`, Dexie `bestOfNRuns`, its dock panel and composer chip, ADR-0230).
 
 Dropped Dexie tables are set to `null` with a version bump, without `upgrade()` backfills. No compatibility layer is kept.
+
+This section first deleted Fusion, Council and Ensemble too. When the boundary was inventoried (2026-12-07), the person chose to keep Router + Fusion and put it into the daily loop instead (plan `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`, ADR-0188's revision):
+
+- **Cascade and Panel run on the official engines.** A role can be a Claude Code or Codex deployment. Each role call is one read-only turn in the thread's directory through the thread's account channel, so no API key has to sit in the renderer and Panel members can read the code. The chat's fusion picker shows on Claude Code and Codex threads, a fusion answer joins the engine's conversation as lane memory, and the role aliases default to the engine's own tiers.
+- **Council and Ensemble fold into Panel.** `/council`, the Squad auto-compose option and the workflow nodes start Panel runs, sharing its ledger, aliases and run records; `lib/ai/council/` and `lib/ai/ensemble/` are deleted. The 100-question eval that scored a single model above serial and parallel fusion (`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`) is why Panel stays a choice and Direct stays the default.
+- **Dead parts are deleted, kept parts are reachable.** Whatever never runs (never-selected actions, never-matching rules, unread state) goes; whatever stays gets an entry where the person works and a default that works without setup. Acceptance profiles, which changeset checks, Agent Team checks and delegations read, are approved on the workspace's Environments tab without a Router + Fusion switch.
 
 ### 12. The built-in loop gets slim
 
@@ -203,7 +208,7 @@ The main coding path is finished; everything else is demoted (kept, off by defau
 - Codex defaults to `app-server`. First-class engines read the person's local logins.
 - Codex main turns become governed by the permission level, and external native calls by workspace trust and outbound authorization. Some runs that went through silently will now ask or be refused.
 - `AppSettings` keys, the permission-mode types, the settings section id union and the plugin SDK change in `packages/plugin-contract` and `packages/plugin-sdk`. Each batch needs an authoring-kit rebuild and repin; the plan groups them to keep the count low.
-- Dexie drops `opticalArchives`, `bestOfNRuns`, `agentCanonicalSessions` and the fusion tables, with a schema bump.
+- Dexie drops `opticalArchives`, `bestOfNRuns` and `agentCanonicalSessions`, with a schema bump. Router + Fusion keeps its own database.
 - Settings ids change; docs, slash commands, the onboarding tour, e2e specs and first-party plugins (through a cognia-plugins release) update together.
 - The default context of a coding turn shrinks; capabilities that were always present now load on demand.
 
@@ -247,3 +252,4 @@ Phases follow the plan (`docs/plans/2026-12-06-coding-daily-driver.md`).
 - **P3, Best-of-N deleted** (§11). The feature never reached a release. Gone: `lib/best-of-n/`, its comparison dock panel, composer chip and start dialog, `/best-of-n`, `cognia-agent best-of-n` and the CLI bridge route `/api/dev/best-of-n/{action}`, the recovery initializer, the `ctx.team` methods `startBestOfN`, `getBestOfN`, `listBestOfN` and `cancelBestOfN`, the `best-of-n` run kind and its run-estimate surface, the eight `best_of_n_*` Host commands and their schemas, and the Host ledger in `cognia-task-workspace` together with its winner guards on changeset capture and integration. `task-workspaces.sqlite` drops `best_of_n_groups` and `best_of_n_candidates` when it opens; Dexie drops the `bestOfNRuns` mirror at v274, and Companion sync no longer serves it. ADR-0230 is superseded.
 - **P3, canonical-session headers deleted** (§9). `agentCanonicalSessions` was written by every codec import and by the Host state store's session import, and read by nothing. The table is dropped at Dexie v275 with its accessors; an import still folds each conversion's loss report into the fidelity report it returns.
 - **P3, official-engine threads drop the composition** (§9). On a Claude Code or Codex thread the composer hides the composition and prompt-preset chips (a bound Squad keeps the composition chip, the only way to unbind it), and the send resolver ignores the session's stored composition on a Claude Code engine-mode turn (`sessionCompositionHidden` in `lib/claude/build-options.ts`): no mode prompt, tool set, model override or authority. A caller-owned selection (a connector's config stack, a bot) or an explicit mode still applies. Such a reply carries no composition stamp. `useThreadEngineMode` offers Claude Code modes only on a person's own thread, as the resolver does.
+- **P3, acceptance profiles on the workspace** (§11). The approval list for a repository's acceptance profiles moved from the Router + Fusion settings, where it hid behind the master switch, to the workspace's Environments tab (`components/workspace/workspace-acceptance-profiles.tsx`). Changeset checks, Agent Team checks and delegations read the same approvals, so approving one needs no Router + Fusion switch.

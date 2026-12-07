@@ -5,7 +5,7 @@ description: "Router + Fusion implements router_fusion in cognia-next model rout
 
 # ADR 0188 — A routed turn spends only what its ledger reserved
 
-**Status:** Accepted — B1 (chat as a direct run), B2 (utilities, gateway, cockpit, companion RPC), B3 (cascade, panel, `cognia/*` models, action catalog), B4 (delegate), B5 (LLM classifier, action choice, live smoke) and B6 (routing experiments, shadow router) implemented; B7 planned
+**Status:** Accepted — B1 (chat as a direct run), B2 (utilities, gateway, cockpit, companion RPC), B3 (cascade, panel, `cognia/*` models, action catalog), B4 (delegate), B5 (LLM classifier, action choice, live smoke) and B6 (routing experiments, shadow router) implemented; B7 planned. Revised 2026-12-07 by [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) §11: kept and put into the daily coding loop (see Revision)
 **Date:** 2026-09-16
 **Related:** [ADR-0043](./0043-llm-provider-execution) (the provider routing engine this sits on top of), [ADR-0125](./0125-durable-work-submission) (durable send and replay), [ADR-0169](./0169-one-runtime-one-review-one-control-machine) (run control and the `executionRuns` projection), [ADR-0059](./0059-cloud-deployment-headless-brain) (the headless brain)
 
@@ -398,3 +398,17 @@ Two parts stay dormant:
 | B5 | LLM classifier, Agent/Squad/workflow fusion action choice, live smoke | implemented |
 | B6 | routing experiments, shadow router, promotion and rollback | implemented; the learned router stays shadow-only |
 | B7 | fault-injection matrix; `/agent-runs` detail pane for cascade and panel runs (today only delegate runs get one, `components/agent-runs/run-detail-pane.tsx`) | planned |
+
+## Revision: the daily coding loop (2026-12-07)
+
+[ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) first deleted the fusion modes together with Council and Ensemble. When the boundary was inventoried, the person chose to keep Router + Fusion and make it work where they code, on Claude Code and Codex threads. Plan: `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`. The rule for every part: what never runs is deleted, what stays gets a real entry and a default that works without setup. This section records each change as it lands.
+
+| Change | State |
+|---|---|
+| Acceptance profiles are approved on the workspace's Environments tab, not behind the master switch; changeset checks, Agent Team checks and delegations read the same approvals | implemented |
+| Dead parts deleted (never-selected actions, never-matching rules, unread state, the uncalled Agent fusion capture) | planned |
+| Engine role backends: `claude-code::<model>` and `codex::<model>` deployments run each role call as one read-only turn in the thread's directory, through the thread's account channel | planned |
+| The chat fusion picker on Claude Code and Codex threads, engine-tier role aliases, lane memory for fusion answers | planned |
+| Council and Ensemble fold into Panel; `lib/ai/council/` and `lib/ai/ensemble/` are deleted | planned |
+| Panel or Cascade as an optional changeset review | planned |
+| Ledger defaults for utilities and Agent/workflow surfaces; the chat ledger leaves Claude Code and subscription lanes their own retries | planned |

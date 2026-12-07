@@ -38,7 +38,7 @@ Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原
 | 任务/计划/委派 | 一个任务列表一个面板；只有权限档的「计划」；每个引擎一种委派；`create_plan`/`update_plan` 默认关；Codex `plan_update` 进 Tasks、改用原生计划模式                                                                                           |
 | 会话/定义      | Dexie 唯一事实源 + `engineSession`；新线程由引擎、模型、effort、权限决定，可选配置档（Character）预填；引擎/组合选择存会话行                                                                                                               |
 | 回退/压缩      | 文件回退走账本（ADR-0267）；对话回退用引擎原生回滚；官方引擎只用原生压缩；自研 loop 只留 `hybrid` + `sliding-window`                                                                                                                       |
-| 删除           | 光学压缩、插件压缩策略 API、Fusion/Council/Ensemble、Best-of-N（Router+Fusion 的删除边界先盘点再确认）                                                                                                                                     |
+| 删除           | 光学压缩、插件压缩策略 API、Best-of-N；Council/Ensemble 并入 Panel（Router+Fusion 保留，见 `2026-12-07-router-fusion-in-the-daily-loop.md`）                                                                                               |
 | 自研 loop      | 默认约 13 个核心工具 + 基础编码提示词（Prompt Center 自有槽位）；其余按需；CLI 共用同一核心                                                                                                                                                |
 | 界面增强（P6） | 线程按状态分组 + 完成/稍后；composer 常驻用量和上下文表、其余控件收进「更多」；首启推迟登录、编码示例任务；设置 71 个分区 → 8 组（不改侧栏）；手机核心闭环补全                                                                             |
 | 性能           | 参考预算（热启 ≤1.5 s、冷启 ≤3 s、发送开销 p50 ≤300 ms、切回线程 ≤100 ms / 首开 ≤300 ms、长对话无 >50 ms 长任务），测完基线校准后写入 `budgets.json`                                                                                       |
@@ -99,11 +99,11 @@ Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原
 
 `packages/plugin-contract` 和 `packages/plugin-sdk` 的改动会使 authoring kit 的 pin 失效，需要按 CLAUDE.md 从干净 checkout 重建、在 cognia-plugins 发布并更新 `authoring-kit.lock.json`。按批次合并，尽量减少次数：
 
-| 批次 | 阶段   | 内容                                                                                                                                                                                                                                         |
-| ---- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| K1   | P1     | `engineSession` 取代 7 个会话字段；档位 lattice 相关类型；`claude-agent-sdk-options` 的预设提示词和 settingSources 选项                                                                                                                      |
-| K2   | P3、P4 | 删除 `alwaysAllowTools`、`agentPermissions.autoApprove`、`commandRules`、`routerFusion` 等键；`planSettings` 默认值；`subagentNesting` 文档；删除插件压缩策略 API；`DEFAULT_BUILTIN_TOOLS` 默认值。P3 与 P4 相隔不久时合成一次，否则拆成两次 |
-| K3   | P6     | `SettingsSectionId` 联合类型；`openSettings(tab)` 类型。同步发 cognia-plugins 版本，更新插件里的设置深链（config-governance → prompts，playwright-mcp / stagehand-mcp → mcp）                                                                |
+| 批次 | 阶段   | 内容                                                                                                                                                                                                                                                                                         |
+| ---- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| K1   | P1     | `engineSession` 取代 7 个会话字段；档位 lattice 相关类型；`claude-agent-sdk-options` 的预设提示词和 settingSources 选项                                                                                                                                                                      |
+| K2   | P3、P4 | 删除 `alwaysAllowTools`、`agentPermissions.autoApprove`、`commandRules` 等键；`routerFusion` 删除死键并改默认值（Router+Fusion 计划 R1、R7）；`planSettings` 默认值；`subagentNesting` 文档；删除插件压缩策略 API；`DEFAULT_BUILTIN_TOOLS` 默认值。P3 与 P4 相隔不久时合成一次，否则拆成两次 |
+| K3   | P6     | `SettingsSectionId` 联合类型；`openSettings(tab)` 类型。同步发 cognia-plugins 版本，更新插件里的设置深链（config-governance → prompts，playwright-mcp / stagehand-mcp → mcp）                                                                                                                |
 
 ## P0　测量先行
 
@@ -229,17 +229,14 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
 - 官方引擎隐藏策略设置，只传阈值。
 - ai-sdk 压缩器只留 `hybrid` 和 `sliding-window`，删除其余策略（`sidecar/src/context/strategies.ts`、`components/settings/conversation/compaction-settings.tsx`、`components/settings/character/compaction-override.tsx`）。
 
-### 5. 删除四项功能
+### 5. 删除三项功能，Router+Fusion 投入使用
 
 - **光学压缩：** `sidecar/src/context/optical/`、`lib/db/optical-archives.ts`、`lib/chat/optical-archive-persist.ts`、Dexie `opticalArchives`。
 - **插件压缩策略 API：** `packages/plugin-sdk/src/define/define-compaction-strategy.ts` 及宿主侧接线（批次 K2）。
-- **Fusion、Council、Ensemble：**
-  - 先盘点 `lib/router-fusion/` 的消费方：ADR-0188 的调用账本、网关 Run API、companion RPC、`cognia/*` 模型、动作路由；
-  - 只服务于融合的部分直接删除；被其他路径依赖的部分列成清单，交给使用者决定后再处理；
-  - `lib/ai/council/`、`lib/ai/ensemble/`、`components/squads/auto-compose-advanced-options.tsx` 中相关部分、设置 Routing 里的 Router Fusion 卡片、`routerFusion` 键、`pnpm audit:router-fusion-gate`。
+- **Fusion、Council、Ensemble（2026-12-07 改定）：** 盘点后使用者决定保留 Router+Fusion，让 Cascade/Panel 在 Claude Code 和 Codex 线程上运行；Council 与 Ensemble 并入 Panel，删除独立实现；死代码删除，保留部分都要真实可用。分阶段计划见 `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`（R0–R8），ADR-0268 §11 与 ADR-0188 已写修订。
 - **Best-of-N：** `lib/best-of-n/`、Dexie `bestOfNRuns`、dock 面板 `best-of-n`（`lib/shell/workbench-panels.ts`）、composer 芯片、BestOfN 恢复初始化器。
 
-删除的 Dexie 表按 `dexie-migration` skill 设为 `null` 并提升 `CURRENT_SCHEMA_VERSION`，更新 `CORE_TABLE_NAMES` 和 `pnpm db:governance:write`。CLAUDE.md 子系统表删掉「Optical compaction」一行；ADR-0063、ADR-0230 标为被取代，ADR-0188 写修订。被删文件从 `scripts/gates/colocated-test-baseline.json` 中移除。
+删除的 Dexie 表按 `dexie-migration` skill 设为 `null` 并提升 `CURRENT_SCHEMA_VERSION`，更新 `CORE_TABLE_NAMES` 和 `pnpm db:governance:write`。CLAUDE.md 子系统表删掉「Optical compaction」一行；ADR-0063、ADR-0230 标为被取代，ADR-0188 写修订（保留并投入使用，见上）。被删文件从 `scripts/gates/colocated-test-baseline.json` 中移除。
 
 测试：权限四档映射与自动审查、记住的批准的两种作用域和外部翻译、内联审批、任务/计划/委派各引擎的工具面、删除后的 `pnpm audit:modules` 和 `pnpm audit:colocated-tests`。
 
@@ -283,7 +280,7 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
    - 在 `lib/chat/conversation-grouping.ts` 里，项目分组下再按 `aggregate-run-state` 的状态分「需要你处理 / 进行中 / 已完成」。
    - settle 和 snooze 存在会话行上；如果需要索引，按 `dexie-migration` skill 处理，先问使用者，不做 `upgrade()` 回填。
    - snooze 到点复用通知中心提醒。
-2. **composer。** `components/chat/composer/bottom-toolbar.tsx` 常驻引擎、模型、effort、权限、附件、上下文表、额度表（额度复用订阅用量）；其余控件收进现有的「更多」。Best-of-N 和 Fusion 的控件已在 P3 随功能删除。
+2. **composer。** `components/chat/composer/bottom-toolbar.tsx` 常驻引擎、模型、effort、权限、附件、上下文表、额度表（额度复用订阅用量）；其余控件收进现有的「更多」。Best-of-N 的控件已在 P3 随功能删除；融合选择器保留在官方引擎线程上（Router+Fusion 计划 R4）。
 3. **首启。**
    - `components/account/cloud-sign-in-gate.tsx` 不再在首启拦截，改为功能需要时提示。
    - `lib/onboarding/steps.ts` 改为：检测本机 Claude Code / Codex 登录 → 选项目文件夹（`components/onboarding/workspace-setup.tsx` 从可选的一行改为正式步骤，可跳过进入临时工作区）→ 编码示例任务（替换 `lib/onboarding/starter-cards.ts` 的三张卡）。
@@ -312,7 +309,7 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
 
 ## 风险与待验证
 
-- **Router+Fusion 的删除边界。** ADR-0188 的调用账本、网关 Run API、companion RPC 可能有融合以外的消费方，P3 先盘点，结果交使用者决定。
+- **Router+Fusion 投入使用。** 盘点已完成，使用者选择保留并让融合跑在官方引擎上；引擎角色后端的真实订阅与 Codex 冒烟见 `2026-12-07-router-fusion-in-the-daily-loop.md`。
 - **原生 auto 分类器与第三方模型。** 经兼容端点运行非 Claude 模型时，SDK 原生 auto 可能不可用，需要回退到 Cognia 审查器；P3 实测。
 - **增强模式的提示词与项目设置叠加。** 原生加载 `CLAUDE.md` 后要确认 Cognia 不再重复注入，P1 用回放任务核对。
 - **Codex 原生计划模式。** 需要先核对当前 app-server 版本的协议字段，P3 第 5 步前完成。
@@ -326,7 +323,7 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
 | 时点       | 事项                                              |
 | ---------- | ------------------------------------------------- |
 | 每次回放前 | 端点与模型                                        |
-| P3 开始前  | Router+Fusion 盘点结果及删除边界                  |
+| P3 开始前  | Router+Fusion 盘点结果及删除边界（已定：保留）    |
 | P6         | 若线程 settle/snooze 需要 Dexie 索引，schema 方案 |
 | 需要磁盘时 | 只清理已允许的两类缓存，其余先问                  |
 

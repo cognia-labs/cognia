@@ -5,7 +5,7 @@ description: "Router + Fusion 以可选子系统接入 cognia-next 的 router_fu
 
 # ADR 0188 — 路由后的轮次只花账本预留过的钱
 
-**Status:** Accepted — B1（聊天作为 direct 运行）、B2（工具类生成、网关、任务驾驶舱、companion RPC）、B3（cascade、panel、`cognia/*` 模型、动作目录）、B4（delegate）、B5（LLM 分类器、动作选择、真实冒烟测试）与 B6（路由实验、影子路由器）已实现；B7 规划中 **Date:** 2026-09-16 **Related:** [ADR-0043](./0043-llm-provider-execution)（本文所依托的 provider 路由引擎）、[ADR-0125](./0125-durable-work-submission)（持久化发送与重放）、[ADR-0169](./0169-one-runtime-one-review-one-control-machine)（运行控制与 `executionRuns` 投影）、[ADR-0059](./0059-cloud-deployment-headless-brain)（headless brain）
+**Status:** Accepted — B1（聊天作为 direct 运行）、B2（工具类生成、网关、任务驾驶舱、companion RPC）、B3（cascade、panel、`cognia/*` 模型、动作目录）、B4（delegate）、B5（LLM 分类器、动作选择、真实冒烟测试）与 B6（路由实验、影子路由器）已实现；B7 规划中。2026-12-07 由 [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) §11 修订：保留并投入日常编码循环（见「修订」） **Date:** 2026-09-16 **Related:** [ADR-0043](./0043-llm-provider-execution)（本文所依托的 provider 路由引擎）、[ADR-0125](./0125-durable-work-submission)（持久化发送与重放）、[ADR-0169](./0169-one-runtime-one-review-one-control-machine)（运行控制与 `executionRuns` 投影）、[ADR-0059](./0059-cloud-deployment-headless-brain)（headless brain）
 
 ## 背景
 
@@ -396,3 +396,17 @@ delegate 动作和 delegate 模式的自定义动作都可以编辑（`EDITABLE_
 | B5 | LLM 分类器、Agent/Squad/工作流的 fusion 动作选择、真实冒烟测试 | 已实现 |
 | B6 | 路由实验、影子路由器、晋升与回滚 | 已实现；学习型路由器仍只做影子运行 |
 | B7 | 故障注入矩阵；cascade 与 panel 运行的 `/agent-runs` 详情面板（目前只有 delegate 运行有详情面板，`components/agent-runs/run-detail-pane.tsx`） | 规划中 |
+
+## 修订：日常编码循环（2026-12-07）
+
+[ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) 最初把融合模式与 Council、Ensemble 一起删除。盘点边界时，使用者决定保留 Router + Fusion，并让它在实际编码的地方，即 Claude Code 和 Codex 线程上可用。计划：`docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`。每个部分遵循同一条规则：永远不会运行的删除；保留的要有真实入口，默认值不需配置就能用。本节随每项改动落地更新。
+
+| 改动 | 状态 |
+|---|---|
+| 验收配置在工作区的「环境」页审批，不再藏在总开关后面；变更检查、Agent Team 检查和委派读取同一份审批 | 已实现 |
+| 删除死代码（永不选中的动作、永不匹配的规则、无人读取的状态、无人调用的 Agent 融合采集） | 规划中 |
+| 引擎角色后端：`claude-code::<model>` 与 `codex::<model>` 部署把每次角色调用作为一个只读回合，在线程目录里、经线程的账号通道运行 | 规划中 |
+| Claude Code 与 Codex 线程上的聊天融合选择器、按引擎档位的角色别名、融合答案的 lane memory | 规划中 |
+| Council 与 Ensemble 并入 Panel；删除 `lib/ai/council/` 和 `lib/ai/ensemble/` | 规划中 |
+| Panel 或 Cascade 作为可选的变更审查 | 规划中 |
+| 工具类生成与 Agent/工作流面的账本默认值；chat 账本让 Claude Code 和订阅渠道保留自己的重试 | 规划中 |

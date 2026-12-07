@@ -1,6 +1,6 @@
 ---
 title: "0268 — 日常编码驱动官方 harness，经由一条收敛后的主循环"
-description: "Cognia 的编码 Agent 已经具备成熟编码 GUI 的大部分功能，却很难真正投入日常使用：默认值不是为编码设计的，官方 harness 没有按它们本来的样子运行，同一个概念有多套实现，每条主路径都有分叉。Claude Code（Agent SDK 轨）和 Codex（app-server）成为一等引擎，由用户显式选择，默认复用本机登录；Cognia 自研 loop 降为精简后备。每个官方引擎可选增强模式（原生提示词加一小段追加）或纯净模式。先做功能；之后对桌面和手机核心闭环里不完善的现有界面做增强和补全，这项工作不改导航侧栏。权限、任务跟踪、计划、委派、会话状态、回退和压缩各自收敛为一套模型。删除光学压缩、插件压缩策略 API、Fusion/Council/Ensemble 和 Best-of-N。设置从 71 个分区收成 8 组。启动和切换线程有性能预算。每个阶段用真实提交回放、对照同模型的 CLI 来验收。"
+description: "Cognia 的编码 Agent 已经具备成熟编码 GUI 的大部分功能，却很难真正投入日常使用：默认值不是为编码设计的，官方 harness 没有按它们本来的样子运行，同一个概念有多套实现，每条主路径都有分叉。Claude Code（Agent SDK 轨）和 Codex（app-server）成为一等引擎，由用户显式选择，默认复用本机登录；Cognia 自研 loop 降为精简后备。每个官方引擎可选增强模式（原生提示词加一小段追加）或纯净模式。先做功能；之后对桌面和手机核心闭环里不完善的现有界面做增强和补全，这项工作不改导航侧栏。权限、任务跟踪、计划、委派、会话状态、回退和压缩各自收敛为一套模型。删除光学压缩、插件压缩策略 API 和 Best-of-N；Council 与 Ensemble 并入 Router + Fusion 的 Panel，Panel 和 Cascade 改为也能在官方引擎上运行。设置从 71 个分区收成 8 组。启动和切换线程有性能预算。每个阶段用真实提交回放、对照同模型的 CLI 来验收。"
 ---
 
 # ADR 0268 — 日常编码驱动官方 harness，经由一条收敛后的主循环
@@ -17,7 +17,7 @@ description: "Cognia 的编码 Agent 已经具备成熟编码 GUI 的大部分�
 - [ADR-0220](./0220-agents-console-and-builder) 和 [ADR-0199](./0199-an-agent-variant-follows-its-base)：Character 和变体，成为新线程可选的配置档。
 - [ADR-0063](./0063-optical-context-compaction)：被取代，光学压缩删除。
 - [ADR-0230](./0230-best-of-n-attempts-share-a-frozen-base)：被取代，Best-of-N 删除。
-- [ADR-0188](./0188-a-routed-turn-spends-only-what-its-ledger-reserved)：其中的融合模式（panel、cascade）与 Council、Ensemble 一起删除。删除前先盘点其他路径依赖的部分，划清边界（计划 P4）。
+- [ADR-0188](./0188-a-routed-turn-spends-only-what-its-ledger-reserved)：已修订。Router + Fusion 保留；Cascade 和 Panel 增加 Claude Code 与 Codex 角色后端，Council 与 Ensemble 并入 Panel，死代码删除（计划 `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`）。
 - [ADR-0260](./0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads) 和 [ADR-0259](./0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate)：目前挡住首屏的安全启动恢复门，以及性能预算要并入的旅程 SLO 工作。
 - [ADR-0236](./0236-built-in-prompts-are-owned-slots-behind-one-prompt-center)：Prompt Center，自研 loop 的基础编码提示词成为其中一个自有槽位。
 - [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds) §14：模块代码、设置分区和工具放在哪里。
@@ -156,16 +156,21 @@ ADR-0267 计划中“为 Best-of-N 运行补写改动记录”一项作废，因
 - **回退。** 文件回退对所有引擎都走任务工作区账本（ADR-0267）。对话回退用引擎原生的回滚（§6）。CLI `/rewind` 留在 CLI。
 - **压缩。** 官方引擎只用原生压缩，Cognia 只传阈值，并对它们隐藏策略设置。ai-sdk loop 保留一个压缩器，只留 `hybrid` 和 `sliding-window`。
 
-### 11. 删除四项功能
+### 11. 删除三项功能，Router + Fusion 投入使用
 
 Cognia 的使用者确认从不使用以下功能；仓库没有使用遥测，所以以使用者的确认为证据：
 
 - **光学压缩**（`sidecar/src/context/optical/`、Dexie `opticalArchives`、ADR-0063）。
 - **插件压缩策略 API**（`packages/plugin-sdk/src/define/define-compaction-strategy.ts`），没有任何一方插件使用。
-- **Fusion、Council 和 Ensemble**（`lib/router-fusion/` 的融合模式、`lib/ai/council/`、`lib/ai/ensemble/`）。审计做过 100 题评测：单模型得分高于串行和并行融合，而融合消耗的 token 更多（`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`）。ADR-0188 还建了调用账本、网关 Run API 和 companion RPC；凡是其他路径依赖的部分，先盘点、交给使用者决定，再删除。
 - **Best-of-N**（`lib/best-of-n/`、Dexie `bestOfNRuns`、它的 dock 面板和 composer 芯片、ADR-0230）。
 
 删除的 Dexie 表设为 `null` 并提升版本号，不做 `upgrade()` 回填。不保留兼容层。
+
+本节最初还要删除 Fusion、Council 和 Ensemble。2026-12-07 盘点边界时，使用者决定保留 Router + Fusion，并把它投入日常循环（计划 `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`，见 ADR-0188 的修订）：
+
+- **Cascade 和 Panel 在官方引擎上运行。** 角色可以是 Claude Code 或 Codex 部署。每次角色调用是一个只读回合，在线程的目录里、经线程的账号通道运行，因此渲染进程不需要持有 API key，Panel 成员也能真实查看代码。聊天的融合选择器在 Claude Code 和 Codex 线程上显示；融合答案作为 lane memory 进入引擎会话；角色别名默认对应引擎自己的档位。
+- **Council 和 Ensemble 并入 Panel。** `/council`、Squad 自动编排选项和工作流节点改为发起 Panel 运行，共用它的账本、别名和运行记录；删除 `lib/ai/council/` 和 `lib/ai/ensemble/`。100 题评测中单模型得分高于串行和并行融合（`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`），所以 Panel 只是可选项，默认仍是 Direct。
+- **死代码删除，保留的部分都可用。** 永远不会运行的部分（永不选中的动作、永不匹配的规则、无人读取的状态）删除；保留的部分在使用者实际工作的地方有入口，默认值不需配置就能用。验收配置被变更检查、Agent Team 检查和委派读取，现在在工作区的「环境」页审批，不再需要 Router + Fusion 开关。
 
 ### 12. 自研 loop 瘦身
 
@@ -203,7 +208,7 @@ ai-sdk loop 的默认工具集约 13 个：`read`、`write`、`edit`、`bash`（
 - Codex 默认走 `app-server`。一等引擎读取使用者的本机登录。
 - Codex 主线程开始受权限档位约束，外部原生调用开始受工作区信任和外发授权约束。一些过去静默通过的运行现在会询问或被拒绝。
 - `AppSettings` 设置键、权限档位类型、设置分区 id 联合类型和插件 SDK 都在 `packages/plugin-contract` 和 `packages/plugin-sdk` 里改动。每一批都需要重建并重新固定 authoring kit；计划把它们合并，尽量减少次数。
-- Dexie 删除 `opticalArchives`、`bestOfNRuns`、`agentCanonicalSessions` 和融合相关的表，并提升 schema 版本。
+- Dexie 删除 `opticalArchives`、`bestOfNRuns` 和 `agentCanonicalSessions`，并提升 schema 版本。Router + Fusion 保留自己的数据库。
 - 设置分区 id 改变；文档、斜杠命令、onboarding 引导、e2e 用例和一方插件（经 cognia-plugins 发版）一起更新。
 - 编码 turn 的默认上下文变小；过去一直存在的能力改为按需加载。
 
@@ -247,3 +252,4 @@ ai-sdk loop 的默认工具集约 13 个：`read`、`write`、`edit`、`bash`（
 - **P3，删除 Best-of-N**（§11）。该功能从未进入正式发布。已删除：`lib/best-of-n/`、对比 dock 面板、输入框芯片与启动对话框、`/best-of-n`、`cognia-agent best-of-n` 及 CLI bridge 路由 `/api/dev/best-of-n/{action}`、恢复初始化器、`ctx.team` 的 `startBestOfN`、`getBestOfN`、`listBestOfN`、`cancelBestOfN`、`best-of-n` 运行类型及其运行预估入口、八个 `best_of_n_*` Host 命令及其 schema，以及 `cognia-task-workspace` 中的 Host 账本和它在 changeset 采集与集成上的胜者守卫。`task-workspaces.sqlite` 打开时删除 `best_of_n_groups` 与 `best_of_n_candidates`；Dexie 在 v274 删除 `bestOfNRuns` 镜像，Companion sync 不再提供该表。ADR-0230 已被取代。
 - **P3，删除 canonical 会话 header**（§9）。`agentCanonicalSessions` 由每次带 codec 的导入和 Host 状态存储的会话导入写入，却从未被读取。该表连同访问函数在 Dexie v275 删除；导入仍把每次转换的损失报告汇入它返回的保真度报告。
 - **P3，官方引擎线程不再使用组合**（§9）。在 Claude Code 或 Codex 线程上，输入框隐藏组合与提示词预设芯片（绑定了 Squad 时仍显示组合芯片，那是解绑的唯一入口）；发送解析在 Claude Code 引擎模式回合中忽略会话保存的组合（`lib/claude/build-options.ts` 的 `sessionCompositionHidden`）：不加模式提示词、工具集、模型覆盖或权限。调用方自带的选择（连接器配置栈、机器人）或显式模式仍然生效。这类回复不再带组合标记。`useThreadEngineMode` 与解析一致，只在个人自己的线程上提供 Claude Code 模式。
+- **P3，验收配置归入工作区**（§11）。仓库验收配置的审批列表从 Router + Fusion 设置（藏在总开关后面）移到工作区的「环境」页（`components/workspace/workspace-acceptance-profiles.tsx`）。变更检查、Agent Team 检查和委派读取同一份审批，因此审批不再需要任何 Router + Fusion 开关。
