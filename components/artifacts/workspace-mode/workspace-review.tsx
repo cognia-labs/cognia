@@ -477,6 +477,8 @@ export function WorkspaceReview({
         actions={actions}
         compact
         density={touch ? "touch" : "compact"}
+        // The phone reviews and commits; pull requests are a desktop affair.
+        {...(touch ? {} : { openPullRequest: sessionId ? { sessionId } : {} })}
       />
     </div>
   ) : null

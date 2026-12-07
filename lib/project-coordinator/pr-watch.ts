@@ -17,7 +17,10 @@ import {
 } from "@/lib/github/repository-access"
 import {
   getSessionPrObservation,
+  listSessionPrObservations,
   recordSessionPrObservation,
+  setSessionPrFeedback,
+  type ThreadPrFeedback,
 } from "@/lib/db/session-pr-observations"
 import { getSession, updateSession } from "@/lib/db/sessions"
 import { resolveCoordinatorConfig } from "./config"
@@ -25,17 +28,22 @@ import { getProject } from "./project-access"
 import { sendToThread } from "./thread-runtime"
 
 /**
- * PR watch for project threads (ADR-0204) — the same observer, reaction engine
- * and fetcher the Agent Team PR loop uses, keyed by thread instead of teammate.
- * A thread that pushed a branch is tracked; the PR it opens is found by that
- * branch. On CI failure, requested changes or a conflict, the nudge is sent
- * into the thread when the project's `autoFixPr` preference is on; otherwise
- * the board shows the PR state and the user decides.
+ * PR watch for conversations (ADR-0204, ADR-0268 P2) — the same observer,
+ * reaction engine and fetcher the Agent Team PR loop uses, keyed by
+ * conversation instead of teammate. A project thread is tracked once it pushed
+ * a branch, and the PR it opens is found by that branch; any other
+ * conversation once it opened a pull request (`ChatSession.pullRequest`). On CI
+ * failure, requested changes or a conflict, a project thread whose project has
+ * `autoFixPr` on gets the nudge as its next message; every other conversation
+ * holds it as pending feedback, which the conversation shows until the person
+ * hands it to the agent or dismisses it.
  */
 
 export interface ThreadPrBinding extends PrWatchTarget {
   sessionId: string
   projectId: string
+  /** A project coordinator's thread (ADR-0204), managed by the coordinator host. */
+  coordinated: boolean
   /** The repository's GitHub deployment (ADR-0176); github.com when absent. */
   host?: GithubHost
 }
@@ -46,6 +54,8 @@ function clientKey(binding: { repo: string; host?: Pick<GithubHost, "id"> }): st
 }
 
 export interface PrWatchDeps {
+  /** The conversations to watch again after a restart: their PRs are still open. */
+  restorable: () => Promise<ChatSession[]>
   resolveRepo: (workingDir: string) => Promise<ResolvedTeamRepo | null>
   resolveOctokit: (repoFullName: string, host?: GithubHost) => Promise<OctokitLike | null>
   fetch: typeof fetchPrObservation
@@ -60,18 +70,36 @@ export interface PrWatchDeps {
 
 export const THREAD_PR_POLL_INTERVAL_MS = 60_000
 
-/** Record the observation and mirror the PR reference onto the thread row. */
+/** Whether an observation shows the pull request merged or closed. */
+function isTerminal(record: PrObservationRecord<ThreadPrBinding>): boolean {
+  return record.observation.pr.merged || record.observation.pr.closed
+}
+
+/**
+ * Record the observation and mirror the PR reference onto the conversation
+ * row. Feedback still waiting for the person is kept across observations, and
+ * dropped once the pull request is merged or closed.
+ */
 export async function persistThreadPr(
   record: PrObservationRecord<ThreadPrBinding>,
   deps: {
     record: typeof recordSessionPrObservation
+    getObservation: typeof getSessionPrObservation
     getSession: typeof getSession
     updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>
-  } = { record: recordSessionPrObservation, getSession, updateSession }
+  } = {
+    record: recordSessionPrObservation,
+    getObservation: getSessionPrObservation,
+    getSession,
+    updateSession,
+  }
 ): Promise<void> {
   const { binding, observation } = record
   const prUrl = observation.pr.url || binding.prUrl || ""
   const at = observation.observedAt
+  const pending = isTerminal(record)
+    ? undefined
+    : (await deps.getObservation(binding.sessionId))?.pendingFeedback
   await deps.record({
     id: binding.sessionId,
     sessionId: binding.sessionId,
@@ -83,37 +111,36 @@ export async function persistThreadPr(
     facts: observation,
     derivedStatus: record.derivedStatus,
     lastNudgeSignature: record.signature,
+    ...(pending ? { pendingFeedback: pending } : {}),
     observedAt: at,
     updatedAt: at,
   })
   const thread = await deps.getSession(binding.sessionId)
-  const current = thread?.projectThread
+  if (!thread) return
+  const current = thread.pullRequest
   if (
-    !current ||
-    (current.prRef?.url === prUrl && current.prRef.number === observation.pr.number)
-  ) {
+    current?.url === (prUrl || undefined) &&
+    current?.number === (observation.pr.number || undefined)
+  )
     return
-  }
   await deps.updateSession(binding.sessionId, {
-    projectThread: {
-      ...current,
-      prRef: {
-        repo: binding.repo,
-        branch: binding.branch,
-        ...(observation.pr.number ? { number: observation.pr.number } : {}),
-        ...(prUrl ? { url: prUrl } : {}),
-      },
+    pullRequest: {
+      repo: binding.repo,
+      branch: binding.branch,
+      ...(binding.host && binding.host.id !== GITHUB_DOT_COM.id ? { hostId: binding.host.id } : {}),
+      ...(observation.pr.number ? { number: observation.pr.number } : {}),
+      ...(prUrl ? { url: prUrl } : {}),
     },
   })
 }
 
 /**
- * Deliver a nudge into the thread, or leave it to the board, per the
- * project's preference. Resolves whether the thread took it: with auto-fix
- * off, or when the thread refuses the message (paused project, a send the
- * runtime turned down), it was not delivered and stays pending, so it is
- * offered again later — and after a restart — instead of being recorded as
- * already sent.
+ * Deliver a nudge (already PII-gated by the reaction engine). A project
+ * thread whose project auto-fixes pull requests gets it as its next message;
+ * resolves whether the thread took it, so one it refused (paused project, a
+ * send the runtime turned down) stays pending and is offered again later, and
+ * after a restart. Every other conversation holds it as pending feedback for
+ * the person, replacing any older one.
  */
 export async function deliverThreadNudge(
   binding: ThreadPrBinding,
@@ -121,17 +148,48 @@ export async function deliverThreadNudge(
   deps: {
     autoFix: (projectId: string) => boolean
     send: (threadId: string, text: string) => Promise<boolean>
+    hold: (sessionId: string, feedback: ThreadPrFeedback) => Promise<void>
+    now: () => number
   } = {
     autoFix: (projectId) => resolveCoordinatorConfig(getProject(projectId)).preferences.autoFixPr,
     send: sendToThread,
+    hold: setSessionPrFeedback,
+    now: Date.now,
   }
 ): Promise<boolean> {
-  if (!deps.autoFix(binding.projectId)) return false
-  return deps.send(binding.sessionId, nudge.message)
+  if (binding.coordinated && deps.autoFix(binding.projectId)) {
+    return deps.send(binding.sessionId, nudge.message)
+  }
+  await deps.hold(binding.sessionId, {
+    key: nudge.key,
+    category: nudge.category,
+    message: nudge.message,
+    at: deps.now(),
+  })
+  return true
+}
+
+/** The conversations whose watched pull request is still open, for a restart. */
+export async function restorableThreads(
+  deps: {
+    list: typeof listSessionPrObservations
+    getSession: typeof getSession
+  } = { list: listSessionPrObservations, getSession }
+): Promise<ChatSession[]> {
+  const rows = await deps.list()
+  const open = rows.filter(
+    (row) => row.derivedStatus !== "merged" && row.derivedStatus !== "closed"
+  )
+  const threads = await Promise.all(open.map((row) => deps.getSession(row.sessionId)))
+  return threads.filter(
+    (thread): thread is ChatSession =>
+      thread !== undefined && thread.projectRole !== "thread" && thread.pullRequest !== undefined
+  )
 }
 
 function defaultDeps(): PrWatchDeps {
   return {
+    restorable: () => restorableThreads(),
     resolveRepo: createResolveTeamRepo(),
     resolveOctokit: createResolveOctokit(),
     fetch: fetchPrObservation,
@@ -140,17 +198,20 @@ function defaultDeps(): PrWatchDeps {
       (await getSessionPrObservation(binding.sessionId))?.lastNudgeSignature,
     deliver: (binding, nudge) => deliverThreadNudge(binding, nudge),
     onError: (binding, error) =>
-      console.warn("project thread PR watch failed", { sessionId: binding.sessionId, error }),
+      console.warn("thread PR watch failed", { sessionId: binding.sessionId, error }),
     timers: createRealPrFeedbackTimers(),
     pollIntervalMs: THREAD_PR_POLL_INTERVAL_MS,
   }
 }
 
 /**
- * One watcher per app process. Tracks threads whose branch is known, keyed by
- * thread; the octokit for each repository is resolved once and reused.
+ * One watcher per app process. Tracks conversations whose branch is known,
+ * keyed by conversation; the octokit for each repository is resolved once and
+ * reused. The coordinator host hands it the project threads ({@link sync});
+ * other conversations are tracked when they open a pull request and again
+ * after a restart ({@link restore}), and dropped once it is merged or closed.
  */
-export class ProjectPrWatch {
+export class ThreadPrWatch {
   private readonly octokits = new Map<string, OctokitLike>()
   private readonly bindings = new Map<string, ThreadPrBinding>()
   private readonly controller: PrFeedbackController<ThreadPrBinding>
@@ -165,17 +226,29 @@ export class ProjectPrWatch {
         if (!octokit) throw new Error(`No GitHub client for ${binding.repo}`)
         return deps.fetch(octokit, binding.repo, bindingRef(binding), prev, deps.timers.now())
       },
-      persist: deps.persist,
+      persist: async (record) => {
+        await deps.persist(record)
+        if (!record.binding.coordinated && isTerminal(record)) {
+          queueMicrotask(() => this.untrack(record.binding.sessionId))
+        }
+      },
       loadSignature: deps.loadSignature,
       deliver: deps.deliver,
       onError: deps.onError,
     })
   }
 
-  /** The binding for a thread, when it has a branch on a configured GitHub repository. */
+  /**
+   * The binding for a conversation, when it has a branch on a configured
+   * GitHub repository: a project thread's own branch, any other
+   * conversation's only once it opened a pull request.
+   */
   async bindingFor(thread: ChatSession): Promise<ThreadPrBinding | null> {
     const context = thread.executionContext
-    const branch = context?.branch
+    const pull = thread.pullRequest
+    const coordinated = thread.projectRole === "thread"
+    if (!coordinated && !pull) return null
+    const branch = pull?.branch ?? context?.branch
     const workingDir = context?.worktreePath ?? context?.projectRoot ?? thread.workingDir
     if (!branch || !workingDir || !thread.projectId) return null
     const repo = await this.deps.resolveRepo(workingDir)
@@ -183,13 +256,12 @@ export class ProjectPrWatch {
     return {
       sessionId: thread.id,
       projectId: thread.projectId,
+      coordinated,
       repo: repo.fullName,
       host: repo.host,
       branch,
-      ...(thread.projectThread?.prRef?.number
-        ? { prNumber: thread.projectThread.prRef.number }
-        : {}),
-      ...(thread.projectThread?.prRef?.url ? { prUrl: thread.projectThread.prRef.url } : {}),
+      ...(pull?.number ? { prNumber: pull.number } : {}),
+      ...(pull?.url ? { prUrl: pull.url } : {}),
     }
   }
 
@@ -220,15 +292,25 @@ export class ProjectPrWatch {
     return [...this.bindings.keys()]
   }
 
-  /** Watch exactly the threads that should be watched; drop the rest. */
+  /**
+   * Watch exactly the project threads that should be watched and drop the
+   * other project threads; conversations outside a project are left alone.
+   */
   async sync(threads: readonly ChatSession[]): Promise<void> {
     const wanted = new Map(
       threads
         .filter((thread) => thread.projectThread?.resolvedAt === undefined)
         .map((thread) => [thread.id, thread])
     )
-    for (const id of this.tracked()) if (!wanted.has(id)) this.untrack(id)
+    for (const [id, binding] of this.bindings) {
+      if (binding.coordinated && !wanted.has(id)) this.untrack(id)
+    }
     for (const thread of wanted.values()) await this.track(thread)
+  }
+
+  /** Watch again the conversations whose pull request was open before a restart. */
+  async restore(): Promise<void> {
+    for (const thread of await this.deps.restorable()) await this.track(thread)
   }
 
   dispose(): void {
@@ -251,9 +333,9 @@ export class ProjectPrWatch {
   }
 }
 
-let shared: ProjectPrWatch | undefined
+let shared: ThreadPrWatch | undefined
 
-export function getProjectPrWatch(): ProjectPrWatch {
-  shared ??= new ProjectPrWatch()
+export function getThreadPrWatch(): ThreadPrWatch {
+  shared ??= new ThreadPrWatch()
   return shared
 }

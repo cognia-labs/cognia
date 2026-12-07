@@ -5,7 +5,7 @@ jest.mock("@/lib/git/commands", () => ({ gitPush: jest.fn(async () => undefined)
 import { gitPush } from "@/lib/git/commands"
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
-import { ProjectPrWatch, type PrWatchDeps } from "./pr-watch"
+import { ThreadPrWatch, type PrWatchDeps } from "./pr-watch"
 import { availablePrActions, createThreadPr, mergeThreadPr, pushThreadBranch } from "./pr-actions"
 
 const withPr = {
@@ -14,8 +14,8 @@ const withPr = {
     coordinatorSessionId: "c",
     brief: "b",
     proposedBy: "user",
-    prRef: { repo: "o/n", branch: "thread/x", number: 7, url: "https://github.com/o/n/pull/7" },
   },
+  pullRequest: { repo: "o/n", branch: "thread/x", number: 7, url: "https://github.com/o/n/pull/7" },
 } as unknown as ChatSession
 
 describe("availablePrActions", () => {
@@ -38,8 +38,8 @@ describe("availablePrActions", () => {
   })
 })
 
-function watch(octokit?: unknown): ProjectPrWatch {
-  return { octokitFor: () => octokit, hostOf: () => undefined } as unknown as ProjectPrWatch
+function watch(octokit?: unknown): ThreadPrWatch {
+  return { octokitFor: () => octokit, hostOf: () => undefined } as unknown as ThreadPrWatch
 }
 
 describe("mergeThreadPr", () => {
@@ -167,6 +167,7 @@ describe("against the real watcher", () => {
       return clients.get(id)!
     }
     const deps: PrWatchDeps = {
+      restorable: async () => [],
       resolveRepo: (async () => ({
         fullName: "o/n",
         host,
@@ -184,7 +185,7 @@ describe("against the real watcher", () => {
       timers: { now: () => 1, setTimer: () => ({ cancelled: false }), clearTimer: () => undefined },
       pollIntervalMs: 1000,
     }
-    const watch = new ProjectPrWatch(deps)
+    const watch = new ThreadPrWatch(deps)
     const thread = {
       ...withPr,
       id: "t",

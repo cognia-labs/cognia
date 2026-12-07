@@ -18,6 +18,17 @@
   },
   "pr": {
     "addressComments": "处理评论",
+    "card": {
+      "dismiss": "忽略",
+      "feedback": {
+        "ci": "这个拉取请求的 CI 未通过",
+        "conflict": "这个拉取请求与目标分支有冲突",
+        "review": "评审者对这个拉取请求留下了意见"
+      },
+      "handOff": "交给 Agent 处理",
+      "title": "拉取请求 #{number}",
+      "titleUnnumbered": "拉取请求"
+    },
     "create": "创建 PR",
     "createFailed": "无法创建拉取请求：{error}",
     "created": "已创建拉取请求。",

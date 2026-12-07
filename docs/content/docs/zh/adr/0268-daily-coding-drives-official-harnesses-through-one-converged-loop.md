@@ -239,3 +239,5 @@ ai-sdk loop 的默认工具集约 13 个：`read`、`write`、`edit`、`bash`（
   - 增强模式去掉 `git_*`、`file_search` 和 `content_search`，Cognia 的说明文件发现跳过含有 `CLAUDE.md` 的目录，MCP 仍只用 Cognia 的注册表，plan 模式不再强制提供 `dispatch_agent`（由原生 Task 工具及其 Explore、Plan 子 agent 负责委派）。直接对话里已经没有子 agent 占用 Claude Code 内置名称，因此无需迁移。纯净模式不加任何提示词、上下文贡献、说明文件、子 agent、插件工具或 Cognia 服务器，MCP 服务器交给 CLI 自己发现。
   - Codex：聊天线程的一轮会被标记（`threadTurn`），由集成的 `threadSystemPrompt` 替换线程提示词：增强只发一小段关于应用的说明，纯净什么都不发。其他运行（提交信息、团队成员）保留原提示词。经由 Host 配置运行的线程，在客户端按 Host 报告的配置套用同一规则。
   - 默认值在设置里配置（Claude Code 运行时卡片、Codex 配置的选项）；线程可以在输入框的「更多」菜单里单独覆盖，三处共用同一个 `EngineModeSelect`。
+- **P2，默认在仓库目录中运行。** 新对话默认直接在仓库目录中运行，除非工作区记住的选择或仓库已批准的 `.cognia/workspace.json` 指定了工作树（`DEFAULT_EXECUTION_LOCATION`）；新建对话选择器从声明的位置和基线开始（以前会覆盖它们），工作树选项在同一仓库目录里已有其他对话运行时给出提示。工作树中的 setup 仍在第一轮运行，与以前相同。
+- **P2，拉取请求及其反馈。** 桌面端的提交框可以提交、推送，并通过 `openPullRequestOnce` 为当前分支向主干创建拉取请求（`openBranchPullRequest`，附带人工回执），标题取自提交信息。拉取请求指针从项目线程移到了每个对话上（`ChatSession.pullRequest`），因此项目线程原有的 PR 监视（`ThreadPrWatch`）会跟踪任何创建了拉取请求的对话，重启后恢复，合并或关闭后停止。开启自动修复的项目线程仍把提醒作为下一条消息收到；其他对话把经过 PII 闸门的提醒保存为待处理反馈，在对话末尾的卡片（`chat.footer`）里连同拉取请求的状态和操作一起显示，可以作为用户自己的消息交给 Agent（排队或插话），也可以忽略。

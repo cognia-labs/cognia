@@ -40390,6 +40390,17 @@
     },
     "pr": {
       "addressComments": "Address comments",
+      "card": {
+        "dismiss": "Dismiss",
+        "feedback": {
+          "ci": "CI is failing on this pull request",
+          "conflict": "This pull request conflicts with its base branch",
+          "review": "A reviewer left feedback on this pull request"
+        },
+        "handOff": "Send to the agent",
+        "title": "Pull request #{number}",
+        "titleUnnumbered": "Pull request"
+      },
       "create": "Create PR",
       "createFailed": "The pull request could not be opened: {error}",
       "created": "Pull request opened.",
@@ -65217,12 +65228,25 @@
       "autoGenerateAI": "Generate message with AI",
       "commit": "Commit",
       "commitAll": "Commit all {count, plural, one {# file} other {# files}}",
+      "commitAndPullRequest": "Commit, Push & Open Pull Request",
       "commitAndPush": "Commit & Push",
       "commitAndSync": "Commit & Sync",
       "commitCount": "Commit {count, plural, one {# file} other {# files}}",
       "messageLabel": "Commit message",
       "more": "More commit actions",
       "placeholder": "Describe what changed and why",
+      "pullRequest": {
+        "detached": "Check out a branch to open a pull request.",
+        "failed": "The pull request could not be opened: {error}",
+        "open": "Open",
+        "opened": "Pull request #{number} is open.",
+        "refused": {
+          "default_branch": "{branch} is the repository's main branch. Commit on another branch to propose it.",
+          "no_credentials": "Connect a GitHub account, or sign in with the gh CLI, to open pull requests.",
+          "no_repository": "This checkout does not push to a GitHub repository.",
+          "push_repository_mismatch": "This checkout pushes to a different repository than it fetches from, so no pull request was opened."
+        }
+      },
       "shortcutHint": "to commit",
       "signoff": "Sign Off"
     },

@@ -256,7 +256,7 @@ function str(value: unknown): string | undefined {
 }
 
 function summarize(thread: ChatSession, status: ChatStatus): ThreadSummary {
-  const pr = thread.projectThread?.prRef
+  const pr = thread.pullRequest
   return {
     id: thread.id,
     title: thread.title,

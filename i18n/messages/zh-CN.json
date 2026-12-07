@@ -40390,6 +40390,17 @@
     },
     "pr": {
       "addressComments": "处理评论",
+      "card": {
+        "dismiss": "忽略",
+        "feedback": {
+          "ci": "这个拉取请求的 CI 未通过",
+          "conflict": "这个拉取请求与目标分支有冲突",
+          "review": "评审者对这个拉取请求留下了意见"
+        },
+        "handOff": "交给 Agent 处理",
+        "title": "拉取请求 #{number}",
+        "titleUnnumbered": "拉取请求"
+      },
       "create": "创建 PR",
       "createFailed": "无法创建拉取请求：{error}",
       "created": "已创建拉取请求。",
@@ -65217,12 +65228,25 @@
       "autoGenerateAI": "用 AI 生成信息",
       "commit": "提交",
       "commitAll": "全部提交（{count} 个文件）",
+      "commitAndPullRequest": "提交、推送并创建拉取请求",
       "commitAndPush": "提交并推送",
       "commitAndSync": "提交并同步",
       "commitCount": "提交 {count} 个文件",
       "messageLabel": "提交信息",
       "more": "更多提交操作",
       "placeholder": "描述改了什么、为什么改",
+      "pullRequest": {
+        "detached": "请先检出一个分支，再创建拉取请求。",
+        "failed": "无法创建拉取请求：{error}",
+        "open": "打开",
+        "opened": "拉取请求 #{number} 已创建。",
+        "refused": {
+          "default_branch": "{branch} 是仓库的主分支。请在其他分支上提交后再发起拉取请求。",
+          "no_credentials": "请先连接 GitHub 账号，或用 gh CLI 登录，才能创建拉取请求。",
+          "no_repository": "这个仓库目录没有推送到 GitHub 仓库。",
+          "push_repository_mismatch": "这个仓库目录推送和拉取的不是同一个仓库，因此没有创建拉取请求。"
+        }
+      },
       "shortcutHint": "提交",
       "signoff": "添加签署"
     },

@@ -296,6 +296,7 @@ export function ChangesView({
           stagedCount={status.staged.length}
           committing={committing}
           actions={actions}
+          openPullRequest={{}}
         />
       )}
       {windowed ? (

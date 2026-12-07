@@ -26,7 +26,7 @@ import type {
   IntegrationWritePlanInput,
 } from "@/lib/policy/action-review/plan-integration"
 import type { HumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
-import type { PendingOutboundReview } from "@cognia/agent-config-types"
+import type { PendingOutboundReview, ThreadPullRequestRef } from "@cognia/agent-config-types"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
 import type { HeldIntegrationJobPush } from "@/lib/integrations/outbound-hold"
@@ -272,6 +272,118 @@ export async function publishChangesetPullRequest(
     if (code === "changeset_state") return { outcome: "refused", reason: "not_approved" }
     throw error
   }
+}
+
+// ── A person's branch ────────────────────────────────────────────────────────
+
+/** The repository a checkout pushes to, with its trunk. */
+export interface BranchRepository extends ChangesetRepository {
+  defaultBranch: string
+}
+
+export interface BranchPullRequestDeps {
+  /** The GitHub repository `repoPath` pushes to; null when it has none. */
+  resolveRepository(repoPath: string): Promise<BranchRepository | null>
+  octokitFor(fullName: string, host: GithubHost): Promise<OctokitLike | null>
+  /** Record a person's own GitHub write; never throws. */
+  recordHumanWrite(write: HumanGithubWrite): Promise<void>
+  /** Point the conversation at its pull request, which its PR watch then follows. */
+  recordOnSession(sessionId: string, pullRequest: ThreadPullRequestRef): Promise<void>
+}
+
+export interface OpenBranchPullRequestInput {
+  /** The checkout whose branch was just pushed. */
+  repoPath: string
+  branch: string
+  title: string
+  body: string
+  draft?: boolean
+  /** The conversation the pull request belongs to, when there is one. */
+  sessionId?: string
+  /** Where the person clicked; the receipt's sender. */
+  surface: string
+}
+
+export type OpenBranchPullRequestRefusal =
+  | "no_repository"
+  | "push_repository_mismatch"
+  /** The branch is the repository's trunk: there is nothing to propose it into. */
+  | "default_branch"
+  | "no_credentials"
+
+export type OpenBranchPullRequestResult =
+  | {
+      outcome: "opened"
+      pullRequest: OpenedPullRequest & { repository: string; branch: string; baseBranch: string }
+    }
+  | { outcome: "refused"; reason: OpenBranchPullRequestRefusal }
+
+/**
+ * Open (or find) the pull request for a branch a person just pushed, into the
+ * repository's trunk (ADR-0268 P2: the source-control commit box's "commit and
+ * open pull request"). A person's labelled button, so it proceeds with a human
+ * receipt (ADR-0239 phase 2), and it is safe to repeat: the one
+ * lookup-before-create door returns the open pull request a retry finds. With
+ * a conversation, the pull request is recorded on it, so its CI and review
+ * feedback comes back to that conversation.
+ */
+export async function openBranchPullRequest(
+  input: OpenBranchPullRequestInput,
+  overrides: Partial<BranchPullRequestDeps> = {}
+): Promise<OpenBranchPullRequestResult> {
+  const deps = withBranchDefaults(overrides)
+  const repository = await deps.resolveRepository(input.repoPath)
+  if (!repository) return { outcome: "refused", reason: "no_repository" }
+  if (repository.pushMismatch) return { outcome: "refused", reason: "push_repository_mismatch" }
+  if (input.branch === repository.defaultBranch) {
+    return { outcome: "refused", reason: "default_branch" }
+  }
+  const octokit = await deps.octokitFor(repository.fullName, repository.host)
+  if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+
+  await deps.recordHumanWrite({
+    targets: [await repositoryTargetOf(repository.fullName, repository.host)],
+    operation: "github.openPr",
+    surface: input.surface,
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+  })
+  const opened = await openPullRequestOnce(
+    octokitPullRequestTransport(octokit, repository.fullName),
+    {
+      repoFullName: repository.fullName,
+      branch: input.branch,
+      baseBranch: repository.defaultBranch,
+      title: input.title.trim() || input.branch,
+      body: input.body,
+      ...(input.draft !== undefined ? { draft: input.draft } : {}),
+    }
+  )
+  if (input.sessionId) {
+    await deps.recordOnSession(input.sessionId, {
+      repo: repository.fullName,
+      branch: input.branch,
+      ...(repository.host.id !== GITHUB_DOT_COM.id ? { hostId: repository.host.id } : {}),
+      number: opened.number,
+      url: opened.url,
+    })
+  }
+  return {
+    outcome: "opened",
+    pullRequest: {
+      ...opened,
+      repository: repository.fullName,
+      branch: input.branch,
+      baseBranch: repository.defaultBranch,
+    },
+  }
+}
+
+/** A commit message as a pull request: its subject line, and the rest as the body. */
+export function pullRequestTextOf(message: string): { title: string; body: string } {
+  const trimmed = message.trim()
+  const end = trimmed.indexOf("\n")
+  if (end < 0) return { title: trimmed, body: "" }
+  return { title: trimmed.slice(0, end).trim(), body: trimmed.slice(end + 1).trim() }
 }
 
 // ── Merge ────────────────────────────────────────────────────────────────────
@@ -597,6 +709,45 @@ async function repositoryTargetOf(fullName: string, host: GithubHost) {
 }
 
 let defaultHost: ScmHost | undefined
+
+function withBranchDefaults(overrides: Partial<BranchPullRequestDeps>): BranchPullRequestDeps {
+  return {
+    resolveRepository:
+      overrides.resolveRepository ??
+      (async (repoPath) => {
+        const { createResolveTeamRepo } = await import("@/lib/github/repository-access")
+        const resolved = await createResolveTeamRepo()(repoPath)
+        return resolved
+          ? {
+              remote: resolved.remote ?? "origin",
+              fullName: resolved.fullName,
+              host: resolved.host,
+              defaultBranch: resolved.defaultBranch,
+              ...(resolved.pushMismatch ? { pushMismatch: true } : {}),
+            }
+          : null
+      }),
+    octokitFor:
+      overrides.octokitFor ??
+      (async (fullName, host) => {
+        const { createResolveOctokit } = await import("@/lib/github/repository-access")
+        return createResolveOctokit()(fullName, host)
+      }),
+    recordHumanWrite:
+      overrides.recordHumanWrite ??
+      (async (write) => {
+        const { recordHumanGithubWrite } =
+          await import("@/lib/policy/action-review/human-github-write")
+        await recordHumanGithubWrite(write)
+      }),
+    recordOnSession:
+      overrides.recordOnSession ??
+      (async (sessionId, pullRequest) => {
+        const { updateSession } = await import("@/lib/db/sessions")
+        await updateSession(sessionId, { pullRequest })
+      }),
+  }
+}
 
 function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPullRequestDeps {
   return {

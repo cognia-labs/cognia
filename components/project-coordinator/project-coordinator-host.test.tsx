@@ -13,8 +13,9 @@ jest.mock("@/lib/project-coordinator/thread-runtime", () => ({
   resumeProjectThreads: jest.fn(async () => undefined),
 }))
 const prSync = jest.fn(async () => undefined)
+const prRestore = jest.fn(async () => undefined)
 jest.mock("@/lib/project-coordinator/pr-watch", () => ({
-  getProjectPrWatch: () => ({ sync: prSync }),
+  getThreadPrWatch: () => ({ sync: prSync, restore: prRestore }),
 }))
 jest.mock("@/lib/project-coordinator/thread-watcher", () => ({
   watchProjectThreadTurns: jest.fn(() => jest.fn()),
@@ -76,6 +77,14 @@ describe("ProjectCoordinatorHost", () => {
     })
     rerender(<ProjectCoordinatorHost />)
     expect(prSync).toHaveBeenLastCalledWith([])
+    unmount()
+  })
+
+  it("watches again, once, the pull requests other conversations had open", () => {
+    threads = [["coord", [thread("t1")]]]
+    const { rerender, unmount } = render(<ProjectCoordinatorHost />)
+    rerender(<ProjectCoordinatorHost />)
+    expect(prRestore).toHaveBeenCalledTimes(1)
     unmount()
   })
 

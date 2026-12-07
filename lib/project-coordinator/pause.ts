@@ -7,7 +7,7 @@ import {
   stopThread,
   type ThreadRuntimeDeps,
 } from "./thread-runtime"
-import { getProjectPrWatch } from "./pr-watch"
+import { getThreadPrWatch } from "./pr-watch"
 
 /**
  * Pausing a project (ADR-0204) stops everything its coordination runs and
@@ -38,7 +38,7 @@ export function defaultPauseDeps(): PauseDeps {
     ...projectAccess,
     runtime,
     stopThread: (threadId) => stopThread(threadId, runtime),
-    untrackPr: (threadId) => getProjectPrWatch().untrack(threadId),
+    untrackPr: (threadId) => getThreadPrWatch().untrack(threadId),
     resumeThreads: (coordinatorSessionId) => resumeProjectThreads(coordinatorSessionId, runtime),
   }
 }

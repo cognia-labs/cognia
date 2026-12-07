@@ -3,7 +3,7 @@ import type { OctokitLike, PrDerivedStatus } from "@/lib/github/pr-observe/types
 import { createGithubStackAdapter } from "@/lib/stack/forge/github"
 import { publishTeammatePr, type PublishedPr } from "@/lib/squads/pr-feedback/publish"
 import { gitPush } from "@/lib/git/commands"
-import { getProjectPrWatch, type ProjectPrWatch } from "./pr-watch"
+import { getThreadPrWatch, type ThreadPrWatch } from "./pr-watch"
 import { createResolveTeamRepo } from "@/lib/github/repository-access"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
@@ -21,10 +21,10 @@ export type ThreadPrAction = ThreadPrInstruction | "merge" | "review" | "create"
 
 /** Which actions apply to a thread in a given PR state. */
 export function availablePrActions(
-  thread: Pick<ChatSession, "executionContext" | "projectThread">,
+  thread: Pick<ChatSession, "executionContext" | "pullRequest">,
   status: PrDerivedStatus | undefined
 ): ThreadPrAction[] {
-  const hasPr = Boolean(thread.projectThread?.prRef?.url)
+  const hasPr = Boolean(thread.pullRequest?.url)
   if (!hasPr || !status || status === "none") {
     return thread.executionContext?.branch && thread.executionContext.worktreePath ? ["create"] : []
   }
@@ -47,7 +47,7 @@ export function availablePrActions(
 }
 
 function requireOctokit(
-  watch: ProjectPrWatch,
+  watch: ThreadPrWatch,
   repo: string,
   host: { id: string } | undefined
 ): OctokitLike {
@@ -61,11 +61,11 @@ function requireOctokit(
  * records a human receipt for the repository first (ADR-0239 phase 2).
  */
 export async function mergeThreadPr(
-  thread: Pick<ChatSession, "projectThread"> & { id?: string },
-  watch: ProjectPrWatch = getProjectPrWatch(),
+  thread: Pick<ChatSession, "pullRequest"> & { id?: string },
+  watch: ThreadPrWatch = getThreadPrWatch(),
   record: typeof recordHumanGithubWrite = recordHumanGithubWrite
 ): Promise<void> {
-  const pr = thread.projectThread?.prRef
+  const pr = thread.pullRequest
   if (!pr?.number) throw new Error("This thread has no pull request to merge")
   // The watcher resolved this thread's client on the repository's own
   // deployment; the stored PR reference names the repository only.
@@ -86,14 +86,14 @@ export async function mergeThreadPr(
 export async function createThreadPr(
   thread: Pick<ChatSession, "id" | "title" | "executionContext">,
   deps: {
-    watch: ProjectPrWatch
+    watch: ThreadPrWatch
     push: (worktreePath: string, branch: string) => Promise<void>
     resolveBase: (
       workingDir: string
     ) => Promise<{ fullName: string; defaultBranch: string; host?: { id: string } } | null>
     record?: typeof recordHumanGithubWrite
   } = {
-    watch: getProjectPrWatch(),
+    watch: getThreadPrWatch(),
     push: pushThreadBranch,
     resolveBase: createResolveTeamRepo(),
   }

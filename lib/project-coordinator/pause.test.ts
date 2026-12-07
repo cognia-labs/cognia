@@ -4,7 +4,7 @@ import type { ChatStatus } from "@/stores/chat/chat-store"
 import { pauseProject, resumeProject, type PauseDeps } from "./pause"
 import type { ThreadRuntimeDeps } from "./thread-runtime"
 
-jest.mock("./pr-watch", () => ({ getProjectPrWatch: jest.fn() }))
+jest.mock("./pr-watch", () => ({ getThreadPrWatch: jest.fn() }))
 
 const NOW = 5_000
 

@@ -1,9 +1,12 @@
 "use client"
 
 /**
- * A thread's pull-request state and the actions it allows (ADR-0204): an
- * instruction to the thread (fix CI, address comments, resolve conflicts),
- * opening the PR, merging it after a confirm, or publishing the branch.
+ * A conversation's pull-request state and the actions it allows (ADR-0204,
+ * ADR-0268 P2): an instruction to the agent (fix CI, address comments,
+ * resolve conflicts), opening the PR, merging it after a confirm, or
+ * publishing a project thread's branch. A project thread takes an
+ * instruction through the coordinator's runtime; any other conversation as
+ * the person's own message, queued or steered like one typed in the composer.
  */
 
 import { useState } from "react"
@@ -22,10 +25,30 @@ import {
   type ThreadPrInstruction,
 } from "@/lib/project-coordinator/pr-actions"
 import { sendToThread } from "@/lib/project-coordinator/thread-runtime"
+import { sendChatMessage } from "@/hooks/chat/chat-send-bridge"
 
 export interface ThreadPrActionsProps {
   thread: ChatSession
   pr?: PrDerivedStatus
+  /**
+   * Leave out fix CI / address comments / resolve conflicts: the caller
+   * offers the watch's own feedback, which carries the failure itself.
+   */
+  hideInstructions?: boolean
+}
+
+/**
+ * Hand `text` to the conversation's agent: a project thread through the
+ * coordinator's runtime, any other conversation as the person's own message.
+ * Resolves whether it was taken.
+ */
+export async function sendThreadInstruction(
+  thread: Pick<ChatSession, "id" | "projectRole">,
+  text: string
+): Promise<boolean> {
+  return thread.projectRole === "thread"
+    ? sendToThread(thread.id, text)
+    : sendChatMessage(thread.id, text)
 }
 
 const INSTRUCTION_LABEL: Record<
@@ -37,12 +60,16 @@ const INSTRUCTION_LABEL: Record<
   "resolve-conflicts": "resolveConflicts",
 }
 
-export function ThreadPrActions({ thread, pr }: ThreadPrActionsProps) {
+export function ThreadPrActions({ thread, pr, hideInstructions = false }: ThreadPrActionsProps) {
   const t = useTranslations("projectCoordinator.pr")
   const [busy, setBusy] = useState(false)
   const [confirmMerge, setConfirmMerge] = useState(false)
-  const actions = availablePrActions(thread, pr)
-  const url = thread.projectThread?.prRef?.url
+  const actions = availablePrActions(thread, pr).filter(
+    (action) =>
+      !hideInstructions ||
+      (action !== "fix-ci" && action !== "address-comments" && action !== "resolve-conflicts")
+  )
+  const url = thread.pullRequest?.url
   if (actions.length === 0 && !pr) return null
 
   const run = async (work: () => Promise<void>) => {
@@ -57,7 +84,7 @@ export function ThreadPrActions({ thread, pr }: ThreadPrActionsProps) {
 
   const instruct = (instruction: ThreadPrInstruction) =>
     run(async () => {
-      if (!(await sendToThread(thread.id, t(`instruction.${instruction}`)))) {
+      if (!(await sendThreadInstruction(thread, t(`instruction.${instruction}`)))) {
         toast.error(t("sendFailed"))
       }
     })

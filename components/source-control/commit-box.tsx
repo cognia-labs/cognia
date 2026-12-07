@@ -2,7 +2,12 @@
 
 /**
  * Commit message box + split commit button. The dropdown offers amend, commit
- * & push, commit & sync, and a sign-off toggle (VSCode parity).
+ * & push, commit & sync, and a sign-off toggle (VSCode parity). Where the box
+ * is offered `openPullRequest` (the desktop review surfaces, not the phone),
+ * it also commits, pushes and opens the branch's pull request into the trunk,
+ * titled by the commit message (ADR-0268 P2); a conversation's review records
+ * the pull request on the conversation, so CI and review feedback comes back
+ * there.
  *
  * The message box carries its own footer: the AI "Generate" action, which runs
  * the agent the composer has selected (`useAiCommitMessage`) and names it, and
@@ -17,10 +22,12 @@
 
 import { useCallback, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import {
   ArrowUpFromLineIcon,
   CheckIcon,
   ChevronDownIcon,
+  GitPullRequestIcon,
   RefreshCwIcon,
   SparklesIcon,
   SquareIcon,
@@ -51,6 +58,8 @@ import { useCommandHistory, handleHistoryArrowKey } from "@/hooks/use-command-hi
 import { GIT_DEFAULTS, useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { PostCommitAction } from "@/lib/git/panel-prefs"
+import { openBranchPullRequest, pullRequestTextOf } from "@/lib/scm/pull-request"
+import { openExternal } from "@/lib/tauri/opener"
 import { formatKeybinding, toAriaKeyShortcuts } from "@/lib/shortcuts/utils"
 import { cn } from "@/lib/utils"
 import { DEFAULT_GIT_SETTINGS } from "@/types/git"
@@ -58,6 +67,9 @@ import { GitIdentityDialog } from "./git-identity-dialog"
 
 /** The chord that commits from the message box, in the stored-chord form. */
 const COMMIT_SHORTCUT = "Ctrl+Enter"
+
+/** What follows a commit: the configured post-commit action, or a pull request. */
+type CommitFollowUp = PostCommitAction | "pull-request"
 
 interface CommitBoxProps {
   rootDir: string
@@ -68,6 +80,8 @@ interface CommitBoxProps {
   density?: "compact" | "touch"
   actions: Pick<UseGitActionsResult, "commit" | "push" | "sync" | "stage"> &
     Partial<Pick<UseGitActionsResult, "can">>
+  /** Offer "commit, push and open pull request"; `sessionId` is the conversation it belongs to. */
+  openPullRequest?: { sessionId?: string }
 }
 
 export function CommitBox({
@@ -77,6 +91,7 @@ export function CommitBox({
   actions,
   compact = false,
   density = "compact",
+  openPullRequest,
 }: CommitBoxProps) {
   const t = useTranslations("sourceControl")
   const [focused, setFocused] = useState(false)
@@ -88,7 +103,7 @@ export function CommitBox({
   const setAmend = useGitStore((s) => s.setAmend)
   const [signoff, setSignoff] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
-  const pendingPostCommit = useRef<PostCommitAction | undefined>(undefined)
+  const pendingPostCommit = useRef<CommitFollowUp | undefined>(undefined)
   const aiEnabled = useSettingsStore(
     (s) =>
       s.settings?.gitSettings?.commitMessageAI?.enabled ??
@@ -113,8 +128,45 @@ export function CommitBox({
     can("git_commit") &&
     (!smartWillStage || can("git_stage"))
 
+  // Open (or find) the pull request for the branch just pushed. Its failures
+  // are the person's to read: the commit and the push already happened.
+  const pullRequestSessionId = openPullRequest?.sessionId
+  const proposeBranch = useCallback(
+    async (message: string) => {
+      const branch = useGitStore.getState().status?.branch
+      if (!branch) {
+        toast.error(t("commit.pullRequest.detached"))
+        return
+      }
+      try {
+        const result = await openBranchPullRequest({
+          repoPath: rootDir,
+          branch,
+          ...pullRequestTextOf(message),
+          surface: "commit-box",
+          ...(pullRequestSessionId ? { sessionId: pullRequestSessionId } : {}),
+        })
+        if (result.outcome === "refused") {
+          toast.error(t(`commit.pullRequest.refused.${result.reason}`, { branch }))
+          return
+        }
+        const { url, number } = result.pullRequest
+        toast.success(t("commit.pullRequest.opened", { number }), {
+          action: { label: t("commit.pullRequest.open"), onClick: () => void openExternal(url) },
+        })
+      } catch (error) {
+        toast.error(
+          t("commit.pullRequest.failed", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        )
+      }
+    },
+    [pullRequestSessionId, rootDir, t]
+  )
+
   const doCommit = useCallback(
-    async (afterOverride?: PostCommitAction, retryAfterIdentity = false) => {
+    async (afterOverride?: CommitFollowUp, retryAfterIdentity = false) => {
       if (!canCommit) return
       if (!retryAfterIdentity) history.record(draft)
       if (smartWillStage && !retryAfterIdentity) {
@@ -149,9 +201,15 @@ export function CommitBox({
         // already leaves local and remote synchronized.
         if (hasUpstream) await actions.sync()
         else await actions.push({ setUpstream: true })
+      } else if (after === "pull-request") {
+        const pushFailure = hasUpstream
+          ? await actions.push()
+          : await actions.push({ setUpstream: true })
+        if (!pushFailure) await proposeBranch(draft)
       }
     },
     [
+      proposeBranch,
       canCommit,
       actions,
       draft,
@@ -349,6 +407,16 @@ export function CommitBox({
               <RefreshCwIcon className="size-3.5" />
               {t("commit.commitAndSync")}
             </DropdownMenuItem>
+            {openPullRequest ? (
+              <DropdownMenuItem
+                disabled={!canCommit || amend || !can("git_push")}
+                onSelect={() => void doCommit("pull-request")}
+                data-testid="commit-and-pull-request"
+              >
+                <GitPullRequestIcon className="size-3.5" />
+                {t("commit.commitAndPullRequest")}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
               checked={amend}

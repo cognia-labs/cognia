@@ -127,6 +127,7 @@ export function UnifiedReviewSheet({
                 stagedCount={stagedCount}
                 committing={committing}
                 actions={actions}
+                openPullRequest={activeSessionId ? { sessionId: activeSessionId } : {}}
               />
             </section>
 

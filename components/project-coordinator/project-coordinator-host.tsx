@@ -28,7 +28,7 @@ import {
   resumeProjectThreads,
 } from "@/lib/project-coordinator/thread-runtime"
 import { watchProjectThreadTurns } from "@/lib/project-coordinator/thread-watcher"
-import { getProjectPrWatch } from "@/lib/project-coordinator/pr-watch"
+import { getThreadPrWatch } from "@/lib/project-coordinator/pr-watch"
 
 export const COORDINATOR_HOLDER_ID = "project-runtime"
 export const AUTO_RESOLVE_INTERVAL_MS = 60 * 60 * 1000
@@ -113,18 +113,22 @@ export function ProjectCoordinatorHost() {
     const watched = (threadsByCoordinator ?? EMPTY)
       .filter(([coordinatorId]) => !pausedCoordinators.has(coordinatorId))
       .flatMap(([, threads]) => threads)
-    void getProjectPrWatch()
+    void getThreadPrWatch()
       .sync(watched)
       .catch((error) => console.warn("project thread PR watch sync failed", error))
   }, [threadsByCoordinator, pausedCoordinators])
-  useEffect(
-    () => () => {
-      void getProjectPrWatch()
+  // Conversations outside a project whose pull request was open before a
+  // restart are watched again (ADR-0268 P2); they leave on merge or close.
+  useEffect(() => {
+    void getThreadPrWatch()
+      .restore()
+      .catch((error) => console.warn("thread PR watch restore failed", error))
+    return () => {
+      void getThreadPrWatch()
         .sync([])
         .catch(() => undefined)
-    },
-    []
-  )
+    }
+  }, [])
 
   useEffect(() => {
     const sweep = () => {

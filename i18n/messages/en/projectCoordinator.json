@@ -18,6 +18,17 @@
   },
   "pr": {
     "addressComments": "Address comments",
+    "card": {
+      "dismiss": "Dismiss",
+      "feedback": {
+        "ci": "CI is failing on this pull request",
+        "conflict": "This pull request conflicts with its base branch",
+        "review": "A reviewer left feedback on this pull request"
+      },
+      "handOff": "Send to the agent",
+      "title": "Pull request #{number}",
+      "titleUnnumbered": "Pull request"
+    },
     "create": "Create PR",
     "createFailed": "The pull request could not be opened: {error}",
     "created": "Pull request opened.",

@@ -28,6 +28,23 @@ jest.mock("./git-identity-dialog", () => ({
     ) : null,
 }))
 
+const mockToast = { success: jest.fn(), error: jest.fn() }
+jest.mock("sonner", () => ({
+  toast: {
+    success: (...args: unknown[]) => mockToast.success(...args),
+    error: (...args: unknown[]) => mockToast.error(...args),
+  },
+}))
+const mockOpenBranchPullRequest = jest.fn()
+jest.mock("@/lib/scm/pull-request", () => ({
+  ...jest.requireActual("@/lib/scm/pull-request"),
+  openBranchPullRequest: (...args: unknown[]) => mockOpenBranchPullRequest(...args),
+}))
+const mockOpenExternal = jest.fn()
+jest.mock("@/lib/tauri/opener", () => ({
+  openExternal: (url: string) => mockOpenExternal(url),
+}))
+
 function makeActions() {
   return {
     commit: jest.fn().mockResolvedValue(undefined),
@@ -398,6 +415,122 @@ describe("CommitBox", () => {
     await user.click(screen.getByTestId("commit-and-push"))
 
     expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+  })
+
+  describe("commit, push and open pull request", () => {
+    const opened = {
+      outcome: "opened",
+      pullRequest: {
+        number: 12,
+        url: "https://github.com/o/n/pull/12",
+        headSha: "h",
+        repository: "o/n",
+        branch: "feat/login",
+        baseBranch: "main",
+      },
+    }
+    const onBranch = (upstream: string | null) =>
+      act(() => {
+        useGitStore.setState({
+          status: { ...(statusWithUpstream(upstream) as object), branch: "feat/login" } as never,
+        })
+      })
+    const commitForPr = async (props: { sessionId?: string } = {}) => {
+      const user = userEvent.setup()
+      const actions = makeActions()
+      render(
+        <CommitBox
+          rootDir="/r"
+          stagedCount={1}
+          committing={false}
+          actions={actions}
+          openPullRequest={props}
+        />
+      )
+      fireEvent.change(screen.getByTestId("commit-message"), {
+        target: { value: "feat: add login\n\nAdds the form." },
+      })
+      await user.click(screen.getByTestId("commit-more"))
+      await user.click(screen.getByTestId("commit-and-pull-request"))
+      return actions
+    }
+
+    it("is offered only where the box is given a pull request target", async () => {
+      const user = userEvent.setup()
+      render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+      await user.click(screen.getByTestId("commit-more"))
+      expect(screen.queryByTestId("commit-and-pull-request")).not.toBeInTheDocument()
+    })
+
+    it("publishes the branch and opens its pull request for the conversation", async () => {
+      onBranch(null)
+      mockOpenBranchPullRequest.mockResolvedValue(opened)
+      const actions = await commitForPr({ sessionId: "s1" })
+
+      expect(actions.commit).toHaveBeenCalled()
+      expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+      expect(mockOpenBranchPullRequest).toHaveBeenCalledWith({
+        repoPath: "/r",
+        branch: "feat/login",
+        title: "feat: add login",
+        body: "Adds the form.",
+        surface: "commit-box",
+        sessionId: "s1",
+      })
+      expect(mockToast.success).toHaveBeenCalled()
+      const [, options] = mockToast.success.mock.calls[0] as [
+        string,
+        { action: { onClick: () => void } },
+      ]
+      options.action.onClick()
+      expect(mockOpenExternal).toHaveBeenCalledWith("https://github.com/o/n/pull/12")
+    })
+
+    it("pushes to an existing upstream and says why a pull request was refused", async () => {
+      onBranch("origin/feat/login")
+      mockOpenBranchPullRequest.mockResolvedValue({ outcome: "refused", reason: "no_credentials" })
+      const actions = await commitForPr()
+
+      expect(actions.push).toHaveBeenCalledWith()
+      expect(mockOpenBranchPullRequest).toHaveBeenCalledWith(
+        expect.not.objectContaining({ sessionId: expect.anything() })
+      )
+      expect(mockToast.error).toHaveBeenCalledWith(
+        "Connect a GitHub account, or sign in with the gh CLI, to open pull requests."
+      )
+    })
+
+    it("opens nothing when the push failed or no branch is checked out", async () => {
+      onBranch(null)
+      const user = userEvent.setup()
+      const actions = makeActions()
+      actions.push.mockResolvedValue({ kind: "pushFailed" })
+      render(
+        <CommitBox
+          rootDir="/r"
+          stagedCount={1}
+          committing={false}
+          actions={actions}
+          openPullRequest={{}}
+        />
+      )
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
+      await user.click(screen.getByTestId("commit-more"))
+      await user.click(screen.getByTestId("commit-and-pull-request"))
+      expect(mockOpenBranchPullRequest).not.toHaveBeenCalled()
+
+      act(() => {
+        useGitStore.setState({
+          status: { ...(statusWithUpstream("origin/x") as object), branch: null } as never,
+        })
+      })
+      actions.push.mockResolvedValue(undefined)
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: y" } })
+      await user.click(screen.getByTestId("commit-more"))
+      await user.click(screen.getByTestId("commit-and-pull-request"))
+      expect(mockOpenBranchPullRequest).not.toHaveBeenCalled()
+      expect(mockToast.error).toHaveBeenCalledWith("Check out a branch to open a pull request.")
+    })
   })
 
   it("does not chain a post-commit action by default", async () => {

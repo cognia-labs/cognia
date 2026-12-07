@@ -131,6 +131,8 @@ const SESSION_FIELDS = {
   agentTurnOwner: "local",
   projectRole: "local",
   projectThread: "local",
+  // The thread PR watch's pointer, kept current on the device that watches it.
+  pullRequest: "local",
   // An agent draft names this device's MCP servers, knowledge bases and
   // runtime (ADR-0220); a builder row without it is not listed as a draft.
   agentBuilder: "local",

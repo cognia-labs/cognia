@@ -92,6 +92,7 @@
     "autoGenerateAI": "Generate message with AI",
     "commit": "Commit",
     "commitAndPush": "Commit & Push",
+    "commitAndPullRequest": "Commit, Push & Open Pull Request",
     "commitAndSync": "Commit & Sync",
     "more": "More commit actions",
     "placeholder": "Describe what changed and why",
@@ -99,7 +100,19 @@
     "commitAll": "Commit all {count, plural, one {# file} other {# files}}",
     "commitCount": "Commit {count, plural, one {# file} other {# files}}",
     "messageLabel": "Commit message",
-    "shortcutHint": "to commit"
+    "shortcutHint": "to commit",
+    "pullRequest": {
+      "detached": "Check out a branch to open a pull request.",
+      "failed": "The pull request could not be opened: {error}",
+      "open": "Open",
+      "opened": "Pull request #{number} is open.",
+      "refused": {
+        "default_branch": "{branch} is the repository's main branch. Commit on another branch to propose it.",
+        "no_credentials": "Connect a GitHub account, or sign in with the gh CLI, to open pull requests.",
+        "no_repository": "This checkout does not push to a GitHub repository.",
+        "push_repository_mismatch": "This checkout pushes to a different repository than it fetches from, so no pull request was opened."
+      }
+    }
   },
   "commitDetail": {
     "backToChanges": "Back to changes",

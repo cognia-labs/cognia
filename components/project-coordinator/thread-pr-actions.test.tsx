@@ -13,6 +13,10 @@ jest.mock("sonner", () => ({
     error: (...a: unknown[]) => toastError(...a),
   },
 }))
+const mockSendChatMessage = jest.fn((_sessionId: string, _text: string) => true)
+jest.mock("@/hooks/chat/chat-send-bridge", () => ({
+  sendChatMessage: (sessionId: string, text: string) => mockSendChatMessage(sessionId, text),
+}))
 jest.mock("@/lib/project-coordinator/thread-runtime", () => ({
   sendToThread: jest.fn(async () => true),
 }))
@@ -33,21 +37,22 @@ const thread = (pr = true) =>
     createdAt: 1,
     updatedAt: 1,
     executionContext: { branch: "thread/x", worktreePath: "/wt/x" },
+    projectRole: "thread",
     projectThread: {
       coordinatorSessionId: "c",
       brief: "b",
       proposedBy: "user",
-      ...(pr
-        ? {
-            prRef: {
-              repo: "o/n",
-              branch: "thread/x",
-              number: 7,
-              url: "https://github.com/o/n/pull/7",
-            },
-          }
-        : {}),
     },
+    ...(pr
+      ? {
+          pullRequest: {
+            repo: "o/n",
+            branch: "thread/x",
+            number: 7,
+            url: "https://github.com/o/n/pull/7",
+          },
+        }
+      : {}),
   }) as unknown as ChatSession
 
 beforeEach(() => jest.clearAllMocks())
@@ -63,6 +68,26 @@ describe("ThreadPrActions", () => {
     await waitFor(() =>
       expect(sendToThread).toHaveBeenCalledWith("t1", expect.stringContaining("CI failed"))
     )
+  })
+
+  it("sends a conversation outside a project the instruction as the person's message", async () => {
+    render(
+      <ThreadPrActions
+        thread={{ ...thread(), projectRole: undefined, projectThread: undefined }}
+        pr="ci_failed"
+      />
+    )
+    fireEvent.click(screen.getByTestId("thread-pr-fix-ci-t1"))
+    await waitFor(() =>
+      expect(mockSendChatMessage).toHaveBeenCalledWith("t1", expect.stringContaining("CI failed"))
+    )
+    expect(sendToThread).not.toHaveBeenCalled()
+  })
+
+  it("leaves the instructions out when the caller offers the watch's own feedback", () => {
+    render(<ThreadPrActions thread={thread()} pr="ci_failed" hideInstructions />)
+    expect(screen.queryByTestId("thread-pr-fix-ci-t1")).not.toBeInTheDocument()
+    expect(screen.getByTestId("thread-pr-review-t1")).toBeInTheDocument()
   })
 
   it("reports when the thread cannot take the instruction", async () => {

@@ -81,8 +81,8 @@ export function buildCoordinatorContextSection(
       const branch = thread.executionContext?.branch
         ? ` · branch ${thread.executionContext.branch}`
         : ""
-      const pr = thread.projectThread?.prRef?.url
-        ? ` · PR ${thread.projectThread.prRef.url}${prStatus ? ` (${prStatus})` : ""}`
+      const pr = thread.pullRequest?.url
+        ? ` · PR ${thread.pullRequest.url}${prStatus ? ` (${prStatus})` : ""}`
         : ""
       const result = thread.attachedChild?.result?.summary
       return [

@@ -2506,10 +2506,18 @@ export type ProjectSessionRole = "coordinator" | "thread"
  */
 export type ProjectThreadDeclaredState = "ready-for-review" | "landing" | "blocked"
 
-export interface ProjectThreadPrRef {
-  /** `owner/name` on github.com. */
+/**
+ * The pull request a conversation's branch is published as (ADR-0204,
+ * ADR-0268 P2). Set when the conversation opens one (the source-control
+ * commit box, a project thread's Create PR) and kept current by the thread PR
+ * watch, which reads CI and review state for it.
+ */
+export interface ThreadPullRequestRef {
+  /** `owner/name`. */
   repo: string
   branch: string
+  /** The repository's GitHub deployment (ADR-0176); github.com when absent. */
+  hostId?: string
   number?: number
   url?: string
 }
@@ -2530,7 +2538,6 @@ export interface ProjectThreadState {
   /** Last time this thread's result was delivered to the coordinator. */
   lastReportAt?: number
   declaredState?: ProjectThreadDeclaredState
-  prRef?: ProjectThreadPrRef
 }
 
 /** Durable parent-owned lifecycle for a Codex-style attached child chat. */
@@ -2918,6 +2925,8 @@ export interface ChatSession {
    * `lib/agent/session-runtime-choice.ts`.
    */
   engineMode?: import("./agent-modes").EngineMode
+  /** The pull request the conversation's branch is published as; kept on this device. */
+  pullRequest?: ThreadPullRequestRef
   /** Original Host identities captured before delivery admission; no transport credentials. */
   deliverySourceHosts?: Array<{
     kind: "local" | "remote"

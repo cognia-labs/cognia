@@ -9,7 +9,10 @@ import {
   branchOfRef,
   changesetBranch,
   mergeChangesetPullRequest,
+  openBranchPullRequest,
   publishChangesetPullRequest,
+  pullRequestTextOf,
+  type BranchPullRequestDeps,
   type ChangesetPullRequestDeps,
 } from "./pull-request"
 import type {
@@ -786,5 +789,127 @@ describe("approveChangesetFromAcceptance (ADR-0264 §6)", () => {
         deps(moved.host, null, { listDecisions: jest.fn(async () => [acceptance()]) })
       )
     ).toEqual({ outcome: "refused", reason: "stale_head", state: "ready" })
+  })
+})
+
+describe("openBranchPullRequest", () => {
+  const repository = {
+    remote: "origin",
+    fullName: "acme/repo",
+    host: GITHUB_DOT_COM,
+    defaultBranch: "main",
+  }
+  const branchRow = (number = 9) => ({
+    number,
+    html_url: `https://github.com/acme/repo/pull/${number}`,
+    head: { sha: "h1", ref: "feat/login", repo: { full_name: "acme/repo" } },
+    base: { ref: "main" },
+  })
+  function branchDeps(
+    client: ReturnType<typeof octokit> | null,
+    over: Partial<BranchPullRequestDeps> = {}
+  ) {
+    const recordHumanWrite = jest.fn(async () => undefined)
+    const recordOnSession = jest.fn(async () => undefined)
+    const deps: Partial<BranchPullRequestDeps> = {
+      resolveRepository: async () => repository,
+      octokitFor: async () => client as unknown as OctokitLike | null,
+      recordHumanWrite,
+      recordOnSession,
+      ...over,
+    }
+    return { deps, recordHumanWrite, recordOnSession }
+  }
+  const input = {
+    repoPath: "/repo",
+    branch: "feat/login",
+    title: "Add login",
+    body: "Adds the form.",
+    sessionId: "s1",
+    surface: "commit-box",
+  }
+
+  it("opens the pull request into the trunk and points the conversation at it", async () => {
+    const client = octokit({
+      [LIST]: [{ status: 200, data: [] }],
+      [CREATE]: [{ status: 201, data: branchRow() }],
+    })
+    const { deps, recordHumanWrite, recordOnSession } = branchDeps(client)
+    await expect(openBranchPullRequest(input, deps)).resolves.toEqual({
+      outcome: "opened",
+      pullRequest: {
+        number: 9,
+        url: "https://github.com/acme/repo/pull/9",
+        headSha: "h1",
+        repository: "acme/repo",
+        branch: "feat/login",
+        baseBranch: "main",
+      },
+    })
+    expect(client.request).toHaveBeenCalledWith(
+      CREATE,
+      expect.objectContaining({
+        head: "feat/login",
+        base: "main",
+        title: "Add login",
+        body: "Adds the form.",
+      })
+    )
+    expect(recordHumanWrite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "github.openPr",
+        surface: "commit-box",
+        sessionId: "s1",
+      })
+    )
+    expect(recordOnSession).toHaveBeenCalledWith("s1", {
+      repo: "acme/repo",
+      branch: "feat/login",
+      number: 9,
+      url: "https://github.com/acme/repo/pull/9",
+    })
+  })
+
+  it("returns the open pull request a retry finds instead of opening another", async () => {
+    const client = octokit({ [LIST]: [{ status: 200, data: [branchRow(4)] }] })
+    const { deps } = branchDeps(client)
+    const { sessionId: _none, ...withoutSession } = input
+    const result = await openBranchPullRequest(withoutSession, deps)
+    expect(result).toMatchObject({ outcome: "opened", pullRequest: { number: 4 } })
+    expect(client.request).not.toHaveBeenCalledWith(CREATE, expect.anything())
+  })
+
+  it("refuses the trunk, a checkout without GitHub, a push mismatch and missing credentials", async () => {
+    const client = octokit({})
+    await expect(
+      openBranchPullRequest({ ...input, branch: "main" }, branchDeps(client).deps)
+    ).resolves.toEqual({ outcome: "refused", reason: "default_branch" })
+    await expect(
+      openBranchPullRequest(input, branchDeps(client, { resolveRepository: async () => null }).deps)
+    ).resolves.toEqual({ outcome: "refused", reason: "no_repository" })
+    await expect(
+      openBranchPullRequest(
+        input,
+        branchDeps(client, {
+          resolveRepository: async () => ({ ...repository, pushMismatch: true }),
+        }).deps
+      )
+    ).resolves.toEqual({ outcome: "refused", reason: "push_repository_mismatch" })
+    const noAuth = branchDeps(null)
+    await expect(openBranchPullRequest(input, noAuth.deps)).resolves.toEqual({
+      outcome: "refused",
+      reason: "no_credentials",
+    })
+    expect(noAuth.recordHumanWrite).not.toHaveBeenCalled()
+  })
+})
+
+describe("pullRequestTextOf", () => {
+  it("takes the subject as the title and the rest as the body", () => {
+    expect(pullRequestTextOf("feat: add login\n\nAdds the form.\n")).toEqual({
+      title: "feat: add login",
+      body: "Adds the form.",
+    })
+    expect(pullRequestTextOf("  fix typo  ")).toEqual({ title: "fix typo", body: "" })
   })
 })
