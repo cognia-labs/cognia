@@ -16,7 +16,6 @@ import { documentContentHash } from "@cognia/document/document-structure"
 import { parseIdentityKey } from "@cognia/document/parse-identity"
 import type { KnowledgeFile } from "@/types"
 import type { ChunkingStrategy } from "@cognia/provider-embedding/chunking"
-import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
 import { ingestStoreOf, type RetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
@@ -152,6 +151,7 @@ export async function ingestKnowledgeFile(
     file.structure.textLength === content.length
       ? file.structure
       : undefined
+  const { prepareChunks } = await import("@/lib/retrieval/ingest/chunk")
   const prepared = prepareChunks({
     redactedText,
     originalText: content,

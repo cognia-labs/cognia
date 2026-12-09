@@ -58,7 +58,7 @@ import {
   parseWechatExport,
 } from "@/lib/retrieval/ingest/importers/chat-export/wechat"
 import { parseGitRepo } from "@/lib/retrieval/ingest/importers/code-repo/git-repo"
-import { BINARY_TWIN_FORMATS, detectSourceFormat } from "@/lib/twin/ingest"
+import { BINARY_TWIN_FORMATS, detectSourceFormat } from "@/lib/retrieval/ingest/dispatch"
 import { fetchUrlAsRawSource } from "@/lib/twin/ingest/url-fetcher"
 import { throwIfRequestAborted } from "@/lib/network/request-abort"
 import {
@@ -69,7 +69,7 @@ import {
 } from "@/lib/twin/ingest/lark-doc-fetcher"
 import { parseLarkDocUrl } from "@cognia/feishu-protocol"
 import { safeHostname } from "@/lib/web/reader/types"
-import type { RawSource } from "@/lib/twin/ingest"
+import type { RawSource } from "@/lib/retrieval/ingest/parse"
 import type { TwinSourceFormat, TwinSourceKind } from "@/types/twin"
 
 // ---------------------------------------------------------------------------

@@ -115,31 +115,16 @@ import {
   settlePendingAccountWrites,
 } from "@/lib/accounts/pending-write-flush"
 import {
-  activateArtifactAccountStorage,
-  clearArtifactAccountStorage,
-  purgeArtifactAccountStorage,
-} from "@/stores/artifact/artifact-store"
-import {
-  activateAgentTeamAccountStorage,
-  clearAgentTeamAccountStorage,
-  purgeAgentTeamAccountStorage,
-} from "@/stores/squads/agent-team-store/store"
-import {
-  activateProjectEditorAccountStorage,
-  clearProjectEditorAccountStorage,
-  purgeProjectEditorAccountStorage,
-} from "@/stores/editor/project-editor-session-store"
+  activateAccountStorageLifecycle,
+  activateAccountStorageLifecycles,
+  clearAccountStorageLifecycles,
+  purgeAccountStorageLifecycles,
+} from "@/lib/accounts/account-storage-registry"
 import { bumpPerformanceSecurityGeneration } from "@/lib/perf/security-generation"
-import {
-  activatePluginAccountStorage,
-  clearPluginAccountStorage,
-  purgePluginAccountStorage,
-} from "@/stores/plugin-runtime/plugin-store"
 import {
   activatePluginRuntimeAccount,
   clearPluginRuntimeAccount,
 } from "@/lib/plugin/security/account-runtime-gate"
-import { resetNotificationStoreForAccountChange } from "@/stores/notifications/notification-store"
 import type { ProfileCloudIdentityCleanup } from "@/lib/identity/forget-profile-identity"
 import {
   deleteDatabaseAndProviderSecrets,
@@ -2261,7 +2246,7 @@ export async function unlockAccountForHost(
   } finally {
     contentKey.fill(0)
   }
-  activatePluginAccountStorage(localAccountId)
+  activateAccountStorageLifecycle("plugin-store", localAccountId)
   activatePluginRuntimeAccount(localAccountId)
   activateAccountDatabase(localAccountId)
   setActiveRuntimeTargetContext(localAccountId, "local-host")
@@ -2369,40 +2354,17 @@ async function migrateLocalAccountContentDatabase(localAccountId: string): Promi
 }
 
 async function purgeLocalStorageForAccount(localAccountId: string): Promise<void> {
-  purgeArtifactAccountStorage(localAccountId)
-  purgeAgentTeamAccountStorage(localAccountId)
-  purgeProjectEditorAccountStorage(localAccountId)
-  purgePluginAccountStorage(localAccountId)
-  if (typeof window === "undefined") return
-  const prefixes = [
-    `cognia-account-${localAccountId}:`,
-    `cognia-artifacts:${localAccountId}:`,
-    `cognia-agent-teams:${localAccountId}:`,
-    `cognia-project-editor-sessions:${localAccountId}:`,
-  ]
-  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
-    const key = window.localStorage.key(index)
-    if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
-      window.localStorage.removeItem(key)
-    }
-  }
+  purgeAccountStorageLifecycles(localAccountId)
 }
 
 async function activateBrowserAccountLocalState(localAccountId: string): Promise<void> {
-  activateArtifactAccountStorage(localAccountId)
-  activateAgentTeamAccountStorage(localAccountId)
-  activateProjectEditorAccountStorage(localAccountId)
-  activatePluginAccountStorage(localAccountId)
+  activateAccountStorageLifecycles(localAccountId)
   activatePluginRuntimeAccount(localAccountId)
 }
 
 function clearBrowserAccountLocalState(): void {
   clearPluginRuntimeAccount()
-  clearPluginAccountStorage()
-  clearArtifactAccountStorage()
-  clearAgentTeamAccountStorage()
-  clearProjectEditorAccountStorage()
-  resetNotificationStoreForAccountChange()
+  clearAccountStorageLifecycles()
 }
 
 function toError(error: unknown): Error {

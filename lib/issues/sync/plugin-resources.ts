@@ -6,7 +6,7 @@ import {
   assertPortableIssueSyncConfig,
   canonicalIssueSyncConfig,
 } from "@cognia/plugin-contract/lib/issues/sync/resources"
-import { validatePluginConfig } from "@cognia/plugin-contract/lib/plugin/core/validation"
+import { validatePluginConfig } from "@cognia/plugin-contract/lib/plugin/core/basic-validation"
 
 type PluginResource = Extract<IssueProjectResource, { kind: "plugin" }>
 

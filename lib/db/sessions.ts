@@ -39,8 +39,12 @@ import {
 import { markSessionRemoved } from "@/lib/chat/search/indexer"
 import { revokeClaimsForDeletedSession } from "@/lib/memory/lifecycle/claim-deletion-closure"
 import { publishTranscriptRevision } from "@/lib/chat/transcript/revision-events"
-import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
-import { assertSessionWritable, type SessionWriteOperation } from "@/lib/chat/session-write-guard"
+import { runSessionReleaseHooks } from "./session-release-hooks"
+import {
+  assertSessionWorkspaceLeaseFree,
+  assertSessionWritable,
+  type SessionWriteOperation,
+} from "@/lib/chat/session-write-guard"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { surfaceBindingKey } from "@/lib/context-workbench/resource-session"
@@ -498,9 +502,15 @@ export async function updateSession(
   await withDbReopenRetry(async () => {
     const db = getDb()
     let previous: ChatSession | undefined
-    await db.transaction("rw", db.sessions, async () => {
+    const canReadProjects = Boolean(
+      db.projects &&
+      (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes("projects"))
+    )
+    const tables = canReadProjects ? [db.sessions, db.projects] : [db.sessions]
+    await db.transaction("rw", tables, async () => {
       previous = await db.sessions.get(id)
-      assertSessionWritable(previous, "metadata")
+      if (canReadProjects) await assertSessionWorkspaceLeaseFree(previous, "metadata", db)
+      else assertSessionWritable(previous, "metadata")
       await db.sessions.update(id, { ...patch, updatedAt: Date.now() })
     })
     if (previous)
@@ -1192,7 +1202,7 @@ async function releaseSandboxSessionWithRetry(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       scope?.assertActive()
-      await sandboxSessionRuntime.releaseSession(sessionId)
+      await runSessionReleaseHooks(sessionId)
       return
     } catch (error) {
       lastError = error

@@ -21,13 +21,8 @@ import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
-import {
-  deleteWorkflowWithPublication,
-  replaceWorkflowWithPublication,
-  updateWorkflowWithPublication,
-  type WorkflowMutationResult,
-} from "@/lib/workflow/publish/publication-lifecycle"
-export { WorkflowSaveConflictError } from "@/lib/workflow/publish/publication-lifecycle"
+import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
+export { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
 import {
   isRunFilterActive,
@@ -207,6 +202,8 @@ export async function updateWorkflow(
   patch: WorkflowPatch,
   options: WorkflowProjectionOptions = {}
 ): Promise<WorkflowRow | undefined> {
+  const { updateWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
   const result = await updateWorkflowWithPublication(id, patch, nowMs())
   if (!result) return undefined
   const triggerRegistration = await projectPersistedWorkflowTriggers(result.workflow)
@@ -223,6 +220,8 @@ export async function replaceWorkflow(
   workflow: VisualWorkflow,
   options?: { expectedUpdatedAt?: number }
 ): Promise<WorkflowMutationResult & { triggerRegistration: WorkflowTriggerProjectionResult }> {
+  const { replaceWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
   const result = await replaceWorkflowWithPublication(workflow, nowMs(), {
     expectedUpdatedAt: options?.expectedUpdatedAt,
     monotonic: true,
@@ -279,6 +278,8 @@ export async function deleteWorkflow(id: string): Promise<void> {
   if (existing?.isBuiltIn) {
     throw new Error("Built-in workflows cannot be deleted. Duplicate first.")
   }
+  const { deleteWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
   await deleteWorkflowWithPublication(id)
   // The delete is committed: an unregister failure must not skip the
   // tombstone and cleanup below. It is recorded per trigger in the

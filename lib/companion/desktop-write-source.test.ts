@@ -156,12 +156,14 @@ jest.mock("@/lib/workflow/remote/host-commands", () => ({
 // Stub twin ingest — the real one creates a TwinJob row via Dexie. We
 // could use the real impl with fake-indexeddb, but stubbing keeps the
 // test focused on the dispatch contract.
-jest.mock("@/lib/twin/ingest", () => ({
+jest.mock("@/lib/twin/ingest/source-registration", () => ({
   registerTwinSource: jest.fn(async (draft: { twinId: string }) => ({
     source: { id: "src_test_001", twinId: draft.twinId },
     created: true,
     revived: false,
   })),
+}))
+jest.mock("@/lib/twin/ingest/enqueue", () => ({
   enqueueIngestJob: jest.fn(async (draft: { twinId: string }) => ({
     id: "twj_test_001",
     twinId: draft.twinId,
@@ -391,7 +393,7 @@ import {
   startWorkflowPreviewRun,
   triggerPublishedWorkflowRun,
 } from "@/lib/workflow/remote/host-commands"
-import { enqueueIngestJob } from "@/lib/twin/ingest"
+import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 
 beforeEach(async () => {

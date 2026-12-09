@@ -1,3 +1,4 @@
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 // Notification store (ADR-0042) — the reactive in-memory mirror of the Dexie
 // `notifications` table that drives the bell badge + center panel. Not
 // persisted (Dexie is the source of truth); `hydrate()` loads the active feed
@@ -308,3 +309,8 @@ if (typeof onActiveDatabaseChange === "function") {
 }
 
 export default useNotificationStore
+
+registerAccountStorageLifecycle({
+  id: "notification-store",
+  clear: resetNotificationStoreForAccountChange,
+})

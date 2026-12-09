@@ -9,7 +9,7 @@
  */
 
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
-import { isValidPluginId, isValidPluginVersion } from "@/lib/plugin/core/validation"
+import { isValidPluginId, isValidPluginVersion } from "@/lib/plugin/core/basic-validation"
 import { PackageFormatError, safeArchivePath } from "@/lib/packaging/archive-path"
 import { PACKAGE_ID, SEMVER } from "@/lib/templates/package-manifest"
 import {

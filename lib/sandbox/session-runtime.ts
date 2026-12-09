@@ -1,6 +1,7 @@
 import Dexie from "dexie"
 import { cachedPersonalDispatchFence } from "@/lib/execution/personal-operation"
 import { getDb } from "@/lib/db/schema"
+import { registerSessionReleaseHook } from "@/lib/db/session-release-hooks"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { SandboxAttestationV1, SandboxResourcePolicy } from "@cognia/agent-config-types"
 import {
@@ -1479,6 +1480,8 @@ export const sandboxSessionRuntime = new SandboxSessionRuntime({
   makeRef: makeRuntimeRef,
   recordAudit: recordSandboxAudit,
 })
+
+registerSessionReleaseHook((sessionId) => sandboxSessionRuntime.releaseSession(sessionId))
 
 /**
  * Follow a working directory rewritten after `resolveSendOptions` bound the

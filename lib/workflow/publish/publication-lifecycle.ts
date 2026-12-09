@@ -1,3 +1,5 @@
+import { WorkflowSaveConflictError } from "./save-conflict-error"
+export { WorkflowSaveConflictError } from "./save-conflict-error"
 import type { Skill } from "@cognia/agent-config-types"
 
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
@@ -616,22 +618,6 @@ export async function rollbackWorkflowLifecycle(
 export interface WorkflowMutationResult {
   workflow: VisualWorkflow
   publicationInvalidated: boolean
-}
-
-export class WorkflowSaveConflictError extends Error {
-  readonly code = "workflow_save_conflict"
-
-  constructor(
-    readonly workflowId: string,
-    readonly expectedUpdatedAt: number,
-    readonly actualUpdatedAt: number,
-    readonly currentWorkflow: VisualWorkflow
-  ) {
-    super(
-      `Workflow ${workflowId} was modified elsewhere since it was loaded (expected revision ${expectedUpdatedAt}, current is ${actualUpdatedAt}).`
-    )
-    this.name = "WorkflowSaveConflictError"
-  }
 }
 
 export interface WorkflowMutationOptions {

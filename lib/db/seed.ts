@@ -17,7 +17,6 @@ import {
   seedBuiltInWorkflowTemplates,
 } from "@/lib/workflow/definition/seed"
 import { BUILTIN_GOAL_TEMPLATES, seedGoalTemplates } from "@/lib/goal/seed-templates"
-import { reconcileWorkflowPublications } from "@/lib/workflow/publish/publication-lifecycle"
 import { getBuiltinCharacterPack } from "./builtin-character-pack"
 import { seedBuiltInCharacters } from "./characters"
 import { seedBuiltInPresets } from "./prompt-presets"
@@ -133,6 +132,8 @@ export async function seedBuiltIns(options: SeedBuiltInsOptions = {}): Promise<v
     seedGoalTemplates(),
   ])
   await seedBuiltInTeams()
+  const { reconcileWorkflowPublications } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
   await reconcileWorkflowPublications()
 
   try {

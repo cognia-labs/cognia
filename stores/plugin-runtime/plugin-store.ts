@@ -1,3 +1,4 @@
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 /**
  * Plugin Store - Zustand store for managing plugin state
  */
@@ -27,7 +28,6 @@ import type {
   PluginReview,
 } from "@/types/plugin"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
-import { validatePluginManifest } from "@/lib/plugin/core/validation"
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
 import { buildExtensionDescriptor } from "@/lib/plugin/core/descriptor"
 import { grantPluginPermission } from "@/lib/plugin/core/transport"
@@ -1145,10 +1145,15 @@ export const usePluginStore = create<PluginState>()(
           })
 
           const governanceMode = resolvePluginPointGovernanceMode()
-          const validResults = results.filter((r) => {
-            const validation = validatePluginManifest(r.manifest, { governanceMode })
-            return validation.valid
-          })
+          const validResults =
+            results.length === 0
+              ? []
+              : await import("@/lib/plugin/core/validation").then(({ validatePluginManifest }) =>
+                  results.filter((r) => {
+                    const validation = validatePluginManifest(r.manifest, { governanceMode })
+                    return validation.valid
+                  })
+                )
 
           set((state) => {
             const nextPlugins = { ...state.plugins }
@@ -1449,3 +1454,10 @@ export const selectAllPluginModes = (state: PluginState) =>
   Object.values(state.plugins)
     .filter((p) => p.status === "enabled")
     .flatMap((p) => p.modes || [])
+
+registerAccountStorageLifecycle({
+  id: "plugin-store",
+  activate: activatePluginAccountStorage,
+  clear: clearPluginAccountStorage,
+  purge: purgePluginAccountStorage,
+})

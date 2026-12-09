@@ -230,8 +230,8 @@ jest.mock("@/lib/chat/search/indexer", () => ({
 }))
 
 const releaseSandboxSessionMock = jest.fn(async (_id: string) => undefined)
-jest.mock("@/lib/sandbox/session-runtime", () => ({
-  sandboxSessionRuntime: { releaseSession: (id: string) => releaseSandboxSessionMock(id) },
+jest.mock("./session-release-hooks", () => ({
+  runSessionReleaseHooks: (id: string) => releaseSandboxSessionMock(id),
 }))
 
 // These tests need isolated rows, not a fresh auto-increment counter or account

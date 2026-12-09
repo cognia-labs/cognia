@@ -30,7 +30,6 @@
 import Dexie from "dexie"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
-import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
 import {
   isWorkflowTriggerPaused,
   setWorkflowTriggerPaused,
@@ -262,14 +261,16 @@ export function createWorkflowSource(
       setWorkflowTriggerPaused(workflowId, triggerId, paused))
   const run =
     deps.run ??
-    (async ({ workflowId, triggerId }) =>
-      executeDeployedWorkflow({
+    (async ({ workflowId, triggerId }) => {
+      const { executeDeployedWorkflow } = await import("@/lib/workflow/runtime/execution-authority")
+      return executeDeployedWorkflow({
         workflowId,
         entrypoint: "desktop",
         caller: "scheduler:run-now",
         triggerKind: "trigger.manual",
         payload: { triggerId },
-      }))
+      })
+    })
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.

@@ -1,3 +1,4 @@
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistLocalStorage } from "@/stores/persist-storage"
@@ -85,3 +86,10 @@ export function purgeProjectEditorAccountStorage(accountId: string): void {
   if (typeof window === "undefined") return
   window.localStorage.removeItem(accountStorageKey(accountId))
 }
+
+registerAccountStorageLifecycle({
+  id: "project-editor-session-store",
+  activate: activateProjectEditorAccountStorage,
+  clear: clearProjectEditorAccountStorage,
+  purge: purgeProjectEditorAccountStorage,
+})

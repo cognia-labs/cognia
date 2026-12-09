@@ -11,6 +11,8 @@
 
 "use client"
 
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
+
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
@@ -2950,3 +2952,10 @@ function readArtifactPersistedState(storageKey: string): Partial<ArtifactState> 
 }
 
 export default useArtifactStore
+
+registerAccountStorageLifecycle({
+  id: "artifact-store",
+  activate: activateArtifactAccountStorage,
+  clear: clearArtifactAccountStorage,
+  purge: purgeArtifactAccountStorage,
+})

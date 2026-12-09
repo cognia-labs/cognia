@@ -1,3 +1,4 @@
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistLocalStorage } from "@/stores/persist-storage"
@@ -113,3 +114,10 @@ function readAgentTeamPersistedState(storageKey: string): Partial<AgentTeamState
 }
 
 export default useAgentTeamStore
+
+registerAccountStorageLifecycle({
+  id: "agent-team-store",
+  activate: activateAgentTeamAccountStorage,
+  clear: clearAgentTeamAccountStorage,
+  purge: purgeAgentTeamAccountStorage,
+})

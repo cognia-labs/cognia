@@ -1,0 +1,81 @@
+/**
+ * Process-local lifecycle registry for per-account browser storage stores.
+ *
+ * Breaks the static fan-out hub where `stores/account/account-store.ts`
+ * eagerly imported every domain store (plugin, artifact, agent-team,
+ * project-editor, notifications), pulling their full dependency graphs into
+ * `app-frame` and every module that reads account state.
+ *
+ * Domain stores register themselves when loaded. If an account is already
+ * unlocked at registration time, `activate` runs immediately so lazy-loaded
+ * stores hydrate the active account without missing earlier transitions.
+ * `purgeAccountStorageLifecycles` also sweeps known per-account localStorage
+ * key prefixes directly so deleting an account cleans up even unloaded stores.
+ */
+
+export interface AccountStorageLifecycle {
+  id: string
+  activate?: (localAccountId: string) => void
+  clear?: () => void
+  purge?: (localAccountId: string) => void
+}
+
+const lifecycles = new Map<string, AccountStorageLifecycle>()
+let activeAccountId: string | null = null
+
+export function registerAccountStorageLifecycle(lifecycle: AccountStorageLifecycle): () => void {
+  lifecycles.set(lifecycle.id, lifecycle)
+  if (activeAccountId !== null) {
+    lifecycle.activate?.(activeAccountId)
+  }
+  return () => {
+    if (lifecycles.get(lifecycle.id) === lifecycle) {
+      lifecycles.delete(lifecycle.id)
+    }
+  }
+}
+
+export function activateAccountStorageLifecycles(localAccountId: string): void {
+  activeAccountId = localAccountId
+  for (const lifecycle of lifecycles.values()) {
+    lifecycle.activate?.(localAccountId)
+  }
+}
+
+export function activateAccountStorageLifecycle(id: string, localAccountId: string): void {
+  activeAccountId = localAccountId
+  lifecycles.get(id)?.activate?.(localAccountId)
+}
+
+export function clearAccountStorageLifecycles(): void {
+  activeAccountId = null
+  for (const lifecycle of lifecycles.values()) {
+    lifecycle.clear?.()
+  }
+}
+
+export function purgeAccountStorageLifecycles(localAccountId: string): void {
+  for (const lifecycle of lifecycles.values()) {
+    lifecycle.purge?.(localAccountId)
+  }
+  if (typeof window === "undefined") return
+  const prefixes = [
+    `cognia-account-${localAccountId}:`,
+    `cognia-artifacts:${localAccountId}:`,
+    `cognia-agent-teams:${localAccountId}:`,
+    `cognia-project-editor-sessions:${localAccountId}:`,
+    `cognia:plugin:account-storage:${encodeURIComponent(localAccountId)}:`,
+  ]
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index)
+    if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
+      window.localStorage.removeItem(key)
+    }
+  }
+}
+
+/** Test-only — reset active account tracking (preserves or clears registrations). */
+export function __resetAccountStorageRegistryForTesting(clearRegistrations = false): void {
+  activeAccountId = null
+  if (clearRegistrations) lifecycles.clear()
+}

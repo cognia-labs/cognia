@@ -8,9 +8,6 @@
  *     (tests, CLI tools).
  */
 
-import { createTwinJob, type TwinJobDraft } from "@/lib/db/twin-jobs"
-import type { TwinJob } from "@/types/twin"
-
 export type { RawSource, ParsedSource } from "@/lib/retrieval/ingest/parse"
 export type { PersistInput, PersistResult } from "./persist"
 export type { EmbeddingConfig, EmbeddingResult } from "@/lib/retrieval/ingest/embed"
@@ -34,11 +31,4 @@ export { runIngestJob } from "./job-runner"
 export { parseSource } from "@/lib/retrieval/ingest/parse"
 export { registerTwinSource, type RegisterTwinSourceResult } from "./source-registration"
 
-/**
- * Queue an ingest job for the worker to pick up. Returns the freshly-
- * created `TwinJob` row so the caller can subscribe to its progress.
- * The `kind` field is set to `"ingest"` automatically.
- */
-export async function enqueueIngestJob(draft: Omit<TwinJobDraft, "kind">): Promise<TwinJob> {
-  return createTwinJob({ ...draft, kind: "ingest" })
-}
+export { enqueueIngestJob } from "./enqueue"

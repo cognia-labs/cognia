@@ -5,7 +5,7 @@ import { capabilitiesForPlatform, type CapabilityId } from "@/lib/platform/capab
 import { evaluatePluginCompatibility } from "@/lib/plugin/core/compatibility"
 import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
-import { validatePluginManifest } from "@/lib/plugin/core/validation"
+import type { validatePluginManifest as ValidatePluginManifestFn } from "@/lib/plugin/core/validation"
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { preflightCapabilities } from "@/lib/workflow/runtime/capability-preflight"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
@@ -42,7 +42,10 @@ interface PluginReference {
   toolName?: string
 }
 
-function asManifest(row: PluginRow): PluginManifest {
+function asManifest(
+  row: PluginRow,
+  validatePluginManifest: typeof ValidatePluginManifestFn
+): PluginManifest {
   const validation = validatePluginManifest(row.manifest, { governanceMode: "block" })
   if (!validation.valid) {
     throw new WorkflowPluginPreflightError(
@@ -206,6 +209,7 @@ export async function assertWorkflowPluginPublicationPreflight(
     return {}
   }
 
+  const { validatePluginManifest } = await import("@/lib/plugin/core/validation")
   for (const pluginId of closure) {
     const row = byId.get(pluginId)
     if (!row) {
@@ -215,7 +219,7 @@ export async function assertWorkflowPluginPublicationPreflight(
         pluginId
       )
     }
-    manifests.set(pluginId, asManifest(row))
+    manifests.set(pluginId, asManifest(row, validatePluginManifest))
   }
 
   const selectedRows = [...closure].map((pluginId) => byId.get(pluginId)!)
