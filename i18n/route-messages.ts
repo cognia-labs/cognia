@@ -31,7 +31,16 @@ import { startupMessages } from "./messages"
  */
 
 export type RouteMessageScope =
-  "publicStatus" | "logtoCallback" | "pluginAuthCallback" | "publicShare"
+  | "publicStatus"
+  | "logtoCallback"
+  | "pluginAuthCallback"
+  | "publicShare"
+  | "overlayRegionPicker"
+  | "overlaySelectionToolbar"
+  | "overlayPet"
+  | "overlayIsland"
+  | "overlayTrayPanel"
+  | "overlayRecorder"
 
 type Loader = () => Promise<AbstractIntlMessages>
 
@@ -83,6 +92,98 @@ const SCOPE_LOADERS: Record<RouteMessageScope, Record<Locale, Loader>> = {
     en: () => import("./messages/en/share.json").then((m) => ({ share: m.default })),
     "zh-CN": () => import("./messages/zh-CN/share.json").then((m) => ({ share: m.default })),
   },
+  // Secondary Tauri overlay windows: keep lightweight WebViews off the 3.6 MB
+  // full message catalog by loading only the namespaces each overlay reads.
+  overlayRegionPicker: {
+    en: () => import("./messages/en/regionPicker.json").then((m) => ({ regionPicker: m.default })),
+    "zh-CN": () =>
+      import("./messages/zh-CN/regionPicker.json").then((m) => ({ regionPicker: m.default })),
+  },
+  overlaySelectionToolbar: {
+    en: () =>
+      Promise.all([
+        import("./messages/en/selectionToolbar.json"),
+        import("./messages/en/plugins/consent.json"),
+      ]).then(([selectionToolbar, consent]) => ({
+        selectionToolbar: selectionToolbar.default,
+        plugins: { consent: consent.default },
+      })),
+    "zh-CN": () =>
+      Promise.all([
+        import("./messages/zh-CN/selectionToolbar.json"),
+        import("./messages/zh-CN/plugins/consent.json"),
+      ]).then(([selectionToolbar, consent]) => ({
+        selectionToolbar: selectionToolbar.default,
+        plugins: { consent: consent.default },
+      })),
+  },
+  overlayPet: {
+    en: () =>
+      import("./messages/en/pet.json").then(
+        (m) => ({ pet: m.default }) as unknown as AbstractIntlMessages
+      ),
+    "zh-CN": () =>
+      import("./messages/zh-CN/pet.json").then(
+        (m) => ({ pet: m.default }) as unknown as AbstractIntlMessages
+      ),
+  },
+  overlayIsland: {
+    en: () =>
+      Promise.all([import("./messages/en/chat.json"), import("./messages/en/fleet.json")]).then(
+        ([chat, fleet]) =>
+          ({ chat: chat.default, fleet: fleet.default }) as unknown as AbstractIntlMessages
+      ),
+    "zh-CN": () =>
+      Promise.all([
+        import("./messages/zh-CN/chat.json"),
+        import("./messages/zh-CN/fleet.json"),
+      ]).then(
+        ([chat, fleet]) =>
+          ({ chat: chat.default, fleet: fleet.default }) as unknown as AbstractIntlMessages
+      ),
+  },
+  overlayTrayPanel: {
+    en: () =>
+      Promise.all([
+        import("./messages/en/desktop.json"),
+        import("./messages/en/fleet.json"),
+        import("./messages/en/functionalToast.json"),
+        import("./messages/en/glance.json"),
+        import("./messages/en/scheduler.json"),
+        import("./messages/en/tray.json"),
+        import("./messages/en/trayPanel.json"),
+      ]).then(([desktop, fleet, functionalToast, glance, scheduler, tray, trayPanel]) => ({
+        desktop: desktop.default,
+        fleet: fleet.default,
+        functionalToast: functionalToast.default,
+        glance: glance.default,
+        scheduler: scheduler.default,
+        tray: tray.default,
+        trayPanel: trayPanel.default,
+      })),
+    "zh-CN": () =>
+      Promise.all([
+        import("./messages/zh-CN/desktop.json"),
+        import("./messages/zh-CN/fleet.json"),
+        import("./messages/zh-CN/functionalToast.json"),
+        import("./messages/zh-CN/glance.json"),
+        import("./messages/zh-CN/scheduler.json"),
+        import("./messages/zh-CN/tray.json"),
+        import("./messages/zh-CN/trayPanel.json"),
+      ]).then(([desktop, fleet, functionalToast, glance, scheduler, tray, trayPanel]) => ({
+        desktop: desktop.default,
+        fleet: fleet.default,
+        functionalToast: functionalToast.default,
+        glance: glance.default,
+        scheduler: scheduler.default,
+        tray: tray.default,
+        trayPanel: trayPanel.default,
+      })),
+  },
+  overlayRecorder: {
+    en: () => import("./messages/en/skills.json").then((m) => ({ skills: m.default })),
+    "zh-CN": () => import("./messages/zh-CN/skills.json").then((m) => ({ skills: m.default })),
+  },
 }
 
 /** The route each scope belongs to, matched with its export spellings. */
@@ -91,6 +192,14 @@ const ROUTE_SCOPES: ReadonlyArray<readonly [route: string, scope: RouteMessageSc
   ["/logto/callback", "logtoCallback"],
   ["/plugin-auth/callback", "pluginAuthCallback"],
   ["/share/view", "publicShare"],
+  // More specific prefix before `/selection-toolbar`.
+  ["/selection-toolbar/region-picker", "overlayRegionPicker"],
+  ["/selection-toolbar", "overlaySelectionToolbar"],
+  ["/pet-overlay", "overlayPet"],
+  ["/pet-popup", "overlayPet"],
+  ["/island", "overlayIsland"],
+  ["/tray-panel", "overlayTrayPanel"],
+  ["/recorder-controller", "overlayRecorder"],
 ]
 
 /** The scoped catalog a pathname renders with, or null for the full catalog. */

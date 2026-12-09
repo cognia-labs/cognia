@@ -46,8 +46,8 @@ describe("AccountSyncHost", () => {
   it("runs the poller and the engine, opens approvals from notifications and mounts the dialogs", async () => {
     jest.mocked(accountSyncEnabled).mockReturnValue(true)
     const { unmount } = render(<AccountSyncHost />)
-    expect(screen.getByTestId("stub-approve-dialog")).toBeInTheDocument()
-    expect(screen.getByTestId("stub-join-dialog")).toBeInTheDocument()
+    expect(await screen.findByTestId("stub-approve-dialog")).toBeInTheDocument()
+    expect(await screen.findByTestId("stub-join-dialog")).toBeInTheDocument()
     expect(jest.mocked(useAccountSyncEngine).mock.calls[0]![0]).toEqual({ enabled: true })
     const options = jest.mocked(useAccountSyncPoller).mock.calls[0]![0]
     expect(options.enabled).toBe(true)

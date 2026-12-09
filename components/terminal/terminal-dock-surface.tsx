@@ -35,7 +35,14 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 
-import { TerminalDock } from "@/components/terminal/terminal-dock"
+import dynamic from "next/dynamic"
+
+// Keep the terminal dock (`xterm` + addons + PTY UI, ~2.3 MB) out of the
+// initial `app-frame` chunk until the user opens the terminal panel.
+const TerminalDock = dynamic(
+  () => import("@/components/terminal/terminal-dock").then((m) => m.TerminalDock),
+  { ssr: false }
+)
 import type { TerminalPanelPosition } from "@/stores/terminal/terminal-store"
 
 /** What one slot's region reports about itself. */

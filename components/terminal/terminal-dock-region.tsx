@@ -59,7 +59,14 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
-import { TerminalDock } from "@/components/terminal/terminal-dock"
+import dynamic from "next/dynamic"
+
+// Keep the terminal dock (`xterm` + addons + PTY UI, ~2.3 MB) out of the
+// initial `app-frame` chunk until the user opens the terminal panel.
+const TerminalDock = dynamic(
+  () => import("@/components/terminal/terminal-dock").then((m) => m.TerminalDock),
+  { ssr: false }
+)
 import { useTerminalDockSurface } from "@/components/terminal/terminal-dock-surface"
 import { bootReattachTerminals } from "@/lib/terminal/boot-reattach"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"

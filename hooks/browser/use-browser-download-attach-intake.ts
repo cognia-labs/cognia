@@ -19,14 +19,10 @@ import { useEffect, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { downloadReadFailure } from "@/hooks/browser/use-browser-downloads"
-import { mediaTypeForFilename } from "@/hooks/browser/use-selection-to-chat"
 import {
   onBrowserDownloadAttachRequest,
-  readDownload,
   type BrowserDownloadAttachRequest,
 } from "@/lib/browser/downloads-client"
-import { summaryToDownloadUpdate, upsertBrowserDownload } from "@/lib/db/browser-downloads"
 
 export interface UseBrowserDownloadAttachIntakeOptions {
   /** The chat this composer shows; only requests naming it are claimed. */
@@ -64,6 +60,12 @@ export function useBrowserDownloadAttachIntake({
     if (!sessionId) return
     const isCurrent = () => shownRef.current === sessionId
     const stage = async ({ download }: BrowserDownloadAttachRequest, path: string) => {
+      const [{ readDownload }, { downloadReadFailure }, { mediaTypeForFilename }] =
+        await Promise.all([
+          import("@/lib/browser/downloads-client"),
+          import("@/hooks/browser/use-browser-downloads"),
+          import("@/hooks/browser/use-selection-to-chat"),
+        ])
       let bytes: Uint8Array
       try {
         bytes = await readDownload(path)
@@ -94,6 +96,8 @@ export function useBrowserDownloadAttachIntake({
         if (!isCurrent()) toast.warning(tRef.current("attachLeftChat", { name: filename }))
         return
       }
+      const { summaryToDownloadUpdate, upsertBrowserDownload } =
+        await import("@/lib/db/browser-downloads")
       await upsertBrowserDownload({
         ...summaryToDownloadUpdate(download),
         state: "attached",

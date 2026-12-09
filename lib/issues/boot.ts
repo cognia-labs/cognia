@@ -24,9 +24,7 @@ import { loggers } from "@cognia/logging"
 
 import { refreshCollabPlaneQuietly } from "@/lib/collab/refresh"
 import { seedBuiltinIssueLabels } from "@/lib/db/labels"
-import { syncGithubIssueSchedule } from "@/lib/issues/github-sync-schedule"
 import { installIssueNotifications, type IssueNotifyTranslate } from "@/lib/issues/notify"
-import { installIssueRunBridge } from "@/lib/issues/run/install"
 import { installIssueWakeupBridge } from "@/lib/issues/wakeups/bridge"
 import { registerAgentTaskIssueSource } from "@/lib/issues/sources/agent-task-source"
 import { registerCollabIssueSource } from "@/lib/issues/sources/collab-source"
@@ -34,9 +32,6 @@ import { registerAgentTeamIssueSource } from "@/lib/issues/sources/agent-team-so
 import { registerGithubIssueSource } from "@/lib/issues/sources/github-source"
 import { registerLocalIssueSource } from "@/lib/issues/sources/local-source"
 import { registerIssueSyncProvider } from "@/lib/issues/sync/registry"
-import { createGithubSyncProvider } from "@/lib/issues/sync/providers/github"
-import { createLarkBitableSyncProvider } from "@/lib/issues/sync/providers/lark-bitable"
-import { createLarkTaskSyncProvider } from "@/lib/issues/sync/providers/lark-task"
 
 const log = loggers.shell
 
@@ -67,8 +62,22 @@ export async function bootIssueTracker(options: BootIssueTrackerOptions = {}): P
   // on a profile nobody has signed in on — the mirror is empty until a pull
   // runs, and the board simply shows the local rows.
   registerCollabIssueSource()
-  // Spec 2026-09-06 D1: the bidirectional sync providers. Registering costs
-  // nothing until a container binds a resource of the provider's kind.
+  // Spec 2026-09-06 D1: load the heavy sync providers and run bridge inside
+  // the async boot function so `AppRuntime` does not pull their ~1,650-file
+  // workflow/agent/provider graphs into the initial root chunk.
+  const [
+    { createGithubSyncProvider },
+    { createLarkTaskSyncProvider },
+    { createLarkBitableSyncProvider },
+    { installIssueRunBridge },
+    { syncGithubIssueSchedule },
+  ] = await Promise.all([
+    import("@/lib/issues/sync/providers/github"),
+    import("@/lib/issues/sync/providers/lark-task"),
+    import("@/lib/issues/sync/providers/lark-bitable"),
+    import("@/lib/issues/run/install"),
+    import("@/lib/issues/github-sync-schedule"),
+  ])
   registerIssueSyncProvider(createGithubSyncProvider())
   registerIssueSyncProvider(createLarkTaskSyncProvider())
   registerIssueSyncProvider(createLarkBitableSyncProvider())

@@ -28,7 +28,6 @@ import { recoverEvalQueueOnStartup } from "@/lib/ai/eval/recovery"
 import { pruneTombstones } from "@/lib/db/tombstones"
 import { getSettings, DEFAULTS } from "@/lib/db/settings"
 import { centralRetentionExecutorIds, policyForTable } from "@/lib/data-governance/table-catalog"
-import { pruneExpiredWorkflowAppData } from "@/lib/workflow/apps/retention-service"
 import { pruneWorkflowRunHistoryTiered } from "@/lib/workflow/runs/run-retention"
 import { pruneOnlineEvalData } from "@/lib/db/eval-online"
 import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
@@ -40,7 +39,6 @@ import { getDb } from "@/lib/db/schema"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
 import { pruneProviderCostOlderThan } from "@/lib/db/provider-cost-daily"
-import { hostStateActionHasPendingWork } from "@/lib/sync/host-state-store"
 import { resolvePreferences } from "@/lib/notifications/preferences"
 import {
   SITE_ARTIFACT_GC_DEFAULTS,
@@ -303,7 +301,10 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   workflowAppData: {
     policy: "row-expiry",
-    prune: () => pruneExpiredWorkflowAppData(Date.now()),
+    prune: async () =>
+      (await import("@/lib/workflow/apps/retention-service")).pruneExpiredWorkflowAppData(
+        Date.now()
+      ),
   },
   // Online-evaluation bookkeeping. Each of the three tables has its
   // own window, and the windows are READ FROM THE CATALOG rather than restated
@@ -403,6 +404,7 @@ export async function pruneSettledHostStateActions(now: number = Date.now()): Pr
   const db = getDb()
   const days = policyForTable("hostStateActions")?.retentionPolicy.days ?? 30
   const cutoff = now - days * MS_PER_DAY
+  const { hostStateActionHasPendingWork } = await import("@/lib/sync/host-state-store")
   return db.hostStateActions
     .where("updatedAt")
     .below(cutoff)

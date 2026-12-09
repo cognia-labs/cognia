@@ -14,7 +14,6 @@
  */
 
 import type { AppSettings, ChatSession, UtilityModelConfig } from "@cognia/agent-config-types"
-import { buildAgentRoleLlmClient } from "@/lib/ai/generation/agent-role-client"
 import { generateConversationTitle } from "@/lib/ai/generation/title"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
@@ -151,7 +150,9 @@ export async function runTitleTask(args: RunTitleTaskArgs): Promise<string | nul
 
     const client = buildClient
       ? await buildClient()
-      : await buildAgentRoleLlmClient({
+      : await (
+          await import("@/lib/ai/generation/agent-role-client")
+        ).buildAgentRoleLlmClient({
           role: "utility",
           session,
           appSettings,

@@ -29,8 +29,6 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
 import { isTauri } from "@/lib/tauri"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
-import { resolveSendOptions } from "@/lib/claude/build-options"
-import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface BuildHeadlessTurnClientArgs {
@@ -143,6 +141,10 @@ export function buildHeadlessTurnLlmClient({
     onPartial?: (accumulatedText: string) => void
   ): Promise<string> => {
     const turnSessionId = mintTurnId()
+    const [{ resolveSendOptions }, { runAndCaptureAssistantReply }] = await Promise.all([
+      import("@/lib/claude/build-options"),
+      import("@/lib/ai/agent/execution/run-and-capture"),
+    ])
     // The full resolver, then a clamp — same order as every other
     // programmatic turn in the app. It is what picks the provider, the
     // runtime and the credentials; skipping it would mean re-deriving that

@@ -29,7 +29,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { isTauri } from "@/lib/tauri"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import type { buildUtilityLlmClient as BuildUtilityLlmClientFn } from "@/lib/ai/generation/utility-client"
 import { buildManualSkillDraft } from "@/lib/skills/recording/manual-template"
 import {
   buildEnvelope,
@@ -103,10 +103,27 @@ export function SkillRecorderRoot() {
   /** Focus goes back where it came from when the Sheet closes. */
   const openerRef = useRef<Element | null>(null)
 
+  // Defer loading `utility-client` (which pulls `@ai-sdk/*` provider SDKs)
+  // until the recorder sheet actually opens.
+  const [buildUtilityClient, setBuildUtilityClient] = useState<
+    typeof BuildUtilityLlmClientFn | null
+  >(null)
+  useEffect(() => {
+    if (!open || buildUtilityClient) return
+    let active = true
+    void import("@/lib/ai/generation/utility-client").then((mod) => {
+      if (active) setBuildUtilityClient(() => mod.buildUtilityLlmClient)
+    })
+    return () => {
+      active = false
+    }
+  }, [open, buildUtilityClient])
   const utilityClient = useMemo(
     () =>
-      buildUtilityLlmClient({ session: null, appSettings: settings, featureId: "skills.recorder" }),
-    [settings]
+      buildUtilityClient
+        ? buildUtilityClient({ session: null, appSettings: settings, featureId: "skills.recorder" })
+        : null,
+    [buildUtilityClient, settings]
   )
 
   // Reconcile with the native side once. A recording can outlive a renderer
@@ -215,19 +232,28 @@ export function SkillRecorderRoot() {
   const appDefault = resolveAppDefaultModel(settings)
   const runGenerate = useCallback(
     (asCandidate: boolean) => {
-      void generate({
-        locale,
-        client: utilityClient as never,
-        // Provider lane: the app-wide pair can hold an external agent's own
-        // model plus the reserved marker, and this generation runs on the
-        // renderer's BYOK client. See `lib/ai/app-default-model.ts`.
-        provider: appDefault.provider ?? "anthropic",
-        model: appDefault.model ?? "",
-        fallbackName: t("template.defaultName"),
-        asCandidate,
-      })
+      void (async () => {
+        const client =
+          utilityClient ??
+          (await import("@/lib/ai/generation/utility-client")).buildUtilityLlmClient({
+            session: null,
+            appSettings: settings,
+            featureId: "skills.recorder",
+          })
+        await generate({
+          locale,
+          client: client as never,
+          // Provider lane: the app-wide pair can hold an external agent's own
+          // model plus the reserved marker, and this generation runs on the
+          // renderer's BYOK client. See `lib/ai/app-default-model.ts`.
+          provider: appDefault.provider ?? "anthropic",
+          model: appDefault.model ?? "",
+          fallbackName: t("template.defaultName"),
+          asCandidate,
+        })
+      })()
     },
-    [appDefault.model, appDefault.provider, locale, t, utilityClient]
+    [appDefault.model, appDefault.provider, locale, settings, t, utilityClient]
   )
 
   if (!available && !open) return null

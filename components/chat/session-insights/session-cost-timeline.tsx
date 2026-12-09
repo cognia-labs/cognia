@@ -15,15 +15,21 @@
  */
 
 import { useMemo } from "react"
+import dynamic from "next/dynamic"
 import { useFormatter, useTranslations } from "next-intl"
 import { CornerDownRightIcon } from "lucide-react"
-import { Bar, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import { Button } from "@/components/ui/button"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { useThemeColors } from "@/hooks/logging/use-theme-colors"
 import { paletteColor } from "@/lib/observability/chart-palette"
-import { CHART_MARGINS, TOOLTIP_STYLE } from "@/lib/observability/chart-config"
+
+// Keep `recharts` out of the initial chat workspace bundle; load the chart
+// chunk only when session insights/usage panels actually mount.
+const SessionCostTimelineChart = dynamic(
+  () => import("./session-cost-timeline-chart").then((m) => m.SessionCostTimelineChart),
+  { ssr: false }
+)
 import {
   SESSION_RANK_WINDOW_DAYS,
   contextGrowth,
@@ -82,59 +88,15 @@ export function SessionCostTimeline({
     <section className="space-y-2" data-testid="session-cost-timeline">
       {hideTitle ? null : <p className="text-2xs uppercase text-muted-foreground">{t("title")}</p>}
       <div className="h-40" data-testid="session-cost-timeline-chart">
-        <ResponsiveContainer
-          width="100%"
-          height="100%"
-          minWidth={1}
-          minHeight={1}
-          initialDimension={{ width: 320, height: 160 }}
-        >
-          <ComposedChart data={data} margin={CHART_MARGINS.compact}>
-            <XAxis dataKey="turn" tick={{ fontSize: 10 }} />
-            <YAxis
-              yAxisId="cost"
-              width={44}
-              tick={{ fontSize: 10 }}
-              tickFormatter={(v) => (Number(v) === 0 ? "0" : formatCost(Number(v)))}
-            />
-            <YAxis
-              yAxisId="context"
-              orientation="right"
-              width={40}
-              tick={{ fontSize: 10 }}
-              tickFormatter={(v) => formatTokens(Number(v))}
-            />
-            <Tooltip
-              contentStyle={TOOLTIP_STYLE.contentStyle}
-              labelStyle={TOOLTIP_STYLE.labelStyle}
-              itemStyle={TOOLTIP_STYLE.itemStyle}
-              labelFormatter={(v) => t("turn", { index: Number(v) })}
-              formatter={(value, name) =>
-                name === t("context")
-                  ? [formatTokens(Number(value)), name]
-                  : [value == null ? "—" : formatCost(Number(value)), name]
-              }
-            />
-            <Bar
-              yAxisId="cost"
-              dataKey="cost"
-              name={t("cost")}
-              fill={paletteColor(colors, 0)}
-              radius={[3, 3, 0, 0]}
-              isAnimationActive={!reduce}
-            />
-            <Line
-              yAxisId="context"
-              dataKey="context"
-              name={t("context")}
-              type="linear"
-              stroke={paletteColor(colors, 2)}
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={!reduce}
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
+        <SessionCostTimelineChart
+          data={data}
+          costColor={paletteColor(colors, 0)}
+          contextColor={paletteColor(colors, 2)}
+          costLabel={t("cost")}
+          contextLabel={t("context")}
+          formatTurnLabel={(index) => t("turn", { index })}
+          isAnimationActive={!reduce}
+        />
       </div>
 
       <ul className="space-y-1 text-xs text-muted-foreground" data-testid="session-cost-notes">

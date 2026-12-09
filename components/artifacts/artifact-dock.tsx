@@ -54,7 +54,7 @@ import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import {
   SessionOverviewContext,
   type SessionOverviewContextValue,
-} from "@/components/context-workbench/session-overview-panel"
+} from "@/components/context-workbench/session-overview-context"
 import { getSession } from "@/lib/db/sessions"
 import { countPendingSessionRunLearningProposals } from "@/lib/db/run-retrospectives"
 import { useSessionResourceChanges } from "@/hooks/chat/use-session-resource-changes"

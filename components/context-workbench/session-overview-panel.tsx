@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useContext, useState } from "react"
+import { useContext, useState } from "react"
 import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
@@ -36,11 +36,11 @@ export interface SessionOverviewPanelProps {
  * that provides this value does not re-render — with every panel under it —
  * on each streamed token.
  */
-export type SessionOverviewContextValue = Omit<SessionOverviewPanelProps, "messages">
-
-// The Workbench treats renderer functions as component types. Keep this host
-// stable while its provider updates, preserving open controls during live queries.
-export const SessionOverviewContext = createContext<SessionOverviewContextValue | null>(null)
+import {
+  SessionOverviewContext,
+  type SessionOverviewContextValue,
+} from "./session-overview-context"
+export { SessionOverviewContext, type SessionOverviewContextValue }
 
 export function SessionOverviewPanelHost() {
   const props = useContext(SessionOverviewContext)

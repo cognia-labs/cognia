@@ -6,59 +6,22 @@
  * approval, the approval dialog and the merge-or-replace dialog. Mounted once
  * at the app root.
  *
- * With the build flag off this renders null before any hook runs: no poller,
- * no engine, no session read, no request to the sync host
+ * With the build flag off this renders null before loading the sync runtime
+ * chunk (`account-sync-runtime.tsx`) or running any hook: no poller, no
+ * engine, no session read, no request to the sync host
  * (`account-sync-host.test.tsx`).
  */
 
-import { useCallback, useEffect } from "react"
-import { useTranslations } from "next-intl"
+import dynamic from "next/dynamic"
 
-import { useAccountSyncEngine } from "@/hooks/account-sync/use-account-sync-engine"
-import { useAccountSyncPoller } from "@/hooks/account-sync/use-account-sync-poller"
-import { OPEN_APPROVAL_COMMAND } from "@/lib/account-sync/approval-notifications"
-import type { IncomingRequest } from "@/lib/account-sync/enrollment/approve"
 import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
-import { registerNotificationCommand } from "@/lib/notifications/action-registry"
-import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
-import { ApproveDeviceDialog } from "./approve-device-dialog"
-import { JoinChoiceDialog } from "./join-choice-dialog"
+const AccountSyncRuntime = dynamic(
+  () => import("./account-sync-runtime").then((m) => m.AccountSyncRuntime),
+  { ssr: false }
+)
 
 export function AccountSyncHost() {
   if (!accountSyncEnabled()) return null
   return <AccountSyncRuntime />
-}
-
-function AccountSyncRuntime() {
-  const t = useTranslations("accountSync")
-  const notificationText = useCallback(
-    (request: IncomingRequest) => ({
-      title: t("notification.title"),
-      body: t("notification.body", {
-        name: request.displayName || t("approve.unknownName"),
-        platform: t(`devices.platform.${request.platform}`),
-      }),
-      open: t("notification.open"),
-    }),
-    [t]
-  )
-  useAccountSyncPoller({ enabled: true, notificationText })
-  useAccountSyncEngine({ enabled: true })
-
-  useEffect(
-    () =>
-      registerNotificationCommand(OPEN_APPROVAL_COMMAND, ({ args }) => {
-        const requestId = args?.requestId
-        if (typeof requestId === "string") useAccountSyncStore.getState().openApproval(requestId)
-      }),
-    []
-  )
-
-  return (
-    <>
-      <ApproveDeviceDialog />
-      <JoinChoiceDialog />
-    </>
-  )
 }

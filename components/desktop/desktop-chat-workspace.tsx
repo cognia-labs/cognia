@@ -20,6 +20,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { UserRoundIcon } from "lucide-react"
@@ -28,13 +29,11 @@ import { toast } from "sonner"
 import { ChatPaneGroup } from "@/components/chat/chat-pane-group"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { CharacterPicker } from "@/components/chat/character-picker"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
 import { ChannelList } from "@/components/desktop/channel-list"
 import { ArtifactWorkspaceDock } from "@/components/artifacts/artifact-workspace-dock"
 import { TitleBarProjectionScope } from "@/components/shell/title-bar-outlets"
-import { CanvasShell } from "@/components/canvas/canvas-shell"
 import { WorkspaceTrustGate } from "@/components/chat/workspace-trust-gate"
 import type { ComposerHandle, ComposerTurnMetadata } from "@/components/chat/composer"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
@@ -69,6 +68,17 @@ import {
 } from "@/hooks/chat/use-chat-runtime-gate"
 
 const log = loggers.shell
+
+// Canvas and character-picker graphs (~2,750 + 340 files) are never visible on
+// default chat startup; load them on demand when entered/opened.
+const CanvasShell = dynamic(
+  () => import("@/components/canvas/canvas-shell").then((m) => m.CanvasShell),
+  { ssr: false }
+)
+const CharacterPicker = dynamic(
+  () => import("@/components/chat/character-picker").then((m) => m.CharacterPicker),
+  { ssr: false }
+)
 
 export function DesktopChatWorkspace() {
   const router = useRouter()
@@ -862,11 +872,13 @@ export function DesktopChatWorkspace() {
         </TitleBarProjectionScope>
       )}
 
-      <CharacterPicker
-        open={characterPickerOpen}
-        onOpenChange={setCharacterPickerOpen}
-        onPick={handleCharacterPick}
-      />
+      {characterPickerOpen ? (
+        <CharacterPicker
+          open={characterPickerOpen}
+          onOpenChange={setCharacterPickerOpen}
+          onPick={handleCharacterPick}
+        />
+      ) : null}
     </>
   )
 }

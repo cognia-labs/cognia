@@ -214,7 +214,9 @@ jest.mock("@/hooks/data/use-client-live-query", () => ({
 }))
 jest.mock("@/components/context-workbench/session-overview-panel", () => {
   const React = jest.requireActual("react")
-  const SessionOverviewContext = React.createContext(null)
+  const { SessionOverviewContext } = jest.requireActual(
+    "@/components/context-workbench/session-overview-context"
+  )
   return {
     SessionOverviewContext,
     SessionOverviewPanelHost: () => {

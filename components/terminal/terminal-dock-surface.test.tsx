@@ -70,7 +70,7 @@ afterEach(() => {
 })
 
 describe("TerminalDockSurfaceProvider", () => {
-  it("draws one dock, inside the slot that holds it", () => {
+  it("draws one dock, inside the slot that holds it", async () => {
     renderShell()
     expect(screen.queryByTestId("terminal-dock-stub")).not.toBeInTheDocument()
 
@@ -79,8 +79,9 @@ describe("TerminalDockSurfaceProvider", () => {
       useTerminalStore.getState().setPanelOpen(true)
     })
 
-    expect(screen.getAllByTestId("terminal-dock-stub")).toHaveLength(1)
-    expect(surfaceOf("bottom")).toContainElement(screen.getByTestId("terminal-dock-stub"))
+    const stubs = await screen.findAllByTestId("terminal-dock-stub")
+    expect(stubs).toHaveLength(1)
+    expect(surfaceOf("bottom")).toContainElement(stubs[0]!)
   })
 
   it("moves the same terminal between the edges instead of rebuilding it", () => {

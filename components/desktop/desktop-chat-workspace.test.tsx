@@ -1299,8 +1299,9 @@ test("names a picked character's conversation after them when the title message 
   await act(async () => {
     fireEvent.click(getByTestId("welcome-character-entry"))
   })
+  const charPicker = await screen.findByTestId("char-picker")
   await act(async () => {
-    fireEvent.click(screen.getByTestId("char-picker"))
+    fireEvent.click(charPicker)
   })
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({ title: "Brainstorm Buddy", kind: "direct", characterId: "c-pick" })

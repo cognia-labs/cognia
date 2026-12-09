@@ -42,6 +42,17 @@ describe("routeMessageScope", () => {
     }
   })
 
+  it("scopes secondary Tauri overlay routes instead of loading the full catalog", () => {
+    expect(routeMessageScope("/selection-toolbar/region-picker")).toBe("overlayRegionPicker")
+    expect(routeMessageScope("/selection-toolbar/region-picker.html")).toBe("overlayRegionPicker")
+    expect(routeMessageScope("/selection-toolbar")).toBe("overlaySelectionToolbar")
+    expect(routeMessageScope("/pet-overlay")).toBe("overlayPet")
+    expect(routeMessageScope("/pet-popup")).toBe("overlayPet")
+    expect(routeMessageScope("/island")).toBe("overlayIsland")
+    expect(routeMessageScope("/tray-panel")).toBe("overlayTrayPanel")
+    expect(routeMessageScope("/recorder-controller")).toBe("overlayRecorder")
+  })
+
   it("keeps every other route on the full catalog", () => {
     for (const pathname of [
       null,
@@ -50,7 +61,6 @@ describe("routeMessageScope", () => {
       "/",
       "/statuses",
       "/settings",
-      "/pet-overlay",
       "/logto",
       "/logto/callback-settings",
       "/plugin-auth/callback-settings",
@@ -126,6 +136,31 @@ describe("loadRouteMessages", () => {
         expect(messages.errorPage).toEqual(full.errorPage)
         expect(messages.notFound).toEqual(full.notFound)
       }
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "loads %s overlayRegionPicker with only regionPicker plus document base",
+    async (locale) => {
+      const full = locale === "en" ? en : zh
+      const messages = await loadRouteMessages("overlayRegionPicker", locale)
+      expect(messages.regionPicker).toEqual(full.regionPicker)
+      expect(Object.keys(messages).sort()).toEqual(
+        [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE, "regionPicker"].sort()
+      )
+    }
+  )
+
+  it.each(["en", "zh-CN"] as const)(
+    "loads %s overlayPet and overlaySelectionToolbar with their declared namespaces",
+    async (locale) => {
+      const full = locale === "en" ? en : zh
+      const pet = await loadRouteMessages("overlayPet", locale)
+      expect(pet.pet).toEqual(full.pet)
+
+      const toolbar = await loadRouteMessages("overlaySelectionToolbar", locale)
+      expect(toolbar.selectionToolbar).toEqual(full.selectionToolbar)
+      expect(toolbar.plugins).toEqual({ consent: full.plugins.consent })
     }
   )
 

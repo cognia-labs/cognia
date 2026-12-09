@@ -191,7 +191,7 @@ describe("GlobalSearchDialog", () => {
   it("stays closed until requested, then opens seeded with query and scope", async () => {
     renderDialog()
     expect(screen.queryByTestId("global-search-dialog")).toBeNull()
-    expect(lastSearchOptions().enabled).toBe(false)
+    expect(useGlobalSearchSpy).not.toHaveBeenCalled()
     act(() => requestCommandPalette({ query: "in:settings theme", scope: "pages" }))
     const input = await screen.findByTestId("global-search-input")
     expect(input).toHaveValue("in:settings theme")
@@ -422,12 +422,10 @@ describe("session list gating", () => {
   // .content` included) on every `sessions` write — which during a streaming
   // turn is once per persisted chunk. The engine was already gated on `open`;
   // the list feeding it has to be too.
-  it("does not run the session live query while closed", () => {
+  it("does not mount or run the session live query while closed", () => {
     useSessionsMock.mockClear()
     renderDialog({ open: false })
-    expect(useSessionsMock).toHaveBeenCalledWith(
-      expect.objectContaining({ crossWorkspace: true, enabled: false })
-    )
+    expect(useSessionsMock).not.toHaveBeenCalled()
   })
 
   it("runs it once open", () => {
@@ -766,6 +764,6 @@ it("feeds embedded aside rows to discovery without relying on main-list exposure
 
 it("does not read aside history while the palette is closed", async () => {
   renderDialog({ open: false })
-  await mockLiveQuery.mock.calls.at(-1)![0]()
+  expect(mockLiveQuery).not.toHaveBeenCalled()
   expect(mockAsideRead).not.toHaveBeenCalled()
 })

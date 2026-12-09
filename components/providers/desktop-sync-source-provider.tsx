@@ -3,10 +3,6 @@
 import { useEffect } from "react"
 
 import { usePlatform } from "@/hooks/use-platform"
-import { installDesktopSyncSource } from "@/lib/sync/desktop-sync-source"
-import { installHostTableInvalidation } from "@/lib/sync/host-table-invalidation"
-import { installAgentTeamProjection } from "@/lib/db/agent-team-projection"
-import { startMcpSyncCoordinator } from "@/lib/mcp/sync-coordinator"
 
 /**
  * Tauri-only provider that installs the desktop-side bridge for
@@ -22,34 +18,51 @@ import { startMcpSyncCoordinator } from "@/lib/mcp/sync-coordinator"
  * owns the authoritative rows, and on a client these tables are a mirror the
  * sync apply step writes.
  *
- * No-op on Capacitor (the phone consumes deltas, never produces them)
- * and on plain web (no Tauri runtime; nothing to hook into).
+ * All desktop bridge modules load dynamically after the `platform !== "tauri"`
+ * guard so web builds and the initial `app-frame` chunk stay off this graph.
  */
 export function DesktopSyncSourceProvider({ children }: { children: React.ReactNode }) {
   const platform = usePlatform()
 
   useEffect(() => {
     if (platform !== "tauri") return
-    let teardown: (() => void) | null = null
+    const teardowns: Array<() => void> = []
     let cancelled = false
-    // Desktop-only: the store→Dexie board projection that feeds the
-    // `agentTeamBoard` sync table (v104). Installing this on the mobile
-    // shell would wipe the synced mirror with the phone's empty store.
-    const uninstallProjection = installAgentTeamProjection()
-    const uninstallInvalidation = installHostTableInvalidation()
-    startMcpSyncCoordinator()
-    void installDesktopSyncSource().then((unsub) => {
-      if (cancelled) {
-        unsub()
-        return
-      }
-      teardown = unsub
+
+    void import("@/lib/sync/desktop-sync-source")
+      .then((m) => m.installDesktopSyncSource())
+      .then((unsub) => {
+        if (cancelled) {
+          unsub()
+          return
+        }
+        teardowns.push(unsub)
+      })
+
+    void Promise.all([
+      import("@/lib/db/agent-team-projection"),
+      import("@/lib/sync/host-table-invalidation"),
+      import("@/lib/mcp/sync-coordinator"),
+    ]).then(([projectionMod, invalidationMod, mcpMod]) => {
+      if (cancelled) return
+      // Desktop-only: the store→Dexie board projection that feeds the
+      // `agentTeamBoard` sync table (v104). Installing this on the mobile
+      // shell would wipe the synced mirror with the phone's empty store.
+      const uninstallProjection = projectionMod.installAgentTeamProjection()
+      const uninstallInvalidation = invalidationMod.installHostTableInvalidation()
+      teardowns.push(uninstallInvalidation, uninstallProjection)
+      mcpMod.startMcpSyncCoordinator()
     })
+
     return () => {
       cancelled = true
-      uninstallInvalidation()
-      uninstallProjection()
-      teardown?.()
+      for (const fn of teardowns) {
+        try {
+          fn()
+        } catch {
+          /* best-effort */
+        }
+      }
     }
   }, [platform])
 

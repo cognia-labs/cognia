@@ -84,7 +84,7 @@ describe("TerminalDockRegion", () => {
     expect(screen.queryByTestId("terminal-dock-stub")).toBeNull()
   })
 
-  it("only opens in the slot that matches the stored position", () => {
+  it("only opens in the slot that matches the stored position", async () => {
     render(
       <>
         <TerminalDockRegion slot="bottom" />
@@ -96,7 +96,7 @@ describe("TerminalDockRegion", () => {
     expect(bottom).toHaveAttribute("data-position", "bottom")
     expect(bottom).toHaveAttribute("data-open", "true")
     expect(right).toHaveAttribute("data-open", "false")
-    expect(screen.getAllByTestId("terminal-dock-stub")).toHaveLength(1)
+    expect(await screen.findAllByTestId("terminal-dock-stub")).toHaveLength(1)
   })
 
   it("animates the space it occupies, not a transform, when opening", () => {

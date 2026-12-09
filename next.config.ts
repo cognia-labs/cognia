@@ -145,6 +145,14 @@ const osShimStubAbs = path.resolve(process.cwd(), "lib/browser-stubs/os-shim.js"
 const PIXI_PREBUNDLED_REL = "./node_modules/pixi.js/dist/pixi.mjs"
 const PIXI_PREBUNDLED_ABS = path.resolve(process.cwd(), "node_modules/pixi.js/dist/pixi.mjs")
 
+// Deduplicate `katex`: root + `@cognia/latex` use katex@0.19.x while
+// `@streamdown/math` -> `rehype-katex` resolves katex@0.18.x, shipping two
+// full copies (~1.55 MB each) in the chat bundle. Pin bare `"katex"` to the
+// single root ESM entry so both consumers share one instance (CSS subpath
+// `katex/dist/katex.min.css` stays untouched).
+const KATEX_SINGLE_REL = "./node_modules/katex/dist/katex.mjs"
+const KATEX_SINGLE_ABS = path.resolve(process.cwd(), "node_modules/katex/dist/katex.mjs")
+
 // Audio decoder barrels export worker classes during SSR as well as in browsers.
 // The transitive package's Node entry contains an unbundleable dynamic import;
 // its browser entry eagerly reads Worker, which is absent during SSR.
@@ -427,6 +435,7 @@ const nextConfig: NextConfig = {
       // Collapse pixi.js to its pre-bundled single file (see above). Applies
       // in every context on purpose — the barrel is the problem everywhere.
       "pixi.js": PIXI_PREBUNDLED_REL,
+      katex: KATEX_SINGLE_REL,
       "@eshaz/web-worker": WEB_WORKER_SHIM_REL,
       // See MONACO_API_SHIM_REL above. Keyed on the literal request string,
       // which is what Turbopack matches against.
@@ -434,7 +443,71 @@ const nextConfig: NextConfig = {
     },
   },
   // Webpack (pnpm build): client-side fallbacks for Node built-ins.
-  webpack: (config, { isServer, webpack }) => {
+  webpack: (config, { dev, isServer, webpack }) => {
+    // Next.js sets `optimization.splitChunks = false` for the client compiler
+    // in webpack dev (`pnpm dev:webpack`, `pnpm tauri:debug:agent`). With 200+
+    // dynamic `import()` sites, that duplicates shared multi-megabyte graphs
+    // (plus inline eval-source-map payloads) into 100+ separate async chunks
+    // (12+ GB in `.next/dev/static/chunks`). Deduplicating async chunks keeps
+    // initial entry / HMR chunks untouched while collapsing shared async code
+    // to one copy.
+    if (dev) {
+      config.optimization = config.optimization ?? {}
+      if (!isServer) {
+        config.optimization.splitChunks = {
+          chunks: "async",
+          minChunks: 2,
+          minSize: 50_000,
+          maxAsyncRequests: 60,
+          cacheGroups: {
+            ideValidator: {
+              test: /ide-manifest-validator\.generated\.cjs$/,
+              name: "dev-ide-manifest-validator",
+              priority: 30,
+              enforce: true,
+              reuseExistingChunk: true,
+            },
+            defaultVendors: {
+              test: /[\\/]node_modules[\\/]/,
+              minChunks: 2,
+              priority: -10,
+              reuseExistingChunk: true,
+            },
+            default: {
+              minChunks: 2,
+              priority: -20,
+              reuseExistingChunk: true,
+            },
+          },
+        }
+      } else if (
+        config.optimization.splitChunks &&
+        typeof config.optimization.splitChunks === "object"
+      ) {
+        // Next.js server dev splitChunks extracts only `node_modules` and sets
+        // `default: false`, so large workspace files like
+        // `ide-manifest-validator.generated.cjs` (10 MB raw) still duplicate
+        // across every async SSR chunk. Extract shared async local code once.
+        config.optimization.splitChunks.cacheGroups = {
+          ...config.optimization.splitChunks.cacheGroups,
+          ideValidator: {
+            chunks: "async",
+            test: /ide-manifest-validator\.generated\.cjs$/,
+            name: "chunks/dev-ide-manifest-validator",
+            priority: 20,
+            enforce: true,
+            reuseExistingChunk: true,
+          },
+          sharedAsyncLocal: {
+            chunks: "async",
+            minChunks: 2,
+            minSize: 100_000,
+            priority: -10,
+            reuseExistingChunk: true,
+          },
+        }
+      }
+    }
     // Allow builds on disk-constrained machines without persisting the cache.
     if (process.env.COGNIA_DISABLE_WEBPACK_CACHE === "1") {
       config.cache = false
@@ -475,6 +548,7 @@ const nextConfig: NextConfig = {
     config.resolve.alias = {
       ...config.resolve.alias,
       "pixi.js$": PIXI_PREBUNDLED_ABS,
+      katex$: KATEX_SINGLE_ABS,
       "@eshaz/web-worker$": WEB_WORKER_SHIM_ABS,
       "@huggingface/transformers$": TRANSFORMERS_WEB_ABS,
       // Exact-match (`$`): only y-monaco's own specifier is redirected, never

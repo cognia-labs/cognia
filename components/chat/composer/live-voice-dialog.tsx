@@ -14,7 +14,15 @@ import {
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { Persona, type PersonaState } from "@/components/ai-elements/persona"
+import dynamic from "next/dynamic"
+import type { PersonaState } from "@/components/ai-elements/persona"
+
+// Keep `@rive-app/webgl2` (~1.67 MB) out of the initial chat workspace chunk;
+// the animated persona only renders when the user opens Live Voice.
+const Persona = dynamic(
+  () => import("@/components/ai-elements/persona").then((module) => module.Persona),
+  { ssr: false }
+)
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
