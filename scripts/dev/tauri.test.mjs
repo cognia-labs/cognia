@@ -259,7 +259,7 @@ test("the desktop terminal host shares every cargo unit with tauri dev", async (
   const { scripts } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))
   assert.equal(
     scripts["terminal-host:prepare:dev"],
-    "cargo build -p cognia-server --bin cognia-server"
+    "cargo build -p cognia-terminal --bin cognia-terminal-host"
   )
   const launch = await readFile(path.join(root, ".vscode/launch.json"), "utf8")
   for (const block of launch.match(/"--bin",\s*"cognia-next",?[^\]]*\]/g) ?? []) {

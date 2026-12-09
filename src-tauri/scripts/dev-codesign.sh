@@ -18,7 +18,7 @@ DEV_KEYCHAIN="${COGNIA_DEV_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/cognia-dev-
 bin="${1:?dev-codesign: missing binary path}"
 
 binary_name="$(basename "$bin")"
-if [ "$binary_name" != "cognia-next" ] && [ "$binary_name" != "cognia-server" ]; then
+if [ "$binary_name" != "cognia-next" ] && [ "$binary_name" != "cognia-terminal-host" ] && [ "$binary_name" != "cognia-server" ]; then
   exec "$@"
 fi
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -63,7 +63,10 @@ if [ "$binary_name" = "cognia-next" ]; then
   # Match host_client::resolve_server_binary, including a release-mode app
   # using the debug host built by beforeDevCommand. Sign only the chosen host.
   for terminal_host in \
+    "$(dirname "$bin")/cognia-terminal-host" \
     "$(dirname "$bin")/cognia-server" \
+    "$workspace_root/target/debug/cognia-terminal-host" \
+    "$workspace_root/target/release/cognia-terminal-host" \
     "$workspace_root/target/debug/cognia-server" \
     "$workspace_root/target/release/cognia-server"; do
     if [ -f "$terminal_host" ]; then

@@ -79,7 +79,7 @@
     "agent-desktop:prepare": "node scripts/build/stage-agent-desktop-runtime.mjs --bundle",
     "agent-desktop:test:native": "node scripts/test/agent-desktop-native-qualification.mjs",
     "terminal-host:prepare": "node scripts/build/build-terminal-host-sidecar.mjs",
-    "terminal-host:prepare:dev": "cargo build -p cognia-server --bin cognia-server",
+    "terminal-host:prepare:dev": "cargo build -p cognia-terminal --bin cognia-terminal-host",
     "terminal-host:prepare:headless": "cargo build -p cognia-server --bin cognia-server --features workspace-runtime-exec",
     "terminal-host:prepare:test": "node --test scripts/build/build-terminal-host-sidecar.test.mjs",
     "host:archive": "node scripts/build/package-host-archive.mjs",

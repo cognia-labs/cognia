@@ -128,7 +128,7 @@ test("app-only builds can launch without a terminal host companion", () => {
   assert.equal(result.launched, true)
 })
 
-for (const name of ["cognia-next", "cognia-server"]) {
+for (const name of ["cognia-next", "cognia-terminal-host", "cognia-server"]) {
   test(`non-macOS ${name} launches pass through without signing`, () => {
     const result = failureProbe({ name, platform: "Linux", missingKeychain: true })
     assert.equal(result.status, 0, result.stderr)
@@ -148,9 +148,19 @@ function executable(path, source) {
 
 for (const { label, binary, companions } of [
   {
+    label: "sibling slim host before stale sibling server",
+    binary: "cognia-next",
+    companions: ["cognia-terminal-host", "cognia-server", "target/debug/cognia-terminal-host"],
+  },
+  {
     label: "sibling before fallbacks",
     binary: "cognia-next",
     companions: ["cognia-server", "target/debug/cognia-server", "target/release/cognia-server"],
+  },
+  {
+    label: "direct slim host only",
+    binary: "cognia-terminal-host",
+    companions: ["target/debug/cognia-server"],
   },
   {
     label: "direct host only",

@@ -36,5 +36,5 @@ test("Tauri prepares the durable terminal host before starting development", () 
   const pkg = JSON.parse(readFileSync(packageJson, "utf8"))
 
   assert.match(tauri.build.beforeDevCommand, /terminal-host:prepare:dev/)
-  assert.match(pkg.scripts["terminal-host:prepare:dev"], /cognia-server/)
+  assert.match(pkg.scripts["terminal-host:prepare:dev"], /cognia-terminal-host/)
 })

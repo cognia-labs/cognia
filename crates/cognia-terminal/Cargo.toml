@@ -19,6 +19,10 @@ publish.workspace = true
 name = "cognia_terminal"
 path = "src/lib.rs"
 
+[[bin]]
+name = "cognia-terminal-host"
+path = "src/bin/cognia-terminal-host.rs"
+
 [features]
 # ADR-0196 — the Tauri command shells that take `State`/`AppHandle`, the
 # desktop dock's `Channel` sink and the serial `AppHandle` emitter. Off by

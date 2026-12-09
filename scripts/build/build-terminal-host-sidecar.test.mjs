@@ -17,27 +17,27 @@ test("parseRustHost extracts the canonical rust target", () => {
   assert.throws(() => parseRustHost("rustc 1.93.0"), /host target triple/)
 })
 
-test("sidecarPaths follows Tauri's target-suffixed external binary contract", () => {
+test("sidecarPaths builds the slim cognia-terminal-host binary and stages it under Tauri's cognia-server externalBin contract", () => {
   assert.deepEqual(sidecarPaths("/repo", "aarch64-apple-darwin"), {
-    source: join("/repo", "target", "release", "cognia-server"),
+    source: join("/repo", "target", "release", "cognia-terminal-host"),
     destination: join("/repo", "src-tauri", "binaries", "cognia-server-aarch64-apple-darwin"),
   })
   assert.deepEqual(sidecarPaths("C:/repo", "x86_64-pc-windows-msvc", "C:/target"), {
-    source: join("C:/target", "release", "cognia-server.exe"),
+    source: join("C:/target", "release", "cognia-terminal-host.exe"),
     destination: join("C:/repo", "src-tauri", "binaries", "cognia-server-x86_64-pc-windows-msvc.exe"),
   })
 })
 
-test("Windows bundles the Cargo-discovered server once and retains external-only binaries", () => {
+test("desktop bundles the slim cognia-terminal-host sidecar once across platforms without src-tauri Cargo bin collisions", () => {
   const base = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"))
   const windows = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.windows.conf.json", import.meta.url), "utf8"))
-  const manifest = readFileSync(new URL("../../crates/cognia-server/Cargo.toml", import.meta.url), "utf8")
-  assert.match(manifest, /\[\[bin\]\]\s+name = "cognia-server"/)
+  const terminalManifest = readFileSync(new URL("../../crates/cognia-terminal/Cargo.toml", import.meta.url), "utf8")
+  const desktopManifest = readFileSync(new URL("../../src-tauri/Cargo.toml", import.meta.url), "utf8")
+  assert.match(terminalManifest, /\[\[bin\]\]\s+name = "cognia-terminal-host"/)
+  assert.doesNotMatch(desktopManifest, /\[\[bin\]\]\s+name = "cognia-server"/)
+  assert.doesNotMatch(desktopManifest, /\[\[bin\]\]\s+name = "cognia-terminal-host"/)
   assert.ok(base.bundle.externalBin.includes("binaries/cognia-server"))
-  assert.deepEqual(
-    windows.bundle.externalBin,
-    base.bundle.externalBin.filter((binary) => binary !== "binaries/cognia-server")
-  )
+  assert.equal(windows.bundle?.externalBin, undefined)
 })
 
 test("cargoBuildEnvironment breaks the sidecar externalBin build cycle", () => {

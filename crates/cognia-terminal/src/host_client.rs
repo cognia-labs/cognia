@@ -837,21 +837,33 @@ pub async fn terminal_host_remote_kill(
     Ok(())
 }
 
-pub fn resolve_server_binary() -> Result<PathBuf, String> {
-    let executable_name = if cfg!(windows) {
+fn resolve_server_binary_in(
+    exe_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let slim_name = if cfg!(windows) {
+        "cognia-terminal-host.exe"
+    } else {
+        "cognia-terminal-host"
+    };
+    let compat_name = if cfg!(windows) {
         "cognia-server.exe"
     } else {
         "cognia-server"
     };
     let mut candidates = Vec::new();
-    if let Ok(current) = std::env::current_exe() {
-        if let Some(parent) = current.parent() {
-            candidates.push(parent.join(executable_name));
-        }
+    if let Some(parent) = exe_dir {
+        // Prefer a sibling slim dev binary over any stale `cognia-server` in
+        // `target/debug`; packaged bundles ship only `cognia-server` (which
+        // is staged from `cognia-terminal-host`).
+        candidates.push(parent.join(slim_name));
+        candidates.push(parent.join(compat_name));
     }
-    if let Some(root) = dev_workspace_root() {
-        candidates.push(root.join("target").join("debug").join(executable_name));
-        candidates.push(root.join("target").join("release").join(executable_name));
+    if let Some(root) = workspace_root {
+        candidates.push(root.join("target").join("debug").join(slim_name));
+        candidates.push(root.join("target").join("release").join(slim_name));
+        candidates.push(root.join("target").join("debug").join(compat_name));
+        candidates.push(root.join("target").join("release").join(compat_name));
     }
     candidates
         .into_iter()
@@ -860,6 +872,13 @@ pub fn resolve_server_binary() -> Result<PathBuf, String> {
             "cognia-server is not bundled; build the desktop host before opening a terminal"
                 .to_string()
         })
+}
+
+pub fn resolve_server_binary() -> Result<PathBuf, String> {
+    let current = std::env::current_exe().ok();
+    let exe_dir = current.as_deref().and_then(Path::parent);
+    let root = dev_workspace_root();
+    resolve_server_binary_in(exe_dir, root.as_deref())
 }
 
 pub fn parse_session_id(id: &str) -> Result<Uuid, String> {
@@ -1260,6 +1279,61 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn resolve_server_binary_prefers_sibling_slim_host_and_falls_back_to_compat_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("bin");
+        let root = dir.path().join("workspace");
+        let debug_dir = root.join("target").join("debug");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&debug_dir).unwrap();
+
+        let slim = if cfg!(windows) {
+            "cognia-terminal-host.exe"
+        } else {
+            "cognia-terminal-host"
+        };
+        let compat = if cfg!(windows) {
+            "cognia-server.exe"
+        } else {
+            "cognia-server"
+        };
+
+        assert!(resolve_server_binary_in(Some(&exe_dir), Some(&root)).is_err());
+
+        // Fallback to workspace debug cognia-server when slim binary is absent.
+        let debug_compat = debug_dir.join(compat);
+        std::fs::write(&debug_compat, b"").unwrap();
+        assert_eq!(
+            resolve_server_binary_in(Some(&exe_dir), Some(&root)).unwrap(),
+            debug_compat
+        );
+
+        // Workspace debug slim binary beats legacy debug cognia-server.
+        let debug_slim = debug_dir.join(slim);
+        std::fs::write(&debug_slim, b"").unwrap();
+        assert_eq!(
+            resolve_server_binary_in(Some(&exe_dir), Some(&root)).unwrap(),
+            debug_slim
+        );
+
+        // Packaged sibling cognia-server beats workspace fallbacks.
+        let sibling_compat = exe_dir.join(compat);
+        std::fs::write(&sibling_compat, b"").unwrap();
+        assert_eq!(
+            resolve_server_binary_in(Some(&exe_dir), Some(&root)).unwrap(),
+            sibling_compat
+        );
+
+        // Sibling slim binary beats stale sibling cognia-server in dev target/.
+        let sibling_slim = exe_dir.join(slim);
+        std::fs::write(&sibling_slim, b"").unwrap();
+        assert_eq!(
+            resolve_server_binary_in(Some(&exe_dir), Some(&root)).unwrap(),
+            sibling_slim
+        );
+    }
 
     #[test]
     fn only_explicit_authorization_enables_daemon_prompts_and_the_long_start_budget() {

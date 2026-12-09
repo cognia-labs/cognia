@@ -17,7 +17,7 @@ export function parseRustHost(output) {
 export function sidecarPaths(root, target, targetDir = join(root, "target")) {
   const extension = target.includes("windows") ? ".exe" : ""
   return {
-    source: join(targetDir, "release", `cognia-server${extension}`),
+    source: join(targetDir, "release", `cognia-terminal-host${extension}`),
     destination: join(root, "src-tauri", "binaries", `cognia-server-${target}${extension}`),
   }
 }
@@ -55,9 +55,18 @@ export function prepareTerminalHostSidecar({
     resolvedTarget = parseRustHost(rustc.stdout)
   }
 
-  // Its own package (ADR-0196 P9): `-p` keeps the desktop's `tauri-host`
-  // features out of the server's feature resolution.
-  const buildArgs = ["build", "-p", "cognia-server", "--release", "--bin", "cognia-server"]
+  // Build the slim terminal-host binary from `cognia-terminal` (avoids linking
+  // the full headless server stack: OCR, wasmtime, k8s, companion HTTP server)
+  // while staging under the `binaries/cognia-server-<triple>` sidecar contract
+  // so existing LaunchAgents, systemd units, and macOS Keychain ACLs stay intact.
+  const buildArgs = [
+    "build",
+    "-p",
+    "cognia-terminal",
+    "--release",
+    "--bin",
+    "cognia-terminal-host",
+  ]
   if (target) buildArgs.push("--target", resolvedTarget)
   const build = run("cargo", buildArgs, {
     cwd: root,
@@ -65,7 +74,7 @@ export function prepareTerminalHostSidecar({
     stdio: "inherit",
     env: cargoBuildEnvironment(),
   })
-  if (build.status !== 0) throw new Error("building cognia-server failed")
+  if (build.status !== 0) throw new Error("building cognia-terminal-host failed")
 
   const effectiveTargetDir = targetDir
     ? resolve(root, targetDir)
