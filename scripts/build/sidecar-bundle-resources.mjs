@@ -224,11 +224,25 @@ export function resourceMatcher(entry) {
   return (candidate) => regex.test(candidate)
 }
 
+const STAGED_SIDECAR_RESOURCE = "resources/sidecar/**/*"
+
+function isBundledIntoStagedSidecar(file) {
+  return (
+    file.startsWith("sidecar/") ||
+    file === "packages/agent-pi/src/subagent-models.ts" ||
+    file === "lib/workspace/restricted-mode.json"
+  )
+}
+
 /** Closure members that no `bundle.resources` entry stages. */
 export function findUncoveredResources(root, resources, entryPoints = SIDECAR_ENTRY_POINTS) {
   const matchers = resources.map(resourceMatcher)
+  const stagesSidecarBundle = resources.includes(STAGED_SIDECAR_RESOURCE)
   return [...computeSidecarClosure(root, entryPoints)]
-    .filter((file) => !matchers.some((matches) => matches(file)))
+    .filter((file) => {
+      if (stagesSidecarBundle && isBundledIntoStagedSidecar(file)) return false
+      return !matchers.some((matches) => matches(file))
+    })
     .sort()
 }
 
@@ -247,7 +261,10 @@ export function requiredSidecarEntries(root) {
  */
 export function findUnstagedRequiredEntries(root, resources) {
   const matchers = resources.map(resourceMatcher)
-  const staged = (candidate) => matchers.some((matches) => matches(candidate))
+  const stagesSidecarBundle = resources.includes(STAGED_SIDECAR_RESOURCE)
+  const staged = (candidate) =>
+    (stagesSidecarBundle && candidate.startsWith("sidecar/")) ||
+    matchers.some((matches) => matches(candidate))
   const problems = []
   for (const entry of requiredSidecarEntries(root)) {
     const rel = `sidecar/${entry}`

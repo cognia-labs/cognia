@@ -16,8 +16,7 @@ test("system-node profile omits only the bundled Node runtime", () => {
   assert.deepEqual(override.bundle.resources, [
     ...config.bundle.resources.filter((resource) => resource !== "resources/plugin-node/**/*"),
   ])
-  assert.ok(override.bundle.resources.includes("../sidecar/agent-host.mjs"))
-  assert.ok(override.bundle.resources.includes("../sidecar/node_modules/**/*"))
+  assert.ok(override.bundle.resources.includes("resources/sidecar/**/*"))
 })
 
 test("system-node profile skips runtime preparation for build and dev", () => {

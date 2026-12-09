@@ -50,6 +50,8 @@ junit.xml
 *.cognia-staging
 *.cognia-previous
 /src-tauri/resources/plugin-node/
+/src-tauri/resources/sidecar/
+/src-tauri/resources/frontend-dist/
 /src-tauri/resources/plugins/
 /src-tauri/resources/browser-runtime/
 /packages/agent-dsh/runtime/ops-worker*

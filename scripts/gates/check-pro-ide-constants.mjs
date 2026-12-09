@@ -41,6 +41,7 @@ const FILES = {
   proxy: "crates/cognia-codeserver/src/proxy.rs",
   extBuild: "sidecar/codeserver-agent-ext/build.mts",
   tauriConf: "src-tauri/tauri.conf.json",
+  sidecarStage: "scripts/build/stage-tauri-sidecar.mjs",
   serverImage: "deploy/docker/Dockerfile.cognia-server",
   errorCodeRs: "crates/cognia-codeserver/src/error_code.rs",
   errorCodeTs: "lib/codeserver/error-messages.ts",
@@ -138,10 +139,17 @@ export function auditProIdeConstants(sources) {
       `${FILES.extBuild}: no longer writes ${BROKER_VSIX}.sha256 — the host refuses a broker without it`
     )
   }
-  const resources = JSON.parse(sources.tauriConf)?.bundle?.resources ?? []
+  const parsedTauriConf = JSON.parse(sources.tauriConf)
+  const resources = parsedTauriConf?.bundle?.resources ?? []
   const resourceList = Array.isArray(resources) ? resources : Object.keys(resources)
+  const usesStagedSidecar = resourceList.includes("resources/sidecar/**/*")
+  const stageSource = sources.sidecarStage ?? ""
   for (const suffix of [BROKER_VSIX, `${BROKER_VSIX}.sha256`]) {
-    if (!resourceList.some((entry) => entry.endsWith(`codeserver-agent-ext/${suffix}`))) {
+    const shippedExplicitly = resourceList.some((entry) =>
+      entry.endsWith(`codeserver-agent-ext/${suffix}`)
+    )
+    const shippedViaSidecarStage = usesStagedSidecar && stageSource.includes(`"${suffix}"`)
+    if (!shippedExplicitly && !shippedViaSidecarStage) {
       problems.push(`${FILES.tauriConf}: bundle.resources does not ship ${suffix}`)
     }
   }

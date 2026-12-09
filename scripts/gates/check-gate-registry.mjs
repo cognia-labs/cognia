@@ -201,6 +201,8 @@ export const EXEMPTIONS = {
   "lint:static-export:test": "covered by scripts:test:gates",
   "clean:cache:test": "covered by scripts:test:build",
   "terminal-host:prepare:test": "covered by scripts:test:build",
+  "sidecar:tauri:stage:test": "covered by scripts:test:build",
+  "tauri:frontend:stage:test": "covered by scripts:test:build",
   "clean:webpack-cache:test": "covered by scripts:test:build",
   "share:wallpapers:test": "covered by scripts:test:build",
   "skills:build:test": "covered by scripts:test:build",

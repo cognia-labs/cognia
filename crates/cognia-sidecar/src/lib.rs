@@ -80,6 +80,7 @@ fn missing_sidecar_entry(dir: &Path) -> Option<&'static str> {
 fn packaged_sidecar_dir(resource_dir: &Path) -> Option<PathBuf> {
     [
         resource_dir.join("sidecar"),
+        resource_dir.join("resources").join("sidecar"),
         resource_dir.join("_up_").join("sidecar"),
     ]
     .into_iter()
@@ -140,6 +141,15 @@ mod tests {
     fn the_checkout_sidecar_is_complete() {
         let sidecar = checkout_sidecar_dir().expect("checkout sidecar path");
         assert_eq!(missing_sidecar_entry(&sidecar), None);
+    }
+
+    #[test]
+    fn packaged_sidecar_resolves_staged_resources_sidecar() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staged = tmp.path().join("resources").join("sidecar");
+        stub_complete_sidecar(&staged);
+
+        assert_eq!(packaged_sidecar_dir(tmp.path()), Some(staged));
     }
 
     #[test]

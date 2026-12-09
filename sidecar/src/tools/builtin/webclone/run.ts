@@ -13,10 +13,10 @@ import type { ChildProcess } from "node:child_process"
 import fsp from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
 
 import { assertPathInside } from "../../../platform/fs/paths.ts"
+import { sidecarPath } from "../../../platform/sidecar-paths.ts"
 // Keep the engine's canonical validators without loading its parser/transform
 // graph into the host. The isolated runner loads that graph when a job runs.
 import {
@@ -28,9 +28,7 @@ import {
 import { evaluateFetchTarget } from "../../../../webclone/dist/ssrf-guard.js"
 
 /** Absolute path to the vendored engine's runner (built by `tsc`). */
-export const RUNNER_PATH = fileURLToPath(
-  new URL("../../../../webclone/dist/runner.js", import.meta.url)
-)
+export const RUNNER_PATH = sidecarPath("webclone", "dist", "runner.js")
 
 /** Cap the engine's captured stderr chatter so a runaway page can't balloon memory. */
 const MAX_STDERR_BYTES = 64 * 1024

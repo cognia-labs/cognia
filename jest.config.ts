@@ -419,6 +419,8 @@ const projectCommon: Config = {
     "<rootDir>/dist/plugins/",
     "<rootDir>/src-tauri/resources/plugins/",
     "<rootDir>/src-tauri/resources/browser-runtime/",
+    "<rootDir>/src-tauri/resources/sidecar/",
+    "<rootDir>/src-tauri/resources/frontend-dist/",
     "<rootDir>/public/_cognia/builtin-plugins/",
     "<rootDir>/.claude/worktrees/",
     // Untouched upstream snapshot (strict ESM, `.ts` import suffixes, its own

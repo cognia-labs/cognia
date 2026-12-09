@@ -7,6 +7,8 @@ coverage
 dist
 target
 src-tauri/gen
+src-tauri/resources/sidecar
+src-tauri/resources/frontend-dist
 pnpm-lock.yaml
 *.min.js
 *.min.css

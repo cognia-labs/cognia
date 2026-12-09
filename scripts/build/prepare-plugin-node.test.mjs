@@ -89,7 +89,8 @@ test("Tauri build and dev commands bundle the verified runtime and Agent host", 
   assert.match(config.build.beforeBuildCommand, /plugin-node:prepare/)
   assert.match(config.build.beforeDevCommand, /plugin-node:prepare/)
   assert.ok(config.bundle.resources.includes("resources/plugin-node/**/*"))
-  assert.ok(config.bundle.resources.includes("../sidecar/agent-host.mjs"))
+  assert.match(config.build.beforeBuildCommand, /sidecar:tauri:stage/)
+  assert.ok(config.bundle.resources.includes("resources/sidecar/**/*"))
 })
 
 test("the runtime follows the Tauri build target, not the machine building it (PL11)", () => {
