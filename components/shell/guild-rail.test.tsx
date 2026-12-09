@@ -242,7 +242,7 @@ test("themes team avatars in the collapsed rail and restores the saved emoji", (
   const button = screen.getByRole("button", { name: "Brainstorm" })
   expect(button.querySelector("img")).toHaveAttribute(
     "src",
-    "/icons/cognia-mobile-spots/png/skills.png"
+    "/icons/cognia-mobile-spots/webp/skills.webp"
   )
   act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
   expect(button.querySelector("img")).toBeNull()

@@ -41,7 +41,7 @@ it("updates live in both directions using the existing preference", () => {
   act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "anime" } as never }))
   expect(container.querySelector("img")).toHaveAttribute(
     "src",
-    "/icons/cognia-mobile-spots/png/discover.png"
+    "/icons/cognia-mobile-spots/webp/discover.webp"
   )
 })
 
@@ -65,10 +65,10 @@ it("themes dynamic plugin entries and preserves their ordinary fallback", () => 
 })
 
 it.each([
-  ["team_builtin_brainstorm", "png/skills.png"],
+  ["team_builtin_brainstorm", "webp/skills.webp"],
   ["team_builtin_code_review_pair", "webp/source-control.webp"],
   ["team_builtin_doc_polishers", "webp/instructions.webp"],
-  ["team_builtin_research_squad", "png/discover.png"],
+  ["team_builtin_research_squad", "webp/discover.webp"],
   ["custom-team", "webp/teams.webp"],
 ])("themes team %s and restores its saved avatar live", (id, path) => {
   const { container } = render(

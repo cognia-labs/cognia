@@ -45,8 +45,8 @@ their action glyphs.
   individual built-in image generation outputs.
 - `harness-evolution` adds a dedicated DNA-helix illustration using `png/chat.png`
   as its identity/style reference, with PNG and lossless WebP runtime assets.
-- `png/*.png` are transparent runtime assets; new icons are 512×512.
-- `webp/*.webp` contains lossless alternatives for the additions.
+- `../../../assets/icons/cognia-mobile-spots/png/*.png` preserves the 512×512 transparent PNG masters outside `public/` (consumed by the sign-in icon generator and QA preview).
+- `webp/*.webp` contains the 512×512 transparent WebP runtime assets (`cwebp -q 88 -alpha_q 90 -m 6`) for all 82 icons.
 - `../../../assets/icons/cognia-mobile-spots/qa/contact-sheet-magenta.png` is the
   contrasting-background QA sheet. The same directory's `expanded-light.png`,
   `expanded-magenta.png`, and `expanded-dark-48.png` show the original 81 icons.
@@ -56,7 +56,7 @@ their action glyphs.
 
 Authoring files live outside `public/` so Next.js exports and PWA precaching
 only receive runtime assets. Open the preview locally from the checkout; its
-relative image paths point back to the PNG sources here. Preserve these source
+relative image paths point to `assets/icons/cognia-mobile-spots/png/`. Preserve those source
 PNGs because the sign-in icon generator also consumes them.
 
 For additions, use `png/chat.png` as the shared identity/style reference and

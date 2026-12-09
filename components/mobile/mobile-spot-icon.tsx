@@ -111,7 +111,7 @@ export const AgentTeamIcon = forwardRef<SVGSVGElement, LucideProps>(function Age
       focusable="false"
       {...props}
     >
-      <image href="/icons/cognia-mobile-spots/png/agent-teams.png" width="512" height="512" />
+      <image href="/icons/cognia-mobile-spots/webp/agent-teams.webp" width="512" height="512" />
     </svg>
   )
 })

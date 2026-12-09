@@ -16,7 +16,7 @@ describe("SquadRunChip", () => {
   it("links to the squad's workspace with the team selected", () => {
     render(<SquadRunChip run={run} />)
     expect(
-      document.querySelector('image[href="/icons/cognia-mobile-spots/png/agent-teams.png"]')
+      document.querySelector('image[href="/icons/cognia-mobile-spots/webp/agent-teams.webp"]')
     ).toBeInTheDocument()
     const chip = screen.getByTestId("squad-run-chip-team x")
     expect(chip).toHaveAttribute("href", "/squads?id=team%20x")

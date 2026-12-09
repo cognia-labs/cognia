@@ -23,7 +23,7 @@ describe("AgentTeamIcon", () => {
     const { container } = render(<AgentTeamIcon ref={ref} size={32} className="size-8" />)
     expect(container.querySelector("image")).toHaveAttribute(
       "href",
-      "/icons/cognia-mobile-spots/png/agent-teams.png"
+      "/icons/cognia-mobile-spots/webp/agent-teams.webp"
     )
     expect(ref.current).toHaveAttribute("width", "32")
     expect(ref.current).toHaveAttribute("height", "32")
@@ -43,12 +43,12 @@ describe("<MobileSpotIcon />", () => {
     expect(new Set(MOBILE_SPOT_ICON_NAMES).size).toBe(MOBILE_SPOT_ICON_NAMES.length)
   })
 
-  it("selects exactly the verified WebP inventory with PNG fallback for the remaining icons", () => {
-    expect(manifest.runtimeFormats.default).toBe("png")
-    expect(new Set(manifest.runtimeFormats.webp).size).toBe(66)
+  it("selects the verified WebP inventory for all registered icons", () => {
+    expect(manifest.runtimeFormats.default).toBe("webp")
+    expect(new Set(manifest.runtimeFormats.webp).size).toBe(MOBILE_SPOT_ICON_NAMES.length)
     expect(
       MOBILE_SPOT_ICON_NAMES.filter((name) => !manifest.runtimeFormats.webp.includes(name))
-    ).toHaveLength(16)
+    ).toHaveLength(0)
     expect([...manifest.runtimeFormats.webp].sort()).toEqual(
       readdirSync(path.join(process.cwd(), "public/icons/cognia-mobile-spots/webp"))
         .map((file) => file.replace(/\.webp$/, ""))
@@ -69,9 +69,9 @@ describe("<MobileSpotIcon />", () => {
     expect(screen.getByTestId(`mobile-spot-icon-${name}`)).toHaveAttribute("src", url)
   })
 
-  it.each(MOBILE_SPOT_ICON_NAMES)("ships a real PNG for %s", (name) => {
+  it.each(MOBILE_SPOT_ICON_NAMES)("preserves a real RGBA PNG master in assets for %s", (name) => {
     const bytes = readFileSync(
-      path.join(process.cwd(), "public/icons/cognia-mobile-spots/png", `${name}.png`)
+      path.join(process.cwd(), "assets/icons/cognia-mobile-spots/png", `${name}.png`)
     )
     expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a")
     expect(bytes.readUInt32BE(16)).toBeGreaterThanOrEqual(256)
@@ -102,7 +102,7 @@ describe("<MobileSpotIcon />", () => {
     render(<MobileSpotIcon name="workflows" size={72} className="shrink-0" />)
 
     const image = screen.getByTestId("mobile-spot-icon-workflows")
-    expect(image).toHaveAttribute("src", "/icons/cognia-mobile-spots/png/workflows.png")
+    expect(image).toHaveAttribute("src", "/icons/cognia-mobile-spots/webp/workflows.webp")
     expect(image).toHaveAttribute("alt", "")
     expect(image).toHaveAttribute("aria-hidden", "true")
     expect(image).toHaveAttribute("width", "72")

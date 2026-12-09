@@ -26,7 +26,7 @@ describe("<MeRow />", () => {
 
     expect(screen.getByTestId("mobile-spot-icon-secure-backup")).toHaveAttribute(
       "src",
-      "/icons/cognia-mobile-spots/png/secure-backup.png"
+      "/icons/cognia-mobile-spots/webp/secure-backup.webp"
     )
     expect(container.querySelector("svg.lucide-key-round")).toBeNull()
   })

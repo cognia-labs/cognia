@@ -24,6 +24,7 @@ test("only explicit authoring paths and unused alternate formats are excluded", 
   for (const relative of [
     "icons/cognia-mobile-spots/raw/expansion/templates.png",
     "icons/cognia-mobile-spots/qa/index.html",
+    "icons/cognia-mobile-spots/png/chat.png",
     "icons/cognia-mobile-spots/png/templates.png",
     "icons/cognia-agent-team/raw/concept-sheet.png",
     "icons/cognia-agent-team/qa/contact-sheet-magenta.png",
@@ -34,14 +35,14 @@ test("only explicit authoring paths and unused alternate formats are excluded", 
   ])
     assert.equal(isExcludedMobileAsset(relative), true, relative)
   for (const relative of [
-    "icons/cognia-mobile-spots/png/chat.png",
+    "icons/cognia-mobile-spots/webp/chat.webp",
     "icons/cognia-mobile-spots/webp/templates.webp",
     "icons/cognia-agent-team/webp/coder.webp",
     "icons/cognia-mobile-spots/icon-manifest.json",
     "icons/cognia-mobile-spots/style-spec.json",
     "icons/cognia-agent-team/contact-sheet-transparent.png.backup",
     "icons/cognia-agent-team/raw-future/icon.png",
-    "marketing/cognia-posters/01-multi-agent-orchestration.png",
+    "icons/icon-512.png",
     "plugins/cognia-material-icon-theme/icons/qa.svg",
     "plugins/__next._tree.txt",
     "monaco/vs/editor.js",
@@ -127,8 +128,8 @@ test("authoring artwork stays outside public while provenance and QA assets reso
 test("pruning is idempotent and the filtered export passes artifact integrity verification", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cognia-mobile-assets-"))
   try {
-    await put(directory, "index.html", '<img src="/icons/cognia-mobile-spots/png/chat.png">')
-    await put(directory, "icons/cognia-mobile-spots/png/chat.png")
+    await put(directory, "index.html", '<img src="/icons/cognia-mobile-spots/webp/chat.webp">')
+    await put(directory, "icons/cognia-mobile-spots/webp/chat.webp")
     await put(directory, "icons/cognia-agent-team/webp/coder.webp")
     await put(directory, "icons/cognia-mobile-spots/raw/concept.png", "large raw")
     await put(directory, "icons/cognia-mobile-spots/png/templates.png", "alternate")

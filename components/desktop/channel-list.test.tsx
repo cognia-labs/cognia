@@ -3638,7 +3638,7 @@ describe("title-bar projection", () => {
     const button = screen.getByRole("button", { name: "newChat" })
     expect(button.querySelector("img")).toHaveAttribute(
       "src",
-      "/icons/cognia-mobile-spots/png/chat.png"
+      "/icons/cognia-mobile-spots/webp/chat.webp"
     )
     act(() =>
       teamOrderSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never })
@@ -4588,7 +4588,7 @@ describe("scope tree (merged rail)", () => {
     const button = screen.getByRole("button", { name: "Brainstorm" })
     expect(button.querySelector("img")).toHaveAttribute(
       "src",
-      "/icons/cognia-mobile-spots/png/skills.png"
+      "/icons/cognia-mobile-spots/webp/skills.webp"
     )
     act(() =>
       teamOrderSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never })

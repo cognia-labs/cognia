@@ -482,7 +482,7 @@ describe("BottomToolbar — session-kind branching", () => {
     render(<BottomToolbar session={session} />)
     const chip = screen.getByTestId("composer-executor-summary")
     expect(
-      document.querySelector('image[href="/icons/cognia-mobile-spots/png/agent-teams.png"]')
+      document.querySelector('image[href="/icons/cognia-mobile-spots/webp/agent-teams.webp"]')
     ).toBeInTheDocument()
     expect(chip.className).toContain("inline-flex")
     expect(chip.className).toContain("max-w-[11rem]")

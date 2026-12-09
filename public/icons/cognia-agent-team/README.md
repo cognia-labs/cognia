@@ -10,8 +10,8 @@ expressions, and compact props to distinguish Agent Team roles.
   source concept on grey
 - `../../../assets/icons/cognia-agent-team/contact-sheet-transparent.png` —
   production 4×4 transparent sheet, 2048×2048
-- `png/*.png` — 16 transparent 512×512 PNG avatars
-- `webp/*.webp` — 16 lossless transparent 512×512 WebP avatars
+- `../../../assets/icons/cognia-agent-team/png/*.png` — 16 transparent 512×512 PNG master avatars (outside `public/`)
+- `webp/*.webp` — 16 transparent 512×512 WebP runtime avatars (`cwebp -q 88 -alpha_q 90 -m 6`)
 - `../../../assets/icons/cognia-agent-team/qa/contact-sheet-magenta.png` —
   contrast-background cutout QA
 - `icon-manifest.json` — stable IDs, bilingual labels, and grid order
@@ -19,7 +19,7 @@ expressions, and compact props to distinguish Agent Team roles.
 
 Source sheets and QA files are preserved under `assets/icons/cognia-agent-team/`
 at the repository root, outside Next.js's `public/` export and PWA precache.
-Runtime PNG/WebP paths remain in this directory.
+Only runtime WebP paths remain in this directory.
 
 ## Recommended use
 

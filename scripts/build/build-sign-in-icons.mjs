@@ -24,7 +24,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
-export const ICON_SOURCE_DIR = "public/icons/cognia-mobile-spots/png"
+export const ICON_SOURCE_DIR = "assets/icons/cognia-mobile-spots/png"
 export const ICON_PIXELS = 288
 
 /** Which spot icon stands for each page outcome, per generated module. */

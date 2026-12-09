@@ -51,7 +51,7 @@ describe("SquadRunPart", () => {
   it("names the Squad and what it was asked to do", () => {
     render(<SquadRunPart part={PART} />)
     expect(
-      document.querySelector('image[href="/icons/cognia-mobile-spots/png/agent-teams.png"]')
+      document.querySelector('image[href="/icons/cognia-mobile-spots/webp/agent-teams.webp"]')
     ).toBeInTheDocument()
     const node = screen.getByTestId("squad-run-part")
     expect(node).toHaveTextContent("Research Squad")

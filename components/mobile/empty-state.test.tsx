@@ -24,7 +24,7 @@ describe("<EmptyState />", () => {
 
     expect(screen.getByTestId("mobile-spot-icon-chat")).toHaveAttribute(
       "src",
-      "/icons/cognia-mobile-spots/png/chat.png"
+      "/icons/cognia-mobile-spots/webp/chat.webp"
     )
     expect(screen.queryByTestId("empty-state-icon")).not.toBeInTheDocument()
   })

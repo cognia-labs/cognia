@@ -23,7 +23,7 @@ describe("AgentTeamDispatchPart", () => {
   it("renders the from→to header with the target's display name", () => {
     render(<AgentTeamDispatchPart part={base} fromName="Captain" />)
     expect(
-      document.querySelector('image[href="/icons/cognia-mobile-spots/png/agent-teams.png"]')
+      document.querySelector('image[href="/icons/cognia-mobile-spots/webp/agent-teams.webp"]')
     ).toBeInTheDocument()
     expect(screen.getByText("Captain")).toBeInTheDocument()
     expect(screen.getByTestId("dispatch-to").textContent).toBe("Alice")
