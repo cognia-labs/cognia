@@ -110,4 +110,43 @@ describe("ChatSwitchRecorder", () => {
     h.recorder.markFull("other")
     expect(h.measures).toEqual([])
   })
+
+  it("drops switches that went hidden before paint and supports cancel() (audit N2)", () => {
+    let now = 0
+    let hidden = false
+    let lastHiddenAt = Number.NEGATIVE_INFINITY
+    const frames: Array<() => void> = []
+    const measures: Array<{ name: string; startTime: number; endTime: number }> = []
+    const reported: unknown[] = []
+    const recorder = new ChatSwitchRecorder({
+      now: () => now,
+      measure: (name, startTime, endTime) => measures.push({ name, startTime, endTime }),
+      requestFrame: (cb) => frames.push(cb),
+      isHidden: () => hidden,
+      lastHiddenAt: () => lastHiddenAt,
+      reportViewReady: (sample) => reported.push(sample),
+    })
+
+    recorder.begin("s1", "first-open")
+    now = 10
+    recorder.markFull("s1")
+    now = 20
+    hidden = true
+    lastHiddenAt = now
+    now = 5000
+    hidden = false
+    for (const cb of frames.splice(0)) cb()
+    expect(measures).toEqual([])
+
+    now = 6000
+    recorder.begin("s2", "first-open")
+    now = 6050
+    recorder.cancel("s2", "error")
+    recorder.markFull("s2")
+    for (const cb of frames.splice(0)) cb()
+    expect(measures).toEqual([])
+    expect(reported).toEqual([
+      { actionKind: "switch:first-open", outcome: "error", durationMs: 50 },
+    ])
+  })
 })

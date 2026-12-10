@@ -8,7 +8,12 @@
 
 import type { AgentTraceBatchV1 } from "@cognia/agent-trace"
 
-import { OtlpHttpTransport, type OtlpHttpTransportOptions } from "./otlp-http-transport"
+import { NOT_AN_OTLP_RECEIVER } from "./otlp-export-core"
+import {
+  DEFAULT_OTLP_REQUEST_TIMEOUT_MS,
+  OtlpHttpTransport,
+  type OtlpHttpTransportOptions,
+} from "./otlp-http-transport"
 
 export interface LangfuseTransportOptions {
   enabled: boolean
@@ -71,11 +76,20 @@ export function langfuseTransportBinding(
   ])
 }
 
+function normalizeHostTimeoutMs(value: number | undefined): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.max(1, Math.floor(value))
+  }
+  return DEFAULT_OTLP_REQUEST_TIMEOUT_MS
+}
+
 export class LangfuseTransport extends OtlpHttpTransport {
   /** {@link langfuseTransportBinding} of the options this transport was built with. */
   readonly binding: string
+  private readonly timeoutBudget: { ms: number }
 
   constructor(options: LangfuseTransportOptions) {
+    const timeoutBudget = { ms: normalizeHostTimeoutMs(options.requestTimeoutMs) }
     const configured =
       options.enabled &&
       options.publicKey.trim().length > 0 &&
@@ -116,6 +130,7 @@ export class LangfuseTransport extends OtlpHttpTransport {
           schemaVersion: 1,
           spans,
           destination: { baseUrl: options.baseUrl.trim(), publicKey: options.publicKey.trim() },
+          timeoutMs: timeoutBudget.ms,
         }) satisfies AgentTraceBatchV1,
       deduplicateSpanIds: true,
       maxPreviewBytes: options.maxPreviewBytes,
@@ -125,6 +140,14 @@ export class LangfuseTransport extends OtlpHttpTransport {
     }
     super(otlpOptions)
     this.binding = langfuseTransportBinding(options)
+    this.timeoutBudget = timeoutBudget
+  }
+
+  override updateOptions(patch: Partial<OtlpHttpTransportOptions>): void {
+    if (patch.requestTimeoutMs !== undefined) {
+      this.timeoutBudget.ms = normalizeHostTimeoutMs(patch.requestTimeoutMs)
+    }
+    super.updateOptions(patch)
   }
 }
 
@@ -160,7 +183,9 @@ function createHostIngestFetch(
               errorMessage: "Langfuse rejected part of the batch",
             },
           })
-        : ""
+        : result.status === 422
+          ? NOT_AN_OTLP_RECEIVER
+          : ""
     return {
       ok,
       status: result.status,

@@ -237,6 +237,17 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     ],
     icon: "gauge",
   },
+  officialQuotaProtection: {
+    severity: "warning",
+    retryable: true,
+    persistent: false,
+    actions: [
+      { kind: "retry" },
+      { kind: "open-settings", section: "subscription" },
+      { kind: "retry-fallback-provider" },
+    ],
+    icon: "gauge",
+  },
   modelOverloaded: {
     severity: "warning",
     retryable: true,

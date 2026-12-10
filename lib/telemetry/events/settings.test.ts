@@ -143,3 +143,21 @@ it("does not let a telemetry lifecycle listener break consent saves", () => {
   expect(getBehaviorTelemetrySettings().enabled).toBe(true)
   unsubscribe()
 })
+
+it("applies opt-out in memory immediately even when localStorage.setItem throws before hydration (audit UI12)", () => {
+  localStorage.setItem(
+    BEHAVIOR_TELEMETRY_STORAGE_KEY,
+    JSON.stringify({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: true })
+  )
+  expect(isBehaviorTelemetryEnabled()).toBe(true)
+
+  const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("quota exceeded", "QuotaExceededError")
+  })
+  try {
+    saveBehaviorTelemetrySettings({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: false })
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
+  } finally {
+    setItem.mockRestore()
+  }
+})

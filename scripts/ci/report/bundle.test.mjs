@@ -275,9 +275,10 @@ test("never diffs two different builds", () => {
   const web = { totalBytes: 1, build: WEB_BUILD, routes: {} }
   const mobile = { totalBytes: 1, build: { ...WEB_BUILD, variant: "mobile" }, routes: {} }
   const e2e = { totalBytes: 1, build: { ...WEB_BUILD, e2e: true }, routes: {} }
+  const composeWeb = { totalBytes: 1, build: { ...WEB_BUILD, sameOriginHost: true }, routes: {} }
   const unnamed = { totalBytes: 1, build: null, routes: {} }
   assert.equal(sameBuildKind(web, { ...web, build: { ...WEB_BUILD, commit: "def5678" } }), true)
-  for (const base of [mobile, e2e, unnamed, { totalBytes: 1 }]) {
+  for (const base of [mobile, e2e, composeWeb, unnamed, { totalBytes: 1 }]) {
     const diff = diffBundle(web, base)
     assert.equal(diff.hasBase, false)
     assert.equal(diff.reason, "build-mismatch")
@@ -420,9 +421,24 @@ test("checkBudgets reports a budgeted precache the export does not have", () => 
 })
 
 test("parseBudgets refuses what would silently disable a budget", () => {
+  const composeBudgets = parseBudgets({
+    ...BUDGETS,
+    build: { variant: "web", e2e: false, sameOriginHost: true },
+  })
+  assert.equal(composeBudgets.build.sameOriginHost, true)
+  const composeChecked = checkBudgets(
+    { ...MEASURED, build: { ...WEB_BUILD, sameOriginHost: true } },
+    composeBudgets
+  )
+  assert.equal(composeChecked.skipped, undefined)
+
   const bad = [
     [{ ...BUDGETS, mode: "strict" }, /mode/],
     [{ ...BUDGETS, build: { variant: "web" } }, /build/],
+    [
+      { ...BUDGETS, build: { variant: "web", e2e: false, sameOriginHost: "yes" } },
+      /sameOriginHost/,
+    ],
     [{ ...BUDGETS, routes: { "/x": { jsGzip: 1 } } }, /unknown metric "jsGzip"/],
     [{ ...BUDGETS, routes: { "/x": { jsGzipBytes: -1 } } }, /non-negative integer or null/],
     [{ ...BUDGETS, routes: { "/x": { jsGzipBytes: 1.5 } } }, /non-negative integer or null/],
@@ -448,7 +464,7 @@ test("parseCliArgs keeps the positional root and output and takes --budgets anyw
 test("the committed budgets cover the build CI measures and every public route", () => {
   const budgets = parseBudgets(JSON.parse(readFileSync(DEFAULT_BUDGETS_FILE, "utf8")))
   // CI measures `pnpm build` (.github/workflows/test.yml), the web build.
-  assert.deepEqual(budgets.build, { variant: "web", e2e: false })
+  assert.deepEqual(budgets.build, { variant: "web", e2e: false, sameOriginHost: false })
   assert.ok(budgets.mode === "warn" || budgets.mode === "enforce")
   const repo = join(DEFAULT_BUDGETS_FILE, "..", "..", "..", "..")
   const publicRoot = join(repo, "app", "(public)")

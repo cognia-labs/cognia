@@ -96,4 +96,18 @@ describe("app timing", () => {
     expect(measureRangeMock).toHaveBeenCalledTimes(1)
     expect(measureRangeMock).toHaveBeenCalledWith("app:composer-ready", 0, 1200)
   })
+
+  it("skips app:composer-ready from navigationStart when landing on a non-chat route or after being hidden (audit N3)", () => {
+    __resetAppTimingForTesting({ initialRoute: "/settings" })
+    markComposerReady()
+    expect(
+      performance.getEntriesByName(appTimingEntryName(APP_TIMING_MEASURES.composerReady))
+    ).toEqual([])
+
+    __resetAppTimingForTesting({ initialRoute: "/", hiddenDuringBoot: true })
+    markComposerReady()
+    expect(
+      performance.getEntriesByName(appTimingEntryName(APP_TIMING_MEASURES.composerReady))
+    ).toEqual([])
+  })
 })

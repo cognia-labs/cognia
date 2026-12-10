@@ -65,6 +65,7 @@ import {
   postTauriTelemetryJson,
 } from "./transports/tauri-fetch-shim"
 import { isCredentiallessOtlpEndpoint, resolveOtlpEgressPolicy } from "./otlp-egress-policy"
+import { readOtlpExportOutcome } from "./transports/otlp-export-core"
 import {
   type EvalOnlineTransport,
   createEvalOnlineTransport,
@@ -727,6 +728,9 @@ function dropTransport(name: string): void {
   transportBindings.delete(name)
 }
 
+/** Cached OTLP behavior exporter reused across unrelated log settings saves (audit UI17). */
+let cachedBehaviorOtlpExporter: { key: string; exporter: BehaviorEventExporter } | null = null
+
 function applyTransportSettings(
   transports: LoggingTransportSettings,
   retention: LoggingRetentionSettings,
@@ -1161,19 +1165,39 @@ function applyTransportSettings(
   // destination, but disabling traces must not disable behavior export.
   const behaviorExporters: BehaviorEventExporter[] = []
   const behaviorEndpoint = otlpLogsEndpoint(genericTraceEndpoint)
-  if (behaviorEndpoint) {
-    behaviorExporters.push(
-      createOtlpBehaviorEventExporter(async (body, signal) => {
-        const response = await genericOtlpFetch(behaviorEndpoint, {
-          signal,
-          keepalive: true,
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body,
-        })
-        if (!response.ok) throw new Error(`OTLP logs export failed with ${response.status}`)
-      })
-    )
+  const behaviorOtlpKey = behaviorEndpoint
+    ? `${behaviorEndpoint}\u0000${genericOtlpFingerprint}`
+    : null
+  if (behaviorEndpoint && behaviorOtlpKey) {
+    if (!cachedBehaviorOtlpExporter || cachedBehaviorOtlpExporter.key !== behaviorOtlpKey) {
+      cachedBehaviorOtlpExporter = {
+        key: behaviorOtlpKey,
+        exporter: createOtlpBehaviorEventExporter(async (body, signal) => {
+          const response = await genericOtlpFetch(behaviorEndpoint, {
+            signal,
+            keepalive: true,
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+          })
+          // Validate HTTP 2xx partialSuccess rejections and non-OTLP markup
+          // answers using the shared OTLP response contract (audit UI06).
+          const outcome = await readOtlpExportOutcome(response, "logs")
+          if (outcome.kind !== "accepted") {
+            const detail =
+              outcome.kind === "partial"
+                ? `partial rejection (${outcome.rejected} rejected${outcome.message ? `: ${outcome.message}` : ""})`
+                : outcome.kind === "permanent"
+                  ? outcome.message || `status ${outcome.status}`
+                  : `status ${outcome.status}`
+            throw new Error(`OTLP logs export failed: ${detail}`)
+          }
+        }),
+      }
+    }
+    behaviorExporters.push(cachedBehaviorOtlpExporter.exporter)
+  } else {
+    cachedBehaviorOtlpExporter = null
   }
   const managed = posthogDestinations.find((item) => item.id === "managed")
   const byo = posthogDestinations.find((item) => item.id === "byo")

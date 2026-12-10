@@ -1,7 +1,7 @@
 {
   "$comment": "Per-route first-load budgets checked by scripts/ci/report/bundle.mjs (plan docs/plans/2026-12-03-frontend-route-entry-split.md §4.4). Every public route plus three representative app routes; other routes are measured but not judged. A null limit is not calibrated yet: it is measured and reported, and never breaches, until WP0 sets it from a real build (its measurement plus 10%). `warn` reports breaches; `enforce` fails the Measure bundle size step (plan Q3: after two weeks of warn without a false positive).",
   "mode": "warn",
-  "build": { "variant": "web", "e2e": false },
+  "build": { "variant": "web", "e2e": false, "sameOriginHost": false },
   "routes": {
     "/share/view": { "jsGzipBytes": null, "cssGzipBytes": null, "inlineFlightBytes": null },
     "/status": { "jsGzipBytes": null, "cssGzipBytes": null, "inlineFlightBytes": null },

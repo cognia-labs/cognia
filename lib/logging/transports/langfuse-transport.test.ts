@@ -188,6 +188,7 @@ describe("LangfuseTransport", () => {
       schemaVersion: 1,
       spans: [expect.objectContaining({ traceId: makeSpan().traceId })],
       destination: { baseUrl: "https://langfuse.example", publicKey: "pk-native" },
+      timeoutMs: 10_000,
     })
     expect(hostIngest.mock.calls[0][0].spans[0]).not.toHaveProperty("inputPreview")
     const wire = JSON.stringify(hostIngest.mock.calls)
@@ -320,6 +321,71 @@ describe("LangfuseTransport", () => {
     expect(hostIngest).toHaveBeenCalledTimes(1)
     expect(transport.getHealth().queueDepth).toBe(0)
     expect(transport.getHealth().droppedEntries).toBe(1)
+    await transport.close()
+  })
+
+  it("forwards requestTimeoutMs on the Host batch so Rust bounds retries to the same budget", async () => {
+    const batches: unknown[] = []
+    const hostIngest = jest.fn(async (batch) => {
+      batches.push(batch)
+      return { status: 202, acceptedSpans: 1, duplicateSpans: 0 }
+    })
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      requestTimeoutMs: 2500,
+      hostIngest,
+    })
+    transport.log(spanToLogEntry(makeSpan()))
+    await transport.flush()
+    expect(batches[0]).toMatchObject({ timeoutMs: 2500 })
+    await transport.close()
+  })
+
+  it("drops a 422 invalid-upstream HTML answer without retrying and forwards allow-listed events", async () => {
+    const batches: unknown[] = []
+    const hostIngest = jest.fn(async (batch) => {
+      batches.push(batch)
+      return { status: 422, acceptedSpans: 0, duplicateSpans: 0 }
+    })
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      maxRetries: 3,
+      retryBaseMs: 0,
+      hostIngest,
+    })
+    transport.log(
+      spanToLogEntry(
+        makeSpan({
+          events: [
+            { name: "turn.first_text", at: 1_700_000_000_050, attributes: { sinceSubmitMs: 50 } },
+            { name: "external.raw_delta", at: 1_700_000_000_060, attributes: { text: "secret" } },
+          ],
+        })
+      )
+    )
+    await transport.flush()
+    expect(hostIngest).toHaveBeenCalledTimes(1)
+    expect(transport.getHealth().permanentFailures).toBe(1)
+    expect(transport.getHealth().transientFailures).toBe(0)
+    expect((batches[0] as { spans: Array<{ events?: unknown[] }> }).spans[0].events).toEqual([
+      { name: "turn.first_text", at: 1_700_000_000_050, attributes: { sinceSubmitMs: 50 } },
+    ])
     await transport.close()
   })
 })

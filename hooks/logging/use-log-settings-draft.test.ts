@@ -424,4 +424,35 @@ describe("useLogSettingsDraft", () => {
     expect(result.current.saveError).toBe(true)
     expect(result.current.status).toBe("dirty")
   })
+
+  it("applies telemetry opt-out and saves account settings without awaiting remote delivery (audit UI12)", async () => {
+    const {
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      isBehaviorTelemetryEnabled,
+    } = await import("@/lib/telemetry/events/settings")
+    const { trackEvent } = await import("@/lib/telemetry/events/track-event")
+    window.localStorage.setItem(
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: true })
+    )
+    jest.mocked(trackEvent).mockImplementation(() => new Promise(() => {}))
+
+    const { result } = renderHook(() => useLogSettingsDraft())
+    expect(result.current.behaviorTelemetry.enabled).toBe(true)
+
+    act(() => result.current.setBehaviorTelemetry((prev) => ({ ...prev, enabled: false })))
+    await act(async () => {
+      await result.current.save()
+    })
+
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
+    expect(saveAppSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        telemetryEnabled: false,
+        behaviorTelemetry: expect.objectContaining({ enabled: false }),
+      })
+    )
+    jest.mocked(trackEvent).mockResolvedValue(true)
+  })
 })

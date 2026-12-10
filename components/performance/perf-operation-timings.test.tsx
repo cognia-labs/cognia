@@ -32,12 +32,16 @@ let mockSnapshot = {
     cancelled: number
     inFlight: number
     samples: number
+    sampleWindow: number
     p50Ms: number | null
     p95Ms: number | null
+    successP95Ms: number | null
+    errorP95Ms: number | null
     maxMs: number | null
     lastMs: number | null
   }>,
   dropped: 0,
+  droppedByReason: { active_cap: 0 },
   persistenceError: false,
 }
 const mockRecorder = {
@@ -64,6 +68,7 @@ beforeEach(() => {
     },
     rows: [],
     dropped: 0,
+    droppedByReason: { active_cap: 0 },
     persistenceError: false,
   }
 })
@@ -95,8 +100,11 @@ it("shows operation outcomes, bounded sample count and measured zero", () => {
       cancelled: 1,
       inFlight: 3,
       samples: 120,
+      sampleWindow: 120,
       p50Ms: 0,
       p95Ms: 80,
+      successP95Ms: 65,
+      errorP95Ms: 95,
       maxMs: 110,
       lastMs: 4,
     },
@@ -105,7 +113,9 @@ it("shows operation outcomes, bounded sample count and measured zero", () => {
   const table = screen.getByRole("table")
   expect(within(table).getByText("Load chat history")).toBeInTheDocument()
   expect(within(table).getByText("180")).toBeInTheDocument()
-  expect(within(table).getByText("120")).toBeInTheDocument()
+  expect(within(table).getByText("120/120")).toBeInTheDocument()
+  expect(within(table).getByText("65 ms")).toBeInTheDocument()
+  expect(within(table).getByText("95 ms")).toBeInTheDocument()
   expect(within(table).getByText("0 ms")).toBeInTheDocument()
   fireEvent.click(screen.getByRole("button", { name: "Clear operation statistics" }))
   expect(mockClear).toHaveBeenCalledTimes(1)
@@ -121,8 +131,11 @@ it("never displays stale measurements for an opted-out group or master", () => {
       cancelled: 0,
       inFlight: 0,
       samples: 1,
+      sampleWindow: 120,
       p50Ms: 12,
       p95Ms: 12,
+      successP95Ms: 12,
+      errorP95Ms: null,
       maxMs: 12,
       lastMs: 12,
     },
@@ -139,9 +152,11 @@ it("never displays stale measurements for an opted-out group or master", () => {
 
 it("explains dropped measurements and persistence failures without blocking controls", () => {
   mockSnapshot.dropped = 7
+  mockSnapshot.droppedByReason = { active_cap: 7 }
   mockSnapshot.persistenceError = true
   render(<PerfOperationTimings />)
   expect(screen.getByRole("alert")).toHaveTextContent("could not be saved")
-  expect(screen.getByText(/7 operations were not recorded/)).toBeInTheDocument()
+  expect(screen.getByText(/7 operations skipped detailed latency tracking/)).toBeInTheDocument()
+  expect(screen.getByText(/in-flight cap: 7/)).toBeInTheDocument()
   expect(screen.getByRole("switch", { name: "Collect application operations" })).toBeEnabled()
 })

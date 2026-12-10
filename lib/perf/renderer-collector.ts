@@ -9,6 +9,7 @@ import {
 import { clearMeasuresByName, PERF_NAMESPACE } from "./perf-marker"
 import { LatencyHistogramBuilder } from "./histogram"
 import { CHAT_TURN_PHASES } from "./chat-turn-performance"
+import { CHAT_SWITCH_MEASURES } from "./chat-switch-performance"
 import { PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import {
@@ -21,6 +22,33 @@ import {
   getOperationPerformanceRecorder,
   type OperationPerformanceRecorder,
 } from "./operation-performance"
+/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot (F07). */
+export interface HostTurnReportDropCounts {
+  report: number
+  inFlight: number
+  dispatch: number
+  byReason: Record<string, number>
+}
+
+const EMPTY_HOST_TURN_DROPS: HostTurnReportDropCounts = {
+  report: 0,
+  inFlight: 0,
+  dispatch: 0,
+  byReason: {},
+}
+
+let hostTurnDropCountsProvider: (() => HostTurnReportDropCounts) | null = null
+
+/** Register the Host turn drop-counter reader (keeps `perf` foundation free of `sync` imports). */
+export function registerHostTurnReportDropCountsProvider(
+  provider: (() => HostTurnReportDropCounts) | null
+): void {
+  hostTurnDropCountsProvider = provider
+}
+
+function readRegisteredHostTurnDrops(): HostTurnReportDropCounts {
+  return hostTurnDropCountsProvider ? hostTurnDropCountsProvider() : EMPTY_HOST_TURN_DROPS
+}
 
 const MAX_ENTRIES_PER_NAME = 60
 
@@ -32,18 +60,41 @@ const MAX_ENTRIES_PER_NAME = 60
  * Other `workflow-ai:` measures (React commits in dev) stay for DevTools and
  * the render benchmarks that read the timeline.
  */
-const DRAINED_MEASURE_PREFIX = `${PERF_NAMESPACE}chat:`
+const DRAINED_TURN_OUTCOME_PREFIX = `${PERF_NAMESPACE}chat:turn:`
+const DRAINED_COMMAND_DEDUPE = `${PERF_NAMESPACE}chat:command-dedupe`
 
 /**
- * The distribution each chat-turn phase measure feeds (audit F01): a capture
- * keeps every turn's phase latencies, not only how many measures there were.
+ * The distribution each chat phase / thread-switch measure feeds (audit F01, N1):
+ * a capture keeps every turn and switch latency distribution, and ONLY measures
+ * captured here (plus outcome/dedupe markers) are cleared from the User Timing
+ * buffer so `chat:dispatch:*` segments remain readable by DevTools and harnesses.
  */
-const CHAT_PHASE_DISTRIBUTIONS: ReadonlyMap<string, string> = new Map(
-  Object.values(CHAT_TURN_PHASES).map(({ measure, distribution }) => [
-    `${PERF_NAMESPACE}${measure}`,
-    distribution,
-  ])
-)
+const CHAT_PHASE_DISTRIBUTIONS: ReadonlyMap<string, string> = new Map([
+  ...Object.values(CHAT_TURN_PHASES).map(
+    ({ measure, distribution }) => [`${PERF_NAMESPACE}${measure}`, distribution] as const
+  ),
+  [
+    `${PERF_NAMESPACE}${CHAT_SWITCH_MEASURES.firstOpenTail}`,
+    "renderer.chat.switch-first-open-tail.ms",
+  ],
+  [
+    `${PERF_NAMESPACE}${CHAT_SWITCH_MEASURES.firstOpenFull}`,
+    "renderer.chat.switch-first-open-full.ms",
+  ],
+  [
+    `${PERF_NAMESPACE}${CHAT_SWITCH_MEASURES.reopenVisible}`,
+    "renderer.chat.switch-reopen-visible.ms",
+  ],
+  [`${PERF_NAMESPACE}${CHAT_SWITCH_MEASURES.reopenFull}`, "renderer.chat.switch-reopen-full.ms"],
+])
+
+function isDrainedMeasureName(name: string): boolean {
+  return (
+    CHAT_PHASE_DISTRIBUTIONS.has(name) ||
+    name === DRAINED_COMMAND_DEDUPE ||
+    name.startsWith(DRAINED_TURN_OUTCOME_PREFIX)
+  )
+}
 
 /** The Renderer's runtime kind is its shell: a plain browser or a native WebView. */
 function rendererRuntimeKind(platform: Platform): PerfSourceDescriptor["runtimeKind"] {
@@ -120,6 +171,8 @@ interface RendererCollectorDependencies {
   operations?: Pick<OperationPerformanceRecorder, "collectInterval" | "resetInterval">
   /** The shell this document runs in; defaults to `detectPlatform()`. */
   platform?: () => Platform
+  /** Seam for Host turn telemetry drop counters (F07); defaults to `hostTurnReportDropCounts`. */
+  readHostTurnDrops?: () => HostTurnReportDropCounts
 }
 
 function defaultRequestAnimationFrame(): ((callback: () => void) => number) | null {
@@ -195,6 +248,8 @@ export class RendererPerformanceCollector {
   private readonly subscribeVisibility: (listener: () => void) => () => void
   private readonly diagnostics: RendererDiagnostics
   private readonly operations: RendererCollectorDependencies["operations"]
+  private readonly readHostTurnDrops: () => HostTurnReportDropCounts
+  private lastHostTurnDrops = { report: 0, inFlight: 0, dispatch: 0 }
   private releaseDiagnostics: (() => void) | null = null
   private unsubscribeDiagnostics: (() => void) | null = null
   private unsubscribeVisibility: (() => void) | null = null
@@ -255,6 +310,13 @@ export class RendererPerformanceCollector {
         supportsFrames: Boolean(this.requestFrame),
       })
     this.operations = typeof window !== "undefined" ? dependencies.operations : undefined
+    this.readHostTurnDrops = dependencies.readHostTurnDrops ?? readRegisteredHostTurnDrops
+    const initialDrops = this.readHostTurnDrops()
+    this.lastHostTurnDrops = {
+      report: initialDrops.report,
+      inFlight: initialDrops.inFlight,
+      dispatch: initialDrops.dispatch,
+    }
     const supportedEntryTypes = dependencies.supportedEntryTypes ?? defaultSupportedEntryTypes()
     // Advertise only what this engine can measure. The list used to be fixed,
     // so WebKit (no long tasks, no heap) claimed metrics it always reported
@@ -298,21 +360,20 @@ export class RendererPerformanceCollector {
     this.routingGeneration = scope.routingGeneration
     this.samplingSessionId = randomId()
     this.sequence = 0
-    this.lastMonotonicMs = this.now()
-    this.resetIntervalTotals()
-    this.resetChatPhases()
-    this.resetFrameGaps()
-    this.diagnostics.resetInterval()
-    this.operations?.resetInterval()
+    this.resetWindowState(true)
   }
 
   openDemand(input: { purpose: PerfLeasePurpose; cadenceMs: number }): string {
     const id = randomId()
+    const hadDemands = this.demands.size > 0
     // Local cumulative operation history survives panel demand. Its idle
     // completions must not be attributed to a new live/capture interval.
-    if (this.demands.size === 0) this.operations?.resetInterval()
+    if (!hadDemands) this.operations?.resetInterval()
     this.demands.set(id, { id, purpose: input.purpose, cadenceMs: Math.max(250, input.cadenceMs) })
-    this.reconcileSampling()
+    // Starting a capture resets the active window and restarts the interval
+    // timer even at the same cadence so pre-capture samples cannot bleed into
+    // the capture's first frame (audit UI23).
+    this.reconcileSampling(input.purpose === "capture" && hadDemands)
     return id
   }
 
@@ -349,7 +410,7 @@ export class RendererPerformanceCollector {
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]
       if (!entry.name.startsWith(PERF_NAMESPACE) && entry.entryType !== "longtask") continue
-      if (entry.entryType === "measure" && entry.name.startsWith(DRAINED_MEASURE_PREFIX)) {
+      if (entry.entryType === "measure" && isDrainedMeasureName(entry.name)) {
         drained.add(entry.name)
       }
       if (
@@ -445,6 +506,7 @@ export class RendererPerformanceCollector {
           ? Math.min(100, (heap.usedJSHeapSize / heap.jsHeapSizeLimit) * 100)
           : null,
       "renderer.slow-frame.count": frameGapsMeasured ? this.slowFrames : null,
+      ...this.drainHostTurnDropObservations(),
     }
     this.frameGaps.reset()
     this.slowFrames = 0
@@ -508,6 +570,57 @@ export class RendererPerformanceCollector {
     this.pendingUserTimingCount = 0
   }
 
+  /**
+   * Reset all interval accumulators, rAF frame counts, queued observer entries,
+   * and the interval clock together on scope/cadence/capture transitions (audit UI23).
+   */
+  private resetWindowState(includeOperations: boolean): void {
+    const queued = this.observer?.takeRecords()
+    if (queued && queued.length > 0) {
+      // Clear drained chat measures from the User Timing buffer without
+      // polluting the new window's interval totals (audit UI23/N1).
+      for (let index = 0; index < queued.length; index += 1) {
+        const entry = queued[index]
+        if (entry.entryType === "measure" && isDrainedMeasureName(entry.name)) {
+          this.clearMeasures(entry.name)
+        }
+      }
+    }
+    this.lastMonotonicMs = this.now()
+    this.framesInInterval = 0
+    this.intervalHadHidden = this.isHidden()
+    this.resetIntervalTotals()
+    this.resetChatPhases()
+    this.resetFrameGaps()
+    this.diagnostics.resetInterval()
+    if (includeOperations) this.operations?.resetInterval()
+    const currentDrops = this.readHostTurnDrops()
+    this.lastHostTurnDrops = {
+      report: currentDrops.report,
+      inFlight: currentDrops.inFlight,
+      dispatch: currentDrops.dispatch,
+    }
+  }
+
+  private drainHostTurnDropObservations(): Record<string, number> {
+    const current = this.readHostTurnDrops()
+    const delta = (curr: number, prev: number) => (curr >= prev ? curr - prev : curr)
+    const report = delta(current.report, this.lastHostTurnDrops.report)
+    const inFlight = delta(current.inFlight, this.lastHostTurnDrops.inFlight)
+    const dispatch = delta(current.dispatch, this.lastHostTurnDrops.dispatch)
+    this.lastHostTurnDrops = {
+      report: current.report,
+      inFlight: current.inFlight,
+      dispatch: current.dispatch,
+    }
+    return {
+      "renderer.host-turn.dropped.count": report + inFlight + dispatch,
+      "renderer.host-turn.dropped.report.count": report,
+      "renderer.host-turn.dropped.inflight.count": inFlight,
+      "renderer.host-turn.dropped.dispatch.count": dispatch,
+    }
+  }
+
   private resetChatPhases(): void {
     for (const builder of this.chatPhases.values()) builder.reset()
   }
@@ -524,7 +637,7 @@ export class RendererPerformanceCollector {
     target.set(measurement.name, values)
   }
 
-  private reconcileSampling(): void {
+  private reconcileSampling(restartWindow = false): void {
     const cadence = this.fastestCadence()
     if (this.demands.size === 0) {
       if (this.timer !== null) this.cancel(this.timer)
@@ -565,10 +678,28 @@ export class RendererPerformanceCollector {
     }
     this.ensureObserver()
     this.startFrameLoop()
-    if (this.timer !== null && this.timerCadenceMs === cadence) return
+    if (this.timer !== null && this.timerCadenceMs === cadence && !restartWindow) return
+    const hadTimer = this.timer !== null
     if (this.timer !== null) this.cancel(this.timer)
     this.timerCadenceMs = cadence
-    this.lastMonotonicMs = this.now()
+    const hasCaptureDemand = [...this.demands.values()].some((d) => d.purpose === "capture")
+    if (restartWindow) {
+      // A new capture started while live sampling was already running: discard
+      // pre-capture accumulators and rAFs so capture frame 1 starts cleanly (audit UI23).
+      this.resetWindowState(false)
+    } else if (hadTimer) {
+      if (hasCaptureDemand) {
+        // Active capture running while a live demand changed cadence: emit the
+        // accumulated partial window to listeners instead of creating a silent
+        // gap before restarting the timer at the new cadence (audit UI23).
+        const partial = this.collectNow()
+        for (const listener of this.listeners) listener(partial)
+      } else {
+        this.resetWindowState(false)
+      }
+    } else {
+      this.lastMonotonicMs = this.now()
+    }
     this.timer = this.schedule(() => {
       const frame = this.collectNow()
       for (const listener of this.listeners) listener(frame)
@@ -629,7 +760,7 @@ export class RendererPerformanceCollector {
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]
       if (entry.entryType !== "measure" || !entry.name.startsWith(PERF_NAMESPACE)) continue
-      if (entry.name.startsWith(DRAINED_MEASURE_PREFIX)) drained.add(entry.name)
+      if (isDrainedMeasureName(entry.name)) drained.add(entry.name)
       // Delivered live, read by an earlier seed, or cleared.
       if (entry.startTime + entry.duration <= this.accountedThroughMs) continue
       const retained = this.measurements.get(entry.name) ?? []

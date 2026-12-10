@@ -1,28 +1,35 @@
 import { measureRange, PERF_NAMESPACE } from "./perf-marker"
+import { detectPlatform } from "@/lib/platform/detect"
+import { toReportableRoute } from "@/lib/telemetry/reportable-route"
 
 /**
- * Timing for the coding daily-driver budgets (ADR-0268 §14): boot, the
- * composer becoming usable, and the segments of a send between admission and
- * dispatch. Every entry is a User Timing measure under the shared
- * `workflow-ai:` namespace, so DevTools, the renderer collector and the replay
- * harness (`scripts/bench/coding-replay/`) read the same instants.
- *
- * `boot:` and `app:` measures stay on the global timeline (a handful per page
- * load). `chat:` measures are drained by the renderer collector into its
- * bounded per-name history, like the turn phases.
+ * Timing for the coding daily-driver budgets (ADR-0268 §14) and cross-shell
+ * startup reporting (audit UI09, N3): boot milestones, the composer becoming
+ * usable on chat landing routes, and the segments of a send between admission
+ * and dispatch.
  */
 export const APP_TIMING_MEASURES = {
   /** Wall-clock time a boot milestone's loader was on screen. */
   bootMilestone: (milestone: string) => `boot:${milestone}`,
+  /** Wall-clock time a mobile-specific boot stage ran (audit UI09). */
+  mobileBootStage: (stage: string) => `boot:mobile:${stage}`,
   /** One read-only recovery probe (ADR-0260), run before the app mounts. */
   recoveryProbe: (subsystem: string) => `boot:recovery:${subsystem}`,
   /** Recording one recovery probe's outcome with the native controller. */
   recoveryCheckpoint: (subsystem: string) => `boot:recovery-checkpoint:${subsystem}`,
-  /** Navigation start → the first chat composer accepted input. */
+  /** Navigation start → the first chat composer accepted input on a chat landing route. */
   composerReady: "app:composer-ready",
   /** One segment of a send between admission and dispatch. */
   dispatchSegment: (segment: string) => `chat:dispatch:${segment}`,
 } as const
+
+/** Routes where the chat composer is part of the initial landing screen (audit N3). */
+const CHAT_LANDING_ROUTES: ReadonlySet<string> = new Set([
+  "/",
+  "/conversations",
+  "/me/conversation",
+  "/chat-copilot",
+])
 
 /** The full timeline name of a measure written here. */
 export function appTimingEntryName(measure: string): string {
@@ -94,18 +101,97 @@ export function timeDispatchSegment<T>(segment: string, step: () => Promise<T>):
 }
 
 let composerReadyMarked = false
+let bootMeasuredEmitted = false
+let initialLandingRoute: string | null =
+  typeof window !== "undefined" ? toReportableRoute(window.location.pathname) : null
+let hiddenDuringBoot = typeof document !== "undefined" && document.visibilityState === "hidden"
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (!composerReadyMarked && document.visibilityState === "hidden") {
+      hiddenDuringBoot = true
+    }
+  })
+}
+
+function bootShell(): "browser" | "tauri-webview" | "capacitor-webview" {
+  const platform = detectPlatform()
+  if (platform === "tauri") return "tauri-webview"
+  if (platform === "mobile") return "capacitor-webview"
+  return "browser"
+}
+
+function bootLaunchKind(): "cold" | "warm" | "bfcache" | "reload" {
+  if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+    const nav = performance.getEntriesByType("navigation")[0] as
+      PerformanceNavigationTiming | undefined
+    if (nav?.type === "reload") return "reload"
+    if (nav?.type === "back_forward") return "warm"
+  }
+  return "cold"
+}
+
+/**
+ * Report the unified cross-shell boot summary once per document (audit UI09).
+ * Uses `app.boot.measured` through the existing consent-gated telemetry pipeline.
+ */
+export function reportCrossShellBootMeasured(
+  options: {
+    durationMs?: number
+    firstInteractiveMs?: number
+  } = {}
+): void {
+  if (bootMeasuredEmitted) return
+  bootMeasuredEmitted = true
+  const now = perfNow()
+  const durationMs = Math.max(0, Math.round(options.durationMs ?? now))
+  const firstInteractiveMs =
+    options.firstInteractiveMs !== undefined
+      ? Math.max(0, Math.round(options.firstInteractiveMs))
+      : undefined
+  const initialRoute = initialLandingRoute ?? "/"
+  void import("@/lib/telemetry/events/track-event")
+    .then(({ trackEvent }) =>
+      trackEvent("app.boot.measured", {
+        shell: bootShell(),
+        launchKind: bootLaunchKind(),
+        clockSource: "js-time-origin",
+        durationMs,
+        ...(firstInteractiveMs !== undefined ? { firstInteractiveMs } : {}),
+        hiddenDuringBoot,
+        initialRoute,
+      })
+    )
+    .catch(() => undefined)
+}
 
 /**
  * The first chat composer of this page load is ready for input. Written once
- * per document as a measure from navigation start, the instant a warm or cold
- * start is judged by.
+ * per document as a measure from navigation start ONLY when the document
+ * initially landed on a chat route and stayed visible — landing on `/settings`
+ * and navigating to chat minutes later must not inflate startup timing (audit N3).
  */
 export function markComposerReady(): void {
   if (composerReadyMarked) return
   composerReadyMarked = true
-  measureSpan(APP_TIMING_MEASURES.composerReady, 0)
+  const landedOnChat = initialLandingRoute === null || CHAT_LANDING_ROUTES.has(initialLandingRoute)
+  if (!landedOnChat || hiddenDuringBoot) return
+  const readyAt = perfNow()
+  measureSpan(APP_TIMING_MEASURES.composerReady, 0, readyAt)
+  reportCrossShellBootMeasured({ durationMs: readyAt, firstInteractiveMs: readyAt })
 }
 
-export function __resetAppTimingForTesting(): void {
+export function __resetAppTimingForTesting(options?: {
+  initialRoute?: string | null
+  hiddenDuringBoot?: boolean
+}): void {
   composerReadyMarked = false
+  bootMeasuredEmitted = false
+  initialLandingRoute =
+    options && "initialRoute" in options
+      ? (options.initialRoute ?? null)
+      : typeof window !== "undefined"
+        ? toReportableRoute(window.location.pathname)
+        : null
+  hiddenDuringBoot = options?.hiddenDuringBoot ?? false
 }

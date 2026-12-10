@@ -228,4 +228,39 @@ describe("PerformanceCaptureSession", () => {
       stopReason: "target-switched",
     })
   })
+
+  it("drains a partial frame via onBeforeStop on duration-limit without deadlocking (audit UI22)", async () => {
+    let clock = 1000
+    const holder: { session?: PerformanceCaptureSession } = {}
+    const session = await PerformanceCaptureSession.start({
+      accountId: "account-a",
+      targetDatabase: db.name,
+      targetId: "target-a",
+      routingGeneration: 1,
+      source,
+      requestedCadenceMs: 2000,
+      durationMs: 1500,
+      key: new Uint8Array(32).fill(7),
+      db,
+      quota,
+      now: () => clock,
+      onBeforeStop: async () => {
+        // Simulate controller flushing a final partial frame while clock >= startedAt + durationMs.
+        await holder.session!.append({
+          ...frame(1),
+          requestedIntervalMs: 2000,
+          actualIntervalMs: 1000,
+          missedTicks: 1,
+        })
+      },
+    })
+    holder.session = session
+    clock = 3000 // Past durationMs!
+    await session.stop("duration-limit")
+    expect(await db.performanceCaptures.get(session.id)).toMatchObject({
+      status: "ready",
+      stopReason: "duration-limit",
+      frameCount: 1,
+    })
+  })
 })

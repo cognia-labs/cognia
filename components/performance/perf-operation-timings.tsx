@@ -18,14 +18,14 @@ import { OPERATION_GROUPS, getOperationPerformanceRecorder } from "@/lib/perf/op
 import { PIN_START } from "./perf-table-pin"
 
 const COUNTS = ["count", "errors", "cancelled", "inFlight", "samples"] as const
-const DURATIONS = ["lastMs", "p50Ms", "p95Ms", "maxMs"] as const
+const DURATIONS = ["lastMs", "p50Ms", "p95Ms", "successP95Ms", "errorP95Ms", "maxMs"] as const
 
 /** Fixed operation summaries remain available after returning from another view. */
 export function PerfOperationTimings() {
   const t = useTranslations("performance.operations")
   const id = useId()
   const recorder = getOperationPerformanceRecorder()
-  const { settings, rows, dropped, persistenceError } = useSyncExternalStore(
+  const { settings, rows, dropped, droppedByReason, persistenceError } = useSyncExternalStore(
     recorder.subscribe,
     recorder.getSnapshot,
     recorder.getServerSnapshot
@@ -96,7 +96,12 @@ export function PerfOperationTimings() {
         </div>
         <p className="text-xs text-muted-foreground">{t("lifecycleHint")}</p>
         {dropped > 0 && (
-          <p className="text-xs text-muted-foreground">{t("dropped", { count: dropped })}</p>
+          <p className="text-xs text-muted-foreground">
+            {t("dropped", {
+              count: dropped,
+              activeCap: droppedByReason?.active_cap ?? dropped,
+            })}
+          </p>
         )}
       </div>
       {visible.length ? (
@@ -122,7 +127,9 @@ export function PerfOperationTimings() {
                 </TableCell>
                 {COUNTS.map((key) => (
                   <TableCell key={key} className="text-right font-mono tabular-nums">
-                    {formatCount(row[key])}
+                    {key === "samples" && typeof row.sampleWindow === "number"
+                      ? `${formatCount(row[key])}/${formatCount(row.sampleWindow)}`
+                      : formatCount(row[key])}
                   </TableCell>
                 ))}
                 {DURATIONS.map((key) => (
@@ -130,7 +137,7 @@ export function PerfOperationTimings() {
                     key={key}
                     className="whitespace-nowrap text-right font-mono tabular-nums"
                   >
-                    {row[key] === null ? t("unavailable") : formatMs(row[key])}
+                    {row[key] == null ? t("unavailable") : formatMs(row[key])}
                   </TableCell>
                 ))}
               </TableRow>

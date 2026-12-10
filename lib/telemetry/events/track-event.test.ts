@@ -94,7 +94,10 @@ it("stores locally and exports an OTLP LogRecord after opt-in", async () => {
     expect.objectContaining({ eventName: "chat.message.sent", sessionId: "s1" }),
     { maxEntries: 10_000, maxAgeDays: 30 }
   )
-  expect(exportBody).toHaveBeenCalledWith(expect.stringContaining('"event.name"'))
+  expect(exportBody).toHaveBeenCalledWith(
+    expect.stringContaining('"event.name"'),
+    expect.any(AbortSignal)
+  )
 })
 
 it("keeps the remote sink independent when Dexie fails", async () => {
@@ -213,54 +216,98 @@ it("samples fractional rates deterministically", async () => {
   random.mockRestore()
 })
 
-it("holds the first sampling decision for every event that shares a key", async () => {
+it("holds a deterministic sampling decision for every event that shares a key (audit UI16)", async () => {
+  __TESTING__.setSamplingSalt("fixed-salt-ui16")
   saveBehaviorTelemetrySettings({
     ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
     enabled: true,
     sampleRate: 0.5,
   })
-  const random = jest.spyOn(Math, "random").mockReturnValue(0.9)
   const attributes = { sessionId: "s", provider: "anthropic", surface: "chat" } as const
-  random.mockReturnValueOnce(0.1)
-  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+  let keptKey = ""
+  let droppedKey = ""
+  for (let index = 0; index < 200 && (!keptKey || !droppedKey); index += 1) {
+    const candidate = `m-${index}`
+    const score = __TESTING__.samplingScore(`chat.message.sent:${candidate}`)
+    if (!keptKey && score < 0.5) keptKey = candidate
+    if (!droppedKey && score >= 0.5) droppedKey = candidate
+  }
+  expect(keptKey).not.toBe("")
+  expect(droppedKey).not.toBe("")
+
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: keptKey })).resolves.toBe(
     true
   )
-  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+  await expect(
+    trackEvent("chat.message.sent", attributes, { samplingKey: droppedKey })
+  ).resolves.toBe(false)
+  // Hundreds of intervening keys never evict or flip the original measurement's decision.
+  for (let index = 0; index < 400; index += 1) {
+    await trackEvent("chat.message.sent", attributes, { samplingKey: `other-${index}` })
+  }
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: keptKey })).resolves.toBe(
     true
   )
-  // The key is per event name: another event decides afresh.
-  await expect(trackEvent("chat.turn.completed", attributes, { samplingKey: "m-1" })).resolves.toBe(
-    false
-  )
+  await expect(
+    trackEvent("chat.message.sent", attributes, { samplingKey: droppedKey })
+  ).resolves.toBe(false)
   // Turning sampling off still wins over a measurement that was sampled in.
   saveBehaviorTelemetrySettings({
     ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
     enabled: true,
     sampleRate: 0,
   })
-  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: keptKey })).resolves.toBe(
     false
   )
-  expect(random).toHaveBeenCalledTimes(2)
-  random.mockRestore()
 })
 
-it("keeps a bounded number of sampling decisions", async () => {
+it("aborts and rejects in-flight OTLP behavior exports on destination swap or opt-out (audit UI17)", async () => {
   saveBehaviorTelemetrySettings({
     ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
     enabled: true,
-    sampleRate: 0.5,
+    destinations: { local: false, remote: true },
   })
-  __TESTING__.samplingDecisions.clear()
-  const random = jest.spyOn(Math, "random").mockReturnValue(0.1)
-  const attributes = { sessionId: "s", provider: "anthropic", surface: "chat" } as const
-  for (let index = 0; index < 300; index++) {
-    await trackEvent("chat.message.sent", attributes, { samplingKey: `m-${index}` })
-  }
-  random.mockRestore()
-  expect(__TESTING__.samplingDecisions.size).toBe(256)
-  expect(__TESTING__.samplingDecisions.has("chat.message.sent:m-0")).toBe(false)
-  expect(__TESTING__.samplingDecisions.has("chat.message.sent:m-299")).toBe(true)
+  let observedSignal: AbortSignal | undefined
+  let resolveSlow!: () => void
+  const slowExporter = createOtlpBehaviorEventExporter((_body, signal) => {
+    observedSignal = signal
+    return new Promise<void>((resolve) => {
+      resolveSlow = resolve
+    })
+  })
+  configureBehaviorEventExporters([slowExporter])
+
+  const inFlight = trackEventDelivery("app.screen.viewed", { route: "/performance" })
+  expect(observedSignal).toBeDefined()
+  expect(observedSignal?.aborted).toBe(false)
+
+  // Replace destination and withdraw consent while the request is still in flight.
+  configureBehaviorEventExporters([])
+  saveBehaviorTelemetrySettings({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: false })
+  expect(observedSignal?.aborted).toBe(true)
+
+  // Even if the underlying sender resolves later, it must not count as delivered.
+  resolveSlow()
+  await expect(inFlight).resolves.toEqual({ delivered: [], failed: ["otlp"] })
+})
+
+it("reports skippedReason when gates block delivery (audit UI06)", async () => {
+  await expect(trackEventDelivery("app.screen.viewed", { route: "/" })).resolves.toEqual({
+    delivered: [],
+    failed: [],
+    skippedReason: "disabled",
+  })
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: false },
+  })
+  await expect(trackEventDelivery("app.screen.viewed", { route: "/" })).resolves.toEqual({
+    delivered: [],
+    failed: [],
+    skippedReason: "no-destinations",
+  })
 })
 
 it("does not sample away an explicit PostHog test event", async () => {
@@ -463,4 +510,42 @@ it("propagates event cancellation to the OTLP sender", async () => {
   const controller = new AbortController()
   await trackEvent("app.screen.viewed", { route: "/" }, { signal: controller.signal })
   expect(exportBody).toHaveBeenCalledWith(expect.any(String), controller.signal)
+})
+
+it("drains in-flight OTLP requests on graceful shutdown and aborts them when remote destination consent is withdrawn (audit UI17)", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: true, remote: true },
+  })
+  let resolveGraceful!: () => void
+  const gracefulExporter = createOtlpBehaviorEventExporter(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveGraceful = resolve
+      })
+  )
+  configureBehaviorEventExporters([gracefulExporter])
+  const inFlight = trackEventDelivery("app.screen.viewed", { route: "/workflows" })
+  const shutdownPromise = shutdownBehaviorEventExporters()
+  resolveGraceful()
+  await shutdownPromise
+  await expect(inFlight).resolves.toEqual({ delivered: ["local", "otlp"], failed: [] })
+
+  // Withdrawing only `destinations.remote` while `enabled` stays true aborts requiresRemoteConsent exporters.
+  let remoteSignal: AbortSignal | undefined
+  const remoteExporter = createOtlpBehaviorEventExporter((_body, signal) => {
+    remoteSignal = signal
+    return new Promise<void>(() => {})
+  })
+  configureBehaviorEventExporters([remoteExporter])
+  const pending = trackEventDelivery("app.screen.viewed", { route: "/inbox" })
+  expect(remoteSignal?.aborted).toBe(false)
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: true, remote: false },
+  })
+  expect(remoteSignal?.aborted).toBe(true)
+  await expect(pending).resolves.toEqual({ delivered: ["local"], failed: ["otlp"] })
 })

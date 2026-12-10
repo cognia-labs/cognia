@@ -27,6 +27,25 @@ export interface TelemetryEventCatalog {
     errorType?: string
     durationMs?: number
   }
+  /**
+   * Client-side chat turn SLO journey sample (ADR-0259 FD5, audit UI07).
+   * Carries phase timings, terminal outcome, normalized failure class, and
+   * visibility qualifiers — never prompt or response content.
+   */
+  "chat.turn.measured": {
+    rail: string
+    outcome: "completed" | "failed" | "cancelled"
+    failureClass?: string
+    hiddenBeforePaint: boolean
+    firstVisibleSkippedReason?: string
+    admissionMs?: number
+    dispatchMs?: number
+    firstChunkMs?: number
+    firstVisibleTextMs?: number
+    responseStreamMs?: number
+    persistenceMs?: number
+    turnMs: number
+  }
   // --- Reference / citation lifecycle -------------------------------------
   // Attribute values are enums, ids and counts only — never a snapshot body,
   // a record title, or anything the user typed.
@@ -208,11 +227,60 @@ export interface TelemetryEventCatalog {
     delta: number
     rating: string
     navigationType: string
-    navigationKind: "hard" | "soft"
+    navigationKind: "hard" | "bfcache" | "soft"
     visitId: string
     route: string
     runtime: string
     appVersion: string
+    /** Safe phase breakdown for slow INP samples (audit UI08); never DOM/user text. */
+    interactionPhase?: "input-delay" | "processing" | "presentation"
+  }
+  /**
+   * Per-visit Web Vitals summary with monotonic revision key so backends can
+   * idempotently apply late CLS/INP revisions after a subsequent navigation
+   * begins (ADR-0259 FD4, audit UI04/UI07/UI15).
+   */
+  "app.web_vital_visit": {
+    visitId: string
+    revision: number
+    route: string
+    navigationType: string
+    navigationKind: "hard" | "bfcache" | "soft"
+    runtime: string
+    appVersion: string
+    softNavigationSupported: boolean
+    supportedMetrics: string
+    measuredMetrics: string
+    lcpMs?: number
+    inpMs?: number
+    cls?: number
+    fcpMs?: number
+    ttfbMs?: number
+  }
+  /**
+   * Key business-view readiness duration (audit UI03). Finite view/action
+   * enums only — never conversation titles, queries, or record ids.
+   */
+  "app.view.ready": {
+    viewKind: "chat" | "search" | "inbox" | "workflow"
+    actionKind: string
+    outcome: "ready" | "empty" | "error" | "cancelled"
+    durationMs: number
+    route: string
+    runtime: string
+  }
+  /**
+   * Unified cross-shell startup summary (audit UI09). Separates cold/warm/BFCache
+   * launches, clock source, foreground state, and first interactive readiness.
+   */
+  "app.boot.measured": {
+    shell: "browser" | "tauri-webview" | "capacitor-webview"
+    launchKind: "cold" | "warm" | "bfcache" | "reload"
+    clockSource: "native" | "js-time-origin"
+    durationMs: number
+    firstInteractiveMs?: number
+    hiddenDuringBoot: boolean
+    initialRoute: string
   }
   /** A slash command ran from the composer. `command` is a registered name, never user text. */
   "app.command.executed": {
@@ -283,6 +351,7 @@ export const TELEMETRY_EVENT_CATALOG: Readonly<
   "chat.message.sent": { category: "chat" },
   "chat.turn.completed": { category: "chat" },
   "chat.turn.failed": { category: "chat" },
+  "chat.turn.measured": { category: "chat" },
   "chat.reference.staged": { category: "chat" },
   "chat.reference.sent": { category: "chat" },
   "chat.reference.stale_shown": { category: "chat" },
@@ -314,6 +383,9 @@ export const TELEMETRY_EVENT_CATALOG: Readonly<
   "app.launched": { category: "app" },
   "app.screen.viewed": { category: "app" },
   "app.web_vital": { category: "app" },
+  "app.web_vital_visit": { category: "app" },
+  "app.view.ready": { category: "app" },
+  "app.boot.measured": { category: "app" },
   "app.command.executed": { category: "app" },
   "app.search.opened": { category: "app" },
   "app.search.activated": { category: "app" },

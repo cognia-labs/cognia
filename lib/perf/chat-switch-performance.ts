@@ -1,7 +1,8 @@
 import { measureRange } from "./perf-marker"
+import { detectPlatform } from "@/lib/platform/detect"
 
 /**
- * How long switching to a thread takes (ADR-0268 §14, perf audit UI03).
+ * How long switching to a thread takes (ADR-0268 §14, perf audit UI03 / N2).
  *
  * A switch starts when the chat store focuses a session. Two kinds:
  *
@@ -12,9 +13,10 @@ import { measureRange } from "./perf-marker"
  *   (`visible`); the full read that re-validates it follows (`full`).
  *
  * Each instant is taken on the animation frame after the rows were handed to
- * the store, the first moment they can be seen. A newer switch replaces an
- * older one that has not finished; a document that went hidden records
- * nothing for the frames it never painted.
+ * the store, the first moment they can be seen. A newer switch or explicit
+ * `cancel()` replaces an older one that has not finished; a document that went
+ * hidden at any point during the switch records nothing for the frames it never
+ * painted (audit N2).
  */
 export type ChatSwitchKind = "first-open" | "reopen"
 
@@ -30,6 +32,13 @@ interface ChatSwitchDependencies {
   measure: (name: string, startTime: number, endTime: number) => void
   requestFrame: ((callback: () => void) => void) | null
   isHidden: () => boolean
+  /** Last timestamp when the document transitioned to hidden (audit N2). */
+  lastHiddenAt?: () => number
+  reportViewReady?: (sample: {
+    actionKind: string
+    outcome: "ready" | "error" | "cancelled"
+    durationMs: number
+  }) => void
 }
 
 interface ActiveSwitch {
@@ -39,8 +48,50 @@ interface ActiveSwitch {
   tailWritten: boolean
 }
 
+function perfNow(): number {
+  return typeof performance === "undefined" || typeof performance.now !== "function"
+    ? 0
+    : performance.now()
+}
+
+let documentHiddenAt = Number.NEGATIVE_INFINITY
+if (typeof document !== "undefined") {
+  if (document.visibilityState === "hidden") documentHiddenAt = perfNow()
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") documentHiddenAt = perfNow()
+  })
+}
+
+function defaultReportViewReady(sample: {
+  actionKind: string
+  outcome: "ready" | "error" | "cancelled"
+  durationMs: number
+}): void {
+  const platform = detectPlatform()
+  const runtime =
+    platform === "mobile"
+      ? typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)
+        ? "capacitor-android"
+        : "capacitor-ios"
+      : platform === "web"
+        ? "browser"
+        : platform
+  void import("@/lib/telemetry/events/track-event")
+    .then(({ trackEvent }) =>
+      trackEvent("app.view.ready", {
+        viewKind: "chat",
+        actionKind: sample.actionKind,
+        outcome: sample.outcome,
+        durationMs: sample.durationMs,
+        route: "/",
+        runtime,
+      })
+    )
+    .catch(() => undefined)
+}
+
 const DEFAULT_DEPENDENCIES: ChatSwitchDependencies = {
-  now: () => (typeof performance === "undefined" ? 0 : performance.now()),
+  now: perfNow,
   measure: (name, startTime, endTime) => measureRange(name, startTime, endTime),
   requestFrame:
     typeof requestAnimationFrame === "function"
@@ -49,6 +100,8 @@ const DEFAULT_DEPENDENCIES: ChatSwitchDependencies = {
         }
       : null,
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  lastHiddenAt: () => documentHiddenAt,
+  reportViewReady: defaultReportViewReady,
 }
 
 export class ChatSwitchRecorder {
@@ -68,6 +121,20 @@ export class ChatSwitchRecorder {
     }
   }
 
+  /** Cancel an in-flight switch (focus cleared or history load failed; audit N2). */
+  cancel(sessionId?: string, outcome: "cancelled" | "error" = "cancelled"): void {
+    const current = this.active
+    if (!current) return
+    if (sessionId && current.sessionId !== sessionId) return
+    this.active = null
+    const durationMs = Math.max(0, Math.round(this.dependencies.now() - current.startedAt))
+    this.dependencies.reportViewReady?.({
+      actionKind: `switch:${current.kind}`,
+      outcome,
+      durationMs,
+    })
+  }
+
   /** A first open painted its newest rows ahead of the full history. */
   markTail(sessionId: string): void {
     const current = this.active
@@ -84,31 +151,48 @@ export class ChatSwitchRecorder {
     const current = this.active
     if (!current || current.sessionId !== sessionId) return
     this.onNextFrame(current, () => {
-      this.write(
+      const endTime = this.write(
         current,
         current.kind === "first-open"
           ? CHAT_SWITCH_MEASURES.firstOpenFull
           : CHAT_SWITCH_MEASURES.reopenFull
       )
+      this.dependencies.reportViewReady?.({
+        actionKind: `switch:${current.kind}`,
+        outcome: "ready",
+        durationMs: Math.max(0, Math.round(endTime - current.startedAt)),
+      })
       if (this.active === current) this.active = null
     })
+  }
+
+  private wasHiddenSince(startedAt: number): boolean {
+    if (this.dependencies.isHidden()) return true
+    const hiddenAt = this.dependencies.lastHiddenAt?.()
+    return typeof hiddenAt === "number" && hiddenAt >= startedAt
   }
 
   private onNextFrame(current: ActiveSwitch, write: () => void): void {
     const { requestFrame } = this.dependencies
     if (!requestFrame) {
-      write()
+      if (!this.wasHiddenSince(current.startedAt)) write()
       return
     }
     requestFrame(() => {
-      if (this.active !== current || this.dependencies.isHidden()) return
+      if (this.active !== current || this.wasHiddenSince(current.startedAt)) {
+        if (this.active === current && this.wasHiddenSince(current.startedAt)) {
+          this.active = null
+        }
+        return
+      }
       write()
     })
   }
 
-  private write(current: ActiveSwitch, name: string): void {
+  private write(current: ActiveSwitch, name: string): number {
     const endTime = Math.max(current.startedAt, this.dependencies.now())
     this.dependencies.measure(name, current.startedAt, endTime)
+    return endTime
   }
 }
 

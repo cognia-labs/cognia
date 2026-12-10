@@ -253,4 +253,13 @@ describe("PerfCaptureCompare", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("failed: performance-capture-not-found")
     )
   })
+
+  it("renders the unsupported-metric ineligibility reason via i18n without missing keys (audit UI24)", async () => {
+    const en = (await import("../../i18n/messages/en/performance.json")).default
+    const zh = (await import("../../i18n/messages/zh-CN/performance.json")).default
+    expect(typeof en.captures.comparison.reasons["unsupported-metric"]).toBe("string")
+    expect(typeof zh.captures.comparison.reasons["unsupported-metric"]).toBe("string")
+    expect(typeof en.budgets.reason["unsupported-metric"]).toBe("string")
+    expect(typeof zh.budgets.reason["unsupported-metric"]).toBe("string")
+  })
 })

@@ -48,6 +48,21 @@ export const DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS: BehaviorTelemetrySettings = {
 }
 
 let runtimeSettings: BehaviorTelemetrySettings | null = null
+/**
+ * In-memory fallback used only when `localStorage.setItem` throws before
+ * account policy hydration (e.g. storage quota exceeded). Without it, an
+ * opt-out would silently fall back to reading a stale opt-in still stored in
+ * `localStorage` (audit UI12).
+ */
+let storageFallbackSettings: BehaviorTelemetrySettings | null = null
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY) {
+      storageFallbackSettings = null
+    }
+  })
+}
 type BehaviorTelemetrySettingsListener = (
   previous: BehaviorTelemetrySettings,
   next: BehaviorTelemetrySettings
@@ -122,6 +137,7 @@ function sanitizeBehaviorTelemetrySettings(value: unknown): BehaviorTelemetrySet
 
 export function getBehaviorTelemetrySettings(): BehaviorTelemetrySettings {
   if (runtimeSettings) return sanitizeBehaviorTelemetrySettings(runtimeSettings)
+  if (storageFallbackSettings) return sanitizeBehaviorTelemetrySettings(storageFallbackSettings)
   if (typeof localStorage === "undefined") return sanitizeBehaviorTelemetrySettings(undefined)
 
   try {
@@ -150,13 +166,25 @@ export function saveBehaviorTelemetrySettings(settings: BehaviorTelemetrySetting
   if (runtimeSettings) {
     runtimeSettings = next
   }
+  let persisted = false
   if (typeof localStorage !== "undefined") {
     try {
       localStorage.setItem(BEHAVIOR_TELEMETRY_STORAGE_KEY, JSON.stringify(next))
+      persisted = true
     } catch {
-      // Consent reads fail closed; storage failures must never break the product.
+      // Storage write failed (for example quota exceeded); when opting out,
+      // also attempt removeItem so a reload fails closed instead of reading a
+      // stale opt-in from localStorage (audit UI12).
+      if (!next.enabled) {
+        try {
+          localStorage.removeItem(BEHAVIOR_TELEMETRY_STORAGE_KEY)
+        } catch {
+          /* Best effort; in-memory fallback still enforces opt-out immediately. */
+        }
+      }
     }
   }
+  storageFallbackSettings = persisted || typeof localStorage === "undefined" ? null : next
   notifySettingsListeners(previous, next)
 }
 
@@ -176,6 +204,7 @@ export function configureBehaviorTelemetrySettings(
 ): void {
   const previous = getBehaviorTelemetrySettings()
   runtimeSettings = settings ? sanitizeBehaviorTelemetrySettings(settings) : null
+  storageFallbackSettings = null
   const next = getBehaviorTelemetrySettings()
   notifySettingsListeners(previous, next)
 }

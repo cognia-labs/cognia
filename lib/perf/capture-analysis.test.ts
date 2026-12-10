@@ -96,10 +96,20 @@ function capture(
   values: (number | null)[],
   overrides: Partial<PerformanceCaptureRow> = {},
   metadata: DecodedCapture["metadata"] = {
-    // Only the fields budget applicability reads.
     source: {
+      kind: overrides.sourceKind ?? "renderer",
       runtimeKind: "browser",
       build: { profile: "production" },
+      capabilities: [
+        "renderer.fps",
+        "renderer.long-task",
+        "renderer.resource",
+        "renderer.event-timing",
+        "renderer.loaf",
+        "renderer.frame-timing",
+        "renderer.app-operations",
+        "renderer.chat-latency",
+      ],
     } as PerfSourceDescriptor,
     requestedCadenceMs: 1000,
     environment: null,
@@ -401,5 +411,51 @@ describe("capture analysis", () => {
     await expect(readDecodedCapture({ ...input, captureId: "recording" })).rejects.toThrow(
       "performance-capture-not-ready"
     )
+  })
+
+  it("refuses comparison and budget pass when the capture source lacks required metric capabilities (audit UI24)", () => {
+    const tokioBusy = getPerfMetric("host.runtime.busy-pct")!
+    const nodeSource: PerfSourceDescriptor = {
+      wireVersion: PERF_WIRE_VERSION,
+      sourceId: "host:node",
+      kind: "host",
+      hostInstanceId: "node-1",
+      runtimeKind: "node-headless",
+      build: { version: "0.1.0", commit: null, profile: "production" },
+      metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
+      capabilities: ["host.process.cpu", "host.process.memory", "node.cpu"],
+      clock: { kind: "host-monotonic", originWallMs: 0 },
+      connection: { state: "live", changedAtMs: 0, detail: null },
+    }
+    const nodeCapture = (id: string): DecodedCapture => ({
+      row: row(id, 12, { sourceKind: "host", sourceId: "host:node", hostInstanceId: "node-1" }),
+      frames: Array.from({ length: 12 }, (_, index) =>
+        frame(index, null, { sourceId: "host:node", observations: {} })
+      ),
+      metadata: {
+        source: nodeSource,
+        requestedCadenceMs: 1000,
+        environment: null,
+        budget: null,
+      },
+    })
+    const compared = compareCaptures(nodeCapture("a"), nodeCapture("b"), tokioBusy)
+    expect(compared.eligibility.eligible).toBe(false)
+    expect(compared.eligibility.reasons).toContain("unsupported-metric")
+    expect(compared.eligibility.baselineCoverage).toBe(0)
+
+    const verdict = evaluateCaptureAgainstBudget(
+      nodeCapture("a"),
+      budget({
+        metricId: tokioBusy.id,
+        unit: tokioBusy.unit,
+        sourceKind: "host",
+        direction: "lower",
+        warningThreshold: 70,
+        failureThreshold: 90,
+        applicability: { runtimeKinds: ["node-headless"], buildProfiles: ["production"] },
+      })
+    )
+    expect(verdict).toMatchObject({ verdict: "incomparable", reason: "unsupported-metric" })
   })
 })

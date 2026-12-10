@@ -989,11 +989,45 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://collector.example/v1/logs",
       expect.objectContaining({
-        signal: controller.signal,
+        signal: expect.any(AbortSignal),
         keepalive: true,
         method: "POST",
       })
     )
+    const passedSignal = (fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined)?.signal
+    expect(passedSignal?.aborted).toBe(false)
+    controller.abort()
+    // New calls with an aborted caller signal reject before hitting fetch.
+    const { trackEventDelivery } = await import("@/lib/telemetry/events/track-event")
+    await expect(
+      trackEventDelivery(
+        "app.screen.viewed",
+        { route: "/performance" },
+        { signal: controller.signal }
+      )
+    ).resolves.toEqual({ delivered: [], failed: [], skippedReason: "aborted" })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    // HTTP 200 partialSuccess rejection and HTML 2xx must both count as failed (audit UI06).
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ partialSuccess: { rejectedLogRecords: 1 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    )
+    await expect(
+      trackEventDelivery("app.screen.viewed", { route: "/performance" })
+    ).resolves.toEqual({ delivered: [], failed: ["otlp"] })
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<html><body>Not OTLP</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })
+    )
+    await expect(
+      trackEventDelivery("app.screen.viewed", { route: "/performance" })
+    ).resolves.toEqual({ delivered: [], failed: ["otlp"] })
     fetchSpy.mockRestore()
   })
 
@@ -1128,6 +1162,7 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
       schemaVersion: 1,
       spans: [expect.objectContaining({ operationName: "invoke_agent" })],
       destination: { baseUrl: "https://langfuse.example/", publicKey: "pk-native" },
+      timeoutMs: 10_000,
     })
     const batch = mockIngestLangfuseTraceBatch.mock.calls[0][0]
     expect(JSON.stringify(batch)).not.toContain("must stay local")

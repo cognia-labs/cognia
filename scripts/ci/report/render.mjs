@@ -10,7 +10,7 @@
  * means the producing job never ran, which is the more important fact.
  */
 
-import { formatBytes } from "./bundle.mjs"
+import { describeBuildKind, formatBytes } from "./bundle.mjs"
 
 /**
  * Stable marker used to find and update this comment on re-runs instead of
@@ -229,7 +229,7 @@ export function renderBudgets(budget) {
   if (budget.skipped) {
     return [
       ...head,
-      `_Budgets are calibrated for the ${budget.build.variant}${budget.build.e2e ? " E2E" : ""} build; this is another build, so they are not checked._`,
+      `_Budgets are calibrated for the ${describeBuildKind(budget.build)} build; this is another build, so they are not checked._`,
       "",
     ]
   }

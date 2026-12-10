@@ -37,6 +37,7 @@ import {
   getPerfMetric,
   metricIntervals,
   PERF_METRIC_SCHEMA_VERSION,
+  sourceSupportsMetric,
   type PerfMetricDefinition,
 } from "./metric-catalog"
 
@@ -133,8 +134,35 @@ export function describeCaptureForComparison(
   intervals: MetricInterval[]
   statistics: MetricStatistics
 } {
-  const intervals = metricIntervals(capture.frames, metric)
-  const statistics = captureStatistics(capture, metric, intervals)
+  // Enforce advertised source capabilities so placeholder zeros from a runtime
+  // that does not measure this metric never become 100% coverage or a green
+  // budget verdict (audit UI24).
+  const source = capture.metadata?.source
+  let supported = false
+  if (capture.row.sourceKind === metric.sourceKind) {
+    if (source && typeof source.kind === "string" && Array.isArray(source.capabilities)) {
+      supported = sourceSupportsMetric(source, metric)
+    } else if (
+      typeof capture.row.capabilityBits === "string" &&
+      capture.row.capabilityBits.length > 0 &&
+      capture.row.capabilityBits !== "imported" &&
+      !metric.runtimeKinds
+    ) {
+      const caps = new Set(capture.row.capabilityBits.split(",").map((c) => c.trim()))
+      supported = metric.requires.every((cap) => caps.has(cap))
+    } else if (capture.row.sourceKind === "renderer") {
+      // Renderer observations encode unmeasured values explicitly as `null`,
+      // whereas host frames carry structural `0` placeholders (Tokio / disk)
+      // that must fail closed when source capabilities are absent (audit UI24).
+      supported = true
+    }
+  }
+  const intervals = supported
+    ? metricIntervals(capture.frames, metric)
+    : capture.frames.map(() => ({ value: null, valid: false }))
+  const statistics = supported
+    ? captureStatistics(capture, metric, intervals)
+    : { count: 0, median: null, p95: null, mad: null, atLeast: false }
   return {
     intervals,
     statistics,
@@ -151,6 +179,7 @@ export function describeCaptureForComparison(
       samplingSessionIds: unique(capture.frames.map((frame) => frame.samplingSessionId)),
       incarnationIds: incarnationIds(capture),
       environmentFingerprint: capture.row.environmentDigest ?? null,
+      supported,
     },
   }
 }
@@ -190,6 +219,7 @@ export function compareCaptures(
 
 export type BudgetEvaluationReason =
   | "unknown-metric"
+  | "unsupported-metric"
   | "mutable-budget"
   | "minimum-valid-intervals"
   | "minimum-coverage"
@@ -268,6 +298,7 @@ export function evaluateCaptureAgainstBudget(
     metadataMatches,
     environmentMatches: envMatches,
     environmentMismatchAccepted: options.environmentMismatchAccepted === true,
+    supported: descriptor.supported,
     budget,
   })
   return {

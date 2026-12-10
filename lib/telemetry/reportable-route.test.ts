@@ -20,3 +20,13 @@ it.each([
   // The audit saw `/status` reported as `/status` and `/status.html` as `other`.
   expect(toReportableRoute(input)).toBe(expected)
 })
+
+it.each([
+  ["/me/external-agents", "/me/external-agents"],
+  ["/me/external-agents/detail?id=agent-1", "/me/external-agents/detail"],
+  ["/me/external-agents/new", "/me/external-agents/new"],
+  ["/me/external-agents/new/configure", "/me/external-agents/new/configure"],
+  ["/me/external-agents/new/configure.html?step=2", "/me/external-agents/new/configure"],
+])("preserves distinct deep static route %s (audit UI05)", (input, expected) => {
+  expect(toReportableRoute(input)).toBe(expected)
+})

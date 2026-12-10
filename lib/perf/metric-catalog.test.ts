@@ -197,6 +197,12 @@ describe("metric catalog", () => {
         "operationDurationP95",
       ],
       [
+        "renderer.operation.success.count",
+        "renderer.operation.success.count",
+        "count",
+        "operationSuccess",
+      ],
+      [
         "renderer.operation.error.count",
         "renderer.operation.error.count",
         "count",
@@ -213,6 +219,90 @@ describe("metric catalog", () => {
         "renderer.operation.inflight.count",
         "count",
         "operationInFlight",
+      ],
+      [
+        "renderer.operation.dropped.count",
+        "renderer.operation.dropped.count",
+        "count",
+        "operationDropped",
+      ],
+      [
+        "renderer.operation.dropped.active-cap.count",
+        "renderer.operation.dropped.active-cap.count",
+        "count",
+        "operationDroppedActiveCap",
+      ],
+      [
+        "renderer.operation.timing-omitted.count",
+        "renderer.operation.timing-omitted.count",
+        "count",
+        "operationTimingOmitted",
+      ],
+      [
+        "renderer.operation.network.count",
+        "renderer.operation.network.count",
+        "count",
+        "operationNetworkCount",
+      ],
+      [
+        "renderer.operation.network.duration-p95-ms",
+        "renderer.operation.network.duration.ms",
+        "ms",
+        "operationNetworkDurationP95",
+      ],
+      [
+        "renderer.operation.transport.count",
+        "renderer.operation.transport.count",
+        "count",
+        "operationTransportCount",
+      ],
+      [
+        "renderer.operation.transport.duration-p95-ms",
+        "renderer.operation.transport.duration.ms",
+        "ms",
+        "operationTransportDurationP95",
+      ],
+      [
+        "renderer.operation.storage.count",
+        "renderer.operation.storage.count",
+        "count",
+        "operationStorageCount",
+      ],
+      [
+        "renderer.operation.storage.duration-p95-ms",
+        "renderer.operation.storage.duration.ms",
+        "ms",
+        "operationStorageDurationP95",
+      ],
+      [
+        "renderer.operation.startup.count",
+        "renderer.operation.startup.count",
+        "count",
+        "operationStartupCount",
+      ],
+      [
+        "renderer.operation.startup.duration-p95-ms",
+        "renderer.operation.startup.duration.ms",
+        "ms",
+        "operationStartupDurationP95",
+      ],
+      [
+        "renderer.operation.success.duration-p95-ms",
+        "renderer.operation.success.duration.ms",
+        "ms",
+        "operationSuccessDurationP95",
+      ],
+      [
+        "renderer.operation.error.duration-p95-ms",
+        "renderer.operation.error.duration.ms",
+        "ms",
+        "operationErrorDurationP95",
+      ],
+      [
+        "renderer.operation.cancelled.duration-p95-ms",
+        "renderer.operation.cancelled.duration.ms",
+        "ms",
+        "operationCancelledDurationP95",
       ],
     ] as const
     const enabled = source("renderer", "browser", ["renderer.app-operations"])
@@ -315,7 +405,16 @@ describe("metric catalog", () => {
       ["renderer.resource.duration-p95-ms", "renderer.resource.count"],
       ["renderer.event.input-delay-p95-ms", "renderer.event.count"],
       ["renderer.event.processing-p95-ms", "renderer.event.count"],
+      ["renderer.event.presentation-delay-p95-ms", "renderer.event.count"],
+      ["renderer.interaction.duration-p95-ms", "renderer.event.count"],
       ["renderer.operation.duration-p95-ms", "renderer.operation.count"],
+      ["renderer.operation.network.duration-p95-ms", "renderer.operation.network.count"],
+      ["renderer.operation.transport.duration-p95-ms", "renderer.operation.transport.count"],
+      ["renderer.operation.storage.duration-p95-ms", "renderer.operation.storage.count"],
+      ["renderer.operation.startup.duration-p95-ms", "renderer.operation.startup.count"],
+      ["renderer.operation.success.duration-p95-ms", "renderer.operation.success.count"],
+      ["renderer.operation.error.duration-p95-ms", "renderer.operation.error.count"],
+      ["renderer.operation.cancelled.duration-p95-ms", "renderer.operation.cancelled.count"],
       ...Object.values(CHAT_TURN_PHASES).map(
         (phase) =>
           [
@@ -323,6 +422,8 @@ describe("metric catalog", () => {
             "renderer.user-timing.count",
           ] as const
       ),
+      ["renderer.chat.switch-first-open-full-p95-ms", "renderer.user-timing.count"],
+      ["renderer.chat.switch-reopen-visible-p95-ms", "renderer.user-timing.count"],
     ] as const
     for (const [id, measuredBy] of eventMetrics) {
       const metric = getPerfMetric(id)!

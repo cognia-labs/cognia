@@ -21,7 +21,15 @@ const mockUpdate = jest.fn()
 const mockClear = jest.fn()
 let mockSnapshot: {
   settings: { enabled: boolean; reporting: boolean; metrics: Record<string, boolean> }
-  metrics: Record<string, { name: string; value: number; rating: string }>
+  metrics: Record<
+    string,
+    { name: string; value: number; rating: string; navigationKind?: "hard" | "bfcache" | "soft" }
+  >
+  pageLoadKind?: "hard" | "bfcache"
+  delivery?: Record<
+    string,
+    { status: string; delivered: string[]; failed: string[]; updatedAt: number }
+  >
   softNavigations: Array<{
     visitId: string
     route: string
@@ -186,4 +194,26 @@ it("says when the browser cannot report in-app navigations", () => {
   mockSnapshot.softNavigationSupported = null
   render(<PerfWebVitalsPanel />)
   expect(screen.getByText("No in-app navigation measured yet.")).toBeInTheDocument()
+})
+
+it("surfaces delivery receipt status and separates BFCache restore TTFB from Good network loads (UI06/UI14)", () => {
+  mockSnapshot.settings.enabled = true
+  mockSnapshot.settings.reporting = true
+  mockSnapshot.pageLoadKind = "bfcache"
+  mockSnapshot.metrics = {
+    TTFB: { name: "TTFB", value: 0, rating: "good", navigationKind: "bfcache" },
+    LCP: { name: "LCP", value: 1500, rating: "good", navigationKind: "bfcache" },
+  }
+  mockSnapshot.delivery = {
+    TTFB: { status: "delivered", delivered: ["otlp"], failed: [], updatedAt: 10 },
+    LCP: { status: "failed", delivered: [], failed: ["otlp"], updatedAt: 10 },
+  }
+  render(<PerfWebVitalsPanel />)
+  expect(screen.getByText("Restored page (BFCache)")).toBeInTheDocument()
+  const ttfbCard = screen.getByRole("group", { name: "TTFB" })
+  expect(within(ttfbCard).getByText("BFCache restore")).toBeInTheDocument()
+  expect(within(ttfbCard).queryByText("Good")).not.toBeInTheDocument()
+  expect(within(ttfbCard).getByText("Delivered")).toBeInTheDocument()
+  const lcpCard = screen.getByRole("group", { name: "LCP" })
+  expect(within(lcpCard).getByText("Delivery failed")).toBeInTheDocument()
 })

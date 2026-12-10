@@ -192,6 +192,9 @@ const DEFAULT_OPTIONS = {
   maxRequestBytes: Number.POSITIVE_INFINITY,
 } as const
 
+/** Default per-request HTTP/Host timeout budget shared by OTLP and Langfuse transports. */
+export const DEFAULT_OTLP_REQUEST_TIMEOUT_MS = DEFAULT_OPTIONS.requestTimeoutMs
+
 export class OtlpHttpTransport implements Transport {
   readonly name: string
   private options: Required<
@@ -690,22 +693,40 @@ function exportedMetadata(
   return Object.keys(kept).length > 0 ? kept : undefined
 }
 
-function exportedEventValue(value: unknown): unknown {
-  if (typeof value === "boolean") return value
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-  if (typeof value === "string") {
-    return EXPORTED_EVENT_TOKEN.test(value) && !value.includes("://") && hasNoLeakingPii(value)
-      ? value
-      : undefined
+const NUMERIC_EVENT_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "candidateCount",
+  "attemptIndex",
+  "sinceSubmitMs",
+  "waitMs",
+])
+const BOOLEAN_EVENT_ATTRIBUTES: ReadonlySet<string> = new Set(["judgeUsed"])
+const ARRAY_TOKEN_EVENT_ATTRIBUTES: ReadonlySet<string> = new Set(["reasonCodes"])
+
+function isSafeExportedEventToken(value: string): boolean {
+  if (!EXPORTED_EVENT_TOKEN.test(value)) return false
+  if (value.includes("://") || value.includes("\\")) return false
+  if (/^[/~.]/.test(value) || /^[A-Za-z]:\//.test(value)) return false
+  return hasNoLeakingPii(value)
+}
+
+function exportedEventValueForKey(key: string, value: unknown): unknown {
+  if (BOOLEAN_EVENT_ATTRIBUTES.has(key)) {
+    return typeof value === "boolean" ? value : undefined
   }
-  if (Array.isArray(value)) {
+  if (NUMERIC_EVENT_ATTRIBUTES.has(key)) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+  }
+  if (ARRAY_TOKEN_EVENT_ATTRIBUTES.has(key)) {
+    if (!Array.isArray(value)) return undefined
     const kept = value
       .slice(0, 32)
-      .map(exportedEventValue)
-      .filter((item) => item !== undefined && typeof item !== "object")
-    return kept.length > 0 ? kept : undefined
+      .filter((item): item is string => typeof item === "string" && isSafeExportedEventToken(item))
+    if (kept.length === 0) return undefined
+    // Guard against PII split across consecutive array tokens.
+    if (!hasNoLeakingPii(kept.join(" ")) || !hasNoLeakingPii(kept.join(""))) return undefined
+    return kept
   }
-  return undefined
+  return typeof value === "string" && isSafeExportedEventToken(value) ? value : undefined
 }
 
 function exportedEvents(events: AgentTraceSpan["events"]): AgentTraceSpan["events"] | undefined {
@@ -717,7 +738,7 @@ function exportedEvents(events: AgentTraceSpan["events"]): AgentTraceSpan["event
     const attributes: Record<string, unknown> = {}
     const vocabularies = EXPORTED_EVENT_VOCABULARIES[event.name]
     for (const key of allowed) {
-      const value = exportedEventValue(event.attributes?.[key])
+      const value = exportedEventValueForKey(key, event.attributes?.[key])
       if (value === undefined) continue
       const vocabulary = vocabularies?.[key]
       if (vocabulary && !(typeof value === "string" && vocabulary.includes(value))) continue

@@ -54,9 +54,12 @@ export interface CaptureComparisonDescriptor {
   samplingSessionIds: readonly string[]
   incarnationIds: readonly string[]
   environmentFingerprint: string | null
+  /** False when the capture's source did not advertise the capabilities required by this metric (audit UI24). */
+  supported?: boolean
 }
 
 export type CaptureComparisonIneligibilityReason =
+  | "unsupported-metric"
   | "minimum-valid-intervals"
   | "minimum-coverage"
   | "coverage-unknown"
@@ -187,6 +190,9 @@ export function assessCaptureComparisonEligibility(
       : 0
   const baselineCoverage = coverage(baseline)
   const candidateCoverage = coverage(candidate)
+  if (baseline.supported === false || candidate.supported === false) {
+    reasons.add("unsupported-metric")
+  }
   if (
     baseline.validIntervals < MINIMUM_VALID_INTERVALS ||
     candidate.validIntervals < MINIMUM_VALID_INTERVALS
@@ -250,6 +256,8 @@ export interface BudgetEvaluationInput {
   metadataMatches: boolean
   environmentMatches: boolean
   environmentMismatchAccepted: boolean
+  /** False when the capture's source does not advertise this metric's capabilities (audit UI24). */
+  supported?: boolean
   budget: PerfBudgetSnapshot
 }
 
@@ -259,6 +267,9 @@ export function evaluateBudget(input: BudgetEvaluationInput): {
   verdict: BudgetVerdict
   reason: string | null
 } {
+  if (input.supported === false) {
+    return { verdict: "incomparable", reason: "unsupported-metric" }
+  }
   if (!input.budget.immutable) return { verdict: "incomparable", reason: "mutable-budget" }
   if (input.validIntervals < MINIMUM_VALID_INTERVALS)
     return { verdict: "insufficient-data", reason: "minimum-valid-intervals" }

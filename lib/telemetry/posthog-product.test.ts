@@ -828,3 +828,29 @@ it("aborts a scoped in-flight request even when its transport ignores cancellati
   expect(postJson.mock.calls[0][2]?.aborted).toBe(true)
   expect(exporter.getHealth?.()).toMatchObject({ queueDepth: 0, droppedEntries: 1 })
 })
+
+it("times out a hanging request so subsequent batches are not starved (audit UI12)", async () => {
+  const postJson = jest
+    .fn<Promise<void>, [string, string, AbortSignal?]>()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(undefined)
+  const [exporter] = buildPostHogProductExporters({
+    ...BASE,
+    managed: { enabled: true, host: "https://us.i.posthog.com", projectToken: "phc_managed" },
+    byo: { enabled: false, host: "", projectToken: "" },
+    postJson,
+    batchSize: 1,
+    flushIntervalMs: 0,
+    maxRetries: 0,
+    requestTimeoutMs: 25,
+  })
+  const first = exporter.export(EVENT, { flushImmediately: true })
+  const second = exporter.export(
+    { ...EVENT, name: "app.screen.viewed", attributes: { route: "/settings" } },
+    { flushImmediately: true }
+  )
+  await expect(first).rejects.toThrow(/timed out/i)
+  await expect(second).resolves.toBeUndefined()
+  expect(postJson).toHaveBeenCalledTimes(2)
+  expect(postJson.mock.calls[0][2]?.aborted).toBe(true)
+})

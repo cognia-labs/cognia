@@ -439,4 +439,85 @@ describe("ChatTurnPerformanceRecorder", () => {
       expect(h.seen).toEqual([])
     })
   })
+
+  describe("audit fixes (UI01, UI07, UI18, N4)", () => {
+    it("defers firstVisibleText until UI commit and skips closed panes without emitting first_visible (UI01/N4)", () => {
+      const h = createHarness()
+      const milestones: ChatTurnMilestoneEvent[] = []
+      const measured: unknown[] = []
+      h.recorder.observeMilestones((event) => milestones.push(event))
+      h.recorder.observeMeasured((sample) => measured.push(sample))
+
+      // Open pane: arrival alone does NOT schedule firstVisibleText until commit runs.
+      h.advanceTo(10)
+      h.recorder.begin("open-s", 0, { turnId: "t1", rail: "sidecar" })
+      h.advanceTo(50)
+      h.recorder.markFirstTextArrived("open-s")
+      h.advanceTo(66)
+      h.paint()
+      expect(h.named("chat:time-to-first-response")).toEqual([])
+      expect(h.recorder.awaitsFirstVisibleCommit("open-s")).toBe(true)
+
+      // Commit lands at 70; next paint at 86 records firstVisibleText.
+      h.advanceTo(70)
+      h.recorder.markFirstTextCommitted("open-s", { paneOpen: true })
+      h.advanceTo(86)
+      h.paint()
+      expect(h.named("chat:time-to-first-response")).toEqual([
+        { name: "chat:time-to-first-response", startTime: 0, endTime: 86 },
+      ])
+      h.advanceTo(100)
+      h.recorder.finish("open-s", "completed")
+
+      // Closed pane: never emits firstVisibleText or first_visible milestone, records no-pane.
+      h.advanceTo(200)
+      h.recorder.begin("bg-s", 200, { turnId: "t2", rail: "sidecar" })
+      h.advanceTo(240)
+      h.recorder.markFirstTextArrived("bg-s")
+      h.recorder.markFirstTextCommitted("bg-s", { paneOpen: false })
+      h.advanceTo(260)
+      h.paint()
+      h.advanceTo(300)
+      h.recorder.finish("bg-s", "completed")
+
+      expect(h.named("chat:time-to-first-response")).toHaveLength(1)
+      expect(
+        milestones.filter((m) => m.sessionId === "bg-s" && m.milestone === "first_visible")
+      ).toEqual([])
+      expect(measured).toEqual([
+        expect.objectContaining({
+          rail: "sidecar",
+          outcome: "completed",
+          firstChunkMs: 50,
+          firstVisibleTextMs: 86,
+          turnMs: 100,
+        }),
+        expect.objectContaining({
+          rail: "sidecar",
+          outcome: "completed",
+          firstVisibleSkippedReason: "no-pane",
+          turnMs: 100,
+        }),
+      ])
+    })
+
+    it("retires a stale turn when a new turnId begins and tracks rail ownership (UI18)", () => {
+      const h = createHarness()
+      h.advanceTo(100)
+      h.recorder.begin("s1", 0, { turnId: "turn-1", rail: "external" })
+      expect(h.recorder.getRail("s1")).toBe("external")
+      h.advanceTo(200)
+      h.recorder.begin("s1", 190, { turnId: "turn-2", rail: "sidecar" })
+      expect(h.recorder.getRail("s1")).toBe("sidecar")
+      h.advanceTo(220)
+      h.recorder.finish("s1", "completed")
+
+      expect(h.named("chat:turn:cancelled")).toEqual([
+        { name: "chat:turn:cancelled", startTime: 0, endTime: 200 },
+      ])
+      expect(h.named("chat:turn:completed")).toEqual([
+        { name: "chat:turn:completed", startTime: 190, endTime: 220 },
+      ])
+    })
+  })
 })

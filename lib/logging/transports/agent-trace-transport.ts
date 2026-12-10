@@ -187,6 +187,7 @@ export class AgentTraceTransport implements Transport {
       previews: this.options.captureContent,
       maxPreviewChars: this.options.maxPreviewBytes,
       isSafeText: hasNoLeakingPii,
+      keepLocalScoringMetadata: true,
     })
   }
 

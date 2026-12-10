@@ -378,3 +378,247 @@ describe("Web Vitals collection controls", () => {
     expect(store.getSnapshot().metrics.CLS?.value).toBe(0)
   })
 })
+
+describe("Web Vitals audit fixes (UI04, UI06, UI08, UI13, UI14, UI15)", () => {
+  it("preserves visitId and top-5 navigation order when a late update arrives after eviction (UI04/UI15)", () => {
+    const { store, report } = setup()
+    store.updateSettings({ enabled: true, reporting: true })
+    store.ingest(soft("1", { name: "CLS", id: "m-1", value: 0.01, delta: 0.01, rating: "good" }))
+    for (let index = 2; index <= 6; index += 1) {
+      store.ingest(soft(String(index), { name: "FCP", id: `m-${index}` }))
+    }
+    expect(store.getSnapshot().softNavigations.map((v) => v.visitId)).toEqual([
+      "visit-6",
+      "visit-5",
+      "visit-4",
+      "visit-3",
+      "visit-2",
+    ])
+    // Late CLS update for evicted navigation 1 reuses visit-1 and does not jump back to index 0.
+    store.ingest(soft("1", { name: "CLS", id: "m-1", value: 0.9, delta: 0.89, rating: "poor" }))
+    expect(store.getSnapshot().softNavigations.map((v) => v.visitId)).toEqual([
+      "visit-6",
+      "visit-5",
+      "visit-4",
+      "visit-3",
+      "visit-2",
+    ])
+    const clsCalls = report.mock.calls.filter(([sent]) => sent.id === "m-1").map(([sent]) => sent)
+    expect(clsCalls).toHaveLength(2)
+    expect(clsCalls[0].visitId).toBe("visit-1")
+    expect(clsCalls[1].visitId).toBe("visit-1")
+  })
+
+  it("keeps navigation order when an older visit's INP/CLS arrives after the next visit's FCP and revises visit summary (UI15)", () => {
+    const reportVisit = jest.fn(async () => true)
+    const { store } = setup(undefined, { reportVisit })
+    store.updateSettings({ enabled: true, reporting: true })
+    store.ingest(
+      soft("nav-settings", {
+        name: "FCP",
+        id: "fcp-settings",
+        navigationURL: "https://app.example/settings",
+      })
+    )
+    store.ingest(
+      soft("nav-workflows", {
+        name: "FCP",
+        id: "fcp-workflows",
+        navigationURL: "https://app.example/workflows",
+      })
+    )
+    // Starting nav-workflows flushes nav-settings summary revision 1.
+    expect(reportVisit).toHaveBeenCalledWith(
+      expect.objectContaining({ visitId: "visit-1", revision: 1, route: "/settings" }),
+      expect.any(Object)
+    )
+    // Late INP from /settings arrives after /workflows FCP.
+    store.ingest(
+      soft("nav-settings", {
+        name: "INP",
+        id: "inp-settings",
+        value: 280,
+        delta: 280,
+        rating: "needs-improvement",
+        navigationURL: "https://app.example/settings",
+        entries: [{ startTime: 100, processingStart: 110, processingEnd: 130, duration: 280 }],
+      })
+    )
+    expect(store.getSnapshot().softNavigations.map((v) => v.route)).toEqual([
+      "/workflows",
+      "/settings",
+    ])
+    expect(store.getSnapshot().softNavigations[1].metrics.INP?.interactionPhase).toBe(
+      "presentation"
+    )
+    // Late update emits an idempotent revision 2 under the same visitId.
+    expect(reportVisit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visitId: "visit-1", revision: 2, inpMs: 280 }),
+      expect.any(Object)
+    )
+  })
+
+  it("separates paused CLS shifts, rejects pre-enable soft navigations, and syncs cross-tab opt-out on BFCache (UI13/UI14)", () => {
+    let clock = 500
+    const { store, storage, report } = setup(undefined, { perfNow: () => clock })
+    // Shift and soft navigation happen before collection is enabled.
+    store.ingest({
+      ...metric,
+      name: "CLS",
+      id: "cls-1",
+      value: 0.12,
+      delta: 0.12,
+      rating: "needs-improvement",
+    })
+    store.ingest(soft("pre-nav", { entries: [{ startTime: 100 }] }))
+
+    clock = 1000
+    store.updateSettings({ enabled: true, reporting: true })
+    // Pre-enable soft navigation is rejected.
+    store.ingest(soft("pre-nav", { entries: [{ startTime: 100 }] }))
+    store.ingest(soft("pre-nav-buffered", { entries: [{ startTime: 400 }] }))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+
+    // Only shifts AFTER re-enable count; pre-enable 0.12 is subtracted.
+    store.ingest({
+      ...metric,
+      name: "CLS",
+      id: "cls-1",
+      value: 0.12,
+      delta: 0,
+      rating: "needs-improvement",
+    })
+    expect(store.getSnapshot().metrics.CLS).toBeUndefined()
+    store.ingest({
+      ...metric,
+      name: "CLS",
+      id: "cls-1",
+      value: 0.15,
+      delta: 0.03,
+      rating: "needs-improvement",
+    })
+    expect(store.getSnapshot().metrics.CLS?.value).toBeCloseTo(0.03, 5)
+    expect(store.getSnapshot().metrics.CLS?.rating).toBe("good")
+
+    // BFCache restore is categorized separately from hard network load.
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+    store.ingest({
+      ...metric,
+      name: "TTFB",
+      id: "ttfb-bfc",
+      value: 0,
+      delta: 0,
+      rating: "good",
+      navigationType: "back-forward-cache",
+    })
+    expect(store.getSnapshot().pageLoadKind).toBe("bfcache")
+    expect(store.getSnapshot().metrics.TTFB?.navigationKind).toBe("bfcache")
+
+    // Cross-tab opt-out written to storage while frozen in BFCache blocks restored callback immediately.
+    const callsBeforeOptOut = report.mock.calls.length
+    storage.set(WEB_VITALS_STORAGE_KEY, JSON.stringify({ enabled: false, reporting: false }))
+    store.ingest({
+      ...metric,
+      name: "TTFB",
+      id: "ttfb-bfc-2",
+      value: 0,
+      delta: 0,
+      rating: "good",
+      navigationType: "back-forward-cache",
+    })
+    expect(store.getSnapshot().settings.enabled).toBe(false)
+    expect(report).toHaveBeenCalledTimes(callsBeforeOptOut)
+  })
+
+  it("records per-metric delivery receipts in the snapshot (UI06)", async () => {
+    const report = jest
+      .fn()
+      .mockResolvedValueOnce({ delivered: [], failed: ["otlp"] })
+      .mockResolvedValueOnce({ delivered: [], failed: [], skippedReason: "sampled-out" })
+      .mockResolvedValueOnce({ delivered: ["local", "otlp"], failed: [] })
+    const { store } = setup(undefined, { report })
+    store.updateSettings({ enabled: true, reporting: true })
+
+    store.ingest({ ...metric, name: "LCP", id: "lcp-1", value: 1200 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().delivery.LCP).toMatchObject({ status: "failed", failed: ["otlp"] })
+
+    store.ingest({ ...metric, name: "FCP", id: "fcp-1", value: 400 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().delivery.FCP).toMatchObject({ status: "sampled-out" })
+
+    store.ingest({ ...metric, name: "TTFB", id: "ttfb-1", value: 120 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().delivery.TTFB).toMatchObject({
+      status: "delivered",
+      delivered: ["local", "otlp"],
+    })
+  })
+
+  it("handles single-metric disable without poisoning soft navs, filters CLS by entry timestamps, never replays local-only visits, and never masks remote failures with local Dexie (UI06/UI13/UI15)", async () => {
+    let clock = 500
+    const reportVisit = jest.fn(async () => true)
+    const report = jest
+      .fn()
+      .mockResolvedValueOnce({ delivered: ["local"], failed: ["otlp"] })
+      .mockResolvedValueOnce({ delivered: ["local"], failed: [] })
+    const { store } = setup(undefined, { perfNow: () => clock, report, reportVisit })
+
+    // Enable collection locally with reporting OFF.
+    clock = 1000
+    store.updateSettings({ enabled: true, reporting: false })
+    store.ingest({ ...metric, name: "LCP", id: "lcp-local", value: 1100 })
+    // Disabling FCP must NOT block LCP on a subsequent soft navigation (P1-1).
+    store.updateSettings({ metrics: { ...store.getSnapshot().settings.metrics, FCP: false } })
+    store.ingest(soft("nav-live", { name: "FCP", id: "fcp-ignored", navigationStartTime: 1100 }))
+    store.ingest(
+      soft("nav-live", { name: "LCP", id: "lcp-kept", value: 900, navigationStartTime: 1100 })
+    )
+    expect(store.getSnapshot().softNavigations).toHaveLength(1)
+    expect(store.getSnapshot().softNavigations[0].metrics.LCP?.value).toBe(900)
+
+    // Pre-enable soft FCP carrying empty entries[] + navigationStartTime < enabledSincePerfMs is rejected (P1-2).
+    store.updateSettings({ metrics: { ...store.getSnapshot().settings.metrics, FCP: true } })
+    store.ingest(
+      soft("nav-old", { name: "FCP", id: "fcp-old", entries: [], navigationStartTime: 200 })
+    )
+    expect(store.getSnapshot().softNavigations.map((v) => v.metrics.FCP?.id)).not.toContain(
+      "fcp-old"
+    )
+
+    // CLS entry-level active window filter ignores pre-enable shift (300ms) and keeps post-enable shift (1200ms) without mis-subtracting a new window (P1-2).
+    store.ingest({
+      ...metric,
+      name: "CLS",
+      id: "cls-entries",
+      value: 0.25,
+      delta: 0.25,
+      rating: "poor",
+      entries: [
+        { startTime: 300, value: 0.2 },
+        { startTime: 1200, value: 0.25 },
+      ],
+    })
+    expect(store.getSnapshot().metrics.CLS?.value).toBeCloseTo(0.25, 5)
+    expect(store.getSnapshot().metrics.CLS?.rating).toBe("needs-improvement")
+
+    // Turning reporting ON must NOT replay visits collected while reporting was OFF (P1-3).
+    store.updateSettings({ reporting: true })
+    window.dispatchEvent(new Event("pagehide"))
+    expect(reportVisit).not.toHaveBeenCalled()
+
+    // Local Dexie success + remote OTLP failure must show partial-failure (NOT delivered); local-only shows local-only (P1-4).
+    store.ingest({ ...metric, name: "TTFB", id: "ttfb-pf", value: 120 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().delivery.TTFB?.status).toBe("partial-failure")
+
+    store.ingest({ ...metric, name: "FCP", id: "fcp-lo", value: 300 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().delivery.FCP?.status).toBe("local-only")
+  })
+})

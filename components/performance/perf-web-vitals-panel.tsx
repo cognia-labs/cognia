@@ -18,6 +18,7 @@ import {
 type Translate = ReturnType<typeof useTranslations<"performance.webVitals">>
 
 function MetricReading({ metric, t }: { metric: WebVitalRecord; t: Translate }) {
+  const isBfcacheTtfb = metric.name === "TTFB" && metric.navigationKind === "bfcache"
   return (
     <>
       <span className="font-mono text-lg tabular-nums">
@@ -25,9 +26,13 @@ function MetricReading({ metric, t }: { metric: WebVitalRecord; t: Translate }) 
           ? metric.value.toFixed(3)
           : t("milliseconds", { value: Math.round(metric.value) })}
       </span>
-      <Badge variant={metric.rating === "poor" ? "destructive" : "secondary"}>
-        {t(`ratings.${metric.rating}`)}
-      </Badge>
+      {isBfcacheTtfb ? (
+        <Badge variant="outline">{t("bfcacheRestore")}</Badge>
+      ) : (
+        <Badge variant={metric.rating === "poor" ? "destructive" : "secondary"}>
+          {t(`ratings.${metric.rating}`)}
+        </Badge>
+      )}
     </>
   )
 }
@@ -47,6 +52,8 @@ export function PerfWebVitalsPanel() {
   const {
     settings,
     metrics,
+    pageLoadKind = "hard",
+    delivery = {},
     softNavigations,
     supported,
     softNavigationSupported,
@@ -122,7 +129,14 @@ export function PerfWebVitalsPanel() {
             {t("loadError")}
           </p>
         ) : null}
-        <h3 className="text-sm font-medium">{t("pageLoad.title")}</h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-sm font-medium">
+            {pageLoadKind === "bfcache" ? t("pageLoad.bfcacheTitle") : t("pageLoad.title")}
+          </h3>
+          {pageLoadKind === "bfcache" ? (
+            <Badge variant="outline">{t("bfcacheRestore")}</Badge>
+          ) : null}
+        </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {WEB_VITAL_NAMES.map((name) => {
             const enabled = settings.enabled && settings.metrics[name]
@@ -163,6 +177,18 @@ export function PerfWebVitalsPanel() {
                   ) : (
                     <span className="text-xs text-muted-foreground">{t(`status.${status}`)}</span>
                   )}
+                  {metric && settings.reporting && delivery[name] ? (
+                    <Badge
+                      variant={
+                        delivery[name]!.status === "failed" ||
+                        delivery[name]!.status === "partial-failure"
+                          ? "destructive"
+                          : "outline"
+                      }
+                    >
+                      {t(`delivery.${delivery[name]!.status}`)}
+                    </Badge>
+                  ) : null}
                 </div>
               </div>
             )

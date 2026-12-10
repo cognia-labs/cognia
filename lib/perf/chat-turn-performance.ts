@@ -1,6 +1,9 @@
 import { measureRange } from "./perf-marker"
+import { turnFailureClass, type TurnFailureSource } from "./turn-failure-class"
 
 export type ChatTurnPerformanceOutcome = "completed" | "failed" | "cancelled"
+
+export type FirstVisibleSkippedReason = "no-pane" | "hidden" | "no-frame"
 
 export interface ChatTurnPerformanceMeasure {
   name: string
@@ -16,12 +19,13 @@ export interface ChatTurnPerformanceMeasure {
  *
  * - `admission`: the user submitted → the turn was admitted (queue, lease).
  * - `dispatch`: admitted → handed to the provider or agent.
- * - `firstChunk`: submitted → the first assistant text arrived.
- * - `firstVisibleText`: submitted → the first animation frame after that
- *   text was committed, the moment it can first be seen. Tool calls,
- *   reasoning and status frames never count as a response.
+ * - `firstChunk`: submitted → the first assistant text arrived in the renderer.
+ * - `firstVisibleText`: submitted → the first animation frame AFTER that text
+ *   was committed to an open pane's UI store, the moment it can first be seen.
+ *   Tool calls, reasoning, status frames, uncommitted buffers and closed panes
+ *   never count as visible (audit F01, UI01).
  * - `responseStream`: first text → the stream ended, without the final
- *   durable write that follows it.
+ *   durable write that follows it (audit UI02).
  * - `persistence`: that final durable write.
  * - `turn`: submitted → settled (outcome known), the sum of the above.
  */
@@ -68,6 +72,35 @@ export interface ChatTurnMilestoneEvent {
 
 export type ChatTurnMilestoneListener = (event: ChatTurnMilestoneEvent) => void
 
+/** Structured client-side journey measurement emitted on settle (ADR-0259 FD5, audit UI07). */
+export interface ChatTurnMeasuredSample {
+  rail: string
+  outcome: ChatTurnPerformanceOutcome
+  failureClass?: string
+  hiddenBeforePaint: boolean
+  firstVisibleSkippedReason?: FirstVisibleSkippedReason
+  admissionMs?: number
+  dispatchMs?: number
+  firstChunkMs?: number
+  firstVisibleTextMs?: number
+  responseStreamMs?: number
+  persistenceMs?: number
+  turnMs: number
+}
+
+export type ChatTurnMeasuredListener = (sample: ChatTurnMeasuredSample) => void
+
+export interface BeginChatTurnOptions {
+  /** Logical turn or run id: a distinct id retires any stale active turn (audit UI18). */
+  turnId?: string
+  /** Execution rail owning this turn (for example `sidecar`, `external`, `standalone`). */
+  rail?: string
+}
+
+export interface FinishChatTurnOptions {
+  failure?: TurnFailureSource
+}
+
 interface ChatTurnPerformanceDependencies {
   now: () => number
   measure: (measure: ChatTurnPerformanceMeasure) => void
@@ -84,16 +117,24 @@ interface ChatTurnPerformanceDependencies {
    * Optional: only the milestone listeners need it.
    */
   toEpochMs?: (instant: number) => number
+  /** Optional sink for client-side `chat.turn.measured` journey telemetry. */
+  reportMeasured?: (sample: ChatTurnMeasuredSample) => void
 }
 
 interface ActiveChatTurn {
   ordinal: number
+  turnId?: string
+  rail: string
   submittedAt: number
   admittedAt: number
   dispatchedAt?: number
   firstChunkAt?: number
+  firstTextCommitted?: boolean
+  firstVisibleAt?: number
+  firstVisibleSkippedReason?: FirstVisibleSkippedReason
   streamEndedAt?: number
   finalPersistenceStartedAt?: number
+  persistenceDurationMs?: number
 }
 
 function performanceNow(): number {
@@ -116,6 +157,12 @@ if (typeof document !== "undefined") {
   })
 }
 
+function defaultReportMeasured(sample: ChatTurnMeasuredSample): void {
+  void import("@/lib/telemetry/events/track-event")
+    .then(({ trackEvent }) => trackEvent("chat.turn.measured", sample))
+    .catch(() => undefined)
+}
+
 const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
   now: performanceNow,
   measure: ({ name, startTime, endTime }) => measureRange(name, startTime, endTime),
@@ -128,6 +175,7 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
   lastHiddenAt: () => documentHiddenAt,
   toEpochMs: performanceToEpochMs,
+  reportMeasured: defaultReportMeasured,
 }
 
 /**
@@ -145,6 +193,7 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
 export class ChatTurnPerformanceRecorder {
   private readonly activeTurns = new Map<string, ActiveChatTurn>()
   private readonly milestoneListeners = new Set<ChatTurnMilestoneListener>()
+  private readonly measuredListeners = new Set<ChatTurnMeasuredListener>()
   private nextOrdinal = 0
 
   constructor(
@@ -168,24 +217,66 @@ export class ChatTurnPerformanceRecorder {
     }
   }
 
+  /** Observe settled turn summaries (`chat.turn.measured` shape). */
+  observeMeasured(listener: ChatTurnMeasuredListener): () => void {
+    this.measuredListeners.add(listener)
+    return () => {
+      this.measuredListeners.delete(listener)
+    }
+  }
+
   /**
    * The turn was admitted. `submittedAt` is when the user sent it (taken at
-   * the send entry, before any queue or lease wait). Re-entry keeps the
-   * original turn.
+   * the send entry, before any queue or lease wait). Same-turn fallback
+   * re-entry (same or omitted `turnId`) keeps the original turn; a distinct
+   * explicit `turnId` retires any abandoned prior turn so a new turn never
+   * inherits an earlier turn's submit clock (audit UI18).
    */
-  begin(sessionId: string, submittedAt: number = this.dependencies.now()): void {
-    if (!sessionId || this.activeTurns.has(sessionId)) return
+  begin(
+    sessionId: string,
+    submittedAt: number = this.dependencies.now(),
+    options?: BeginChatTurnOptions
+  ): void {
+    if (!sessionId) return
+    const existing = this.activeTurns.get(sessionId)
+    if (existing) {
+      if (options?.turnId && existing.turnId && existing.turnId !== options.turnId) {
+        this.finish(sessionId, "cancelled")
+      } else {
+        if (options?.rail && existing.rail === "unknown") existing.rail = options.rail
+        return
+      }
+    }
     const admittedAt = Math.max(submittedAt, this.dependencies.now())
-    const turn: ActiveChatTurn = { ordinal: ++this.nextOrdinal, submittedAt, admittedAt }
+    const turn: ActiveChatTurn = {
+      ordinal: ++this.nextOrdinal,
+      turnId: options?.turnId,
+      rail: options?.rail ?? "unknown",
+      submittedAt,
+      admittedAt,
+    }
     this.activeTurns.set(sessionId, turn)
     this.write("admission", submittedAt, admittedAt)
     this.announce(sessionId, turn, "admitted", admittedAt)
   }
 
-  /** Record the first provider/agent dispatch for this turn. */
-  markDispatched(sessionId: string): void {
+  /** Tag or refine which execution rail owns the active turn (audit UI18). */
+  setRail(sessionId: string, rail: string): void {
     const turn = this.activeTurns.get(sessionId)
-    if (!turn || turn.dispatchedAt !== undefined) return
+    if (turn && rail) turn.rail = rail
+  }
+
+  /** Execution rail currently owning this session's active turn, if any. */
+  getRail(sessionId: string): string | undefined {
+    return this.activeTurns.get(sessionId)?.rail
+  }
+
+  /** Record the first provider/agent dispatch for this turn. */
+  markDispatched(sessionId: string, rail?: string): void {
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn) return
+    if (rail) turn.rail = rail
+    if (turn.dispatchedAt !== undefined) return
     turn.dispatchedAt = this.atOrAfter(turn.admittedAt)
     this.write("dispatch", turn.admittedAt, turn.dispatchedAt)
     this.announce(sessionId, turn, "dispatched", turn.dispatchedAt)
@@ -211,26 +302,79 @@ export class ChatTurnPerformanceRecorder {
   }
 
   /**
-   * The turn's first assistant text was committed. Records the first chunk
-   * now and the first visible text on the next animation frame. A hidden
-   * document paints nothing, so a turn whose text arrived while hidden, or
-   * that went hidden before the frame, has no first-visible time.
+   * Whether first text has arrived in the renderer but has not yet been
+   * committed to an open pane's UI store (audit UI01).
    */
-  markFirstText(sessionId: string): void {
+  awaitsFirstVisibleCommit(sessionId: string): boolean {
+    const turn = this.activeTurns.get(sessionId)
+    return turn !== undefined && turn.firstChunkAt !== undefined && !turn.firstTextCommitted
+  }
+
+  /**
+   * The turn's first assistant text arrived in the renderer (before UI commit).
+   * Records `firstChunk` and announces `first_text`, without scheduling the
+   * paint frame until {@link markFirstTextCommitted} confirms an open-pane
+   * store commit (audit UI01 / N4).
+   */
+  markFirstTextArrived(sessionId: string): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.firstChunkAt !== undefined) return
     const firstChunkAt = this.atOrAfter(turn.submittedAt)
     turn.firstChunkAt = firstChunkAt
     this.write("firstChunk", turn.submittedAt, firstChunkAt)
     this.announce(sessionId, turn, "first_text", firstChunkAt)
+  }
+
+  /**
+   * The turn's first assistant text was committed to the UI store (audit UI01).
+   * Schedules `firstVisibleText` on the next animation frame ONLY when the
+   * turn's pane is open and the document is visible; closed panes and hidden
+   * documents record an explicit skip reason and never emit a false visible time
+   * or `turn.first_visible` trace event (audit N4).
+   */
+  markFirstTextCommitted(
+    sessionId: string,
+    options: { paneOpen: boolean } = { paneOpen: true }
+  ): void {
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn || turn.firstTextCommitted) return
+    if (turn.firstChunkAt === undefined) this.markFirstTextArrived(sessionId)
+    turn.firstTextCommitted = true
+    if (!options.paneOpen) {
+      turn.firstVisibleSkippedReason = "no-pane"
+      return
+    }
     const { requestFrame } = this.dependencies
-    if (!requestFrame || this.dependencies.isHidden()) return
+    if (!requestFrame) {
+      turn.firstVisibleSkippedReason = "no-frame"
+      return
+    }
+    if (this.dependencies.isHidden()) {
+      turn.firstVisibleSkippedReason = "hidden"
+      return
+    }
+    const committedAt = this.atOrAfter(turn.firstChunkAt ?? turn.submittedAt)
     requestFrame(() => {
-      if (this.dependencies.lastHiddenAt() >= firstChunkAt) return
-      const visibleAt = Math.max(firstChunkAt, this.now())
+      if (this.dependencies.lastHiddenAt() >= committedAt) {
+        turn.firstVisibleSkippedReason = "hidden"
+        return
+      }
+      const visibleAt = Math.max(committedAt, this.now())
+      turn.firstVisibleAt = visibleAt
       this.write("firstVisibleText", turn.submittedAt, visibleAt)
       this.announce(sessionId, turn, "first_visible", visibleAt)
     })
+  }
+
+  /**
+   * Convenience wrapper for callers whose text arrival and store commit happen
+   * together; streaming paths with a frame coalescer call
+   * {@link markFirstTextArrived} at event arrival and
+   * {@link markFirstTextCommitted} inside the commit callback (audit UI01).
+   */
+  markFirstText(sessionId: string, options: { paneOpen?: boolean } = {}): void {
+    this.markFirstTextArrived(sessionId)
+    this.markFirstTextCommitted(sessionId, { paneOpen: options.paneOpen ?? true })
   }
 
   /** The stream ended (the terminal event arrived); persistence and settling come after. */
@@ -256,6 +400,7 @@ export class ChatTurnPerformanceRecorder {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.finalPersistenceStartedAt === undefined) return
     const endedAt = this.atOrAfter(turn.finalPersistenceStartedAt)
+    turn.persistenceDurationMs = Math.max(0, endedAt - turn.finalPersistenceStartedAt)
     this.write("persistence", turn.finalPersistenceStartedAt, endedAt)
     turn.finalPersistenceStartedAt = undefined
   }
@@ -264,13 +409,19 @@ export class ChatTurnPerformanceRecorder {
    * Settle the turn exactly once with its outcome. A stream still open ends
    * here, and a persistence still running is closed here.
    */
-  finish(sessionId: string, outcome: ChatTurnPerformanceOutcome): void {
+  finish(
+    sessionId: string,
+    outcome: ChatTurnPerformanceOutcome,
+    options?: FinishChatTurnOptions
+  ): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn) return
     this.markStreamEnd(sessionId)
     const settledAt = this.atOrAfter(turn.submittedAt)
     if (turn.finalPersistenceStartedAt !== undefined) {
+      turn.persistenceDurationMs = Math.max(0, settledAt - turn.finalPersistenceStartedAt)
       this.write("persistence", turn.finalPersistenceStartedAt, settledAt)
+      turn.finalPersistenceStartedAt = undefined
     }
     this.write("turn", turn.submittedAt, settledAt)
     this.dependencies.measure({
@@ -280,6 +431,61 @@ export class ChatTurnPerformanceRecorder {
     })
     this.activeTurns.delete(sessionId)
     this.announce(sessionId, turn, "settled", settledAt)
+    this.emitMeasured(turn, outcome, settledAt, options)
+  }
+
+  private emitMeasured(
+    turn: ActiveChatTurn,
+    outcome: ChatTurnPerformanceOutcome,
+    settledAt: number,
+    options?: FinishChatTurnOptions
+  ): void {
+    const hasConsumers =
+      this.measuredListeners.size > 0 || typeof this.dependencies.reportMeasured === "function"
+    if (!hasConsumers) return
+    const hiddenBeforePaint =
+      turn.firstVisibleSkippedReason === "hidden" ||
+      this.dependencies.lastHiddenAt() >= turn.submittedAt
+    const sample: ChatTurnMeasuredSample = {
+      rail: turn.rail,
+      outcome,
+      ...(outcome === "failed"
+        ? { failureClass: turnFailureClass(options?.failure ?? { from: "unknown" }) }
+        : {}),
+      hiddenBeforePaint,
+      ...(turn.firstVisibleSkippedReason
+        ? { firstVisibleSkippedReason: turn.firstVisibleSkippedReason }
+        : {}),
+      admissionMs: Math.max(0, Math.round(turn.admittedAt - turn.submittedAt)),
+      ...(turn.dispatchedAt !== undefined
+        ? { dispatchMs: Math.max(0, Math.round(turn.dispatchedAt - turn.admittedAt)) }
+        : {}),
+      ...(turn.firstChunkAt !== undefined
+        ? { firstChunkMs: Math.max(0, Math.round(turn.firstChunkAt - turn.submittedAt)) }
+        : {}),
+      ...(turn.firstVisibleAt !== undefined
+        ? { firstVisibleTextMs: Math.max(0, Math.round(turn.firstVisibleAt - turn.submittedAt)) }
+        : {}),
+      ...(turn.firstChunkAt !== undefined && turn.streamEndedAt !== undefined
+        ? { responseStreamMs: Math.max(0, Math.round(turn.streamEndedAt - turn.firstChunkAt)) }
+        : {}),
+      ...(turn.persistenceDurationMs !== undefined
+        ? { persistenceMs: Math.max(0, Math.round(turn.persistenceDurationMs)) }
+        : {}),
+      turnMs: Math.max(0, Math.round(settledAt - turn.submittedAt)),
+    }
+    for (const listener of this.measuredListeners) {
+      try {
+        listener(sample)
+      } catch {
+        // Observers must never cost the turn its settlement.
+      }
+    }
+    try {
+      this.dependencies.reportMeasured?.(sample)
+    } catch {
+      // Telemetry is best-effort.
+    }
   }
 
   private atOrAfter(startTime: number): number {

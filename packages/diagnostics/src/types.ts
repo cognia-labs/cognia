@@ -229,6 +229,8 @@ export type DiagnosticCode =
   | "forbidden"
   | "rateLimited"
   | "quotaExceeded"
+  /** Pre-exhaustion soft-brake paused an official Anthropic / Codex subscription turn. */
+  | "officialQuotaProtection"
   | "modelOverloaded"
   | "serverError"
   | "serviceUnavailable"

@@ -5,7 +5,7 @@ jest.mock("@cognia/redact", () => ({ hasNoLeakingPii: jest.fn(() => true) }))
 
 import { hasNoLeakingPii } from "@cognia/redact"
 import { appendBehaviorEvent } from "@/lib/db/behavior-events"
-import { configureBehaviorEventExporters } from "./events/track-event"
+import { __TESTING__, configureBehaviorEventExporters } from "./events/track-event"
 import {
   DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
   saveBehaviorTelemetrySettings,
@@ -89,7 +89,8 @@ it("rejects privacy violations and non-finite metrics", async () => {
   expect(appendBehaviorEvent).not.toHaveBeenCalled()
 })
 
-it("samples every update of one measurement together (audit A14)", async () => {
+it("samples every update of one measurement together even after hundreds of other keys (audit A14/UI16)", async () => {
+  __TESTING__.setSamplingSalt("web-vitals-salt")
   saveBehaviorTelemetrySettings({
     ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
     enabled: true,
@@ -99,20 +100,29 @@ it("samples every update of one measurement together (audit A14)", async () => {
   configureBehaviorEventExporters([{ id: "test", export: exportEvent }])
   const signal = new AbortController().signal
   const cls = { ...metric, name: "CLS", rating: "good" }
-  // Draws that would keep the early value and drop the final one if each
-  // update were sampled on its own, and the reverse.
-  const random = jest.spyOn(Math, "random")
-  random.mockReturnValueOnce(0.4).mockReturnValueOnce(0.6)
-  await reportWebVital({ ...cls, id: "v6-kept", value: 0.01, delta: 0.01 }, { signal })
-  await reportWebVital({ ...cls, id: "v6-kept", value: 0.9, delta: 0.89 }, { signal })
-  random.mockReturnValueOnce(0.6).mockReturnValueOnce(0.4)
-  await reportWebVital({ ...cls, id: "v6-dropped", value: 0.01, delta: 0.01 }, { signal })
-  await reportWebVital({ ...cls, id: "v6-dropped", value: 0.9, delta: 0.89 }, { signal })
-  random.mockRestore()
-  expect(
-    exportEvent.mock.calls.map(([event]) => [event.attributes.id, event.attributes.value])
-  ).toEqual([
-    ["v6-kept", 0.01],
-    ["v6-kept", 0.9],
+  let keptId = ""
+  let droppedId = ""
+  for (let index = 0; index < 200 && (!keptId || !droppedId); index += 1) {
+    const id = `v6-${index}`
+    const score = __TESTING__.samplingScore(`app.web_vital:${id}`)
+    if (!keptId && score < 0.5) keptId = id
+    if (!droppedId && score >= 0.5) droppedId = id
+  }
+  await reportWebVital({ ...cls, id: keptId, value: 0.01, delta: 0.01 }, { signal })
+  await reportWebVital({ ...cls, id: droppedId, value: 0.01, delta: 0.01 }, { signal })
+  for (let index = 0; index < 300; index += 1) {
+    await reportWebVital(
+      { ...cls, id: `intervening-${index}`, value: 0.01, delta: 0.01 },
+      { signal }
+    )
+  }
+  await reportWebVital({ ...cls, id: keptId, value: 0.9, delta: 0.89 }, { signal })
+  await reportWebVital({ ...cls, id: droppedId, value: 0.9, delta: 0.89 }, { signal })
+  const relevant = exportEvent.mock.calls
+    .map(([event]) => [event.attributes.id, event.attributes.value])
+    .filter(([id]) => id === keptId || id === droppedId)
+  expect(relevant).toEqual([
+    [keptId, 0.01],
+    [keptId, 0.9],
   ])
 })

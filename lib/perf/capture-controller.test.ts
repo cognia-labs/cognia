@@ -343,4 +343,45 @@ describe("PerformanceCaptureController", () => {
     )
     controller.dispose()
   })
+
+  it("drops duplicate sequences and keeps the final partial frame on auto-stop via onBeforeStop (audit UI21/UI22)", async () => {
+    const append = jest.fn<Promise<void>, [PerfFrame]>(async () => undefined)
+    const appendGap = jest.fn(async () => undefined)
+    let onBeforeStop: (() => Promise<void> | void) | undefined
+    const session = { id: "capture-ui21-22", append, appendGap }
+    const coordinator = {
+      start: jest.fn(async (options: { onBeforeStop?: () => Promise<void> | void }) => {
+        onBeforeStop = options.onBeforeStop
+        return session
+      }),
+      stop: jest.fn(async () => {
+        await onBeforeStop?.()
+      }),
+    }
+    const controller = new PerformanceCaptureController({
+      getDb: () => ({ name: "target-db" }) as never,
+      getScope: () => ({ accountId: "account-a", targetId: "target-a", routingGeneration: 4 }),
+      getAccountId: () => "account-a",
+      loadKey: async () => new Uint8Array(32),
+      createQuota: () => ({ close: jest.fn() }) as never,
+      coordinator: () => coordinator as never,
+      now: () => 123,
+    })
+
+    // 2 s capture cadence over 1 s source frames.
+    await controller.start({ sourceKind: "renderer", cadenceMs: 2000 })
+    emitRenderer(frame(2))
+    emitRenderer(frame(2)) // duplicate must be dropped (UI21)
+    emitRenderer(frame(3)) // closes first 2 s window [2, 3]
+    emitRenderer(frame(3)) // duplicate must be dropped (UI21)
+    emitRenderer(frame(4)) // partial second window [4]
+
+    // Auto-stop (duration-limit / target-switched) calls coordinator.stop → onBeforeStop.
+    await coordinator.stop()
+    expect(append).toHaveBeenCalledTimes(2)
+    expect(append.mock.calls[0]?.[0]?.sequence).toBe(3)
+    expect(append.mock.calls[1]?.[0]?.sequence).toBe(4)
+    expect(appendGap).not.toHaveBeenCalled()
+    controller.dispose()
+  })
 })

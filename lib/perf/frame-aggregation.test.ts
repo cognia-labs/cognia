@@ -227,4 +227,58 @@ describe("mergeFrameWindow", () => {
   it("rejects an empty window", () => {
     expect(() => mergeFrameWindow([], 1000)).toThrow(/at least one frame/)
   })
+
+  it("returns null for continuous mean metrics when any merged sub-frame is unmeasured (audit UI24)", () => {
+    const merged = mergeFrameWindow(
+      [
+        frame(0, { actualIntervalMs: 1000, observations: { "renderer.fps": 60 } }),
+        frame(1, { actualIntervalMs: 1000, observations: { "renderer.fps": null } }),
+      ],
+      2000
+    )
+    expect(merged.observations?.["renderer.fps"]).toBeNull()
+  })
+
+  it("sums unified operation counts, drop reasons, timing-omitted, and host-turn drop observations (F04, F07, F09)", () => {
+    const merged = mergeFrameWindow(
+      [
+        frame(0, {
+          observations: {
+            "renderer.operation.count": 5,
+            "renderer.operation.success.count": 3,
+            "renderer.operation.cancelled.count": 1,
+            "renderer.operation.dropped.active-cap.count": 2,
+            "renderer.operation.timing-omitted.count": 2,
+            "renderer.operation.network.count": 4,
+            "renderer.host-turn.dropped.count": 1,
+            "renderer.host-turn.dropped.dispatch.count": 1,
+          },
+        }),
+        frame(1, {
+          observations: {
+            "renderer.operation.count": 4,
+            "renderer.operation.success.count": 2,
+            "renderer.operation.cancelled.count": 2,
+            "renderer.operation.dropped.active-cap.count": 1,
+            "renderer.operation.timing-omitted.count": 1,
+            "renderer.operation.network.count": 3,
+            "renderer.host-turn.dropped.count": 2,
+            "renderer.host-turn.dropped.report.count": 2,
+          },
+        }),
+      ],
+      2000
+    )
+    expect(merged.observations).toMatchObject({
+      "renderer.operation.count": 9,
+      "renderer.operation.success.count": 5,
+      "renderer.operation.cancelled.count": 3,
+      "renderer.operation.dropped.active-cap.count": 3,
+      "renderer.operation.timing-omitted.count": 3,
+      "renderer.operation.network.count": 7,
+      "renderer.host-turn.dropped.count": 3,
+      "renderer.host-turn.dropped.report.count": 2,
+      "renderer.host-turn.dropped.dispatch.count": 1,
+    })
+  })
 })

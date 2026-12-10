@@ -420,3 +420,117 @@ describe("renderer diagnostics", () => {
     release()
   })
 })
+
+describe("slow interaction attribution, LoAF, and resource observability coverage (audit UI08, UI10)", () => {
+  it("distinguishes handler processing from presentation delay and groups by interactionId (UI08)", () => {
+    const f = fixture({
+      supportedEntryTypes: ["resource", "event", "long-animation-frame", "navigation"],
+    })
+    expect(f.store.capabilities).toContain("renderer.loaf")
+    // Observer order: resources (0), interactions (1), loaf (2)
+    const interactionsObserver = f.observers[1]
+    const loafObserver = f.observers[2]
+
+    // Interaction 1: heavy handler processing (180 ms processing, 20 ms presentation)
+    // Interaction 2: heavy presentation delay (10 ms processing, 190 ms presentation), two sub-events sharing interactionId=2
+    interactionsObserver.callback([
+      {
+        startTime: 200,
+        processingStart: 205,
+        processingEnd: 385,
+        duration: 205,
+        interactionId: 1,
+      },
+      {
+        startTime: 500,
+        processingStart: 505,
+        processingEnd: 515,
+        duration: 205,
+        interactionId: 2,
+      },
+      {
+        startTime: 500,
+        processingStart: 505,
+        processingEnd: 510,
+        duration: 40,
+        interactionId: 2,
+      },
+    ])
+    loafObserver.callback([
+      {
+        startTime: 600,
+        duration: 120,
+        blockingDuration: 70,
+        renderStart: 690,
+        scripts: [{ sourceURL: "/plugins/demo/index.js" }],
+      },
+    ])
+
+    const collected = f.store.collectInterval()
+    expect(
+      collected.distributions["renderer.event.presentation-delay.ms"]?.maxMs
+    ).toBeGreaterThanOrEqual(180)
+    expect(collected.distributions["renderer.interaction.duration.ms"]?.count).toBe(2)
+    expect(collected.observations["renderer.loaf.count"]).toBe(1)
+    expect(collected.observations["renderer.loaf.blocking.ms"]).toBe(70)
+    expect(collected.observations["renderer.loaf.render.ms"]).toBe(30)
+    expect(collected.observations["renderer.loaf.plugin.count"]).toBe(1)
+    f.release()
+  })
+
+  it("tracks observable resource byte coverage alongside total resource count (UI10)", () => {
+    const f = fixture()
+    const resourceObserver = f.observers[0]
+    resourceObserver.callback([
+      { startTime: 200, duration: 20, transferSize: 1024 },
+      { startTime: 210, duration: 30, transferSize: 0, encodedBodySize: 0, responseStart: 0 },
+    ])
+    const collected = f.store.collectInterval()
+    expect(collected.observations["renderer.resource.count"]).toBe(2)
+    expect(collected.observations["renderer.resource.observable-bytes.count"]).toBe(1)
+    expect(collected.observations["renderer.resource.transfer.bytes"]).toBe(1024)
+    f.release()
+  })
+
+  it("attributes LoAF to the heaviest script with strict origin checks and suppresses fake zeros on observer failure (UI08)", () => {
+    const f = fixture({
+      supportedEntryTypes: ["resource", "event", "long-animation-frame", "navigation"],
+    })
+    const loafObserver = f.observers[2]
+    loafObserver.callback([
+      {
+        startTime: 600,
+        duration: 160,
+        blockingDuration: 110,
+        scripts: [
+          { sourceURL: "/app/chunk.js", duration: 2 },
+          { sourceURL: "https://localhost.evil.com/tracker.js", duration: 150 },
+        ],
+      },
+    ])
+    const collected = f.store.collectInterval()
+    expect(collected.observations["renderer.loaf.third-party.count"]).toBe(1)
+    expect(collected.observations["renderer.loaf.app.count"]).toBe(0)
+    f.release()
+
+    // If LoAF observer registration throws, collectInterval must NOT report fake 0s.
+    const failing = createRendererDiagnostics({
+      supportedEntryTypes: ["resource", "event", "long-animation-frame", "navigation"],
+      supportsEventTiming: true,
+      supportsFrames: true,
+      now: () => 100,
+      readNavigation: () => null,
+      createObserver: () => ({
+        observe: (opts) => {
+          if (opts.type === "long-animation-frame") throw new Error("loaf unsupported")
+        },
+        disconnect: jest.fn(),
+      }),
+    })
+    const release = failing.acquire()
+    failing.updateSettings({ enabled: true })
+    const out = failing.collectInterval()
+    expect(out.observations["renderer.loaf.count"]).toBeUndefined()
+    release()
+  })
+})

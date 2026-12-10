@@ -80,6 +80,7 @@ export class PerformanceCaptureController {
   private starting = false
   private quota: PerformanceQuotaManager | null = null
   private writeQueue: Promise<void> = Promise.resolve()
+  private lastSamplingSessionId: string | null = null
   private lastSequence: number | null = null
   private accountId: string | null = null
   private expectedSourceId: string | null = null
@@ -88,6 +89,7 @@ export class PerformanceCaptureController {
   private aggregator: PerfFrameAggregator | null = null
   /** Set while `stop` drains: frames arriving after it are outside the capture. */
   private stopping = false
+  private drained = false
   private readonly unsubscribeSecurity: () => void
 
   constructor(
@@ -179,6 +181,8 @@ export class PerformanceCaptureController {
     let source = getRendererPerformanceCollector().source
     let environmentSnapshot: unknown = null
     const bufferedFrames: PerfFrame[] = []
+    let snapshotFrames: PerfFrame[] = []
+    const liveHostFrames: PerfFrame[] = []
 
     if (input.sourceKind === "renderer") {
       const collector = getRendererPerformanceCollector()
@@ -192,10 +196,18 @@ export class PerformanceCaptureController {
       })
       environmentSnapshot = readRendererEnvironment()
     } else {
+      // Buffer live frames throughout startup (including the async coordinator
+      // start window) and filter strictly by the opened lease id once known,
+      // then merge and deduplicate against the lease snapshot right before
+      // replay so no startup frames are dropped (audit UI21).
       this.unsubscribeFrames = subscribePerfFrame((frame) => {
-        if (this.leaseId && frame.leaseId && frame.leaseId !== this.leaseId) return
-        if (!this.session) bufferedFrames.push(frame)
-        else this.queueFrame(frame)
+        if (this.leaseId) {
+          if (frame.leaseId && frame.leaseId !== this.leaseId) return
+          if (!this.session) liveHostFrames.push(frame)
+          else this.queueFrame(frame)
+        } else if (frame.leaseId) {
+          liveHostFrames.push(frame)
+        }
       })
       const opened = await perfOpenLease({
         clientId: `capture:${crypto.randomUUID()}`,
@@ -214,7 +226,7 @@ export class PerformanceCaptureController {
       source = opened.source
       environmentSnapshot = await perfReadSystemDetails()
       const snapshot = await perfLeaseSnapshot(opened.lease.leaseId)
-      bufferedFrames.push(...snapshot.frames)
+      snapshotFrames = snapshot.frames
       this.heartbeat = setInterval(() => {
         if (!this.leaseId) return
         void perfRenewLease(this.leaseId).catch(() => void this.stop("remote-timeout"))
@@ -236,6 +248,7 @@ export class PerformanceCaptureController {
         db,
         quota,
         durationMs: input.durationMs,
+        onBeforeStop: () => this.drainPendingFrames(),
         onDemandEnd: () => this.endDemand(),
         onStopped: (error) => this.completeSession(error?.message ?? this.state.error),
       })
@@ -259,6 +272,8 @@ export class PerformanceCaptureController {
     this.expectedHostInstanceId = source.hostInstanceId
     this.aggregator = new PerfFrameAggregator(input.cadenceMs)
     this.stopping = false
+    this.drained = false
+    this.lastSamplingSessionId = null
     this.lastSequence = null
     this.publish({
       captureId: this.session.id,
@@ -269,6 +284,32 @@ export class PerformanceCaptureController {
       gapCount: 0,
       error: null,
     })
+    if (input.sourceKind !== "renderer") {
+      const deduped = new Map<string, PerfFrame>()
+      const sessionEarliestMs = new Map<string, number>()
+      const recordStartupFrame = (frame: PerfFrame) => {
+        if (this.leaseId && frame.leaseId && frame.leaseId !== this.leaseId) return
+        const key = `${frame.samplingSessionId}\u0000${frame.sequence}`
+        if (!deduped.has(key)) deduped.set(key, frame)
+        const prev = sessionEarliestMs.get(frame.samplingSessionId)
+        if (prev === undefined || frame.wallStartMs < prev) {
+          sessionEarliestMs.set(frame.samplingSessionId, frame.wallStartMs)
+        }
+      }
+      for (const frame of snapshotFrames) recordStartupFrame(frame)
+      for (const frame of liveHostFrames) recordStartupFrame(frame)
+      bufferedFrames.push(
+        ...[...deduped.values()].sort((a, b) => {
+          const sa = sessionEarliestMs.get(a.samplingSessionId) ?? 0
+          const sb = sessionEarliestMs.get(b.samplingSessionId) ?? 0
+          if (sa !== sb) return sa - sb
+          if (a.samplingSessionId !== b.samplingSessionId) {
+            return a.wallStartMs - b.wallStartMs
+          }
+          return a.sequence - b.sequence
+        })
+      )
+    }
     for (const frame of bufferedFrames) this.queueFrame(frame)
     return this.session.id
   }
@@ -278,7 +319,12 @@ export class PerformanceCaptureController {
    * frames, write the open partial interval, drain the write queue, and only
    * then close the session.
    */
-  async stop(reason: PerfCaptureStopReason = "manual") {
+  private async drainPendingFrames(): Promise<void> {
+    if (this.drained) {
+      await this.writeQueue
+      return
+    }
+    this.drained = true
     this.stopping = true
     this.unsubscribeFrames?.()
     this.unsubscribeFrames = null
@@ -286,6 +332,10 @@ export class PerformanceCaptureController {
     const partial = this.aggregator?.flush() ?? null
     if (session && partial) this.enqueueWrite(session, null, partial)
     await this.writeQueue
+  }
+
+  async stop(reason: PerfCaptureStopReason = "manual") {
+    await this.drainPendingFrames()
     await this.dependencies.coordinator().stop(reason)
     this.completeSession()
   }
@@ -302,7 +352,16 @@ export class PerformanceCaptureController {
     if (!session || !aggregator || !this.state.active || this.stopping) return
     if (
       frame.sourceId !== this.expectedSourceId ||
-      frame.hostInstanceId !== this.expectedHostInstanceId
+      frame.hostInstanceId !== this.expectedHostInstanceId ||
+      (this.leaseId && frame.leaseId && frame.leaseId !== this.leaseId)
+    ) {
+      return
+    }
+    // Reject duplicate or out-of-order sequences within the same sampling session (audit UI21).
+    if (
+      this.lastSamplingSessionId === frame.samplingSessionId &&
+      this.lastSequence !== null &&
+      frame.sequence <= this.lastSequence
     ) {
       return
     }
@@ -344,7 +403,9 @@ export class PerformanceCaptureController {
   }
 
   private sequenceGap(frame: PerfFrame): PerfGap | null {
-    const previous = this.lastSequence
+    const sameSession = this.lastSamplingSessionId === frame.samplingSessionId
+    const previous = sameSession ? this.lastSequence : null
+    this.lastSamplingSessionId = frame.samplingSessionId
     this.lastSequence = frame.sequence
     if (previous === null || frame.sequence <= previous + 1) return null
     return {

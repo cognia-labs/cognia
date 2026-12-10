@@ -65,6 +65,8 @@ export interface BuildPostHogProductExportersOptions {
   maxRetries?: number
   /** Base delay for exponential retry backoff. */
   retryBaseMs?: number
+  /** Per-attempt request deadline in milliseconds (`0` disables timeout). */
+  requestTimeoutMs?: number
   /** Test seam for retry timing. */
   sleepImpl?: (ms: number) => Promise<void>
 }
@@ -75,6 +77,7 @@ const DEFAULT_MAX_QUEUED_EVENTS = 200
 const DEFAULT_MAX_BATCH_BYTES = 19 * 1024 * 1024
 const DEFAULT_MAX_RETRIES = 3
 const DEFAULT_RETRY_BASE_MS = 500
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 
 /**
  * Attribute names that could denote user-authored payload. A backstop under the
@@ -197,7 +200,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       | "flushIntervalMs"
       | "maxBatchBytes"
     >
-  > & { maxQueuedEvents: number; maxRetries: number; retryBaseMs: number }
+  > & { maxQueuedEvents: number; maxRetries: number; retryBaseMs: number; requestTimeoutMs: number }
   private readonly postJson: PostHogPostJson
   private readonly sleepImpl: (ms: number) => Promise<void>
   private queue: QueuedEvent[] = []
@@ -248,6 +251,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       maxBatchBytes: options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES,
       maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
       retryBaseMs: options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS,
+      requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
     }
     this.postJson =
       options.postJson ??
@@ -413,9 +417,24 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       const onAbort = () => controller.abort(signal?.reason)
       signal?.addEventListener("abort", onAbort, { once: true })
       if (signal?.aborted) onAbort()
+      let timeoutId: ReturnType<typeof setTimeout> | null = null
+      const clearAttemptTimeout = () => {
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId)
+          timeoutId = null
+        }
+      }
+      if (this.options.requestTimeoutMs > 0) {
+        const timeoutMs = this.options.requestTimeoutMs
+        timeoutId = setTimeout(() => {
+          timeoutId = null
+          controller.abort(new Error(`PostHog capture timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+      }
       try {
         if (controller.signal.aborted) throw controller.signal.reason
         await abortable(this.postJson(this.endpoint, body, controller.signal), controller.signal)
+        clearAttemptTimeout()
         if (batchEpoch !== this.discardEpoch) {
           failure = this.discardReason
           break
@@ -430,6 +449,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
         for (const item of batch) item.resolve()
         return
       } catch (error) {
+        clearAttemptTimeout()
         failure = error instanceof Error ? error : new Error(String(error))
         if (batchEpoch !== this.discardEpoch) {
           failure = this.discardReason
@@ -443,11 +463,16 @@ class PostHogBatchExporter implements BehaviorEventExporter {
         if (attempt >= this.options.maxRetries || !isRetryablePostHogFailure(failure)) {
           break
         }
+        const backoffController = new AbortController()
+        this.activeControllers.add(backoffController)
+        const onBackoffAbort = () => backoffController.abort(signal?.reason)
+        signal?.addEventListener("abort", onBackoffAbort, { once: true })
+        if (signal?.aborted) onBackoffAbort()
         try {
           this.retryCount += 1
           await abortable(
             this.sleepImpl(Math.min(30_000, this.options.retryBaseMs * 2 ** attempt)),
-            controller.signal
+            backoffController.signal
           )
         } catch (error) {
           failure =
@@ -457,8 +482,12 @@ class PostHogBatchExporter implements BehaviorEventExporter {
                 ? error
                 : new Error(String(error))
           break
+        } finally {
+          signal?.removeEventListener("abort", onBackoffAbort)
+          this.activeControllers.delete(backoffController)
         }
       } finally {
+        clearAttemptTimeout()
         signal?.removeEventListener("abort", onAbort)
         this.activeControllers.delete(controller)
       }
@@ -611,6 +640,7 @@ function destinationKey(
     options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES,
     options.maxRetries ?? DEFAULT_MAX_RETRIES,
     options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS,
+    options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
   ].join("|")
 }
 

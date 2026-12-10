@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
 
 import { PERF_NAMESPACE } from "./perf-marker"
-import { createRendererCollector } from "./renderer-collector"
+import {
+  createRendererCollector,
+  registerHostTurnReportDropCountsProvider,
+} from "./renderer-collector"
 import { createRendererDiagnostics } from "./renderer-diagnostics"
 import { createOperationPerformanceRecorder } from "./operation-performance"
 import { histogramQuantile } from "./histogram"
@@ -761,5 +764,131 @@ describe("operation performance sampling", () => {
       operations.getSnapshot().rows.find((row) => row.name === "transport.local.call")
     ).toMatchObject({ count: 1 })
     collector.closeDemand(lease)
+  })
+})
+
+describe("RendererPerformanceCollector window isolation and selective draining (audit UI23, N1)", () => {
+  it("resets frame counts on scope switch and resets pre-window samples on cadence change (UI23)", () => {
+    let now = 0
+    const rafCallbacks: FrameRequestCallback[] = []
+    const triggerRaf = (timestamp: number) => {
+      const cb = rafCallbacks.at(-1)
+      cb?.(timestamp)
+    }
+    const collector = createRendererCollector({
+      documentId: "doc-ui23",
+      timeOrigin: 0,
+      now: () => now,
+      wallNow: () => now,
+      requestAnimationFrame: (cb) => {
+        rafCallbacks.push(cb)
+        return rafCallbacks.length
+      },
+      cancelAnimationFrame: () => {},
+      setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+      clearInterval: () => {},
+      supportedEntryTypes: ["measure", "longtask"],
+    })
+    collector.setScope({ targetId: "t1", routingGeneration: 1 })
+    const live = collector.openDemand({ purpose: "live", cadenceMs: 1000 })
+    // Simulate 4 rAF callbacks and 1 long task during the first 500 ms.
+    now = 500
+    for (let i = 0; i < 4; i += 1) triggerRaf(now)
+    collector.ingestPerformanceEntries([
+      { name: "long-task", entryType: "longtask", startTime: 100, duration: 80 },
+    ])
+    // Switching cadence to 500 ms capture must discard pre-window long tasks and rAFs.
+    const cap = collector.openDemand({ purpose: "capture", cadenceMs: 500 })
+    now = 1000
+    const afterCadence = collector.collectNow()
+    expect(afterCadence.observations?.["renderer.long-task.count"]).toBe(0)
+    expect(afterCadence.observations?.["renderer.fps"]).toBe(0)
+
+    // Accumulate rAFs under t1, then switch scope to t2; t2 must not inherit t1's FPS.
+    for (let i = 0; i < 4; i += 1) triggerRaf(now)
+    collector.setScope({ targetId: "t2", routingGeneration: 2 })
+    now = 2000
+    const afterScope = collector.collectNow()
+    expect(afterScope.targetId).toBe("t2")
+    expect(afterScope.observations?.["renderer.fps"]).toBe(0)
+    collector.closeDemand(cap)
+    collector.closeDemand(live)
+  })
+
+  it("captures chat:switch:* distributions and leaves chat:dispatch:* measures on the timeline (audit N1)", () => {
+    const cleared: string[] = []
+    const collector = createRendererCollector({
+      documentId: "doc-n1",
+      timeOrigin: 0,
+      now: () => 100,
+      wallNow: () => 100,
+      clearMeasures: (name) => cleared.push(name),
+    })
+    collector.ingestPerformanceEntries([
+      {
+        name: `${PERF_NAMESPACE}chat:switch:first-open:full`,
+        entryType: "measure",
+        startTime: 10,
+        duration: 42,
+      },
+      {
+        name: `${PERF_NAMESPACE}chat:dispatch:history-read`,
+        entryType: "measure",
+        startTime: 20,
+        duration: 15,
+      },
+    ])
+    const frame = collector.collectNow()
+    expect(frame.distributions?.["renderer.chat.switch-first-open-full.ms"]).toMatchObject({
+      count: 1,
+      minMs: 42,
+      maxMs: 42,
+    })
+    expect(cleared).toContain(`${PERF_NAMESPACE}chat:switch:first-open:full`)
+    expect(cleared).not.toContain(`${PERF_NAMESPACE}chat:dispatch:history-read`)
+  })
+
+  it("wires hostTurnReportDropCounts deltas into renderer frame observations (F07)", () => {
+    let drops = { report: 1, inFlight: 0, dispatch: 0, byReason: { network: 1 } }
+    const collector = createRendererCollector({
+      documentId: "doc-drops",
+      timeOrigin: 0,
+      now: () => 100,
+      wallNow: () => 100,
+      readHostTurnDrops: () => drops,
+    })
+    // Initial snapshot baselines pre-existing drops -> 0 delta.
+    expect(collector.collectNow().observations).toMatchObject({
+      "renderer.host-turn.dropped.count": 0,
+      "renderer.host-turn.dropped.report.count": 0,
+      "renderer.host-turn.dropped.inflight.count": 0,
+      "renderer.host-turn.dropped.dispatch.count": 0,
+    })
+    drops = { report: 3, inFlight: 1, dispatch: 2, byReason: { network: 6 } }
+    expect(collector.collectNow().observations).toMatchObject({
+      "renderer.host-turn.dropped.count": 5,
+      "renderer.host-turn.dropped.report.count": 2,
+      "renderer.host-turn.dropped.inflight.count": 1,
+      "renderer.host-turn.dropped.dispatch.count": 2,
+    })
+    // Next interval with no new drops emits 0 again.
+    expect(collector.collectNow().observations?.["renderer.host-turn.dropped.count"]).toBe(0)
+  })
+
+  it("reads registered host turn drop-count providers without importing sync", () => {
+    let drops = { report: 0, inFlight: 0, dispatch: 0, byReason: {} }
+    registerHostTurnReportDropCountsProvider(() => drops)
+    try {
+      const collector = createRendererCollector({
+        documentId: "doc-drops-registered",
+        timeOrigin: 0,
+        now: () => 100,
+        wallNow: () => 100,
+      })
+      drops = { report: 1, inFlight: 0, dispatch: 0, byReason: { network: 1 } }
+      expect(collector.collectNow().observations?.["renderer.host-turn.dropped.count"]).toBe(1)
+    } finally {
+      registerHostTurnReportDropCountsProvider(null)
+    }
   })
 })

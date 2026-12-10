@@ -320,3 +320,19 @@ describe("autoSubmitErrorCode", () => {
     expect(autoSubmitErrorCode(new Error("boom"))).toBe("submission_failed")
   })
 })
+
+it("excludes routine ios-metrickit-metrics summaries from crash auto-submission (audit UI09)", () => {
+  const picked = selectAutoSubmitCandidates({
+    connection,
+    incidents: [
+      report({
+        id: "mk-1",
+        source: "ios-metrickit-metrics",
+        capturedAt: "2026-12-08T00:00:00.000Z",
+      }),
+      report({ id: "ks-1", source: "ios-kscrash", capturedAt: "2026-12-08T00:01:00.000Z" }),
+    ],
+    ledger: {},
+  })
+  expect(picked.map((i) => i.id)).toEqual(["ks-1"])
+})

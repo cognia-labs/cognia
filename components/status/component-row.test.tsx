@@ -27,9 +27,10 @@ describe("ComponentRow", () => {
     expect(screen.getByTestId("component-availability")).toHaveTextContent(
       /^Availability \d+\.\d{2}% · Coverage \d+\.\d{2}%$/
     )
+    expect(screen.queryByTestId("latency-summary")).not.toBeInTheDocument()
   })
 
-  it("expands to the phase definition, latency and evidence", () => {
+  it("expands to the phase definition, latency and evidence", async () => {
     const snapshot = createStatusFixture("operational", "24h")
     const http = snapshot.components[0]!
     render(<ComponentRow component={http} range="24h" probes={snapshot.probes} stale={false} />)
@@ -43,7 +44,7 @@ describe("ComponentRow", () => {
     expect(
       screen.getByText(/HTTP latency: time to receive a complete health response/)
     ).toBeVisible()
-    expect(screen.getByTestId("latency-summary")).toBeVisible()
+    expect(await screen.findByTestId("latency-summary")).toBeVisible()
     expect(screen.getByText("Cloudflare scheduled check")).toBeVisible()
   })
 

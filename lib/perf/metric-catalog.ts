@@ -60,9 +60,28 @@ export type PerfMetricId =
   | "renderer.event.processing-p95-ms"
   | "renderer.operation.count"
   | "renderer.operation.duration-p95-ms"
+  | "renderer.operation.success.count"
   | "renderer.operation.error.count"
   | "renderer.operation.cancelled.count"
   | "renderer.operation.inflight.count"
+  | "renderer.operation.dropped.count"
+  | "renderer.operation.dropped.active-cap.count"
+  | "renderer.operation.timing-omitted.count"
+  | "renderer.operation.network.count"
+  | "renderer.operation.network.duration-p95-ms"
+  | "renderer.operation.transport.count"
+  | "renderer.operation.transport.duration-p95-ms"
+  | "renderer.operation.storage.count"
+  | "renderer.operation.storage.duration-p95-ms"
+  | "renderer.operation.startup.count"
+  | "renderer.operation.startup.duration-p95-ms"
+  | "renderer.operation.success.duration-p95-ms"
+  | "renderer.operation.error.duration-p95-ms"
+  | "renderer.operation.cancelled.duration-p95-ms"
+  | "renderer.host-turn.dropped.count"
+  | "renderer.host-turn.dropped.report.count"
+  | "renderer.host-turn.dropped.inflight.count"
+  | "renderer.host-turn.dropped.dispatch.count"
   | "renderer.chat.admission-p95-ms"
   | "renderer.chat.dispatch-p95-ms"
   | "renderer.chat.first-chunk-p95-ms"
@@ -70,6 +89,12 @@ export type PerfMetricId =
   | "renderer.chat.response-stream-p95-ms"
   | "renderer.chat.persistence-p95-ms"
   | "renderer.chat.turn-p95-ms"
+  | "renderer.event.presentation-delay-p95-ms"
+  | "renderer.interaction.duration-p95-ms"
+  | "renderer.loaf.count"
+  | "renderer.loaf.blocking-ms"
+  | "renderer.chat.switch-first-open-full-p95-ms"
+  | "renderer.chat.switch-reopen-visible-p95-ms"
 
 export interface PerfMetricDefinition {
   id: PerfMetricId
@@ -410,6 +435,16 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     ...percentileOf("renderer.operation.duration.ms", 0.95, "renderer.operation.count"),
   },
   {
+    id: "renderer.operation.success.count",
+    labelKey: "operationSuccess",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.success.count"),
+  },
+  {
     id: "renderer.operation.error.count",
     labelKey: "operationErrors",
     definitionVersion: 1,
@@ -438,6 +473,210 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     direction: "lower",
     requires: ["renderer.app-operations"],
     extract: (frame) => observation(frame, "renderer.operation.inflight.count"),
+  },
+  {
+    id: "renderer.operation.dropped.count",
+    labelKey: "operationDropped",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.dropped.count"),
+  },
+  {
+    id: "renderer.operation.dropped.active-cap.count",
+    labelKey: "operationDroppedActiveCap",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.dropped.active-cap.count"),
+  },
+  {
+    id: "renderer.operation.timing-omitted.count",
+    labelKey: "operationTimingOmitted",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.timing-omitted.count"),
+  },
+  {
+    id: "renderer.operation.network.count",
+    labelKey: "operationNetworkCount",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.network.count"),
+  },
+  {
+    id: "renderer.operation.network.duration-p95-ms",
+    labelKey: "operationNetworkDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.network.duration.ms",
+      0.95,
+      "renderer.operation.network.count"
+    ),
+  },
+  {
+    id: "renderer.operation.transport.count",
+    labelKey: "operationTransportCount",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.transport.count"),
+  },
+  {
+    id: "renderer.operation.transport.duration-p95-ms",
+    labelKey: "operationTransportDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.transport.duration.ms",
+      0.95,
+      "renderer.operation.transport.count"
+    ),
+  },
+  {
+    id: "renderer.operation.storage.count",
+    labelKey: "operationStorageCount",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.storage.count"),
+  },
+  {
+    id: "renderer.operation.storage.duration-p95-ms",
+    labelKey: "operationStorageDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.storage.duration.ms",
+      0.95,
+      "renderer.operation.storage.count"
+    ),
+  },
+  {
+    id: "renderer.operation.startup.count",
+    labelKey: "operationStartupCount",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    extract: (frame) => observation(frame, "renderer.operation.startup.count"),
+  },
+  {
+    id: "renderer.operation.startup.duration-p95-ms",
+    labelKey: "operationStartupDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.startup.duration.ms",
+      0.95,
+      "renderer.operation.startup.count"
+    ),
+  },
+  {
+    id: "renderer.operation.success.duration-p95-ms",
+    labelKey: "operationSuccessDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.success.duration.ms",
+      0.95,
+      "renderer.operation.success.count"
+    ),
+  },
+  {
+    id: "renderer.operation.error.duration-p95-ms",
+    labelKey: "operationErrorDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf("renderer.operation.error.duration.ms", 0.95, "renderer.operation.error.count"),
+  },
+  {
+    id: "renderer.operation.cancelled.duration-p95-ms",
+    labelKey: "operationCancelledDurationP95",
+    definitionVersion: 2,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.app-operations"],
+    ...percentileOf(
+      "renderer.operation.cancelled.duration.ms",
+      0.95,
+      "renderer.operation.cancelled.count"
+    ),
+  },
+  {
+    id: "renderer.host-turn.dropped.count",
+    labelKey: "hostTurnDropped",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    extract: (frame) => observation(frame, "renderer.host-turn.dropped.count"),
+  },
+  {
+    id: "renderer.host-turn.dropped.report.count",
+    labelKey: "hostTurnDroppedReport",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    extract: (frame) => observation(frame, "renderer.host-turn.dropped.report.count"),
+  },
+  {
+    id: "renderer.host-turn.dropped.inflight.count",
+    labelKey: "hostTurnDroppedInFlight",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    extract: (frame) => observation(frame, "renderer.host-turn.dropped.inflight.count"),
+  },
+  {
+    id: "renderer.host-turn.dropped.dispatch.count",
+    labelKey: "hostTurnDroppedDispatch",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    extract: (frame) => observation(frame, "renderer.host-turn.dropped.dispatch.count"),
   },
   // Chat-turn phases (ADR-0127, audit F01), one distribution each.
   {
@@ -509,6 +748,66 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     direction: "lower",
     requires: ["renderer.chat-latency"],
     ...percentileOf(CHAT_TURN_PHASES.turn.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
+  },
+  {
+    id: "renderer.event.presentation-delay-p95-ms",
+    labelKey: "eventPresentationDelayP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.event-timing"],
+    ...percentileOf("renderer.event.presentation-delay.ms", 0.95, "renderer.event.count"),
+  },
+  {
+    id: "renderer.interaction.duration-p95-ms",
+    labelKey: "interactionDurationP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.event-timing"],
+    ...percentileOf("renderer.interaction.duration.ms", 0.95, "renderer.event.count"),
+  },
+  {
+    id: "renderer.loaf.count",
+    labelKey: "loafCount",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "count",
+    direction: "lower",
+    requires: ["renderer.loaf"],
+    extract: (frame) => observation(frame, "renderer.loaf.count"),
+  },
+  {
+    id: "renderer.loaf.blocking-ms",
+    labelKey: "loafBlockingMs",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.loaf"],
+    extract: (frame) => observation(frame, "renderer.loaf.blocking.ms"),
+  },
+  {
+    id: "renderer.chat.switch-first-open-full-p95-ms",
+    labelKey: "chatSwitchFirstOpenP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf("renderer.chat.switch-first-open-full.ms", 0.95, CHAT_PHASES_MEASURED_BY),
+  },
+  {
+    id: "renderer.chat.switch-reopen-visible-p95-ms",
+    labelKey: "chatSwitchReopenP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf("renderer.chat.switch-reopen-visible.ms", 0.95, CHAT_PHASES_MEASURED_BY),
   },
 ]
 

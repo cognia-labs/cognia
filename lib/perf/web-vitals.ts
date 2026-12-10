@@ -6,6 +6,7 @@ import {
   BEHAVIOR_TELEMETRY_STORAGE_KEY,
   subscribeBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
+import type { BehaviorEventDeliveryResult } from "@/lib/telemetry/events/track-event"
 
 /** The metrics Next's `useReportWebVitals` actually subscribes to. */
 export const WEB_VITAL_NAMES = ["LCP", "INP", "CLS", "FCP", "TTFB"] as const
@@ -15,12 +16,41 @@ export type WebVitalName = (typeof WEB_VITAL_NAMES)[number]
  * the browser exposes soft navigations; TTFB belongs to the page load only.
  */
 export const SOFT_NAVIGATION_VITALS: readonly WebVitalName[] = ["LCP", "INP", "CLS", "FCP"]
-/** In-app navigations kept on screen, newest first. */
+/** In-app navigations kept on screen, newest navigation first. */
 export const SOFT_VISIT_LIMIT = 5
+/**
+ * Visit identities retained independently from the 5-item UI list (audit UI04).
+ * Prevents a late CLS/INP callback for an older navigation from minting a
+ * second `visitId` for the same measurement.
+ */
+export const SOFT_VISIT_IDENTITY_LIMIT = 256
 export const WEB_VITALS_STORAGE_KEY = "cognia-web-vitals-v1"
 
-/** `hard`: the page load or a BFCache restore. `soft`: one in-app navigation. */
-export type WebVitalNavigationKind = "hard" | "soft"
+/**
+ * `hard`: a network page load.
+ * `bfcache`: a Back/Forward Cache restore (synthetic 0 ms TTFB is not a network load; audit UI14).
+ * `soft`: one browser-recognized in-app soft navigation.
+ */
+export type WebVitalNavigationKind = "hard" | "bfcache" | "soft"
+
+export type WebVitalInteractionPhase = "input-delay" | "processing" | "presentation"
+
+export type WebVitalDeliveryStatus =
+  | "pending"
+  | "delivered"
+  | "local-only"
+  | "partial-failure"
+  | "failed"
+  | "sampled-out"
+  | "disabled"
+  | "no-destinations"
+
+export interface WebVitalDeliveryReceipt {
+  status: WebVitalDeliveryStatus
+  delivered: string[]
+  failed: string[]
+  updatedAt: number
+}
 
 export interface WebVitalsSettings {
   enabled: boolean
@@ -36,12 +66,14 @@ export interface WebVitalRecord {
   rating: "good" | "needs-improvement" | "poor"
   navigationType: string
   navigationKind: WebVitalNavigationKind
-  /** One visit (the page load, or one in-app navigation); generated here, never the browser's id. */
+  /** One visit (page load, BFCache restore, or one in-app navigation); generated here, never the browser's id. */
   visitId: string
   route: string
   runtime: string
   appVersion: string
   observedAt: number
+  /** Safe dominant phase enum for slow INP samples (audit UI08); never DOM/user content. */
+  interactionPhase?: WebVitalInteractionPhase
 }
 
 /** One in-app navigation's measurements, apart from the page load's. */
@@ -52,11 +84,33 @@ export interface WebVitalSoftVisit {
   metrics: Partial<Record<WebVitalName, WebVitalRecord>>
 }
 
+export interface WebVitalVisitSummary {
+  visitId: string
+  revision: number
+  route: string
+  navigationType: string
+  navigationKind: WebVitalNavigationKind
+  runtime: string
+  appVersion: string
+  softNavigationSupported: boolean
+  supportedMetrics: string
+  measuredMetrics: string
+  lcpMs?: number
+  inpMs?: number
+  cls?: number
+  fcpMs?: number
+  ttfbMs?: number
+}
+
 export interface WebVitalsSnapshot {
   settings: WebVitalsSettings
-  /** The page load's measurements. */
+  /** The page load (or BFCache restore)'s measurements. */
   metrics: Partial<Record<WebVitalName, WebVitalRecord>>
-  /** In-app navigations, newest first, at most `SOFT_VISIT_LIMIT`. */
+  /** Whether the top section currently reflects a network load or a BFCache restore (audit UI14). */
+  pageLoadKind: "hard" | "bfcache"
+  /** Per-metric last delivery outcome for the page-load visit (audit UI06). */
+  delivery: Partial<Record<WebVitalName, WebVitalDeliveryReceipt>>
+  /** In-app navigations ordered by navigation time (newest first), at most `SOFT_VISIT_LIMIT`. */
   softNavigations: WebVitalSoftVisit[]
   supported: WebVitalName[] | null
   /** Whether this browser reports soft navigations; `null` before connecting. */
@@ -66,14 +120,24 @@ export interface WebVitalsSnapshot {
   persistenceError: boolean
 }
 
+type WebVitalReportResult = boolean | BehaviorEventDeliveryResult
+
 interface Dependencies {
   storage?: Pick<Storage, "getItem" | "setItem">
   supportedEntryTypes?: () => readonly string[]
   supportsInteractionId?: () => boolean
   supportsSoftNavigations?: (entryTypes: readonly string[]) => boolean
   context?: () => Pick<WebVitalRecord, "route" | "runtime" | "appVersion">
-  report?: (metric: WebVitalRecord, options: { signal: AbortSignal }) => Promise<boolean>
+  report?: (
+    metric: WebVitalRecord,
+    options: { signal: AbortSignal }
+  ) => Promise<WebVitalReportResult>
+  reportVisit?: (
+    summary: WebVitalVisitSummary,
+    options: { signal: AbortSignal }
+  ) => Promise<WebVitalReportResult>
   now?: () => number
+  perfNow?: () => number
   visitId?: () => string
 }
 
@@ -85,6 +149,8 @@ const DEFAULT_SETTINGS: WebVitalsSettings = {
 const SERVER_SNAPSHOT: WebVitalsSnapshot = {
   settings: DEFAULT_SETTINGS,
   metrics: {},
+  pageLoadKind: "hard",
+  delivery: {},
   softNavigations: [],
   supported: null,
   softNavigationSupported: null,
@@ -100,11 +166,12 @@ const ENTRY_TYPES: Record<WebVitalName, string> = {
   TTFB: "navigation",
 }
 const SOFT_NAVIGATION_TYPE = "soft-navigation"
+const BFCACHE_NAVIGATION_TYPE = "back-forward-cache"
 const NAVIGATION_TYPES = new Set([
   "navigate",
   "reload",
   "back-forward",
-  "back-forward-cache",
+  BFCACHE_NAVIGATION_TYPE,
   "prerender",
   "restore",
   SOFT_NAVIGATION_TYPE,
@@ -132,12 +199,31 @@ function softNavigationRoute(url: unknown): string {
   }
 }
 
-/** Canonical identity and dedupe state of one visit's measurements. */
+/** Canonical identity, navigation ordering, revision and dedupe state of one visit. */
 interface VisitState {
   visitId: string
+  order: number
+  navigationStartTime: number | null
   route: string
+  navigationType: string
+  navigationKind: WebVitalNavigationKind
+  revision: number
+  lastReportedRevision: number
+  cleared: boolean
+  /** Visible metrics shown in the local panel (affected by Clear and per-metric toggles). */
+  metrics: Partial<Record<WebVitalName, WebVitalRecord>>
+  /** Canonical metrics for `app.web_vital_visit` so Clear never truncates backend revisions. */
+  reportedMetrics: Partial<Record<WebVitalName, WebVitalRecord>>
   fingerprints: Map<WebVitalName, string>
   metricIds: Map<WebVitalName, string>
+}
+
+function settingsEqual(a: WebVitalsSettings, b: WebVitalsSettings): boolean {
+  if (a.enabled !== b.enabled || a.reporting !== b.reporting) return false
+  for (const name of WEB_VITAL_NAMES) {
+    if (a.metrics[name] !== b.metrics[name]) return false
+  }
+  return true
 }
 
 function settingsFrom(value: unknown): WebVitalsSettings {
@@ -172,11 +258,156 @@ function documentContext(): Pick<WebVitalRecord, "route" | "runtime" | "appVersi
   }
 }
 
+function clsRating(value: number): WebVitalRecord["rating"] {
+  if (value <= 0.1) return "good"
+  if (value <= 0.25) return "needs-improvement"
+  return "poor"
+}
+
+function extractEntries(raw: Record<string, unknown>): Array<Record<string, unknown>> {
+  if (!Array.isArray(raw.entries)) return []
+  return raw.entries.filter(
+    (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object"
+  )
+}
+
+/**
+ * Compute CLS over only those `layout-shift` entries that occurred during
+ * active collection windows (not before `enabledSincePerfMs` and not inside
+ * any paused interval; audit UI13). Uses the standard 1s-gap / 5s-cap session
+ * window rule so fresh post-resume windows are never distorted by an earlier
+ * session window's score. Returns `null` when entries carry no shift timings.
+ */
+function computeActiveWindowCls(
+  entries: readonly Record<string, unknown>[],
+  enabledSincePerfMs: number,
+  pausedRanges: readonly { start: number; end: number }[]
+): number | null {
+  const shifts: Array<{ startTime: number; value: number }> = []
+  for (const entry of entries) {
+    if (typeof entry.startTime !== "number" || !Number.isFinite(entry.startTime)) continue
+    if (typeof entry.value !== "number" || !Number.isFinite(entry.value) || entry.value < 0)
+      continue
+    if (entry.hadRecentInput === true) continue
+    shifts.push({ startTime: entry.startTime, value: entry.value })
+  }
+  if (shifts.length === 0) return null
+  const inActiveWindow = shifts
+    .filter((shift) => {
+      if (shift.startTime < enabledSincePerfMs) return false
+      return !pausedRanges.some(
+        (range) => shift.startTime >= range.start && shift.startTime <= range.end
+      )
+    })
+    .sort((a, b) => a.startTime - b.startTime)
+  let maxSessionValue = 0
+  let sessionValue = 0
+  let sessionStart = -1
+  let prevStart = -1
+  for (const shift of inActiveWindow) {
+    if (
+      sessionStart >= 0 &&
+      shift.startTime - prevStart < 1000 &&
+      shift.startTime - sessionStart < 5000
+    ) {
+      sessionValue += shift.value
+    } else {
+      sessionStart = shift.startTime
+      sessionValue = shift.value
+    }
+    prevStart = shift.startTime
+    if (sessionValue > maxSessionValue) maxSessionValue = sessionValue
+  }
+  return Number(maxSessionValue.toFixed(6))
+}
+
+/** Extract safe dominant INP sub-phase enum when rating is non-good (audit UI08). */
+function extractSlowInpPhase(raw: Record<string, unknown>): WebVitalInteractionPhase | undefined {
+  if (raw.name !== "INP" || raw.rating === "good") return undefined
+  let worst: { duration: number; phase: WebVitalInteractionPhase } | null = null
+  for (const entry of extractEntries(raw)) {
+    const start = entry.startTime
+    const procStart = entry.processingStart
+    const procEnd = entry.processingEnd
+    const duration = entry.duration
+    if (
+      typeof start !== "number" ||
+      typeof procStart !== "number" ||
+      typeof procEnd !== "number" ||
+      typeof duration !== "number" ||
+      !Number.isFinite(start) ||
+      !Number.isFinite(procStart) ||
+      !Number.isFinite(procEnd) ||
+      !Number.isFinite(duration) ||
+      procStart < start ||
+      procEnd < procStart
+    ) {
+      continue
+    }
+    const inputDelay = procStart - start
+    const processing = procEnd - procStart
+    const presentation = Math.max(0, start + duration - procEnd)
+    const phase: WebVitalInteractionPhase =
+      presentation >= processing && presentation >= inputDelay
+        ? "presentation"
+        : processing >= inputDelay
+          ? "processing"
+          : "input-delay"
+    if (!worst || duration > worst.duration) {
+      worst = { duration, phase }
+    }
+  }
+  return worst?.phase
+}
+
+function normalizeDeliveryReceipt(
+  result: WebVitalReportResult,
+  updatedAt: number
+): WebVitalDeliveryReceipt {
+  if (typeof result === "boolean") {
+    return {
+      status: result ? "delivered" : "failed",
+      delivered: result ? ["reported"] : [],
+      failed: result ? [] : ["reported"],
+      updatedAt,
+    }
+  }
+  const { delivered, failed, skippedReason } = result
+  if (skippedReason === "sampled-out") {
+    return { status: "sampled-out", delivered, failed, updatedAt }
+  }
+  if (skippedReason === "disabled" || skippedReason === "category-disabled") {
+    return { status: "disabled", delivered, failed, updatedAt }
+  }
+  if (skippedReason === "no-destinations") {
+    return { status: "no-destinations", delivered, failed, updatedAt }
+  }
+  // Never let a local Dexie write mask a failed remote OTLP / PostHog delivery (audit UI06).
+  if (failed.length > 0) {
+    return {
+      status: delivered.length > 0 ? "partial-failure" : "failed",
+      delivered,
+      failed,
+      updatedAt,
+    }
+  }
+  if (delivered.length > 0) {
+    const onlyLocal = delivered.every((id) => id === "local")
+    return {
+      status: onlyLocal ? "local-only" : "delivered",
+      delivered,
+      failed,
+      updatedAt,
+    }
+  }
+  return { status: "failed", delivered, failed, updatedAt }
+}
+
 /**
  * A document summary, not interval samples: one record per metric for the
- * page load, and the same for each of the last `SOFT_VISIT_LIMIT` in-app
- * navigations, kept apart so a slow navigation never folds into the page load
- * (audit A07).
+ * page load (or BFCache restore), and the same for each of the last
+ * `SOFT_VISIT_LIMIT` in-app navigations, kept apart so a slow navigation never
+ * folds into the page load (audit A07, UI04, UI06, UI13, UI14, UI15).
  */
 export class WebVitalsStore {
   private snapshot: WebVitalsSnapshot = SERVER_SNAPSHOT
@@ -184,10 +415,24 @@ export class WebVitalsStore {
   private connections = 0
   private context: Pick<WebVitalRecord, "route" | "runtime" | "appVersion"> | null = null
   private hardVisit: VisitState | null = null
-  /** Keyed by the browser's navigation id, oldest first. */
+  /**
+   * Keyed by browser `navigationId`, independent of the 5-item UI slice so late
+   * CLS/INP callbacks keep the visit's original `visitId` (audit UI04/UI15).
+   */
   private softVisits = new Map<string, VisitState>()
+  private visitOrder = 0
   private sends = new Map<WebVitalName, AbortController>()
+  private deliverySeq = new Map<WebVitalName, number>()
+  private visitSendController: AbortController | null = null
   private unsubscribeConsent: (() => void) | null = null
+  /** Collection epoch boundary (audit UI13): cuts paused & pre-enable windows. */
+  private enabledSincePerfMs: number | null = null
+  private pausedAtPerfMs: number | null = null
+  private pausedRanges: Array<{ start: number; end: number }> = []
+  private hasBeenEnabledBefore = false
+  private preEnableSoftNavIds = new Set<string>()
+  private lastObservedCls = new Map<string, number>()
+  private clsBaseline = new Map<string, number>()
 
   constructor(private readonly dependencies: Dependencies = {}) {}
 
@@ -226,8 +471,12 @@ export class WebVitalsStore {
       if (typeof window !== "undefined") {
         window.addEventListener("storage", this.onStorage)
         // The bundled library also uses capture and emits restored TTFB
-        // synchronously. Reset the visit before that callback runs.
+        // synchronously. Reset the visit and refresh consent before that runs.
         window.addEventListener("pageshow", this.onPageShow, true)
+        window.addEventListener("pagehide", this.onPageHide)
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", this.onVisibilityChange)
       }
     }
     return () => {
@@ -236,6 +485,10 @@ export class WebVitalsStore {
         if (typeof window !== "undefined") {
           window.removeEventListener("storage", this.onStorage)
           window.removeEventListener("pageshow", this.onPageShow, true)
+          window.removeEventListener("pagehide", this.onPageHide)
+        }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", this.onVisibilityChange)
         }
         this.unsubscribeConsent?.()
         this.unsubscribeConsent = null
@@ -250,14 +503,25 @@ export class WebVitalsStore {
     )
   }
 
-  private loadSettings(): void {
+  private perfNow(): number {
+    if (this.dependencies.perfNow) return this.dependencies.perfNow()
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : 0
+  }
+
+  private readSettingsFromStorage(): WebVitalsSettings | null {
+    const storage = this.storage()
+    if (!storage) return null
     try {
-      this.applySettings(
-        settingsFrom(JSON.parse(this.storage()?.getItem(WEB_VITALS_STORAGE_KEY) ?? "null"))
-      )
+      return settingsFrom(JSON.parse(storage.getItem(WEB_VITALS_STORAGE_KEY) ?? "null"))
     } catch {
-      this.applySettings(settingsFrom(null))
+      return settingsFrom(null)
     }
+  }
+
+  private loadSettings(): void {
+    this.applySettings(this.readSettingsFromStorage() ?? settingsFrom(null))
   }
 
   private onStorage = (event: StorageEvent): void => {
@@ -265,13 +529,31 @@ export class WebVitalsStore {
     if (event.key === WEB_VITALS_STORAGE_KEY || event.key === null) this.loadSettings()
   }
 
+  private onVisibilityChange = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      this.flushDirtyVisitSummaries()
+    }
+  }
+
+  private onPageHide = (): void => {
+    this.flushDirtyVisitSummaries()
+  }
+
   private onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
     this.cancelReports()
+    // Re-read cross-tab consent synchronously on BFCache restore before any
+    // restored vital callback can fire (audit UI13).
+    this.loadSettings()
     this.hardVisit = null
     this.softVisits.clear()
+    this.preEnableSoftNavIds.clear()
+    this.lastObservedCls.clear()
+    this.clsBaseline.clear()
+    this.pausedRanges = []
+    this.pausedAtPerfMs = null
     this.context = (this.dependencies.context ?? documentContext)()
-    this.publish({ metrics: {}, softNavigations: [] })
+    this.publish({ metrics: {}, pageLoadKind: "bfcache", delivery: {}, softNavigations: [] })
   }
 
   updateSettings = (patch: Partial<WebVitalsSettings>): void => {
@@ -291,24 +573,71 @@ export class WebVitalsStore {
   }
 
   private applySettings(settings: WebVitalsSettings): void {
+    const previous = this.snapshot.settings
+    const nowPerf = this.perfNow()
+    if (!previous.enabled && settings.enabled) {
+      if (this.pausedAtPerfMs !== null && nowPerf >= this.pausedAtPerfMs) {
+        this.pausedRanges.push({ start: this.pausedAtPerfMs, end: nowPerf })
+        if (this.pausedRanges.length > 64) this.pausedRanges.shift()
+      }
+      this.pausedAtPerfMs = null
+      this.enabledSincePerfMs = nowPerf
+      if (this.hasBeenEnabledBefore) {
+        this.clsBaseline = new Map(this.lastObservedCls)
+        this.hardVisit = null
+        this.softVisits.clear()
+      } else {
+        for (const [key, value] of this.lastObservedCls) {
+          this.clsBaseline.set(key, value)
+        }
+      }
+      this.hasBeenEnabledBefore = true
+    } else if (previous.enabled && !settings.enabled) {
+      this.pausedAtPerfMs = nowPerf
+      this.enabledSincePerfMs = null
+      this.clsBaseline = new Map(this.lastObservedCls)
+    }
+
+    // Turning reporting ON must never retroactively replay visits that were
+    // collected while reporting was OFF (audit UI07/UI15).
+    if (!previous.reporting && settings.reporting) {
+      if (this.hardVisit) this.hardVisit.lastReportedRevision = this.hardVisit.revision
+      for (const visit of this.softVisits.values()) {
+        visit.lastReportedRevision = visit.revision
+      }
+    }
+
     const kept = (metrics: Partial<Record<WebVitalName, WebVitalRecord>>) =>
       Object.fromEntries(
         Object.entries(metrics).filter(
           ([name]) => settings.enabled && settings.metrics[name as WebVitalName]
         )
       ) as Partial<Record<WebVitalName, WebVitalRecord>>
+
+    const nextDelivery = { ...this.snapshot.delivery }
     for (const name of WEB_VITAL_NAMES) {
       if (!settings.enabled || !settings.reporting || !settings.metrics[name]) {
         this.sends.get(name)?.abort()
         this.sends.delete(name)
+        delete nextDelivery[name]
       }
     }
+    if (!settings.enabled || !settings.reporting) {
+      this.visitSendController?.abort()
+      this.visitSendController = null
+    }
+    for (const visit of this.softVisits.values()) {
+      visit.metrics = kept(visit.metrics)
+    }
+    if (this.hardVisit) {
+      this.hardVisit.metrics = kept(this.hardVisit.metrics)
+    }
+
     this.publish({
       settings,
       metrics: kept(this.snapshot.metrics),
-      softNavigations: this.snapshot.softNavigations
-        .map((visit) => ({ ...visit, metrics: kept(visit.metrics) }))
-        .filter((visit) => Object.keys(visit.metrics).length > 0),
+      delivery: nextDelivery,
+      softNavigations: this.visibleSoftVisits(settings),
     })
   }
 
@@ -321,18 +650,20 @@ export class WebVitalsStore {
   }
 
   ingest = (input: unknown): void => {
-    const { settings } = this.snapshot
-    if (
-      !this.connections ||
-      !settings.enabled ||
-      this.snapshot.error ||
-      !input ||
-      typeof input !== "object"
-    )
-      return
+    if (!this.connections || this.snapshot.error || !input || typeof input !== "object") return
     const raw = input as Record<string, unknown>
+
+    // On BFCache restore, sync full WebVitals settings from storage even if
+    // web-vitals' capture-phase pageshow listener ran ahead of ours (audit UI13).
+    if (raw.navigationType === BFCACHE_NAVIGATION_TYPE && this.storage()) {
+      const latest = this.readSettingsFromStorage()
+      if (latest && !settingsEqual(latest, this.snapshot.settings)) {
+        this.applySettings(latest)
+      }
+    }
+
     const name = raw.name as WebVitalName
-    if (!WEB_VITAL_NAMES.includes(name) || !settings.metrics[name]) return
+    if (!WEB_VITAL_NAMES.includes(name)) return
     if (
       typeof raw.id !== "string" ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(raw.id) ||
@@ -344,29 +675,147 @@ export class WebVitalsStore {
       !["good", "needs-improvement", "poor"].includes(String(raw.rating)) ||
       typeof raw.navigationType !== "string" ||
       !NAVIGATION_TYPES.has(raw.navigationType)
-    )
+    ) {
       return
+    }
+
     const navigationKind: WebVitalNavigationKind =
-      raw.navigationType === SOFT_NAVIGATION_TYPE ? "soft" : "hard"
+      raw.navigationType === SOFT_NAVIGATION_TYPE
+        ? "soft"
+        : raw.navigationType === BFCACHE_NAVIGATION_TYPE
+          ? "bfcache"
+          : "hard"
+    const softKey =
+      navigationKind === "soft" &&
+      (typeof raw.navigationId === "string" || typeof raw.navigationId === "number")
+        ? String(raw.navigationId)
+        : ""
+    const clsScopeKey = navigationKind === "soft" ? `soft:${softKey}` : navigationKind
+
+    const { settings } = this.snapshot
+    if (!settings.enabled) {
+      // Record baselines while globally disabled so paused shifts or pre-enable
+      // soft navigations never bleed into the next active window (audit UI13).
+      if (name === "CLS") {
+        this.lastObservedCls.set(
+          clsScopeKey,
+          Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
+        )
+        this.clsBaseline.set(clsScopeKey, this.lastObservedCls.get(clsScopeKey)!)
+      }
+      if (navigationKind === "soft" && BROWSER_NAVIGATION_ID.test(softKey)) {
+        this.preEnableSoftNavIds.add(softKey)
+      }
+      return
+    }
+    // Single-metric disable must NOT poison `preEnableSoftNavIds` for other
+    // enabled metrics on the same soft navigation (audit UI13).
+    if (!settings.metrics[name]) {
+      if (name === "CLS") {
+        this.lastObservedCls.set(
+          clsScopeKey,
+          Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
+        )
+        this.clsBaseline.set(clsScopeKey, this.lastObservedCls.get(clsScopeKey)!)
+      }
+      return
+    }
+
+    // Reject soft navigations that occurred before collection was enabled (audit UI13).
+    if (navigationKind === "soft") {
+      if (!SOFT_NAVIGATION_VITALS.includes(name) || !BROWSER_NAVIGATION_ID.test(softKey)) return
+      if (this.preEnableSoftNavIds.has(softKey)) return
+      if (
+        this.enabledSincePerfMs !== null &&
+        this.enabledSincePerfMs > 0 &&
+        !this.softVisits.has(softKey)
+      ) {
+        // Real Next/web-vitals soft FCP carries `entries: []` and puts the
+        // navigation instant in `navigationStartTime`; check it first.
+        const navStart = raw.navigationStartTime
+        if (typeof navStart === "number" && Number.isFinite(navStart) && navStart > 0) {
+          if (navStart < this.enabledSincePerfMs) {
+            this.preEnableSoftNavIds.add(softKey)
+            return
+          }
+        } else {
+          const entries = extractEntries(raw)
+          const timed = entries.filter(
+            (entry) => typeof entry.startTime === "number" && Number.isFinite(entry.startTime)
+          )
+          if (
+            timed.length > 0 &&
+            timed.every((entry) => (entry.startTime as number) < this.enabledSincePerfMs!)
+          ) {
+            this.preEnableSoftNavIds.add(softKey)
+            return
+          }
+        }
+      }
+    }
+
+    // Filter CLS strictly to shifts inside active collection windows (audit UI13).
+    let effectiveValue = raw.value
+    let effectiveDelta = raw.delta
+    let effectiveRating = raw.rating as WebVitalRecord["rating"]
+    if (name === "CLS") {
+      this.lastObservedCls.set(
+        clsScopeKey,
+        Math.max(this.lastObservedCls.get(clsScopeKey) ?? 0, raw.value)
+      )
+      const entries = extractEntries(raw)
+      const activeFromEntries =
+        this.enabledSincePerfMs !== null && this.enabledSincePerfMs > 0
+          ? computeActiveWindowCls(entries, this.enabledSincePerfMs, this.pausedRanges)
+          : null
+      if (activeFromEntries !== null) {
+        if (activeFromEntries <= 0 && raw.value > 0) return
+        effectiveValue = activeFromEntries
+        effectiveDelta = Math.min(raw.delta, effectiveValue)
+        effectiveRating = clsRating(effectiveValue)
+      } else {
+        const baseline = this.clsBaseline.get(clsScopeKey) ?? 0
+        if (baseline > 0) {
+          effectiveValue = Math.max(0, Number((raw.value - baseline).toFixed(6)))
+          if (effectiveValue <= 0) return
+          effectiveDelta = Math.min(raw.delta, effectiveValue)
+          effectiveRating = clsRating(effectiveValue)
+        }
+      }
+    }
+
     const context = this.context ?? (this.dependencies.context ?? documentContext)()
-    const visit =
-      navigationKind === "soft" ? this.softVisit(name, raw) : this.pageLoadVisit(context)
+    let visit: VisitState | null
+    let isNewSoftVisit = false
+    if (navigationKind === "soft") {
+      const existing = this.softVisits.get(softKey)
+      visit = existing ?? this.createSoftVisit(softKey, raw)
+      isNewSoftVisit = !existing
+    } else {
+      visit = this.pageLoadVisit(context, raw.navigationType, navigationKind)
+    }
     if (!visit) return
+
+    if (isNewSoftVisit) {
+      this.flushDirtyVisitSummaries(visit.visitId)
+    }
+
     // The hook has no effect cleanup: Strict Mode can create two observers
     // with different random IDs for the same visit. Canonicalize the visit's
     // metric identity and coalesce identical readings. BFCache starts a new
     // visit in onPageShow before the library emits its restored measurements.
-    const fingerprint = `${raw.navigationType}:${raw.value}:${raw.delta}`
+    const fingerprint = `${raw.navigationType}:${effectiveValue}:${effectiveDelta}`
     if (visit.fingerprints.get(name) === fingerprint) return
     visit.fingerprints.set(name, fingerprint)
     const id = visit.metricIds.get(name) ?? raw.id
     visit.metricIds.set(name, id)
+    const interactionPhase = extractSlowInpPhase(raw)
     const metric: WebVitalRecord = {
       name,
       id,
-      value: raw.value,
-      delta: raw.delta,
-      rating: raw.rating as WebVitalRecord["rating"],
+      value: effectiveValue,
+      delta: effectiveDelta,
+      rating: effectiveRating,
       navigationType: raw.navigationType,
       navigationKind,
       visitId: visit.visitId,
@@ -374,33 +823,39 @@ export class WebVitalsStore {
       runtime: context.runtime,
       appVersion: context.appVersion,
       observedAt: (this.dependencies.now ?? Date.now)(),
+      ...(interactionPhase ? { interactionPhase } : {}),
     }
+    visit.metrics[name] = metric
+    visit.reportedMetrics[name] = metric
+    if (settings.reporting) {
+      visit.revision += 1
+    } else {
+      visit.revision += 1
+      visit.lastReportedRevision = visit.revision
+    }
+
     // Receipt proves support even if an engine omits a supportedEntryTypes entry.
     const supported = [...new Set([...(this.snapshot.supported ?? []), name])]
-    if (navigationKind === "hard") {
-      this.publish({ metrics: { ...this.snapshot.metrics, [name]: metric }, supported })
-    } else {
-      const previous = this.snapshot.softNavigations.find(
-        (entry) => entry.visitId === visit.visitId
-      )
-      const updated: WebVitalSoftVisit = {
-        visitId: visit.visitId,
-        route: visit.route,
-        metrics: { ...previous?.metrics, [name]: metric },
-      }
-      const live = new Set([...this.softVisits.values()].map((entry) => entry.visitId))
+    if (navigationKind !== "soft") {
       this.publish({
-        softNavigations: [
-          updated,
-          ...this.snapshot.softNavigations.filter(
-            (entry) => entry.visitId !== visit.visitId && live.has(entry.visitId)
-          ),
-        ],
+        metrics: { ...visit.metrics },
+        pageLoadKind: navigationKind,
+        supported,
+      })
+    } else {
+      this.publish({
+        softNavigations: this.visibleSoftVisits(settings),
         supported,
         softNavigationSupported: true,
       })
     }
+
     if (!settings.reporting) return
+    // If this visit was already reported earlier (e.g. late CLS/INP arriving
+    // after a subsequent navigation), emit an updated revision with the same visitId.
+    if (visit.lastReportedRevision > 0 && visit.revision > visit.lastReportedRevision) {
+      this.sendVisitSummary(visit)
+    }
     let controller = this.sends.get(name)
     if (!controller) {
       controller = new AbortController()
@@ -408,54 +863,204 @@ export class WebVitalsStore {
     }
     const signal = controller.signal
     const send = this.dependencies.report ?? reportMetric
-    void send(metric, { signal }).catch(() => {
-      /* Diagnostics must not interrupt rendering. */
-    })
+    const trackPageLoadReceipt = navigationKind !== "soft"
+    const seq = trackPageLoadReceipt ? (this.deliverySeq.get(name) ?? 0) + 1 : 0
+    if (trackPageLoadReceipt) {
+      this.deliverySeq.set(name, seq)
+      this.publish({
+        delivery: {
+          ...this.snapshot.delivery,
+          [name]: {
+            status: "pending",
+            delivered: [],
+            failed: [],
+            updatedAt: (this.dependencies.now ?? Date.now)(),
+          },
+        },
+      })
+    }
+    void send(metric, { signal })
+      .then((result) => {
+        if (!trackPageLoadReceipt || signal.aborted || this.deliverySeq.get(name) !== seq) return
+        const receipt = normalizeDeliveryReceipt(result, (this.dependencies.now ?? Date.now)())
+        this.publish({
+          delivery: { ...this.snapshot.delivery, [name]: receipt },
+        })
+      })
+      .catch(() => {
+        if (!trackPageLoadReceipt || signal.aborted || this.deliverySeq.get(name) !== seq) return
+        this.publish({
+          delivery: {
+            ...this.snapshot.delivery,
+            [name]: {
+              status: "failed",
+              delivered: [],
+              failed: ["reported"],
+              updatedAt: (this.dependencies.now ?? Date.now)(),
+            },
+          },
+        })
+      })
   }
 
-  private pageLoadVisit(context: Pick<WebVitalRecord, "route">): VisitState {
+  private visibleSoftVisits(settings: WebVitalsSettings): WebVitalSoftVisit[] {
+    if (!settings.enabled) return []
+    return [...this.softVisits.values()]
+      .sort((a, b) => {
+        if (a.navigationStartTime !== null && b.navigationStartTime !== null) {
+          if (a.navigationStartTime !== b.navigationStartTime) {
+            return b.navigationStartTime - a.navigationStartTime
+          }
+        }
+        return b.order - a.order
+      })
+      .map((visit) => ({
+        visitId: visit.visitId,
+        route: visit.route,
+        metrics: Object.fromEntries(
+          Object.entries(visit.metrics).filter(([name]) => settings.metrics[name as WebVitalName])
+        ) as Partial<Record<WebVitalName, WebVitalRecord>>,
+      }))
+      .filter((visit) => Object.keys(visit.metrics).length > 0)
+      .slice(0, SOFT_VISIT_LIMIT)
+  }
+
+  private pageLoadVisit(
+    context: Pick<WebVitalRecord, "route">,
+    navigationType: string,
+    navigationKind: "hard" | "bfcache"
+  ): VisitState {
+    if (this.hardVisit && this.hardVisit.navigationKind !== navigationKind) {
+      this.hardVisit = null
+    }
     this.hardVisit ??= {
       visitId: (this.dependencies.visitId ?? nanoid)(),
+      order: ++this.visitOrder,
+      navigationStartTime: null,
       // The page load keeps the document's initial route through SPA changes.
       route: toReportableRoute(context.route),
+      navigationType,
+      navigationKind,
+      revision: 0,
+      lastReportedRevision: 0,
+      cleared: false,
+      metrics: {},
+      reportedMetrics: {},
       fingerprints: new Map(),
       metricIds: new Map(),
     }
     return this.hardVisit
   }
 
-  /** The in-app navigation a sample belongs to, by the browser's navigation id. */
-  private softVisit(name: WebVitalName, raw: Record<string, unknown>): VisitState | null {
-    if (!SOFT_NAVIGATION_VITALS.includes(name)) return null
-    const key =
-      typeof raw.navigationId === "string" || typeof raw.navigationId === "number"
-        ? String(raw.navigationId)
-        : ""
-    if (!BROWSER_NAVIGATION_ID.test(key)) return null
-    const existing = this.softVisits.get(key)
-    if (existing) return existing
+  /** Create identity state for a new in-app navigation, independent of the 5-item UI cap. */
+  private createSoftVisit(key: string, raw: Record<string, unknown>): VisitState {
+    const navStart =
+      typeof raw.navigationStartTime === "number" &&
+      Number.isFinite(raw.navigationStartTime) &&
+      raw.navigationStartTime > 0
+        ? raw.navigationStartTime
+        : null
     const visit: VisitState = {
       visitId: (this.dependencies.visitId ?? nanoid)(),
+      order: ++this.visitOrder,
+      navigationStartTime: navStart,
       route: softNavigationRoute(raw.navigationURL),
+      navigationType: SOFT_NAVIGATION_TYPE,
+      navigationKind: "soft",
+      revision: 0,
+      lastReportedRevision: 0,
+      cleared: false,
+      metrics: {},
+      reportedMetrics: {},
       fingerprints: new Map(),
       metricIds: new Map(),
     }
     this.softVisits.set(key, visit)
-    if (this.softVisits.size > SOFT_VISIT_LIMIT) {
+    if (this.softVisits.size > SOFT_VISIT_IDENTITY_LIMIT) {
       this.softVisits.delete(this.softVisits.keys().next().value as string)
     }
     return visit
   }
 
+  private flushDirtyVisitSummaries(excludeVisitId?: string): void {
+    if (!this.snapshot.settings.enabled || !this.snapshot.settings.reporting) return
+    const candidates: VisitState[] = []
+    if (this.hardVisit) candidates.push(this.hardVisit)
+    for (const visit of this.softVisits.values()) candidates.push(visit)
+    for (const visit of candidates) {
+      if (visit.visitId === excludeVisitId || visit.cleared) continue
+      if (visit.revision > visit.lastReportedRevision) {
+        this.sendVisitSummary(visit)
+      }
+    }
+  }
+
+  private sendVisitSummary(visit: VisitState): void {
+    if (!this.snapshot.settings.enabled || !this.snapshot.settings.reporting || visit.cleared)
+      return
+    const context = this.context ?? (this.dependencies.context ?? documentContext)()
+    const source = visit.reportedMetrics
+    const measured = WEB_VITAL_NAMES.filter((name) => source[name] !== undefined)
+    if (measured.length === 0) return
+    visit.lastReportedRevision = visit.revision
+    const summary: WebVitalVisitSummary = {
+      visitId: visit.visitId,
+      revision: visit.revision,
+      route: visit.route,
+      navigationType: visit.navigationType,
+      navigationKind: visit.navigationKind,
+      runtime: context.runtime,
+      appVersion: context.appVersion,
+      softNavigationSupported: this.snapshot.softNavigationSupported === true,
+      supportedMetrics: [...(this.snapshot.supported ?? [])].sort().join(","),
+      measuredMetrics: measured.join(","),
+      ...(source.LCP ? { lcpMs: source.LCP.value } : {}),
+      ...(source.INP ? { inpMs: source.INP.value } : {}),
+      ...(source.CLS ? { cls: source.CLS.value } : {}),
+      ...(source.FCP ? { fcpMs: source.FCP.value } : {}),
+      ...(source.TTFB ? { ttfbMs: source.TTFB.value } : {}),
+    }
+    if (!this.visitSendController) {
+      this.visitSendController = new AbortController()
+    }
+    const signal = this.visitSendController.signal
+    const sendVisit = this.dependencies.reportVisit ?? reportVisitSummary
+    void sendVisit(summary, { signal }).catch(() => {
+      /* Diagnostics must not interrupt rendering. */
+    })
+  }
+
   clear = (): void => {
     this.cancelReports()
     // Keep the bounded dedupe fingerprints: a replay cannot undo Clear.
-    this.publish({ metrics: {}, softNavigations: [] })
+    // Mark cleared visits so late callbacks never send truncated visit summaries.
+    for (const visit of this.softVisits.values()) {
+      visit.metrics = {}
+      visit.cleared = true
+    }
+    if (this.hardVisit) {
+      this.hardVisit.metrics = {}
+      this.hardVisit.cleared = true
+    }
+    this.publish({ metrics: {}, delivery: {}, softNavigations: [] })
   }
 
   private cancelReports(): void {
     for (const controller of this.sends.values()) controller.abort()
     this.sends.clear()
+    this.visitSendController?.abort()
+    this.visitSendController = null
+    // Drop any in-flight `"pending"` receipts so cards never stick on "Sending" (audit UI06).
+    const nextDelivery: Partial<Record<WebVitalName, WebVitalDeliveryReceipt>> = {}
+    let changed = false
+    for (const [name, receipt] of Object.entries(this.snapshot.delivery)) {
+      if (receipt?.status === "pending") {
+        changed = true
+      } else if (receipt) {
+        nextDelivery[name as WebVitalName] = receipt
+      }
+    }
+    if (changed) this.publish({ delivery: nextDelivery })
   }
 
   private publish(patch: Partial<WebVitalsSnapshot>): void {
@@ -467,10 +1072,25 @@ export class WebVitalsStore {
 async function reportMetric(
   metric: WebVitalRecord,
   options: { signal: AbortSignal }
-): Promise<boolean> {
-  const { reportWebVital } = await import("@/lib/telemetry/web-vitals")
-  if (options.signal.aborted) return false
-  return reportWebVital(metric, options)
+): Promise<WebVitalReportResult> {
+  const mod = await import("@/lib/telemetry/web-vitals")
+  if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
+  return typeof mod.reportWebVitalDelivery === "function"
+    ? mod.reportWebVitalDelivery(metric, options)
+    : mod.reportWebVital(metric, options)
+}
+
+async function reportVisitSummary(
+  summary: WebVitalVisitSummary,
+  options: { signal: AbortSignal }
+): Promise<BehaviorEventDeliveryResult> {
+  const { trackEventDelivery } = await import("@/lib/telemetry/events/track-event")
+  if (options.signal.aborted) return { delivered: [], failed: [], skippedReason: "aborted" }
+  return trackEventDelivery("app.web_vital_visit", summary, {
+    signal: options.signal,
+    flushImmediately: true,
+    samplingKey: summary.visitId,
+  })
 }
 
 export function createWebVitalsStore(dependencies: Dependencies = {}): WebVitalsStore {

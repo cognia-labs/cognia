@@ -185,6 +185,7 @@ export function selectAutoSubmitCandidates(input: {
       return (
         !Number.isNaN(capturedAt) &&
         capturedAt >= since &&
+        incident.source !== "ios-metrickit-metrics" &&
         isActionable(incident.state) &&
         ledgerAllows(ledger[incidentLedgerKey(incident)])
       )

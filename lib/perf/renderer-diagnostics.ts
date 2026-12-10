@@ -30,7 +30,16 @@ export interface RendererDiagnosticsSnapshot {
   navigation: RendererNavigationSummary | null
 }
 
-/** Only scalar fields are read; resource URLs and event targets are never retained. */
+/** Allow-listed LoAF script attribution bucket; raw URLs/selectors are never retained (audit UI08). */
+export type LoafScriptSubsystem = "app" | "plugin" | "third-party" | "unknown"
+
+export interface RendererDiagnosticScriptEntry {
+  sourceURL?: string
+  invokerType?: string
+  duration?: number
+}
+
+/** Only scalar fields and allow-listed attribution buckets are read; raw URLs and event targets are never retained. */
 export interface RendererDiagnosticEntry {
   startTime: number
   duration: number
@@ -39,6 +48,10 @@ export interface RendererDiagnosticEntry {
   responseStart?: number
   processingStart?: number
   processingEnd?: number
+  interactionId?: number
+  blockingDuration?: number
+  renderStart?: number
+  scripts?: readonly RendererDiagnosticScriptEntry[]
 }
 
 interface DiagnosticObserver {
@@ -104,16 +117,30 @@ export class RendererDiagnostics {
   private readonly listeners = new Set<() => void>()
   private connections = 0
   private demand = 0
-  private readonly observers = new Map<RendererDiagnosticsGroup, DiagnosticObserver>()
-  private readonly generations = { resources: 0, interactions: 0 }
+  private readonly observers = new Map<string, DiagnosticObserver>()
+  private readonly generations = { resources: 0, interactions: 0, loaf: 0 }
+  private readonly loafSupported: boolean
+  private loafError = false
   private navigationCleared = false
   private resourceCount = 0
+  private observableResourceCount = 0
   private readonly resourceDurations = new LatencyHistogramBuilder()
   private transferBytes = 0
   private observableBytes = false
   private eventCount = 0
   private readonly inputDelays = new LatencyHistogramBuilder()
   private readonly processingDurations = new LatencyHistogramBuilder()
+  private readonly presentationDelays = new LatencyHistogramBuilder()
+  private readonly interactionDurations = new Map<number, number>()
+  private loafCount = 0
+  private loafBlockingMs = 0
+  private loafRenderMs = 0
+  private loafSubsystemCounts: Record<LoafScriptSubsystem, number> = {
+    app: 0,
+    plugin: 0,
+    "third-party": 0,
+    unknown: 0,
+  }
   readonly capabilities: readonly string[]
 
   constructor(private readonly dependencies: RendererDiagnosticsDependencies = {}) {
@@ -132,10 +159,12 @@ export class RendererDiagnostics {
       navigation: types.includes("navigation"),
       frames: dependencies.supportsFrames ?? typeof requestAnimationFrame === "function",
     }
+    this.loafSupported = types.includes("long-animation-frame")
     this.snapshot = { ...SERVER_SNAPSHOT, supported }
     this.capabilities = Object.freeze([
       ...(supported.resources ? ["renderer.resource"] : []),
       ...(supported.interactions ? ["renderer.event-timing"] : []),
+      ...(this.loafSupported && supported.interactions ? ["renderer.loaf"] : []),
       ...(supported.frames ? ["renderer.frame-timing"] : []),
     ])
   }
@@ -209,26 +238,49 @@ export class RendererDiagnostics {
       this.stop(group)
       if (this.demand > 0 && this.isEnabled(group)) this.start(group)
     }
+    this.stopLoaf()
+    if (this.demand > 0 && this.isEnabled("interactions") && this.loafSupported) {
+      this.startLoaf()
+    }
   }
 
   collectInterval = (): IntervalCollection => {
     this.refreshNavigation()
     const resources = this.demand > 0 && this.isEnabled("resources")
     const interactions = this.demand > 0 && this.isEnabled("interactions")
+    const loaf = interactions && this.loafSupported && !this.loafError && this.observers.has("loaf")
     const distributions: Record<string, PerfHistogram> = {}
     if (resources) this.resourceDurations.drainInto(distributions, "renderer.resource.duration.ms")
     if (interactions) {
       this.inputDelays.drainInto(distributions, "renderer.event.input-delay.ms")
       this.processingDurations.drainInto(distributions, "renderer.event.processing.ms")
+      this.presentationDelays.drainInto(distributions, "renderer.event.presentation-delay.ms")
+      if (this.interactionDurations.size > 0) {
+        const grouped = new LatencyHistogramBuilder()
+        for (const duration of this.interactionDurations.values()) grouped.record(duration)
+        grouped.drainInto(distributions, "renderer.interaction.duration.ms")
+      }
     }
-    const observations = {
+    const observations: Record<string, number | null> = {
       "renderer.resource.count": resources ? this.resourceCount : null,
+      "renderer.resource.observable-bytes.count": resources ? this.observableResourceCount : null,
       "renderer.resource.transfer.bytes":
         resources && this.observableBytes ? this.transferBytes : null,
       "renderer.event.count": interactions ? this.eventCount : null,
+      ...(loaf
+        ? {
+            "renderer.loaf.count": this.loafCount,
+            "renderer.loaf.blocking.ms": this.loafBlockingMs,
+            "renderer.loaf.render.ms": this.loafRenderMs,
+            "renderer.loaf.app.count": this.loafSubsystemCounts.app,
+            "renderer.loaf.plugin.count": this.loafSubsystemCounts.plugin,
+            "renderer.loaf.third-party.count": this.loafSubsystemCounts["third-party"],
+          }
+        : {}),
     }
     this.reset("resources")
     this.reset("interactions")
+    this.resetLoaf()
     return { observations, distributions }
   }
 
@@ -265,6 +317,9 @@ export class RendererDiagnostics {
       if (previous.enabled !== settings.enabled || previous[group] !== settings[group])
         errors[group] = false
     }
+    if (previous.enabled !== settings.enabled || previous.interactions !== settings.interactions) {
+      this.loafError = false
+    }
     this.publish({ settings, errors, persistenceError })
     this.reconcile()
   }
@@ -273,6 +328,11 @@ export class RendererDiagnostics {
     for (const group of ["resources", "interactions"] as const) {
       if (!this.demand || !this.isEnabled(group)) this.stop(group)
       else if (!this.observers.has(group)) this.start(group)
+    }
+    if (!this.demand || !this.isEnabled("interactions") || !this.loafSupported || this.loafError) {
+      this.stopLoaf()
+    } else if (!this.observers.has("loaf")) {
+      this.startLoaf()
     }
     if (!this.demand || !this.isEnabled("navigation")) {
       if (this.snapshot.navigation !== null) this.publish({ navigation: null })
@@ -309,6 +369,10 @@ export class RendererDiagnostics {
                 Number.MAX_SAFE_INTEGER,
                 this.transferBytes + entry.transferSize
               )
+              this.observableResourceCount = Math.min(
+                Number.MAX_SAFE_INTEGER,
+                this.observableResourceCount + 1
+              )
               this.observableBytes = true
             }
           } else {
@@ -320,8 +384,18 @@ export class RendererDiagnostics {
             )
               continue
             this.eventCount = Math.min(Number.MAX_SAFE_INTEGER, this.eventCount + 1)
-            this.inputDelays.record(entry.processingStart - entry.startTime)
-            this.processingDurations.record(entry.processingEnd - entry.processingStart)
+            const inputDelay = entry.processingStart - entry.startTime
+            const processing = entry.processingEnd - entry.processingStart
+            const presentation = Math.max(0, entry.startTime + entry.duration - entry.processingEnd)
+            this.inputDelays.record(inputDelay)
+            this.processingDurations.record(processing)
+            this.presentationDelays.record(presentation)
+            if (typeof entry.interactionId === "number" && entry.interactionId > 0) {
+              const previous = this.interactionDurations.get(entry.interactionId) ?? 0
+              if (entry.duration > previous) {
+                this.interactionDurations.set(entry.interactionId, entry.duration)
+              }
+            }
           }
         }
       })
@@ -346,9 +420,95 @@ export class RendererDiagnostics {
     this.reset(group)
   }
 
+  private classifyLoafSubsystem(entry: RendererDiagnosticEntry): LoafScriptSubsystem {
+    const scripts = entry.scripts
+    if (!Array.isArray(scripts) || scripts.length === 0) return "unknown"
+    // Attribute to the heaviest script by duration rather than the first entry
+    // in execution order (audit UI08).
+    let chosen: RendererDiagnosticScriptEntry | null = null
+    let bestDuration = -1
+    for (const script of scripts) {
+      const url = typeof script?.sourceURL === "string" ? script.sourceURL.trim() : ""
+      if (!url) continue
+      const duration = finite(script.duration) ? script.duration : 0
+      if (!chosen || duration > bestDuration) {
+        chosen = script
+        bestDuration = duration
+      }
+    }
+    const url = typeof chosen?.sourceURL === "string" ? chosen.sourceURL.trim() : ""
+    if (!url) return "unknown"
+    if (url.includes("/plugins/") || url.startsWith("plugin:")) return "plugin"
+    const origin = typeof window !== "undefined" ? window.location.origin : ""
+    try {
+      const parsed = new URL(url, origin || "http://localhost")
+      if (url.startsWith("//")) {
+        return origin && parsed.origin === origin ? "app" : "third-party"
+      }
+      if (url.startsWith("/")) return "app"
+      if (origin && parsed.origin === origin) return "app"
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return "third-party"
+    } catch {
+      return "unknown"
+    }
+    return "unknown"
+  }
+
+  private startLoaf(): void {
+    const generation = ++this.generations.loaf
+    const since = this.now()
+    let observer: DiagnosticObserver | undefined
+    try {
+      const factory =
+        this.dependencies.createObserver ??
+        ((callback) => new PerformanceObserver((list) => callback(list.getEntries())))
+      observer = factory((entries) => {
+        if (this.generations.loaf !== generation || !this.demand || !this.isEnabled("interactions"))
+          return
+        for (const entry of entries) {
+          if (!finite(entry.startTime) || entry.startTime < since || !finite(entry.duration))
+            continue
+          this.loafCount = Math.min(Number.MAX_SAFE_INTEGER, this.loafCount + 1)
+          const blocking = finite(entry.blockingDuration)
+            ? entry.blockingDuration
+            : Math.max(0, entry.duration - 50)
+          this.loafBlockingMs += blocking
+          if (finite(entry.renderStart) && entry.renderStart >= entry.startTime) {
+            const renderDuration = Math.max(0, entry.startTime + entry.duration - entry.renderStart)
+            this.loafRenderMs += renderDuration
+          }
+          const subsystem = this.classifyLoafSubsystem(entry)
+          this.loafSubsystemCounts[subsystem] += 1
+        }
+      })
+      observer.observe({ type: "long-animation-frame", buffered: false })
+      this.observers.set("loaf", observer)
+    } catch {
+      observer?.disconnect()
+      this.generations.loaf++
+      this.loafError = true
+      this.resetLoaf()
+    }
+  }
+
+  private stopLoaf(): void {
+    this.generations.loaf++
+    this.observers.get("loaf")?.disconnect()
+    this.observers.delete("loaf")
+    this.resetLoaf()
+  }
+
+  private resetLoaf(): void {
+    this.loafCount = 0
+    this.loafBlockingMs = 0
+    this.loafRenderMs = 0
+    this.loafSubsystemCounts = { app: 0, plugin: 0, "third-party": 0, unknown: 0 }
+  }
+
   private reset(group: "resources" | "interactions"): void {
     if (group === "resources") {
       this.resourceCount = 0
+      this.observableResourceCount = 0
       this.resourceDurations.reset()
       this.transferBytes = 0
       this.observableBytes = false
@@ -356,6 +516,8 @@ export class RendererDiagnostics {
       this.eventCount = 0
       this.inputDelays.reset()
       this.processingDurations.reset()
+      this.presentationDelays.reset()
+      this.interactionDurations.clear()
     }
   }
 

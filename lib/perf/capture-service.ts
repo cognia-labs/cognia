@@ -46,6 +46,8 @@ export interface PerformanceCaptureSessionOptions {
   now?: () => number
   setTimeout?: TimeoutScheduler
   clearTimeout?: typeof globalThis.clearTimeout
+  /** Runs BEFORE the session marks itself stopped so controllers can flush/drain partial windows (audit UI22). */
+  onBeforeStop?: (reason: PerfCaptureStopReason) => Promise<void> | void
   onDemandEnd?: () => void
   onStopped?: (error?: Error) => void
 }
@@ -81,6 +83,8 @@ export class PerformanceCaptureSession {
   private frameCount = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
+  private draining = false
+  private stoppingPromise: Promise<void> | null = null
   private flushing: Promise<void> = Promise.resolve()
   private unsubscribeSecurity: (() => void) | null = null
   private stoppedNotified = false
@@ -220,7 +224,11 @@ export class PerformanceCaptureSession {
       frame.targetId !== this.options.targetId ||
       frame.routingGeneration !== this.options.routingGeneration
     ) {
-      await this.stop("target-switched")
+      if (!this.draining) {
+        // Skip onBeforeStop when stopping from inside append() so we never
+        // re-enter the controller's writeQueue and deadlock (audit UI22).
+        await this.stop("target-switched", { skipBeforeStop: true })
+      }
       throw new Error("performance-capture-target-mismatch")
     }
     if (
@@ -230,8 +238,10 @@ export class PerformanceCaptureSession {
     ) {
       throw new Error("performance-capture-source-mismatch")
     }
-    if (this.now() - this.startedAt >= this.durationMs) {
-      await this.stop("duration-limit")
+    // During `draining` (onBeforeStop), accept the flushed partial tail frame
+    // instead of re-entering `this.stop("duration-limit")` and deadlocking (audit UI22).
+    if (!this.draining && this.now() - this.startedAt >= this.durationMs) {
+      await this.stop("duration-limit", { skipBeforeStop: true })
       return
     }
     const encoded = new TextEncoder().encode(JSON.stringify(frame))
@@ -350,35 +360,59 @@ export class PerformanceCaptureSession {
     )
   }
 
-  async stop(reason: PerfCaptureStopReason = "manual"): Promise<void> {
+  async stop(
+    reason: PerfCaptureStopReason = "manual",
+    options?: { skipBeforeStop?: boolean }
+  ): Promise<void> {
+    if (this.stoppingPromise) return this.stoppingPromise
     if (this.stopped) return this.flushing
-    this.stopped = true
-    this.clearTimer()
-    this.unsubscribeSecurity?.()
-    this.unsubscribeSecurity = null
-    this.options.onDemandEnd?.()
-    try {
-      if (reason !== "account-locked") await this.flush()
-      // The last flush may itself have ended the capture (quota, capacity):
-      // that wrote the terminal row, so this stop reports it instead of
-      // overwriting it with `ready` (audit A04).
-      if (this.failure) throw this.failure
-      const now = this.now()
-      await this.options.db.performanceCaptures.update(this.id, {
-        status: "ready",
-        stopReason: reason,
-        stoppedAt: now,
-        updatedAt: now,
-        payloadBytes: this.payloadBytes,
-        attachmentBytes: this.attachmentBytes,
-        frameCount: this.frameCount,
-      })
-    } catch (error) {
-      if (error !== this.failure) await this.finalizeAfterWriteFailure("write-failed")
-      throw error
-    } finally {
-      this.notifyStopped()
-    }
+    this.stoppingPromise = (async () => {
+      this.clearTimer()
+      this.draining = true
+      try {
+        if (reason !== "account-locked" && !options?.skipBeforeStop) {
+          try {
+            // Keep security barrier active while draining so a mid-drain lock
+            // can still abort immediately (audit UI22).
+            await this.options.onBeforeStop?.(reason)
+          } catch {
+            // Drain errors must never prevent finalizing the session and releasing resources.
+          }
+        }
+        this.draining = false
+        this.unsubscribeSecurity?.()
+        this.unsubscribeSecurity = null
+        if (this.stopped) return
+        this.stopped = true
+        this.options.onDemandEnd?.()
+        if (reason !== "account-locked") await this.flush()
+        // The last flush may itself have ended the capture (quota, capacity):
+        // that wrote the terminal row, so this stop reports it instead of
+        // overwriting it with `ready` (audit A04).
+        if (this.failure) throw this.failure
+        const now = this.now()
+        await this.options.db.performanceCaptures.update(this.id, {
+          status: "ready",
+          stopReason: reason,
+          stoppedAt: now,
+          updatedAt: now,
+          payloadBytes: this.payloadBytes,
+          attachmentBytes: this.attachmentBytes,
+          frameCount: this.frameCount,
+        })
+      } catch (error) {
+        this.draining = false
+        this.unsubscribeSecurity?.()
+        this.unsubscribeSecurity = null
+        this.stopped = true
+        this.options.onDemandEnd?.()
+        if (error !== this.failure) await this.finalizeAfterWriteFailure("write-failed")
+        throw error
+      } finally {
+        this.notifyStopped()
+      }
+    })()
+    return this.stoppingPromise
   }
 
   private async flushTail(): Promise<void> {

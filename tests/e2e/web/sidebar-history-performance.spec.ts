@@ -11,7 +11,7 @@ import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers
 // The sidebar has no existing large-history browser workload. Seed only this
 // disposable browser context; exercise the real model, Dexie and row renderer.
 // The evidence each test writes names its dataset and sample count; it is
-// recorded for comparison and gated by no budget.
+// recorded for comparison and gated by virtualization + p95 latency budgets (UI11).
 test("@critical sidebar preserves natural title order across a large history", async ({ page }) => {
   test.setTimeout(180_000)
   await page.goto("/")
@@ -94,6 +94,23 @@ test("@critical sidebar preserves natural title order across a large history", a
   expect(titles.slice(0, 10).map((title) => title.trim())).toEqual(
     Array.from({ length: 10 }, (_, index) => `History ${index}`)
   )
+  const sortedSamples = [...samples].sort((a, b) => a - b)
+  const p95Ms = (() => {
+    if (sortedSamples.length === 0) return Number.POSITIVE_INFINITY
+    if (sortedSamples.length === 1) return sortedSamples[0]!
+    const position = (sortedSamples.length - 1) * 0.95
+    const lower = Math.floor(position)
+    const fraction = position - lower
+    return (
+      sortedSamples[lower]! +
+      fraction *
+        (sortedSamples[Math.min(lower + 1, sortedSamples.length - 1)]! - sortedSamples[lower]!)
+    )
+  })()
+  const rawBudget = process.env.SIDEBAR_PERF_BUDGET_MS?.trim()
+  const parsedBudget = rawBudget ? Number(rawBudget) : Number.NaN
+  const budgetMs = Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 2500
+  const mountedRows = await list.locator("li").count()
   const evidence = {
     dataset: {
       id: "sidebar-history/local-titles/v1",
@@ -104,7 +121,9 @@ test("@critical sidebar preserves natural title order across a large history", a
     // The first switch warms the list and is discarded.
     sampleCount: samples.length,
     samples,
-    mountedRows: await list.locator("li").count(),
+    p95Ms,
+    budgetMs,
+    mountedRows,
   }
   if (process.env.SIDEBAR_PERF_OUTPUT) {
     writeFileSync(process.env.SIDEBAR_PERF_OUTPUT, JSON.stringify(evidence, null, 2))
@@ -113,6 +132,11 @@ test("@critical sidebar preserves natural title order across a large history", a
     body: JSON.stringify(evidence, null, 2),
     contentType: "application/json",
   })
+  // Regression budgets (audit UI11): virtualization must cap mounted DOM rows
+  // and sort/switch p95 must stay within the configured CI ceiling.
+  expect(mountedRows).toBeLessThanOrEqual(80)
+  expect(samples.length).toBeGreaterThanOrEqual(5)
+  expect(p95Ms).toBeLessThanOrEqual(budgetMs)
   // End must materialize the offscreen last row before Enter can select it.
   await list.getByRole("button", { name: "History 0", exact: true }).focus()
   await page.keyboard.press("End")

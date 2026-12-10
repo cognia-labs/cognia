@@ -6,6 +6,7 @@
  * phase definition and per-observer evidence behind it.
  */
 
+import dynamic from "next/dynamic"
 import { useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { ChevronDownIcon } from "lucide-react"
@@ -13,12 +14,12 @@ import { ChevronDownIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { ComponentSnapshot, HistoryRange, ProbeSummary } from "@/lib/status/public-status"
 import { cn } from "@/lib/utils"
 
 import { EvidenceList } from "./evidence-list"
 import { HistoryStrip } from "./history-strip"
-import { LatencyPanel } from "./latency-panel"
 import {
   ConfidenceBadge,
   STALE_STYLE,
@@ -27,6 +28,21 @@ import {
   usePercentLabel,
 } from "./status-labels"
 import { formatUtcDateTime } from "./status-format"
+
+// Load the Recharts latency chart only when a visitor expands a component row,
+// keeping recharts out of the public `/status` initial JS bundle.
+const LatencyPanel = dynamic(
+  () => import("./latency-panel").then((module) => module.LatencyPanel),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="space-y-3" aria-busy="true" data-testid="latency-panel-loading">
+        <Skeleton className="h-4 w-48" />
+        <Skeleton className="h-44 w-full rounded-lg" />
+      </div>
+    ),
+  }
+)
 
 export function ComponentRow({
   component,
@@ -121,7 +137,7 @@ export function ComponentRow({
                 {t(`components.${component.id}.phase`)}
               </p>
             </div>
-            <LatencyPanel latency={component.latency} componentName={name} />
+            {open ? <LatencyPanel latency={component.latency} componentName={name} /> : null}
           </div>
           <div className="min-w-0">
             <h4 className="mb-3 text-sm font-medium">{t("details.evidenceTitle")}</h4>

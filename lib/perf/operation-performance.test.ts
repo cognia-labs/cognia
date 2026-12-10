@@ -160,7 +160,7 @@ it("caps active operations and ignores unknown operation names", () => {
   expect(row(store).inFlight).toBe(256)
   expect(store.getSnapshot().dropped).toBe(1)
   pending.forEach((done) => done())
-  expect(row(store)).toMatchObject({ inFlight: 0, count: 256 })
+  expect(row(store)).toMatchObject({ inFlight: 0, count: 257, samples: 120 })
   store.clear()
   expect(store.getSnapshot().dropped).toBe(0)
   release()
@@ -449,4 +449,147 @@ it("still accepts stricter cross-tab opt-outs when a local setting write failed"
   const reconnect = store.connect()
   expect(store.getSnapshot().settings.enabled).toBe(false)
   reconnect()
+})
+
+it("reconciles overflow completions and exports dropped counts with reason under congestion (F09)", () => {
+  const { store, release, setNow } = fixture()
+  const active = Array.from({ length: 256 }, () => store.begin("storage.messages.load"))
+  const overflow = Array.from({ length: 20 }, () => store.begin("storage.messages.load"))
+  expect(row(store).inFlight).toBe(256)
+  expect(store.getSnapshot().dropped).toBe(20)
+  expect(store.getSnapshot().droppedByReason).toEqual({ active_cap: 20 })
+
+  setNow(150)
+  active.forEach((done) => done("success"))
+  overflow.forEach((done) => done("error"))
+
+  expect(row(store)).toMatchObject({
+    inFlight: 0,
+    count: 276,
+    errors: 20,
+    cancelled: 0,
+  })
+  const collected = store.collectInterval()
+  expect(collected.observations).toMatchObject({
+    "renderer.operation.count": 276,
+    "renderer.operation.error.count": 20,
+    "renderer.operation.dropped.count": 20,
+    "renderer.operation.dropped.active-cap.count": 20,
+  })
+  // Detailed latency samples stay capped at the 256 tracked operations; 256 + 20 === 276.
+  expect(collected.distributions["renderer.operation.duration.ms"]?.count).toBe(256)
+  expect(collected.distributions["renderer.operation.success.duration.ms"]?.count).toBe(256)
+  expect(collected.distributions["renderer.operation.error.duration.ms"]).toBeUndefined()
+  release()
+})
+
+it("separates success/error percentiles and exports per-group and per-outcome histograms (F04)", () => {
+  const { store, release, setNow } = fixture()
+  setNow(100)
+  const okNet = store.begin("network.browser.fetch")
+  setNow(120)
+  okNet("success")
+
+  setNow(200)
+  const errNet = store.begin("network.browser.fetch")
+  setNow(500)
+  errNet("error")
+
+  setNow(600)
+  const okTransport = store.begin("transport.remote.http-attempt")
+  setNow(640)
+  okTransport("success")
+
+  const netRow = row(store, "network.browser.fetch")
+  expect(netRow).toMatchObject({
+    count: 2,
+    errors: 1,
+    sampleWindow: 120,
+    successSamples: 1,
+    successP50Ms: 20,
+    successP95Ms: 20,
+    errorSamples: 1,
+    errorP50Ms: 300,
+    errorP95Ms: 300,
+  })
+
+  const collected = store.collectInterval()
+  expect(collected.distributions["renderer.operation.network.duration.ms"]).toMatchObject({
+    count: 2,
+    minMs: 20,
+    maxMs: 300,
+  })
+  expect(collected.distributions["renderer.operation.transport.duration.ms"]).toMatchObject({
+    count: 1,
+    minMs: 40,
+    maxMs: 40,
+  })
+  expect(collected.distributions["renderer.operation.success.duration.ms"]).toMatchObject({
+    count: 2,
+    minMs: 20,
+    maxMs: 40,
+  })
+  expect(collected.distributions["renderer.operation.error.duration.ms"]).toMatchObject({
+    count: 1,
+    minMs: 300,
+    maxMs: 300,
+  })
+  release()
+})
+
+it("reconciles single-window counts with histogram + timing-omitted, tracks overflow inFlight, and resets drops per group (F01, F09)", () => {
+  const { store, release, setNow } = fixture()
+  setNow(10)
+  const normal = store.begin("network.browser.fetch")
+  setNow(35)
+  normal("success")
+
+  // GC-omitted duration releases inFlight and counts cancellation without polluting latency samples.
+  setNow(50)
+  const abandoned = store.begin("network.browser.fetch")
+  setNow(10_050)
+  abandoned("cancelled", { omitDuration: true })
+  expect(row(store, "network.browser.fetch")).toMatchObject({
+    count: 2,
+    cancelled: 1,
+    inFlight: 0,
+    samples: 1,
+    maxMs: 25,
+  })
+
+  // Fill 256 active slots with transport operations, then overflow with a network error.
+  const activeHolders = Array.from({ length: 256 }, () => store.begin("transport.local.call"))
+  const overflowErr = store.begin("network.browser.fetch")
+  expect(store.getSnapshot().dropped).toBe(1)
+  expect(store.getSnapshot().droppedByReason).toEqual({ active_cap: 1 })
+  // Overflow keeps row.inFlight capped at tracked slots while interval inflight counts overflow too.
+  expect(row(store, "network.browser.fetch").inFlight).toBe(0)
+
+  overflowErr("error")
+
+  const interval = store.collectInterval()
+  expect(interval.observations["renderer.operation.count"]).toBe(3)
+  expect(interval.observations["renderer.operation.success.count"]).toBe(1)
+  expect(interval.observations["renderer.operation.cancelled.count"]).toBe(1)
+  expect(interval.observations["renderer.operation.error.count"]).toBe(1)
+  expect(interval.observations["renderer.operation.timing-omitted.count"]).toBe(2)
+  expect(interval.observations["renderer.operation.network.count"]).toBe(3)
+  expect(interval.observations["renderer.operation.transport.count"]).toBe(0)
+  expect(interval.observations["renderer.operation.dropped.active-cap.count"]).toBe(1)
+  expect(interval.observations["renderer.operation.inflight.count"]).toBe(256)
+  expect(
+    (interval.distributions["renderer.operation.duration.ms"]?.count ?? 0) +
+      (interval.observations["renderer.operation.timing-omitted.count"] ?? 0)
+  ).toBe(interval.observations["renderer.operation.count"])
+
+  // Turning off only the network group clears network's drop count and disables its per-group count.
+  store.setGroupEnabled("network", false)
+  expect(store.getSnapshot().dropped).toBe(0)
+  expect(store.getSnapshot().droppedByReason).toEqual({ active_cap: 0 })
+  const afterDisable = store.collectInterval()
+  expect(afterDisable.observations["renderer.operation.network.count"]).toBeNull()
+  expect(afterDisable.observations["renderer.operation.transport.count"]).toBe(0)
+
+  for (const finish of activeHolders) finish("success")
+  release()
 })

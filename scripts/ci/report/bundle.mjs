@@ -260,7 +260,20 @@ export function sameBuildKind(current, base) {
   const a = current?.build
   const b = base?.build
   if (!a || !b) return false
-  return a.variant === b.variant && a.e2e === b.e2e
+  return (
+    a.variant === b.variant &&
+    a.e2e === b.e2e &&
+    Boolean(a.sameOriginHost) === Boolean(b.sameOriginHost)
+  )
+}
+
+/** Human-readable build label distinguishing variant, E2E and Compose same-origin builds. */
+export function describeBuildKind(build) {
+  const parts = []
+  if (build?.sameOriginHost) parts.push("compose")
+  parts.push(build?.variant ?? "unknown")
+  if (build?.e2e) parts.push("E2E")
+  return parts.join(" ")
 }
 
 /** The budgets file this script reads unless `--budgets` names another. */
@@ -289,6 +302,9 @@ export function parseBudgets(raw) {
   if (typeof raw.build?.variant !== "string" || typeof raw.build?.e2e !== "boolean") {
     fail("build must name the variant and e2e flag the limits were calibrated on")
   }
+  if (raw.build.sameOriginHost !== undefined && typeof raw.build.sameOriginHost !== "boolean") {
+    fail("build.sameOriginHost must be a boolean when provided")
+  }
   const limits = (where, value, allowed) => {
     if (!value || typeof value !== "object") fail(`${where} must be an object`)
     for (const [metric, limit] of Object.entries(value)) {
@@ -306,7 +322,11 @@ export function parseBudgets(raw) {
   }
   return {
     mode: raw.mode,
-    build: { variant: raw.build.variant, e2e: raw.build.e2e },
+    build: {
+      variant: raw.build.variant,
+      e2e: raw.build.e2e,
+      sameOriginHost: Boolean(raw.build.sameOriginHost),
+    },
     routes,
     precache: limits("precache", raw.precache ?? {}, PRECACHE_BUDGET_METRICS),
   }
@@ -477,7 +497,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   const budget = measurement.budget
   if (budget.skipped) {
     console.log(
-      `[bundle] budgets are calibrated for the ${budget.build.variant}${budget.build.e2e ? " E2E" : ""} build; not checked`
+      `[bundle] budgets are calibrated for the ${describeBuildKind(budget.build)} build; not checked`
     )
   } else {
     for (const row of budget.rows.filter((r) => r.status === "over" || r.status === "missing")) {

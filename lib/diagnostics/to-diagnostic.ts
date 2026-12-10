@@ -128,6 +128,30 @@ export function toDiagnostic(err: unknown, ctx: ToDiagnosticContext): CogniaDiag
       id,
     })
   }
+  if (personalReason === "official_quota_protection") {
+    const resetAt = ctxMeta?.extra?.resetAt
+    const currentNow = now ? now() : Date.now()
+    const retryAfterMs =
+      typeof resetAt === "number" && Number.isFinite(resetAt) && resetAt > currentNow
+        ? resetAt - currentNow
+        : undefined
+    return createDiagnostic("officialQuotaProtection", {
+      source,
+      meta: mergeMeta(retryAfterMs ? { retryAfterMs } : undefined),
+      detail: stackOf(err),
+      now,
+      id,
+    })
+  }
+  if (personalReason === "cost_budget_exceeded") {
+    return createDiagnostic("budgetExhausted", {
+      source,
+      meta: mergeMeta(),
+      detail: stackOf(err),
+      now,
+      id,
+    })
+  }
 
   // 2 — typed errors from the execution layer.
   const execution = diagnoseExecutionError(err)

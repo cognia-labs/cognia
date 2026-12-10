@@ -51,36 +51,66 @@ export interface BehaviorEventExporter {
   getHealth?: () => TransportHealthSnapshot
 }
 
+export type BehaviorEventSkippedReason =
+  | "aborted"
+  | "disabled"
+  | "category-disabled"
+  | "sampled-out"
+  | "invalid"
+  | "pii-blocked"
+  | "no-destinations"
+
 export interface BehaviorEventDeliveryResult {
   /** Destination ids that accepted the event (`local` denotes Dexie). */
   delivered: string[]
   /** Destination ids that were attempted but rejected the event. */
   failed: string[]
+  /** Populated only when no destination was attempted because a gate skipped the event. */
+  skippedReason?: BehaviorEventSkippedReason
 }
 
 let exporters: BehaviorEventExporter[] = []
 
-/** Recent per-measurement decisions; a document holds a few dozen at most. */
-const SAMPLING_DECISION_LIMIT = 256
-const samplingDecisions = new Map<string, boolean>()
+/**
+ * Per-session random salt mixed into deterministic sampling keys (audit UI16).
+ * Keeps every update of one measurement consistent for the document lifetime in
+ * O(1) memory — no cache eviction can re-roll a long-lived CLS/INP measurement.
+ */
+let samplingSalt = Math.random().toString(36).slice(2)
+
+/** FNV-1a 32-bit hash mapped uniformly into `[0, 1)`. */
+function samplingScore(key: string): number {
+  const input = `${samplingSalt}\u0000${key}`
+  let hash = 0x811c9dc5
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  // Murmur3 fmix32 avalanche finalizer keeps consecutive short keys uniformly distributed.
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x85ebca6b)
+  hash ^= hash >>> 13
+  hash = Math.imul(hash, 0xc2b2ae35)
+  hash ^= hash >>> 16
+  return (hash >>> 0) / 0x100000000
+}
 
 function sampledIn(sampleRate: number, key: string | undefined): boolean {
   if (sampleRate >= 1) return true
   if (sampleRate <= 0) return false
   if (key === undefined) return Math.random() < sampleRate
-  const decided = samplingDecisions.get(key)
-  if (decided !== undefined) return decided
-  const decision = Math.random() < sampleRate
-  samplingDecisions.set(key, decision)
-  if (samplingDecisions.size > SAMPLING_DECISION_LIMIT) {
-    samplingDecisions.delete(samplingDecisions.keys().next().value as string)
-  }
-  return decision
+  return samplingScore(key) < sampleRate
 }
 
 subscribeBehaviorTelemetrySettings((previous, next) => {
   if (previous.enabled && !next.enabled) {
     for (const exporter of exporters) exporter.discardPending?.()
+    return
+  }
+  if (previous.destinations.remote && !next.destinations.remote) {
+    for (const exporter of exporters) {
+      if (exporter.requiresRemoteConsent) exporter.discardPending?.()
+    }
   }
 })
 
@@ -119,14 +149,87 @@ export function getBehaviorEventExporterHealthSnapshot(): Record<string, Transpo
   )
 }
 
+function abortablePromise<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("OTLP export aborted"))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("OTLP export aborted"))
+    signal.addEventListener("abort", onAbort, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      }
+    )
+  })
+}
+
 export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): BehaviorEventExporter {
+  let closed = false
+  let epoch = 0
+  let discardReason = new Error("OTLP behavior exporter discarded pending requests")
+  const activeControllers = new Set<AbortController>()
+  const inFlight = new Set<Promise<void>>()
+
+  const abortActive = (reason: Error) => {
+    epoch += 1
+    discardReason = reason
+    for (const controller of activeControllers) controller.abort(reason)
+    activeControllers.clear()
+  }
+
   return {
     id: "otlp",
     requiresRemoteConsent: true,
     export: (event, options) => {
-      if (options?.signal?.aborted) return Promise.reject(options.signal.reason)
-      const body = toOtlpLogBody(event.name, event.attributes, event.at)
-      return options?.signal ? exportBody(body, options.signal) : exportBody(body)
+      const callerSignal = options?.signal
+      if (callerSignal?.aborted) {
+        return Promise.reject(callerSignal.reason ?? new Error("OTLP export aborted"))
+      }
+      if (closed) {
+        return Promise.reject(new Error("OTLP behavior exporter is closed"))
+      }
+      const requestEpoch = epoch
+      const controller = new AbortController()
+      activeControllers.add(controller)
+      const onCallerAbort = () =>
+        controller.abort(callerSignal?.reason ?? new Error("OTLP export aborted"))
+      callerSignal?.addEventListener("abort", onCallerAbort, { once: true })
+      if (callerSignal?.aborted) onCallerAbort()
+      const work = (async () => {
+        try {
+          const body = toOtlpLogBody(event.name, event.attributes, event.at)
+          await abortablePromise(exportBody(body, controller.signal), controller.signal)
+          // Reject completions from a superseded epoch even when the underlying
+          // sender ignored the AbortSignal (audit UI17). Note: graceful
+          // `shutdown()` sets `closed` without bumping `epoch` so in-flight
+          // work can drain cleanly.
+          if (requestEpoch !== epoch || controller.signal.aborted) {
+            throw controller.signal.reason ?? discardReason
+          }
+        } finally {
+          callerSignal?.removeEventListener("abort", onCallerAbort)
+          activeControllers.delete(controller)
+        }
+      })()
+      inFlight.add(work)
+      void work.finally(() => inFlight.delete(work))
+      return work
+    },
+    discardPending: () => {
+      abortActive(new Error("OTLP behavior telemetry consent was withdrawn"))
+    },
+    close: () => {
+      closed = true
+      abortActive(new Error("OTLP behavior exporter was replaced or closed"))
+    },
+    shutdown: async () => {
+      // Normal teardown: stop accepting new events and drain in-flight requests.
+      closed = true
+      await Promise.allSettled([...inFlight])
     },
   }
 }
@@ -196,21 +299,26 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
   attributes: TelemetryEventCatalog[Name],
   options?: BehaviorEventDeliveryOptions
 ): Promise<BehaviorEventDeliveryResult> {
-  const empty = (): BehaviorEventDeliveryResult => ({ delivered: [], failed: [] })
+  const empty = (skippedReason?: BehaviorEventSkippedReason): BehaviorEventDeliveryResult =>
+    skippedReason ? { delivered: [], failed: [], skippedReason } : { delivered: [], failed: [] }
   const settings = getBehaviorTelemetrySettings()
-  if (options?.signal?.aborted || !settings.enabled) return empty()
+  if (options?.signal?.aborted) return empty("aborted")
+  if (!settings.enabled) return empty("disabled")
   const definition = TELEMETRY_EVENT_CATALOG[name]
-  if (!definition || !settings.categories[definition.category]) return empty()
+  if (!definition) return empty("invalid")
+  if (!settings.categories[definition.category]) return empty("category-disabled")
   // A user-triggered delivery probe must be deterministic: it still requires
   // the master/category consent and passes every privacy gate, but sampling it
   // away would make a healthy PostHog destination appear broken at random.
   const isDeliveryProbe = name === "telemetry.posthog.test"
   const samplingKey =
     options?.samplingKey === undefined ? undefined : `${name}:${options.samplingKey}`
-  if (!isDeliveryProbe && !sampledIn(settings.sampleRate, samplingKey)) return empty()
+  if (!isDeliveryProbe && !sampledIn(settings.sampleRate, samplingKey)) return empty("sampled-out")
   const normalized = normalizeEventAttributes(attributes)
-  if (!normalized) return empty()
-  if (!hasNoLeakingPii(JSON.stringify({ name, attributes: normalized }))) return empty()
+  if (!normalized) return empty("invalid")
+  if (!hasNoLeakingPii(JSON.stringify({ name, attributes: normalized }))) {
+    return empty("pii-blocked")
+  }
 
   const at = Date.now()
   const envelope: BehaviorEventEnvelope = {
@@ -237,6 +345,7 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
       promise: options ? eventExporter.export(envelope, options) : eventExporter.export(envelope),
     })
   }
+  if (writes.length === 0) return empty("no-destinations")
   const results = await Promise.allSettled(writes.map((write) => write.promise))
   return results.reduce<BehaviorEventDeliveryResult>((delivery, result, index) => {
     delivery[result.status === "fulfilled" ? "delivered" : "failed"].push(writes[index].id)
@@ -253,4 +362,10 @@ export async function trackEvent<Name extends TelemetryEventName>(
   return delivery.delivered.length > 0
 }
 
-export const __TESTING__ = { toOtlpLogBody, samplingDecisions }
+export const __TESTING__ = {
+  toOtlpLogBody,
+  samplingScore,
+  setSamplingSalt(salt: string) {
+    samplingSalt = salt
+  },
+}

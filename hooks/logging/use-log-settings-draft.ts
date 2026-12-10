@@ -574,15 +574,25 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
       const previousBehaviorTelemetry = getBehaviorTelemetrySettings()
       const behaviorPreferenceChanged =
         behaviorTelemetry.enabled !== previousBehaviorTelemetry.enabled
-      // Opting *out* is reported before the preference lands, opting *in*
-      // after — either way the event is only sent while consent covers it.
-      if (behaviorPreferenceChanged && !behaviorTelemetry.enabled) {
-        await trackEvent("telemetry.preference.changed", { enabled: behaviorTelemetry.enabled })
-      }
+      // Apply opt-out locally first so in-flight work aborts immediately and
+      // never blocks on a hanging telemetry endpoint (audit UI12). For opt-in,
+      // roll back local state if account persistence fails so an unsaved opt-in
+      // does not remain active in the renderer.
       saveBehaviorTelemetrySettings(behaviorTelemetry)
-      void saveAppSettings({ telemetryEnabled: behaviorTelemetry.enabled, behaviorTelemetry })
-      if (behaviorPreferenceChanged && behaviorTelemetry.enabled) {
-        await trackEvent("telemetry.preference.changed", { enabled: behaviorTelemetry.enabled })
+      let accountSaveError: unknown = null
+      try {
+        await saveAppSettings({ telemetryEnabled: behaviorTelemetry.enabled, behaviorTelemetry })
+      } catch (error) {
+        if (behaviorPreferenceChanged && behaviorTelemetry.enabled) {
+          saveBehaviorTelemetrySettings(previousBehaviorTelemetry)
+          throw error
+        }
+        // On opt-out or non-opt-in save, continue applying local transport
+        // shutdown below before surfacing the account-persistence failure (audit UI12).
+        accountSaveError = error
+      }
+      if (!accountSaveError && behaviorPreferenceChanged && behaviorTelemetry.enabled) {
+        void trackEvent("telemetry.preference.changed", { enabled: true }).catch(() => undefined)
       }
 
       if (secretDrafts.grafanaCloudApiToken) {
@@ -635,6 +645,7 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
         persist: true,
       })
       persistSamplingRules(samplingRules)
+      if (accountSaveError) throw accountSaveError
 
       const nextConfig = pickConfig(next.config)
       const nextTransports = normalizeTransports(next.transports)

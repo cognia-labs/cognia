@@ -31,12 +31,31 @@ export type ObservationMerge = "sum" | "max" | "mean" | "last"
  */
 export const OBSERVATION_MERGE: Readonly<Record<string, ObservationMerge>> = {
   "renderer.resource.count": "sum",
+  "renderer.resource.observable-bytes.count": "sum",
   "renderer.resource.transfer.bytes": "sum",
   "renderer.event.count": "sum",
+  "renderer.loaf.count": "sum",
+  "renderer.loaf.blocking.ms": "sum",
+  "renderer.loaf.render.ms": "sum",
+  "renderer.loaf.app.count": "sum",
+  "renderer.loaf.plugin.count": "sum",
+  "renderer.loaf.third-party.count": "sum",
   "renderer.operation.count": "sum",
+  "renderer.operation.success.count": "sum",
   "renderer.operation.error.count": "sum",
   "renderer.operation.cancelled.count": "sum",
   "renderer.operation.inflight.count": "max",
+  "renderer.operation.dropped.count": "sum",
+  "renderer.operation.dropped.active-cap.count": "sum",
+  "renderer.operation.timing-omitted.count": "sum",
+  "renderer.operation.startup.count": "sum",
+  "renderer.operation.storage.count": "sum",
+  "renderer.operation.transport.count": "sum",
+  "renderer.operation.network.count": "sum",
+  "renderer.host-turn.dropped.count": "sum",
+  "renderer.host-turn.dropped.report.count": "sum",
+  "renderer.host-turn.dropped.inflight.count": "sum",
+  "renderer.host-turn.dropped.dispatch.count": "sum",
   "renderer.long-task.count": "sum",
   "renderer.long-task.total-ms": "sum",
   "renderer.long-task.max.ms": "max",
@@ -66,15 +85,23 @@ function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value)
 }
 
-/** Combine one series of per-frame values; `null` when no frame measured it. */
+/**
+ * Combine one series of per-frame values; `null` when no frame measured it.
+ * When `requireComplete` is true (continuous rate observations such as FPS or
+ * CPU utilization), a merged window with any unmeasured sub-frame returns
+ * `null` instead of presenting a partially measured interval as 100% covered
+ * (audit UI24).
+ */
 function combine(
   rule: ObservationMerge,
-  values: readonly { value: number | null | undefined; weight: number }[]
+  values: readonly { value: number | null | undefined; weight: number }[],
+  requireComplete = false
 ): number | null {
   const measured = values.filter((item): item is { value: number; weight: number } =>
     finite(item.value)
   )
   if (measured.length === 0) return null
+  if (requireComplete && measured.length < values.length) return null
   switch (rule) {
     case "sum":
       return measured.reduce((total, item) => total + item.value, 0)
@@ -96,9 +123,11 @@ function mergeObservations(frames: readonly PerfFrame[]): Record<string, number 
   const keys = new Set(frames.flatMap((frame) => Object.keys(frame.observations ?? {})))
   const merged: Record<string, number | null> = {}
   for (const key of keys) {
+    const rule = OBSERVATION_MERGE[key] ?? "last"
     merged[key] = combine(
-      OBSERVATION_MERGE[key] ?? "last",
-      frames.map((frame) => ({ value: frame.observations?.[key], weight: weight(frame) }))
+      rule,
+      frames.map((frame) => ({ value: frame.observations?.[key], weight: weight(frame) })),
+      rule === "mean"
     )
   }
   return merged

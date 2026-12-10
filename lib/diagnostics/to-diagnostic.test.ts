@@ -228,4 +228,25 @@ describe("toDiagnostic — multi-tenant Host refusals", () => {
     const out = toDiagnostic({ code: "budget-exhausted", message: "spent", retryable: false }, ctx)
     expect(out.code).toBe("budgetExhausted")
   })
+
+  it("classifies official_quota_protection with countdown action and cost_budget_exceeded as budgetExhausted", () => {
+    const now = () => 1_765_000_000_000
+    const quota = toDiagnostic(new Error("official_quota_protection"), {
+      source: "chat",
+      now,
+      meta: { extra: { quotaWindow: "five_hour", resetAt: now() + 60_000 } },
+    })
+    expect(quota.code).toBe("officialQuotaProtection")
+    expect(quota.severity).toBe("warning")
+    expect(quota.actions).toEqual(
+      expect.arrayContaining([
+        { kind: "wait-and-retry", retryAfterMs: 60_000 },
+        { kind: "open-settings", section: "subscription" },
+        { kind: "retry-fallback-provider" },
+      ])
+    )
+
+    const budget = toDiagnostic(new Error("cost_budget_exceeded"), { source: "chat", now })
+    expect(budget.code).toBe("budgetExhausted")
+  })
 })
