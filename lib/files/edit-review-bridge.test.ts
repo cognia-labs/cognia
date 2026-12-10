@@ -4,10 +4,7 @@ import { getSession } from "@/lib/db/sessions"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useChatStore } from "@/stores/chat"
 
-const revealWorkspaceReview = jest.spyOn(
-  useArtifactDockLayoutStore.getState(),
-  "revealWorkspaceReview"
-)
+const revealSourceControl = jest.spyOn(useArtifactDockLayoutStore.getState(), "revealSourceControl")
 const revealWorkspaceFile = jest.spyOn(useArtifactDockLayoutStore.getState(), "revealWorkspaceFile")
 
 let backend = true
@@ -30,7 +27,7 @@ beforeEach(() => {
   useArtifactDockLayoutStore.getState().resetLayout()
   useChatStore.setState({ activeSessionId: "s1", splitSessionId: null, openSessionIds: ["s1"] })
   jest.mocked(getSession).mockImplementation(async () => session as never)
-  revealWorkspaceReview.mockClear()
+  revealSourceControl.mockClear()
   revealWorkspaceFile.mockClear()
   backend = true
   session = { projectId: "p1" }
@@ -68,7 +65,7 @@ describe("conversation switches during lookup (B08)", () => {
       expect(useArtifactDockLayoutStore.getState().workspaceContext).toBeNull()
       expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
       expect(revealWorkspaceFile).not.toHaveBeenCalled()
-      expect(revealWorkspaceReview).not.toHaveBeenCalled()
+      expect(revealSourceControl).not.toHaveBeenCalled()
     }
   )
 
@@ -94,7 +91,7 @@ describe("conversation switches during lookup (B08)", () => {
 
       expect(routed).toBe(true)
       expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toMatchObject({
-        kind,
+        kind: kind === "file" ? "file" : "git",
         sessionId: "s1",
         rootPath: "/repo",
         relPath: "a.ts",
@@ -121,7 +118,7 @@ describe("conversation switches during lookup (B08)", () => {
         rootPath: "/other",
       })
       expect(revealWorkspaceFile).not.toHaveBeenCalled()
-      expect(revealWorkspaceReview).not.toHaveBeenCalled()
+      expect(revealSourceControl).not.toHaveBeenCalled()
     }
   )
 })
@@ -142,7 +139,7 @@ describe("openEditInWorkbenchReview", () => {
       absolutePath: "/repo/src/a.ts",
     })
     expect(routed).toBe(true)
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealSourceControl).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "/repo",
       relPath: "src/a.ts",
@@ -154,7 +151,7 @@ describe("openEditInWorkbenchReview", () => {
     expect(await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/a.ts" })).toBe(
       false
     )
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 
   it("no-ops when the session has no project root", async () => {
@@ -162,14 +159,14 @@ describe("openEditInWorkbenchReview", () => {
     expect(await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/a.ts" })).toBe(
       false
     )
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 
   it("no-ops when the file is outside the session root", async () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/elsewhere/a.ts" })
     ).toBe(false)
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 
   it("no-ops when the session cannot be loaded", async () => {
@@ -177,7 +174,7 @@ describe("openEditInWorkbenchReview", () => {
     expect(await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/a.ts" })).toBe(
       false
     )
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 })
 
@@ -190,7 +187,7 @@ describe("windows roots", () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "C:\\repo\\src\\a.ts" })
     ).toBe(true)
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealSourceControl).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "C:\\repo",
       relPath: "src/a.ts",
@@ -202,7 +199,7 @@ describe("windows roots", () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "c:\\repo\\src\\a.ts" })
     ).toBe(true)
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealSourceControl).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "C:/Repo/",
       relPath: "src/a.ts",
@@ -214,7 +211,7 @@ describe("windows roots", () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "C:\\repo-other\\a.ts" })
     ).toBe(false)
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 })
 
@@ -238,7 +235,7 @@ describe("a conversation running in a managed worktree", () => {
       absolutePath: "/repo/.wt/feature/src/a.ts",
     })
     expect(routed).toBe(true)
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealSourceControl).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "/repo/.wt/feature",
       relPath: "src/a.ts",
@@ -253,7 +250,7 @@ describe("a conversation running in a managed worktree", () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/src/a.ts" })
     ).toBe(false)
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 
   it("falls back to the workspace root before the worktree materializes", async () => {
@@ -267,7 +264,7 @@ describe("a conversation running in a managed worktree", () => {
     expect(
       await openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/src/a.ts" })
     ).toBe(true)
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealSourceControl).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "/repo",
       relPath: "src/a.ts",
@@ -292,7 +289,7 @@ describe("openFileInWorkbenchWorkspace", () => {
       column: 7,
     })
     // A read is not a change, so it must never open the diff surface.
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealSourceControl).not.toHaveBeenCalled()
   })
 
   it("refuses under exactly the conditions the review twin refuses under", async () => {

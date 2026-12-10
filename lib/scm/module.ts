@@ -31,6 +31,11 @@ export default defineHostModule({
     "lib/scm/types.ts",
     "lib/scm/verify/changeset-checks.ts",
   ],
+  provides: [
+    // Verifies a changeset-bound acceptance decision still matches the live
+    // changeset and published PR head, without making the kernel import scm.
+    { port: "changeset-acceptance", load: () => import("./ports/changeset-acceptance") },
+  ],
   // A plugin's `ctx.changesets`: the changesets of its own execution roots.
   pluginApi: { namespaces: ["changesets"], load: () => import("./plugin-api/plugin-api") },
 })

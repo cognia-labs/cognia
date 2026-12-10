@@ -1,16 +1,24 @@
 /**
- * The direct actions on one git hunk — Stage, Unstage, Discard, and handing
- * the change to the chat — as the diff viewer's change navigator and the hunk
- * review list both offer them. One definition, so the two places can never
- * disagree on what an action is called, how it looks, or what it does.
+ * The direct actions on one hunk — Stage, Unstage, Discard, handing the change
+ * to the chat, and the ledger's Apply and Revert (ADR-0267) — as the diff
+ * viewer's change navigator and the hunk review list both offer them. One
+ * definition, so the places that show them can never disagree on what an
+ * action is called, how it looks, or what it does.
  */
 
-import { CheckIcon, MessageSquarePlusIcon, MinusIcon, Undo2Icon } from "lucide-react"
+import {
+  ArrowDownToLineIcon,
+  CheckIcon,
+  MessageSquarePlusIcon,
+  MinusIcon,
+  RotateCcwIcon,
+  Undo2Icon,
+} from "lucide-react"
 import type { GitHunk } from "@/types/git"
 
 export interface HunkAction {
   label: string
-  icon: "stage" | "unstage" | "discard" | "send"
+  icon: "stage" | "unstage" | "discard" | "send" | "apply" | "revert"
   onClick: (hunk: GitHunk) => void
 }
 
@@ -20,6 +28,8 @@ export const HUNK_ACTION_ICON = {
   unstage: MinusIcon,
   discard: Undo2Icon,
   send: MessageSquarePlusIcon,
+  apply: ArrowDownToLineIcon,
+  revert: RotateCcwIcon,
 } as const satisfies Record<HunkAction["icon"], unknown>
 
 /**

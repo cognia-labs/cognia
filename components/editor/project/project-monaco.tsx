@@ -22,6 +22,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import Editor, { type OnMount } from "@monaco-editor/react"
+import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
 import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import {
@@ -52,6 +53,8 @@ import {
 } from "./editor-events"
 import type { TextSelectionCoordinates } from "@/types/context-workbench"
 import { EditorSelectionToolbar, type SelectionToolbarEditor } from "./editor-selection-toolbar"
+
+configureMonacoLoader()
 
 interface RevealableEditor {
   revealLineInCenter(line: number): void

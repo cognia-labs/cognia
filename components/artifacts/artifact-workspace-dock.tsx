@@ -509,7 +509,9 @@ export function ArtifactWorkspaceDock({ children }: { children: ReactNode }) {
       useArtifactDockLayoutStore.subscribe((state, previous) => {
         if (!previous.workspaceSurfaceActive || state.workspaceSurfaceActive) return
         const sessionId = useChatStore.getState().activeSessionId
-        if (sessionId) useDockTabsStore.getState().setReviewDestination(sessionId, null)
+        if (!sessionId) return
+        useDockTabsStore.getState().setChangesDestination(sessionId, null)
+        useDockTabsStore.getState().setGitDestination(sessionId, null)
       }),
     []
   )

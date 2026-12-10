@@ -17,15 +17,14 @@ jest.mock("@/lib/artifacts/dexie-bridge", () => ({
   __esModule: true,
   startArtifactDexieBridge: () => startArtifact(),
 }))
-// The provider calls this at module evaluation — the factory owns the fn, since
-// a test-scope const would still be in its TDZ when the import runs.
-jest.mock("@/lib/canvas/monaco-loader", () => ({
-  __esModule: true,
-  configureMonacoLoader: jest.fn(),
-}))
-const configureMonacoLoaderMock = () =>
-  jest.requireMock<{ configureMonacoLoader: jest.Mock }>("@/lib/canvas/monaco-loader")
-    .configureMonacoLoader
+let monacoLoaderLoaded = false
+jest.mock("@/lib/canvas/monaco-loader", () => {
+  monacoLoaderLoaded = true
+  return {
+    __esModule: true,
+    configureMonacoLoader: jest.fn(),
+  }
+})
 
 let accountRevision = 0
 jest.mock("@/stores/account/account-store", () => ({
@@ -42,24 +41,21 @@ beforeEach(() => {
 })
 
 describe("CanvasBridgeProvider", () => {
-  it("configures Monaco when the module evaluates, before anything renders", () => {
-    // A restored <Editor> calls loader.init() from its own mount effect, which
-    // runs before any provider effect — configuring on mount would be too late.
+  it("does not statically import monaco-loader when the module evaluates", () => {
+    monacoLoaderLoaded = false
     jest.isolateModules(() => {
       jest.requireActual("./canvas-bridge-provider")
-      // The isolated registry has its own mock instance.
-      expect(configureMonacoLoaderMock()).toHaveBeenCalledTimes(1)
     })
+    expect(monacoLoaderLoaded).toBe(false)
   })
 
-  it("starts both bridges on mount without reconfiguring Monaco", () => {
+  it("starts both bridges on mount", () => {
     render(
       <CanvasBridgeProvider>
         <span>child</span>
       </CanvasBridgeProvider>
     )
 
-    expect(configureMonacoLoaderMock()).not.toHaveBeenCalled()
     expect(startCanvas).toHaveBeenCalledTimes(1)
     expect(startArtifact).toHaveBeenCalledTimes(1)
   })
@@ -98,9 +94,7 @@ describe("CanvasBridgeProvider", () => {
     expect(startCanvas).toHaveBeenCalledTimes(2)
   })
 
-  it("does not reconfigure Monaco per account", () => {
-    // A global loader path, not per-account state: configured at module
-    // evaluation and never by a render or an account switch.
+  it("keeps Monaco loader unloaded across account switches", () => {
     const { rerender } = render(
       <CanvasBridgeProvider>
         <span>child</span>
@@ -114,7 +108,7 @@ describe("CanvasBridgeProvider", () => {
       </CanvasBridgeProvider>
     )
 
-    expect(configureMonacoLoaderMock()).not.toHaveBeenCalled()
+    expect(monacoLoaderLoaded).toBe(false)
   })
 
   it("disposes both bridges on unmount", () => {

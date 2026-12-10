@@ -362,7 +362,7 @@ export function ProjectQuickOpen({
         <DialogDescription>{t("quickOpen.description")}</DialogDescription>
       </DialogHeader>
       <DialogContent
-        className="top-[20%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl"
+        className="top-[20%] bottom-auto my-0 translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl"
         showCloseButton={false}
         data-testid="project-quick-open"
       >

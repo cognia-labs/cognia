@@ -32,16 +32,19 @@ import { LineDiffView, type LineDiffViewHandle } from "@/components/diff/line-di
 import { ReviewHunkItem } from "@/components/artifacts/review-hunk-item"
 import type { CanvasReviewItem } from "@/types"
 
-const DiffEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.DiffEditor), {
-  ssr: false,
-  loading: () => (
-    <div className="h-full w-full space-y-2 p-4">
-      <Skeleton className="h-4 w-1/2" />
-      <Skeleton className="h-4 w-3/4" />
-      <Skeleton className="h-4 w-2/3" />
-    </div>
-  ),
-})
+const DiffEditor = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-full w-full space-y-2 p-4">
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
+    ),
+  }
+)
 
 export type CanvasReviewPanelMode = "desktop" | "mobile"
 

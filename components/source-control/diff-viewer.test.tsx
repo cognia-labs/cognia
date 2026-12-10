@@ -21,72 +21,81 @@ const mockExecuteEdits = jest.fn((_source: string, edits: { text: string }[]) =>
 const mockFindRun = jest.fn()
 let mockWidth = 0
 
-jest.mock("next/dynamic", () => (_loader: unknown, options?: { loading?: ComponentType }) => {
-  const React = jest.requireActual("react")
-  // Stand in for the async-loaded Monaco DiffEditor. Fires `onMount` with a
-  // fake diff editor so the navigation wiring is exercised, and surfaces the
-  // construction options so the view settings can be asserted.
-  const Mock = (props: {
-    options?: Record<string, unknown>
-    onMount?: (editor: unknown, monaco: unknown) => void
-  }) => {
-    const showLoading = mockShowDynamicLoading && !!options?.loading
-    const onMount = props?.onMount
-    React.useEffect(() => {
-      if (showLoading) return
-      const modified = {
-        revealLineInCenter: mockRevealLineInCenter,
-        setPosition: mockSetPosition,
-        focus: mockFocus,
-        addAction: mockAddAction,
-        onDidChangeCursorPosition: (fn: typeof mockCursorListener) => {
-          mockCursorListener = fn
-          return { dispose: jest.fn() }
-        },
-        onDidChangeModelContent: (fn: () => void) => {
-          mockContentListener = fn
-          return { dispose: jest.fn() }
-        },
-        hasTextFocus: () => mockBuffer.focused,
-        hasWidgetFocus: () => false,
-        getValue: () => mockBuffer.value,
-        getModel: () => ({ getFullModelRange: () => ({}) }),
-        executeEdits: mockExecuteEdits,
-        getAction: (id: string) => (id === "actions.find" ? { run: mockFindRun } : null),
-      }
-      onMount?.(
-        {
-          layout: mockLayout,
-          getModifiedEditor: () => (mockModifiedEditorAvailable ? modified : undefined),
-          getOriginalEditor: () => ({ addAction: mockAddAction }),
-        },
-        {
-          editor: { defineTheme: () => {}, setTheme: mockSetMonacoTheme },
-          KeyMod: { Alt: 512, Shift: 1024, CtrlCmd: 2048 },
-          KeyCode: { F5: 63, KeyS: 49 },
+jest.mock("next/dynamic", () => {
+  const loaders: Array<() => Promise<unknown>> = []
+  const dynamicMock = (loader: () => Promise<unknown>, options?: { loading?: ComponentType }) => {
+    loaders.push(loader)
+    const React = jest.requireActual("react")
+    // Stand in for the async-loaded Monaco DiffEditor. Fires `onMount` with a
+    // fake diff editor so the navigation wiring is exercised, and surfaces the
+    // construction options so the view settings can be asserted.
+    const Mock = (props: {
+      options?: Record<string, unknown>
+      onMount?: (editor: unknown, monaco: unknown) => void
+    }) => {
+      const showLoading = mockShowDynamicLoading && !!options?.loading
+      const onMount = props?.onMount
+      React.useEffect(() => {
+        if (showLoading) return
+        const modified = {
+          revealLineInCenter: mockRevealLineInCenter,
+          setPosition: mockSetPosition,
+          focus: mockFocus,
+          addAction: mockAddAction,
+          onDidChangeCursorPosition: (fn: typeof mockCursorListener) => {
+            mockCursorListener = fn
+            return { dispose: jest.fn() }
+          },
+          onDidChangeModelContent: (fn: () => void) => {
+            mockContentListener = fn
+            return { dispose: jest.fn() }
+          },
+          hasTextFocus: () => mockBuffer.focused,
+          hasWidgetFocus: () => false,
+          getValue: () => mockBuffer.value,
+          getModel: () => ({ getFullModelRange: () => ({}) }),
+          executeEdits: mockExecuteEdits,
+          getAction: (id: string) => (id === "actions.find" ? { run: mockFindRun } : null),
         }
+        onMount?.(
+          {
+            layout: mockLayout,
+            getModifiedEditor: () => (mockModifiedEditorAvailable ? modified : undefined),
+            getOriginalEditor: () => ({ addAction: mockAddAction }),
+          },
+          {
+            editor: { defineTheme: () => {}, setTheme: mockSetMonacoTheme },
+            KeyMod: { Alt: 512, Shift: 1024, CtrlCmd: 2048 },
+            KeyCode: { F5: 63, KeyS: 49 },
+          }
+        )
+      }, [onMount, showLoading])
+      if (showLoading && options?.loading) {
+        return React.createElement(options.loading)
+      }
+      return (
+        <div
+          data-testid="monaco-diff-mock"
+          data-automatic-layout={String(props?.options?.automaticLayout)}
+          data-options={JSON.stringify(props?.options ?? {})}
+          data-modified={String((props as { modified?: string }).modified ?? "")}
+        />
       )
-    }, [onMount, showLoading])
-    if (showLoading && options?.loading) {
-      return React.createElement(options.loading)
     }
-    return (
-      <div
-        data-testid="monaco-diff-mock"
-        data-automatic-layout={String(props?.options?.automaticLayout)}
-        data-options={JSON.stringify(props?.options ?? {})}
-        data-modified={String((props as { modified?: string }).modified ?? "")}
-      />
-    )
+    return Mock
   }
-  return Mock
+  ;(dynamicMock as unknown as { __loaders: typeof loaders }).__loaders = loaders
+  return dynamicMock
 })
 jest.mock("@monaco-editor/react", () => ({
   __esModule: true,
   DiffEditor: () => <div data-testid="monaco-diff-mock" />,
 }))
 jest.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: "light" }) }))
-jest.mock("@/lib/canvas/monaco-loader", () => ({ configureMonacoLoader: jest.fn() }))
+jest.mock("@/lib/canvas/monaco-loader", () => ({
+  configureMonacoLoader: jest.fn(),
+  loadMonacoDiffEditor: jest.fn(() => () => null),
+}))
 jest.mock("@/lib/canvas/themes/cognia-active-theme", () => ({
   COGNIA_ACTIVE_THEME_ID: "cognia-active",
   syncCogniaActiveTheme: jest.fn(),
@@ -134,7 +143,7 @@ jest.mock("@tanstack/react-virtual", () => ({
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DiffViewer } from "./diff-viewer"
-import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
+import { loadMonacoDiffEditor } from "@/lib/canvas/monaco-loader"
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import { MONACO_DIFF_CHAR_LIMIT } from "@/lib/git/diff-presentation"
 import { createRef } from "react"
@@ -216,10 +225,15 @@ describe("DiffViewer", () => {
     expect(screen.getByTestId("diff-toolbar")).toHaveTextContent("file.png")
   })
 
-  it("mounts Monaco and configures the loader", () => {
+  it("mounts Monaco and configures the loader via loadMonacoDiffEditor", async () => {
     render(<DiffViewer diff={diff} staged={false} />)
     expect(screen.getByTestId("monaco-diff-mock")).toBeInTheDocument()
-    expect(configureMonacoLoader).toHaveBeenCalled()
+    const dynamicMod = jest.requireMock<{ __loaders: Array<() => Promise<unknown>> }>(
+      "next/dynamic"
+    )
+    expect(dynamicMod.__loaders.length).toBeGreaterThan(0)
+    await dynamicMod.__loaders[0]()
+    expect(loadMonacoDiffEditor).toHaveBeenCalledTimes(1)
   })
 
   it("renders the async Monaco loading state", () => {

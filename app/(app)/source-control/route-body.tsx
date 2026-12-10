@@ -6,8 +6,14 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 
 export interface RouteBodyProps {
   initialDiffOpen: boolean
+  /** Open Agent changes on this changeset. The phone body has no Agent changes view. */
+  initialChangesetId?: string | null
 }
-export default function RouteBody(props: RouteBodyProps) {
+export default function RouteBody({ initialDiffOpen, initialChangesetId = null }: RouteBodyProps) {
   const compact = useCompactLayout()
-  return compact ? <SourceControlMobileBody {...props} /> : <SourceControlPanel />
+  return compact ? (
+    <SourceControlMobileBody initialDiffOpen={initialDiffOpen} />
+  ) : (
+    <SourceControlPanel initialChangesetId={initialChangesetId} />
+  )
 }

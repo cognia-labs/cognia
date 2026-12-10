@@ -12,10 +12,14 @@ jest.mock("@/lib/git/commands", () => ({
   gitDiffCommit: (...args: unknown[]) => gitDiffCommitMock(...args),
   gitDiffRefsFile: (...args: unknown[]) => gitDiffRefsFileMock(...args),
 }))
+const getSessionNetChangesMock = jest.fn()
 const getTaskPatchSetMock = jest.fn()
+const readSessionNetDiffMock = jest.fn()
 const readTaskResourceDiffMock = jest.fn()
 jest.mock("@/lib/task-workspace/client", () => ({
+  getSessionNetChanges: (...args: unknown[]) => getSessionNetChangesMock(...args),
   getTaskPatchSet: (...args: unknown[]) => getTaskPatchSetMock(...args),
+  readSessionNetDiff: (...args: unknown[]) => readSessionNetDiffMock(...args),
   readTaskResourceDiff: (...args: unknown[]) => readTaskResourceDiffMock(...args),
 }))
 
@@ -527,5 +531,68 @@ describe("scope selections", () => {
         { scope: "branch", baseRef: "dev", targetRef: "HEAD" }
       )
     ).toBe(false)
+  })
+})
+
+describe("sessionNet scope", () => {
+  it("preserves sensitive availability (outranking binary) and maps binary/normal net changes", async () => {
+    getSessionNetChangesMock.mockResolvedValueOnce({
+      files: [
+        {
+          workspaceRoot: "/r",
+          path: ".env",
+          kind: "modified",
+          binary: false,
+          sensitive: true,
+          runIds: ["run-1"],
+          additions: 1,
+          deletions: 0,
+        },
+        {
+          workspaceRoot: "/r",
+          path: "secret.p12",
+          kind: "created",
+          binary: true,
+          sensitive: true,
+          runIds: ["run-1"],
+          additions: 0,
+          deletions: 0,
+        },
+        {
+          workspaceRoot: "/r",
+          path: "logo.png",
+          kind: "created",
+          binary: true,
+          sensitive: false,
+          runIds: ["run-1"],
+          additions: 0,
+          deletions: 0,
+        },
+        {
+          workspaceRoot: "/r",
+          path: "src/app.ts",
+          kind: "modified",
+          binary: false,
+          sensitive: false,
+          runIds: ["run-1"],
+          additions: 2,
+          deletions: 1,
+        },
+      ],
+      appliedRunIds: ["run-1"],
+      excludedRunIds: [],
+      unavailableRoots: [],
+    })
+
+    const { files } = await listReviewScopeFiles({
+      scope: "sessionNet",
+      repositoryRoots: [],
+      defaults: { sessionId: "sess-1" },
+    })
+    const byPath = new Map(files.map((item) => [item.path, item]))
+    expect(byPath.get(".env")?.availability).toBe("sensitive")
+    expect(byPath.get("secret.p12")?.availability).toBe("sensitive")
+    expect(byPath.get("logo.png")?.availability).toBe("binary")
+    expect(byPath.get("src/app.ts")?.availability).toBeUndefined()
   })
 })

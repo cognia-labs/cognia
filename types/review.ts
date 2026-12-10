@@ -3,11 +3,15 @@
  *
  * `uncommitted` is HEAD against the working tree, staged and unstaged
  * together; `staged` and `unstaged` are its two halves. `lastTurn` is one chat
- * turn's Task Workspace patch set, whichever turn the refs name.
+ * turn's Task Workspace patch set, whichever turn the refs name. `sessionNet`
+ * is a whole conversation's net change from the same ledger: each path from
+ * before the conversation's first applied run touched it to what is on disk
+ * now (ADR-0267).
  */
 import type { TaskWorkspaceOrigin, TaskWorkspaceRunRef } from "@/lib/task-workspace/types"
 
-export type ReviewScope = "lastTurn" | "uncommitted" | "unstaged" | "staged" | "commit" | "branch"
+export type ReviewScope =
+  "lastTurn" | "sessionNet" | "uncommitted" | "unstaged" | "staged" | "commit" | "branch"
 
 /** One concrete review target, with the ref it needs. */
 export type ReviewScopeSelection =
@@ -15,6 +19,7 @@ export type ReviewScopeSelection =
   | { scope: "unstaged" }
   | { scope: "staged" }
   | { scope: "lastTurn"; runId: string; origin?: TaskWorkspaceOrigin; runs?: TaskWorkspaceRunRef[] }
+  | { scope: "sessionNet"; sessionId: string }
   | { scope: "commit"; commitSha: string }
   | { scope: "branch"; baseRef: string; targetRef: string }
 
@@ -24,6 +29,15 @@ export type ReviewScopeSelection =
  * changed. The narrowing is a filter over `uncommitted`, not a diff of its own.
  */
 export type ReviewScopeChoice = ReviewScopeSelection | { scope: "conversation" }
+
+/**
+ * What the dock's Conversation changes tab shows (ADR-0267): one turn's ledger
+ * patch set, or the conversation's net change across every applied turn. Git
+ * scopes are the Source Control tab's; this tab reads the ledger only.
+ */
+export type ConversationChangesSource =
+  | { kind: "turn"; runId: string; origin?: TaskWorkspaceOrigin; runs?: TaskWorkspaceRunRef[] }
+  | { kind: "conversation" }
 
 export interface ReviewCommentAnchor {
   repositoryRoot: string
@@ -151,6 +165,8 @@ export interface ReviewRepositoryRefs {
   /** Task Workspace run whose patch set is this root's last turn. */
   lastTurnRunId?: string
   origin?: TaskWorkspaceOrigin
+  /** Conversation whose net change a `sessionNet` review reads. */
+  sessionId?: string
 }
 
 /** Provider-neutral PR boundary; GitHub is the first adapter. */

@@ -85,6 +85,12 @@ jest.mock("./workspace-mode/dock-workspace", () => ({
   ),
 }))
 
+jest.mock("./workspace-mode/conversation-changes-panel", () => ({
+  ConversationChangesPanel: ({ sessionId }: { sessionId: string }) => (
+    <div data-testid="conversation-changes" data-session={sessionId} />
+  ),
+}))
+
 jest.mock("./workspace-mode/project-overview-panel", () => ({
   ProjectOverviewPanel: ({
     projectId,
@@ -568,7 +574,7 @@ describe("ArtifactDock — converged workbench shell", () => {
 
   it("opens the session workspace panel scoped to the active chat session", () => {
     act(() =>
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealWorkspaceRoot({
         sessionId: "sess-1",
         rootPath: "/repo",
       })
@@ -576,6 +582,32 @@ describe("ArtifactDock — converged workbench shell", () => {
     render(<ArtifactDock />)
 
     expect(screen.getByTestId("workspace")).toHaveAttribute("data-session", "sess-1")
+  })
+
+  it("opens the conversation changes panel scoped to the active chat session", () => {
+    act(() =>
+      useArtifactDockLayoutStore.getState().revealConversationChanges({
+        sessionId: "sess-1",
+        rootPath: "/repo",
+      })
+    )
+    render(<ArtifactDock />)
+
+    expect(screen.getByTestId("conversation-changes")).toHaveAttribute("data-session", "sess-1")
+  })
+
+  it("opens the workspace panel when revealSourceControl requests a git diff review", () => {
+    act(() =>
+      useArtifactDockLayoutStore.getState().revealSourceControl({
+        sessionId: "sess-1",
+        rootPath: "/repo",
+        relPath: "src/app.ts",
+      })
+    )
+    render(<ArtifactDock />)
+
+    expect(screen.getByTestId("workspace")).toHaveAttribute("data-session", "sess-1")
+    expect(useArtifactDockLayoutStore.getState().revealIntent).toBeNull()
   })
 
   it("explains the missing workspace backend instead of rendering an empty pane", () => {

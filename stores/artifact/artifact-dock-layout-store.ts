@@ -22,8 +22,15 @@ import {
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
   type ContextPanelMode,
 } from "@/types/context-workbench"
-import { SIDECHAT_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-key"
-import type { ReviewScopeChoice } from "@/types/review"
+import {
+  CONVERSATION_CHANGES_PANEL_ID,
+  PRO_IDE_PANEL_ID,
+  PROJECT_OVERVIEW_PANEL_ID,
+  SIDECHAT_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
+  WORKSPACE_PANEL_ID,
+} from "@/lib/artifacts/session-workbench-scope-key"
+import type { ConversationChangesSource, ReviewScopeChoice } from "@/types/review"
 
 /**
  * A one-shot request to bring a specific workbench panel forward, published by
@@ -47,20 +54,46 @@ type WorkspaceRevealFileRequest = {
   column?: number
 }
 
-type WorkspaceRevealReviewRequest = {
+/**
+ * Open the Conversation changes tab (ADR-0267): the ledger's record of what
+ * this conversation's runs changed.
+ */
+type ConversationChangesRevealRequest = {
+  id: string
+  sessionId: string
+  kind: "changes"
+  /** One turn, or the whole conversation. Absent opens on the latest turn. */
+  source?: ConversationChangesSource
+  /** The file to open on, in `rootPath` when the turn spans several roots. */
+  relPath?: string
+  rootPath?: string
+}
+
+/**
+ * Open the Source Control tab (ADR-0267) on the working tree, a commit or the
+ * branch, at one file when named.
+ */
+type SourceControlRevealRequest = {
   id: string
   sessionId: string
   rootPath: string
-  kind: "review"
+  kind: "git"
   relPath?: string
-  /**
-   * The diff to open on: one turn, a commit, the staged side… Absent keeps the
-   * review on the working tree, which is what every reveal meant before.
-   */
+  /** Absent keeps the review on the working tree. */
   scope?: ReviewScopeChoice
 }
 
-export type WorkspaceRevealRequest = WorkspaceRevealFileRequest | WorkspaceRevealReviewRequest
+export type WorkspaceRevealRequest =
+  WorkspaceRevealFileRequest | ConversationChangesRevealRequest | SourceControlRevealRequest
+
+/** The tab each kind of reveal opens. */
+export const REVEAL_PANEL_ID: Record<WorkspaceRevealRequest["kind"], string> = {
+  file: WORKSPACE_PANEL_ID,
+  changes: CONVERSATION_CHANGES_PANEL_ID,
+  // DockWorkspace on WORKSPACE_PANEL_ID still owns the kind:"git" diff viewer on
+  // both session and artifact surfaces until ADR-0267 F3 Step 2 migrates it.
+  git: WORKSPACE_PANEL_ID,
+}
 
 /**
  * A directory to root the workspace editor at with no file to open — a
@@ -73,10 +106,7 @@ type WorkspaceRootContext = {
   kind: "root"
 }
 
-export type WorkspaceDockContext =
-  | Omit<WorkspaceRevealFileRequest, "id">
-  | Omit<WorkspaceRevealReviewRequest, "id">
-  | WorkspaceRootContext
+export type WorkspaceDockContext = Omit<WorkspaceRevealFileRequest, "id"> | WorkspaceRootContext
 
 /**
  * The dock's one set of width bounds, whichever tab it is showing.
@@ -135,13 +165,17 @@ export const DOCK_MODE_WIDTH_PERCENT: Record<Exclude<ContextPanelMode, "focus">,
 }
 
 /**
- * The panels that make up the Workspace surface. Ids only — the panels
- * themselves live in `components/artifacts/chat-dock-panels.tsx`, which
- * imports this store and so cannot be imported back.
+ * The file tabs a workspace reveal can land on (ADR-0267). Ids only — the
+ * panels themselves live in `components/artifacts/chat-dock-panels.tsx`, which
+ * imports this store and so cannot be imported back. Leaving all of them drops
+ * a reveal still on its way.
  */
 export const WORKSPACE_SURFACE_PANEL_IDS: ReadonlySet<string> = new Set([
-  "workspace",
-  "project-overview",
+  WORKSPACE_PANEL_ID,
+  CONVERSATION_CHANGES_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
+  PROJECT_OVERVIEW_PANEL_ID,
+  PRO_IDE_PANEL_ID,
 ])
 
 export const ARTIFACT_DOCK_PERSIST_DEBOUNCE_MS = 150
@@ -281,12 +315,12 @@ export interface ArtifactDockLayoutState {
     line?: number
     column?: number
   }) => void
-  revealWorkspaceReview: (request: {
-    sessionId: string
-    rootPath: string
-    relPath?: string
-    scope?: ReviewScopeChoice
-  }) => void
+  /** Open the Conversation changes tab on a turn, or the whole conversation. */
+  revealConversationChanges: (
+    request: Omit<ConversationChangesRevealRequest, "id" | "kind">
+  ) => void
+  /** Open the Source Control tab on the working tree (or a git scope), at a file. */
+  revealSourceControl: (request: Omit<SourceControlRevealRequest, "id" | "kind">) => void
   /**
    * Open the workspace editor rooted at `rootPath` without opening a file.
    * Retained like a file reveal's context, so the editor stays on that root
@@ -518,7 +552,7 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         }),
       revealWorkspaceFile: (request) =>
         set({
-          revealIntent: { panelId: "workspace", mode: "wide" },
+          revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
           // Seed the surface flag so the workbench's own sync (which still
           // sees the outgoing panel for a frame) cannot drop this reveal; it
           // re-derives the same value from its active panel once it settles.
@@ -538,9 +572,9 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
             ...request,
           },
         }),
-      revealWorkspaceReview: (request) =>
+      revealConversationChanges: (request) =>
         set({
-          revealIntent: { panelId: "workspace", mode: "wide" },
+          revealIntent: { panelId: CONVERSATION_CHANGES_PANEL_ID, mode: "wide" },
           // Seed the surface flag so the workbench's own sync (which still
           // sees the outgoing panel for a frame) cannot drop this reveal; it
           // re-derives the same value from its active panel once it settles.
@@ -549,20 +583,27 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
           userDismissed: false,
           unreadArtifact: false,
           mobileSheetOpen: true,
-          // A revealed diff needs the room: at the half-open snap the
-          // phone showed it in the bottom half of the screen under the chat,
-          // with the body cut off. The user can still drag it back down.
+          // A revealed diff needs the room: at the half-open snap the phone
+          // showed it in the bottom half of the screen under the chat.
           mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
-          workspaceContext: { kind: "review", ...request },
-          workspaceRevealRequest: {
-            id: nextRevealId(),
-            kind: "review",
-            ...request,
-          },
+          workspaceRevealRequest: { id: nextRevealId(), kind: "changes", ...request },
+        }),
+      revealSourceControl: (request) =>
+        set({
+          // Route to WORKSPACE_PANEL_ID while DockWorkspace owns kind:"git" diff
+          // consumption (and is registered on both session and artifact surfaces).
+          revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
+          workspaceSurfaceActive: true,
+          dockCollapsed: false,
+          userDismissed: false,
+          unreadArtifact: false,
+          mobileSheetOpen: true,
+          mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
+          workspaceRevealRequest: { id: nextRevealId(), kind: "git", ...request },
         }),
       revealWorkspaceRoot: (request) =>
         set({
-          revealIntent: { panelId: "workspace", mode: "wide" },
+          revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
           workspaceSurfaceActive: true,
           dockCollapsed: false,
           userDismissed: false,

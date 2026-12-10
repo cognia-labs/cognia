@@ -1082,3 +1082,39 @@ export async function gitWatchStop(repoPath: string): Promise<void> {
   if (!isTauri()) return
   await transport.call("git_watch_stop", { repoPath })
 }
+
+/** A file to open on arrival at `/source-control`. */
+export interface SourceControlSelection {
+  path: string
+  /** The index side of the file rather than the working tree. */
+  staged?: boolean
+}
+
+const SOURCE_CONTROL_PATH = "/source-control"
+
+/** `?root=` on `/source-control`: which repository or worktree to bind to. */
+export const SOURCE_CONTROL_ROOT_PARAM = "root"
+/** `?path=` on `/source-control`: the repo-relative file to select. */
+export const SOURCE_CONTROL_PATH_PARAM = "path"
+/** `?staged=1` on `/source-control`: select that file's staged side. */
+export const SOURCE_CONTROL_STAGED_PARAM = "staged"
+/** `?changeset=` on `/source-control`: open Agent changes on that changeset. */
+export const SOURCE_CONTROL_CHANGESET_PARAM = "changeset"
+
+/** Build a `/source-control` route URL bound to a repository root, file selection, or changeset. */
+export function sourceControlHref(
+  target: string | null,
+  selection?: SourceControlSelection,
+  changesetId?: string
+): string {
+  const query: string[] = []
+  if (target) query.push(`${SOURCE_CONTROL_ROOT_PARAM}=${encodeURIComponent(target)}`)
+  if (selection) {
+    query.push(`${SOURCE_CONTROL_PATH_PARAM}=${encodeURIComponent(selection.path)}`)
+    if (selection.staged) query.push(`${SOURCE_CONTROL_STAGED_PARAM}=1`)
+  }
+  if (changesetId) {
+    query.push(`${SOURCE_CONTROL_CHANGESET_PARAM}=${encodeURIComponent(changesetId)}`)
+  }
+  return query.length > 0 ? `${SOURCE_CONTROL_PATH}?${query.join("&")}` : SOURCE_CONTROL_PATH
+}

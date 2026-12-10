@@ -107,7 +107,12 @@ export type SourceControlView = "changes" | "browse" | "agents"
 
 export const SOURCE_CONTROL_VIEWS: readonly SourceControlView[] = ["changes", "browse", "agents"]
 
-export function SourceControlPanel() {
+export interface SourceControlPanelProps {
+  /** Open on Agent changes with this changeset's detail (a `?changeset=` link). */
+  initialChangesetId?: string | null
+}
+
+export function SourceControlPanel({ initialChangesetId = null }: SourceControlPanelProps = {}) {
   const t = useTranslations("sourceControl")
   const tReview = useTranslations("unifiedReview")
   const {
@@ -182,7 +187,7 @@ export function SourceControlPanel() {
   // Local state rather than a route param, because the two views share every
   // read and a URL that named one would have to be kept in step with the
   // panel's four other mounts.
-  const [view, setView] = useState<SourceControlView>("changes")
+  const [view, setView] = useState<SourceControlView>(initialChangesetId ? "agents" : "changes")
   const panelRef = useRef<HTMLDivElement>(null)
   const paneWidth = useElementWidth(panelRef)
   const isNarrow = paneWidth > 0 && paneWidth < SOURCE_CONTROL_DENSE_WIDTH
@@ -493,7 +498,11 @@ export function SourceControlPanel() {
           data-testid={`sc-view-body-${view}`}
         >
           {view === "agents" ? (
-            <AgentChangesView rootDir={rootDir} projectId={activeProject?.id ?? null} />
+            <AgentChangesView
+              rootDir={rootDir}
+              projectId={activeProject?.id ?? null}
+              initialDetailId={initialChangesetId}
+            />
           ) : view === "browse" ? (
             <RepositoryNavigator
               rootDir={rootDir}

@@ -3,9 +3,12 @@
 import dynamic from "next/dynamic"
 import type { FileViewerRenderProps } from "@/lib/file-viewer/types"
 
-const MonacoEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
-  ssr: false,
-})
+const MonacoEditor = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoEditor()),
+  {
+    ssr: false,
+  }
+)
 
 /** The minimal editor surface this viewer drives on mount. */
 interface RevealableEditor {

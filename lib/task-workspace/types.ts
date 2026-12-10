@@ -733,6 +733,36 @@ export interface ApplyOutcome {
 }
 
 /**
+ * One path a conversation's applied runs changed, compared from before the
+ * first of those runs touched it to what is on disk now (ADR-0267). A path
+ * whose content ended where it started is left out: its net change is none.
+ */
+export interface SessionNetFile {
+  workspaceRoot: string
+  path: string
+  /** `renamed` never appears: a net change is a create, a delete or an edit. */
+  kind: Exclude<ChangeKind, "renamed">
+  binary: boolean
+  /** Its diff needs explicit authorization, as a run's sensitive file does. */
+  sensitive: boolean
+  /** Runs whose applied changes touch this path, oldest first. */
+  runIds: string[]
+  additions: number
+  deletions: number
+}
+
+/** A conversation's net change across every applied ledger run (ADR-0267). */
+export interface SessionNetChanges {
+  files: SessionNetFile[]
+  /** Runs counted: applied, oldest first. */
+  appliedRunIds: string[]
+  /** Runs left out because their changes are not on disk: undone, or never applied. */
+  excludedRunIds: string[]
+  /** Workspace roots that no longer exist, so their paths could not be compared. */
+  unavailableRoots: string[]
+}
+
+/**
  * Supply a managed source checkout straight from a remote (ADR-0176).
  *
  * The missing half of the workspace story on a host with nobody at a terminal:

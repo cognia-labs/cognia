@@ -350,24 +350,40 @@ describe("useArtifactDockLayoutStore", () => {
       expect(result.current.revealIntent).toBeNull()
     })
 
-    it("carries a review scope through to the reveal request and the retained context", () => {
+    it("routes conversation-changes and source-control reveals to their own panels and requests", () => {
       const { result } = renderHook(() => useArtifactDockLayoutStore())
       act(() =>
-        result.current.revealWorkspaceReview({
+        result.current.revealConversationChanges({
           sessionId: "session-1",
           rootPath: "/repo",
           relPath: "src/a.ts",
-          scope: { scope: "lastTurn", runId: "run:s:1" },
+          source: { kind: "turn", runId: "run:s:1" },
         })
       )
+      expect(result.current.revealIntent).toEqual({ panelId: "conversation-changes", mode: "wide" })
       expect(result.current.workspaceRevealRequest).toMatchObject({
-        kind: "review",
+        kind: "changes",
+        sessionId: "session-1",
+        rootPath: "/repo",
         relPath: "src/a.ts",
-        scope: { scope: "lastTurn", runId: "run:s:1" },
+        source: { kind: "turn", runId: "run:s:1" },
       })
-      expect(result.current.workspaceContext).toMatchObject({
-        kind: "review",
-        scope: { scope: "lastTurn", runId: "run:s:1" },
+
+      act(() =>
+        result.current.revealSourceControl({
+          sessionId: "session-1",
+          rootPath: "/repo",
+          relPath: "src/a.ts",
+          scope: { scope: "commit", commitSha: "abc123" },
+        })
+      )
+      expect(result.current.revealIntent).toEqual({ panelId: "workspace", mode: "wide" })
+      expect(result.current.workspaceRevealRequest).toMatchObject({
+        kind: "git",
+        sessionId: "session-1",
+        rootPath: "/repo",
+        relPath: "src/a.ts",
+        scope: { scope: "commit", commitSha: "abc123" },
       })
     })
 
@@ -407,7 +423,13 @@ describe("useArtifactDockLayoutStore", () => {
 
     it("leaving the Workspace surface drops a stale workspace reveal", () => {
       const { result } = renderHook(() => useArtifactDockLayoutStore())
-      act(() => result.current.revealWorkspaceReview({ sessionId: "session-1", rootPath: "/repo" }))
+      act(() =>
+        result.current.revealWorkspaceFile({
+          sessionId: "session-1",
+          rootPath: "/repo",
+          relPath: "src/a.ts",
+        })
+      )
       expect(result.current.workspaceContext).not.toBeNull()
       // The workbench consumed the reveal and is showing the Workspace.
       act(() => result.current.consumeRevealIntent("workspace"))
@@ -434,7 +456,13 @@ describe("useArtifactDockLayoutStore", () => {
     })
 
     it("names the Workspace surface by the same panel ids the dock catalogue uses", () => {
-      expect([...WORKSPACE_SURFACE_PANEL_IDS].sort()).toEqual(["project-overview", "workspace"])
+      expect([...WORKSPACE_SURFACE_PANEL_IDS].sort()).toEqual([
+        "conversation-changes",
+        "pro-ide",
+        "project-overview",
+        "source-control",
+        "workspace",
+      ])
     })
 
     it("never moves the dock's width when the surface changes", () => {
@@ -501,21 +529,32 @@ describe("useArtifactDockLayoutStore", () => {
     it("queues review reveals and lets the consumer clear only the matching request", () => {
       const { result } = renderHook(() => useArtifactDockLayoutStore())
       act(() => {
-        result.current.revealWorkspaceReview({ sessionId: "session-2", rootPath: "/repo" })
+        result.current.revealSourceControl({ sessionId: "session-2", rootPath: "/repo" })
       })
       const request = result.current.workspaceRevealRequest
-      expect(request).toMatchObject({ kind: "review", sessionId: "session-2", rootPath: "/repo" })
+      expect(request).toMatchObject({ kind: "git", sessionId: "session-2", rootPath: "/repo" })
+      expect(result.current.revealIntent).toEqual({ panelId: "workspace", mode: "wide" })
       expect(result.current.mobileSheetOpen).toBe(true)
 
       act(() => result.current.clearWorkspaceRevealRequest("stale"))
       expect(result.current.workspaceRevealRequest).toBe(request)
       act(() => result.current.clearWorkspaceRevealRequest(request!.id))
       expect(result.current.workspaceRevealRequest).toBeNull()
-      expect(result.current.workspaceContext).toMatchObject({
-        kind: "review",
-        sessionId: "session-2",
-        rootPath: "/repo",
+
+      act(() => {
+        result.current.revealConversationChanges({
+          sessionId: "session-2",
+          source: { kind: "conversation" },
+        })
       })
+      const changesRequest = result.current.workspaceRevealRequest
+      expect(changesRequest).toMatchObject({
+        kind: "changes",
+        sessionId: "session-2",
+        source: { kind: "conversation" },
+      })
+      act(() => result.current.clearWorkspaceRevealRequest(changesRequest!.id))
+      expect(result.current.workspaceRevealRequest).toBeNull()
     })
   })
 
@@ -658,7 +697,11 @@ describe("useArtifactDockLayoutStore", () => {
       expect(result.current.mobileSnapPoint).toBe(CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP)
 
       act(() => result.current.setMobileSnapPoint(half))
-      act(() => result.current.revealWorkspaceReview({ sessionId: "session-1", rootPath: "/repo" }))
+      act(() => result.current.revealSourceControl({ sessionId: "session-1", rootPath: "/repo" }))
+      expect(result.current.mobileSnapPoint).toBe(CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP)
+
+      act(() => result.current.setMobileSnapPoint(half))
+      act(() => result.current.revealConversationChanges({ sessionId: "session-1" }))
       expect(result.current.mobileSnapPoint).toBe(CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP)
     })
 

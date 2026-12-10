@@ -39,6 +39,7 @@ import type {
   EnsureRemoteSource,
   ProjectSource,
   RemoteSourceCheckout,
+  SessionNetChanges,
   ApplyOutcome,
   BeginTaskWorkspaceTurn,
   BeginWorkspaceBundleTurn,
@@ -757,8 +758,13 @@ export function installTaskWorkspaceEventListener(): Promise<() => void> {
   )
 }
 
-export function getTaskWorkspace(taskId: string): Promise<TaskWorkspace | null> {
-  return transport.call("task_workspace_get", { taskId })
+export function getTaskWorkspace(
+  taskId: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<TaskWorkspace | null> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_get", { taskId })
+    : transport.call("task_workspace_get", { taskId })
 }
 
 export function listTaskWorkspaces(sessionId?: string): Promise<TaskWorkspace[]> {
@@ -1298,8 +1304,14 @@ export function exportTaskResourceManifest(
     : transport.call("task_workspace_export_resource_manifest", { taskId, runId })
 }
 
-export function pinTaskWorkspace(taskId: string, pinned: boolean): Promise<TaskWorkspace> {
-  return transport.call("task_workspace_pin", { taskId, pinned })
+export function pinTaskWorkspace(
+  taskId: string,
+  pinned: boolean,
+  origin?: TaskWorkspaceOrigin
+): Promise<TaskWorkspace> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_pin", { taskId, pinned }, true)
+    : transport.call("task_workspace_pin", { taskId, pinned })
 }
 
 export function pruneTaskWorkspaces(): Promise<{
@@ -1331,6 +1343,35 @@ export function getTaskPatchSet(
   return origin
     ? callTaskWorkspaceOrigin(origin, "task_workspace_get_patch_set", { runId })
     : transport.call("task_workspace_get_patch_set", { runId })
+}
+
+/**
+ * The conversation's net change across every applied run the execution Host's
+ * ledger holds for it (ADR-0267): each path from before the first of those
+ * runs touched it to what is on disk now. Undone and never-applied runs do not
+ * count.
+ */
+export function getSessionNetChanges(sessionId: string): Promise<SessionNetChanges> {
+  return transport.call("task_workspace_session_net_changes", { sessionId })
+}
+
+/**
+ * One path's net diff, as unified text. The Host answers only for a path the
+ * conversation's applied runs changed, and a sensitive one only with
+ * `allowSensitive`, as for a run's own diff.
+ */
+export function readSessionNetDiff(
+  sessionId: string,
+  workspaceRoot: string,
+  path: string,
+  allowSensitive = false
+): Promise<string> {
+  return transport.call("task_resource_read_session_net_diff", {
+    sessionId,
+    workspaceRoot,
+    path,
+    allowSensitive,
+  })
 }
 
 export function restoreTaskWorkspaceSnapshot(runId: string): Promise<TaskRun> {
@@ -1375,16 +1416,27 @@ function captureOutcomeDatabaseScope(): CodeAdoptionDatabaseScope | undefined {
   }
 }
 
+/**
+ * Apply a run's patch set (or the files and hunks `selection` names) to its
+ * workspace. A run recorded on another Host is applied there: `origin` names
+ * it, as for every other ledger write, so a retained card or tab never writes
+ * a remote run's change into this Host's directory.
+ */
 export async function applyTaskWorkspace(
   runId: string,
   selection: PatchSelection[] = [],
-  allowIrreversible = false
+  allowIrreversible = false,
+  origin?: TaskWorkspaceOrigin
 ): Promise<ApplyOutcome> {
   const databaseScope = captureOutcomeDatabaseScope()
+  const args = { runId, selection, allowIrreversible }
   const outcome = await changesLedger(
-    transport.call<ApplyOutcome>("task_workspace_apply", { runId, selection, allowIrreversible })
+    origin
+      ? callTaskWorkspaceOrigin<ApplyOutcome>(origin, "task_workspace_apply", args, true)
+      : transport.call<ApplyOutcome>("task_workspace_apply", args)
   )
-  if (outcome.state === "applied") await projectAdoptionOutcome(runId, "apply", databaseScope)
+  if (outcome.state === "applied")
+    await projectAdoptionOutcome(runId, "apply", databaseScope, origin)
   return outcome
 }
 
@@ -1407,22 +1459,22 @@ export async function resolveTaskWorkspaceConflict(
   runId: string,
   resolution: "retryMerge" | "applyTask" | "keepCurrent",
   selection: PatchSelection[] = [],
-  allowIrreversible = false
+  allowIrreversible = false,
+  origin?: TaskWorkspaceOrigin
 ): Promise<ApplyOutcome> {
   const databaseScope = captureOutcomeDatabaseScope()
+  const args = { runId, resolution, selection, allowIrreversible }
   const outcome = await changesLedger(
-    transport.call<ApplyOutcome>("task_workspace_resolve_conflict", {
-      runId,
-      resolution,
-      selection,
-      allowIrreversible,
-    })
+    origin
+      ? callTaskWorkspaceOrigin<ApplyOutcome>(origin, "task_workspace_resolve_conflict", args, true)
+      : transport.call<ApplyOutcome>("task_workspace_resolve_conflict", args)
   )
   if (outcome.state === "applied" || outcome.state === "reverted") {
     await projectAdoptionOutcome(
       runId,
       resolution === "keepCurrent" ? "keepCurrent" : "apply",
-      databaseScope
+      databaseScope,
+      origin
     )
   }
   return outcome
@@ -1529,13 +1581,19 @@ export async function uploadTaskResource(
   relPath: string,
   file: Blob,
   allowSensitive = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  origin?: TaskWorkspaceOrigin
 ): Promise<string> {
+  const callUpload = <T>(command: string, args: Record<string, unknown>): Promise<T> =>
+    origin
+      ? callTaskWorkspaceOrigin<T>(origin, command, args, true)
+      : transport.call<T>(command, args)
+
   signal?.throwIfAborted()
   const bytes = new Uint8Array(await file.arrayBuffer())
   const expectedHash = await sha256Hex(bytes)
   signal?.throwIfAborted()
-  const handle = await transport.call<UploadHandle>("task_resource_upload_open", {
+  const handle = await callUpload<UploadHandle>("task_resource_upload_open", {
     runId,
     relPath,
     expectedSize: bytes.byteLength,
@@ -1564,7 +1622,7 @@ export async function uploadTaskResource(
       const chunk = bytes.subarray(offset, offset + chunkBytes)
       let nextOffset: number
       try {
-        nextOffset = await transport.call<number>("task_resource_upload_write_chunk", {
+        nextOffset = await callUpload<number>("task_resource_upload_write_chunk", {
           handleId: handle.handleId,
           offset,
           dataBase64: encodeBase64(chunk),
@@ -1587,13 +1645,13 @@ export async function uploadTaskResource(
       offset = nextOffset
     }
     signal?.throwIfAborted()
-    return await transport.call<string>("task_resource_upload_commit", {
+    return await callUpload<string>("task_resource_upload_commit", {
       handleId: handle.handleId,
     })
   } catch (error) {
-    await transport
-      .call("task_resource_upload_abort", { handleId: handle.handleId })
-      .catch(() => undefined)
+    await callUpload("task_resource_upload_abort", { handleId: handle.handleId }).catch(
+      () => undefined
+    )
     throw error
   }
 }

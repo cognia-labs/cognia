@@ -1,4 +1,5 @@
 const call = jest.fn()
+const callOrigin = jest.fn()
 const subscribe = jest.fn()
 const recordOutcome = jest.fn()
 let mockDatabaseName = "account-A"
@@ -38,6 +39,7 @@ jest.mock("@/lib/tauri", () => ({
 jest.mock("./origin", () => ({
   ...jest.requireActual("./origin"),
   captureTaskWorkspaceOrigin: jest.fn(() => ({ kind: "local" })),
+  callTaskWorkspaceOrigin: (...args: unknown[]) => callOrigin(...args),
   openTaskWorkspaceOrigin: jest.fn(async (origin) => ({
     origin,
     transport: { call: (...args: unknown[]) => call(...args) },
@@ -2623,5 +2625,147 @@ describe("isWorkspaceBusyRefusal", () => {
       true
     )
     expect(workspaceClient.isWorkspaceBusyRefusal(undefined)).toBe(false)
+  })
+})
+
+describe("explicit origin routing for workspace reads, pin, manifest export, and upload", () => {
+  const remoteOrigin = { kind: "remote" as const, hostId: "host-a", accountId: "acct-1" }
+  const hashBytes = async (bytes: Uint8Array) =>
+    Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+        )
+      )
+    )
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("")
+
+  beforeEach(() => {
+    call.mockReset()
+    callOrigin.mockReset()
+  })
+
+  it("routes getTaskWorkspace, pinTaskWorkspace, and exportTaskResourceManifest to the named origin", async () => {
+    const workspace = { taskId: "task-1", pinned: false }
+    const pinnedWorkspace = { taskId: "task-1", pinned: true }
+    const manifest = { schemaVersion: 1, events: [] }
+    callOrigin
+      .mockResolvedValueOnce(workspace)
+      .mockResolvedValueOnce(pinnedWorkspace)
+      .mockResolvedValueOnce(manifest)
+
+    await expect(workspaceClient.getTaskWorkspace("task-1", remoteOrigin)).resolves.toBe(workspace)
+    await expect(workspaceClient.pinTaskWorkspace("task-1", true, remoteOrigin)).resolves.toBe(
+      pinnedWorkspace
+    )
+    await expect(exportTaskResourceManifest("task-1", "run-1", remoteOrigin)).resolves.toBe(
+      manifest
+    )
+
+    expect(call).not.toHaveBeenCalled()
+    expect(callOrigin.mock.calls).toEqual([
+      [remoteOrigin, "task_workspace_get", { taskId: "task-1" }],
+      [remoteOrigin, "task_workspace_pin", { taskId: "task-1", pinned: true }, true],
+      [
+        remoteOrigin,
+        "task_workspace_export_resource_manifest",
+        { taskId: "task-1", runId: "run-1" },
+      ],
+    ])
+  })
+
+  it("routes upload open, chunks, and commit through the named origin with write semantics", async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const digest = await hashBytes(bytes)
+    callOrigin.mockImplementation(
+      async (_origin: unknown, command: string, args: { offset?: number; dataBase64?: string }) => {
+        if (command === "task_resource_upload_open") {
+          return { handleId: "upload-remote", path: "notes.txt", expectedSize: 3, chunkBytes: 2 }
+        }
+        if (command === "task_resource_upload_write_chunk") {
+          return (args.offset ?? 0) + atob(args.dataBase64 ?? "").length
+        }
+        if (command === "task_resource_upload_commit") return digest
+        return null
+      }
+    )
+
+    const file = { arrayBuffer: async () => bytes.buffer } as Blob
+    await expect(
+      uploadTaskResource("run-1", "notes.txt", file, false, undefined, remoteOrigin)
+    ).resolves.toBe(digest)
+
+    expect(call).not.toHaveBeenCalled()
+    expect(callOrigin.mock.calls).toEqual([
+      [
+        remoteOrigin,
+        "task_resource_upload_open",
+        {
+          runId: "run-1",
+          relPath: "notes.txt",
+          expectedSize: 3,
+          expectedHash: digest,
+          allowSensitive: false,
+        },
+        true,
+      ],
+      [
+        remoteOrigin,
+        "task_resource_upload_write_chunk",
+        {
+          handleId: "upload-remote",
+          offset: 0,
+          dataBase64: "AQI=",
+          chunkHash: await hashBytes(bytes.subarray(0, 2)),
+        },
+        true,
+      ],
+      [
+        remoteOrigin,
+        "task_resource_upload_write_chunk",
+        {
+          handleId: "upload-remote",
+          offset: 2,
+          dataBase64: "Aw==",
+          chunkHash: await hashBytes(bytes.subarray(2, 3)),
+        },
+        true,
+      ],
+      [remoteOrigin, "task_resource_upload_commit", { handleId: "upload-remote" }, true],
+    ])
+  })
+
+  it("routes upload abort through the named origin with write semantics when a chunk fails", async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    callOrigin.mockImplementation(async (_origin: unknown, command: string) => {
+      if (command === "task_resource_upload_open") {
+        return { handleId: "upload-remote", expectedSize: 3, chunkBytes: SMALL_CHUNK }
+      }
+      if (command === "task_resource_upload_write_chunk") {
+        throw new Error("chunk write failed")
+      }
+      return null
+    })
+
+    const file = { arrayBuffer: async () => bytes.buffer } as Blob
+    await expect(
+      uploadTaskResource("run-1", "notes.txt", file, false, undefined, remoteOrigin)
+    ).rejects.toThrow("chunk write failed")
+
+    expect(call).not.toHaveBeenCalled()
+    expect(callOrigin).toHaveBeenLastCalledWith(
+      remoteOrigin,
+      "task_resource_upload_abort",
+      { handleId: "upload-remote" },
+      true
+    )
+    expect(callOrigin).not.toHaveBeenCalledWith(
+      remoteOrigin,
+      "task_resource_upload_commit",
+      expect.anything(),
+      expect.anything()
+    )
   })
 })

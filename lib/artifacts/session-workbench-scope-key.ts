@@ -39,6 +39,21 @@ export const SESSION_TASKS_PANEL_ID = "plan"
  */
 export const SIDECHAT_PANEL_ID = "session-sidechat"
 
+/**
+ * The dock's file tabs (ADR-0267): each does one job. The Workspace tab is the
+ * disk and its editor, Conversation changes the ledger, Source Control git,
+ * Project the workspace's overview, and Pro IDE the embedded code-server. The
+ * Conversation files tab is the filespace module's
+ * (`CONVERSATION_FILES_PANEL_ID`). Declared here, beside the other panel ids
+ * stores and seams read, so the reveal store can name a tab without importing
+ * the panels.
+ */
+export const WORKSPACE_PANEL_ID = "workspace"
+export const CONVERSATION_CHANGES_PANEL_ID = "conversation-changes"
+export const SOURCE_CONTROL_PANEL_ID = "source-control"
+export const PROJECT_OVERVIEW_PANEL_ID = "project-overview"
+export const PRO_IDE_PANEL_ID = "pro-ide"
+
 export function sessionWorkbenchScopeKey(
   workbenchInstanceId: string,
   activeSessionId: string | null

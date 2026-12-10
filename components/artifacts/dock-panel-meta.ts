@@ -28,6 +28,7 @@ import {
   FileTextIcon,
   FolderKanbanIcon,
   GitBranchIcon,
+  GitCompareArrowsIcon,
   GlobeIcon,
   InfoIcon,
   LibraryIcon,
@@ -41,7 +42,13 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import { NEW_TAB_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-key"
+import {
+  CONVERSATION_CHANGES_PANEL_ID,
+  NEW_TAB_PANEL_ID,
+  PROJECT_OVERVIEW_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
+  WORKSPACE_PANEL_ID,
+} from "@/lib/artifacts/session-workbench-scope-key"
 import type { ContextPanelMode } from "@/types/context-workbench"
 
 /**
@@ -79,17 +86,25 @@ export const DOCK_SESSION_PANEL_META: Readonly<Record<string, DockPanelMeta>> = 
     icon: MonitorPlayIcon,
     preferredMode: "wide",
   },
-  "project-overview": {
+  [PROJECT_OVERVIEW_PANEL_ID]: {
     labelKey: "projectOverview.panelTitle",
     icon: FolderKanbanIcon,
     preferredMode: "wide",
   },
-  workspace: {
+  [WORKSPACE_PANEL_ID]: {
     labelKey: "artifacts.dock.workspaceMode",
     icon: SearchCodeIcon,
     preferredMode: "wide",
   },
-  "source-control": { labelKey: "contextWorkbench.sourceControlPanel.title", icon: GitBranchIcon },
+  [CONVERSATION_CHANGES_PANEL_ID]: {
+    labelKey: "artifacts.workspace.changes.title",
+    icon: GitCompareArrowsIcon,
+    preferredMode: "wide",
+  },
+  [SOURCE_CONTROL_PANEL_ID]: {
+    labelKey: "contextWorkbench.sourceControlPanel.title",
+    icon: GitBranchIcon,
+  },
   comments: { labelKey: "contextWorkbench.comments", icon: MessageSquareIcon },
   "run-context": { labelKey: "contextWorkbench.runContext.title", icon: ListChecksIcon },
   "session-sources": { labelKey: "contextWorkbench.sessionSources.title", icon: FileSearchIcon },

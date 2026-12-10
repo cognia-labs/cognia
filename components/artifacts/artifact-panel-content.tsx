@@ -38,17 +38,20 @@ import {
   type MonacoWorkbenchHandle,
 } from "@/lib/editor-workbench/monaco-workbench"
 
-const MonacoEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
-  ssr: false,
-  loading: () => (
-    <div className="h-full w-full p-4 space-y-2">
-      <Skeleton className="h-4 w-1/2" />
-      <Skeleton className="h-4 w-3/4" />
-      <Skeleton className="h-4 w-2/3" />
-      <Skeleton className="h-4 w-5/6" />
-    </div>
-  ),
-})
+const MonacoEditor = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoEditor()),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-full w-full p-4 space-y-2">
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-2/3" />
+        <Skeleton className="h-4 w-5/6" />
+      </div>
+    ),
+  }
+)
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ScrollArea } from "@/components/ui/scroll-area"

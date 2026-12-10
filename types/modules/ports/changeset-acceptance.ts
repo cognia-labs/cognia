@@ -1,0 +1,25 @@
+// The `changeset-acceptance` capability port (ADR-0264 §6; ADR-0250 §14):
+// verifies that a delivery acceptance decision bound to a changeset still
+// matches that changeset's current head (and published PR head, when any)
+// under the same execution root. The `scm` module provides it
+// (`lib/scm/ports/changeset-acceptance.ts`), so the kernel's plugin issues API
+// (`lib/plugin/api/issues-api.ts`) never imports `lib/scm/`.
+
+export interface ChangesetAcceptancePort {
+  /**
+   * True only when `changesetId` exists on the Host, belongs to `rootId`,
+   * still sits at `expectedRevision`, and (if published) its pull request also
+   * sits at `expectedRevision`.
+   */
+  matchesRevision(input: {
+    changesetId: string
+    rootId: string
+    expectedRevision: string
+  }): Promise<boolean>
+}
+
+declare module "@/lib/modules/ports" {
+  interface PortMap {
+    "changeset-acceptance": ChangesetAcceptancePort
+  }
+}

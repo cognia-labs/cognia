@@ -9,9 +9,14 @@ export {}
 const mockConfig = jest.fn()
 const mockInit = jest.fn()
 const mockIsTauri = jest.fn(() => false)
-
 jest.mock("@monaco-editor/react", () => ({
   __esModule: true,
+  default: function MockEditor() {
+    return null
+  },
+  DiffEditor: function MockDiffEditor() {
+    return null
+  },
   loader: {
     config: (...args: unknown[]) => mockConfig(...args),
     init: (...args: unknown[]) => mockInit(...args),
@@ -58,6 +63,12 @@ describe("configureMonacoLoader", () => {
     // Back to this file's loader mock for the tests that follow.
     jest.doMock("@monaco-editor/react", () => ({
       __esModule: true,
+      default: function MockEditor() {
+        return null
+      },
+      DiffEditor: function MockDiffEditor() {
+        return null
+      },
       loader: {
         config: (...args: unknown[]) => mockConfig(...args),
         init: (...args: unknown[]) => mockInit(...args),
@@ -243,5 +254,35 @@ describe("loadConfiguredMonaco", () => {
     expect(mockConfig.mock.invocationCallOrder[0]).toBeLessThan(
       mockInit.mock.invocationCallOrder[0]
     )
+  })
+
+  it("configures Monaco before returning Editor", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const [{ loadMonacoEditor }, monacoReact] = await Promise.all([
+      import("./monaco-loader"),
+      import("@monaco-editor/react"),
+    ])
+
+    const component = loadMonacoEditor()
+    expect(typeof component).toBe("function")
+    expect(component).toBe(monacoReact.default)
+    expect(component).not.toBe(monacoReact.DiffEditor)
+    expect(mockConfig).toHaveBeenCalledTimes(1)
+    expect(mockConfig).toHaveBeenCalledWith({ paths: { vs: "/monaco/vs" } })
+  })
+
+  it("configures Monaco before returning DiffEditor independently", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const [{ loadMonacoDiffEditor }, monacoReact] = await Promise.all([
+      import("./monaco-loader"),
+      import("@monaco-editor/react"),
+    ])
+
+    const component = loadMonacoDiffEditor()
+    expect(typeof component).toBe("function")
+    expect(component).toBe(monacoReact.DiffEditor)
+    expect(component).not.toBe(monacoReact.default)
+    expect(mockConfig).toHaveBeenCalledTimes(1)
+    expect(mockConfig).toHaveBeenCalledWith({ paths: { vs: "/monaco/vs" } })
   })
 })

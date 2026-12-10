@@ -4,7 +4,7 @@
  * useMonacoActiveTheme — shared Monaco theming for the Source Control editors
  * (DiffViewer, BlameView). Registers the `cognia-active` Monaco theme from the
  * live appearance palette so editors paint with the user's chosen colors
- * instead of stock VS Code, configures the offline Monaco loader, and re-syncs
+ * instead of stock VS Code, and re-syncs
  * whenever the palette or light/dark mode changes while an editor is mounted.
  *
  * Extracted from `diff-viewer.tsx` so the plain (non-diff) blame editor reuses
@@ -13,7 +13,6 @@
 
 import { useCallback, useEffect, useRef } from "react"
 import { useTheme } from "next-themes"
-import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
 import {
   COGNIA_ACTIVE_THEME_ID,
   syncCogniaActiveTheme,
@@ -42,11 +41,6 @@ export function useMonacoActiveTheme(): UseMonacoActiveThemeResult {
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
   const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
-
-  // Offline Monaco asset loader (predev copies assets; never import manually).
-  useEffect(() => {
-    configureMonacoLoader()
-  }, [])
 
   const applyActiveTheme = useCallback(
     (monaco: MonacoModule) => {

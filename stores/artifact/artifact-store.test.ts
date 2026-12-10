@@ -2914,9 +2914,15 @@ describe("account storage isolation", () => {
       for (const sessionId of ["foreground", "background"]) {
         useDockTabsStore.getState().rememberDock(sessionId, { open: true, dismissed: false })
         useDockTabsStore.getState().setReviewAttention(sessionId, true)
-        useDockTabsStore.getState().setReviewDestination(sessionId, {
+        useDockTabsStore.getState().setGitDestination(sessionId, {
           id: `review:${sessionId}`,
-          kind: "review",
+          kind: "git",
+          sessionId,
+          rootPath: "/private",
+        })
+        useDockTabsStore.getState().setChangesDestination(sessionId, {
+          id: `changes:${sessionId}`,
+          kind: "changes",
           sessionId,
           rootPath: "/private",
         })
@@ -2926,7 +2932,8 @@ describe("account storage isolation", () => {
 
       for (const entry of Object.values(useDockTabsStore.getState().bySession)) {
         expect(entry.reviewAttention).toBe(false)
-        expect(entry.reviewDestination).toBeNull()
+        expect(entry.gitDestination).toBeNull()
+        expect(entry.changesDestination).toBeNull()
         expect(entry.dock).toEqual({ open: true, dismissed: false })
       }
     }

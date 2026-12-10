@@ -111,7 +111,7 @@ export async function openEditInWorkbenchReview({
   // touched working-tree file. This path does not depend on the project Context
   // Workbench being mounted inside the already-narrow chat dock.
   return revealInSessionRoot(sessionId, absolutePath, isCurrent, (located) => {
-    useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+    useArtifactDockLayoutStore.getState().revealSourceControl({
       sessionId,
       rootPath: located.root,
       relPath: located.relPath,
@@ -141,7 +141,7 @@ export interface OpenWorkbenchFileArgs {
  * the user then has to go find by hand,
  * even though the right rail is already rooted at the same tree and the reveal
  * channel this uses was built for the terminal's path links. A diff is the
- * wrong surface for them: nothing changed, so `revealWorkspaceReview` would
+ * wrong surface for them: nothing changed, so `revealSourceControl` would
  * open an empty comparison.
  *
  * Returns false, with no side effect, under exactly the conditions the review

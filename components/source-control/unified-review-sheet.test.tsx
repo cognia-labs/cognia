@@ -308,6 +308,8 @@ const UNAVAILABLE_REASONS = [
   "missing-commit",
   "missing-refs",
   "missing-patch",
+  "missing-session",
+  "missing-root",
 ] as const
 const _reasons: Covers<UnavailableReviewRoot["reason"], typeof UNAVAILABLE_REASONS> = true
 

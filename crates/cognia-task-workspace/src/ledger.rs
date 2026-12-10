@@ -1,7 +1,7 @@
 use crate::{
     snapshot::detect_binary, store::WorkspaceStore, AppliedFile, ApplyOutcome, ChangeKind,
-    PatchConflict, PatchFile, PatchHunk, PatchSelection, PatchSet, PatchState, ResourceChange,
-    ResourceKind,
+    ContributionOrigin, PatchConflict, PatchFile, PatchHunk, PatchSelection, PatchSet, PatchState,
+    ResourceChange, ResourceKind, SessionNetFileKind,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,10 +13,10 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Clone)]
-struct EntryPayload {
-    bytes: Vec<u8>,
-    kind: ResourceKind,
-    mode: Option<u32>,
+pub(crate) struct EntryPayload {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) kind: ResourceKind,
+    pub(crate) mode: Option<u32>,
 }
 
 struct PlannedWrite {
@@ -793,7 +793,7 @@ fn build_hunks(
     Ok((hunks, false))
 }
 
-fn patch_line_counts(patch: &str) -> (u32, u32) {
+pub(crate) fn patch_line_counts(patch: &str) -> (u32, u32) {
     let mut additions = 0;
     let mut deletions = 0;
     let mut in_hunk = false;
@@ -976,6 +976,58 @@ pub(crate) fn file_diff_header_with_body(file: &PatchFile, has_body: bool) -> St
         ));
     }
     header
+}
+
+/// Render a canonical unified diff between a pre-conversation baseline entry
+/// and the current on-disk entry for ADR-0267 session net changes.
+pub(crate) fn net_unified_diff(
+    scratch_root: &Path,
+    rel_path: &str,
+    kind: SessionNetFileKind,
+    before: Option<&EntryPayload>,
+    after: Option<&EntryPayload>,
+) -> Result<String, String> {
+    let before_bytes = before.map(|entry| entry.bytes.as_slice());
+    let after_bytes = after.map(|entry| entry.bytes.as_slice());
+    let has_byte_diff = before_bytes.unwrap_or_default() != after_bytes.unwrap_or_default();
+    let diff = if has_byte_diff {
+        unified_diff(scratch_root, rel_path, before_bytes, after_bytes)?
+    } else {
+        String::new()
+    };
+    let body = diff
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let at = *offset;
+            *offset += line.len();
+            Some((at, line))
+        })
+        .find_map(|(at, line)| line.starts_with("@@ ").then_some(at));
+    let synthetic = PatchFile {
+        path: rel_path.to_string(),
+        old_path: None,
+        kind: match kind {
+            SessionNetFileKind::Created => ChangeKind::Created,
+            SessionNetFileKind::Modified => ChangeKind::Modified,
+            SessionNetFileKind::Deleted => ChangeKind::Deleted,
+        },
+        origin: ContributionOrigin::Unknown,
+        resource_kind: ResourceKind::File,
+        before_hash: None,
+        after_hash: None,
+        before_mode: before.and_then(|entry| entry.mode),
+        after_mode: after.and_then(|entry| entry.mode),
+        binary: false,
+        hunks: Vec::new(),
+    };
+    let mut view = file_diff_header_with_body(&synthetic, body.is_some());
+    if let Some(body) = body {
+        view.push_str(&diff[body..]);
+        if !view.ends_with('\n') {
+            view.push('\n');
+        }
+    }
+    Ok(view)
 }
 
 fn split_patch_hunks(patch: &str) -> Result<Vec<(String, String)>, String> {
@@ -1222,6 +1274,41 @@ fn read_entry(root: &Path, rel_path: &str) -> Result<Option<EntryPayload>, Strin
             kind: ResourceKind::Symlink,
             mode: file_mode(&target),
         }));
+    }
+    if !metadata.is_file() {
+        return Err(format!("task patch target is not a file: {rel_path}"));
+    }
+    Ok(Some(EntryPayload {
+        bytes: fs::read(&target).map_err(|error| format!("read {}: {error}", target.display()))?,
+        kind: ResourceKind::File,
+        mode: file_mode(&target),
+    }))
+}
+
+/// Read the current on-disk entry for ADR-0267 net-change comparison.
+/// Unlike `read_entry`, a path replaced on disk by a directory counts as
+/// absent (`None`) rather than aborting the whole session listing.
+pub(crate) fn read_entry_for_net(
+    root: &Path,
+    rel_path: &str,
+) -> Result<Option<EntryPayload>, String> {
+    let target = confined_target(root, rel_path)?;
+    let metadata = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("stat {}: {error}", target.display())),
+    };
+    if metadata.file_type().is_symlink() {
+        let link = fs::read_link(&target)
+            .map_err(|error| format!("read link {}: {error}", target.display()))?;
+        return Ok(Some(EntryPayload {
+            bytes: link.to_string_lossy().as_bytes().to_vec(),
+            kind: ResourceKind::Symlink,
+            mode: file_mode(&target),
+        }));
+    }
+    if metadata.is_dir() {
+        return Ok(None);
     }
     if !metadata.is_file() {
         return Err(format!("task patch target is not a file: {rel_path}"));

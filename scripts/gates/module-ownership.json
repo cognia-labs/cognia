@@ -142,6 +142,7 @@
         "lib/browser/extension-engine.ts",
         "lib/browser/local-content-client.ts",
         "lib/browser/open-url-request.ts",
+        "lib/browser/passwords.ts",
         "lib/browser/protocol.ts",
         "lib/browser/recording/replayer.ts",
         "lib/browser/remote-chromium-engine.ts",
@@ -160,6 +161,7 @@
       "api": [
         "lib/canvas/document-disposal.ts",
         "lib/canvas/monaco-diff-disposal.ts",
+        "lib/canvas/monaco-loader.ts",
         "stores/canvas/canvas-layout-store.ts",
         "stores/canvas/canvas-settings-store.ts"
       ]
@@ -429,6 +431,7 @@
     "file-viewer": {
       "class": "module",
       "api": [
+        "components/file-viewer/file-preview-surface.tsx",
         "lib/file-viewer/load-workspace-text.ts",
         "lib/file-viewer/open.ts",
         "lib/file-viewer/probe.ts",
@@ -468,6 +471,7 @@
         "hooks/git/use-git-actions.ts",
         "hooks/git/use-git-repo.ts",
         "hooks/git/use-monaco-active-theme.ts",
+        "hooks/git/use-session-turn-reviews.ts",
         "lib/git/ai-review.ts",
         "lib/git/commands.ts",
         "lib/git/conversation-scope.ts",
@@ -1001,7 +1005,10 @@
     },
     "task-workspace": {
       "class": "kernel",
-      "api": ["hooks/task-workspace/use-port-lease-resolve.ts"]
+      "api": [
+        "hooks/task-workspace/use-port-lease-resolve.ts",
+        "hooks/task-workspace/use-session-ledger-runs.ts"
+      ]
     },
     "tauri": {
       "class": "foundation"

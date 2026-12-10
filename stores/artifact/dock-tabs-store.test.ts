@@ -62,12 +62,19 @@ describe("conversation routing memory", () => {
 
   it("keeps review destinations and attention per conversation at runtime only (B10/DG06)", () => {
     const store = useDockTabsStore.getState()
-    store.setReviewDestination("a", {
+    store.setGitDestination("a", {
       id: "review-1",
-      kind: "review",
+      kind: "git",
       sessionId: "a",
       rootPath: "/a",
       scope: { scope: "commit", commitSha: "abc" },
+    })
+    store.setChangesDestination("a", {
+      id: "changes-1",
+      kind: "changes",
+      sessionId: "a",
+      rootPath: "/a",
+      source: { kind: "turn", runId: "run:a:1" },
     })
     store.setReviewAttention("a", true)
     store.queueBrowserRequest("a", { url: "https://a.example/", backend: "embedded" })
@@ -78,14 +85,21 @@ describe("conversation routing memory", () => {
       useDockTabsStore.getState()
     ) as { bySession: Record<string, Record<string, unknown>> }
     expect(persisted.bySession.a.pendingBrowserRequests).toBeUndefined()
-    expect(persisted.bySession.a.reviewDestination).toBeUndefined()
+    expect(persisted.bySession.a.gitDestination).toBeUndefined()
+    expect(persisted.bySession.a.changesDestination).toBeUndefined()
     expect(persisted.bySession.a.reviewAttention).toBeUndefined()
-    expect(useDockTabsStore.getState().bySession.a.reviewDestination?.scope).toEqual({
+    expect(useDockTabsStore.getState().bySession.a.gitDestination?.scope).toEqual({
       scope: "commit",
       commitSha: "abc",
     })
-    store.setReviewDestination("a", null)
-    expect(useDockTabsStore.getState().bySession.a.reviewDestination).toBeNull()
+    expect(useDockTabsStore.getState().bySession.a.changesDestination?.source).toEqual({
+      kind: "turn",
+      runId: "run:a:1",
+    })
+    store.setGitDestination("a", null)
+    store.setChangesDestination("a", null)
+    expect(useDockTabsStore.getState().bySession.a.gitDestination).toBeNull()
+    expect(useDockTabsStore.getState().bySession.a.changesDestination).toBeNull()
   })
 
   it.each([2])("discards review state persisted at version %s", async (version) => {
@@ -100,7 +114,8 @@ describe("conversation routing memory", () => {
               order: [P],
               lastUsedAt: Date.now(),
               reviewAttention: true,
-              reviewDestination: { id: "old", kind: "review", sessionId: "a", rootPath: "/old" },
+              gitDestination: { id: "old", kind: "git", sessionId: "a", rootPath: "/old" },
+              changesDestination: { id: "old-changes", kind: "changes", sessionId: "a" },
             },
           },
         },
@@ -109,7 +124,8 @@ describe("conversation routing memory", () => {
     await useDockTabsStore.persist.rehydrate()
     const entry = useDockTabsStore.getState().bySession.a
     expect(entry.order).toEqual([P])
-    expect(entry.reviewDestination).toBeUndefined()
+    expect(entry.gitDestination).toBeUndefined()
+    expect(entry.changesDestination).toBeUndefined()
     expect(entry.reviewAttention).toBeUndefined()
   })
 })

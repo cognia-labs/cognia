@@ -112,6 +112,7 @@ import {
   hasGitBridge,
   isSourceControlUiAvailable,
   runGitUserAction,
+  sourceControlHref,
 } from "./commands"
 import { EMPTY_REPO_STATE, EMPTY_STATUS } from "@/types/git"
 import { gitTargetFromPluginCache, gitTargetFromRemote } from "./target"
@@ -821,5 +822,12 @@ describe("a pinned Git call target", () => {
       ],
       ["git_read_blob_at_ref", { repoPath: "/r", gitRef: "h1", path: "a.bin" }],
     ])
+  })
+
+  it("builds /source-control deep links with root, selection, and changeset parameters", () => {
+    expect(sourceControlHref(null)).toBe("/source-control")
+    expect(sourceControlHref("/repo", { path: "src/a.ts", staged: true }, "cs-1")).toBe(
+      "/source-control?root=%2Frepo&path=src%2Fa.ts&staged=1&changeset=cs-1"
+    )
   })
 })

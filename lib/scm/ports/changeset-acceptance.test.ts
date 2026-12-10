@@ -1,0 +1,102 @@
+import type { AgentChangeset } from "../types"
+import { createChangesetAcceptancePort } from "./changeset-acceptance"
+
+function changeset(over: Partial<AgentChangeset> = {}): AgentChangeset {
+  return {
+    changesetId: "cs-1",
+    workspaceId: "ws-1",
+    ownerRef: "root-1",
+    targetRef: "refs/heads/main",
+    baseSha: "base-0",
+    headSha: "head-1",
+    title: "Fix",
+    state: "published",
+    files: [],
+    review: null,
+    checks: [],
+    requiredChecks: [],
+    approval: null,
+    pullRequest: {
+      forge: "github",
+      host: "github.com",
+      repository: "acme/repo",
+      number: 7,
+      url: "https://github.com/acme/repo/pull/7",
+      branch: "fix/1",
+      baseBranch: "main",
+      headSha: "head-1",
+      publishedAt: 1,
+      merge: null,
+    },
+    version: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  } as AgentChangeset
+}
+
+describe("createChangesetAcceptancePort", () => {
+  it("accepts a changeset owned by the root whose head and PR head match the approved revision", async () => {
+    const port = createChangesetAcceptancePort({
+      getChangeset: async () => changeset(),
+    })
+    await expect(
+      port.matchesRevision({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        expectedRevision: "head-1",
+      })
+    ).resolves.toBe(true)
+  })
+
+  it("refuses when the changeset head moved past the approved revision", async () => {
+    const port = createChangesetAcceptancePort({
+      getChangeset: async () => changeset({ headSha: "head-2" }),
+    })
+    await expect(
+      port.matchesRevision({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        expectedRevision: "head-1",
+      })
+    ).resolves.toBe(false)
+  })
+
+  it("refuses when the published PR head differs from the approved revision", async () => {
+    const port = createChangesetAcceptancePort({
+      getChangeset: async () =>
+        changeset({
+          pullRequest: { ...changeset().pullRequest!, headSha: "head-2" },
+        }),
+    })
+    await expect(
+      port.matchesRevision({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        expectedRevision: "head-1",
+      })
+    ).resolves.toBe(false)
+  })
+
+  it("refuses when the changeset is missing or owned by a different root", async () => {
+    const missing = createChangesetAcceptancePort({ getChangeset: async () => null })
+    await expect(
+      missing.matchesRevision({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        expectedRevision: "head-1",
+      })
+    ).resolves.toBe(false)
+
+    const foreign = createChangesetAcceptancePort({
+      getChangeset: async () => changeset({ ownerRef: "root-other" }),
+    })
+    await expect(
+      foreign.matchesRevision({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        expectedRevision: "head-1",
+      })
+    ).resolves.toBe(false)
+  })
+})

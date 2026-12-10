@@ -491,6 +491,43 @@ pub struct ApplyOutcome {
     pub conflicts: Vec<PatchConflict>,
 }
 
+/// Net file change kind across a conversation's applied runs (ADR-0267).
+/// `renamed` never appears: a net change is a create, a delete, or an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionNetFileKind {
+    Created,
+    Modified,
+    Deleted,
+}
+
+/// One path a conversation's applied runs changed, compared from before the
+/// earliest of those runs touched it to what is on disk now (ADR-0267).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct SessionNetFile {
+    pub workspace_root: String,
+    pub path: String,
+    pub kind: SessionNetFileKind,
+    pub binary: bool,
+    pub sensitive: bool,
+    pub run_ids: Vec<String>,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+/// A conversation's net change across every applied ledger run (ADR-0267).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct SessionNetChanges {
+    pub files: Vec<SessionNetFile>,
+    pub applied_run_ids: Vec<String>,
+    pub excluded_run_ids: Vec<String>,
+    pub unavailable_roots: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]

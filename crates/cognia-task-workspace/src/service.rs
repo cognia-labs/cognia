@@ -117,6 +117,7 @@ pub fn execution_root_from(raw: Option<&str>) -> Result<Option<PathBuf>, String>
 pub struct TaskWorkspaceService {
     pub(crate) store: Arc<Mutex<WorkspaceStore>>,
     pub(crate) registry: WorkspaceRegistry,
+    blob_dir: PathBuf,
     pub(crate) integration_dir: PathBuf,
     pub(crate) execution_dir: PathBuf,
     pub(crate) checkpoint_dir: PathBuf,
@@ -433,6 +434,7 @@ impl TaskWorkspaceService {
         let service = Self {
             store,
             registry,
+            blob_dir: service_dir.join("blobs"),
             integration_dir: config.data_dir.join("integration"),
             execution_dir,
             checkpoint_dir: service_dir.join("sandbox-checkpoints"),
@@ -5750,6 +5752,277 @@ impl TaskWorkspaceService {
         }
         Ok(diff)
     }
+
+    /// The conversation's net file changes across every applied ledger run
+    /// (ADR-0267): each path compared from before the earliest applied run
+    /// touched it to what is currently on disk.
+    pub fn session_net_changes(&self, session_id: &str) -> Result<crate::SessionNetChanges, String> {
+        let collected = self.collect_session_net_state(session_id)?;
+        let mut unavailable_roots = std::collections::BTreeSet::new();
+        let mut existing_roots = std::collections::HashSet::new();
+        for (root, _) in collected.touched.keys() {
+            if existing_roots.contains(root) || unavailable_roots.contains(root) {
+                continue;
+            }
+            if Path::new(root).is_dir() {
+                existing_roots.insert(root.clone());
+            } else {
+                unavailable_roots.insert(root.clone());
+            }
+        }
+
+        // Read current on-disk state without holding the SQLite lock, and skip
+        // paths whose content ended where it started.
+        let mut pending = Vec::new();
+        for ((root, path), touched) in collected.touched {
+            if unavailable_roots.contains(&root) {
+                continue;
+            }
+            let current = ledger::read_entry_for_net(Path::new(&root), &path)?;
+            if net_entry_matches_baseline(&touched, current.as_ref()) {
+                continue;
+            }
+            pending.push((root, path, touched, current));
+        }
+
+        // Load baseline blobs only for paths that actually changed.
+        let now = now_ms();
+        let baselines = {
+            let mut store = self.store.lock();
+            let mut loaded = Vec::with_capacity(pending.len());
+            for (_, _, touched, _) in &pending {
+                let before = load_net_baseline(&mut store, &self.blob_dir, touched, now)?;
+                loaded.push(before);
+            }
+            loaded
+        };
+
+        let scratch = self
+            .execution_dir
+            .parent()
+            .unwrap_or(&self.execution_dir)
+            .join("scratch");
+        let mut files = Vec::new();
+        for ((workspace_root, path, touched, current), baseline) in
+            pending.into_iter().zip(baselines)
+        {
+            let before = match baseline {
+                NetBaseline::Absent => None,
+                NetBaseline::Present(entry) => Some(entry),
+                // A path whose pre-conversation baseline blob was never stored
+                // (e.g. irreversible apply under ledger capacity limits) or was
+                // evicted cannot be diffed truthfully; omit it rather than
+                // fabricating a `Created` entry or aborting the session listing.
+                NetBaseline::MissingBlob(_) => continue,
+            };
+            let Some(computed) = compute_net_change(before, current) else {
+                continue;
+            };
+            let (additions, deletions) = if computed.binary {
+                (0, 0)
+            } else {
+                let diff = ledger::net_unified_diff(
+                    &scratch,
+                    &path,
+                    computed.kind,
+                    computed.before.as_ref(),
+                    computed.current.as_ref(),
+                )?;
+                ledger::patch_line_counts(&diff)
+            };
+            files.push(crate::SessionNetFile {
+                workspace_root,
+                path,
+                kind: computed.kind,
+                binary: computed.binary,
+                sensitive: touched.sensitive,
+                run_ids: touched.run_ids,
+                additions,
+                deletions,
+            });
+        }
+
+        Ok(crate::SessionNetChanges {
+            files,
+            applied_run_ids: collected.applied_run_ids,
+            excluded_run_ids: collected.excluded_run_ids,
+            unavailable_roots: unavailable_roots.into_iter().collect(),
+        })
+    }
+
+    /// Unified diff for one path in a conversation's net changes (ADR-0267).
+    /// Refuses paths not changed by the conversation's applied runs, and
+    /// refuses sensitive paths unless `allow_sensitive` is true.
+    pub fn read_session_net_diff(
+        &self,
+        session_id: &str,
+        workspace_root: &str,
+        path: &str,
+        allow_sensitive: bool,
+    ) -> Result<String, String> {
+        if is_sensitive_resource(path) && !allow_sensitive {
+            return Err(format!(
+                "sensitive resource requires explicit authorization: {path}"
+            ));
+        }
+        let collected = self.collect_session_net_state(session_id)?;
+        let matched_root = resolve_session_net_root(&collected.touched, workspace_root, path)
+            .ok_or_else(|| format!("resource is not part of session net changes: {path}"))?;
+        let touched = collected
+            .touched
+            .get(&(matched_root.clone(), path.to_string()))
+            .ok_or_else(|| format!("resource is not part of session net changes: {path}"))?;
+        if touched.sensitive && !allow_sensitive {
+            return Err(format!(
+                "sensitive resource requires explicit authorization: {path}"
+            ));
+        }
+        if !Path::new(&matched_root).is_dir() {
+            return Err(format!("workspace root is unavailable: {workspace_root}"));
+        }
+        let current = ledger::read_entry_for_net(Path::new(&matched_root), path)?;
+        if net_entry_matches_baseline(touched, current.as_ref()) {
+            return Err(format!(
+                "resource is not part of session net changes: {path}"
+            ));
+        }
+        let now = now_ms();
+        let before = {
+            let mut store = self.store.lock();
+            match load_net_baseline(&mut store, &self.blob_dir, touched, now)? {
+                NetBaseline::Absent => None,
+                NetBaseline::Present(entry) => Some(entry),
+                NetBaseline::MissingBlob(hash) => {
+                    return Err(format!(
+                        "baseline blob is unavailable for {path}: missing blob {hash}"
+                    ));
+                }
+            }
+        };
+        let computed = compute_net_change(before, current)
+            .ok_or_else(|| format!("resource is not part of session net changes: {path}"))?;
+        if computed.binary {
+            return Err(format!("resource does not have a textual diff: {path}"));
+        }
+        let scratch = self
+            .execution_dir
+            .parent()
+            .unwrap_or(&self.execution_dir)
+            .join("scratch");
+        ledger::net_unified_diff(
+            &scratch,
+            path,
+            computed.kind,
+            computed.before.as_ref(),
+            computed.current.as_ref(),
+        )
+    }
+
+    fn collect_session_net_state(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionNetCollected, String> {
+        let store = self.store.lock();
+        let tasks = store
+            .list_tasks()?
+            .into_iter()
+            .filter(|task| task.session_id == session_id)
+            .collect::<Vec<_>>();
+        let mut runs = Vec::new();
+        for task in tasks {
+            for run in store.list_runs(&task.task_id)? {
+                runs.push((task.clone(), run));
+            }
+        }
+        runs.sort_by(|left, right| {
+            left.1
+                .created_at
+                .cmp(&right.1.created_at)
+                .then_with(|| left.1.run_id.cmp(&right.1.run_id))
+        });
+
+        let mut applied_run_ids = Vec::new();
+        let mut excluded_run_ids = Vec::new();
+        let mut touched: BTreeMap<(String, String), NetTouchedPath> = BTreeMap::new();
+        let mut sensitive_by_root: HashMap<String, std::collections::HashSet<String>> =
+            HashMap::new();
+
+        for (task, run) in runs {
+            let patch = store.get_patch_set(&run.run_id)?;
+            let Some(patch) = patch.filter(patch_is_applied) else {
+                excluded_run_ids.push(run.run_id);
+                continue;
+            };
+            applied_run_ids.push(run.run_id.clone());
+
+            let sensitive_paths = sensitive_by_root
+                .entry(task.workspace_root.clone())
+                .or_default();
+            for file in &patch.files {
+                if file.kind == ChangeKind::Renamed
+                    && file.old_path.as_deref().is_some_and(|old| {
+                        is_sensitive_resource(old) || sensitive_paths.contains(old)
+                    })
+                {
+                    sensitive_paths.insert(file.path.clone());
+                }
+            }
+
+            let is_isolated = run.isolation_kind != IsolationKind::Observed;
+            for entry in effective_applied_files(&patch) {
+                let entry_sensitive = is_sensitive_resource(&entry.path)
+                    || sensitive_paths.contains(&entry.path);
+                let key = (task.workspace_root.clone(), entry.path);
+                match touched.get_mut(&key) {
+                    Some(existing) => {
+                        if !existing.run_ids.iter().any(|id| id == &run.run_id) {
+                            existing.run_ids.push(run.run_id.clone());
+                        }
+                        existing.sensitive |= entry_sensitive;
+                        // If two isolated runs on the same task were applied
+                        // out of creation order, the one with the smaller
+                        // applied_revision wrote to disk first and holds the
+                        // true pre-conversation baseline.
+                        let earlier_isolated_apply = existing.baseline_task_id == task.task_id
+                            && existing.baseline_isolated
+                            && is_isolated
+                            && existing
+                                .baseline_applied_revision
+                                .zip(patch.applied_revision)
+                                .is_some_and(|(prev, cur)| cur < prev);
+                        if earlier_isolated_apply {
+                            existing.before_hash = entry.before_hash;
+                            existing.before_kind = entry.before_kind;
+                            existing.before_mode = entry.before_mode;
+                            existing.baseline_applied_revision = patch.applied_revision;
+                        }
+                    }
+                    None => {
+                        touched.insert(
+                            key,
+                            NetTouchedPath {
+                                before_hash: entry.before_hash,
+                                before_kind: entry.before_kind,
+                                before_mode: entry.before_mode,
+                                baseline_task_id: task.task_id.clone(),
+                                baseline_isolated: is_isolated,
+                                baseline_applied_revision: patch.applied_revision,
+                                run_ids: vec![run.run_id.clone()],
+                                sensitive: entry_sensitive,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(SessionNetCollected {
+            applied_run_ids,
+            excluded_run_ids,
+            touched,
+        })
+    }
+
     pub fn apply_patch_set(
         &self,
         run_id: &str,
@@ -8874,6 +9147,246 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+struct SessionNetCollected {
+    applied_run_ids: Vec<String>,
+    excluded_run_ids: Vec<String>,
+    touched: BTreeMap<(String, String), NetTouchedPath>,
+}
+
+struct NetTouchedPath {
+    before_hash: Option<String>,
+    before_kind: Option<ResourceKind>,
+    before_mode: Option<u32>,
+    baseline_task_id: String,
+    baseline_isolated: bool,
+    baseline_applied_revision: Option<u64>,
+    run_ids: Vec<String>,
+    sensitive: bool,
+}
+
+struct EffectiveAppliedEntry {
+    path: String,
+    before_hash: Option<String>,
+    before_kind: Option<ResourceKind>,
+    before_mode: Option<u32>,
+}
+
+struct ComputedNetChange {
+    kind: crate::SessionNetFileKind,
+    binary: bool,
+    before: Option<ledger::EntryPayload>,
+    current: Option<ledger::EntryPayload>,
+}
+
+fn patch_is_applied(patch: &crate::PatchSet) -> bool {
+    match patch.state {
+        crate::PatchState::Applied => true,
+        // An apply that conflicted wrote nothing; an undo that conflicted left
+        // what it was undoing on disk (matches `resource_index::PatchOutcome`).
+        crate::PatchState::Conflict => !patch.applied_files.is_empty(),
+        crate::PatchState::Ready | crate::PatchState::Reverted => false,
+    }
+}
+
+fn effective_applied_files(patch: &crate::PatchSet) -> Vec<EffectiveAppliedEntry> {
+    if !patch.applied_files.is_empty() {
+        return patch
+            .applied_files
+            .iter()
+            .map(|file| EffectiveAppliedEntry {
+                path: file.path.clone(),
+                before_hash: file.before_apply_hash.clone(),
+                before_kind: file.before_kind,
+                before_mode: file.before_mode,
+            })
+            .collect();
+    }
+    if patch.files.is_empty() {
+        return Vec::new();
+    }
+    let selected: Option<std::collections::HashSet<&str>> =
+        if patch.applied_selection_known && !patch.applied_selection.is_empty() {
+            Some(
+                patch
+                    .applied_selection
+                    .iter()
+                    .map(|item| item.path.as_str())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+    let mut entries = Vec::new();
+    for file in &patch.files {
+        if selected
+            .as_ref()
+            .is_some_and(|paths| !paths.contains(file.path.as_str()))
+        {
+            continue;
+        }
+        if file.kind == ChangeKind::Renamed {
+            if let Some(old_path) = &file.old_path {
+                entries.push(EffectiveAppliedEntry {
+                    path: old_path.clone(),
+                    before_hash: file.before_hash.clone(),
+                    before_kind: Some(file.resource_kind),
+                    before_mode: file.before_mode,
+                });
+            }
+            entries.push(EffectiveAppliedEntry {
+                path: file.path.clone(),
+                before_hash: None,
+                before_kind: None,
+                before_mode: None,
+            });
+        } else {
+            entries.push(EffectiveAppliedEntry {
+                path: file.path.clone(),
+                before_hash: file.before_hash.clone(),
+                before_kind: file.before_hash.as_ref().map(|_| file.resource_kind),
+                before_mode: file.before_mode,
+            });
+        }
+    }
+    entries
+}
+
+fn resolve_session_net_root(
+    touched: &BTreeMap<(String, String), NetTouchedPath>,
+    workspace_root: &str,
+    path: &str,
+) -> Option<String> {
+    if touched.contains_key(&(workspace_root.to_string(), path.to_string())) {
+        return Some(workspace_root.to_string());
+    }
+    let target_canonical = Path::new(workspace_root).canonicalize().ok()?;
+    for (root, touched_path) in touched.keys() {
+        if touched_path != path {
+            continue;
+        }
+        if Path::new(root)
+            .canonicalize()
+            .ok()
+            .is_some_and(|candidate| candidate == target_canonical)
+        {
+            return Some(root.clone());
+        }
+    }
+    None
+}
+
+fn net_entry_matches_baseline(
+    touched: &NetTouchedPath,
+    current: Option<&ledger::EntryPayload>,
+) -> bool {
+    use sha2::{Digest, Sha256};
+    match (&touched.before_hash, current) {
+        (None, None) => true,
+        (Some(before_hash), Some(current)) => {
+            let before_kind = touched.before_kind.unwrap_or(ResourceKind::File);
+            if before_kind != current.kind {
+                return false;
+            }
+            let current_hash = hex::encode(Sha256::digest(&current.bytes));
+            before_hash == &current_hash
+        }
+        _ => false,
+    }
+}
+
+enum NetBaseline {
+    /// The path did not exist before the conversation's earliest applied run touched it.
+    Absent,
+    /// The pre-conversation entry was loaded from the blob store.
+    Present(ledger::EntryPayload),
+    /// The path existed before the conversation, but its baseline blob is no
+    /// longer available (for example after an irreversible apply under ledger
+    /// capacity limits or blob eviction / missing blob file on disk).
+    MissingBlob(String),
+}
+
+fn is_missing_blob_error(
+    store: &WorkspaceStore,
+    blob_dir: &Path,
+    hash: &str,
+    error: &str,
+) -> Result<bool, String> {
+    if error == format!("missing blob {hash}") {
+        return Ok(true);
+    }
+    if error.starts_with(&format!("read blob {hash}: ")) {
+        let rel_path: Option<String> = rusqlite::OptionalExtension::optional(
+            store.connection.query_row(
+                "SELECT rel_path FROM task_blobs WHERE hash=?1",
+                [hash],
+                |row| row.get(0),
+            ),
+        )
+        .map_err(|query_err| format!("query blob {hash}: {query_err}"))?;
+        let Some(rel_path) = rel_path else {
+            return Ok(true);
+        };
+        return Ok(matches!(
+            fs::metadata(blob_dir.join(rel_path)),
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+    Ok(false)
+}
+
+fn load_net_baseline(
+    store: &mut WorkspaceStore,
+    blob_dir: &Path,
+    touched: &NetTouchedPath,
+    now: i64,
+) -> Result<NetBaseline, String> {
+    let Some(hash) = touched.before_hash.as_deref() else {
+        return Ok(NetBaseline::Absent);
+    };
+    match store.get_blob(hash, now) {
+        Ok(bytes) => Ok(NetBaseline::Present(ledger::EntryPayload {
+            bytes,
+            kind: touched.before_kind.unwrap_or(ResourceKind::File),
+            mode: touched.before_mode,
+        })),
+        Err(error) => {
+            if is_missing_blob_error(store, blob_dir, hash, &error)? {
+                Ok(NetBaseline::MissingBlob(hash.to_string()))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn compute_net_change(
+    before: Option<ledger::EntryPayload>,
+    current: Option<ledger::EntryPayload>,
+) -> Option<ComputedNetChange> {
+    let kind = match (&before, &current) {
+        (None, None) => return None,
+        (Some(before), Some(current))
+            if before.kind == current.kind && before.bytes == current.bytes =>
+        {
+            return None
+        }
+        (None, Some(_)) => crate::SessionNetFileKind::Created,
+        (Some(_), None) => crate::SessionNetFileKind::Deleted,
+        (Some(_), Some(_)) => crate::SessionNetFileKind::Modified,
+    };
+    let binary = before.as_ref().is_some_and(|entry| {
+        entry.kind == ResourceKind::Symlink || crate::snapshot::detect_binary(&entry.bytes)
+    }) || current.as_ref().is_some_and(|entry| {
+        entry.kind == ResourceKind::Symlink || crate::snapshot::detect_binary(&entry.bytes)
+    });
+    Some(ComputedNetChange {
+        kind,
+        binary,
+        before,
+        current,
+    })
 }
 
 #[cfg(test)]
@@ -19310,5 +19823,783 @@ mod tests {
             })
             .unwrap();
         assert!(!outcome.cancelled);
+    }
+
+    fn session_net_input(
+        workspace: &Path,
+        session_id: &str,
+        task_id: &str,
+        run_id: &str,
+        observe_in_place: bool,
+    ) -> BeginTaskRun {
+        BeginTaskRun {
+            task_id: task_id.into(),
+            session_id: session_id.into(),
+            run_id: run_id.into(),
+            parent_run_id: None,
+            agent_id: "agent-1".into(),
+            agent_kind: "builtin".into(),
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            observe_in_place,
+            base: WorkspaceBaseSpec::default(),
+            workspace_key: None,
+            execution_run_id: None,
+            trace_id: None,
+            turn_id: None,
+            attempt_id: None,
+            provider_attempt_id: None,
+            surface: None,
+            tracking_policy: ResourceTrackingPolicy::default(),
+        }
+    }
+
+    #[test]
+    fn session_net_changes_tracks_created_modified_deleted_and_multi_run_order() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical = workspace.path().canonicalize().unwrap();
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        fs::write(workspace.path().join("keep.txt"), "line1
+line2
+").unwrap();
+        fs::write(workspace.path().join("remove.txt"), "bye1
+bye2
+").unwrap();
+        fs::write(workspace.path().join("untouched.txt"), "stay
+").unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Run 1 (observed): modifies keep.txt and creates added.txt.
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-net-1",
+                "task-net-1",
+                "run-01",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("keep.txt"), "line1
+line2-v1
+").unwrap();
+        fs::write(workspace.path().join("added.txt"), "a1
+a2
+").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        // Run 2 (isolated, then applied): modifies keep.txt again, deletes remove.txt.
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-net-1",
+                "task-net-1",
+                "run-02",
+                false,
+            ))
+            .unwrap();
+        fs::write(
+            Path::new(&r2.execution_root).join("keep.txt"),
+            "line1
+line2-v2
+line3
+",
+        )
+        .unwrap();
+        fs::remove_file(Path::new(&r2.execution_root).join("remove.txt")).unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+        service.apply_patch_set(&r2.run_id, &[]).unwrap();
+
+        let net = service.session_net_changes("sess-net-1").unwrap();
+        assert_eq!(net.applied_run_ids, vec!["run-01", "run-02"]);
+        assert!(net.excluded_run_ids.is_empty());
+        assert!(net.unavailable_roots.is_empty());
+        assert_eq!(net.files.len(), 3);
+
+        assert_eq!(net.files[0].workspace_root, canonical_str);
+        assert_eq!(net.files[0].path, "added.txt");
+        assert_eq!(net.files[0].kind, crate::SessionNetFileKind::Created);
+        assert!(!net.files[0].binary);
+        assert!(!net.files[0].sensitive);
+        assert_eq!(net.files[0].run_ids, vec!["run-01"]);
+        assert_eq!(net.files[0].additions, 2);
+        assert_eq!(net.files[0].deletions, 0);
+
+        assert_eq!(net.files[1].path, "keep.txt");
+        assert_eq!(net.files[1].kind, crate::SessionNetFileKind::Modified);
+        assert_eq!(net.files[1].run_ids, vec!["run-01", "run-02"]);
+        assert_eq!(net.files[1].additions, 2);
+        assert_eq!(net.files[1].deletions, 1);
+
+        assert_eq!(net.files[2].path, "remove.txt");
+        assert_eq!(net.files[2].kind, crate::SessionNetFileKind::Deleted);
+        assert_eq!(net.files[2].run_ids, vec!["run-02"]);
+        assert_eq!(net.files[2].additions, 0);
+        assert_eq!(net.files[2].deletions, 2);
+
+        // Unified diff for keep.txt compares against pre-run-01 baseline (`line2`), not run-02's (`line2-v1`).
+        let keep_diff = service
+            .read_session_net_diff("sess-net-1", &canonical_str, "keep.txt", false)
+            .unwrap();
+        assert!(keep_diff.contains("--- a/keep.txt"));
+        assert!(keep_diff.contains("+++ b/keep.txt"));
+        assert!(keep_diff.contains("-line2"));
+        assert!(keep_diff.contains("+line2-v2"));
+        assert!(keep_diff.contains("+line3"));
+        assert!(!keep_diff.contains("line2-v1"));
+
+        let added_diff = service
+            .read_session_net_diff("sess-net-1", &canonical_str, "added.txt", false)
+            .unwrap();
+        assert!(added_diff.contains("new file mode"));
+        assert!(added_diff.contains("--- /dev/null"));
+        assert!(added_diff.contains("+++ b/added.txt"));
+        assert!(added_diff.contains("+a1"));
+
+        let deleted_diff = service
+            .read_session_net_diff("sess-net-1", &canonical_str, "remove.txt", false)
+            .unwrap();
+        assert!(deleted_diff.contains("deleted file mode"));
+        assert!(deleted_diff.contains("--- a/remove.txt"));
+        assert!(deleted_diff.contains("+++ /dev/null"));
+        assert!(deleted_diff.contains("-bye1"));
+
+        // Untouched file is refused.
+        let err = service
+            .read_session_net_diff("sess-net-1", &canonical_str, "untouched.txt", false)
+            .unwrap_err();
+        assert!(err.contains("not part of session net changes"), "{err}");
+    }
+
+    #[test]
+    fn session_net_changes_omits_noop_roundtrips_and_excludes_undone_or_ready_runs() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        fs::write(workspace.path().join("revert_back.txt"), "original
+").unwrap();
+        fs::write(workspace.path().join("for_undo.txt"), "steady
+").unwrap();
+        fs::write(workspace.path().join("for_ready.txt"), "still
+").unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Run 1: creates temp.txt and edits revert_back.txt.
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-noop",
+                "task-noop",
+                "run-a",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("temp.txt"), "transient
+").unwrap();
+        fs::write(workspace.path().join("revert_back.txt"), "changed
+").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        // Run 2: deletes temp.txt and edits revert_back.txt back to original.
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-noop",
+                "task-noop",
+                "run-b",
+                true,
+            ))
+            .unwrap();
+        fs::remove_file(workspace.path().join("temp.txt")).unwrap();
+        fs::write(workspace.path().join("revert_back.txt"), "original
+").unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        // Run 3: applied then undone -> excluded.
+        let r3 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-noop",
+                "task-noop",
+                "run-c",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("for_undo.txt"), "undone edit
+").unwrap();
+        service.settle_run(&r3.run_id).unwrap();
+        service.undo_patch_set(&r3.run_id).unwrap();
+
+        // Run 4: isolated, settled (Ready), never applied -> excluded.
+        let r4 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-noop",
+                "task-noop",
+                "run-d",
+                false,
+            ))
+            .unwrap();
+        fs::write(
+            Path::new(&r4.execution_root).join("for_ready.txt"),
+            "unapplied
+",
+        )
+        .unwrap();
+        service.settle_run(&r4.run_id).unwrap();
+
+        let net = service.session_net_changes("sess-noop").unwrap();
+        assert_eq!(net.applied_run_ids, vec!["run-a", "run-b"]);
+        assert_eq!(net.excluded_run_ids, vec!["run-c", "run-d"]);
+        assert!(net.files.is_empty(), "expected no net files, got {:?}", net.files);
+
+        // Refuses omitted no-op paths and excluded-run paths.
+        for path in ["temp.txt", "revert_back.txt", "for_undo.txt", "for_ready.txt"] {
+            let err = service
+                .read_session_net_diff("sess-noop", &canonical_str, path, false)
+                .unwrap_err();
+            assert!(
+                err.contains("not part of session net changes"),
+                "expected refusal for {path}, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_net_changes_decomposes_renames_and_gates_sensitive_and_binary_paths() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        fs::write(workspace.path().join("old_name.txt"), "alpha
+beta
+").unwrap();
+        fs::write(workspace.path().join(".env"), "SECRET=old
+").unwrap();
+        fs::write(workspace.path().join("img.bin"), [0x00, 0x01, 0x02]).unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Run 1: edits old_name.txt, creates ephemeral.txt, edits .env and img.bin.
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-ren",
+                "task-ren",
+                "run-1",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("old_name.txt"), "alpha
+gamma
+").unwrap();
+        fs::write(workspace.path().join("ephemeral.txt"), "move me
+").unwrap();
+        fs::write(workspace.path().join(".env"), "SECRET=new
+").unwrap();
+        fs::write(workspace.path().join("img.bin"), [0x00, 0xff, 0x02, 0x03]).unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        // Run 2: renames old_name.txt -> new_name.txt and ephemeral.txt -> final_name.txt.
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-ren",
+                "task-ren",
+                "run-2",
+                true,
+            ))
+            .unwrap();
+        fs::rename(
+            workspace.path().join("old_name.txt"),
+            workspace.path().join("new_name.txt"),
+        )
+        .unwrap();
+        fs::rename(
+            workspace.path().join("ephemeral.txt"),
+            workspace.path().join("final_name.txt"),
+        )
+        .unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        let net = service.session_net_changes("sess-ren").unwrap();
+        let by_path: HashMap<&str, &crate::SessionNetFile> = net
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f))
+            .collect();
+
+        // ephemeral.txt never existed before run-1 and is gone now -> omitted.
+        assert!(!by_path.contains_key("ephemeral.txt"));
+        assert_eq!(by_path["final_name.txt"].kind, crate::SessionNetFileKind::Created);
+        assert_eq!(by_path["final_name.txt"].run_ids, vec!["run-2"]);
+
+        // old_name.txt existed before run-1 and is gone now -> Deleted with pre-run-1 baseline.
+        assert_eq!(by_path["old_name.txt"].kind, crate::SessionNetFileKind::Deleted);
+        assert_eq!(by_path["old_name.txt"].run_ids, vec!["run-1", "run-2"]);
+        let old_diff = service
+            .read_session_net_diff("sess-ren", &canonical_str, "old_name.txt", false)
+            .unwrap();
+        assert!(old_diff.contains("-beta"), "must diff from pre-run-1 baseline: {old_diff}");
+        assert!(!old_diff.contains("-gamma"));
+
+        // new_name.txt did not exist before -> Created.
+        assert_eq!(by_path["new_name.txt"].kind, crate::SessionNetFileKind::Created);
+        assert_eq!(by_path["new_name.txt"].run_ids, vec!["run-2"]);
+
+        // .env is sensitive: listed with sensitive=true, diff refused without allow_sensitive.
+        assert!(by_path[".env"].sensitive);
+        let sens_err = service
+            .read_session_net_diff("sess-ren", &canonical_str, ".env", false)
+            .unwrap_err();
+        assert!(sens_err.contains("sensitive resource"), "{sens_err}");
+        let sens_diff = service
+            .read_session_net_diff("sess-ren", &canonical_str, ".env", true)
+            .unwrap();
+        assert!(sens_diff.contains("+SECRET=new"));
+
+        // Binary file has binary=true, 0/0 counts, and diff is refused.
+        assert!(by_path["img.bin"].binary);
+        assert_eq!(by_path["img.bin"].additions, 0);
+        assert_eq!(by_path["img.bin"].deletions, 0);
+        let bin_err = service
+            .read_session_net_diff("sess-ren", &canonical_str, "img.bin", false)
+            .unwrap_err();
+        assert!(bin_err.contains("does not have a textual diff"), "{bin_err}");
+    }
+
+    #[test]
+    fn session_net_changes_reports_unavailable_root_while_preserving_other_roots() {
+        let data = TempDir::new().unwrap();
+        let gone_root = TempDir::new().unwrap();
+        let live_root = TempDir::new().unwrap();
+        let gone_canonical = gone_root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let live_canonical = live_root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        let r1 = service
+            .begin_run(session_net_input(
+                gone_root.path(),
+                "sess-roots",
+                "task-gone",
+                "run-gone",
+                true,
+            ))
+            .unwrap();
+        fs::write(gone_root.path().join("vanished.txt"), "gone
+").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        let r2 = service
+            .begin_run(session_net_input(
+                live_root.path(),
+                "sess-roots",
+                "task-live",
+                "run-live",
+                true,
+            ))
+            .unwrap();
+        fs::write(live_root.path().join("present.txt"), "here
+").unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        // Remove gone_root from disk after apply.
+        drop(gone_root);
+
+        let net = service.session_net_changes("sess-roots").unwrap();
+        assert_eq!(net.applied_run_ids, vec!["run-gone", "run-live"]);
+        assert_eq!(net.unavailable_roots, vec![gone_canonical.clone()]);
+        assert_eq!(net.files.len(), 1);
+        assert_eq!(net.files[0].workspace_root, live_canonical);
+        assert_eq!(net.files[0].path, "present.txt");
+
+        let gone_err = service
+            .read_session_net_diff("sess-roots", &gone_canonical, "vanished.txt", false)
+            .unwrap_err();
+        assert!(gone_err.contains("unavailable"), "{gone_err}");
+
+        let live_diff = service
+            .read_session_net_diff("sess-roots", &live_canonical, "present.txt", false)
+            .unwrap();
+        assert!(live_diff.contains("+here"));
+    }
+
+    #[test]
+    fn session_net_changes_respects_partial_selection_sensitive_rename_and_session_isolation() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        fs::write(workspace.path().join(".env"), "TOKEN=abc
+").unwrap();
+        fs::write(workspace.path().join("pick.txt"), "before
+").unwrap();
+        fs::write(workspace.path().join("skip.txt"), "before
+").unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Isolated run in session A edits pick.txt and skip.txt, but only pick.txt is applied.
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-a",
+                "task-a1",
+                "run-a1",
+                false,
+            ))
+            .unwrap();
+        fs::write(Path::new(&r1.execution_root).join("pick.txt"), "picked
+").unwrap();
+        fs::write(Path::new(&r1.execution_root).join("skip.txt"), "skipped
+").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+        service
+            .apply_patch_set(
+                &r1.run_id,
+                &[crate::PatchSelection {
+                    path: "pick.txt".into(),
+                    hunk_ids: Vec::new(),
+                }],
+            )
+            .unwrap();
+
+        // Observed run in session A renames .env -> leaked.txt (sensitive must propagate).
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-a",
+                "task-a2",
+                "run-a2",
+                true,
+            ))
+            .unwrap();
+        fs::rename(
+            workspace.path().join(".env"),
+            workspace.path().join("leaked.txt"),
+        )
+        .unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        // Observed run in session B touches other.txt — must not appear in session A.
+        let rb = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-b",
+                "task-b1",
+                "run-b1",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("other.txt"), "from-b
+").unwrap();
+        service.settle_run(&rb.run_id).unwrap();
+
+        let net_a = service.session_net_changes("sess-a").unwrap();
+        assert_eq!(net_a.applied_run_ids, vec!["run-a1", "run-a2"]);
+        assert!(net_a.excluded_run_ids.is_empty());
+        let paths_a: Vec<&str> = net_a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths_a, vec![".env", "leaked.txt", "pick.txt"]);
+
+        let leaked = net_a.files.iter().find(|f| f.path == "leaked.txt").unwrap();
+        assert!(leaked.sensitive, "rename from .env must stay sensitive");
+        let err = service
+            .read_session_net_diff("sess-a", &canonical_str, "leaked.txt", false)
+            .unwrap_err();
+        assert!(err.contains("sensitive resource"), "{err}");
+        let allowed = service
+            .read_session_net_diff("sess-a", &canonical_str, "leaked.txt", true)
+            .unwrap();
+        assert!(allowed.contains("+TOKEN=abc"));
+
+        let skip_err = service
+            .read_session_net_diff("sess-a", &canonical_str, "skip.txt", false)
+            .unwrap_err();
+        assert!(skip_err.contains("not part of session net changes"), "{skip_err}");
+        let other_err = service
+            .read_session_net_diff("sess-a", &canonical_str, "other.txt", false)
+            .unwrap_err();
+        assert!(other_err.contains("not part of session net changes"), "{other_err}");
+    }
+
+    #[test]
+    fn session_net_changes_omits_missing_baseline_after_irreversible_apply_and_keeps_valid_files() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let initial_irrev = (1..=12)
+            .map(|n| format!("line-{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(workspace.path().join("good.txt"), "good-v0\n").unwrap();
+        fs::write(workspace.path().join("irrev.txt"), &initial_irrev).unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Run 1 (normal observed): modifies good.txt with its baseline blob retained.
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-irrev",
+                "task-irrev",
+                "run-good",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("good.txt"), "good-v1\n").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        // Run 2 (isolated): modifies line-01 of irrev.txt and creates created_in_irrev.txt.
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-irrev",
+                "task-irrev",
+                "run-irrev",
+                false,
+            ))
+            .unwrap();
+        let agent_irrev = initial_irrev.replacen("line-01", "line-01-agent", 1);
+        fs::write(Path::new(&r2.execution_root).join("irrev.txt"), &agent_irrev).unwrap();
+        fs::write(
+            Path::new(&r2.execution_root).join("created_in_irrev.txt"),
+            "brand-new\n",
+        )
+        .unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        // User edits a non-conflicting line on disk before apply so `plan.before`
+        // holds new bytes not yet in `task_blobs`.
+        let user_irrev = initial_irrev.replacen("line-12", "line-12-user-edit", 1);
+        fs::write(workspace.path().join("irrev.txt"), &user_irrev).unwrap();
+        drop(service);
+
+        // Reopen with a 1-byte blob cap so applying run-irrev hits capacity when
+        // persisting `plan.before`, forcing an irreversible apply.
+        let mut tight = ServiceConfig::new(data.path().into());
+        tight.max_blob_bytes = 1;
+        let service = TaskWorkspaceService::open(tight).unwrap();
+
+        let blocked = service
+            .apply_patch_set_with_options("run-irrev", &[], false)
+            .unwrap_err();
+        assert!(
+            blocked.starts_with("task workspace ledger capacity exceeded:"),
+            "{blocked}"
+        );
+
+        let outcome = service
+            .apply_patch_set_with_options("run-irrev", &[], true)
+            .unwrap();
+        assert_eq!(outcome.state, crate::PatchState::Applied);
+
+        let patch = service.get_patch_set("run-irrev").unwrap().unwrap();
+        assert!(!patch.reversible);
+        assert_eq!(
+            patch.irreversible_reason,
+            Some(crate::IrreversibleReason::Capacity)
+        );
+        let irrev_entry = patch
+            .applied_files
+            .iter()
+            .find(|entry| entry.path == "irrev.txt")
+            .unwrap();
+        let missing_hash = irrev_entry.before_apply_hash.as_deref().unwrap();
+        assert_eq!(
+            service.store.lock().get_blob(missing_hash, now_ms()),
+            Err(format!("missing blob {missing_hash}"))
+        );
+
+        // `session_net_changes` must succeed, keep valid files (including newly
+        // created files from the irreversible run), and omit `irrev.txt` rather
+        // than failing the conversation or fabricating a fake `Created` entry.
+        let net = service.session_net_changes("sess-irrev").unwrap();
+        assert_eq!(net.applied_run_ids, vec!["run-good", "run-irrev"]);
+        assert!(net.excluded_run_ids.is_empty());
+        assert!(net.unavailable_roots.is_empty());
+        let paths: Vec<&str> = net.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["created_in_irrev.txt", "good.txt"]);
+        assert_eq!(net.files[0].kind, crate::SessionNetFileKind::Created);
+        assert_eq!(net.files[0].additions, 1);
+        assert_eq!(net.files[0].deletions, 0);
+        assert_eq!(net.files[1].kind, crate::SessionNetFileKind::Modified);
+        assert_eq!(net.files[1].additions, 1);
+        assert_eq!(net.files[1].deletions, 1);
+
+        let good_diff = service
+            .read_session_net_diff("sess-irrev", &canonical_str, "good.txt", false)
+            .unwrap();
+        assert!(good_diff.contains("-good-v0"));
+        assert!(good_diff.contains("+good-v1"));
+
+        let created_diff = service
+            .read_session_net_diff("sess-irrev", &canonical_str, "created_in_irrev.txt", false)
+            .unwrap();
+        assert!(created_diff.contains("+brand-new"));
+
+        let irrev_err = service
+            .read_session_net_diff("sess-irrev", &canonical_str, "irrev.txt", false)
+            .unwrap_err();
+        assert!(
+            irrev_err.contains("baseline blob is unavailable") && irrev_err.contains("irrev.txt"),
+            "{irrev_err}"
+        );
+    }
+
+    #[test]
+    fn session_net_changes_omits_evicted_or_unlinked_baseline_blob_but_propagates_storage_errors() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let compressible = "repeatable baseline line for gzip storage\n".repeat(16);
+        fs::write(workspace.path().join("kept.txt"), "kept-before\n").unwrap();
+        fs::write(workspace.path().join("evicted.txt"), "evicted-before\n").unwrap();
+        fs::write(workspace.path().join("unlinked.txt"), "unlinked-before\n").unwrap();
+        fs::write(workspace.path().join("corrupt.txt"), &compressible).unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-blob-loss",
+                "task-blob-loss",
+                "run-1",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("kept.txt"), "kept-after\n").unwrap();
+        fs::write(workspace.path().join("evicted.txt"), "evicted-after\n").unwrap();
+        fs::write(workspace.path().join("unlinked.txt"), "unlinked-after\n").unwrap();
+        fs::write(workspace.path().join("corrupt.txt"), "corrupt-after\n").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        let patch = service.get_patch_set(&r1.run_id).unwrap().unwrap();
+        let before_hash_of = |name: &str| -> String {
+            patch
+                .applied_files
+                .iter()
+                .find(|entry| entry.path == name)
+                .and_then(|entry| entry.before_apply_hash.clone())
+                .or_else(|| {
+                    patch
+                        .files
+                        .iter()
+                        .find(|entry| entry.path == name)
+                        .and_then(|entry| entry.before_hash.clone())
+                })
+                .unwrap()
+        };
+        let evicted_hash = before_hash_of("evicted.txt");
+        let unlinked_hash = before_hash_of("unlinked.txt");
+        let corrupt_hash = before_hash_of("corrupt.txt");
+
+        let blobs_dir = data.path().join("task-workspaces/blobs");
+        let rel_path_of = |hash: &str| -> String {
+            service
+                .store
+                .lock()
+                .connection
+                .query_row(
+                    "SELECT rel_path FROM task_blobs WHERE hash=?1",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        // 1) Evict `evicted.txt`'s baseline row from `task_blobs`.
+        service
+            .store
+            .lock()
+            .connection
+            .execute("DELETE FROM task_blobs WHERE hash=?1", [&evicted_hash])
+            .unwrap();
+
+        // 2) Delete `unlinked.txt`'s blob file on disk while keeping its DB row.
+        let unlinked_file = blobs_dir.join(rel_path_of(&unlinked_hash));
+        fs::remove_file(&unlinked_file).unwrap();
+
+        let net = service.session_net_changes("sess-blob-loss").unwrap();
+        let paths: Vec<&str> = net.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["corrupt.txt", "kept.txt"]);
+        assert_eq!(net.files[1].kind, crate::SessionNetFileKind::Modified);
+
+        let kept_diff = service
+            .read_session_net_diff("sess-blob-loss", &canonical_str, "kept.txt", false)
+            .unwrap();
+        assert!(kept_diff.contains("-kept-before"));
+        assert!(kept_diff.contains("+kept-after"));
+
+        for missing_path in ["evicted.txt", "unlinked.txt"] {
+            let err = service
+                .read_session_net_diff("sess-blob-loss", &canonical_str, missing_path, false)
+                .unwrap_err();
+            assert!(
+                err.contains("baseline blob is unavailable") && err.contains(missing_path),
+                "expected missing-baseline error for {missing_path}, got {err}"
+            );
+        }
+
+        // 3) Corrupting a compressed blob on disk must surface as an error, not be silently omitted.
+        let corrupt_rel = rel_path_of(&corrupt_hash);
+        assert!(corrupt_rel.ends_with(".gz"), "expected compressed blob, got {corrupt_rel}");
+        fs::write(blobs_dir.join(&corrupt_rel), b"not valid gzip").unwrap();
+
+        let corrupt_err = service.session_net_changes("sess-blob-loss").unwrap_err();
+        assert!(corrupt_err.contains("decompress blob"), "{corrupt_err}");
+        let corrupt_diff_err = service
+            .read_session_net_diff("sess-blob-loss", &canonical_str, "corrupt.txt", false)
+            .unwrap_err();
+        assert!(
+            corrupt_diff_err.contains("decompress blob"),
+            "{corrupt_diff_err}"
+        );
+
+        // 4) SQLite errors must also propagate rather than being treated as missing blobs.
+        service
+            .store
+            .lock()
+            .connection
+            .execute("DROP TABLE task_blobs", [])
+            .unwrap();
+        let db_err = service.session_net_changes("sess-blob-loss").unwrap_err();
+        assert!(db_err.contains("query blob"), "{db_err}");
     }
 }

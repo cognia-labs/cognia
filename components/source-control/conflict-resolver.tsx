@@ -15,7 +15,6 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import {
   COGNIA_ACTIVE_THEME_ID,
@@ -27,10 +26,13 @@ import { languageFromPath } from "@/lib/git/language-map"
 import { cn } from "@/lib/utils"
 import type { ConflictSide, GitConflict } from "@/types/git"
 
-const MonacoDiff = dynamic(() => import("@monaco-editor/react").then((m) => m.DiffEditor), {
-  ssr: false,
-  loading: () => <Spinner className="m-4 size-4" />,
-})
+const MonacoDiff = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),
+  {
+    ssr: false,
+    loading: () => <Spinner className="m-4 size-4" />,
+  }
+)
 
 interface ConflictResolverProps {
   conflict: GitConflict
@@ -75,10 +77,6 @@ export function ConflictResolver({
     setEditingMerged(false)
     setMergedDraft("")
   }
-
-  useEffect(() => {
-    configureMonacoLoader()
-  }, [])
 
   // Paint the conflict diff with the user's appearance palette (cognia-active),
   // matching the canvas / skills editors instead of stock VS Code.

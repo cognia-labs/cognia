@@ -20,6 +20,8 @@ interface Props {
   rootDir: string
   projectId: string | null
   host?: ScmHost
+  /** Open this changeset's detail on arrival (a `?changeset=` link). */
+  initialDetailId?: string | null
 }
 
 /** The key also clears selection, dialogs and in-flight work on a repository switch. */
@@ -27,12 +29,12 @@ export function AgentChangesView(props: Props) {
   return <AgentChangesRepository key={`${props.rootDir}:${props.projectId ?? ""}`} {...props} />
 }
 
-function AgentChangesRepository({ rootDir, projectId, host }: Props) {
+function AgentChangesRepository({ rootDir, projectId, host, initialDetailId = null }: Props) {
   const t = useTranslations("agentChanges")
   const appSettings = useSettingsStore((state) => state.settings)
   const data = useAgentChangesets({ rootDir, projectId, appSettings, host })
   const [selected, setSelected] = useState<string[]>([])
-  const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(initialDetailId)
   const [integrationSelection, setIntegrationSelection] = useState<AgentChangeset[] | null>(null)
   const [doneOpen, setDoneOpen] = useState(false)
   const open = data.changesets.filter((item) => !TERMINAL_CHANGESET_STATES.has(item.state))

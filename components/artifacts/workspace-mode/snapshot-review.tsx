@@ -2,13 +2,16 @@
 
 /**
  * SnapshotReview: the dock review for a diff that is not the working tree:
- * one chat turn, one commit, or this branch against a base.
+ * one chat turn, a whole conversation's net change, one commit, or this branch
+ * against a base.
  *
- * Read-only by construction. There is nothing to stage or discard in a commit
- * or in a turn that already happened, so this is a file list and the diff
- * viewer, without the stage/discard actions `WorkspaceReview` gives the working
- * tree. Listing is one call (`listReviewScopeFiles`); a file's diff is read when
- * it is opened (`loadReviewScopeDiff`).
+ * Nothing here stages or discards: there is no index behind a turn or a
+ * commit. The list and the diff viewer are this component's; what can be done
+ * to a file or one of its changes is the host's (`fileActions`,
+ * `hunkActions`), so the Conversation changes tab can offer the ledger's
+ * apply and undo on the same view the Source Control tab shows commits in.
+ * Listing is one call (`listReviewScopeFiles`); a file's diff is read when it
+ * is opened (`loadReviewScopeDiff`).
  *
  * Layout follows `WorkspaceReview`: side by side when wide, one pane at a time
  * when stacked, with Back and previous / next file in the diff toolbar — also
@@ -37,6 +40,7 @@ import { DiffToolbar, DiffViewer } from "@/components/source-control/diff-viewer
 import {
   sendHunkToChatAction,
   type DiffChatPayload,
+  type HunkAction,
 } from "@/components/source-control/hunk-actions"
 import { splitPath, statusDecoration } from "@/components/source-control/status-decoration"
 import { useResizableLayout } from "@/hooks/ui/use-resizable-layout"
@@ -54,14 +58,17 @@ import type { ReviewScopeSelection } from "@/types/review"
 
 export type SnapshotSelection = Extract<
   ReviewScopeSelection,
-  { scope: "lastTurn" | "commit" | "branch" }
+  { scope: "lastTurn" | "sessionNet" | "commit" | "branch" }
 >
 
 export function isSnapshotSelection(
   selection: ReviewScopeSelection | { scope: "conversation" }
 ): selection is SnapshotSelection {
   return (
-    selection.scope === "lastTurn" || selection.scope === "commit" || selection.scope === "branch"
+    selection.scope === "lastTurn" ||
+    selection.scope === "sessionNet" ||
+    selection.scope === "commit" ||
+    selection.scope === "branch"
   )
 }
 
@@ -80,6 +87,17 @@ export interface SnapshotReviewProps {
    * to hand it to; the controls are then absent too.
    */
   onSendToChat?: (payload: DiffChatPayload) => void
+  /**
+   * Open a file at a line of its new side, from the diff's "open at this
+   * change". Absent where there is nowhere to open it.
+   */
+  onOpenInEditor?: (file: ReviewScopeFileRef, line: number) => void
+  /** The host's actions on the open file, drawn at the end of the diff toolbar. */
+  fileActions?: (file: ReviewScopeFileRef, diff: GitDiff | null) => ReactNode
+  /** The host's actions on the change the reader is on, beside "send to chat". */
+  hunkActions?: (file: ReviewScopeFileRef, diff: GitDiff) => HunkAction[]
+  /** Bump to list the scope again, after the host changed what it holds. */
+  revision?: number
 }
 
 type Listing =
@@ -117,6 +135,35 @@ function findFocused(
   )
 }
 
+/** The request a selection reads, for one root (or, for a turn, its runs' roots). */
+export function snapshotRequest(
+  rootPath: string,
+  selection: SnapshotSelection
+): ReviewScopeRequest {
+  if (selection.scope === "sessionNet") {
+    // The ledger knows every root the conversation touched; naming none asks
+    // for all of them.
+    return { scope: "sessionNet", repositoryRoots: [], defaults: refsForSelection(selection) }
+  }
+  if (selection.scope === "lastTurn" && selection.runs?.length) {
+    return {
+      scope: selection.scope,
+      repositoryRoots: [...new Set(selection.runs.map((run) => run.workspaceRoot))],
+      refsByRoot: Object.fromEntries(
+        selection.runs.map((run) => [
+          run.workspaceRoot,
+          { lastTurnRunId: run.runId, ...(run.origin ? { origin: run.origin } : {}) },
+        ])
+      ),
+    }
+  }
+  return {
+    scope: selection.scope,
+    repositoryRoots: [rootPath],
+    defaults: refsForSelection(selection),
+  }
+}
+
 export function SnapshotReview({
   rootPath,
   selection,
@@ -125,32 +172,17 @@ export function SnapshotReview({
   touch,
   header,
   onSendToChat,
+  onOpenInEditor,
+  fileActions,
+  hunkActions: hostHunkActions,
+  revision = 0,
 }: SnapshotReviewProps) {
   const t = useTranslations("artifacts.workspace")
   const tSourceControl = useTranslations("sourceControl")
   const splitLayout = useResizableLayout("cognia-dock-review-split")
   const key = selectionKey(rootPath, selection)
   const request = useMemo<ReviewScopeRequest>(
-    () => ({
-      scope: selection.scope,
-      repositoryRoots:
-        selection.scope === "lastTurn" && selection.runs?.length
-          ? [...new Set(selection.runs.map((run) => run.workspaceRoot))]
-          : [rootPath],
-      ...(selection.scope === "lastTurn" && selection.runs?.length
-        ? {
-            refsByRoot: Object.fromEntries(
-              selection.runs.map((run) => [
-                run.workspaceRoot,
-                {
-                  lastTurnRunId: run.runId,
-                  ...(run.origin ? { origin: run.origin } : {}),
-                },
-              ])
-            ),
-          }
-        : { defaults: refsForSelection(selection) }),
-    }),
+    () => snapshotRequest(rootPath, selection),
     // `key` is the value identity of (rootPath, selection).
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key]
@@ -173,8 +205,15 @@ export function SnapshotReview({
         const focused = findFocused(files, focusPath, rootPath)
         // A named file that is not listed opens nothing in its place: the
         // review says it is missing and the list is where to pick another.
-        setSelected(
-          focused ? fileKey(focused) : focusPath || stacked || !files[0] ? null : fileKey(files[0])
+        // A re-list after an apply or undo keeps the file the reader is on.
+        setSelected((current) =>
+          current && files.some((file) => fileKey(file) === current)
+            ? current
+            : focused
+              ? fileKey(focused)
+              : focusPath || stacked || !files[0]
+                ? null
+                : fileKey(files[0])
         )
       })
       .catch((error: unknown) => {
@@ -190,9 +229,9 @@ export function SnapshotReview({
     return () => {
       cancelled = true
     }
-    // A focus or layout change alone must not re-list.
+    // A focus or layout change alone must not re-list; a new revision must.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, key])
+  }, [request, key, revision])
 
   const current: Listing = useMemo(
     () => (listing.key === key ? listing.value : { state: "loading" }),
@@ -228,8 +267,11 @@ export function SnapshotReview({
     return () => {
       cancelled = true
     }
-  }, [request, selectedRef, key])
+  }, [request, selectedRef, key, revision])
 
+  // A turn across several repositories, or a conversation that touched more
+  // than one root, names each file's root.
+  const multiRoot = new Set(files.map((file) => file.repositoryRoot)).size > 1
   const index = selectedRef ? files.indexOf(selectedRef) : -1
   const prev = index > 0 ? files[index - 1] : null
   const next = index >= 0 && index < files.length - 1 ? files[index + 1] : null
@@ -306,10 +348,11 @@ export function SnapshotReview({
   // A picked file whose diff is not shown keeps the diff's toolbar: Back to the
   // list when stacked, previous / next, and the file's name, since there is no
   // diff header to say which file the message is about.
-  const fileMessage = (file: ReviewScopeFileRef, text: string, testId: string) => (
+  const fileMessage = (file: ReviewScopeFileRef, text: string, testId: string, end?: ReactNode) => (
     <div className="flex h-full min-h-0 flex-col" data-testid="snapshot-review-file-message">
       <DiffToolbar
         touch={touch}
+        end={end}
         start={
           <>
             {leading}
@@ -373,11 +416,7 @@ export function SnapshotReview({
                 aria-current={fileKey(file) === selected ? "true" : undefined}
                 className={cn(
                   "flex w-full items-center gap-1.5 px-2 text-left text-xs hover:bg-accent",
-                  touch
-                    ? "min-h-11 py-1"
-                    : request.repositoryRoots.length > 1
-                      ? "min-h-9 py-1"
-                      : "h-7",
+                  touch ? "min-h-11 py-1" : multiRoot ? "min-h-9 py-1" : "h-7",
                   fileKey(file) === selected && "bg-accent"
                 )}
                 data-testid={`snapshot-review-file-${file.path}`}
@@ -391,7 +430,7 @@ export function SnapshotReview({
                   {dir ? (
                     <span className="ml-1.5 text-[10px] text-muted-foreground">{dir}</span>
                   ) : null}
-                  {request.repositoryRoots.length > 1 ? (
+                  {multiRoot ? (
                     <span className="block truncate text-[10px] text-muted-foreground">
                       {file.repositoryRoot}
                     </span>
@@ -441,6 +480,13 @@ export function SnapshotReview({
   const sendHunk = sendable
     ? sendHunkToChatAction(tSourceControl("sendHunkToChat"), sendable.path, sendable.send)
     : null
+  const changeActions = [
+    ...(sendHunk ? [sendHunk] : []),
+    ...(selectedRef && readyDiff && !readyDiff.isBinary && hostHunkActions
+      ? hostHunkActions(selectedRef, readyDiff)
+      : []),
+  ]
+  const hostFileActions = selectedRef && fileActions ? fileActions(selectedRef, readyDiff) : null
   const sendFile = sendable ? (
     <Button
       type="button"
@@ -466,13 +512,15 @@ export function SnapshotReview({
     fileMessage(
       selectedRef,
       t(`snapshot.diffUnavailable.${selectedRef.availability}`),
-      "snapshot-review-diff-unavailable"
+      "snapshot-review-diff-unavailable",
+      hostFileActions
     )
   ) : currentDiff?.state === "error" ? (
     fileMessage(
       selectedRef,
       t("snapshot.diffFailed", { error: currentDiff.message }),
-      "snapshot-review-diff-error"
+      "snapshot-review-diff-error",
+      hostFileActions
     )
   ) : (
     <DiffViewer
@@ -481,8 +529,20 @@ export function SnapshotReview({
       readOnly
       density={touch ? "touch" : "compact"}
       toolbarStart={leading}
-      hunkActions={sendHunk ? [sendHunk] : undefined}
-      toolbarEnd={sendFile}
+      hunkActions={changeActions.length > 0 ? changeActions : undefined}
+      toolbarEnd={
+        sendFile || hostFileActions ? (
+          <>
+            {sendFile}
+            {hostFileActions}
+          </>
+        ) : undefined
+      }
+      onOpenLine={
+        onOpenInEditor && selectedRef && selectedRef.status !== "deleted"
+          ? (line) => onOpenInEditor(selectedRef, line)
+          : undefined
+      }
     />
   )
 

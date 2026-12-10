@@ -33,6 +33,7 @@ import {
   BrainIcon,
   ChartPieIcon,
   GitBranchIcon,
+  GitCompareArrowsIcon,
   History,
   LibraryIcon,
   MessageSquareIcon,
@@ -84,8 +85,12 @@ import { DockDocumentPanel } from "./dock-document/document-panel"
 import { ArtifactPanelContent, type ArtifactPanelMode } from "./artifact-panel-content"
 import { ArtifactList } from "./artifact-list"
 import {
+  CONVERSATION_CHANGES_PANEL_ID,
+  PROJECT_OVERVIEW_PANEL_ID,
   SESSION_ARTIFACT_LIST_PANEL_ID,
   SIDECHAT_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
+  WORKSPACE_PANEL_ID,
 } from "@/lib/artifacts/session-workbench-scope-key"
 import { ArtifactReviewView } from "./artifact-review-view"
 import { DockNewTabPage } from "./dock-new-tab-page"
@@ -106,6 +111,7 @@ import {
   NEW_TAB_PANEL_ID,
   SANDBOX_DESKTOP_PANEL_ID,
 } from "./dock-panel-meta"
+import { ConversationChangesPanel } from "./workspace-mode/conversation-changes-panel"
 import { DockWorkspace } from "./workspace-mode/dock-workspace"
 import { ProjectOverviewPanel } from "./workspace-mode/project-overview-panel"
 import { MemoryWorkbenchPanel } from "@/components/context-workbench/panels/memory-workbench-panel"
@@ -137,8 +143,12 @@ import type { Project, Session } from "@/types/plugin/_compat"
  * file tree + Monaco + Git diff, while the overview carries analysis and a
  * compact Source Control changes list.
  */
-export const WORKSPACE_PANEL_ID = "workspace"
-export const PROJECT_OVERVIEW_PANEL_ID = "project-overview"
+export {
+  CONVERSATION_CHANGES_PANEL_ID,
+  PROJECT_OVERVIEW_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
+  WORKSPACE_PANEL_ID,
+}
 
 /** How dense the panels should render — the host's decision, not the viewport's. */
 type ChatDockWorkspaceLayout = "mobile" | "desktop"
@@ -339,6 +349,13 @@ function DockWorkspacePanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   return <DockWorkspace activeSessionId={activeSessionId} layout={workspaceLayout} />
 }
 
+function DockConversationChangesPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
+  const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
+  const workspaceLayout = usePanelInput(inputs, (input) => input.workspaceLayout)
+  if (!activeSessionId) return null
+  return <ConversationChangesPanel sessionId={activeSessionId} layout={workspaceLayout} />
+}
+
 function DockRunContextPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
   return activeSessionId ? <RunContextPanel sessionId={activeSessionId} /> : null
@@ -494,12 +511,14 @@ export function useArtifactSurfacePanels({
       memory: () => <DockMemoryPanel key={key} inputs={inputs} />,
       projectOverview: () => <DockProjectOverviewPanel key={key} inputs={inputs} />,
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,
+      conversationChanges: () => <DockConversationChangesPanel key={key} inputs={inputs} />,
     }
   }, [activeSessionId, artifactId, inputs])
 
   const hasProjectRoots = Boolean(sessionProject?.roots.length)
   const hasPendingReview = Boolean(pendingReview)
   const workspaceUnavailable = workspaceAvailability.workspace
+  const hostUnavailable = workspaceAvailability.host
 
   return useMemo<HostContextPanelDefinition[]>(
     () => [
@@ -648,10 +667,24 @@ export function useArtifactSurfacePanels({
         preferredMode: "wide",
         renderer: renderers.workspace,
       },
+      {
+        id: CONVERSATION_CHANGES_PANEL_ID,
+        activity: "workspace",
+        labelKey: "artifacts.workspace.changes.title",
+        icon: GitCompareArrowsIcon,
+        order: 41,
+        appliesTo: (resource) => resource.kind === "artifact",
+        unavailable: () => hostUnavailable,
+        retention: "stateful",
+        scope: "session",
+        preferredMode: "wide",
+        renderer: renderers.conversationChanges,
+      },
     ],
     [
       hasPendingReview,
       hasProjectRoots,
+      hostUnavailable,
       pendingRunLearningCount,
       renderers,
       unresolvedCommentCount,
@@ -888,6 +921,7 @@ export function useSessionSurfacePanels({
       document: () => <SessionDocumentRenderer key={key} inputs={inputs} />,
       projectOverview: () => <DockProjectOverviewPanel key={key} inputs={inputs} />,
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,
+      conversationChanges: () => <DockConversationChangesPanel key={key} inputs={inputs} />,
       sandboxDesktop: () => <SessionSandboxDesktopRenderer key={key} inputs={inputs} />,
       sourceControl: () => <SessionSourceControlRenderer key={key} />,
       comments: () => <SessionCommentsRenderer key={key} inputs={inputs} />,
@@ -1039,7 +1073,20 @@ export function useSessionSurfacePanels({
         renderer: renderers.workspace,
       },
       {
-        id: "source-control",
+        id: CONVERSATION_CHANGES_PANEL_ID,
+        activity: "workspace",
+        labelKey: "artifacts.workspace.changes.title",
+        icon: GitCompareArrowsIcon,
+        order: 32,
+        appliesTo: (resource) => resource.kind === "session",
+        unavailable: () => hostUnavailable,
+        retention: "stateful",
+        scope: "session",
+        preferredMode: "wide",
+        renderer: renderers.conversationChanges,
+      },
+      {
+        id: SOURCE_CONTROL_PANEL_ID,
         activity: "workspace",
         labelKey: "contextWorkbench.sourceControlPanel.title",
         icon: GitBranchIcon,

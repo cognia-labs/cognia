@@ -28,6 +28,7 @@ export default defineHostModule({
     "modules",
     "plugin",
     "review",
+    "scm",
     "source-control",
     "task-workspace",
     "terminal",

@@ -8,7 +8,9 @@ import type { UIMessage } from "ai"
 import type { ComponentType } from "react"
 import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import {
+  CONVERSATION_CHANGES_PANEL_ID,
   PROJECT_OVERVIEW_PANEL_ID,
+  SOURCE_CONTROL_PANEL_ID,
   WORKSPACE_PANEL_ID,
   useArtifactSurfacePanels,
   useSessionSurfacePanels,
@@ -308,6 +310,12 @@ jest.mock("./workspace-mode/dock-workspace", () => ({
   ),
 }))
 
+jest.mock("./workspace-mode/conversation-changes-panel", () => ({
+  ConversationChangesPanel: ({ sessionId, layout }: { sessionId: string; layout: string }) => (
+    <div data-testid="conversation-changes" data-session={sessionId} data-layout={layout} />
+  ),
+}))
+
 jest.mock("./workspace-mode/project-overview-panel", () => ({
   ProjectOverviewPanel: ({
     projectId,
@@ -466,7 +474,7 @@ beforeEach(() => {
 })
 
 describe("useArtifactSurfacePanels", () => {
-  it("offers exactly the eleven artifact-surface panels, in a stable order", () => {
+  it("offers exactly the twelve artifact-surface panels, in a stable order", () => {
     // The rail's group button opens the lowest-ordered panel of an activity, so
     // these numbers are behaviour, not decoration.
     const panels = collect(useArtifactSurfacePanels, artifactInput())
@@ -482,6 +490,7 @@ describe("useArtifactSurfacePanels", () => {
       ["memory", "inspect", 36],
       [PROJECT_OVERVIEW_PANEL_ID, "workspace", 25],
       [WORKSPACE_PANEL_ID, "workspace", 40],
+      [CONVERSATION_CHANGES_PANEL_ID, "workspace", 41],
     ])
   })
 
@@ -497,6 +506,7 @@ describe("useArtifactSurfacePanels", () => {
     const panels = collect(useArtifactSurfacePanels, artifactInput())
     expect(panelById(panels, "browser").scope).toBe("session")
     expect(panelById(panels, WORKSPACE_PANEL_ID).scope).toBe("session")
+    expect(panelById(panels, CONVERSATION_CHANGES_PANEL_ID).scope).toBe("session")
     expect(panelById(panels, PROJECT_OVERVIEW_PANEL_ID).scope).toBe("session")
     expect(panelById(panels, "preview").scope).toBeUndefined()
   })
@@ -729,7 +739,8 @@ describe("useSessionSurfacePanels", () => {
       ["sandbox-desktop", "preview-run", 22],
       [PROJECT_OVERVIEW_PANEL_ID, "workspace", 25],
       [WORKSPACE_PANEL_ID, "workspace", 30],
-      ["source-control", "workspace", 35],
+      [CONVERSATION_CHANGES_PANEL_ID, "workspace", 32],
+      [SOURCE_CONTROL_PANEL_ID, "workspace", 35],
       ["comments", "comments", 40],
       ["run-context", "inspect", 44],
       ["session-sources", "inspect", 45],
@@ -1155,23 +1166,32 @@ describe("useSessionSurfacePanels", () => {
     expect(declared(WORKSPACE_PANEL_ID)).toEqual(NO_PROJECT_ROOT)
     // Source control follows the git store's repository, not the conversation's
     // workspace: a missing project folder is not its reason.
-    expect(declared("source-control")).toBeNull()
+    expect(declared(SOURCE_CONTROL_PANEL_ID)).toBeNull()
+    expect(declared(CONVERSATION_CHANGES_PANEL_ID)).toBeNull()
 
     const offline = collect(
       useSessionSurfacePanels,
       sessionInput({ workspaceAvailability: { host: HOST_NOT_PAIRED, workspace: HOST_NOT_PAIRED } })
     )
     expect(
-      (panelById(offline, "source-control") as HostContextPanelDefinition).unavailable?.(
+      (panelById(offline, SOURCE_CONTROL_PANEL_ID) as HostContextPanelDefinition).unavailable?.(
         SESSION_RESOURCE
       )
     ).toEqual(HOST_NOT_PAIRED)
+    expect(
+      (
+        panelById(offline, CONVERSATION_CHANGES_PANEL_ID) as HostContextPanelDefinition
+      ).unavailable?.(SESSION_RESOURCE)
+    ).toEqual(HOST_NOT_PAIRED)
   })
 
-  it("passes the host's density to the workspace", () => {
+  it("passes the host's density to the workspace and conversation changes panels", () => {
     const panels = collect(useSessionSurfacePanels, sessionInput({ workspaceLayout: "mobile" }))
     renderPanel(panelById(panels, WORKSPACE_PANEL_ID), SESSION_RESOURCE)
     expect(screen.getByTestId("workspace")).toHaveAttribute("data-layout", "mobile")
+    renderPanel(panelById(panels, CONVERSATION_CHANGES_PANEL_ID), SESSION_RESOURCE)
+    expect(screen.getByTestId("conversation-changes")).toHaveAttribute("data-session", "s1")
+    expect(screen.getByTestId("conversation-changes")).toHaveAttribute("data-layout", "mobile")
   })
 
   it("scopes the browser and the artifact list to the conversation, if there is one", () => {

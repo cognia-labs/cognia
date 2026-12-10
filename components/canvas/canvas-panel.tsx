@@ -89,10 +89,13 @@ import { CanvasViewModeToggle } from "./canvas-view-mode-toggle"
 import { CANVAS_GOTO_LINE_EVENT, type CanvasGotoLineDetail } from "./canvas-outline-panel"
 import { requestCanvasExecute } from "./canvas-execute-event"
 
-const MonacoEditorView = dynamic(() => import("@monaco-editor/react").then((mod) => mod.default), {
-  ssr: false,
-  loading: () => <EditorLoading />,
-})
+const MonacoEditorView = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((mod) => mod.loadMonacoEditor()),
+  {
+    ssr: false,
+    loading: () => <EditorLoading />,
+  }
+)
 
 interface CanvasPanelProps {
   className?: string

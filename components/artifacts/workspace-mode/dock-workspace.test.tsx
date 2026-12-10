@@ -512,7 +512,7 @@ describe("DockWorkspace", () => {
       const reveal =
         kind === "file"
           ? useArtifactDockLayoutStore.getState().revealWorkspaceFile
-          : useArtifactDockLayoutStore.getState().revealWorkspaceReview
+          : useArtifactDockLayoutStore.getState().revealSourceControl
       reveal({ sessionId: "secondary", rootPath: "/repo", relPath: "src/a.ts" })
       render(<DockWorkspace activeSessionId="session-1" />)
 
@@ -558,6 +558,24 @@ describe("DockWorkspace", () => {
     }
   )
 
+  it("ignores conversation-changes reveals because they belong to ConversationChangesPanel", () => {
+    useArtifactDockLayoutStore.getState().revealConversationChanges({
+      sessionId: "session-1",
+      rootPath: "/repo",
+      relPath: "src/a.ts",
+      source: { kind: "turn", runId: "run:session-1:3" },
+    })
+    render(<DockWorkspace activeSessionId="session-1" />)
+
+    expect(screen.getByTestId("workspace-file-layout")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
+    expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toMatchObject({
+      kind: "changes",
+      sessionId: "session-1",
+    })
+    expect(clearReveal).not.toHaveBeenCalled()
+  })
+
   it("ignores another conversation's retained workspace context (B08)", () => {
     useArtifactDockLayoutStore.getState().revealWorkspaceFile({
       sessionId: "background",
@@ -578,7 +596,7 @@ describe("DockWorkspace", () => {
     { scope: "commit" as const, commitSha: "abc123" },
   ])("restores a consumed $scope review after cold remount (DG06)", async (scope) => {
     act(() =>
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/a.ts",
@@ -602,7 +620,7 @@ describe("DockWorkspace", () => {
           ? { lastTurnRunId: scope.runId }
           : { commitSha: scope.commitSha },
     })
-    expect(useDockTabsStore.getState().bySession["session-1"].reviewDestination).toMatchObject({
+    expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
       sessionId: "session-1",
       rootPath: "/repo",
       scope,
@@ -610,7 +628,7 @@ describe("DockWorkspace", () => {
     })
     fireEvent.click(screen.getByRole("radio", { name: "editorTab" }))
     expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-    expect(useDockTabsStore.getState().bySession["session-1"].reviewDestination).toBeNull()
+    expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toBeNull()
     second.unmount()
     render(<DockWorkspace activeSessionId="session-1" />)
     expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
@@ -620,7 +638,7 @@ describe("DockWorkspace", () => {
     "restores the last picked %s scope after a historical review cold remount",
     async (scope) => {
       const user = userEvent.setup()
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/a.ts",
@@ -647,7 +665,7 @@ describe("DockWorkspace", () => {
       expect(screen.queryByTestId("snapshot-review")).not.toBeInTheDocument()
       expect(screen.getByRole("button", { name: "label" })).toHaveTextContent(scope)
       expect(listReviewScopeFiles).not.toHaveBeenCalled()
-      expect(useDockTabsStore.getState().bySession["session-1"].reviewDestination).toMatchObject({
+      expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
         scope: { scope },
       })
     }
@@ -656,9 +674,9 @@ describe("DockWorkspace", () => {
   it.each(["different-root", "different-session", "missing-session"])(
     "refuses a restored review for %s",
     (mismatch) => {
-      useDockTabsStore.getState().setReviewDestination("session-1", {
+      useDockTabsStore.getState().setGitDestination("session-1", {
         id: "old-review",
-        kind: "review",
+        kind: "git",
         sessionId: mismatch === "different-session" ? "other-session" : "session-1",
         rootPath: mismatch === "different-root" ? "/old-account" : "/repo",
         scope: { scope: "commit", commitSha: "private-commit" },
@@ -681,13 +699,18 @@ describe("DockWorkspace", () => {
   )
 
   it("waits for the session's current root before restoring a retained review context", async () => {
-    useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+    useArtifactDockLayoutStore.getState().revealWorkspaceRoot({
+      sessionId: "session-1",
+      rootPath: "/old-account",
+    })
+    useArtifactDockLayoutStore.getState().revealSourceControl({
       sessionId: "session-1",
       rootPath: "/old-account",
       scope: { scope: "commit", commitSha: "private-commit" },
     })
     const request = useArtifactDockLayoutStore.getState().workspaceRevealRequest!
-    useDockTabsStore.getState().setReviewDestination("session-1", { ...request, kind: "review" })
+    if (request.kind !== "git") throw new Error("expected git reveal")
+    useDockTabsStore.getState().setGitDestination("session-1", request)
     clearWorkspaceRevealRequest(request.id)
     session = undefined
     const first = render(<DockWorkspace activeSessionId="session-1" />)
@@ -705,9 +728,9 @@ describe("DockWorkspace", () => {
   })
 
   it("restores a valid review after the session row loads without retained layout context", async () => {
-    useDockTabsStore.getState().setReviewDestination("session-1", {
+    useDockTabsStore.getState().setGitDestination("session-1", {
       id: "remembered-review",
-      kind: "review",
+      kind: "git",
       sessionId: "session-1",
       rootPath: "/repo",
       scope: { scope: "commit", commitSha: "abc" },
@@ -740,7 +763,7 @@ describe("DockWorkspace", () => {
 
     it("stays on the secondary root's turn review after the reveal is consumed", async () => {
       act(() =>
-        useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+        useArtifactDockLayoutStore.getState().revealSourceControl({
           sessionId: "session-1",
           rootPath: "/secondary",
           relPath: "src/secondary.ts",
@@ -752,7 +775,7 @@ describe("DockWorkspace", () => {
         expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
       )
 
-      expect(useDockTabsStore.getState().bySession["session-1"].reviewDestination).toMatchObject({
+      expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
         rootPath: "/secondary",
         relPath: "src/secondary.ts",
         scope: { scope: "lastTurn", runId: "secondary-run" },
@@ -773,9 +796,9 @@ describe("DockWorkspace", () => {
     })
 
     it("reopens a remembered secondary-root review after a cold remount", async () => {
-      useDockTabsStore.getState().setReviewDestination("session-1", {
+      useDockTabsStore.getState().setGitDestination("session-1", {
         id: "secondary-review",
-        kind: "review",
+        kind: "git",
         sessionId: "session-1",
         rootPath: "/secondary",
         relPath: "src/secondary.ts",
@@ -806,9 +829,9 @@ describe("DockWorkspace", () => {
       editorRootPath = "/wt/leased"
       editorRoots = [{ key: "/wt/leased", label: "leased", path: "/wt/leased", isMain: true }]
       gitState = { ...gitState, rootDir: "/wt/leased" }
-      useDockTabsStore.getState().setReviewDestination("session-1", {
+      useDockTabsStore.getState().setGitDestination("session-1", {
         id: "leased-review",
-        kind: "review",
+        kind: "git",
         sessionId: "session-1",
         rootPath: "/wt/leased",
         scope: { scope: "commit", commitSha: "leased" },
@@ -830,9 +853,9 @@ describe("DockWorkspace", () => {
       selectedPath: "b.ts",
       status: { staged: [], merge: [], changes: [{ path: "a.ts" }, { path: "b.ts" }] },
     }
-    useDockTabsStore.getState().setReviewDestination("session-1", {
+    useDockTabsStore.getState().setGitDestination("session-1", {
       id: "remembered-file-review",
-      kind: "review",
+      kind: "git",
       sessionId: "session-1",
       rootPath: "/repo",
       relPath: "a.ts",
@@ -989,7 +1012,7 @@ describe("DockWorkspace", () => {
 
   it("opens the fixed review surface only for the bound Git repository", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })
@@ -1124,7 +1147,7 @@ describe("DockWorkspace", () => {
     it("leaves the task ledger for a review reveal too", async () => {
       activateTask()
       act(() => {
-        useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+        useArtifactDockLayoutStore.getState().revealSourceControl({
           sessionId: "session-1",
           rootPath: "/repo",
         })
@@ -1267,7 +1290,7 @@ describe("DockWorkspace", () => {
 
   it("keeps editor chords off the Review surface", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })
@@ -1284,7 +1307,7 @@ describe("DockWorkspace", () => {
 
   it("preselects a requested working-tree file in the review surface", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/edited.ts",
@@ -1338,7 +1361,7 @@ describe("DockWorkspace", () => {
 
   it("opens a turn reveal on that turn's read-only snapshot, not on a working-tree side", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/a.ts",
@@ -1367,7 +1390,7 @@ describe("DockWorkspace", () => {
   it("keeps the review surface active while Git status is unavailable", async () => {
     gitState = { ...gitState, status: null }
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })
@@ -1386,7 +1409,7 @@ describe("DockWorkspace", () => {
     gitState = { ...gitState, repoState: undefined }
     const { rerender } = render(<DockWorkspace activeSessionId="session-1" />)
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/a.ts",
@@ -1404,7 +1427,7 @@ describe("DockWorkspace", () => {
 
   it("reviews one pane at a time on mobile: the list, then a file's diff with a way back", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })
@@ -1439,7 +1462,7 @@ describe("DockWorkspace", () => {
       status: { staged: [], changes: [{ path: "src/edited.ts" }], merge: [] },
     }
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/edited.ts",
@@ -1459,7 +1482,7 @@ describe("DockWorkspace", () => {
       status: { staged: [{ path: "src/staged.ts" }], changes: [], merge: [] },
     }
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
         relPath: "src/staged.ts",
@@ -1474,7 +1497,7 @@ describe("DockWorkspace", () => {
 
   it("opens a reviewed file in the editor at the change", async () => {
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })
@@ -1643,7 +1666,7 @@ describe("DockWorkspace", () => {
       })
     )
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })

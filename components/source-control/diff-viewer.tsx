@@ -88,10 +88,13 @@ import { useGitStore } from "@/stores/git/git-store"
 import type { GitDiff } from "@/types/git"
 import { HUNK_ACTION_ICON, type HunkAction } from "./hunk-actions"
 
-const MonacoDiff = dynamic(() => import("@monaco-editor/react").then((m) => m.DiffEditor), {
-  ssr: false,
-  loading: () => <DiffLoading />,
-})
+const MonacoDiff = dynamic(
+  () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),
+  {
+    ssr: false,
+    loading: () => <DiffLoading />,
+  }
+)
 
 /**
  * Below this width the lightweight view reads inline even when the reader

@@ -20,7 +20,7 @@
  * directly instead of raising WebKit's paste-permission bubble.
  *
  * The clipboard helpers are imported lazily: this module is evaluated with the
- * root layout's client graph (`CanvasBridgeProvider` → `monaco-loader.ts`), and
+ * Monaco loader entry (`monaco-loader.ts`), and
  * the Tauri plugin wrappers have no business in that first chunk.
  */
 

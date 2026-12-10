@@ -37,7 +37,7 @@ import { resolveSessionExecutionRoot } from "@/lib/workspace/session-root"
 import { resolvePanelRoot } from "@/lib/workspace/panel-follow"
 import { PanelRootChip } from "@/components/workspace/panel-root-chip"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
-import { useDockTabsStore, type DockReviewDestination } from "@/stores/artifact/dock-tabs-store"
+import { useDockTabsStore, type DockGitDestination } from "@/stores/artifact/dock-tabs-store"
 import { useProjectEditorSessionStore } from "@/stores/editor/project-editor-session-store"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -100,6 +100,7 @@ function WorkspaceEmpty({
 export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorkspaceProps) {
   const t = useTranslations("artifacts.workspace")
   const request = useArtifactDockLayoutStore((state) => state.workspaceRevealRequest)
+  const workspaceRequest = request && request.kind !== "changes" ? request : null
   const workspaceContext = useArtifactDockLayoutStore((state) => state.workspaceContext)
   const splitSessionId = useChatStore((state) =>
     state.splitSessionId && state.openSessionIds.includes(state.splitSessionId)
@@ -111,8 +112,14 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
     [activeSessionId],
     undefined
   )
+  const splitGitDestination = useDockTabsStore((state) =>
+    splitSessionId ? state.bySession[splitSessionId]?.gitDestination : null
+  )
   const requestedSplitId =
-    splitSessionId && (request?.sessionId ?? workspaceContext?.sessionId) === splitSessionId
+    splitSessionId &&
+    (workspaceRequest?.sessionId === splitSessionId ||
+      workspaceContext?.sessionId === splitSessionId ||
+      (!workspaceRequest && !workspaceContext && splitGitDestination?.sessionId === splitSessionId))
       ? splitSessionId
       : null
   const splitSession = useClientLiveQuery<ChatSession | undefined>(
@@ -130,15 +137,15 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
         : session
       : undefined
   const targetSessionId = resolvedSession?.id ?? activeSessionId
-  const reviewDestination = useDockTabsStore((state) =>
-    targetSessionId ? state.bySession[targetSessionId]?.reviewDestination : null
+  const gitDestination = useDockTabsStore((state) =>
+    targetSessionId ? state.bySession[targetSessionId]?.gitDestination : null
   )
   const projects = useProjectStore((state) => state.projects)
   const { project, root: followedRoot } = resolveSessionExecutionRoot(resolvedSession, projects)
   const reviewRoots = sessionReviewRoots(resolvedSession, project, followedRoot)
   const restoredReview =
-    reviewDestination?.sessionId === targetSessionId && reviewRoots.has(reviewDestination.rootPath)
-      ? reviewDestination
+    gitDestination?.sessionId === targetSessionId && reviewRoots.has(gitDestination.rootPath)
+      ? gitDestination
       : null
 
   if (!hasWorkspaceFsBackend()) {
@@ -157,9 +164,9 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
   // roots (a secondary repository's turn) reopens on that root: the session's
   // own editor below only lists the execution root's repository.
   const revealContext =
-    (request?.sessionId === targetSessionId ? request : null) ??
+    (workspaceRequest?.sessionId === targetSessionId ? workspaceRequest : null) ??
     (workspaceContext?.sessionId === targetSessionId &&
-    (!reviewDestination || reviewRoots.has(workspaceContext.rootPath))
+    (!gitDestination || reviewRoots.has(workspaceContext.rootPath))
       ? workspaceContext
       : null) ??
     (restoredReview && restoredReview.rootPath !== followedRoot ? restoredReview : null)
@@ -215,6 +222,7 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
 
   return (
     <WorkspaceEditorBody
+      key={`${resolvedSession.id}:${workingDir}`}
       sessionId={resolvedSession.id}
       workingDir={workingDir}
       followedRoot={followedRoot}
@@ -252,13 +260,13 @@ function WorkspaceEditorBody({
   executionContext?: SessionExecutionContext | null
   project?: Pick<Project, "roots"> | null
   layout: "desktop" | "mobile"
-  initialReview: DockReviewDestination | null
+  initialReview: DockGitDestination | null
 }) {
   const t = useTranslations("artifacts.workspace")
   const editorLabels = useTranslations("projectEditor")
   const request = useArtifactDockLayoutStore((state) => state.workspaceRevealRequest)
   const clearRequest = useArtifactDockLayoutStore((state) => state.clearWorkspaceRevealRequest)
-  const setReviewDestination = useDockTabsStore((state) => state.setReviewDestination)
+  const setGitDestination = useDockTabsStore((state) => state.setGitDestination)
   const [restoredReview] = useState(() => {
     return initialReview?.rootPath === (followedRoot ?? workingDir) ? initialReview : null
   })
@@ -302,12 +310,12 @@ function WorkspaceEditorBody({
   // Editor/Review switch — a chat file link, a terminal path, a search hit —
   // loaded the file into an editor hidden behind the ledger and showed nothing.
   const showFileSurface = useCallback(() => {
-    setReviewDestination(sessionId, null)
+    setGitDestination(sessionId, null)
     setReviewFocus(null)
     setReviewScopeRequest(null)
     setSurface("file")
     setScope("workspace")
-  }, [sessionId, setReviewDestination])
+  }, [sessionId, setGitDestination])
   const scopeKey = `session:${sessionId}`
 
   // Pro IDE (code-server) is a native child webview pinned over this pane, so it
@@ -401,16 +409,16 @@ function WorkspaceEditorBody({
   const { roots, rootKey, rootPath, selectRoot, pinned, resumeFollow } = editor
   const rememberReviewScope = useCallback(
     (choice: ReviewScopeChoice) => {
-      const destination = useDockTabsStore.getState().bySession[sessionId]?.reviewDestination
-      setReviewDestination(sessionId, {
+      const destination = useDockTabsStore.getState().bySession[sessionId]?.gitDestination
+      setGitDestination(sessionId, {
         id: destination?.id ?? `review-scope:${sessionId}`,
-        kind: "review",
+        kind: "git",
         sessionId,
         rootPath,
         scope: choice,
       })
     },
-    [sessionId, rootPath, setReviewDestination]
+    [sessionId, rootPath, setGitDestination]
   )
   const tFiles = useTranslations("filespace")
   // "Copy Link" on a tree entry addresses it inside this conversation's
@@ -477,7 +485,7 @@ function WorkspaceEditorBody({
   )
 
   useEffect(() => {
-    if (!request || request.id === processedRequest.current) return
+    if (!request || request.kind === "changes" || request.id === processedRequest.current) return
     if (request.sessionId !== sessionId) return
     // Match the request against the roots this editor can actually select, not
     // against the repository root. An agent edit inside a managed worktree
@@ -490,7 +498,7 @@ function WorkspaceEditorBody({
       return
     }
     processedRequest.current = request.id
-    if (request.kind === "review") {
+    if (request.kind === "git") {
       // The side that holds the change: a file that is only staged has an
       // empty working-tree diff, and asking for that one opened a blank pane.
       // The review surface then opens straight into this file's diff. A turn,
@@ -508,7 +516,7 @@ function WorkspaceEditorBody({
       // synchronously inside the effect body.
       queueMicrotask(() => {
         if (processedRequest.current === request.id) {
-          setReviewDestination(sessionId, { ...request, focus: side })
+          setGitDestination(sessionId, { ...request, focus: side })
           if (side) setReviewFocus({ id: request.id, file: side })
           if (request.scope) {
             setReviewScopeRequest({
@@ -578,7 +586,7 @@ function WorkspaceEditorBody({
     status,
     gotoLine,
     clearRequest,
-    setReviewDestination,
+    setGitDestination,
     showFileSurface,
   ])
 

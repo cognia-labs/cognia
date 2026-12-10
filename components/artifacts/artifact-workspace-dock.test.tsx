@@ -445,17 +445,25 @@ describe("ArtifactWorkspaceDock", () => {
       </ArtifactWorkspaceDock>
     )
     act(() => {
-      useDockTabsStore.getState().setReviewDestination(SESSION, {
+      useDockTabsStore.getState().setGitDestination(SESSION, {
         id: "review",
-        kind: "review",
+        kind: "git",
         sessionId: SESSION,
         rootPath: "/repo",
         scope: { scope: "commit", commitSha: "abc" },
       })
+      useDockTabsStore.getState().setChangesDestination(SESSION, {
+        id: "changes",
+        kind: "changes",
+        sessionId: SESSION,
+        rootPath: "/repo",
+        source: { kind: "conversation" },
+      })
       useArtifactDockLayoutStore.getState().setWorkspaceSurfaceActive(true)
     })
     act(() => useArtifactDockLayoutStore.getState().setWorkspaceSurfaceActive(false))
-    expect(useDockTabsStore.getState().bySession[SESSION].reviewDestination).toBeNull()
+    expect(useDockTabsStore.getState().bySession[SESSION].gitDestination).toBeNull()
+    expect(useDockTabsStore.getState().bySession[SESSION].changesDestination).toBeNull()
   })
 
   it("installs and releases document cache/account lifecycle listeners", () => {
@@ -848,7 +856,7 @@ describe("ArtifactWorkspaceDock", () => {
     )
 
     act(() => {
-      useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+      useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "session-1",
         rootPath: "/repo",
       })

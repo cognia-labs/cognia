@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react"
 import { useMonacoActiveTheme } from "./use-monaco-active-theme"
 
-const configureMonacoLoader = jest.fn()
+let monacoLoaderImported = false
 const syncCogniaActiveTheme = jest.fn()
 const resolveActiveThemeColors = jest.fn((..._args: unknown[]) => ({
   colors: { background: "#000" },
@@ -11,9 +11,10 @@ let resolvedTheme: string | undefined = "dark"
 jest.mock("next-themes", () => ({
   useTheme: () => ({ resolvedTheme }),
 }))
-jest.mock("@/lib/canvas/monaco-loader", () => ({
-  configureMonacoLoader: (...args: unknown[]) => configureMonacoLoader(...args),
-}))
+jest.mock("@/lib/canvas/monaco-loader", () => {
+  monacoLoaderImported = true
+  return { configureMonacoLoader: jest.fn() }
+})
 jest.mock("@/lib/canvas/themes/cognia-active-theme", () => ({
   COGNIA_ACTIVE_THEME_ID: "cognia-active",
   syncCogniaActiveTheme: (...args: unknown[]) => syncCogniaActiveTheme(...args),
@@ -36,9 +37,12 @@ beforeEach(() => {
 })
 
 describe("useMonacoActiveTheme", () => {
-  it("configures the offline Monaco loader on mount", () => {
-    renderHook(() => useMonacoActiveTheme())
-    expect(configureMonacoLoader).toHaveBeenCalledTimes(1)
+  it("does not statically import monaco-loader so dynamic Monaco chunks stay lazy", () => {
+    monacoLoaderImported = false
+    jest.isolateModules(() => {
+      jest.requireActual("./use-monaco-active-theme")
+    })
+    expect(monacoLoaderImported).toBe(false)
   })
 
   it("exposes the active theme id", () => {

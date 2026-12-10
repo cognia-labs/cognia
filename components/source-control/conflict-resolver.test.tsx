@@ -1,35 +1,45 @@
-jest.mock("next/dynamic", () => () => {
-  const React = jest.requireActual("react")
-  // Surface the construction options so we can assert Monaco gets
-  // `automaticLayout: true` (the fix for the tiny-editor sizing bug), and fire
-  // `onMount` with a fake diff editor so the mount wiring is exercised.
-  const Mock = (props: {
-    options?: { automaticLayout?: boolean; renderSideBySide?: boolean }
-    onMount?: (editor: unknown, monaco: unknown) => void
-  }) => {
-    const onMount = props?.onMount
-    React.useEffect(() => {
-      onMount?.(
-        { getModifiedEditor: () => ({}) },
-        { editor: { defineTheme: () => {}, setTheme: () => {} } }
+jest.mock("next/dynamic", () => {
+  const loaders: Array<() => Promise<unknown>> = []
+  const dynamicMock = (loader: () => Promise<unknown>) => {
+    loaders.push(loader)
+    const React = jest.requireActual("react")
+    // Surface the construction options so we can assert Monaco gets
+    // `automaticLayout: true` (the fix for the tiny-editor sizing bug), and fire
+    // `onMount` with a fake diff editor so the mount wiring is exercised.
+    const Mock = (props: {
+      options?: { automaticLayout?: boolean; renderSideBySide?: boolean }
+      onMount?: (editor: unknown, monaco: unknown) => void
+    }) => {
+      const onMount = props?.onMount
+      React.useEffect(() => {
+        onMount?.(
+          { getModifiedEditor: () => ({}) },
+          { editor: { defineTheme: () => {}, setTheme: () => {} } }
+        )
+      }, [onMount])
+      return (
+        <div
+          data-testid="monaco-diff-mock"
+          data-automatic-layout={String(props?.options?.automaticLayout)}
+          data-side-by-side={String(props?.options?.renderSideBySide)}
+        />
       )
-    }, [onMount])
-    return (
-      <div
-        data-testid="monaco-diff-mock"
-        data-automatic-layout={String(props?.options?.automaticLayout)}
-        data-side-by-side={String(props?.options?.renderSideBySide)}
-      />
-    )
+    }
+    return Mock
   }
-  return Mock
+  ;(dynamicMock as unknown as { __loaders: typeof loaders }).__loaders = loaders
+  return dynamicMock
 })
 jest.mock("@monaco-editor/react", () => ({
   __esModule: true,
   DiffEditor: () => <div data-testid="monaco-diff-mock" />,
 }))
 jest.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: "dark" }) }))
-jest.mock("@/lib/canvas/monaco-loader", () => ({ configureMonacoLoader: jest.fn() }))
+const mockLoadMonacoDiffEditor = jest.fn(() => () => null)
+jest.mock("@/lib/canvas/monaco-loader", () => ({
+  configureMonacoLoader: jest.fn(),
+  loadMonacoDiffEditor: () => mockLoadMonacoDiffEditor(),
+}))
 jest.mock("@/lib/canvas/themes/cognia-active-theme", () => ({
   COGNIA_ACTIVE_THEME_ID: "cognia-active",
   syncCogniaActiveTheme: jest.fn(),
@@ -40,6 +50,17 @@ jest.mock("@/lib/canvas/monaco-diff-disposal", () => ({
 
 import { fireEvent, render, screen } from "@testing-library/react"
 import { ConflictResolver, mergeBoth } from "./conflict-resolver"
+
+describe("ConflictResolver dynamic Monaco loader", () => {
+  it("loads DiffEditor through loadMonacoDiffEditor so offline assets are configured on demand", async () => {
+    const dynamicMod = jest.requireMock<{ __loaders: Array<() => Promise<unknown>> }>(
+      "next/dynamic"
+    )
+    expect(dynamicMod.__loaders.length).toBeGreaterThan(0)
+    await dynamicMod.__loaders[0]()
+    expect(mockLoadMonacoDiffEditor).toHaveBeenCalledTimes(1)
+  })
+})
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import type { GitConflict } from "@/types/git"
 

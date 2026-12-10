@@ -7,10 +7,12 @@
  * no internet access — so we redirect the loader to local assets
  * shipped in `public/monaco/vs/`.
  *
- * Run this once before any `<Editor>` mounts — `CanvasBridgeProvider` calls it
- * at module evaluation, before hydration, because a child `<Editor>`'s mount
- * effect runs before any provider's effect could. Idempotent: subsequent calls
- * are no-ops because `loader.config` only takes effect on first init.
+ * Run this once before any `<Editor>` or `<DiffEditor>` mounts. Dynamic
+ * editors load through `loadMonacoEditor` / `loadMonacoDiffEditor` below, and
+ * static editor modules call `configureMonacoLoader()` at module evaluation so
+ * `@monaco-editor/react` never enters `AppRuntime`'s eager startup graph.
+ * Idempotent: subsequent calls are no-ops because `loader.config` only takes
+ * effect on first init.
  *
  * Asset bundling: `public/monaco/vs/` ships with a `loader.js`
  * + worker bundles. The recommended workflow is a `prebuild`
@@ -18,7 +20,7 @@
  * `public/monaco/vs/` so a Tauri build can run offline.
  */
 
-import { loader } from "@monaco-editor/react"
+import Editor, { DiffEditor, loader } from "@monaco-editor/react"
 import { isTauri } from "@/lib/platform/detect"
 import { CogniaMonacoClipboardService } from "./monaco-clipboard-service"
 
@@ -140,6 +142,8 @@ export function configureMonacoLoader(): void {
   // In Tauri builds the page is served from `tauri://localhost` and
   // the strict CSP blocks any cross-origin script. Point the loader
   // at the local copy under `/monaco/vs/`.
+  if (typeof loader?.config !== "function") return
+
   if (isTauri()) {
     loader.config({ paths: { vs: "/monaco/vs" } })
     return
@@ -162,4 +166,16 @@ export function configureMonacoLoader(): void {
 export async function loadConfiguredMonaco() {
   configureMonacoLoader()
   return loader.init()
+}
+
+/** Configure Monaco's loader and return `@monaco-editor/react`'s `Editor`. */
+export function loadMonacoEditor() {
+  configureMonacoLoader()
+  return Editor
+}
+
+/** Configure Monaco's loader and return `@monaco-editor/react`'s `DiffEditor`. */
+export function loadMonacoDiffEditor() {
+  configureMonacoLoader()
+  return DiffEditor
 }

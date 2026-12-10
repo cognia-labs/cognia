@@ -8,7 +8,12 @@ import {
 } from "@/lib/git/commands"
 import { hunkContentHash, normalizeReviewKey } from "@/lib/git/hunk-review"
 import { parseUnifiedPatch, patchFilePath } from "@/lib/git/unified-patch"
-import { getTaskPatchSet, readTaskResourceDiff } from "@/lib/task-workspace/client"
+import {
+  getSessionNetChanges,
+  getTaskPatchSet,
+  readSessionNetDiff,
+  readTaskResourceDiff,
+} from "@/lib/task-workspace/client"
 import type { PatchSet } from "@/lib/task-workspace/types"
 import {
   projectPatchSetChanges,
@@ -45,6 +50,8 @@ export function refsForSelection(selection: ReviewScopeSelection): ReviewReposit
         lastTurnRunId: selection.runId,
         ...(selection.origin ? { origin: selection.origin } : {}),
       }
+    case "sessionNet":
+      return { sessionId: selection.sessionId }
     case "commit":
       return { commitSha: selection.commitSha }
     case "branch":
@@ -70,6 +77,8 @@ export function selectionFromScope(
         runId: refs.lastTurnRunId ?? "",
         ...(refs.origin ? { origin: refs.origin } : {}),
       }
+    case "sessionNet":
+      return { scope, sessionId: refs.sessionId ?? "" }
     case "commit":
       return { scope, commitSha: refs.commitSha ?? "" }
     case "branch":
@@ -87,6 +96,7 @@ export function sameScopeChoice(a: ReviewScopeChoice, b: ReviewScopeChoice): boo
       a.runId === b.runId &&
       JSON.stringify([a.origin, a.runs]) === JSON.stringify([b.origin, b.runs])
     )
+  if (a.scope === "sessionNet" && b.scope === "sessionNet") return a.sessionId === b.sessionId
   if (a.scope === "commit" && b.scope === "commit") return a.commitSha === b.commitSha
   if (a.scope === "branch" && b.scope === "branch") {
     return a.baseRef === b.baseRef && a.targetRef === b.targetRef
@@ -131,7 +141,13 @@ export interface ReviewScopedFile extends ReviewScopeFileRef {
 /** A root that could not be scoped, and the reason a person can act on. */
 export interface UnavailableReviewRoot {
   repositoryRoot: string
-  reason: "missing-run" | "missing-commit" | "missing-refs" | "missing-patch"
+  reason:
+    | "missing-run"
+    | "missing-commit"
+    | "missing-refs"
+    | "missing-patch"
+    | "missing-session"
+    | "missing-root"
 }
 
 export interface ReviewScopeListing {
@@ -313,6 +329,7 @@ async function listRootFiles(
 export async function listReviewScopeFiles(
   request: ReviewScopeRequest
 ): Promise<ReviewScopeListing> {
+  if (request.scope === "sessionNet") return listSessionNetFiles(request)
   if (request.repositoryRoots.length === 0) throw new Error("Review requires a repository root")
   const batches = await Promise.all(
     request.repositoryRoots.map(async (repositoryRoot) => ({
@@ -329,6 +346,52 @@ export async function listReviewScopeFiles(
   return { files: sortRefs(files), unavailable }
 }
 
+/**
+ * A conversation's net change, listed once for every root it touched: the
+ * Host's ledger already knows which roots those are, so the request's own
+ * roots only narrow the answer when it names any.
+ */
+async function listSessionNetFiles(request: ReviewScopeRequest): Promise<ReviewScopeListing> {
+  const sessionId = request.defaults?.sessionId
+  if (!sessionId) {
+    return {
+      files: [],
+      unavailable: request.repositoryRoots.map((repositoryRoot) => ({
+        repositoryRoot,
+        reason: "missing-session" as const,
+      })),
+    }
+  }
+  const net = await getSessionNetChanges(sessionId)
+  const only = request.repositoryRoots.length > 0 ? new Set(request.repositoryRoots) : null
+  const files: ReviewScopeFileRef[] = net.files
+    .filter((file) => !only || only.has(file.workspaceRoot))
+    .map((file) => {
+      const status: GitFileStatus =
+        file.kind === "created" ? "added" : file.kind === "deleted" ? "deleted" : "modified"
+      // Sensitivity outranks binary, matching `availabilityOf` in `run-changes.ts`.
+      const availability: ChangeDiffAvailability | undefined = file.sensitive
+        ? "sensitive"
+        : file.binary
+          ? "binary"
+          : undefined
+      return {
+        repositoryRoot: file.workspaceRoot,
+        path: file.path,
+        source: "sessionNet" as const,
+        status,
+        ...(availability ? { availability } : {}),
+        reviewKey: reviewKey({ path: file.path, origPath: null, status }),
+      }
+    })
+  return {
+    files: sortRefs(files),
+    unavailable: net.unavailableRoots
+      .filter((root) => !only || only.has(root))
+      .map((repositoryRoot) => ({ repositoryRoot, reason: "missing-root" as const })),
+  }
+}
+
 /** One file's hunks. Free when the listing step already carried them. */
 export async function loadReviewScopeFile(
   request: ReviewScopeRequest,
@@ -341,6 +404,10 @@ export async function loadReviewScopeFile(
   // read without them, which is a producer bug rather than an empty diff.
   if (ref.source === "lastTurn") {
     throw new Error(`Last-turn review returned no hunks for ${ref.path}`)
+  }
+  if (ref.source === "sessionNet") {
+    const diff = await loadReviewScopeDiff(request, ref)
+    return { ...ref, hunks: gitReviewHunks(diff) }
   }
   return { ...ref, hunks: gitReviewHunks(await loadGitScopeDiff(refs, ref)) }
 }
@@ -377,6 +444,13 @@ export async function loadReviewScopeDiff(
   ref: ReviewScopeFileRef
 ): Promise<GitDiff> {
   const refs = refsForRoot(request, ref.repositoryRoot)
+  if (ref.source === "sessionNet") {
+    if (!refs.sessionId) throw new Error(`Conversation review requires a session for ${ref.path}`)
+    return ledgerDiff(
+      ref.path,
+      await readSessionNetDiff(refs.sessionId, ref.repositoryRoot, ref.path)
+    )
+  }
   if (ref.source !== "lastTurn") return loadGitScopeDiff(refs, ref)
   if (!refs.lastTurnRunId) {
     throw new Error(`Turn review requires a run for ${ref.repositoryRoot}`)
@@ -384,11 +458,20 @@ export async function loadReviewScopeDiff(
   const text = refs.origin
     ? await readTaskResourceDiff(refs.lastTurnRunId, ref.path, false, refs.origin)
     : await readTaskResourceDiff(refs.lastTurnRunId, ref.path)
+  return ledgerDiff(ref.path, text)
+}
+
+/**
+ * A ledger diff in the viewer's shape. The ledger keeps the change, not both
+ * full texts, so the diff is marked `contentOmitted` and the viewer shows the
+ * changed sections.
+ */
+function ledgerDiff(path: string, text: string): GitDiff {
   const files = parseUnifiedPatch(text)
-  const matching = files.filter((candidate) => patchFilePath(candidate) === ref.path)
+  const matching = files.filter((candidate) => patchFilePath(candidate) === path)
   const selected = matching.length ? matching : files.length === 1 ? files : []
   return {
-    path: ref.path,
+    path,
     oldContent: "",
     newContent: "",
     hunks: selected.flatMap((file) => file.hunks),

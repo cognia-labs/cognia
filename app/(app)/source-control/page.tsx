@@ -25,6 +25,9 @@ import RouteBody from "./route-body"
  * lost it whenever the roots differed. On a phone the file's drawer opens,
  * since there the selection alone shows nothing.
  *
+ * `?changeset=` opens Agent changes on one changeset (ADR-0227): the link a
+ * conversation's Conversation changes tab shows once its work was pinned.
+ *
  * Static export note: `useSearchParams()` opts out of static rendering, so the
  * reader sits inside `<Suspense>`. Same idiom as `app/workspace/page.tsx`.
  */
@@ -33,6 +36,7 @@ import { Suspense, useEffect, useRef } from "react"
 import { useSearchParams } from "next/navigation"
 
 import {
+  SOURCE_CONTROL_CHANGESET_PARAM,
   SOURCE_CONTROL_PATH_PARAM,
   SOURCE_CONTROL_ROOT_PARAM,
   SOURCE_CONTROL_STAGED_PARAM,
@@ -44,6 +48,7 @@ function SourceControlPageInner() {
   const requestedRoot = searchParams?.get(SOURCE_CONTROL_ROOT_PARAM) ?? null
   const requestedPath = searchParams?.get(SOURCE_CONTROL_PATH_PARAM) ?? null
   const requestedStaged = searchParams?.get(SOURCE_CONTROL_STAGED_PARAM) === "1"
+  const requestedChangeset = searchParams?.get(SOURCE_CONTROL_CHANGESET_PARAM) ?? null
   const applied = useRef<string | null>(null)
   const appliedSelection = useRef<string | null>(null)
 
@@ -63,7 +68,14 @@ function SourceControlPageInner() {
     }
   }, [requestedRoot, requestedPath, requestedStaged])
 
-  return <RouteBody initialDiffOpen={requestedPath !== null} />
+  return (
+    <RouteBody
+      // A new changeset in the URL opens Agent changes on it again.
+      key={requestedChangeset ?? "changes"}
+      initialDiffOpen={requestedPath !== null}
+      initialChangesetId={requestedChangeset}
+    />
+  )
 }
 
 export default function SourceControlPage() {

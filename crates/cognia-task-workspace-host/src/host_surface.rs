@@ -21,7 +21,8 @@ use cognia_task_workspace::{
     RecordChangesetPullRequest, RecordChangesetPullRequestMerge,
     RemoteSourceCheckout, ResourceChange, ResourceEvent, ResourceEventKind, ResourceIndexEntry,
     ResourceRead, ResourceTrackingPolicy, RevisionApplyOutcome, RevisionPatch, RunState,
-    ServiceConfig, TaskResourceManifest, TaskResourceSummary, TaskRun, TaskWorkspace,
+    ServiceConfig, SessionNetChanges, TaskResourceManifest, TaskResourceSummary, TaskRun,
+    TaskWorkspace,
     TaskWorkspaceEventSink, TaskWorkspaceResourceEvent, TaskWorkspaceService, TransferChunk,
     UploadHandle, WorkspaceBundle, WorkspaceBundleTurnLease, WorkspaceBundleTurnOutcome,
     WorkspaceEnvironmentSummary, WorkspaceLifecyclePolicy, WorkspaceMaintenanceEvent,
@@ -2003,6 +2004,31 @@ pub async fn task_resource_read_diff(
     allow_sensitive: bool,
 ) -> Result<String, String> {
     blocking(move |service| service.read_patch_diff(&run_id, &path, allow_sensitive)).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn task_workspace_session_net_changes(
+    session_id: String,
+) -> Result<SessionNetChanges, String> {
+    blocking(move |service| service.session_net_changes(&session_id)).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn task_resource_read_session_net_diff(
+    session_id: String,
+    workspace_root: String,
+    path: String,
+    allow_sensitive: Option<bool>,
+) -> Result<String, String> {
+    blocking(move |service| {
+        service.read_session_net_diff(
+            &session_id,
+            &workspace_root,
+            &path,
+            allow_sensitive.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]

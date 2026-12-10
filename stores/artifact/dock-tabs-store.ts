@@ -45,7 +45,17 @@ import { readDockDocumentTab, type DockDocumentTab } from "@/stores/artifact/doc
 export type DockBrowserRequest = Omit<BrowserOpenUrlRequest, "claimed" | "chatSessionId"> & {
   id: string
 }
-export type DockReviewDestination = Extract<WorkspaceRevealRequest, { kind: "review" }> & {
+/**
+ * Where the Conversation changes tab was sent last: kept across the tab's cold
+ * unmount so it reopens on the same turn and file. Runtime-only.
+ */
+export type DockChangesDestination = Extract<WorkspaceRevealRequest, { kind: "changes" }>
+
+/**
+ * Where the Source Control tab was sent last, with the working-tree side that
+ * held the named file's change. Runtime-only.
+ */
+export type DockGitDestination = Extract<WorkspaceRevealRequest, { kind: "git" }> & {
   focus?: { path: string; staged: boolean } | null
 }
 
@@ -196,8 +206,10 @@ export interface SessionDockTabs {
   pendingBrowserRequests?: DockBrowserRequest[]
   /** A proposal arrived in this conversation and has not been seen in its dock. Runtime-only. */
   reviewAttention?: boolean
-  /** The consumed review reveal, retained across the dock body's cold unmount. Runtime-only. */
-  reviewDestination?: DockReviewDestination | null
+  /** The Conversation changes tab's consumed reveal, kept across its cold unmount. Runtime-only. */
+  changesDestination?: DockChangesDestination | null
+  /** The Source Control tab's consumed reveal, kept across its cold unmount. Runtime-only. */
+  gitDestination?: DockGitDestination | null
   lastUsedAt: number
 }
 
@@ -233,7 +245,8 @@ interface DockTabsState {
   queueBrowserRequest: (sessionId: string, request: Omit<DockBrowserRequest, "id">) => void
   consumeBrowserRequest: (sessionId: string, id: string) => void
   setReviewAttention: (sessionId: string, unread: boolean) => void
-  setReviewDestination: (sessionId: string, destination: DockReviewDestination | null) => void
+  setChangesDestination: (sessionId: string, destination: DockChangesDestination | null) => void
+  setGitDestination: (sessionId: string, destination: DockGitDestination | null) => void
   clearReviewState: () => void
   bySession: Record<string, SessionDockTabs>
   /**
@@ -329,7 +342,8 @@ function normalizeAll(
         closedTabs: readClosedTabs(entry?.closedTabs),
         pendingBrowserRequests: undefined,
         reviewAttention: undefined,
-        reviewDestination: undefined,
+        changesDestination: undefined,
+        gitDestination: undefined,
       },
     ])
   )
@@ -371,14 +385,25 @@ export const useDockTabsStore = create<DockTabsState>()(
                 })),
               }
         ),
-      setReviewDestination: (sessionId, destination) =>
+      setChangesDestination: (sessionId, destination) =>
         set((state) =>
-          (state.bySession[sessionId]?.reviewDestination ?? null) === destination
+          (state.bySession[sessionId]?.changesDestination ?? null) === destination
             ? state
             : {
                 bySession: touch(state.bySession, sessionId, (entry) => ({
                   ...entry,
-                  reviewDestination: destination,
+                  changesDestination: destination,
+                })),
+              }
+        ),
+      setGitDestination: (sessionId, destination) =>
+        set((state) =>
+          (state.bySession[sessionId]?.gitDestination ?? null) === destination
+            ? state
+            : {
+                bySession: touch(state.bySession, sessionId, (entry) => ({
+                  ...entry,
+                  gitDestination: destination,
                 })),
               }
         ),
@@ -387,7 +412,12 @@ export const useDockTabsStore = create<DockTabsState>()(
           bySession: Object.fromEntries(
             Object.entries(state.bySession).map(([id, entry]) => [
               id,
-              { ...entry, reviewAttention: false, reviewDestination: null },
+              {
+                ...entry,
+                reviewAttention: false,
+                changesDestination: null,
+                gitDestination: null,
+              },
             ])
           ),
         })),
@@ -522,7 +552,8 @@ export const useDockTabsStore = create<DockTabsState>()(
               ...entry,
               pendingBrowserRequests: undefined,
               reviewAttention: undefined,
-              reviewDestination: undefined,
+              changesDestination: undefined,
+              gitDestination: undefined,
               pages: entry.pages.map((page) =>
                 isSandboxPreviewBootstrapUrl(page.url) ? { ...page, url: "", title: "" } : page
               ),
