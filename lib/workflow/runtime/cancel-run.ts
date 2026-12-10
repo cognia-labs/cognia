@@ -14,7 +14,8 @@
 
 import { getDb } from "@/lib/db/schema"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import { isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
+import type { WorkflowRunRow } from "@/types/workflow/visual"
+import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { requestCancelRun } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
 import { notifyCompanionsOfRunState } from "./companion-run-events"
@@ -50,12 +51,17 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
       })
       return { row, foreignLease: true as const }
     }
-    await db.workflowRuns.update(runId, {
+    const cancelled: WorkflowRunRow = {
+      ...row,
       cancelRequestedAt: row.cancelRequestedAt ?? now,
       status: "cancelled",
       completedAt: now,
-      lease: undefined,
-    })
+    }
+    // Dexie `update` silently ignores `undefined` — use `put` after deleting
+    // `lease` and `queuedAt` so stale fields are actually removed.
+    delete cancelled.lease
+    delete cancelled.queuedAt
+    await db.workflowRuns.put(cancelled)
     const invocationId = row.executionBinding?.invocationId
     if (invocationId) {
       const invocation = await db.workflowInvocations.get(invocationId)
@@ -74,8 +80,14 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
     // Only the writer that atomically transitioned the run to terminal
     // `cancelled` emits the terminal cancellation event (WT-01). Foreign lease
     // holders emit it once they actually honor `cancelRequestedAt` and commit.
-    // Do not append a `run_cancelled` row here: runs cancelled before the
-    // orchestrator started intentionally keep zero run events.
+    // For a live local run that already started, also append `run_cancelled`
+    // to its durable event log; runs cancelled before any executor started
+    // intentionally stay event-free.
+    if (live) {
+      await enqueueRunEvent({ runId, type: "run_cancelled", payload: { reason } }).catch(
+        () => undefined
+      )
+    }
     if (isFormalProductionWorkflowRun(selected.row)) {
       const durationMs = Math.max(0, now - selected.row.startedAt)
       void trackEvent(

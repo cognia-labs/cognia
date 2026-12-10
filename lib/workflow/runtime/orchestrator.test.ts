@@ -3355,6 +3355,32 @@ describe("runWorkflow — re-entry replays recorded routing", () => {
         (e) => e.type === "run_started"
       )
       expect(storedStarts).toHaveLength(1)
+
+      // 4. Re-entering an already-cancelled formal run with an invalid snapshot must not emit duplicate failure telemetry (WT-01).
+      emitted.length = 0
+      const invalidSnapshot = { ...draftWf, nodes: null } as unknown as VisualWorkflow
+      const invalidReplay = await runWorkflow({
+        workflow: invalidSnapshot,
+        trigger,
+        runId: "formal_signal_cancel",
+        executionBinding: formalBinding,
+      })
+      expect(invalidReplay.status).toBe("cancelled")
+      expect(emitted).toEqual([])
+
+      // 5. Pre-aborted caller signal cancels cleanly without emitting a bogus `workflow.run.started`.
+      emitted.length = 0
+      const preAborted = new AbortController()
+      preAborted.abort()
+      const preAbortedRes = await runWorkflow({
+        workflow: draftWf,
+        trigger,
+        runId: "formal_pre_aborted",
+        executionBinding: formalBinding,
+        signal: preAborted.signal,
+      })
+      expect(preAbortedRes.status).toBe("cancelled")
+      expect(emitted.map((e) => e.name)).toEqual(["workflow.run.cancelled"])
     } finally {
       configureBehaviorEventExporters([])
       configureBehaviorTelemetrySettings(null)

@@ -248,6 +248,23 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       },
       { emitFailureEvent: false }
     )
+    if (!failedRow) {
+      const existing = await getDb().workflowRuns.get(runId)
+      if (existing) {
+        // Another writer already settled this run or holds a live lease on it:
+        // do not emit a duplicate terminal failure event or fanout (WT-01, WTA-12).
+        if (TERMINAL_RUN_STATUSES.has(existing.status)) {
+          await ackRunCompleted(runId)
+          return {
+            runId,
+            status: existing.status,
+            output: existing.output,
+            error: existing.error,
+          }
+        }
+        return { runId, status: existing.status }
+      }
+    }
     const effectiveBinding = executionBinding ?? failedRow?.executionBinding
     logger.configureTelemetry({
       emitProductTelemetry: isFormalProductionWorkflowRun({
@@ -323,11 +340,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // "running" immediately. We freeze the workflow snapshot here. A re-entered
   // run keeps the start time it was admitted with.
   const startedAt = existingRow?.startedAt ?? Date.now()
-  // Only the first execution of a logical run counts as its start; resuming a
-  // waiting/paused/interrupted run (attempt > 1) must not emit a second
-  // `run_started` / `workflow.run.started` (WT-02).
-  const isLogicalStart =
-    !existingRow || (existingRow.status === "pending" && (existingRow.attempt ?? 0) === 0)
   logger.configureTelemetry({
     emitProductTelemetry: isFormalProductionWorkflowRun({
       executionBinding,
@@ -404,7 +416,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     securityContext,
     projectId,
     status: "running",
-    attempt,
     triggerKind: trigger.kind,
     ...(trigger.triggerId ? { triggerId: trigger.triggerId } : {}),
     triggerPayload: trigger.payload,
@@ -495,7 +506,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             return undefined
           }
         }
-        await db.workflowRuns.put(runRow)
+        // Preserve the durable `attempt` counter here; `claimRunLeaseFence`
+        // atomically increments `attempt` and decides `firstStart` when this
+        // executor wins the lease, preventing double/zero `run_started` races
+        // between concurrent entries (WT-02).
+        const admittedRow: WorkflowRunRow = {
+          ...runRow,
+          ...(current?.attempt !== undefined ? { attempt: current.attempt } : {}),
+        }
+        runRow = admittedRow
+        await db.workflowRuns.put(admittedRow)
         return undefined
       })
     )
@@ -507,11 +527,25 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       throw error
     }
     const detail = { code: error.code, message: error.message }
-    await getDb().workflowRuns.put({
-      ...runRow,
-      status: "failed",
-      completedAt: Date.now(),
-      error: detail,
+    const failedAt = Date.now()
+    const db = getDb()
+    await db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+      await db.workflowRuns.put({
+        ...runRow,
+        status: "failed",
+        completedAt: failedAt,
+        error: detail,
+      })
+      const invocationId = runRow.executionBinding?.invocationId
+      if (invocationId) {
+        const invocation = await db.workflowInvocations.get(invocationId)
+        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
+          await db.workflowInvocations.update(invocationId, {
+            status: "completed",
+            updatedAt: failedAt,
+          })
+        }
+      }
     })
     await logger.runFailed(detail)
     getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
@@ -554,21 +588,73 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (!(error instanceof RunAuthorityError)) throw error
     const detail = { code: error.reason, message: error.message }
     const failedAt = Date.now()
-    runRow = { ...runRow, status: "failed", completedAt: failedAt, error: detail }
     const db = getDb()
-    await db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
-      await db.workflowRuns.put(runRow)
-      const invocationId = runRow.executionBinding?.invocationId
-      if (invocationId) {
-        const invocation = await db.workflowInvocations.get(invocationId)
-        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-          await db.workflowInvocations.update(invocationId, {
-            status: "completed",
-            updatedAt: failedAt,
-          })
+    const authorityOutcome = await db.transaction(
+      "rw",
+      db.workflowRuns,
+      db.workflowInvocations,
+      async () => {
+        const current = await db.workflowRuns.get(runId)
+        if (!current) return { kind: "missing" as const }
+        if (TERMINAL_RUN_STATUSES.has(current.status)) {
+          return { kind: "already-terminal" as const, row: current }
         }
+        const isCancelled = current.cancelRequestedAt !== undefined
+        const settled: WorkflowRunRow = isCancelled
+          ? {
+              ...current,
+              status: "cancelled",
+              completedAt: failedAt,
+              output: undefined,
+              error: undefined,
+            }
+          : {
+              ...current,
+              status: "failed",
+              completedAt: failedAt,
+              error: detail,
+            }
+        delete settled.lease
+        await db.workflowRuns.put(settled)
+        const invocationId = settled.executionBinding?.invocationId
+        if (invocationId) {
+          const invocation = await db.workflowInvocations.get(invocationId)
+          if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
+            await db.workflowInvocations.update(invocationId, {
+              status: "completed",
+              updatedAt: failedAt,
+            })
+          }
+        }
+        return { kind: isCancelled ? ("cancelled" as const) : ("failed" as const), row: settled }
       }
-    })
+    )
+    if (authorityOutcome.kind === "already-terminal") {
+      await ackRunCompleted(runId)
+      return {
+        runId,
+        status: authorityOutcome.row.status,
+        output: authorityOutcome.row.output,
+        error: authorityOutcome.row.error,
+      }
+    }
+    if (authorityOutcome.kind === "missing") {
+      return { runId, status: "running" }
+    }
+    runRow = authorityOutcome.row
+    if (authorityOutcome.kind === "cancelled") {
+      await logger.runCancelled("Workflow run cancelled before start", { appendEvent: false })
+      await persistMirror({ runId, workflowId: workflow.id, status: "cancelled" })
+      await ackRunCompleted(runId)
+      await releaseRunResources(runId, undefined, workflow.id)
+      getPluginEventHooks().dispatchWorkflowComplete(
+        workflow.id,
+        false,
+        undefined,
+        hookRun("native", "cancelled")
+      )
+      return { runId, status: "cancelled" }
+    }
     await logger.runFailed(detail)
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     await ackRunCompleted(runId)
@@ -602,6 +688,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (timeoutHandle) clearTimeout(timeoutHandle)
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
     await releaseRunResources(runId, leaseFenceRef.current)
+    // If the takeover owner already committed a terminal outcome while we were
+    // draining, return that authoritative result rather than stale `running` (WTA-12).
+    const current = await getDb().workflowRuns.get(runId)
+    if (current && TERMINAL_RUN_STATUSES.has(current.status)) {
+      return { runId, status: current.status, output: current.output, error: current.error }
+    }
     return { runId, status: "running" }
   }
   const finishExistingTerminal = async (row: WorkflowRunRow): Promise<RunWorkflowResult> => {
@@ -699,12 +791,30 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
   input.onPersisted?.(runId)
 
+  // If the caller's signal was already aborted prior to claiming the lease,
+  // settle cleanly to `cancelled` without claiming a lease or emitting a bogus
+  // `run_started` event (WT-01).
+  if (ac.signal.reason instanceof WorkflowRunCancelledError) {
+    const committed = await commitOutcome({
+      ...runRow,
+      status: "cancelled",
+      completedAt: Date.now(),
+    })
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "committed" && committed.row.status === "cancelled") {
+      await logger.runCancelled(ac.signal.reason.message, { appendEvent: false })
+    }
+    return finishExistingTerminal(committed.row)
+  }
+
   // 2a′. Claim the execution lease (ADR 0061 P4). The transaction serialises
-  // racing claimants; losing the race here (a concurrent resume beat us
-  // between the read above and this claim) backs off exactly like the
-  // pre-put guard. Renewed by the heartbeat below, released with the run's
-  // resources on every terminal path.
+  // racing claimants, rejects terminal rows, and atomically increments
+  // `attempt` to decide `firstStart` (WT-01, WT-02). Renewed by the heartbeat
+  // below, released with the run's resources on every terminal path.
   const claim = await claimRunLeaseFence(runId)
+  if (claim.outcome === "terminal") {
+    return finishExistingTerminal(claim.row)
+  }
   if (claim.outcome !== "claimed") {
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
     unregisterRun(runId)
@@ -712,6 +822,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
   const leaseFence = claim.lease
   leaseFenceRef.current = leaseFence
+  attempt = claim.attempt
+  runRow = { ...runRow, attempt }
 
   await persistMirror({
     runId,
@@ -719,7 +831,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     status: "running",
     snapshot: validated as VisualWorkflow,
   })
-  if (isLogicalStart) {
+  if (claim.firstStart) {
     await logger.runStarted({ trigger })
   } else {
     await logger.log("info", "Workflow run resumed", { attempt })

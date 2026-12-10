@@ -184,4 +184,25 @@ describe("lease heartbeat", () => {
       clearSpy.mockRestore()
     }
   })
+
+  it("refuses to claim a terminal row and atomically tracks firstStart across claims (WT-01, WT-02)", async () => {
+    const { claimRunLeaseFence } = await import("./run-lease")
+    const first = await claimRunLeaseFence("run_lease", { ownerId: "exec-1", nowMs: 1_000 })
+    expect(first).toMatchObject({ outcome: "claimed", attempt: 1, firstStart: true })
+
+    // After lease expires, a second claim is a resume (`firstStart: false`, `attempt: 2`).
+    const second = await claimRunLeaseFence("run_lease", {
+      ownerId: "exec-2",
+      nowMs: 1_000 + DEFAULT_LEASE_TTL_MS + 1,
+    })
+    expect(second).toMatchObject({ outcome: "claimed", attempt: 2, firstStart: false })
+
+    // Once terminal, claiming must be rejected so no late `run_started` can fire.
+    await getDb().workflowRuns.update("run_lease", { status: "cancelled", completedAt: 50_000 })
+    const afterTerminal = await claimRunLeaseFence("run_lease", {
+      ownerId: "exec-3",
+      nowMs: 60_000,
+    })
+    expect(afterTerminal.outcome).toBe("terminal")
+  })
 })

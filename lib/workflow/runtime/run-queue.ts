@@ -178,13 +178,13 @@ export async function failUnstartedWorkflowRun(
     })
   )
   if (failed && options.emitFailureEvent !== false) {
-    await enqueueRunEvent({
+    const eventRow = await enqueueRunEvent({
       runId,
       type: "run_failed",
       level: "error",
       payload: error,
     }).catch(() => undefined)
-    if (isFormalProductionWorkflowRun(failed)) {
+    if (eventRow && isFormalProductionWorkflowRun(failed)) {
       const durationMs = Math.max(0, (failed.completedAt ?? Date.now()) - failed.startedAt)
       void trackEvent(
         "workflow.run.failed",

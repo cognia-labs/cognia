@@ -1708,6 +1708,54 @@ describe("ExecutionAuthority", () => {
     expect(next.result.status).toBe("succeeded")
     expect((await getDb().workflowInvocations.get(next.invocationId))?.status).toBe("completed")
   })
+
+  it("never downgrades a settled completed invocation back to running when cancel races a waiting return (WTA-14, WTA-13)", async () => {
+    const { registerNodeExecutor } = await import("@/lib/workflow/nodes/registry")
+    const { cancelWorkflowRun } = await import("./cancel-run")
+    const kind = "action.test.wait-cancel-race" as never
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      execute: async (ctx) => {
+        // Simulate cancel landing right as the run transitions out of waiting/execution.
+        await cancelWorkflowRun(ctx.runId, "Cancelled during waiting unwind")
+        throw Object.assign(new Error("Needs human"), { needsHuman: true, retryable: false })
+      },
+    })
+
+    const workflow = await createWorkflow({
+      name: "Wait vs cancel race",
+      nodes: [
+        {
+          id: "t",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Start", params: {} },
+        },
+        {
+          id: "gate",
+          type: kind,
+          typeVersion: 1,
+          position: { x: 0, y: 100 },
+          data: { label: "Gate", params: {} },
+        },
+      ],
+      edges: [{ id: "e1", source: "t", target: "gate" }],
+    })
+    await publishWorkflow(workflow.id, 10)
+
+    const executed = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_race:release:rel_1",
+      idempotencyKey: "race-1",
+      triggerKind: "trigger.manual",
+      payload: {},
+    })
+    expect(executed.result.status).toBe("cancelled")
+    expect((await getDb().workflowInvocations.get(executed.invocationId))?.status).toBe("completed")
+  })
 })
 
 it.each(["1", "0"])(

@@ -15,7 +15,9 @@
  */
 
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
-import type { WorkflowRunLease } from "@/types/workflow/visual"
+import type { WorkflowRunLease, WorkflowRunRow } from "@/types/workflow/visual"
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
 
 /** Default lease TTL. Heartbeats renew at TTL/3, so a dead executor's
  *  lease frees ~30 s after its last beat. */
@@ -34,10 +36,12 @@ export function getExecutorId(): string {
   return executorId
 }
 
-export type ClaimOutcome = "claimed" | "held" | "not-found"
+export type ClaimOutcome = "claimed" | "held" | "not-found" | "terminal"
 
 export type ClaimFenceResult =
-  { outcome: "claimed"; lease: WorkflowRunLease } | { outcome: "held" | "not-found" }
+  | { outcome: "claimed"; lease: WorkflowRunLease; attempt: number; firstStart: boolean }
+  | { outcome: "terminal"; row: WorkflowRunRow }
+  | { outcome: "held" | "not-found" }
 
 /**
  * Thrown (and used as an AbortSignal reason) when another executor takes over
@@ -93,6 +97,10 @@ export async function claimRunLeaseFence(
     return db.transaction("rw", db.workflowRuns, () =>
       db.workflowRuns.get(runId).then((row) => {
         if (!row) return { outcome: "not-found" as const }
+        // Never stamp a fresh lease onto a terminal run row (WT-01, WT-02).
+        if (TERMINAL_RUN_STATUSES.has(row.status)) {
+          return { outcome: "terminal" as const, row }
+        }
         const now = opts.nowMs ?? Date.now()
         const existingLease = row.lease
         const live = isLive(existingLease, now)
@@ -108,9 +116,13 @@ export async function claimRunLeaseFence(
           claimedAt,
           expiresAt: now + ttlMs,
         }
-        return db.workflowRuns.update(runId, { lease }).then(() => ({
+        const priorAttempts = row.attempt ?? 0
+        const attempt = priorAttempts + 1
+        return db.workflowRuns.update(runId, { lease, attempt }).then(() => ({
           outcome: "claimed" as const,
           lease,
+          attempt,
+          firstStart: priorAttempts === 0,
         }))
       })
     )

@@ -767,10 +767,50 @@ async function driveInvocation(
   input: DriveInvocationInput
 ): Promise<ExecuteDeployedWorkflowResult> {
   const runId = input.invocation.runId!
-  await getDb().workflowInvocations.update(input.invocation.id, {
-    status: "running",
-    updatedAt: Date.now(),
-  })
+  const db = getDb()
+  // Guard invocation state transitions against concurrent terminal commits
+  // (cancellation while waiting/starting, takeover completion) so a settled
+  // `"completed"` invocation is never downgraded back to `"running"` or
+  // `"rejected"` (WTA-13, WTA-14).
+  const alreadyTerminal = await Dexie.ignoreTransaction(() =>
+    db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
+      const [inv, run] = await Promise.all([
+        db.workflowInvocations.get(input.invocation.id),
+        db.workflowRuns.get(runId),
+      ])
+      if (run && TERMINAL_RUN_STATUSES.has(run.status)) {
+        if (inv && inv.status !== "completed") {
+          await db.workflowInvocations.update(input.invocation.id, {
+            status: "completed",
+            updatedAt: Date.now(),
+          })
+        }
+        return run
+      }
+      if (inv && inv.status === "admitted") {
+        await db.workflowInvocations.update(input.invocation.id, {
+          status: "running",
+          updatedAt: Date.now(),
+        })
+      }
+      return undefined
+    })
+  )
+  if (alreadyTerminal) {
+    return {
+      invocationId: input.invocation.id,
+      runId,
+      reused: false,
+      version: input.version,
+      executionBinding: input.executionBinding,
+      result: {
+        runId,
+        status: alreadyTerminal.status,
+        output: alreadyTerminal.output,
+        error: alreadyTerminal.error,
+      },
+    }
+  }
   try {
     const seedOutputs = input.seedRunId ? await getRunStepOutputs(input.seedRunId) : undefined
     const result = await runWorkflow({
@@ -788,15 +828,28 @@ async function driveInvocation(
       onPersisted: input.onPersisted,
     })
     // Only terminal run statuses settle the invocation and release App
-    // concurrency quota (WTA-14). A `waiting` / `paused` / leased `running`
-    // run keeps its invocation `running` until a terminal commit settles it,
-    // matching cross-Host placement (`app-run-placement.ts`) and workflow
-    // slot accounting (`run-admission.ts`).
-    const nextStatus = TERMINAL_RUN_STATUSES.has(result.status) ? "completed" : "running"
-    await getDb().workflowInvocations.update(input.invocation.id, {
-      status: nextStatus,
-      updatedAt: Date.now(),
-    })
+    // concurrency quota (WTA-14). Re-read both rows atomically so a terminal
+    // cancel/takeover that landed while `runWorkflow` was unwinding is never
+    // overwritten back to `"running"`.
+    await Dexie.ignoreTransaction(() =>
+      db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
+        const [inv, run] = await Promise.all([
+          db.workflowInvocations.get(input.invocation.id),
+          db.workflowRuns.get(runId),
+        ])
+        if (!inv || inv.status === "completed") return
+        const isTerminal =
+          TERMINAL_RUN_STATUSES.has(result.status) ||
+          Boolean(run && TERMINAL_RUN_STATUSES.has(run.status))
+        const nextStatus = isTerminal ? "completed" : "running"
+        if (inv.status !== nextStatus) {
+          await db.workflowInvocations.update(input.invocation.id, {
+            status: nextStatus,
+            updatedAt: Date.now(),
+          })
+        }
+      })
+    )
     return {
       invocationId: input.invocation.id,
       runId,
@@ -806,10 +859,20 @@ async function driveInvocation(
       result,
     }
   } catch (error) {
-    await getDb().workflowInvocations.update(input.invocation.id, {
-      status: "rejected",
-      updatedAt: Date.now(),
-    })
+    await Dexie.ignoreTransaction(() =>
+      db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
+        const [inv, run] = await Promise.all([
+          db.workflowInvocations.get(input.invocation.id),
+          db.workflowRuns.get(runId),
+        ])
+        if (!inv || inv.status === "completed") return
+        const nextStatus = run && TERMINAL_RUN_STATUSES.has(run.status) ? "completed" : "rejected"
+        await db.workflowInvocations.update(input.invocation.id, {
+          status: nextStatus,
+          updatedAt: Date.now(),
+        })
+      })
+    )
     throw error
   }
 }

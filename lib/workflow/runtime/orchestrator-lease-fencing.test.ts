@@ -287,4 +287,35 @@ describe("runWorkflow lease fencing", () => {
     expect(completedEvents).toHaveLength(1)
     expect(mockEmitCompletionFanout).not.toHaveBeenCalled()
   })
+
+  it("returns the takeover winner's terminal output even when heartbeat already flagged leaseLost (WTA-12)", async () => {
+    const wf = waitingWorkflow()
+    const runId = "heartbeat-lost-after-winner"
+    const pending = runWorkflow({
+      workflow: wf,
+      trigger: { workflowId: wf.id, kind: "trigger.manual", payload: {}, originAt: 1 },
+      runId,
+    })
+    for (let i = 0; i < 100 && !capturedLeaseLost; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(capturedLeaseLost).toBeDefined()
+    const current = (await getDb().workflowRuns.get(runId))!
+    const settled = {
+      ...current,
+      status: "succeeded" as const,
+      completedAt: Date.now(),
+      output: { winner: "from-takeover" },
+    }
+    delete settled.lease
+    await getDb().workflowRuns.put(settled)
+    capturedLeaseLost!()
+
+    await expect(pending).resolves.toEqual({
+      runId,
+      status: "succeeded",
+      output: { winner: "from-takeover" },
+      error: undefined,
+    })
+  })
 })

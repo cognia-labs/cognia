@@ -59,7 +59,11 @@ beforeEach(async () => {
 
 describe("cancelWorkflowRun", () => {
   it("aborts a formal run live in this process and emits cancelled once with correlation sampling", async () => {
-    await getDb().workflowRuns.put(runRow())
+    await getDb().workflowRuns.put(
+      runRow({
+        lease: { ownerId: getExecutorId(), claimedAt: 1, expiresAt: Date.now() + 60_000 },
+      })
+    )
     const ac = new AbortController()
     registerRun("run_c", ac)
     const result = await cancelWorkflowRun("run_c", "test")
@@ -69,6 +73,10 @@ describe("cancelWorkflowRun", () => {
       status: "cancelled",
       cancelRequestedAt: expect.any(Number),
     })
+    expect((await getDb().workflowRuns.get("run_c"))?.lease).toBeUndefined()
+    expect(
+      (await getDb().workflowRunEvents.where("runId").equals("run_c").toArray()).map((e) => e.type)
+    ).toEqual(["run_cancelled"])
     expect(mockTrackEvent).toHaveBeenCalledTimes(1)
     expect(mockTrackEvent).toHaveBeenCalledWith(
       "workflow.run.cancelled",
