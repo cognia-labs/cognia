@@ -89,7 +89,14 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
   // useState init so we don't pay a setState-in-effect cascade.
   const [mobile] = useState(() => isMobile())
   // Re-binds when pairing swaps the transport singleton in.
-  const tier: TransportTier = useCompanionRoute(mobile).tier ?? "offline"
+  const route = useCompanionRoute(mobile)
+  const tier: TransportTier = route.tier ?? "offline"
+  const directRoute =
+    route.direct === "unreachable" || route.eventsDirect === "unreachable"
+      ? "unreachable"
+      : route.direct === "relay-only" || route.eventsDirect === "relay-only"
+        ? "relay-only"
+        : route.direct
 
   // The relative "last synced" stamps only render inside the dropdown, so
   // only run the refresh clock while it's open — this badge lives in the
@@ -108,6 +115,10 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
   const label = t(meta.labelKey)
 
   async function handleReconnect() {
+    if (mobile && directRoute === "unreachable") {
+      toast.error(t("toasts.directPinUnavailable"))
+      return
+    }
     // Re-run the WebRTC handshake when an RTC tier is active. If no tier
     // is wired (or we got throttled by the 5s defense), the sync kick
     // below still re-establishes the chat list so the UI feels responsive.
@@ -176,6 +187,22 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-72">
           <DropdownMenuLabel>{t("menu.title")}</DropdownMenuLabel>
+          {mobile && directRoute === "unreachable" ? (
+            <div
+              className="mx-2 mb-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] leading-snug text-destructive"
+              role="alert"
+              data-testid="connection-direct-unreachable"
+            >
+              {t("directRoute.unreachable")}
+            </div>
+          ) : mobile && directRoute === "relay-only" ? (
+            <div
+              className="mx-2 mb-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"
+              data-testid="connection-direct-relay-only"
+            >
+              {t("directRoute.relayOnly")}
+            </div>
+          ) : null}
           <DropdownMenuItem
             data-testid="connection-action-reconnect"
             onSelect={() => void handleReconnect()}

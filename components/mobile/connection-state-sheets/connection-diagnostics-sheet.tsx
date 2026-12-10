@@ -14,6 +14,7 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { useCompanionRoute } from "@/hooks/companion/use-companion-route"
 import { runSyncDown, snapshotSyncStates } from "@/lib/sync/companion-sync"
 import type { SyncableTable } from "@/lib/sync/types"
 import { transport } from "@/lib/tauri"
@@ -76,6 +77,13 @@ export function ConnectionDiagnosticsSheet({
   // Android hardware / browser back closes the sheet instead of navigating.
   useBackDismiss(open, () => onOpenChange(false))
   const tShared = useTranslations("mobile.connectionState")
+  const route = useCompanionRoute(open)
+  const directRoute =
+    route.direct === "unreachable" || route.eventsDirect === "unreachable"
+      ? "unreachable"
+      : route.direct === "relay-only" || route.eventsDirect === "relay-only"
+        ? "relay-only"
+        : route.direct
   const [tier, setTier] = useState<TransportTier>("offline")
   const [states, setStates] = useState<Record<SyncableTable, SyncState>>(() => snapshotSyncStates())
   const [syncing, setSyncing] = useState<Record<SyncableTable, boolean>>({} as never)
@@ -105,6 +113,10 @@ export function ConnectionDiagnosticsSheet({
   }, [open])
 
   const onReconnect = useCallback(async () => {
+    if (directRoute === "unreachable") {
+      toast.error(t("directPinUnavailableToast"))
+      return
+    }
     const tx = transport as unknown as {
       reconnectRtc?: () => "ok" | "busy" | "no-tier" | "throttled"
     }
@@ -118,7 +130,7 @@ export function ConnectionDiagnosticsSheet({
     } else {
       toast.message(t("noTierToast"))
     }
-  }, [t, tShared])
+  }, [directRoute, t, tShared])
 
   const onSyncAll = useCallback(async () => {
     setBusy(true)
@@ -189,6 +201,22 @@ export function ConnectionDiagnosticsSheet({
               </Badge>
             </div>
             <p className="mb-3 text-[11px] text-muted-foreground">{t(`tierHint.${tier}`)}</p>
+            {directRoute === "unreachable" ? (
+              <p
+                role="alert"
+                className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] leading-snug text-destructive"
+                data-testid="diagnostics-direct-unreachable"
+              >
+                {t("directRoute.unreachable")}
+              </p>
+            ) : directRoute === "relay-only" ? (
+              <p
+                className="mb-3 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"
+                data-testid="diagnostics-direct-relay-only"
+              >
+                {t("directRoute.relayOnly")}
+              </p>
+            ) : null}
             <Button
               variant="outline"
               size="sm"

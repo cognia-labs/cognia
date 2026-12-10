@@ -1,4 +1,9 @@
 {
+  "directPinUnavailableToast": "当前移动壳无法直连自签名局域网 Host（HTTPS 与 WebSocket 证书 pin 均不可用），且配对未配置中继。请开启中继或受信路由后重新配对。",
+  "directRoute": {
+    "relayOnly": "当前移动壳无法校验纯内网自签名证书（HTTPS 与 WebSocket），RPC 与实时事件流均经中继传输。",
+    "unreachable": "当前移动壳无法直连纯内网自签名 Host（HTTPS RPC 与 WebSocket 实时流均需 SPKI pin 校验），且当前配对没有中继房间。请在 Host 启用中继或公开受信路由后重新配对。"
+  },
   "noTierToast": "当前没有 WebRTC 链路，仍走 HTTPS+WS。",
   "reconnectButton": "立即重连",
   "rowNever": "从未同步",

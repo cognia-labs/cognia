@@ -27,13 +27,13 @@ use std::thread::{self, JoinHandle};
 use core_foundation::base::TCFType;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
-    CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType, CallbackResult, EventField,
 };
 use foreign_types::ForeignType;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{InputButton, InputEvent};
+use super::{InputButton, InputEvent, InputModifiers};
 
 extern "C" {
     /// Re-enable a tap the system disabled (timeout / secure-input switch).
@@ -177,9 +177,19 @@ pub(crate) fn cg_keycode_to_vk(keycode: i64) -> u32 {
     }
 }
 
+fn modifiers_from_flags(flags: CGEventFlags) -> InputModifiers {
+    InputModifiers {
+        shift: flags.contains(CGEventFlags::CGEventFlagShift),
+        ctrl: flags.contains(CGEventFlags::CGEventFlagControl),
+        alt: flags.contains(CGEventFlags::CGEventFlagAlternate),
+        meta: flags.contains(CGEventFlags::CGEventFlagCommand),
+    }
+}
+
 /// Project a tap event (already reduced to plain integers) into a `RawSignal`.
 /// Pure — unit-tested without a live event tap. Mouse-*up* (not down) mirrors
 /// the Windows hook so a click commits once, on release.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn to_signal(
     etype: CGEventType,
     x: i32,
@@ -187,6 +197,7 @@ pub(crate) fn to_signal(
     scroll_dy: i32,
     keycode: i64,
     text: Option<char>,
+    modifiers: InputModifiers,
     ts_ms: i64,
 ) -> Option<InputEvent> {
     match etype {
@@ -239,6 +250,7 @@ pub(crate) fn to_signal(
         CGEventType::KeyDown => Some(InputEvent::KeyDown {
             vk: cg_keycode_to_vk(keycode),
             text,
+            modifiers,
             ts_ms,
         }),
         _ => None,
@@ -277,6 +289,7 @@ fn on_event(
             let text = matches!(etype, CGEventType::KeyDown)
                 .then(|| decode_unicode(event))
                 .flatten();
+            let modifiers = modifiers_from_flags(event.get_flags());
             if let Some(sig) = to_signal(
                 etype,
                 loc.x as i32,
@@ -284,6 +297,7 @@ fn on_event(
                 scroll_dy,
                 keycode,
                 text,
+                modifiers,
                 now_ms(),
             ) {
                 // Unbounded send is non-blocking and does not silently drop
@@ -458,7 +472,16 @@ mod tests {
     #[test]
     fn to_signal_maps_each_button_and_kind() {
         assert!(matches!(
-            to_signal(CGEventType::LeftMouseUp, 3, 4, 0, 0, None, 9),
+            to_signal(
+                CGEventType::LeftMouseUp,
+                3,
+                4,
+                0,
+                0,
+                None,
+                InputModifiers::default(),
+                9
+            ),
             Some(InputEvent::MouseUp {
                 x: 3,
                 y: 4,
@@ -467,37 +490,98 @@ mod tests {
             })
         ));
         assert!(matches!(
-            to_signal(CGEventType::RightMouseUp, 0, 0, 0, 0, None, 0),
+            to_signal(
+                CGEventType::RightMouseUp,
+                0,
+                0,
+                0,
+                0,
+                None,
+                InputModifiers::default(),
+                0
+            ),
             Some(InputEvent::MouseUp {
                 button: InputButton::Right,
                 ..
             })
         ));
         assert!(matches!(
-            to_signal(CGEventType::OtherMouseUp, 0, 0, 0, 0, None, 0),
+            to_signal(
+                CGEventType::OtherMouseUp,
+                0,
+                0,
+                0,
+                0,
+                None,
+                InputModifiers::default(),
+                0
+            ),
             Some(InputEvent::MouseUp {
                 button: InputButton::Middle,
                 ..
             })
         ));
         assert!(matches!(
-            to_signal(CGEventType::ScrollWheel, 1, 2, -240, 0, None, 7),
+            to_signal(
+                CGEventType::ScrollWheel,
+                1,
+                2,
+                -240,
+                0,
+                None,
+                InputModifiers::default(),
+                7
+            ),
             Some(InputEvent::Scroll { dy: -240, .. })
         ));
         assert!(matches!(
-            to_signal(CGEventType::KeyDown, 0, 0, 0, 0x00, None, 0),
-            Some(InputEvent::KeyDown { vk: 0x41, .. }) // A
+            to_signal(
+                CGEventType::KeyDown,
+                0,
+                0,
+                0,
+                0x00,
+                None,
+                InputModifiers {
+                    shift: true,
+                    ..InputModifiers::default()
+                },
+                0
+            ),
+            Some(InputEvent::KeyDown {
+                vk: 0x41,
+                modifiers: InputModifiers { shift: true, .. },
+                ..
+            }) // A
         ));
     }
 
     #[test]
     fn to_signal_ignores_non_input_events() {
         assert!(matches!(
-            to_signal(CGEventType::LeftMouseDown, 0, 0, 0, 0, None, 0),
+            to_signal(
+                CGEventType::LeftMouseDown,
+                0,
+                0,
+                0,
+                0,
+                None,
+                InputModifiers::default(),
+                0
+            ),
             Some(InputEvent::MouseDown { .. })
         ));
         assert!(matches!(
-            to_signal(CGEventType::MouseMoved, 1, 2, 0, 0, None, 3),
+            to_signal(
+                CGEventType::MouseMoved,
+                1,
+                2,
+                0,
+                0,
+                None,
+                InputModifiers::default(),
+                3
+            ),
             Some(InputEvent::MouseMoved {
                 x: 1,
                 y: 2,
@@ -505,7 +589,17 @@ mod tests {
             })
         ));
         // Disable notifications produce no observation.
-        assert!(to_signal(CGEventType::TapDisabledByTimeout, 0, 0, 0, 0, None, 0).is_none());
+        assert!(to_signal(
+            CGEventType::TapDisabledByTimeout,
+            0,
+            0,
+            0,
+            0,
+            None,
+            InputModifiers::default(),
+            0
+        )
+        .is_none());
     }
 
     #[test]
@@ -514,7 +608,16 @@ mod tests {
         // it and `keys_to_hint` drops it, exactly like a Windows modifier.
         // 0x3F is the Fn key: no VK equivalent, so it lands in the 0 bucket.
         assert!(matches!(
-            to_signal(CGEventType::KeyDown, 0, 0, 0, 0x3F, None, 0),
+            to_signal(
+                CGEventType::KeyDown,
+                0,
+                0,
+                0,
+                0x3F,
+                None,
+                InputModifiers::default(),
+                0
+            ),
             Some(InputEvent::KeyDown { vk: 0, .. })
         ));
     }
@@ -525,7 +628,16 @@ mod tests {
         // fall through to `0`, which is also every unmapped key — so the check
         // could never fire on macOS.
         assert!(matches!(
-            to_signal(CGEventType::KeyDown, 0, 0, 0, 0x35, None, 0),
+            to_signal(
+                CGEventType::KeyDown,
+                0,
+                0,
+                0,
+                0x35,
+                None,
+                InputModifiers::default(),
+                0
+            ),
             Some(InputEvent::KeyDown { vk: 0x1B, .. })
         ));
     }

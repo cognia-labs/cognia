@@ -38,6 +38,9 @@ jest.mock("next-intl", () => ({
       "sync.daysAgo": `${vars?.n ?? 0}d`,
       "aria.menu": `${vars?.label ?? ""} — open menu`,
       "toasts.reconnectBusy": "Reconnect already in progress",
+      "toasts.directPinUnavailable": "Cannot connect directly to self-signed LAN Host without Relay.",
+      "directRoute.unreachable": "Direct self-signed LAN connection unavailable without Relay.",
+      "directRoute.relayOnly": "Routing via Relay because direct LAN pinning is unavailable.",
     }
     return map[key] ?? key
   },
@@ -182,5 +185,40 @@ describe("ConnectionStateBadge", () => {
     await waitFor(() =>
       expect(toast.info).toHaveBeenCalledWith("Reconnect already in progress")
     )
+  })
+
+  it("surfaces unreachable self-signed LAN pinning diagnostics and avoids misleading noTier toast (F4)", async () => {
+    const user = userEvent.setup()
+    mockMobile = true
+    mockedUse.mockReturnValue("offline")
+    const reconnectRtc = jest.fn(() => "no-tier" as const)
+    mockTransport = {
+      reconnectRtc,
+      onTierChange: (handler: (tier: string) => void) => {
+        handler("offline")
+        return () => undefined
+      },
+      getDirectRoute: async () => "unreachable",
+      getEventStreamDirectRoute: () => "unreachable",
+    }
+    const { toast } = jest.requireMock("sonner") as {
+      toast: { error: jest.Mock; message: jest.Mock }
+    }
+    toast.error.mockClear()
+    toast.message.mockClear()
+
+    render(<ConnectionStateBadge />)
+    await user.click(screen.getByTestId("connection-state-badge"))
+    expect(await screen.findByTestId("connection-direct-unreachable")).toHaveTextContent(
+      /Direct self-signed LAN connection unavailable/i
+    )
+    fireEvent.click(await screen.findByText("Reconnect now"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Cannot connect directly to self-signed LAN Host without Relay."
+      )
+    )
+    expect(toast.message).not.toHaveBeenCalled()
+    expect(reconnectRtc).not.toHaveBeenCalled()
   })
 })

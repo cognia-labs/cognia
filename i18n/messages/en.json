@@ -30980,6 +30980,11 @@
       "voiceStopFailed": "Failed to stop recording."
     },
     "connectionDiagnostics": {
+      "directPinUnavailableToast": "Direct self-signed LAN HTTPS/WebSocket pinning is unavailable and this pairing has no Relay room. Re-pair with Relay enabled or use a publicly trusted route.",
+      "directRoute": {
+        "relayOnly": "Direct self-signed LAN HTTPS & WebSocket pinning is unavailable on this mobile shell; RPC and live event streams route through Relay.",
+        "unreachable": "Direct self-signed LAN connection is blocked on this mobile shell (both HTTPS RPC and WebSocket live streams require SPKI pinning), and this pairing has no Relay room. Enable Relay or a publicly trusted Host route and pair again."
+      },
       "noTierToast": "No WebRTC tier active — using HTTPS+WS.",
       "reconnectButton": "Reconnect now",
       "rowNever": "never synced",
@@ -31016,6 +31021,10 @@
       },
       "aria": {
         "menu": "Connection: {label} — open menu"
+      },
+      "directRoute": {
+        "relayOnly": "Direct self-signed LAN HTTPS/WebSocket pinning is unavailable on this mobile build — traffic routes via Relay.",
+        "unreachable": "Direct self-signed LAN Host connection is unavailable on this mobile build (HTTPS & WebSocket certificate pinning requires a Relay or a publicly trusted route). Re-pair with Relay enabled."
       },
       "live": "Live",
       "menu": {
@@ -31094,6 +31103,7 @@
         "ws-tunnel": "WS tunnel"
       },
       "toasts": {
+        "directPinUnavailable": "Cannot connect directly to a self-signed LAN Host without Relay or a publicly trusted route. Re-pair with Relay enabled.",
         "noTier": "No WebRTC tier active — using HTTPS+WS.",
         "reconnectBusy": "Already reconnecting…",
         "reconnectStarted": "Re-handshaking…",
@@ -32938,6 +32948,8 @@
       "title": "Terminal"
     },
     "transportTier": {
+      "directPinUnavailable": "Self-signed LAN HTTPS & WebSocket pinning is unavailable on this mobile build and no Relay room is paired. Re-pair with Relay or a publicly trusted route.",
+      "directRelayOnly": "Direct self-signed LAN pinning is unavailable on this mobile build; RPC and live events use Relay.",
       "offline": "Offline",
       "offlineDescription": "Neither transport is reachable. Outgoing calls queue locally and retry.",
       "relay": "Relay",

@@ -5017,6 +5017,29 @@ describe("relay-only route when the native stack cannot pin", () => {
     })
     transport = new CompanionTransport()
     await expect(transport.getDirectRoute()).resolves.toBe("direct")
+    // F4: even if HTTP SPKI pinning is attested, LAN WebSocket live stream is an
+    // independent verification path and remains unreachable without a relay room.
+    expect(transport.getEventStreamDirectRoute()).toBe("unreachable")
+  })
+
+  it("records native_spki_pinning_unavailable when LAN pinned WebSocket has no relay room (F4)", async () => {
+    installCapacitor(unimplemented)
+    await setConfig({
+      ...relayConfig,
+      rendezvousId: undefined,
+      signalingRoomDescriptor: undefined,
+      signalingPrivateKey: undefined,
+    })
+    transport = new CompanionTransport()
+    const unsub = transport.subscribe("claude://event", () => undefined)
+    try {
+      expect(transport.getEventStreamDirectRoute()).toBe("unreachable")
+      expect(transport.getPlaneHealth()).toEqual({ rpc: "unavailable", events: "idle" })
+      expect(transport.subscriptionDiagnostics().lastError).toBe("native_spki_pinning_unavailable")
+      expect(connect).not.toHaveBeenCalled()
+    } finally {
+      unsub()
+    }
   })
 
   it("treats the Host's own tunnel origin as publicly trusted on every call path", async () => {

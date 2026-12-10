@@ -187,4 +187,30 @@ describe("<TransportTierIndicator />", () => {
     fireEvent.click(screen.getByTestId("mobile-transport-tier-reconnect"))
     expect(toastMock.error).toHaveBeenCalled()
   })
+
+  it("displays direct-route pinning notice for unreachable and relay-only mobile routes (F4)", async () => {
+    transportMock.isCapacitor.mockReturnValue(true)
+    transportMock.tier = "offline"
+    mockSwapped = {
+      ...transportMock,
+      getDirectRoute: async () => "unreachable",
+      getEventStreamDirectRoute: () => "unreachable",
+    }
+    const { unmount } = render(<TransportTierIndicator />)
+    expect(await screen.findByTestId("mobile-transport-direct-notice")).toHaveTextContent(
+      /Self-signed LAN HTTPS & WebSocket pinning is unavailable/i
+    )
+    unmount()
+
+    transportMock.tier = "relay"
+    mockSwapped = {
+      ...transportMock,
+      getDirectRoute: async () => "relay-only",
+      getEventStreamDirectRoute: () => "relay-only",
+    }
+    render(<TransportTierIndicator />)
+    expect(await screen.findByTestId("mobile-transport-direct-notice")).toHaveTextContent(
+      /Direct self-signed LAN pinning is unavailable/i
+    )
+  })
 })

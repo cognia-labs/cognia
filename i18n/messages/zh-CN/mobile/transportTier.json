@@ -1,4 +1,6 @@
 {
+  "directPinUnavailable": "当前移动壳无法直连纯内网自签名 Host（HTTPS 与 WebSocket 证书 pin 均不可用），且未配置中继。请开启中继或公开受信路由后重新配对。",
+  "directRelayOnly": "当前移动壳无法校验纯内网自签名证书；RPC 与实时事件均走中继。",
   "offline": "离线",
   "offlineDescription": "两条传输都不可达。外发请求会本地排队并自动重试。",
   "rtcDirect": "WebRTC（直连）",

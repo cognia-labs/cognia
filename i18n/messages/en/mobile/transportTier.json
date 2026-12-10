@@ -1,4 +1,6 @@
 {
+  "directPinUnavailable": "Self-signed LAN HTTPS & WebSocket pinning is unavailable on this mobile build and no Relay room is paired. Re-pair with Relay or a publicly trusted route.",
+  "directRelayOnly": "Direct self-signed LAN pinning is unavailable on this mobile build; RPC and live events use Relay.",
   "offline": "Offline",
   "offlineDescription": "Neither transport is reachable. Outgoing calls queue locally and retry.",
   "rtcDirect": "WebRTC (direct)",

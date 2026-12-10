@@ -9,6 +9,10 @@
   "aria": {
     "menu": "Connection: {label} — open menu"
   },
+  "directRoute": {
+    "relayOnly": "Direct self-signed LAN HTTPS/WebSocket pinning is unavailable on this mobile build — traffic routes via Relay.",
+    "unreachable": "Direct self-signed LAN Host connection is unavailable on this mobile build (HTTPS & WebSocket certificate pinning requires a Relay or a publicly trusted route). Re-pair with Relay enabled."
+  },
   "live": "Live",
   "menu": {
     "title": "Connection"
@@ -86,6 +90,7 @@
     "relay": "Relay"
   },
   "toasts": {
+    "directPinUnavailable": "Cannot connect directly to a self-signed LAN Host without Relay or a publicly trusted route. Re-pair with Relay enabled.",
     "noTier": "No WebRTC tier active — using HTTPS+WS.",
     "reconnectBusy": "Already reconnecting…",
     "reconnectStarted": "Re-handshaking…",

@@ -1266,6 +1266,20 @@ export class CompanionTransport implements Transport {
     return hasRelayRoom(config) ? "relay-only" : "unreachable"
   }
 
+  /**
+   * Independent direct-route verdict for the WebSocket live event stream (F4).
+   *
+   * Browser/WebView `WebSocket` has no per-pair SPKI pinning API even if HTTP
+   * RPC is attested separately, so a self-signed LAN `wss://` pairing always
+   * depends on a Relay room or a publicly trusted route.
+   */
+  public getEventStreamDirectRoute(): CompanionDirectRoute {
+    const config = this.config()
+    if (!config) return "not-paired"
+    if (!requiresNativePinnedWebSocket(config)) return "direct"
+    return hasRelayRoom(config) ? "relay-only" : "unreachable"
+  }
+
   // ── Transport.call ─────────────────────────────────────────────────────────
 
   async call<T = unknown>(
@@ -2730,9 +2744,16 @@ export class CompanionTransport implements Transport {
     if (requiresNativePinnedWebSocket(config)) {
       // The browser WebSocket constructor cannot bind a connection to the
       // accepted SPKI. Keep the channel closed until a native pinned WS
-      // transport exists; the WAN tier carries the subscriptions instead, so
-      // open it rather than wait for something else to (ADR-0170).
+      // transport exists; when a relay room is paired, open it for live events,
+      // otherwise record an explicit pinning refusal instead of silently
+      // leaving the stream in a generic offline state (ADR-0170, F4).
       this.wsState = "idle"
+      if (!hasRelayRoom(config)) {
+        this.lastSubscribeError = NATIVE_SPKI_PINNING_UNAVAILABLE
+        this.setPlaneHealth({ rpc: "unavailable", events: "idle" })
+        this.setConnectionState("offline")
+        return
+      }
       this.setPlaneHealth({ events: "idle" })
       this.setConnectionState("offline")
       this.openRelayRoute(config)

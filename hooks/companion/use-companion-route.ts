@@ -16,6 +16,11 @@ export interface CompanionRoute {
    * transport is not a companion transport.
    */
   direct: CompanionDirectRoute | null
+  /**
+   * Independent direct-route verdict for the WebSocket live event stream (F4).
+   * `null` when the transport does not expose an independent WS verdict.
+   */
+  eventsDirect?: CompanionDirectRoute | null
   /** Ask the transport again, e.g. after the person refreshed the status. */
   refresh: () => void
 }
@@ -23,9 +28,10 @@ export interface CompanionRoute {
 interface RouteSource {
   onTierChange?: (handler: (tier: TransportTier) => void) => () => void
   getDirectRoute?: () => Promise<CompanionDirectRoute>
+  getEventStreamDirectRoute?: () => CompanionDirectRoute
 }
 
-const UNKNOWN = { tier: null, direct: null } as const
+const UNKNOWN = { tier: null, direct: null, eventsDirect: null } as const
 
 /**
  * Follow the active companion transport's tier and direct-route verdict.
@@ -44,6 +50,10 @@ export function useCompanionRoute(enabled = true): CompanionRoute {
     let generation = 0
 
     const askDirect = (source: RouteSource, at: number) => {
+      if (typeof source.getEventStreamDirectRoute === "function") {
+        const eventsDirect = source.getEventStreamDirectRoute()
+        setRoute((prev) => (prev.eventsDirect === eventsDirect ? prev : { ...prev, eventsDirect }))
+      }
       if (typeof source.getDirectRoute !== "function") return
       source.getDirectRoute().then(
         (direct) => {

@@ -9,6 +9,7 @@ import { ConnectionDiagnosticsSheet } from "./connection-diagnostics-sheet"
 
 const tierListeners = new Set<(t: string) => void>()
 let currentTier: "rtc-direct" | "rtc-relay" | "ws-lan" | "ws-tunnel" | "offline" = "offline"
+let currentDirectRoute: "direct" | "relay-only" | "unreachable" | "not-paired" = "direct"
 
 jest.mock("@/lib/tauri", () => ({
   transport: {
@@ -20,6 +21,8 @@ jest.mock("@/lib/tauri", () => ({
       h(currentTier)
       return () => tierListeners.delete(h)
     },
+    getDirectRoute: async () => currentDirectRoute,
+    getEventStreamDirectRoute: () => currentDirectRoute,
     reconnectRtc: jest.fn(() => "no-tier" as const),
   },
 }))
@@ -59,6 +62,9 @@ jest.mock("next-intl", () => ({
       "tierHint.offline": "Disconnected.",
       reconnectButton: "Reconnect",
       noTierToast: "No WebRTC tier active.",
+      directPinUnavailableToast: "Self-signed LAN pinning unavailable without Relay.",
+      "directRoute.unreachable": "Direct self-signed LAN connection blocked (HTTP + WS).",
+      "directRoute.relayOnly": "Direct LAN pinning unavailable — using Relay.",
       syncLabel: "Sync progress",
       syncAllButton: "Sync all",
       rowRetry: "Retry",
@@ -176,5 +182,21 @@ describe("ConnectionDiagnosticsSheet", () => {
 
     const { toast } = await import("sonner")
     expect(toast.info).toHaveBeenCalledWith("Reconnect already in progress")
+  })
+
+  it("renders self-signed LAN unreachable alert and shows pinning guidance toast on reconnect (F4)", async () => {
+    currentDirectRoute = "unreachable"
+    try {
+      const user = userEvent.setup()
+      render(<ConnectionDiagnosticsSheet open onOpenChange={() => {}} />)
+      expect(await screen.findByTestId("diagnostics-direct-unreachable")).toHaveTextContent(
+        /Direct self-signed LAN connection blocked/i
+      )
+      await user.click(await screen.findByTestId("diagnostics-reconnect"))
+      const { toast } = await import("sonner")
+      expect(toast.error).toHaveBeenCalledWith("Self-signed LAN pinning unavailable without Relay.")
+    } finally {
+      currentDirectRoute = "direct"
+    }
   })
 })

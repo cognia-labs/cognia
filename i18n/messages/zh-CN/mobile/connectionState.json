@@ -9,6 +9,10 @@
   "aria": {
     "menu": "连接：{label} — 打开菜单"
   },
+  "directRoute": {
+    "relayOnly": "当前移动壳无法校验纯内网自签名证书（HTTPS 与 WebSocket），已通过中继路由。",
+    "unreachable": "当前移动壳无法直连纯内网自签名 Host（HTTPS 与 WebSocket 证书 pin 均不可用，且配对未包含中继）。请在 Host 开启中继或受信路由后重新配对。"
+  },
   "live": "在线",
   "menu": {
     "title": "连接"
@@ -86,6 +90,7 @@
     "relay": "中继"
   },
   "toasts": {
+    "directPinUnavailable": "无法直连纯内网自签名 Host：当前配对缺少中继或受信路由，请开启中继后重新配对。",
     "noTier": "当前没有 WebRTC 链路，仍走 HTTPS+WS。",
     "reconnectBusy": "正在重连中…",
     "reconnectStarted": "重新握手中…",

@@ -27,7 +27,14 @@ export function TransportTierIndicator(): React.JSX.Element | null {
   const [capacitor] = useState(() => isCapacitor())
   // Re-binds when pairing swaps the transport singleton in; a subscription
   // taken at mount kept showing the replaced instance's tier.
-  const tier: TransportTier | null = useCompanionRoute(capacitor).tier
+  const route = useCompanionRoute(capacitor)
+  const tier: TransportTier | null = route.tier
+  const directRoute =
+    route.direct === "unreachable" || route.eventsDirect === "unreachable"
+      ? "unreachable"
+      : route.direct === "relay-only" || route.eventsDirect === "relay-only"
+        ? "relay-only"
+        : route.direct
   const [reconnecting, setReconnecting] = useState(false)
 
   const onReconnect = useCallback(() => {
@@ -76,6 +83,22 @@ export function TransportTierIndicator(): React.JSX.Element | null {
         </span>
       </div>
       <p className="text-[11px] text-muted-foreground">{tt(`${key}Description`)}</p>
+      {directRoute === "unreachable" ? (
+        <p
+          role="alert"
+          className="text-[11px] text-destructive"
+          data-testid="mobile-transport-direct-notice"
+        >
+          {tt("directPinUnavailable")}
+        </p>
+      ) : directRoute === "relay-only" ? (
+        <p
+          className="text-[11px] text-muted-foreground"
+          data-testid="mobile-transport-direct-notice"
+        >
+          {tt("directRelayOnly")}
+        </p>
+      ) : null}
       {canReconnect ? (
         <Button
           type="button"
