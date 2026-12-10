@@ -10,6 +10,7 @@
   },
   "chartNoticeSummary": "{count, plural, =1 {1 thing was not drawn} other {# things were not drawn}}",
   "chartSeriesFallbackName": "Data",
+  "dismissRuntimeError": "Dismiss runtime error",
   "failedToParseChart": "Failed to parse chart data",
   "iframeLoadError": "Failed to load preview iframe",
   "interactiveDroppedScripts": "{count, plural, =1 {One script loaded from another site was removed} other {# scripts loaded from other sites were removed}} — an artifact preview cannot reach the network.",
@@ -25,5 +26,8 @@
   "previewError": "Preview error",
   "previewFailed": "Preview failed to render",
   "previewTitle": "Preview: {title}",
+  "reloadPreview": "Reload preview",
+  "runtimeError": "Runtime error: {message}",
+  "runtimeErrorFallback": "An unexpected runtime error occurred.",
   "runtimeInitFailed": "The artifact runtime failed to initialize. Run `pnpm artifact-runtime:build` to restore it."
 }

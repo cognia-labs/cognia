@@ -1683,4 +1683,61 @@ describe("DockWorkspace", () => {
     expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-code-server-host")).toHaveAttribute("data-active", "true")
   })
+
+  it("shows visible feedback with retry and built-in editor fallback when both Pro IDE open paths fail", async () => {
+    driveOpenMock.mockRejectedValueOnce(new Error("IDE link unavailable"))
+    cliOpenFileMock.mockRejectedValueOnce(new Error("IDE fallback unavailable"))
+
+    act(() => {
+      useProjectEditorSessionStore.getState().setSession("session:session-1", {
+        editorMode: "codeserver",
+      })
+      useArtifactDockLayoutStore.getState().revealWorkspaceFile({
+        sessionId: "session-1",
+        rootPath: "/repo",
+        relPath: "src/a.ts",
+        line: 7,
+        column: 2,
+      })
+    })
+    render(<DockWorkspace activeSessionId="session-1" />)
+
+    const alert = await screen.findByTestId("workspace-pro-ide-open-error")
+    expect(alert).toHaveAttribute("role", "alert")
+    expect(cliOpenFileMock).toHaveBeenCalledWith("/repo", "src/a.ts", 7, 2)
+
+    // Retrying re-runs the primary open and clears the banner on success.
+    driveOpenMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(screen.getByTestId("workspace-pro-ide-open-retry"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("workspace-pro-ide-open-error")).not.toBeInTheDocument()
+    )
+    expect(driveOpenMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("switches to the built-in editor and opens the file when clicking the Pro IDE error fallback", async () => {
+    driveOpenMock.mockRejectedValueOnce(new Error("IDE link unavailable"))
+    cliOpenFileMock.mockRejectedValueOnce(new Error("IDE fallback unavailable"))
+
+    act(() => {
+      useProjectEditorSessionStore.getState().setSession("session:session-1", {
+        editorMode: "codeserver",
+      })
+      useArtifactDockLayoutStore.getState().revealWorkspaceFile({
+        sessionId: "session-1",
+        rootPath: "/repo",
+        relPath: "src/a.ts",
+        line: 7,
+        column: 2,
+      })
+    })
+    render(<DockWorkspace activeSessionId="session-1" />)
+
+    await screen.findByTestId("workspace-pro-ide-open-error")
+    fireEvent.click(screen.getByTestId("workspace-pro-ide-open-fallback"))
+
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith("src/a.ts"))
+    expect(screen.getByTestId("workspace-file-layout")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-pro-ide-open-error")).not.toBeInTheDocument()
+  })
 })

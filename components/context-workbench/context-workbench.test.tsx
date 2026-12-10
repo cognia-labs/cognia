@@ -1501,20 +1501,20 @@ describe("ContextWorkbench", () => {
     it("animates the incoming panel instead of hard-cutting to it", () => {
       renderWorkbench(twoPanels)
 
-      const active = document.getElementById("context-workbench-panel-comments")
+      const active = document.querySelector<HTMLElement>('[data-panel-id="comments"]')
       expect(active?.className).toContain("animate-in")
       // The duration must consume the user's motion-speed preference.
       expect(active?.className).toContain("--motion-duration-scale")
 
       fireEvent.click(screen.getByRole("button", { name: "contextWorkbench.panels.review" }))
 
-      const incoming = document.getElementById("context-workbench-panel-review")
+      const incoming = document.querySelector<HTMLElement>('[data-panel-id="review"]')
       expect(incoming?.className).toContain("animate-in")
       // The outgoing panel is left alone — Activity keeps it mounted but hidden,
       // so a cross-fade could never paint both at once.
-      expect(document.getElementById("context-workbench-panel-comments")?.className).not.toContain(
-        "animate-in"
-      )
+      expect(
+        document.querySelector<HTMLElement>('[data-panel-id="comments"]')?.className
+      ).not.toContain("animate-in")
     })
 
     it("zooms the focus takeover in rather than snapping to full screen", () => {
@@ -2153,7 +2153,7 @@ describe("ContextWorkbench — vertical split", () => {
     expect(screen.getByTestId("panel-comments")).toHaveTextContent("comments:true")
     expect(screen.getByTestId("panel-review")).toHaveTextContent("review:true")
     for (const id of ["comments", "review"]) {
-      const pane = document.getElementById(`context-workbench-panel-${id}`)
+      const pane = document.querySelector<HTMLElement>(`[data-panel-id="${id}"]`)
       expect(pane).not.toHaveAttribute("inert")
       expect(pane).not.toHaveAttribute("aria-hidden", "true")
     }
@@ -2167,7 +2167,7 @@ describe("ContextWorkbench — vertical split", () => {
     const body = container.querySelector("[data-split]") as HTMLElement
     expect(body.style.getPropertyValue("--wb-split")).toBe("70%")
     const laneOf = (id: string) =>
-      document.getElementById(`context-workbench-panel-${id}`)?.parentElement as HTMLElement
+      document.querySelector<HTMLElement>(`[data-panel-id="${id}"]`)?.parentElement as HTMLElement
     expect(laneOf("comments").style.height).toBe("var(--wb-split)")
     expect(laneOf("review").style.top).toContain("var(--wb-split)")
   })
@@ -2330,20 +2330,14 @@ describe("ContextWorkbench — vertical split", () => {
   it("trades the tabs pattern for two labelled regions when a second pane opens", () => {
     renderSplit()
     act(() => useContextWorkbenchStore.getState().navigatePanel(SCOPE, "comments", "wide"))
-    expect(document.getElementById("context-workbench-panel-comments")).toHaveAttribute(
-      "role",
-      "tabpanel"
-    )
+    expect(document.querySelector('[data-panel-id="comments"]')).toHaveAttribute("role", "tabpanel")
 
     openSplit()
 
     // One selected tab cannot describe two visible panes, so the tabs widget
     // degrades to plain regions rather than lying about the selection.
     for (const id of ["comments", "review"]) {
-      expect(document.getElementById(`context-workbench-panel-${id}`)).toHaveAttribute(
-        "role",
-        "region"
-      )
+      expect(document.querySelector(`[data-panel-id="${id}"]`)).toHaveAttribute("role", "region")
     }
     // Labels render as their raw key in this harness, as everywhere else here.
     expect(screen.getByTestId("context-workbench-split-bar")).toHaveTextContent(
@@ -2414,8 +2408,8 @@ describe("ContextWorkbench — vertical split", () => {
 
     // Each pane carries its own error boundary, so the second one failing must
     // not take the first — or the whole workbench — with it.
-    const primary = document.getElementById("context-workbench-panel-comments")
-    const secondary = document.getElementById("context-workbench-panel-review")!
+    const primary = document.querySelector<HTMLElement>('[data-panel-id="comments"]')
+    const secondary = document.querySelector<HTMLElement>('[data-panel-id="review"]')!
     expect(primary?.textContent).toContain("comments:true")
     // The crashed pane shows its boundary's retry affordance instead of its
     // renderer. Asserted structurally rather than by copy, which this file
@@ -3029,12 +3023,11 @@ describe("ContextWorkbench — host leadingActivities and layoutScopeKey", () =>
 
     const tabs = within(screen.getByTestId("context-workbench-panel-tabs"))
       .getAllByRole("tab")
-      .map((tab) => tab.getAttribute("aria-controls"))
-    expect(tabs).toEqual([
-      "context-workbench-panel-host-files",
-      "context-workbench-panel-host-search",
-      "context-workbench-panel-review",
-    ])
+      .map((tab) => {
+        const panelId = tab.getAttribute("aria-controls")
+        return panelId ? document.getElementById(panelId)?.getAttribute("data-panel-id") : null
+      })
+    expect(tabs).toEqual(["host-files", "host-search", "review"])
   })
 
   it("keeps one layout across resources when the host passes a layoutScopeKey", () => {
@@ -3650,11 +3643,9 @@ describe("workbench gap audit regressions", () => {
     act(() => useContextWorkbenchStore.getState().navigatePanel(scopeKey, "ai"))
 
     const tab = screen.getByRole("tab", { name: "External AI" })
-    expect(tab.getAttribute("aria-controls")).toBe("context-workbench-panel-ai")
-    expect(document.getElementById("context-workbench-panel-ai")).toHaveAttribute(
-      "aria-labelledby",
-      tab.id
-    )
+    const controls = tab.getAttribute("aria-controls")
+    expect(controls).toMatch(/^context-workbench-.*-panel-ai$/)
+    expect(document.getElementById(controls!)).toHaveAttribute("aria-labelledby", tab.id)
     expect(screen.getByRole("tabpanel", { name: "External AI" })).toBeInTheDocument()
   })
 

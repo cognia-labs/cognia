@@ -1980,6 +1980,53 @@ describe("dock page tabs", () => {
     })
     expect(claimed).toBe(false)
   })
+
+  it("keeps the latest navigated URL when switching from Chromium to lightweight preview", () => {
+    mockLocalInstalled = true
+    const firstUrl = "http://localhost:5173/page-a"
+    const currentUrl = "http://localhost:5173/page-b"
+    const page = dockPage({ engine: "local-chromium" })
+    const view = renderPane(<BrowserPreviewPane initialUrl={firstUrl} dockPage={page} />)
+
+    view.rerender(
+      <TooltipProvider>
+        <BrowserPreviewPane
+          initialUrl={currentUrl}
+          dockPage={{ ...page, engine: "local-chromium" }}
+        />
+      </TooltipProvider>
+    )
+    fireEvent.click(screen.getByTestId("browser-engine-chip"))
+    expect(page.onEngineChange).toHaveBeenCalledWith("embedded")
+
+    view.rerender(
+      <TooltipProvider>
+        <BrowserPreviewPane initialUrl={currentUrl} dockPage={{ ...page, engine: "embedded" }} />
+      </TooltipProvider>
+    )
+    expect(mockPaneUrl).toBe(currentUrl)
+    expect(page.onNavigated).not.toHaveBeenCalledWith(firstUrl)
+    expect(page.onNavigated).toHaveBeenLastCalledWith(currentUrl)
+  })
+
+  it("preserves the latest URL when switching from lightweight preview to Chromium via tab menu", () => {
+    mockLocalInstalled = true
+    const firstUrl = "http://localhost:5173/page-a"
+    const currentUrl = "http://localhost:5173/page-b"
+    const page = dockPage({ engine: "embedded" })
+    const view = renderPane(<BrowserPreviewPane initialUrl={firstUrl} dockPage={page} />)
+
+    view.rerender(
+      <TooltipProvider>
+        <BrowserPreviewPane
+          initialUrl={currentUrl}
+          dockPage={{ ...page, engine: "local-chromium" }}
+        />
+      </TooltipProvider>
+    )
+    const local = screen.getByTestId("local-chromium-preview")
+    expect(local).toHaveAttribute("data-initial", currentUrl)
+  })
 })
 
 describe("local files in the address bar", () => {

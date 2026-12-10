@@ -381,6 +381,10 @@
       "description": "工作区编辑需要桌面应用或已配对的 Companion 文件系统。",
       "title": "工作区不可用"
     },
+    "proIdeOpenFailed": "无法在 Pro IDE 中打开 {path}。",
+    "proIdeOpenRetry": "重试",
+    "proIdeOpenFallback": "在内置编辑器中打开",
+    "proIdeOpenDismiss": "关闭",
     "reviewScope": {
       "baseline": "本对话编辑过的文件。差异仍与上次提交比较，因此也包含这些文件中的其他改动。",
       "commitIncludesHidden": "提交还会包含 {count} 个此处未列出的已暂存文件。",

@@ -401,4 +401,38 @@ describe("relative paths reported by Read / Glob / Grep", () => {
     )
     expect(revealWorkspaceFile).not.toHaveBeenCalled()
   })
+
+  it.each(["file", "review"] as const)(
+    "drops a stale %s reveal after an A -> B -> A session round-trip while dock is idle",
+    async (kind) => {
+      const { useChatStore } = await import("@/stores/chat")
+      const { captureChatNavigation } =
+        await import("@/components/chat/message-parts/chat-navigation-guard")
+      useChatStore.setState({
+        activeSessionId: "s1",
+        splitSessionId: null,
+        openSessionIds: ["s1", "s2"],
+      })
+      let resolveSession!: (value: typeof session) => void
+      jest.mocked(getSession).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSession = resolve
+          }) as ReturnType<typeof getSession>
+      )
+      const isCurrent = captureChatNavigation("s1")
+      const pending =
+        kind === "file"
+          ? openFileInWorkbenchWorkspace({ sessionId: "s1", path: "/repo/a.ts", isCurrent })
+          : openEditInWorkbenchReview({ sessionId: "s1", absolutePath: "/repo/a.ts", isCurrent })
+
+      useChatStore.setState({ activeSessionId: "s2" })
+      useChatStore.setState({ activeSessionId: "s1" })
+      resolveSession(session)
+
+      expect(await pending).toBeNull()
+      expect(revealWorkspaceFile).not.toHaveBeenCalled()
+      expect(revealSourceControl).not.toHaveBeenCalled()
+    }
+  )
 })

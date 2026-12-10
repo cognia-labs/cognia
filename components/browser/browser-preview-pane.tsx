@@ -193,6 +193,21 @@ export function BrowserPreviewPane({
   const [surfaceRequest, setSurfaceRequest] = useState<{ url: string; nonce: number } | null>(
     normalizedInitialUrl ? { url: normalizedInitialUrl, nonce: 0 } : null
   )
+  // Keep `committedUrl` aligned with externally updated tab URLs (e.g. Chromium
+  // navigated A → B and updated the dock tab) so switching engines on the same
+  // tab never falls back to the stale initial URL or overwrites B with A.
+  const [syncedInitialUrl, setSyncedInitialUrl] = useState<string | null>(normalizedInitialUrl)
+  const initialUrlChanged = normalizedInitialUrl !== syncedInitialUrl
+  const effectiveCommittedUrl =
+    initialUrlChanged && normalizedInitialUrl ? normalizedInitialUrl : committedUrl
+  if (initialUrlChanged) {
+    setSyncedInitialUrl(normalizedInitialUrl)
+    if (normalizedInitialUrl) {
+      setCommittedUrl(normalizedInitialUrl)
+      setLoadingUrl(normalizedInitialUrl)
+      if (!editingUrl) setUrlInput(normalizedInitialUrl)
+    }
+  }
   const [capturing, setCapturing] = useState(false)
   const [detailLevel, setDetailLevel] = useState<OutputDetailLevel>(() => {
     if (typeof window === "undefined") return "standard"
@@ -302,9 +317,13 @@ export function BrowserPreviewPane({
   const docked = Boolean(dockPage)
   const dockNavigated = dockPage?.onNavigated
   const webLocationRef = useRef(normalizedInitialUrl)
+  useEffect(() => {
+    if (normalizedInitialUrl) webLocationRef.current = normalizedInitialUrl
+  }, [normalizedInitialUrl])
   const onSurfaceNavigated = useCallback(
     (url: string) => {
       webLocationRef.current = url
+      setCommittedUrl(url)
       dockNavigated?.(url)
     },
     [dockNavigated]
@@ -454,12 +473,45 @@ export function BrowserPreviewPane({
       .catch(() => {})
   }, [owned, committedUrl, panelDetailsLabel, panelCollapseLabel, webviewReady])
 
+  // Ignore a stale embedded `navigated` record from a previous embedded session
+  // once another engine took over, so switching back to lightweight preview
+  // lands on the current `committedUrl` instead of reverting to an older URL.
+  const [staleNavigated, setStaleNavigated] = useState<typeof navigated>(null)
+  if (!embeddedActive && navigated !== staleNavigated) {
+    setStaleNavigated(navigated)
+  }
+  const activeEmbeddedNavigated =
+    embeddedActive && navigated && navigated !== staleNavigated ? navigated : null
   // The preview's real location (follows in-page navigations and redirects).
-  const currentUrl = navigated?.url ?? committedUrl
+  const currentUrl = activeEmbeddedNavigated?.url ?? effectiveCommittedUrl
+  // Carry the current live address across any engine switch (toolbar chip,
+  // backend switcher, or tab context menu) so the incoming engine mounts on B
+  // rather than a stale seed A.
+  const [syncedBackend, setSyncedBackend] = useState<BrowserBackend>(backend.backend)
+  if (backend.backend !== syncedBackend) {
+    const leavingEmbedded = isTauri() && syncedBackend === "embedded"
+    const carryUrl = leavingEmbedded
+      ? initialUrlChanged && normalizedInitialUrl
+        ? normalizedInitialUrl
+        : ((navigated && navigated !== staleNavigated ? navigated.url : null) ??
+          effectiveCommittedUrl ??
+          normalizedInitialUrl)
+      : (normalizedInitialUrl ?? effectiveCommittedUrl)
+    setSyncedBackend(backend.backend)
+    if (carryUrl) {
+      setCommittedUrl(carryUrl)
+      setLoadingUrl(carryUrl)
+      if (!editingUrl) setUrlInput(carryUrl)
+      if (isTauri()) {
+        setSurfaceRequest((previous) => ({ url: carryUrl, nonce: previous?.nonce ?? 0 }))
+      }
+    }
+  }
   // A dock page tab remembers where the lightweight preview went.
   const onDockNavigated = dockPage?.onNavigated
   const embeddedUrl = embeddedActive ? currentUrl : null
   useEffect(() => {
+    if (embeddedUrl) webLocationRef.current = embeddedUrl
     if (embeddedUrl && onDockNavigated) onDockNavigated(embeddedUrl)
   }, [embeddedUrl, onDockNavigated])
 
@@ -508,9 +560,9 @@ export function BrowserPreviewPane({
   // user is mid-edit, in which case their draft wins. Render-time derivation
   // (not an effect) per the React "adjusting state on prop change" pattern.
   const [syncedNavUrl, setSyncedNavUrl] = useState<string | null>(null)
-  if (navigated?.url && navigated.url !== syncedNavUrl) {
-    setSyncedNavUrl(navigated.url)
-    if (!editingUrl) setUrlInput(navigated.url)
+  if (activeEmbeddedNavigated?.url && activeEmbeddedNavigated.url !== syncedNavUrl) {
+    setSyncedNavUrl(activeEmbeddedNavigated.url)
+    if (!editingUrl) setUrlInput(activeEmbeddedNavigated.url)
   }
 
   const commitAddress = useCallback(
@@ -732,7 +784,7 @@ export function BrowserPreviewPane({
         backend={backend.backend}
         userChromeBrowser={attached}
         chatSessionId={effectiveSessionId}
-        initialUrl={committedUrl ?? normalizedInitialUrl ?? undefined}
+        initialUrl={effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined}
         requestedUrl={surfaceRequest?.url}
         requestNonce={surfaceRequest?.nonce}
         backendSwitcher={backendSwitcher}

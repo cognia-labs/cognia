@@ -381,6 +381,10 @@
       "description": "Workspace editing requires the desktop app or a paired companion filesystem.",
       "title": "Workspace is unavailable"
     },
+    "proIdeOpenFailed": "Could not open {path} in Pro IDE.",
+    "proIdeOpenRetry": "Retry",
+    "proIdeOpenFallback": "Open in built-in editor",
+    "proIdeOpenDismiss": "Dismiss",
     "reviewScope": {
       "baseline": "Files this conversation edited. Diffs still compare with the last commit, so they include any other edits to the same files.",
       "commitIncludesHidden": "{count, plural, one {Commit also includes # staged file not listed here.} other {Commit also includes # staged files not listed here.}}",

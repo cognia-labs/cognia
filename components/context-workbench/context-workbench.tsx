@@ -1822,16 +1822,22 @@ function ContextWorkbenchView({
   }
 
   // `useId` is unique per mounted workbench, so two surfaces (the chat dock
-  // keeps its session surface mounted behind an artifact's) never share a tab id.
+  // keeps its session surface mounted behind an artifact's) never share a tab
+  // or panel DOM id.
   const tabDomIdPrefix = `context-workbench-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
   const externalSelectedTabId = `${tabDomIdPrefix}-selected-tab`
   const internalTabId = (panelId: string) => `${tabDomIdPrefix}-tab-${panelId}`
+  const panelDomId = useCallback(
+    (panelId: string) => `${tabDomIdPrefix}-panel-${panelId}`,
+    [tabDomIdPrefix]
+  )
+  const splitTitleDomId = (panelId: string) => `${tabDomIdPrefix}-split-title-${panelId}`
   const tabAssociation = useMemo(
     () => ({
       selectedTabId: externalSelectedTabId,
-      panelId: layout.activePanelId ? `context-workbench-panel-${layout.activePanelId}` : null,
+      panelId: layout.activePanelId ? panelDomId(layout.activePanelId) : null,
     }),
-    [externalSelectedTabId, layout.activePanelId]
+    [externalSelectedTabId, layout.activePanelId, panelDomId]
   )
   const value = useMemo(
     () => ({ workbenchInstanceId, resource, scopeKey, layout, tabAssociation }),
@@ -2030,7 +2036,7 @@ function ContextWorkbenchView({
                       splitActive ? selected || secondaryPanelId === panel.id : undefined
                     }
                     id={internalTabId(panel.id)}
-                    aria-controls={`context-workbench-panel-${panel.id}`}
+                    aria-controls={panelDomId(panel.id)}
                     data-workbench-group-tab
                     className="flex min-w-0 items-center gap-1.5 py-2 pl-2 text-xs outline-offset-[-2px]"
                     onClick={() => handleActivate(panel)}
@@ -2215,7 +2221,7 @@ function ContextWorkbenchView({
                   : undefined
               }
               id={internalTabId(panel.id)}
-              aria-controls={`context-workbench-panel-${panel.id}`}
+              aria-controls={panelDomId(panel.id)}
               className={cn(
                 "min-w-0 overflow-hidden",
                 layout.activePanelId === panel.id ? "shrink-0" : "shrink"
@@ -2865,7 +2871,8 @@ function ContextWorkbenchView({
                 )
                 const content = (
                   <div
-                    id={`context-workbench-panel-${panel.id}`}
+                    id={panelDomId(panel.id)}
+                    data-panel-id={panel.id}
                     // Two visible tabpanels under one selected tab is not a tabs
                     // widget, so while split both panes become plain regions. The
                     // secondary borrows the visible title in the split bar;
@@ -2879,7 +2886,7 @@ function ContextWorkbenchView({
                     aria-labelledby={
                       splitActive
                         ? isSecondary
-                          ? `context-workbench-split-title-${panel.id}`
+                          ? splitTitleDomId(panel.id)
                           : undefined
                         : isPrimary
                           ? externalTabs
@@ -2974,7 +2981,9 @@ function ContextWorkbenchView({
                     aria-orientation="horizontal"
                     tabIndex={0}
                     aria-label={t("contextWorkbench.actions.resizeSplit")}
-                    aria-controls={`context-workbench-panel-${layout.activePanelId}`}
+                    aria-controls={
+                      layout.activePanelId ? panelDomId(layout.activePanelId) : undefined
+                    }
                     aria-valuenow={Math.round(layout.splitRatio)}
                     aria-valuemin={CONTEXT_WORKBENCH_SPLIT_MIN_RATIO}
                     aria-valuemax={CONTEXT_WORKBENCH_SPLIT_MAX_RATIO}
@@ -2987,7 +2996,7 @@ function ContextWorkbenchView({
                     }
                   />
                   <span
-                    id={`context-workbench-split-title-${splitPanel.id}`}
+                    id={splitTitleDomId(splitPanel.id)}
                     className="pointer-events-none truncate text-xs font-medium text-muted-foreground"
                   >
                     {getPanelLabel(splitPanel)}

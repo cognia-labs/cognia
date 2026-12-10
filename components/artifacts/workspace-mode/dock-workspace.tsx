@@ -1,13 +1,21 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { FileCodeIcon, FolderTreeIcon, GitCompareArrowsIcon, ListChecksIcon } from "lucide-react"
+import {
+  AlertCircleIcon,
+  FileCodeIcon,
+  FolderTreeIcon,
+  GitCompareArrowsIcon,
+  ListChecksIcon,
+  XIcon,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 import type { SessionExecutionContext } from "@/types/execution-context"
 import type { ReviewScopeChoice } from "@/types/review"
+import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { CodeServerPane, joinProjectPath } from "@/components/editor/project/code-server-pane"
@@ -484,6 +492,42 @@ function WorkspaceEditorBody({
     [selectFile]
   )
 
+  const [proIdeOpenError, setProIdeOpenError] = useState<{
+    root: string
+    relPath: string
+    line?: number
+    column?: number
+  } | null>(null)
+  const proIdeOpenSeqRef = useRef(0)
+  const openFileInProIde = useCallback(
+    (relPath: string, line?: number, column?: number) => {
+      const seq = ++proIdeOpenSeqRef.current
+      const targetRoot = rootPath
+      let settled = false
+      queueMicrotask(() => {
+        if (!settled && proIdeOpenSeqRef.current === seq) setProIdeOpenError(null)
+      })
+      void codeServerClient
+        .driveOpen(targetRoot, joinProjectPath(targetRoot, relPath), line, column)
+        .catch(() => codeServerClient.openFile(targetRoot, relPath, line, column))
+        .then(
+          () => {
+            settled = true
+            if (proIdeOpenSeqRef.current === seq) setProIdeOpenError(null)
+          },
+          () => {
+            settled = true
+            if (proIdeOpenSeqRef.current !== seq) return
+            setProIdeOpenError({ root: targetRoot, relPath, line, column })
+            toast.error(t("proIdeOpenFailed", { path: relPath }))
+          }
+        )
+    },
+    [rootPath, t]
+  )
+  const activeProIdeOpenError =
+    engine === "codeserver" && proIdeOpenError?.root === rootPath ? proIdeOpenError : null
+
   useEffect(() => {
     if (!request || request.kind === "changes" || request.id === processedRequest.current) return
     if (request.sessionId !== sessionId) return
@@ -560,12 +604,7 @@ function WorkspaceEditorBody({
     // `gotoLine` would open the file in a hidden editor. Route file reveals to the
     // live code-server instead (companion extension, CLI reuse-window fallback).
     if (engine === "codeserver") {
-      const relPath = request.relPath
-      const line = request.line
-      const column = request.column
-      void codeServerClient
-        .driveOpen(rootPath, joinProjectPath(rootPath, relPath), line, column)
-        .catch(() => codeServerClient.openFile(rootPath, relPath, line, column).catch(() => {}))
+      openFileInProIde(request.relPath, request.line, request.column)
       if (processedRequest.current === request.id) setSurface("file")
       clearRequest(request.id)
       return
@@ -585,6 +624,7 @@ function WorkspaceEditorBody({
     selectFile,
     status,
     gotoLine,
+    openFileInProIde,
     clearRequest,
     setGitDestination,
     showFileSurface,
@@ -609,15 +649,13 @@ function WorkspaceEditorBody({
     (path: string, line?: number) => {
       if (engine === "codeserver") {
         showFileSurface()
-        void codeServerClient
-          .driveOpen(rootPath, joinProjectPath(rootPath, path), line, 1)
-          .catch(() => codeServerClient.openFile(rootPath, path, line, 1).catch(() => {}))
+        openFileInProIde(path, line, 1)
         return
       }
       // gotoLine runs the workbench's beforeOpen, which is showFileSurface.
       gotoLine(path, line)
     },
-    [engine, gotoLine, rootPath, showFileSurface]
+    [engine, gotoLine, openFileInProIde, showFileSurface]
   )
   const openPreviewInEditor = useCallback(() => {
     if (!mobilePreview) return
@@ -822,28 +860,85 @@ function WorkspaceEditorBody({
         <>
           {engine === "codeserver" ? (
             <div
-              className={cn("min-h-0 flex-1", visibleSurface !== "file" && "hidden")}
+              className={cn("flex min-h-0 flex-1 flex-col", visibleSurface !== "file" && "hidden")}
               data-testid="workspace-code-server-host"
               data-active={visibleSurface === "file"}
             >
-              {isTauri() ? (
-                <CodeServerPane
-                  root={rootPath}
-                  ownerId={scopeKey}
-                  profile={proIdeProfile}
-                  beforeOpen={showFileSurface}
-                  onRevoked={() => setEngine("monaco")}
-                  onCancelled={() => setEngine("monaco")}
-                />
-              ) : (
-                // No native webview to pin, and no shared pane to hand off, so
-                // none of the desktop pane's ownership plumbing applies here.
-                <CodeServerWebPane
-                  root={rootPath}
-                  profile={proIdeProfile}
-                  beforeOpen={showFileSurface}
-                />
-              )}
+              {activeProIdeOpenError ? (
+                <div
+                  role="alert"
+                  data-testid="workspace-pro-ide-open-error"
+                  className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                >
+                  <AlertCircleIcon className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    {t("proIdeOpenFailed", { path: activeProIdeOpenError.relPath })}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-xs"
+                      data-testid="workspace-pro-ide-open-retry"
+                      onClick={() =>
+                        openFileInProIde(
+                          activeProIdeOpenError.relPath,
+                          activeProIdeOpenError.line,
+                          activeProIdeOpenError.column
+                        )
+                      }
+                    >
+                      {t("proIdeOpenRetry")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-xs"
+                      data-testid="workspace-pro-ide-open-fallback"
+                      onClick={() => {
+                        const failed = activeProIdeOpenError
+                        setProIdeOpenError(null)
+                        setEngine("monaco")
+                        gotoLine(failed.relPath, failed.line, failed.column)
+                      }}
+                    >
+                      {t("proIdeOpenFallback")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-6"
+                      aria-label={t("proIdeOpenDismiss")}
+                      onClick={() => setProIdeOpenError(null)}
+                    >
+                      <XIcon className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              <div className="min-h-0 flex-1">
+                {isTauri() ? (
+                  <CodeServerPane
+                    root={rootPath}
+                    ownerId={scopeKey}
+                    profile={proIdeProfile}
+                    beforeOpen={showFileSurface}
+                    onRevoked={() => setEngine("monaco")}
+                    onCancelled={() => setEngine("monaco")}
+                  />
+                ) : (
+                  // No native webview to pin, and no shared pane to hand off, so
+                  // none of the desktop pane's ownership plumbing applies here.
+                  <CodeServerWebPane
+                    root={rootPath}
+                    profile={proIdeProfile}
+                    beforeOpen={showFileSurface}
+                  />
+                )}
+              </div>
             </div>
           ) : null}
 

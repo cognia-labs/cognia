@@ -1566,3 +1566,27 @@ it("queries the persisted session by the bound ID without loading the plugin ada
   await query()
   expect(getSession).toHaveBeenCalledWith("sess-1")
 })
+
+it("resolves a selected artifact Metadata tab uniquely to the visible artifact panel instead of the hidden session panel", () => {
+  render(<ArtifactDock />)
+  act(() =>
+    useContextWorkbenchStore.getState().navigatePanel("test:artifact::session:sess-1", "metadata")
+  )
+  activateArtifact()
+  openArtifactTabs("artifact-1")
+  act(() =>
+    useContextWorkbenchStore
+      .getState()
+      .navigatePanel("test:artifact::artifact:artifact-1", "metadata")
+  )
+
+  const tab = screen.getByRole("tab", { name: "Document", selected: true })
+  const controlId = tab.getAttribute("aria-controls")
+  expect(controlId).toBeTruthy()
+  const matched = document.querySelectorAll(`[id="${controlId}"]`)
+  expect(matched).toHaveLength(1)
+  const resolved = document.getElementById(controlId!)
+  expect(resolved).not.toBeNull()
+  expect(resolved?.closest("[hidden]")).toBeNull()
+  expect(resolved).toHaveAttribute("aria-labelledby", tab.id)
+})

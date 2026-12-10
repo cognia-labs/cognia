@@ -27,4 +27,43 @@ describe("captureChatNavigation", () => {
     useChatStore.setState(patch)
     expect(isCurrent()).toBe(false)
   })
+
+  it("goes permanently stale across an A -> B -> A round-trip", () => {
+    useChatStore.setState({
+      activeSessionId: "a",
+      splitSessionId: null,
+      openSessionIds: ["a", "b"],
+    })
+    const isCurrent = captureChatNavigation("a")
+    expect(isCurrent()).toBe(true)
+
+    useChatStore.setState({ activeSessionId: "b" })
+    expect(isCurrent()).toBe(false)
+
+    useChatStore.setState({ activeSessionId: "a" })
+    expect(isCurrent()).toBe(false)
+  })
+
+  it("goes permanently stale when the clicked session closes and reopens", () => {
+    useChatStore.setState({
+      activeSessionId: "a",
+      splitSessionId: null,
+      openSessionIds: ["a", "b"],
+    })
+    const isCurrent = captureChatNavigation("a")
+
+    useChatStore.setState({ openSessionIds: ["b"] })
+    expect(isCurrent()).toBe(false)
+
+    useChatStore.setState({ openSessionIds: ["a", "b"] })
+    expect(isCurrent()).toBe(false)
+  })
+
+  it("stays current when an unrelated background session opens", () => {
+    useChatStore.setState({ activeSessionId: "a", splitSessionId: null, openSessionIds: ["a"] })
+    const isCurrent = captureChatNavigation("a")
+
+    useChatStore.setState({ openSessionIds: ["a", "bg"] })
+    expect(isCurrent()).toBe(true)
+  })
 })

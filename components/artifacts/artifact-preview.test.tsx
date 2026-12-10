@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import {
   ArtifactFrameCaptureError,
@@ -935,5 +935,47 @@ describe("ArtifactPreview element picking", () => {
     // would stay uninteractive with no visible cause.
     expect(document.querySelectorAll(`[${PICKER_NODE_ATTRIBUTE}]`)).toHaveLength(0)
     expect(canPickArtifactElements("a1")).toBe(false)
+  })
+})
+
+describe("ArtifactPreview post-ready runtime errors", () => {
+  it("shows a visible dismissible runtime error alert after ready while keeping the iframe mounted", async () => {
+    const view = render(
+      <ArtifactPreview
+        artifact={dummy({
+          id: "react-runtime-err",
+          type: "react",
+          content: "export default function App() { return <button>Hi</button> }",
+        })}
+      />
+    )
+    const iframe = view.container.querySelector("iframe") as HTMLIFrameElement
+    const post = await bootFrame(iframe)
+    const { revision } = latestRender(post)
+
+    dispatchFrame(iframe, { type: "artifact-preview-ready", revision })
+
+    // Stale revision runtime error must be ignored.
+    dispatchFrame(iframe, {
+      type: "artifact-preview-runtime-error",
+      revision: revision - 1,
+      message: "stale boom",
+    })
+    expect(screen.queryByTestId("artifact-runtime-error")).not.toBeInTheDocument()
+
+    // Current revision runtime error surfaces an alert while preserving the iframe.
+    dispatchFrame(iframe, {
+      type: "artifact-preview-runtime-error",
+      revision,
+      message: "Click exploded",
+    })
+    const alert = await screen.findByTestId("artifact-runtime-error")
+    expect(alert).toHaveAttribute("role", "alert")
+    expect(alert).toHaveTextContent("runtimeError")
+    expect(view.container.querySelector("iframe")).toBe(iframe)
+
+    // Dismissing clears the alert without unmounting the preview.
+    fireEvent.click(within(alert).getByRole("button", { name: "dismissRuntimeError" }))
+    expect(screen.queryByTestId("artifact-runtime-error")).not.toBeInTheDocument()
   })
 })

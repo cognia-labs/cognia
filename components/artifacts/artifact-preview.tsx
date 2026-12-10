@@ -24,7 +24,7 @@ import {
   Component,
 } from "react"
 import { useTranslations } from "next-intl"
-import { AlertCircle, RefreshCw, Loader2, PlayIcon } from "lucide-react"
+import { AlertCircle, RefreshCw, Loader2, PlayIcon, XIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { cn } from "@/lib/utils"
@@ -309,6 +309,7 @@ export function ArtifactPreview({
   )
   const diagramThemeVariablesRef = useRef(diagramThemeVariables)
   const [error, setErrorState] = useState<string | null>(null)
+  const [runtimeError, setRuntimeError] = useState<string | null>(null)
   // The ref moves with the state, not one commit behind it. The capturer is a
   // long-lived closure and has to see a failure the instant it happens, or an
   // export racing the failure would serialise an empty frame into a blank PNG.
@@ -323,6 +324,12 @@ export function ArtifactPreview({
     setErrorState(next)
   }, [])
   const [key, setKey] = useState(0)
+  const runtimeErrorScope = `${artifact.id}:${artifact.content.length}:${artifact.content}:${key}`
+  const [runtimeErrorScopeKey, setRuntimeErrorScopeKey] = useState(runtimeErrorScope)
+  if (runtimeErrorScope !== runtimeErrorScopeKey) {
+    setRuntimeErrorScopeKey(runtimeErrorScope)
+    if (runtimeError !== null) setRuntimeError(null)
+  }
   /** Which `key` generation `lastRenderedRef` describes. */
   const lastRenderedKeyRef = useRef(0)
   const adapter = getArtifactRuntimeAdapter(artifact.type)
@@ -893,18 +900,24 @@ export function ArtifactPreview({
       if (event.source !== iframeRef.current?.contentWindow) return
       if (
         (event.data?.type === "artifact-preview-error" ||
+          event.data?.type === "artifact-preview-runtime-error" ||
           event.data?.type === "artifact-preview-ready") &&
         event.data.revision !== undefined &&
         event.data.revision !== scriptedRevisionRef.current
       )
         return
       if (event.data?.type === "artifact-preview-runtime-error") {
+        const message =
+          typeof event.data.message === "string" && event.data.message.trim().length > 0
+            ? event.data.message
+            : tRef.current("runtimeErrorFallback")
         loggers.ui.warn("artifacts.preview.runtime-error", {
           artifactId: artifact.id,
           artifactType: artifact.type,
           revision: event.data.revision,
-          message: event.data.message,
+          message,
         })
+        setRuntimeError(message)
         return
       }
       if (event.data?.type === "artifact-preview-error") {
@@ -914,6 +927,7 @@ export function ArtifactPreview({
           artifactType: artifact.type,
           message: event.data.message,
         })
+        setRuntimeError(null)
         setError(event.data.message || tRef.current("previewError"))
         setIsLoading(false)
         return
@@ -991,6 +1005,7 @@ export function ArtifactPreview({
           shellReadyAtRef.current = 0
         }
         setError(null)
+        setRuntimeError(null)
         captureReadyRef.current = true
         for (const entry of pendingCaptures.current.values()) entry.send()
         setIsLoading(false)
@@ -1038,6 +1053,7 @@ export function ArtifactPreview({
   )
 
   const handleRefresh = () => {
+    setRuntimeError(null)
     setKey((k) => k + 1)
   }
 
@@ -1195,8 +1211,46 @@ export function ArtifactPreview({
           >
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span className="flex-1">{error}</span>
-            <Button size="sm" variant="ghost" onClick={handleRefresh}>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t("reloadPreview")}
+              onClick={handleRefresh}
+            >
               <RefreshCw className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
+        {!error && runtimeError && (
+          <div
+            data-testid="artifact-runtime-error"
+            className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md border border-destructive/30 bg-background/95 p-2.5 text-destructive text-xs shadow-sm backdrop-blur-sm"
+            role="alert"
+            aria-live="assertive"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">
+              {t("runtimeError", { message: runtimeError })}
+            </span>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className="size-6 shrink-0"
+              aria-label={t("reloadPreview")}
+              onClick={handleRefresh}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className="size-6 shrink-0"
+              aria-label={t("dismissRuntimeError")}
+              onClick={() => setRuntimeError(null)}
+            >
+              <XIcon className="h-3.5 w-3.5" />
             </Button>
           </div>
         )}

@@ -10,6 +10,7 @@
   },
   "chartNoticeSummary": "{count, plural, other {有 # 项未绘制}}",
   "chartSeriesFallbackName": "数据",
+  "dismissRuntimeError": "关闭运行时错误提示",
   "failedToParseChart": "图表数据解析失败",
   "iframeLoadError": "加载预览 iframe 失败",
   "interactiveDroppedScripts": "{count, plural, =1 {已移除 1 个来自其他站点的脚本} other {已移除 # 个来自其他站点的脚本}}——artifact 预览无法访问网络。",
@@ -25,5 +26,8 @@
   "previewError": "预览错误",
   "previewFailed": "预览渲染失败",
   "previewTitle": "预览：{title}",
+  "reloadPreview": "重新加载预览",
+  "runtimeError": "运行时错误：{message}",
+  "runtimeErrorFallback": "发生意外的运行时错误。",
   "runtimeInitFailed": "Artifact 运行时初始化失败。执行 `pnpm artifact-runtime:build` 可重新生成。"
 }
