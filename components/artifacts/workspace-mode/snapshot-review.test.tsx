@@ -311,4 +311,19 @@ describe("SnapshotReview", () => {
       expect(screen.getByTestId("header")).toBeInTheDocument()
     })
   })
+
+  it("reports missing baseline blobs instead of showing an empty diff (F03)", async () => {
+    listReviewScopeFiles.mockResolvedValue({
+      files: [],
+      unavailable: [],
+      missingBaselinePaths: ["evicted.ts", "gone.ts"],
+    })
+    renderSnapshot({ selection: { scope: "sessionNet", sessionId: "s1" } })
+    await settle()
+
+    expect(screen.getByTestId("snapshot-review-missing-baselines")).toHaveTextContent(
+      'missingBaselines:{"count":2}'
+    )
+    expect(screen.queryByTestId("snapshot-review-empty")).not.toBeInTheDocument()
+  })
 })

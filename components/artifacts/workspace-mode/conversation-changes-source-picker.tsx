@@ -45,7 +45,11 @@ export function turnSource(turn: TurnReviewOption): ConversationChangesSource {
 
 /** The source a ledger run no turn record names stands for. */
 export function runSource(entry: SessionLedgerRun): ConversationChangesSource {
-  return { kind: "turn", runId: entry.run.runId }
+  return {
+    kind: "turn",
+    runId: entry.run.runId,
+    ...(entry.origin ? { origin: entry.origin } : {}),
+  }
 }
 
 /**

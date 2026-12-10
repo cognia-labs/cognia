@@ -19,7 +19,7 @@ export type ReviewScopeSelection =
   | { scope: "unstaged" }
   | { scope: "staged" }
   | { scope: "lastTurn"; runId: string; origin?: TaskWorkspaceOrigin; runs?: TaskWorkspaceRunRef[] }
-  | { scope: "sessionNet"; sessionId: string }
+  | { scope: "sessionNet"; sessionId: string; origin?: TaskWorkspaceOrigin }
   | { scope: "commit"; commitSha: string }
   | { scope: "branch"; baseRef: string; targetRef: string }
 
@@ -37,7 +37,7 @@ export type ReviewScopeChoice = ReviewScopeSelection | { scope: "conversation" }
  */
 export type ConversationChangesSource =
   | { kind: "turn"; runId: string; origin?: TaskWorkspaceOrigin; runs?: TaskWorkspaceRunRef[] }
-  | { kind: "conversation" }
+  | { kind: "conversation"; origin?: TaskWorkspaceOrigin }
 
 export interface ReviewCommentAnchor {
   repositoryRoot: string

@@ -27,7 +27,7 @@ import {
   listTaskResources,
   readTaskResource,
 } from "@/lib/task-workspace/client"
-import type { ResourceChange } from "@/lib/task-workspace/types"
+import type { ResourceChange, TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
 import { cn } from "@/lib/utils"
 
 import { blobPreview, LedgerResourcePreview, runnablePreview } from "./ledger-resource-preview"
@@ -40,6 +40,8 @@ export interface LedgerFilesScope {
   taskIds: string[]
   /** Only these runs' resources; absent lists every run of the tasks. */
   runIds?: string[]
+  /** Originating Host for historical runs (F07). */
+  origin?: TaskWorkspaceOrigin
 }
 
 export interface LedgerResourceFilters {
@@ -89,8 +91,12 @@ export function LedgerFilesView({
   const t = useTranslations("artifacts.workspace.taskResources")
   const tChanges = useTranslations("artifacts.workspace.changes")
   const { confirm, dialog } = useConfirmDialog()
-  const [resources, setResources] = useState<{ key: string; items: ResourceChange[] } | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [resources, setResources] = useState<{
+    key: string
+    items: ResourceChange[]
+    error: string | null
+  } | null>(null)
+  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null)
   const [filters, setFilters] = useState<LedgerResourceFilters>(ALL_LEDGER_FILTERS)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [pane, setPane] = useState<Pane>("source")
@@ -107,16 +113,33 @@ export function LedgerFilesView({
   const [downloading, setDownloading] = useState(false)
   const reading = useRef<AbortController | null>(null)
   const mobile = layout === "mobile"
-  const scopeKey = JSON.stringify([scope.taskIds, scope.runIds ?? null, revision])
+  const scopeKey = JSON.stringify([
+    scope.taskIds,
+    scope.runIds ?? null,
+    scope.origin ?? null,
+    revision,
+  ])
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all(scope.taskIds.map((taskId) => listTaskResources(taskId)))
+    void Promise.all(
+      scope.taskIds.map((taskId) =>
+        scope.origin ? listTaskResources(taskId, scope.origin) : listTaskResources(taskId)
+      )
+    )
       .then((lists) => {
-        if (!cancelled) setResources({ key: scopeKey, items: lists.flat() })
+        if (!cancelled) setResources({ key: scopeKey, items: lists.flat(), error: null })
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason))
+        // Key the failure to `scopeKey` so the loading spinner stops and switching
+        // to a succeeding scope clears the stale error banner.
+        if (!cancelled) {
+          setResources({
+            key: scopeKey,
+            items: [],
+            error: reason instanceof Error ? reason.message : String(reason),
+          })
+        }
       })
     return () => {
       cancelled = true
@@ -125,12 +148,16 @@ export function LedgerFilesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey])
 
+  const loaded = resources?.key === scopeKey
+  const listError = loaded ? resources.error : null
+  const error =
+    listError ?? (actionError && actionError.key === scopeKey ? actionError.message : null)
+
   const visible = useMemo(
-    () =>
-      resources?.key === scopeKey ? visibleLedgerResources(resources.items, scope, filters) : [],
+    () => (loaded && !listError ? visibleLedgerResources(resources.items, scope, filters) : []),
     // `scopeKey` covers `scope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [resources, scopeKey, filters]
+    [loaded, listError, resources, scopeKey, filters]
   )
   const keyOf = (resource: ResourceChange) => `${resource.runId}:${resource.path}`
   const selected = visible.find((resource) => keyOf(resource) === selectedKey) ?? null
@@ -152,18 +179,27 @@ export function LedgerFilesView({
     const load = async () => {
       if (selected.kind === "deleted") return { content: null, blobUrl: null }
       if (pane === "preview" && blobPreview(selected.mediaType)) {
-        const blob = await downloadTaskResource(
-          selected.runId,
-          selected.path,
-          allowSensitive,
-          controller.signal
-        )
+        const blob = scope.origin
+          ? await downloadTaskResource(
+              selected.runId,
+              selected.path,
+              allowSensitive,
+              controller.signal,
+              scope.origin
+            )
+          : await downloadTaskResource(
+              selected.runId,
+              selected.path,
+              allowSensitive,
+              controller.signal
+            )
         return { content: null, blobUrl: URL.createObjectURL(blob) }
       }
       if (selected.binary) return { content: null, blobUrl: null }
       const text = await readTaskResource(selected.runId, selected.path, {
         maxBytes: SOURCE_BYTES,
         allowSensitive,
+        ...(scope.origin ? { origin: scope.origin } : {}),
       })
       return { content: text.content, blobUrl: null }
     }
@@ -185,7 +221,7 @@ export function LedgerFilesView({
         })
       })
     return () => controller.abort()
-  }, [selected, selectedId, contentRetained, needsAuthorization, pane])
+  }, [selected, selectedId, contentRetained, needsAuthorization, pane, scope.origin])
 
   useEffect(
     () => () => {
@@ -215,8 +251,17 @@ export function LedgerFilesView({
       return
     }
     setDownloading(true)
+    setActionError(null)
     try {
-      const blob = await downloadTaskResource(selected.runId, selected.path, selected.sensitive)
+      const blob = scope.origin
+        ? await downloadTaskResource(
+            selected.runId,
+            selected.path,
+            selected.sensitive,
+            undefined,
+            scope.origin
+          )
+        : await downloadTaskResource(selected.runId, selected.path, selected.sensitive)
       const url = URL.createObjectURL(blob)
       try {
         const anchor = document.createElement("a")
@@ -227,7 +272,10 @@ export function LedgerFilesView({
         URL.revokeObjectURL(url)
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setActionError({
+        key: scopeKey,
+        message: reason instanceof Error ? reason.message : String(reason),
+      })
     } finally {
       setDownloading(false)
     }
@@ -320,11 +368,11 @@ export function LedgerFilesView({
           className={cn("min-h-0 overflow-auto", mobile ? "border-b" : "border-r")}
           data-testid="ledger-files-list"
         >
-          {resources?.key !== scopeKey ? (
+          {!loaded ? (
             <li className="flex justify-center p-4">
               <Loader2Icon className="size-4 animate-spin" aria-label={t("loading")} />
             </li>
-          ) : visible.length === 0 ? (
+          ) : listError ? null : visible.length === 0 ? (
             <li className="p-4 text-center text-sm text-muted-foreground">{t("empty")}</li>
           ) : (
             visible.map((resource) => (

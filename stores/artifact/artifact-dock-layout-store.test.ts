@@ -377,7 +377,7 @@ describe("useArtifactDockLayoutStore", () => {
           scope: { scope: "commit", commitSha: "abc123" },
         })
       )
-      expect(result.current.revealIntent).toEqual({ panelId: "workspace", mode: "wide" })
+      expect(result.current.revealIntent).toEqual({ panelId: "source-control", mode: "wide" })
       expect(result.current.workspaceRevealRequest).toMatchObject({
         kind: "git",
         sessionId: "session-1",
@@ -533,7 +533,7 @@ describe("useArtifactDockLayoutStore", () => {
       })
       const request = result.current.workspaceRevealRequest
       expect(request).toMatchObject({ kind: "git", sessionId: "session-2", rootPath: "/repo" })
-      expect(result.current.revealIntent).toEqual({ panelId: "workspace", mode: "wide" })
+      expect(result.current.revealIntent).toEqual({ panelId: "source-control", mode: "wide" })
       expect(result.current.mobileSheetOpen).toBe(true)
 
       act(() => result.current.clearWorkspaceRevealRequest("stale"))

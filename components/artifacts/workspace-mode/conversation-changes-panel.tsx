@@ -28,7 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { ArrowDownToLineIcon, GitPullRequestArrowIcon } from "lucide-react"
+import { ArrowDownToLineIcon, GitPullRequestArrowIcon, RotateCcwIcon } from "lucide-react"
 
 import { buildDiffContextSelection } from "@/components/editor/project/file-chat-context"
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -46,7 +46,8 @@ import { sourceControlHref } from "@/lib/git/commands"
 import type { ReviewScopeFileRef } from "@/lib/review/scope"
 import { createScmHost } from "@/lib/scm/host"
 import { TERMINAL_CHANGESET_STATES, type AgentChangeset } from "@/lib/scm/types"
-import { getTaskPatchSet } from "@/lib/task-workspace/client"
+import { getTaskPatchSet, undoTaskWorkspace } from "@/lib/task-workspace/client"
+import { patchFileAppliedCoverage } from "@/lib/task-workspace/run-changes"
 import type { PatchSet } from "@/lib/task-workspace/types"
 import { cn } from "@/lib/utils"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
@@ -63,8 +64,7 @@ import {
 import { LedgerActivityView } from "./ledger-activity-view"
 import { LedgerFilesView } from "./ledger-files-view"
 import { applyLedgerSelection, LedgerRunActions, type LedgerRunRef } from "./ledger-run-actions"
-import { SnapshotReview, type SnapshotSelection } from "./snapshot-review"
-import { REVIEW_SPLIT_MIN_WIDTH } from "./workspace-review"
+import { REVIEW_SPLIT_MIN_WIDTH, SnapshotReview, type SnapshotSelection } from "./snapshot-review"
 
 type View = "changes" | "files" | "activity"
 
@@ -81,15 +81,16 @@ export function runsForSource(
   const byId = new Map(ledger.map((entry) => [entry.run.runId, entry]))
   const ref = (runId: string, workspaceRoot?: string, origin?: LedgerRunRef["origin"]) => {
     const entry = byId.get(runId)
+    const resolvedOrigin = origin ?? entry?.origin
     return {
       runId,
       ...(entry ? { taskId: entry.task.taskId } : {}),
       workspaceRoot: workspaceRoot ?? entry?.task.workspaceRoot ?? "",
-      ...(origin ? { origin } : {}),
+      ...(resolvedOrigin ? { origin: resolvedOrigin } : {}),
     }
   }
   if (source.kind === "conversation") {
-    return ledger.map((entry) => ref(entry.run.runId, entry.task.workspaceRoot))
+    return ledger.map((entry) => ref(entry.run.runId, entry.task.workspaceRoot, entry.origin))
   }
   if (source.runs?.length) {
     return source.runs.map((run) => ref(run.runId, run.workspaceRoot, run.origin))
@@ -102,7 +103,13 @@ export function snapshotSelectionFor(
   source: ConversationChangesSource,
   sessionId: string
 ): SnapshotSelection {
-  if (source.kind === "conversation") return { scope: "sessionNet", sessionId }
+  if (source.kind === "conversation") {
+    return {
+      scope: "sessionNet",
+      sessionId,
+      ...(source.origin ? { origin: source.origin } : {}),
+    }
+  }
   return {
     scope: "lastTurn",
     runId: source.runId,
@@ -148,6 +155,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     clearRequest(request.id)
   }, [request, sessionId, setDestination, clearRequest])
 
+  const [view, setView] = useState<View>("changes")
   const [chosen, setChosen] = useState<{
     id: string
     source: ConversationChangesSource | null
@@ -158,6 +166,8 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
   if (destination && destination.id !== seenDestination) {
     setSeenDestination(destination.id)
     setChosen(fromDestination(destination))
+    // A14: clicking "View changes" while on Files or Activity returns to Changes.
+    setView("changes")
   }
 
   const source = chosen?.source ?? defaultChangesSource(turns, ledger.runs)
@@ -169,7 +179,6 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     () => runsForSource(source, ledger.runs, turnRoot),
     [source, ledger.runs, turnRoot]
   )
-  const [view, setView] = useState<View>("changes")
   const [revision, setRevision] = useState(0)
   const changed = useCallback(() => {
     setRevision((value) => value + 1)
@@ -177,7 +186,14 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
   }, [ledger])
 
   // ── Patch sets: the state each run is in, and what its files hold.
-  const runsKey = JSON.stringify(runs.map((run) => [run.runId, run.origin ?? null]))
+  // F01: include each run's settled state/timestamp from the ledger so a
+  // selected run transitioning `running` -> `ready` re-fetches its patch set.
+  const ledgerRunMeta = new Map(
+    ledger.runs.map((entry) => [entry.run.runId, `${entry.run.state}:${entry.run.settledAt ?? ""}`])
+  )
+  const runsKey = JSON.stringify(
+    runs.map((run) => [run.runId, run.origin ?? null, ledgerRunMeta.get(run.runId) ?? null])
+  )
   const [patches, setPatches] = useState<{ key: string; byRun: Map<string, PatchSet | null> }>({
     key: "",
     byRun: new Map(),
@@ -273,26 +289,65 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     }
   }
 
-  // A run that ran in isolation and is not applied yet can take one file or
-  // one change of it; an applied run's diff is history, and its undo is the
-  // run's own (per file and per change in a later release of the ledger).
+  const revertSelection = async (run: LedgerRunRef, path: string, hunkIds: string[]) => {
+    try {
+      const outcome = await undoTaskWorkspace(run.runId, run.origin, [{ path, hunkIds }])
+      if (outcome.state === "conflict") {
+        toast.error(t("conflicted", { count: outcome.conflicts.length }), {
+          description: outcome.conflicts.map((conflict) => conflict.path).join("\n"),
+        })
+      } else toast.success(t("revertedPath", { path }))
+    } catch (error) {
+      toast.error(
+        t("operationFailed", { error: error instanceof Error ? error.message : String(error) })
+      )
+    } finally {
+      changed()
+    }
+  }
+
+  // Sequential per-file / per-hunk Apply (F02), per-file / per-hunk Revert,
+  // and Reapply from Reverted (A06).
   const fileActions = (file: ReviewScopeFileRef) => {
     if (source.kind === "conversation") return null
     const run = runOf(file)
     const patch = run ? patchOf(run.runId) : null
-    if (!run || patch?.state !== "ready") return null
+    if (!run || !patch || patch.state === "conflict") return null
+    const patchFile = patch.files.find((candidate) => candidate.path === file.path)
+    if (!patchFile) return null
+    const coverage = patchFileAppliedCoverage(patch, patchFile)
+    const showApply = coverage.status !== "full"
+    const showRevert = coverage.status !== "none" && patch.state === "applied" && patch.reversible
+    if (!showApply && !showRevert) return null
     return (
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        className={cn(touch && "min-h-11 px-3")}
-        onClick={() => void applySelection(run, file.path, [])}
-        data-testid="changes-apply-file"
-      >
-        <ArrowDownToLineIcon className="size-3.5" />
-        {tTask("applyFile")}
-      </Button>
+      <div className="flex items-center gap-1">
+        {showApply ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className={cn(touch && "min-h-11 px-3")}
+            onClick={() => void applySelection(run, file.path, [])}
+            data-testid="changes-apply-file"
+          >
+            <ArrowDownToLineIcon className="size-3.5" />
+            {patch.state === "reverted" ? t("reapplyFile") : tTask("applyFile")}
+          </Button>
+        ) : null}
+        {showRevert ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className={cn(touch && "min-h-11 px-3")}
+            onClick={() => void revertSelection(run, file.path, [])}
+            data-testid="changes-revert-file"
+          >
+            <RotateCcwIcon className="size-3.5" />
+            {t("revertFile")}
+          </Button>
+        ) : null}
+      </div>
     )
   }
   const hunkActions = (file: ReviewScopeFileRef, diff: GitDiff): HunkAction[] => {
@@ -302,23 +357,67 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     const patchFile = patch?.files.find((candidate) => candidate.path === file.path)
     // The diff is the ledger's own hunks in order; anything else (a legacy
     // reconstruction) cannot be mapped back to a hunk id, so offers nothing.
-    if (!run || patch?.state !== "ready" || !patchFile) return []
+    if (!run || !patch || patch.state === "conflict" || !patchFile) return []
     if (patchFile.hunks.length !== diff.hunks.length) return []
-    return [
-      {
+    const coverage = patchFileAppliedCoverage(patch, patchFile)
+    const hunkIdOf = (hunk: GitHunk) => {
+      const index = diff.hunks.indexOf(hunk)
+      return index >= 0 ? patchFile.hunks[index]?.id : undefined
+    }
+    const actions: HunkAction[] = []
+    if (coverage.status !== "full") {
+      actions.push({
         icon: "apply",
         label: t("applyChange"),
+        when: (hunk: GitHunk) => {
+          const id = hunkIdOf(hunk)
+          return Boolean(id && !coverage.appliedHunkIds.has(id))
+        },
         onClick: (hunk: GitHunk) => {
-          const index = diff.hunks.indexOf(hunk)
-          const id = patchFile.hunks[index]?.id
+          const id = hunkIdOf(hunk)
           if (id) void applySelection(run, file.path, [id])
         },
-      },
-    ]
+      })
+    }
+    if (coverage.status !== "none" && patch.state === "applied" && patch.reversible) {
+      actions.push({
+        icon: "revert",
+        label: t("revertChange"),
+        when: (hunk: GitHunk) => {
+          const id = hunkIdOf(hunk)
+          return Boolean(id && coverage.appliedHunkIds.has(id))
+        },
+        onClick: (hunk: GitHunk) => {
+          const id = hunkIdOf(hunk)
+          if (id) void revertSelection(run, file.path, [id])
+        },
+      })
+    }
+    return actions
   }
 
-  const empty = turns.length === 0 && ledger.runs.length === 0 && !ledger.loading
-  const selection = snapshotSelectionFor(source, sessionId)
+  // A12: an explicit historical reveal (carrying its own `origin`) must never
+  // be masked by the current Host's empty ledger list.
+  // F03: a ledger read error with no turn projections renders an explicit
+  // error state with Retry, never the generic "No changes" empty state.
+  const hasExplicitSource = chosen?.source != null
+  const loadFailed =
+    !hasExplicitSource &&
+    turns.length === 0 &&
+    ledger.runs.length === 0 &&
+    !ledger.loading &&
+    Boolean(ledger.error)
+  const empty =
+    !hasExplicitSource &&
+    turns.length === 0 &&
+    ledger.runs.length === 0 &&
+    !ledger.loading &&
+    !ledger.error
+  const activeOrigin = source.origin ?? runs[0]?.origin
+  const selection = snapshotSelectionFor(
+    source.kind === "conversation" && activeOrigin ? { ...source, origin: activeOrigin } : source,
+    sessionId
+  )
   const focusPath = chosen?.focusPath ?? null
   const rootPath = chosen?.focusRoot ?? runs[0]?.workspaceRoot ?? ""
 
@@ -407,7 +506,21 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
       </p>
     )
 
-  const body = empty ? (
+  const body = loadFailed ? (
+    <div
+      role="alert"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+      data-testid="changes-error"
+    >
+      <p className="text-sm font-medium text-destructive">{t("loadError.title")}</p>
+      <p className="max-w-md text-xs text-muted-foreground">
+        {t("loadError.description", { error: ledger.error ?? "" })}
+      </p>
+      <Button type="button" size="sm" variant="outline" onClick={ledger.refresh}>
+        {t("loadError.retry")}
+      </Button>
+    </div>
+  ) : empty ? (
     <Empty className="min-h-0 flex-1 border-0" data-testid="changes-empty">
       <EmptyHeader>
         <EmptyTitle>{t("empty.title")}</EmptyTitle>
@@ -419,12 +532,18 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
       scope={{
         taskIds: [...new Set(runs.flatMap((run) => (run.taskId ? [run.taskId] : [])))],
         ...(source.kind === "turn" ? { runIds: runs.map((run) => run.runId) } : {}),
+        ...(activeOrigin ? { origin: activeOrigin } : {}),
       }}
       layout={layout}
       revision={revision}
     />
   ) : view === "activity" ? (
-    <LedgerActivityView runIds={runs.map((run) => run.runId)} layout={layout} revision={revision} />
+    <LedgerActivityView
+      runIds={runs.map((run) => run.runId)}
+      layout={layout}
+      revision={revision}
+      {...(activeOrigin ? { origin: activeOrigin } : {})}
+    />
   ) : (
     <SnapshotReview
       key={`${JSON.stringify(selection)}:${chosen?.id ?? ""}`}
@@ -452,7 +571,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     >
       {toolbar}
       {changesetLine}
-      {empty ? null : runRows}
+      {empty || loadFailed ? null : runRows}
       <div className="flex min-h-0 flex-1 flex-col">{body}</div>
       {dialog}
     </div>

@@ -24,6 +24,7 @@ import type {
 } from "@/lib/context-workbench/panel-availability"
 import type { WorkspacePanelAvailability } from "@/hooks/context-workbench/use-workspace-panel-availability"
 import { DOCK_SESSION_PANEL_META } from "./dock-panel-meta"
+import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import type { Artifact } from "@/types/artifact/artifact"
 import type { Project, Session } from "@/types/plugin/_compat"
@@ -115,9 +116,26 @@ jest.mock("./dock-new-tab-page", () => ({
   ),
 }))
 
+let mockWorkspaceRevealRequest: unknown = null
 jest.mock("@/stores/artifact/artifact-dock-layout-store", () => {
-  const store = (selector: (state: unknown) => unknown) => selector({})
-  store.getState = () => ({ setDockCollapsed, openBrowser })
+  const store = (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      workspaceRevealRequest: mockWorkspaceRevealRequest,
+      clearWorkspaceRevealRequest: jest.fn(),
+    })
+  store.getState = () => ({
+    setDockCollapsed,
+    openBrowser,
+    workspaceRevealRequest: mockWorkspaceRevealRequest,
+    revealConversationChanges: (request: Record<string, unknown>) => {
+      mockWorkspaceRevealRequest = { id: "reveal-1", kind: "changes", ...request }
+    },
+  })
+  store.setState = (next: { workspaceRevealRequest?: unknown }) => {
+    if ("workspaceRevealRequest" in next) {
+      mockWorkspaceRevealRequest = next.workspaceRevealRequest
+    }
+  }
   return { useArtifactDockLayoutStore: store }
 })
 
@@ -474,7 +492,7 @@ beforeEach(() => {
 })
 
 describe("useArtifactSurfacePanels", () => {
-  it("offers exactly the twelve artifact-surface panels, in a stable order", () => {
+  it("offers the thirteen artifact-surface panels, in a stable order", () => {
     // The rail's group button opens the lowest-ordered panel of an activity, so
     // these numbers are behaviour, not decoration.
     const panels = collect(useArtifactSurfacePanels, artifactInput())
@@ -491,6 +509,7 @@ describe("useArtifactSurfacePanels", () => {
       [PROJECT_OVERVIEW_PANEL_ID, "workspace", 25],
       [WORKSPACE_PANEL_ID, "workspace", 40],
       [CONVERSATION_CHANGES_PANEL_ID, "workspace", 41],
+      [SOURCE_CONTROL_PANEL_ID, "workspace", 42],
     ])
   })
 
@@ -1448,5 +1467,26 @@ describe("the browser below the desktop breakpoint (A14)", () => {
     renderPanel(panelById(panels(), "browser"), resource)
     expect(screen.getByTestId("browser")).toHaveAttribute("data-tab", "pt-1")
     expect(screen.getByTestId("browser")).toHaveAttribute("data-initial", "https://kept.test/")
+  })
+})
+
+describe("split-chat secondary session reveal in DockConversationChangesPanel (A14)", () => {
+  it("targets the open split secondary session when revealConversationChanges names it", () => {
+    useChatStore.setState({
+      activeSessionId: "s1",
+      splitSessionId: "s-split",
+      openSessionIds: ["s1", "s-split"],
+    })
+    act(() => {
+      useArtifactDockLayoutStore.getState().revealConversationChanges({
+        sessionId: "s-split",
+        rootPath: "/repo-split",
+        source: { kind: "turn", runId: "run:split:1" },
+      })
+    })
+    const panels = collect(useSessionSurfacePanels, sessionInput({ activeSessionId: "s1" }))
+    renderPanel(panelById(panels, CONVERSATION_CHANGES_PANEL_ID), SESSION_RESOURCE)
+    expect(screen.getByTestId("conversation-changes")).toHaveAttribute("data-session", "s-split")
+    useArtifactDockLayoutStore.setState({ workspaceRevealRequest: null })
   })
 })

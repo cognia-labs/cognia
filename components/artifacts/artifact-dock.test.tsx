@@ -596,7 +596,7 @@ describe("ArtifactDock — converged workbench shell", () => {
     expect(screen.getByTestId("conversation-changes")).toHaveAttribute("data-session", "sess-1")
   })
 
-  it("opens the workspace panel when revealSourceControl requests a git diff review", () => {
+  it("opens the source-control panel when revealSourceControl requests a git diff review", () => {
     act(() =>
       useArtifactDockLayoutStore.getState().revealSourceControl({
         sessionId: "sess-1",
@@ -606,7 +606,10 @@ describe("ArtifactDock — converged workbench shell", () => {
     )
     render(<ArtifactDock />)
 
-    expect(screen.getByTestId("workspace")).toHaveAttribute("data-session", "sess-1")
+    expect(
+      screen.getByRole("tab", { name: "contextWorkbench.sourceControlPanel.title" })
+    ).toHaveAttribute("aria-selected", "true")
+    expect(screen.queryByTestId("workspace")).not.toBeInTheDocument()
     expect(useArtifactDockLayoutStore.getState().revealIntent).toBeNull()
   })
 

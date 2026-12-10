@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 
@@ -96,14 +96,11 @@ jest.mock("@/lib/scm/host", () => ({
 jest.mock("@/lib/task-workspace/client", () => ({
   applyTaskWorkspace: jest.fn(),
   getTaskPatchSet: jest.fn(),
+  undoTaskWorkspace: jest.fn(),
 }))
 
 jest.mock("@/stores/chat", () => ({
   useChatStore: jest.fn(),
-}))
-
-jest.mock("./workspace-review", () => ({
-  REVIEW_SPLIT_MIN_WIDTH: 720,
 }))
 
 jest.mock("./ledger-files-view", () => ({
@@ -112,7 +109,7 @@ jest.mock("./ledger-files-view", () => ({
     layout,
     revision,
   }: {
-    scope: { taskIds: string[]; runIds?: string[] }
+    scope: { taskIds: string[]; runIds?: string[]; origin?: unknown }
     layout: string
     revision?: number
   }) => (
@@ -130,16 +127,19 @@ jest.mock("./ledger-activity-view", () => ({
     runIds,
     layout,
     revision,
+    origin,
   }: {
     runIds: string[]
     layout: string
     revision?: number
+    origin?: unknown
   }) => (
     <section
       aria-label="ledger-activity-view"
       data-run-ids={JSON.stringify(runIds)}
       data-layout={layout}
       data-revision={String(revision ?? 0)}
+      data-origin={origin ? JSON.stringify(origin) : ""}
     />
   ),
 }))
@@ -173,6 +173,7 @@ jest.mock("./ledger-run-actions", () => {
 })
 
 jest.mock("./snapshot-review", () => ({
+  REVIEW_SPLIT_MIN_WIDTH: 720,
   SnapshotReview: ({
     rootPath,
     selection,
@@ -292,7 +293,7 @@ import {
 } from "@/hooks/task-workspace/use-session-ledger-runs"
 import { createScmHost } from "@/lib/scm/host"
 import type { AgentChangeset } from "@/lib/scm/types"
-import { applyTaskWorkspace, getTaskPatchSet } from "@/lib/task-workspace/client"
+import { applyTaskWorkspace, getTaskPatchSet, undoTaskWorkspace } from "@/lib/task-workspace/client"
 import type { PatchSet } from "@/lib/task-workspace/types"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
@@ -311,6 +312,7 @@ const useLedgerMock = jest.mocked(useSessionLedgerRuns)
 const createScmHostMock = jest.mocked(createScmHost)
 const getPatchSetMock = jest.mocked(getTaskPatchSet)
 const applyTaskMock = jest.mocked(applyTaskWorkspace)
+const undoTaskMock = jest.mocked(undoTaskWorkspace)
 const useChatStoreMock = jest.mocked(useChatStore)
 const toastSuccessMock = jest.mocked(toast.success)
 
@@ -686,5 +688,157 @@ describe("ConversationChangesPanel", () => {
     } finally {
       revealSpy.mockRestore()
     }
+  })
+
+  it("supports per-file and per-hunk revert on applied patches and reapply on reverted patches (F02, A06)", async () => {
+    const user = userEvent.setup()
+    const origin = { kind: "remote" as const, hostId: "host-a" }
+    const entry1 = makeLedgerEntry("run-1", "task-1", "/repo", 100)
+    useTurnsMock.mockReturnValue([makeTurn(1, { runId: "run-1", workspaceRoot: "/repo", origin })])
+    useLedgerMock.mockReturnValue({
+      runs: [entry1],
+      loading: false,
+      error: null,
+      refresh: refreshLedgerMock,
+    })
+    undoTaskMock.mockResolvedValue({ state: "reverted", revision: 4, conflicts: [] })
+    getPatchSetMock.mockResolvedValue({
+      ...makeReadyPatch("run-1"),
+      state: "applied",
+      appliedSelection: [],
+      appliedSelectionKnown: true,
+    })
+
+    const { unmount: unmountApplied } = render(
+      <ConversationChangesPanel sessionId="s1" layout="desktop" />
+    )
+
+    const revertFileBtn = await screen.findByRole("button", { name: "revertFile" })
+    await user.click(revertFileBtn)
+    await waitFor(() =>
+      expect(undoTaskMock).toHaveBeenCalledWith("run-1", origin, [
+        { path: "src/app.ts", hunkIds: [] },
+      ])
+    )
+
+    await user.click(screen.getByRole("button", { name: "revertChange" }))
+    await waitFor(() =>
+      expect(undoTaskMock).toHaveBeenLastCalledWith("run-1", origin, [
+        { path: "src/app.ts", hunkIds: ["hunk-1"] },
+      ])
+    )
+    unmountApplied()
+
+    // Reverted patch offers reapplyFile.
+    getPatchSetMock.mockResolvedValue({
+      ...makeReadyPatch("run-1"),
+      state: "reverted",
+      appliedFiles: [],
+    })
+    render(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    expect(await screen.findByRole("button", { name: "reapplyFile" })).toBeInTheDocument()
+  })
+
+  it("re-fetches the patch set when a selected run transitions running -> ready (F01)", async () => {
+    const runningEntry = makeLedgerEntry("run-1", "task-1", "/repo", 100)
+    runningEntry.run.state = "running"
+    runningEntry.run.settledAt = null
+    useTurnsMock.mockReturnValue([makeTurn(1, { runId: "run-1", workspaceRoot: "/repo" })])
+    useLedgerMock.mockReturnValue({
+      runs: [runningEntry],
+      loading: false,
+      error: null,
+      refresh: refreshLedgerMock,
+    })
+    getPatchSetMock.mockResolvedValueOnce(null).mockResolvedValueOnce(makeReadyPatch("run-1"))
+
+    const { rerender } = render(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    await waitFor(() => expect(getPatchSetMock).toHaveBeenCalledTimes(1))
+
+    const settledEntry = makeLedgerEntry("run-1", "task-1", "/repo", 100)
+    settledEntry.run.state = "ready"
+    settledEntry.run.settledAt = 500
+    useLedgerMock.mockReturnValue({
+      runs: [settledEntry],
+      loading: false,
+      error: null,
+      refresh: refreshLedgerMock,
+    })
+    rerender(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+
+    await waitFor(() => expect(getPatchSetMock).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole("button", { name: "applyFile" })).toBeInTheDocument()
+  })
+
+  it("shows an explicit error with retry instead of No changes when ledger listing fails (F03)", async () => {
+    const user = userEvent.setup()
+    useTurnsMock.mockReturnValue([])
+    useLedgerMock.mockReturnValue({
+      runs: [],
+      loading: false,
+      error: "host offline",
+      refresh: refreshLedgerMock,
+    })
+
+    render(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    expect(screen.getByTestId("changes-error")).toHaveTextContent("host offline")
+    expect(screen.queryByTestId("changes-empty")).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "loadError.retry" }))
+    expect(refreshLedgerMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps explicit historical reveal visible on empty current Host, switches back to changes view, and forwards origin (A12, A14, F07)", async () => {
+    const user = userEvent.setup()
+    const oldOrigin = { kind: "remote" as const, hostId: "old-host" }
+    useTurnsMock.mockReturnValue([])
+    useLedgerMock.mockReturnValue({
+      runs: [],
+      loading: false,
+      error: null,
+      refresh: refreshLedgerMock,
+    })
+    getPatchSetMock.mockResolvedValue(makeReadyPatch("run-old"))
+
+    // Explicit historical reveal pointing to old-host while current host has 0 runs.
+    useArtifactDockLayoutStore.getState().revealConversationChanges({
+      sessionId: "s1",
+      rootPath: "/old-repo",
+      relPath: "src/app.ts",
+      source: { kind: "turn", runId: "run-old", origin: oldOrigin },
+    })
+
+    const { rerender } = render(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    expect(screen.queryByTestId("changes-empty")).not.toBeInTheDocument()
+    expect(screen.getByTestId("conversation-changes-panel")).toHaveAttribute("data-view", "changes")
+
+    // Switch to Activity view and verify origin is forwarded (F07).
+    await user.click(screen.getByTestId("changes-view-activity"))
+    expect(screen.getByLabelText("ledger-activity-view")).toHaveAttribute(
+      "data-origin",
+      JSON.stringify(oldOrigin)
+    )
+
+    // Switch to Files view and verify origin is forwarded (F07).
+    await user.click(screen.getByTestId("changes-view-files"))
+    expect(
+      JSON.parse(screen.getByLabelText("ledger-files-view").getAttribute("data-scope") || "{}")
+    ).toMatchObject({ origin: oldOrigin })
+
+    // Triggering a new "View changes" reveal while on Files must switch back to Changes (A14).
+    act(() => {
+      useArtifactDockLayoutStore.getState().revealConversationChanges({
+        sessionId: "s1",
+        rootPath: "/old-repo",
+        relPath: "src/app.ts",
+        source: { kind: "turn", runId: "run-old", origin: oldOrigin },
+      })
+    })
+    rerender(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    await waitFor(() =>
+      expect(screen.getByTestId("conversation-changes-panel")).toHaveAttribute(
+        "data-view",
+        "changes"
+      )
+    )
   })
 })

@@ -288,13 +288,60 @@ describe("LedgerActivityView", () => {
     expect(screen.queryByRole("button", { name: "loadMoreEvents" })).toBeNull()
   })
 
-  it("shows an error alert when listing events fails", async () => {
-    listEventsMock.mockRejectedValueOnce(new Error("events stream unavailable"))
+  it("shows an error alert without a stuck spinner and clears stale error on source switch (Extra UI 1, F07)", async () => {
+    const originA = { kind: "remote" as const, hostId: "host-a" }
+    listEventsMock
+      .mockRejectedValueOnce(new Error("events stream unavailable"))
+      .mockResolvedValueOnce({
+        items: [makeEvent("e-ok", { seq: 1, observedAt: 100, path: "ok.ts" })],
+      })
 
-    render(<LedgerActivityView runIds={["r1"]} layout="desktop" />)
+    const { rerender } = render(
+      <LedgerActivityView runIds={["r1"]} layout="desktop" origin={originA} />
+    )
 
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent("events stream unavailable")
     )
+    expect(listEventsMock).toHaveBeenCalledWith("r1", { pageSize: 1000 }, originA)
+    expect(screen.queryByLabelText("loading")).not.toBeInTheDocument()
+
+    rerender(<LedgerActivityView runIds={["r2"]} layout="desktop" />)
+    await waitFor(() => expect(screen.getByText("ok.ts")).toBeInTheDocument())
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
+  it("ignores a late loadMore response from a previously selected run (A12)", async () => {
+    const user = userEvent.setup()
+    let resolveStalePage!: (page: { items: ResourceEvent[] }) => void
+    listEventsMock
+      .mockResolvedValueOnce({
+        items: [makeEvent("e1", { seq: 1, observedAt: 100, path: "old.ts" })],
+        nextPageToken: "page-2",
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStalePage = resolve
+          })
+      )
+      .mockResolvedValueOnce({
+        items: [makeEvent("e-new", { seq: 1, observedAt: 300, path: "new.ts" })],
+      })
+
+    const { rerender } = render(<LedgerActivityView runIds={["run-old"]} layout="desktop" />)
+    await waitFor(() => expect(screen.getByText("old.ts")).toBeInTheDocument())
+
+    await user.click(screen.getByRole("button", { name: "loadMoreEvents" }))
+    rerender(<LedgerActivityView runIds={["run-new"]} layout="desktop" />)
+    await waitFor(() => expect(screen.getByText("new.ts")).toBeInTheDocument())
+
+    // Stale page from run-old resolves late -> must NOT overwrite run-new!
+    resolveStalePage({
+      items: [makeEvent("e-stale", { seq: 2, observedAt: 200, path: "stale.ts" })],
+    })
+    await waitFor(() => expect(screen.getByText("new.ts")).toBeInTheDocument())
+    expect(screen.queryByText("stale.ts")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("loading")).not.toBeInTheDocument()
   })
 })

@@ -51,7 +51,10 @@ export function refsForSelection(selection: ReviewScopeSelection): ReviewReposit
         ...(selection.origin ? { origin: selection.origin } : {}),
       }
     case "sessionNet":
-      return { sessionId: selection.sessionId }
+      return {
+        sessionId: selection.sessionId,
+        ...(selection.origin ? { origin: selection.origin } : {}),
+      }
     case "commit":
       return { commitSha: selection.commitSha }
     case "branch":
@@ -164,6 +167,12 @@ export interface ReviewScopeListing {
    * "git could not answer" are different answers and must not be collapsed.
    */
   unavailable: UnavailableReviewRoot[]
+  /**
+   * Paths whose pre-conversation baseline blob was missing or evicted in a
+   * `sessionNet` listing, surfaced so the UI never disguises incomplete net
+   * results as "No changes" (F03).
+   */
+  missingBaselinePaths?: string[]
 }
 
 export interface ReviewScopedHunk {
@@ -362,7 +371,9 @@ async function listSessionNetFiles(request: ReviewScopeRequest): Promise<ReviewS
       })),
     }
   }
-  const net = await getSessionNetChanges(sessionId)
+  const net = request.defaults?.origin
+    ? await getSessionNetChanges(sessionId, request.defaults.origin)
+    : await getSessionNetChanges(sessionId)
   const only = request.repositoryRoots.length > 0 ? new Set(request.repositoryRoots) : null
   const files: ReviewScopeFileRef[] = net.files
     .filter((file) => !only || only.has(file.workspaceRoot))
@@ -389,6 +400,7 @@ async function listSessionNetFiles(request: ReviewScopeRequest): Promise<ReviewS
     unavailable: net.unavailableRoots
       .filter((root) => !only || only.has(root))
       .map((repositoryRoot) => ({ repositoryRoot, reason: "missing-root" as const })),
+    ...(net.missingBaselinePaths?.length ? { missingBaselinePaths: net.missingBaselinePaths } : {}),
   }
 }
 
@@ -446,10 +458,10 @@ export async function loadReviewScopeDiff(
   const refs = refsForRoot(request, ref.repositoryRoot)
   if (ref.source === "sessionNet") {
     if (!refs.sessionId) throw new Error(`Conversation review requires a session for ${ref.path}`)
-    return ledgerDiff(
-      ref.path,
-      await readSessionNetDiff(refs.sessionId, ref.repositoryRoot, ref.path)
-    )
+    const netText = refs.origin
+      ? await readSessionNetDiff(refs.sessionId, ref.repositoryRoot, ref.path, false, refs.origin)
+      : await readSessionNetDiff(refs.sessionId, ref.repositoryRoot, ref.path)
+    return ledgerDiff(ref.path, netText)
   }
   if (ref.source !== "lastTurn") return loadGitScopeDiff(refs, ref)
   if (!refs.lastTurnRunId) {

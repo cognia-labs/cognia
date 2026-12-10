@@ -11,14 +11,18 @@
  * because its timeline was reconstructed rather than observed.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { NativeSelect } from "@/components/ui/native-select"
 import { getTaskResourceSummary, listTaskResourceEvents } from "@/lib/task-workspace/client"
-import type { ResourceEvent, TaskResourceSummary } from "@/lib/task-workspace/types"
+import type {
+  ResourceEvent,
+  TaskResourceSummary,
+  TaskWorkspaceOrigin,
+} from "@/lib/task-workspace/types"
 import { cn } from "@/lib/utils"
 
 import type { LedgerResourceFilters } from "./ledger-files-view"
@@ -64,47 +68,73 @@ export function LedgerActivityView({
   runIds,
   layout,
   revision = 0,
+  origin: hostOrigin,
 }: {
   runIds: string[]
   layout: "desktop" | "mobile"
   revision?: number
+  /** Originating Host for historical runs (F07). */
+  origin?: TaskWorkspaceOrigin
 }) {
   const t = useTranslations("artifacts.workspace.taskResources")
-  const [state, setState] = useState<{ key: string; runs: RunEvents[] } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [loadingMore, setLoadingMore] = useState(false)
+  const [state, setState] = useState<{
+    key: string
+    runs: RunEvents[]
+    error: string | null
+  } | null>(null)
+  const [loadingMoreKey, setLoadingMoreKey] = useState<string | null>(null)
   const [origin, setOrigin] = useState<LedgerResourceFilters["origin"]>("all")
   const [kind, setKind] = useState<"all" | ResourceEvent["kind"]>("all")
   const [captureClass, setCaptureClass] = useState<LedgerResourceFilters["captureClass"]>("all")
   const [range, setRange] = useState<{ value: TimeRange; at: number }>({ value: "all", at: 0 })
-  const key = JSON.stringify([runIds, revision])
+  const key = JSON.stringify([runIds, hostOrigin ?? null, revision])
+  const activeKeyRef = useRef(key)
+  const loadMoreGenRef = useRef(0)
   const mobile = layout === "mobile"
+  const loadingMore = loadingMoreKey === key
 
   useEffect(() => {
     let cancelled = false
+    activeKeyRef.current = key
+    loadMoreGenRef.current += 1
     void Promise.all(
       runIds.map(async (runId): Promise<RunEvents> => {
         const [page, summary] = await Promise.all([
-          listTaskResourceEvents(runId, { pageSize: EVENT_PAGE }),
-          getTaskResourceSummary(runId).catch(() => null),
+          hostOrigin
+            ? listTaskResourceEvents(runId, { pageSize: EVENT_PAGE }, hostOrigin)
+            : listTaskResourceEvents(runId, { pageSize: EVENT_PAGE }),
+          (hostOrigin
+            ? getTaskResourceSummary(runId, hostOrigin)
+            : getTaskResourceSummary(runId)
+          ).catch(() => null),
         ])
         return { runId, events: page.items, nextPageToken: page.nextPageToken, summary }
       })
     )
       .then((runs) => {
-        if (!cancelled) setState({ key, runs })
+        if (!cancelled) setState({ key, runs, error: null })
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason))
+        // Key the failure to `key` so the spinner stops and switching to a
+        // succeeding source clears the stale error banner.
+        if (!cancelled) {
+          setState({
+            key,
+            runs: [],
+            error: reason instanceof Error ? reason.message : String(reason),
+          })
+        }
       })
     return () => {
       cancelled = true
     }
-    // `key` is the value identity of `runIds` and `revision`.
+    // `key` is the value identity of `runIds`, `hostOrigin`, and `revision`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
-  const runs = useMemo(() => (state?.key === key ? state.runs : null), [state, key])
+  const loaded = state?.key === key
+  const error = loaded ? state.error : null
+  const runs = useMemo(() => (loaded && !state.error ? state.runs : null), [loaded, state])
   const events = useMemo(
     () =>
       runs
@@ -131,15 +161,25 @@ export function LedgerActivityView({
 
   const loadMore = useCallback(async () => {
     if (!runs) return
-    setLoadingMore(true)
+    // A12: tag pagination requests with the active key and generation so a
+    // slow page from an earlier run can never overwrite a newly selected run.
+    const requestKey = key
+    const generation = ++loadMoreGenRef.current
+    setLoadingMoreKey(requestKey)
     try {
       const next = await Promise.all(
         runs.map(async (run) => {
           if (!run.nextPageToken) return run
-          const page = await listTaskResourceEvents(run.runId, {
-            pageSize: EVENT_PAGE,
-            pageToken: run.nextPageToken,
-          })
+          const page = hostOrigin
+            ? await listTaskResourceEvents(
+                run.runId,
+                { pageSize: EVENT_PAGE, pageToken: run.nextPageToken },
+                hostOrigin
+              )
+            : await listTaskResourceEvents(run.runId, {
+                pageSize: EVENT_PAGE,
+                pageToken: run.nextPageToken,
+              })
           return {
             ...run,
             events: [...run.events, ...page.items],
@@ -147,13 +187,21 @@ export function LedgerActivityView({
           }
         })
       )
-      setState({ key, runs: next })
+      if (activeKeyRef.current !== requestKey || loadMoreGenRef.current !== generation) return
+      setState({ key: requestKey, runs: next, error: null })
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      if (activeKeyRef.current !== requestKey || loadMoreGenRef.current !== generation) return
+      setState({
+        key: requestKey,
+        runs,
+        error: reason instanceof Error ? reason.message : String(reason),
+      })
     } finally {
-      setLoadingMore(false)
+      if (activeKeyRef.current === requestKey && loadMoreGenRef.current === generation) {
+        setLoadingMoreKey((current) => (current === requestKey ? null : current))
+      }
     }
-  }, [key, runs])
+  }, [key, runs, hostOrigin])
 
   const select = cn(
     "rounded-md border bg-background px-2",
@@ -242,9 +290,9 @@ export function LedgerActivityView({
         </p>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto">
-        {!runs ? (
+        {!loaded ? (
           <Loader2Icon className="mx-auto mt-8 size-5 animate-spin" aria-label={t("loading")} />
-        ) : events.length === 0 ? (
+        ) : error ? null : events.length === 0 ? (
           <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
             {t("timelineEmpty")}
           </div>

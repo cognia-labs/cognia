@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 let backendAvailable = true
 let session:
@@ -93,11 +92,6 @@ jest.mock("@/components/editor/project/editor-engine-toggle", () => ({
       onClick={() => onChange("codeserver")}
     />
   ),
-}))
-// Task scope swaps the editor for the task's resources; only the switch
-// between the two is under test here.
-jest.mock("./task-resources-panel", () => ({
-  TaskResourcesPanel: () => <div data-testid="task-resources-panel" />,
 }))
 // The phone preview's own reads and states are covered beside it; here only
 // the hand-off (what it is asked to show, Back, Edit) is under test.
@@ -439,7 +433,6 @@ jest.mock("@/components/source-control/diff-pane", () => ({
 }))
 
 import { DockWorkspace } from "./dock-workspace"
-import { listReviewScopeFiles } from "@/lib/review/scope"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { useProjectEditorSessionStore } from "@/stores/editor/project-editor-session-store"
@@ -501,35 +494,31 @@ beforeEach(() => {
 })
 
 describe("DockWorkspace", () => {
-  it.each(["file", "review"] as const)(
-    "consumes a %s reveal from the open secondary split pane",
-    async (kind) => {
-      splitSession = { id: "secondary", projectId: "project-1" }
-      useChatStore.setState({
-        splitSessionId: "secondary",
-        openSessionIds: ["session-1", "secondary"],
-      })
-      const reveal =
-        kind === "file"
-          ? useArtifactDockLayoutStore.getState().revealWorkspaceFile
-          : useArtifactDockLayoutStore.getState().revealSourceControl
-      reveal({ sessionId: "secondary", rootPath: "/repo", relPath: "src/a.ts" })
-      render(<DockWorkspace activeSessionId="session-1" />)
+  it("consumes a file reveal from the open secondary split pane", async () => {
+    splitSession = { id: "secondary", projectId: "project-1" }
+    useChatStore.setState({
+      splitSessionId: "secondary",
+      openSessionIds: ["session-1", "secondary"],
+    })
+    useArtifactDockLayoutStore.getState().revealWorkspaceFile({
+      sessionId: "secondary",
+      rootPath: "/repo",
+      relPath: "src/a.ts",
+    })
+    render(<DockWorkspace activeSessionId="session-1" />)
 
-      await waitFor(() =>
-        expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
-      )
-      expect(mockUseProjectEditor).toHaveBeenCalledWith(
-        expect.objectContaining({
-          scopeKey: "session:secondary",
-          workingDir: "/repo",
-        })
-      )
-      expect(useChatStore.getState().activeSessionId).toBe("session-1")
-      if (kind === "file") expect(openFile).toHaveBeenCalledWith("src/a.ts")
-      else expect(screen.getByTestId("workspace-review-layout")).toBeInTheDocument()
-    }
-  )
+    await waitFor(() =>
+      expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
+    )
+    expect(mockUseProjectEditor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scopeKey: "session:secondary",
+        workingDir: "/repo",
+      })
+    )
+    expect(useChatStore.getState().activeSessionId).toBe("session-1")
+    expect(openFile).toHaveBeenCalledWith("src/a.ts")
+  })
 
   it.each(["closed", "other-workspace"])(
     "ignores a reveal from a %s split conversation",
@@ -591,281 +580,37 @@ describe("DockWorkspace", () => {
     )
     expect(openFile).not.toHaveBeenCalledWith("secret.ts")
   })
-  it.each([
-    { scope: "lastTurn" as const, runId: "run:session-1:3" },
-    { scope: "commit" as const, commitSha: "abc123" },
-  ])("restores a consumed $scope review after cold remount (DG06)", async (scope) => {
-    act(() =>
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/a.ts",
-        scope,
-      })
-    )
-    const first = render(<DockWorkspace activeSessionId="session-1" />)
-    expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", scope.scope)
-    await waitFor(() =>
-      expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
-    )
-    first.unmount()
-    jest.mocked(listReviewScopeFiles).mockClear()
-    const second = render(<DockWorkspace activeSessionId="session-1" />)
-    expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", scope.scope)
-    expect(listReviewScopeFiles).toHaveBeenCalledWith({
-      scope: scope.scope,
-      repositoryRoots: ["/repo"],
-      defaults:
-        scope.scope === "lastTurn"
-          ? { lastTurnRunId: scope.runId }
-          : { commitSha: scope.commitSha },
-    })
-    expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
-      sessionId: "session-1",
-      rootPath: "/repo",
-      scope,
-      relPath: "src/a.ts",
-    })
-    fireEvent.click(screen.getByRole("radio", { name: "editorTab" }))
-    expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-    expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toBeNull()
-    second.unmount()
-    render(<DockWorkspace activeSessionId="session-1" />)
-    expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-  })
 
-  it.each(["uncommitted", "staged"] as const)(
-    "restores the last picked %s scope after a historical review cold remount",
-    async (scope) => {
-      const user = userEvent.setup()
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/a.ts",
-        scope: { scope: "commit", commitSha: "old-commit" },
-      })
-      const first = render(<DockWorkspace activeSessionId="session-1" />)
-      await screen.findByTestId("snapshot-review")
-      await waitFor(() =>
-        expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
-      )
-      screen.getByRole("button", { name: "label" }).focus()
-      await user.keyboard("{ArrowDown}")
-      await user.click(
-        await screen.findByRole("menuitemradio", {
-          name: scope === "staged" ? "staged 0" : "uncommitted 0",
-        })
-      )
-      expect(screen.queryByTestId("snapshot-review")).not.toBeInTheDocument()
-      first.unmount()
-      jest.mocked(listReviewScopeFiles).mockClear()
-
-      render(<DockWorkspace activeSessionId="session-1" />)
-      await screen.findByTestId("workspace-review-layout")
-      expect(screen.queryByTestId("snapshot-review")).not.toBeInTheDocument()
-      expect(screen.getByRole("button", { name: "label" })).toHaveTextContent(scope)
-      expect(listReviewScopeFiles).not.toHaveBeenCalled()
-      expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
-        scope: { scope },
-      })
-    }
-  )
-
-  it.each(["different-root", "different-session", "missing-session"])(
-    "refuses a restored review for %s",
-    (mismatch) => {
-      useDockTabsStore.getState().setGitDestination("session-1", {
-        id: "old-review",
-        kind: "git",
-        sessionId: mismatch === "different-session" ? "other-session" : "session-1",
-        rootPath: mismatch === "different-root" ? "/old-account" : "/repo",
-        scope: { scope: "commit", commitSha: "private-commit" },
-      })
-      if (mismatch === "missing-session") session = undefined
-      render(<DockWorkspace activeSessionId="session-1" />)
-      expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-      if (mismatch === "missing-session") {
-        expect(mockUseProjectEditor).not.toHaveBeenCalled()
-      } else {
-        expect(mockUseProjectEditor).toHaveBeenCalledWith(
-          expect.objectContaining({
-            scopeKey: "session:session-1",
-            workingDir: "/repo",
-          })
-        )
-      }
-      expect(listReviewScopeFiles).not.toHaveBeenCalled()
-    }
-  )
-
-  it("waits for the session's current root before restoring a retained review context", async () => {
-    useArtifactDockLayoutStore.getState().revealWorkspaceRoot({
-      sessionId: "session-1",
-      rootPath: "/old-account",
+  it("ignores source-control git reveals and renders no legacy Review or TaskResources switches (ADR-0267 §2)", () => {
+    useTaskWorkspaceStore.setState({
+      activeBySession: {
+        "session-1": {
+          taskId: "task-1",
+          runId: "run-1",
+          sessionId: "session-1",
+          workspaceRoot: "/repo",
+          executionRoot: "/repo",
+          state: "running",
+        },
+      },
     })
     useArtifactDockLayoutStore.getState().revealSourceControl({
       sessionId: "session-1",
-      rootPath: "/old-account",
-      scope: { scope: "commit", commitSha: "private-commit" },
+      rootPath: "/repo",
+      relPath: "src/a.ts",
     })
-    const request = useArtifactDockLayoutStore.getState().workspaceRevealRequest!
-    if (request.kind !== "git") throw new Error("expected git reveal")
-    useDockTabsStore.getState().setGitDestination("session-1", request)
-    clearWorkspaceRevealRequest(request.id)
-    session = undefined
-    const first = render(<DockWorkspace activeSessionId="session-1" />)
-    expect(mockUseProjectEditor).not.toHaveBeenCalled()
-    session = { id: "session-1", projectId: "project-1" }
-    first.rerender(<DockWorkspace activeSessionId="session-1" />)
-    expect(mockUseProjectEditor).toHaveBeenCalledWith(
-      expect.objectContaining({
-        scopeKey: "session:session-1",
-        workingDir: "/repo",
-      })
-    )
+    render(<DockWorkspace activeSessionId="session-1" />)
+
+    expect(screen.getByTestId("workspace-file-layout")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-surface-switch")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-scope-switch")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-    expect(listReviewScopeFiles).not.toHaveBeenCalled()
-  })
-
-  it("restores a valid review after the session row loads without retained layout context", async () => {
-    useDockTabsStore.getState().setGitDestination("session-1", {
-      id: "remembered-review",
+    expect(screen.queryByTestId("task-resources-panel")).not.toBeInTheDocument()
+    expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toMatchObject({
       kind: "git",
       sessionId: "session-1",
-      rootPath: "/repo",
-      scope: { scope: "commit", commitSha: "abc" },
     })
-    session = undefined
-    const first = render(<DockWorkspace activeSessionId="session-1" />)
-    expect(mockUseProjectEditor).not.toHaveBeenCalled()
-    session = { id: "session-1", projectId: "project-1" }
-    first.rerender(<DockWorkspace activeSessionId="session-1" />)
-    expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "commit")
-  })
-
-  // A01: a multi-repository task's history review names the secondary root.
-  // It used to be consumed on that root and then snapped back to the primary
-  // root's editor, because a remembered review had to equal the execution root.
-  describe("a review on another of the conversation's roots", () => {
-    const secondaryTurn = {
-      scope: "lastTurn" as const,
-      runId: "secondary-run",
-      origin: { kind: "local" as const },
-    }
-
-    beforeEach(() => {
-      projects[0].roots.push({ id: "root-2", path: "/secondary" })
-      editorRootKey = "/secondary"
-      editorRootPath = "/secondary"
-      editorRoots = [{ key: "/secondary", label: "secondary", path: "/secondary", isMain: true }]
-      gitState = { ...gitState, rootDir: "/secondary" }
-    })
-
-    it("stays on the secondary root's turn review after the reveal is consumed", async () => {
-      act(() =>
-        useArtifactDockLayoutStore.getState().revealSourceControl({
-          sessionId: "session-1",
-          rootPath: "/secondary",
-          relPath: "src/secondary.ts",
-          scope: secondaryTurn,
-        })
-      )
-      render(<DockWorkspace activeSessionId="session-1" />)
-      await waitFor(() =>
-        expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toBeNull()
-      )
-
-      expect(useDockTabsStore.getState().bySession["session-1"].gitDestination).toMatchObject({
-        rootPath: "/secondary",
-        relPath: "src/secondary.ts",
-        scope: { scope: "lastTurn", runId: "secondary-run" },
-      })
-      expect(mockUseProjectEditor).toHaveBeenLastCalledWith(
-        expect.objectContaining({ workingDir: "/secondary" })
-      )
-      expect(mockUseProjectEditor).not.toHaveBeenCalledWith(
-        expect.objectContaining({ workingDir: "/repo" })
-      )
-      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "lastTurn")
-      expect(listReviewScopeFiles).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          repositoryRoots: ["/secondary"],
-          defaults: { lastTurnRunId: "secondary-run", origin: { kind: "local" } },
-        })
-      )
-    })
-
-    it("reopens a remembered secondary-root review after a cold remount", async () => {
-      useDockTabsStore.getState().setGitDestination("session-1", {
-        id: "secondary-review",
-        kind: "git",
-        sessionId: "session-1",
-        rootPath: "/secondary",
-        relPath: "src/secondary.ts",
-        scope: secondaryTurn,
-      })
-      render(<DockWorkspace activeSessionId="session-1" />)
-
-      expect(mockUseProjectEditor).toHaveBeenCalledWith(
-        expect.objectContaining({ scopeKey: "session:session-1", workingDir: "/secondary" })
-      )
-      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "lastTurn")
-    })
-
-    it("accepts a root the conversation's execution binding leases", async () => {
-      session = {
-        id: "session-1",
-        projectId: "project-1",
-        executionContext: {
-          execution: {
-            roots: [
-              { logicalRootId: "root-1", role: "primary", aliasPath: "/wt/main" },
-              { logicalRootId: "root-3", role: "secondary", aliasPath: "/wt/leased" },
-            ],
-          },
-        },
-      }
-      editorRootKey = "/wt/leased"
-      editorRootPath = "/wt/leased"
-      editorRoots = [{ key: "/wt/leased", label: "leased", path: "/wt/leased", isMain: true }]
-      gitState = { ...gitState, rootDir: "/wt/leased" }
-      useDockTabsStore.getState().setGitDestination("session-1", {
-        id: "leased-review",
-        kind: "git",
-        sessionId: "session-1",
-        rootPath: "/wt/leased",
-        scope: { scope: "commit", commitSha: "leased" },
-      })
-      render(<DockWorkspace activeSessionId="session-1" />)
-
-      expect(mockUseProjectEditor).toHaveBeenCalledWith(
-        expect.objectContaining({ workingDir: "/wt/leased" })
-      )
-      expect(await screen.findByTestId("snapshot-review")).toHaveAttribute("data-scope", "commit")
-    })
-  })
-
-  // A02: a cold restore finds whatever the Source Control page last selected
-  // in the shared git store; the remembered file is what the review shows.
-  it("restores the remembered file's diff over a different shared git selection", async () => {
-    gitState = {
-      ...gitState,
-      selectedPath: "b.ts",
-      status: { staged: [], merge: [], changes: [{ path: "a.ts" }, { path: "b.ts" }] },
-    }
-    useDockTabsStore.getState().setGitDestination("session-1", {
-      id: "remembered-file-review",
-      kind: "git",
-      sessionId: "session-1",
-      rootPath: "/repo",
-      relPath: "a.ts",
-      focus: { path: "a.ts", staged: false },
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
-
-    expect(await screen.findByTestId("review-diff")).toHaveAttribute("data-path", "a.ts")
-    expect(gitState.selectFile).toHaveBeenCalledWith("a.ts", false)
+    expect(clearReveal).not.toHaveBeenCalled()
   })
 
   it("shows an explicit unavailable empty state without a filesystem backend", () => {
@@ -1010,156 +755,6 @@ describe("DockWorkspace", () => {
     window.removeEventListener(PROJECT_EDITOR_GOTO_EVENT, gotoListener)
   })
 
-  it("opens the fixed review surface only for the bound Git repository", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-    expect(screen.getByTestId("workspace-surface-review")).toHaveAttribute("data-state", "on")
-    expect(screen.getByTestId("workspace-surface-file")).toHaveAttribute("data-state", "off")
-    expect(screen.getByTestId("review-changes")).toBeInTheDocument()
-    // The dock's conversation scopes the review and commits from under the list.
-    expect(screen.getByTestId("workspace-review-scope")).toBeInTheDocument()
-    expect(screen.getByTestId("review-commit-box")).toBeInTheDocument()
-    expect(screen.getByTestId("review-diff")).toBeInTheDocument()
-    expect(screen.getByTestId("file-tree")).not.toBeVisible()
-  })
-
-  it("keeps the surface switch and engine toggle on the one toolbar row", () => {
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    const toolbar = screen.getByTestId("dock-workspace-toolbar")
-    expect(toolbar).toContainElement(screen.getByTestId("workspace-surface-switch"))
-    expect(toolbar).toContainElement(screen.getByTestId("mock-engine-toggle"))
-    // The editor's own tab strips live inside the workbench, not in the dock.
-    expect(toolbar).not.toContainElement(screen.getByTestId("editor-tabs"))
-  })
-
-  describe("one toolbar row across the dock's width range", () => {
-    const activateTask = () =>
-      act(() =>
-        useTaskWorkspaceStore.setState({
-          activeBySession: {
-            "session-1": {
-              taskId: "task-1",
-              runId: "run-1",
-              sessionId: "session-1",
-              workspaceRoot: "/repo",
-              executionRoot: "/repo",
-              state: "running",
-            },
-          },
-        })
-      )
-
-    it("folds the switch labels to icons by the dock's width instead of wrapping", () => {
-      activateTask()
-      render(<DockWorkspace activeSessionId="session-1" />)
-
-      // Container queries read the dock, not the window it sits in.
-      expect(screen.getByTestId("dock-workspace")).toHaveClass("@container/dock-ws")
-      const toolbar = screen.getByTestId("dock-workspace-toolbar")
-      expect(toolbar).toHaveClass("flex-nowrap")
-      expect(toolbar).not.toHaveClass("flex-wrap")
-
-      // The scope switch loses its words first (below 48rem)…
-      for (const [testId, label] of [
-        ["workspace-scope-task", "currentTask"],
-        ["workspace-scope-all", "allWorkspace"],
-      ]) {
-        const item = screen.getByTestId(testId)
-        expect(item).toHaveAttribute("aria-label", label)
-        expect(item).toHaveAttribute("title", label)
-        expect(item.querySelector("svg")).not.toBeNull()
-        expect(within(item).getByText(label)).toHaveClass("hidden", "@3xl/dock-ws:inline")
-      }
-
-      // …the Editor/Review switch last (below 42rem), keeping its count badge.
-      fireEvent.click(screen.getByTestId("workspace-scope-all"))
-      const fileItem = screen.getByTestId("workspace-surface-file")
-      expect(fileItem).toHaveAttribute("title", "editorTab")
-      expect(within(fileItem).getByText("editorTab")).toHaveClass("hidden", "@2xl/dock-ws:inline")
-      const reviewItem = screen.getByTestId("workspace-surface-review")
-      expect(reviewItem).toHaveAttribute("title", "review")
-      expect(within(reviewItem).getByText("review")).toHaveClass("hidden", "@2xl/dock-ws:inline")
-      // The engine switch folds with the scope switch.
-      expect(screen.getByTestId("mock-engine-toggle")).toHaveAttribute(
-        "data-label-class",
-        "hidden @3xl/dock-ws:inline"
-      )
-    })
-
-    it("keeps the words and wraps instead on a phone", () => {
-      activateTask()
-      render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
-
-      expect(screen.getByTestId("dock-workspace-toolbar")).toHaveClass("flex-wrap")
-      const task = screen.getByTestId("workspace-scope-task")
-      expect(task).not.toHaveAttribute("title")
-      expect(within(task).getByText("currentTask")).not.toHaveClass("hidden")
-    })
-  })
-
-  describe("reveals while a task is in scope", () => {
-    const activateTask = () =>
-      act(() =>
-        useTaskWorkspaceStore.setState({
-          activeBySession: {
-            "session-1": {
-              taskId: "task-1",
-              runId: "run-1",
-              sessionId: "session-1",
-              workspaceRoot: "/repo",
-              executionRoot: "/repo",
-              state: "running",
-            },
-          },
-        })
-      )
-
-    it("leaves the task ledger so a revealed file is actually visible", async () => {
-      activateTask()
-      act(() => {
-        useArtifactDockLayoutStore.getState().revealWorkspaceFile({
-          sessionId: "session-1",
-          rootPath: "/repo",
-          relPath: "src/a.ts",
-        })
-      })
-
-      render(<DockWorkspace activeSessionId="session-1" />)
-
-      await waitFor(() => expect(openFile).toHaveBeenCalledWith("src/a.ts"))
-      // Before: the file loaded into an editor hidden behind the task ledger.
-      await waitFor(() =>
-        expect(screen.queryByTestId("task-resources-panel")).not.toBeInTheDocument()
-      )
-      expect(screen.getByTestId("workspace-scope-all")).toHaveAttribute("data-state", "on")
-      expect(screen.getByTestId("workspace-file-layout")).toBeVisible()
-    })
-
-    it("leaves the task ledger for a review reveal too", async () => {
-      activateTask()
-      act(() => {
-        useArtifactDockLayoutStore.getState().revealSourceControl({
-          sessionId: "session-1",
-          rootPath: "/repo",
-        })
-      })
-
-      render(<DockWorkspace activeSessionId="session-1" />)
-
-      expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-      expect(screen.queryByTestId("task-resources-panel")).not.toBeInTheDocument()
-    })
-  })
-
   describe("on a phone", () => {
     it("opens a revealed file in the read-only preview, not the editor", async () => {
       useTaskWorkspaceStore.setState({
@@ -1229,50 +824,6 @@ describe("DockWorkspace", () => {
       await waitFor(() => expect(openFile).toHaveBeenCalledWith("src/a.ts"))
       expect(screen.queryByTestId("mock-file-preview")).not.toBeInTheDocument()
     })
-
-    it("gives the switches a stretched row of their own", () => {
-      useTaskWorkspaceStore.setState({
-        activeBySession: {
-          "session-1": {
-            taskId: "task-1",
-            runId: "run-1",
-            sessionId: "session-1",
-            workspaceRoot: "/repo",
-            executionRoot: "/repo",
-            state: "running",
-          },
-        },
-      })
-      render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
-
-      expect(screen.getByTestId("dock-workspace-switches")).toHaveClass("w-full")
-      expect(screen.getByTestId("dock-workspace-switches")).not.toHaveClass("ml-auto")
-      expect(screen.getByTestId("dock-workspace-switches")).toHaveClass("flex-wrap")
-      expect(screen.getByTestId("workspace-scope-switch")).toHaveClass("min-w-[10rem]", "flex-1")
-      expect(screen.getByTestId("workspace-scope-task")).toHaveClass("min-w-0", "flex-1")
-      expect(
-        within(screen.getByTestId("workspace-scope-task")).getByText("currentTask")
-      ).toHaveClass("truncate")
-    })
-  })
-
-  it("counts distinct changed files on the Review switch", () => {
-    gitState = {
-      ...gitState,
-      status: {
-        staged: [{ path: "src/a.ts" }],
-        changes: [{ path: "src/a.ts" }, { path: "src/b.ts" }],
-        merge: [],
-      },
-    }
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    expect(screen.getByTestId("workspace-review-count")).toHaveTextContent("2")
-    expect(screen.getByTestId("workspace-review-count")).toHaveClass("rounded-pill")
-    expect(screen.getByTestId("workspace-surface-review")).toHaveAttribute(
-      "aria-label",
-      "reviewWithCount"
-    )
   })
 
   it("hides the dock toolbar while the editor is in zen mode", () => {
@@ -1286,38 +837,6 @@ describe("DockWorkspace", () => {
     fireEvent.keyDown(layout, { key: "Escape" })
     fireEvent.keyDown(layout, { key: "Escape" })
     expect(screen.getByTestId("dock-workspace-toolbar")).toBeVisible()
-  })
-
-  it("keeps editor chords off the Review surface", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-    render(<DockWorkspace activeSessionId="session-1" />)
-    await screen.findByTestId("workspace-review-layout")
-
-    fireEvent.keyDown(screen.getByTestId("workspace-review-layout"), {
-      key: "s",
-      metaKey: true,
-    })
-    expect(saveFile).not.toHaveBeenCalled()
-  })
-
-  it("preselects a requested working-tree file in the review surface", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/edited.ts",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-    expect(gitState.selectFile).toHaveBeenCalledWith("src/edited.ts", false)
   })
 
   it("selects the requested root before consuming a reveal", async () => {
@@ -1359,163 +878,13 @@ describe("DockWorkspace", () => {
     await waitFor(() => expect(openFile).toHaveBeenCalledWith("src/a.ts"))
   })
 
-  it("opens a turn reveal on that turn's read-only snapshot, not on a working-tree side", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/a.ts",
-        scope: { scope: "lastTurn", runId: "run:session-1:3" },
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    const snapshot = await screen.findByTestId("snapshot-review")
-    expect(snapshot).toHaveAttribute("data-scope", "lastTurn")
-    expect(screen.queryByTestId("review-changes")).not.toBeInTheDocument()
-    // A turn's file is not a working-tree side, so nothing selects one.
-    expect(gitState.selectFile).not.toHaveBeenCalled()
-  })
-
-  it("does not expose the review tab for a non-Git root", () => {
+  it("does not expose a review tab for any root", () => {
     gitState = { ...gitState, repoState: { isRepo: false } }
     render(<DockWorkspace activeSessionId="session-1" />)
 
     expect(screen.queryByTestId("workspace-surface-switch")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-file-layout")).toBeInTheDocument()
     expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-  })
-
-  it("keeps the review surface active while Git status is unavailable", async () => {
-    gitState = { ...gitState, status: null }
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-    expect(screen.getByTestId("workspace-file-layout")).not.toBeVisible()
-    expect(screen.queryByTestId("monaco")).not.toBeInTheDocument()
-  })
-
-  it("flips to review once Git hydrates for a reveal fired before it loaded", async () => {
-    // Git not yet resolved for this root — hasReview is false at reveal time,
-    // which previously locked the surface onto the file view permanently.
-    gitState = { ...gitState, repoState: undefined }
-    const { rerender } = render(<DockWorkspace activeSessionId="session-1" />)
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/a.ts",
-      })
-    })
-    // While git is unresolved the file surface shows (review needs a repo).
-    expect(await screen.findByTestId("workspace-file-layout")).toBeInTheDocument()
-
-    // Once git hydrates the surface flips to review instead of staying stuck.
-    gitState = { ...gitState, repoState: { isRepo: true }, rootDir: "/repo" }
-    rerender(<DockWorkspace activeSessionId="session-1" />)
-    expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-    expect(screen.getByTestId("workspace-file-layout")).not.toBeVisible()
-  })
-
-  it("reviews one pane at a time on mobile: the list, then a file's diff with a way back", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
-
-    const review = await screen.findByTestId("workspace-review")
-    expect(review).toHaveAttribute("data-layout", "stacked")
-    // A leftover selection is not a request to read it: the list comes first.
-    expect(review).toHaveAttribute("data-pane", "list")
-    expect(screen.getByTestId("review-changes")).toHaveAttribute("data-density", "touch")
-    expect(screen.queryByTestId("review-diff")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId("review-changes"))
-    expect(gitState.selectFile).toHaveBeenCalledWith("src/a.ts", false)
-    const diff = screen.getByTestId("review-diff")
-    expect(diff).toHaveAttribute("data-density", "touch")
-    // Little height on a phone: the hunk review list starts folded.
-    expect(diff).toHaveAttribute("data-review-collapsed", "true")
-    expect(screen.queryByTestId("review-changes")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId("workspace-review-back"))
-    expect(screen.getByTestId("review-changes")).toBeInTheDocument()
-    expect(screen.queryByTestId("review-diff")).not.toBeInTheDocument()
-  })
-
-  it("opens a revealed file straight into its diff on mobile", async () => {
-    gitState = {
-      ...gitState,
-      selectedPath: "src/edited.ts",
-      status: { staged: [], changes: [{ path: "src/edited.ts" }], merge: [] },
-    }
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/edited.ts",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
-
-    expect(await screen.findByTestId("review-diff")).toHaveAttribute("data-path", "src/edited.ts")
-    expect(screen.getByTestId("workspace-review")).toHaveAttribute("data-pane", "detail")
-    expect(screen.getByTestId("workspace-review-back")).toBeInTheDocument()
-  })
-
-  it("reveals a file that is only staged on its staged side", async () => {
-    gitState = {
-      ...gitState,
-      status: { staged: [{ path: "src/staged.ts" }], changes: [], merge: [] },
-    }
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-        relPath: "src/staged.ts",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    await screen.findByTestId("workspace-review-layout")
-    expect(gitState.selectFile).toHaveBeenCalledWith("src/staged.ts", true)
-  })
-
-  it("opens a reviewed file in the editor at the change", async () => {
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-    render(<DockWorkspace activeSessionId="session-1" />)
-    await screen.findByTestId("workspace-review-layout")
-
-    const goto = jest.fn()
-    window.addEventListener(PROJECT_EDITOR_GOTO_EVENT, goto)
-    fireEvent.click(screen.getByTestId("review-diff-open"))
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("src/a.ts"))
-    await waitFor(() =>
-      expect(goto).toHaveBeenCalledWith(
-        expect.objectContaining({ detail: { relPath: "src/a.ts", line: 12, column: 1 } })
-      )
-    )
-    window.removeEventListener(PROJECT_EDITOR_GOTO_EVENT, goto)
-    expect(screen.getByTestId("workspace-surface-file")).toHaveAttribute("data-state", "on")
   })
 
   it("wires editor tabs, sidebar, file actions, and keyboard saves", async () => {
@@ -1547,12 +916,6 @@ describe("DockWorkspace", () => {
     const fileLayout = screen.getByTestId("workspace-file-layout")
     const treeNode = screen.getByTestId("file-tree")
     fireEvent.click(screen.getByTestId("root-switcher"))
-    fireEvent.click(screen.getByTestId("workspace-surface-review"))
-    expect(fileLayout).toBeInTheDocument()
-    expect(fileLayout).not.toBeVisible()
-    // The file tabs live inside the (hidden) editor surface now; the
-    // toolbar's Editor switch is the way back from Review.
-    fireEvent.click(screen.getByTestId("workspace-surface-file"))
     expect(fileLayout).toBeVisible()
     fireEvent.click(screen.getByTestId("select-file"))
     expect(screen.getByTestId("file-tree")).toBe(treeNode)
@@ -1657,31 +1020,6 @@ describe("DockWorkspace", () => {
     expect(gotoListener).not.toHaveBeenCalled()
     expect(clearReveal).toHaveBeenCalled()
     window.removeEventListener(PROJECT_EDITOR_GOTO_EVENT, gotoListener)
-  })
-
-  it("keeps the Pro IDE capability host mounted while review is active", async () => {
-    act(() =>
-      useProjectEditorSessionStore.getState().setSession("session:session-1", {
-        editorMode: "codeserver",
-      })
-    )
-    act(() => {
-      useArtifactDockLayoutStore.getState().revealSourceControl({
-        sessionId: "session-1",
-        rootPath: "/repo",
-      })
-    })
-
-    render(<DockWorkspace activeSessionId="session-1" />)
-
-    expect(await screen.findByTestId("workspace-review-layout")).toBeInTheDocument()
-    expect(screen.getByTestId("mock-code-server")).toBeInTheDocument()
-    expect(screen.getByTestId("workspace-code-server-host")).toHaveAttribute("data-active", "false")
-
-    fireEvent.click(screen.getByTestId("workspace-surface-file"))
-
-    expect(screen.queryByTestId("workspace-review-layout")).not.toBeInTheDocument()
-    expect(screen.getByTestId("workspace-code-server-host")).toHaveAttribute("data-active", "true")
   })
 
   it("shows visible feedback with retry and built-in editor fallback when both Pro IDE open paths fail", async () => {

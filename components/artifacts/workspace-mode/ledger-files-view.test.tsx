@@ -384,4 +384,31 @@ describe("LedgerFilesView", () => {
     expect(await screen.findByText("previewUnavailable")).toBeInTheDocument()
     expect(downloadResourceMock).not.toHaveBeenCalled()
   })
+
+  it("stops the spinner on initial load failure and clears stale error after switching to a succeeding scope (Extra UI 1, F07)", async () => {
+    const originA = { kind: "remote" as const, hostId: "host-a" }
+    const originB = { kind: "remote" as const, hostId: "host-b" }
+    listResourcesMock.mockRejectedValueOnce(new Error("host-a unreachable")).mockResolvedValueOnce([
+      makeResource("ok.ts", {
+        runId: "r2",
+        kind: "created",
+        mediaType: "text/typescript",
+        size: 4,
+        hash: "h2",
+        beforeHash: null,
+      }),
+    ])
+
+    const { rerender } = render(
+      <LedgerFilesView scope={{ taskIds: ["t1"], origin: originA }} layout="desktop" />
+    )
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("host-a unreachable"))
+    expect(listResourcesMock).toHaveBeenCalledWith("t1", originA)
+    expect(screen.queryByLabelText("loading")).not.toBeInTheDocument()
+
+    rerender(<LedgerFilesView scope={{ taskIds: ["t2"], origin: originB }} layout="desktop" />)
+    await waitFor(() => expect(screen.getByText("ok.ts")).toBeInTheDocument())
+    expect(listResourcesMock).toHaveBeenLastCalledWith("t2", originB)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
 })

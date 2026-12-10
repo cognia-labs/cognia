@@ -144,9 +144,44 @@ describe("useSessionLedgerRuns", () => {
     expect(result.current.loading).toBe(true)
 
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(listTaskWorkspacesMock).toHaveBeenCalledWith("s1")
+    expect(listTaskWorkspacesMock).toHaveBeenCalledWith("s1", { kind: "local" })
     expect(result.current.error).toBeNull()
     expect(result.current.runs.map((entry) => entry.run.runId)).toEqual(["run-1", "run-2", "run-3"])
+    expect(result.current.runs[0].origin).toEqual({ kind: "local" })
+  })
+
+  it("re-lists on Host-only resource events even without local session activation (F01)", async () => {
+    const taskA = makeTask("task-a")
+    listTaskWorkspacesMock.mockResolvedValue([taskA])
+    listTaskRunsMock
+      .mockResolvedValueOnce([makeRun("run-1", "task-a", 100)])
+      .mockResolvedValueOnce([
+        makeRun("run-1", "task-a", 100),
+        makeRun("run-host-only", "task-a", 200),
+      ])
+
+    const { result } = renderHook(() => useSessionLedgerRuns("s1"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.runs.map((entry) => entry.run.runId)).toEqual(["run-1"])
+
+    // Ingest a Host-only run event without calling activate() for s1.
+    act(() => {
+      useTaskWorkspaceStore.getState().ingestEvent({
+        taskId: "task-a",
+        runId: "run-host-only",
+        revision: 1,
+        changes: [],
+        overflow: false,
+        resyncRequired: false,
+      })
+    })
+
+    await waitFor(() =>
+      expect(result.current.runs.map((entry) => entry.run.runId)).toEqual([
+        "run-1",
+        "run-host-only",
+      ])
+    )
   })
 
   it("re-reads on ledger change while keeping prior runs visible without blinking empty", async () => {

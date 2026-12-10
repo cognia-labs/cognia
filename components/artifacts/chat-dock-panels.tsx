@@ -52,7 +52,7 @@ import {
   Settings2Icon,
   UsersIcon,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -114,6 +114,16 @@ import {
 import { ConversationChangesPanel } from "./workspace-mode/conversation-changes-panel"
 import { DockWorkspace } from "./workspace-mode/dock-workspace"
 import { ProjectOverviewPanel } from "./workspace-mode/project-overview-panel"
+import { WorkspaceReview } from "./workspace-mode/workspace-review"
+import { isSnapshotSelection } from "./workspace-mode/snapshot-review"
+import { buildDiffContextSelection } from "@/components/editor/project/file-chat-context"
+import type { DiffChatPayload } from "@/components/source-control/hunk-actions"
+import { useGitActions } from "@/hooks/git/use-git-actions"
+import { resolveReviewSide } from "@/lib/git/diff-presentation"
+import { refreshGitStatus } from "@/lib/git/load"
+import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
+import { useGitStore } from "@/stores/git/git-store"
+import type { ReviewScopeChoice } from "@/types/review"
 import { MemoryWorkbenchPanel } from "@/components/context-workbench/panels/memory-workbench-panel"
 import { SourceControlWorkbenchPanel } from "@/components/context-workbench/panels/source-control-workbench-panel"
 import { LogsWorkbenchPanel } from "@/components/context-workbench/panels/logs-workbench-panel"
@@ -354,8 +364,206 @@ function DockWorkspacePanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
 function DockConversationChangesPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
   const workspaceLayout = usePanelInput(inputs, (input) => input.workspaceLayout)
-  if (!activeSessionId) return null
-  return <ConversationChangesPanel sessionId={activeSessionId} layout={workspaceLayout} />
+  // A14: when a split-chat secondary conversation dispatches "View changes",
+  // follow that split session instead of dropping its reveal on `activeSessionId`.
+  const revealRequest = useArtifactDockLayoutStore((state) => state.workspaceRevealRequest)
+  const splitSessionId = useChatStore((state) =>
+    state.splitSessionId && state.openSessionIds.includes(state.splitSessionId)
+      ? state.splitSessionId
+      : null
+  )
+  const [followedSplitId, setFollowedSplitId] = useState<string | null>(null)
+  if (
+    revealRequest?.kind === "changes" &&
+    splitSessionId &&
+    revealRequest.sessionId === splitSessionId &&
+    followedSplitId !== splitSessionId
+  ) {
+    setFollowedSplitId(splitSessionId)
+  } else if (
+    revealRequest?.kind === "changes" &&
+    activeSessionId &&
+    revealRequest.sessionId === activeSessionId &&
+    followedSplitId !== null
+  ) {
+    setFollowedSplitId(null)
+  } else if (followedSplitId && followedSplitId !== splitSessionId) {
+    setFollowedSplitId(null)
+  }
+  const targetSessionId =
+    splitSessionId &&
+    (revealRequest?.kind === "changes" && revealRequest.sessionId === splitSessionId
+      ? splitSessionId
+      : followedSplitId === splitSessionId
+        ? splitSessionId
+        : null)
+      ? splitSessionId
+      : activeSessionId
+  if (!targetSessionId) return null
+  return <ConversationChangesPanel sessionId={targetSessionId} layout={workspaceLayout} />
+}
+
+function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
+  const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
+  const workspaceLayout = usePanelInput(inputs, (input) => input.workspaceLayout)
+  const request = useArtifactDockLayoutStore((state) => state.workspaceRevealRequest)
+  const clearRequest = useArtifactDockLayoutStore((state) => state.clearWorkspaceRevealRequest)
+  const setGitDestination = useDockTabsStore((state) => state.setGitDestination)
+  const addContextSelection = useChatStore((state) => state.addContextSelection)
+  const splitSessionId = useChatStore((state) =>
+    state.splitSessionId && state.openSessionIds.includes(state.splitSessionId)
+      ? state.splitSessionId
+      : null
+  )
+  const [followedSplitId, setFollowedSplitId] = useState<string | null>(null)
+  if (
+    request?.kind === "git" &&
+    splitSessionId &&
+    request.sessionId === splitSessionId &&
+    followedSplitId !== splitSessionId
+  ) {
+    setFollowedSplitId(splitSessionId)
+  } else if (
+    request?.kind === "git" &&
+    activeSessionId &&
+    request.sessionId === activeSessionId &&
+    followedSplitId !== null
+  ) {
+    setFollowedSplitId(null)
+  } else if (followedSplitId && followedSplitId !== splitSessionId) {
+    setFollowedSplitId(null)
+  }
+  const targetSessionId =
+    splitSessionId &&
+    (request?.kind === "git" && request.sessionId === splitSessionId
+      ? splitSessionId
+      : followedSplitId === splitSessionId
+        ? splitSessionId
+        : null)
+      ? splitSessionId
+      : activeSessionId
+
+  const gitRootDir = useGitStore((state) => state.rootDir)
+  const repoState = useGitStore((state) => state.repoState)
+  const status = useGitStore((state) => state.status)
+  const selectedPath = useGitStore((state) => state.selectedPath)
+  const selectedStaged = useGitStore((state) => state.selectedStaged)
+  const selectFile = useGitStore((state) => state.selectFile)
+  const committing = useGitStore((state) => state.ops.commit)
+  const hasReview = Boolean(targetSessionId && gitRootDir && repoState?.isRepo === true)
+  const refresh = useCallback(
+    () => (gitRootDir ? refreshGitStatus(gitRootDir) : Promise.resolve()),
+    [gitRootDir]
+  )
+  const gitActions = useGitActions(refresh)
+  const reviewSelection = useMemo(
+    () => (selectedPath ? { path: selectedPath, staged: selectedStaged } : null),
+    [selectedPath, selectedStaged]
+  )
+  const selectReviewFile = useCallback(
+    (file: { path: string; staged: boolean } | null) =>
+      selectFile(file?.path ?? null, file?.staged ?? false),
+    [selectFile]
+  )
+
+  const processedRequest = useRef<string | null>(null)
+  const restored = useDockTabsStore((state) =>
+    targetSessionId ? (state.bySession[targetSessionId]?.gitDestination ?? null) : null
+  )
+  const [reviewFocus, setReviewFocus] = useState<{
+    id: string
+    file: { path: string; staged: boolean }
+  } | null>(() => (restored?.focus ? { id: restored.id, file: restored.focus } : null))
+  const [reviewScopeRequest, setReviewScopeRequest] = useState<{
+    id: string
+    choice: ReviewScopeChoice
+    relPath?: string
+  } | null>(() =>
+    restored?.scope ? { id: restored.id, choice: restored.scope, relPath: restored.relPath } : null
+  )
+
+  useEffect(() => {
+    if (!request || request.kind !== "git" || request.id === processedRequest.current) return
+    if (!targetSessionId || request.sessionId !== targetSessionId) return
+    processedRequest.current = request.id
+    const snapshotReveal = request.scope ? isSnapshotSelection(request.scope) : false
+    const side =
+      request.relPath && !snapshotReveal ? resolveReviewSide(status, request.relPath) : null
+    if (side) selectFile(side.path, side.staged)
+    queueMicrotask(() => {
+      if (processedRequest.current === request.id) {
+        setGitDestination(targetSessionId, { ...request, focus: side })
+        if (side) setReviewFocus({ id: request.id, file: side })
+        if (request.scope) {
+          setReviewScopeRequest({
+            id: request.id,
+            choice: request.scope,
+            ...(request.relPath ? { relPath: request.relPath } : {}),
+          })
+        }
+      }
+      clearRequest(request.id)
+    })
+  }, [request, targetSessionId, status, selectFile, setGitDestination, clearRequest])
+
+  const rememberReviewScope = useCallback(
+    (choice: ReviewScopeChoice) => {
+      if (!targetSessionId || !gitRootDir) return
+      const destination = useDockTabsStore.getState().bySession[targetSessionId]?.gitDestination
+      setGitDestination(targetSessionId, {
+        id: destination?.id ?? `review-scope:${targetSessionId}`,
+        kind: "git",
+        sessionId: targetSessionId,
+        rootPath: gitRootDir,
+        scope: choice,
+      })
+    },
+    [targetSessionId, gitRootDir, setGitDestination]
+  )
+
+  const sendDiffToChat = useCallback(
+    (payload: DiffChatPayload) => {
+      if (!targetSessionId) return
+      addContextSelection(buildDiffContextSelection(payload), targetSessionId)
+    },
+    [addContextSelection, targetSessionId]
+  )
+
+  const openReviewFileInEditor = useCallback(
+    (path: string, line?: number) => {
+      if (!targetSessionId || !gitRootDir) return
+      useArtifactDockLayoutStore.getState().revealWorkspaceFile({
+        sessionId: targetSessionId,
+        rootPath: gitRootDir,
+        relPath: path,
+        ...(line ? { line } : {}),
+      })
+    },
+    [targetSessionId, gitRootDir]
+  )
+
+  if (!hasReview || !targetSessionId || !gitRootDir) {
+    return <SourceControlWorkbenchPanel />
+  }
+  return (
+    <div className="min-h-0 flex-1 h-full" data-testid="workspace-review-layout">
+      <WorkspaceReview
+        rootPath={gitRootDir}
+        sessionId={targetSessionId}
+        status={status}
+        actions={gitActions}
+        committing={committing}
+        selected={reviewSelection}
+        onSelect={selectReviewFile}
+        layout={workspaceLayout}
+        onSendToChat={sendDiffToChat}
+        onOpenInEditor={openReviewFileInEditor}
+        focus={reviewFocus}
+        scopeRequest={reviewScopeRequest}
+        onScopeChange={rememberReviewScope}
+      />
+    </div>
+  )
 }
 
 function DockRunContextPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>) {
@@ -514,6 +722,7 @@ export function useArtifactSurfacePanels({
       projectOverview: () => <DockProjectOverviewPanel key={key} inputs={inputs} />,
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,
       conversationChanges: () => <DockConversationChangesPanel key={key} inputs={inputs} />,
+      sourceControl: () => <DockSourceControlPanel key={key} inputs={inputs} />,
     }
   }, [activeSessionId, artifactId, inputs])
 
@@ -682,6 +891,19 @@ export function useArtifactSurfacePanels({
         preferredMode: "wide",
         renderer: renderers.conversationChanges,
       },
+      {
+        id: SOURCE_CONTROL_PANEL_ID,
+        activity: "workspace",
+        labelKey: "contextWorkbench.sourceControlPanel.title",
+        icon: GitBranchIcon,
+        order: 42,
+        appliesTo: (resource) => resource.kind === "artifact",
+        unavailable: () => hostUnavailable,
+        retention: "stateful",
+        scope: "session",
+        preferredMode: "wide",
+        renderer: renderers.sourceControl,
+      },
     ],
     [
       hasPendingReview,
@@ -765,10 +987,6 @@ function SessionSidechatRenderer({ inputs }: Inputs<SessionPanelInputs>) {
 }
 
 /** Drawn only while a Host is reachable; see the panel's `unavailable`. */
-function SessionSourceControlRenderer() {
-  return <SourceControlWorkbenchPanel />
-}
-
 function SessionCommentsRenderer({ inputs }: Inputs<SessionPanelInputs>) {
   const activeSessionId = usePanelInput(inputs, (input) => input.activeSessionId)
   const projectId = usePanelInput(inputs, (input) => input.session?.projectId)
@@ -925,7 +1143,7 @@ export function useSessionSurfacePanels({
       workspace: () => <DockWorkspacePanel key={key} inputs={inputs} />,
       conversationChanges: () => <DockConversationChangesPanel key={key} inputs={inputs} />,
       sandboxDesktop: () => <SessionSandboxDesktopRenderer key={key} inputs={inputs} />,
-      sourceControl: () => <SessionSourceControlRenderer key={key} />,
+      sourceControl: () => <DockSourceControlPanel key={key} inputs={inputs} />,
       comments: () => <SessionCommentsRenderer key={key} inputs={inputs} />,
       runContext: () => <DockRunContextPanel key={key} inputs={inputs} />,
       sources: () => <SessionSourcesRenderer key={key} inputs={inputs} />,

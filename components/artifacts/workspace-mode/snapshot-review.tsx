@@ -100,10 +100,18 @@ export interface SnapshotReviewProps {
   revision?: number
 }
 
+/** Width at or above which snapshot/conversation review shows list and diff side by side. */
+export const REVIEW_SPLIT_MIN_WIDTH = 720
+
 type Listing =
   | { state: "loading" }
   | { state: "error"; message: string }
-  | { state: "ready"; files: ReviewScopeFileRef[]; unavailable: UnavailableReviewRoot[] }
+  | {
+      state: "ready"
+      files: ReviewScopeFileRef[]
+      unavailable: UnavailableReviewRoot[]
+      missingBaselinePaths?: string[]
+    }
 
 /** A read diff. A selected file with no entry for its path is still loading. */
 type DiffState =
@@ -178,6 +186,7 @@ export function SnapshotReview({
   revision = 0,
 }: SnapshotReviewProps) {
   const t = useTranslations("artifacts.workspace")
+  const tChanges = useTranslations("artifacts.workspace.changes")
   const tSourceControl = useTranslations("sourceControl")
   const splitLayout = useResizableLayout("cognia-dock-review-split")
   const key = selectionKey(rootPath, selection)
@@ -199,9 +208,17 @@ export function SnapshotReview({
   useEffect(() => {
     let cancelled = false
     listReviewScopeFiles(request)
-      .then(({ files, unavailable }) => {
+      .then(({ files, unavailable, missingBaselinePaths }) => {
         if (cancelled) return
-        setListing({ key, value: { state: "ready", files, unavailable } })
+        setListing({
+          key,
+          value: {
+            state: "ready",
+            files,
+            unavailable,
+            ...(missingBaselinePaths?.length ? { missingBaselinePaths } : {}),
+          },
+        })
         const focused = findFocused(files, focusPath, rootPath)
         // A named file that is not listed opens nothing in its place: the
         // review says it is missing and the list is where to pick another.
@@ -401,6 +418,13 @@ export function SnapshotReview({
         t(`snapshot.unavailable.${current.unavailable[0].reason}`),
         "snapshot-review-unavailable"
       )
+    ) : current.missingBaselinePaths &&
+      current.missingBaselinePaths.length > 0 &&
+      files.length === 0 ? (
+      message(
+        tChanges("missingBaselines", { count: current.missingBaselinePaths.length }),
+        "snapshot-review-missing-baselines"
+      )
     ) : files.length === 0 ? (
       message(t("snapshot.empty"), "snapshot-review-empty")
     ) : (
@@ -463,6 +487,18 @@ export function SnapshotReview({
             {root.repositoryRoot}: {t(`snapshot.unavailable.${root.reason}`)}
           </p>
         ))}
+      {current.state === "ready" &&
+      files.length > 0 &&
+      current.missingBaselinePaths &&
+      current.missingBaselinePaths.length > 0 ? (
+        <p
+          role="status"
+          data-testid="snapshot-review-missing-baselines"
+          className="border-b px-3 py-2 text-xs text-amber-600 dark:text-amber-400"
+        >
+          {tChanges("missingBaselines", { count: current.missingBaselinePaths.length })}
+        </p>
+      ) : null}
       {listBody}
     </div>
   )

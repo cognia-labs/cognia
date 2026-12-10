@@ -86,13 +86,11 @@ type SourceControlRevealRequest = {
 export type WorkspaceRevealRequest =
   WorkspaceRevealFileRequest | ConversationChangesRevealRequest | SourceControlRevealRequest
 
-/** The tab each kind of reveal opens. */
+/** The tab each kind of reveal opens (ADR-0267 §2). */
 export const REVEAL_PANEL_ID: Record<WorkspaceRevealRequest["kind"], string> = {
   file: WORKSPACE_PANEL_ID,
   changes: CONVERSATION_CHANGES_PANEL_ID,
-  // DockWorkspace on WORKSPACE_PANEL_ID still owns the kind:"git" diff viewer on
-  // both session and artifact surfaces until ADR-0267 F3 Step 2 migrates it.
-  git: WORKSPACE_PANEL_ID,
+  git: SOURCE_CONTROL_PANEL_ID,
 }
 
 /**
@@ -590,9 +588,7 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         }),
       revealSourceControl: (request) =>
         set({
-          // Route to WORKSPACE_PANEL_ID while DockWorkspace owns kind:"git" diff
-          // consumption (and is registered on both session and artifact surfaces).
-          revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
+          revealIntent: { panelId: SOURCE_CONTROL_PANEL_ID, mode: "wide" },
           workspaceSurfaceActive: true,
           dockCollapsed: false,
           userDismissed: false,

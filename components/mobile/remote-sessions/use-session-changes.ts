@@ -63,7 +63,12 @@ function message(error: unknown): string {
 }
 
 const RUN_REFRESH_MS = 1_500
+const IDLE_DISCOVERY_REFRESH_MS = 4_000
 const isUnsettled = (state: TaskRunState): boolean => state === "running" || state === "settling"
+
+function runsSignature(options: readonly SessionRunOption[]): string {
+  return options.map((run) => `${run.runId}:${run.state}:${run.createdAt}`).join("|")
+}
 
 async function loadRunOptions(taskIds: readonly string[]): Promise<SessionRunOption[]> {
   const batches = await Promise.all(taskIds.map((taskId) => listTaskRuns(taskId)))
@@ -133,36 +138,55 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
   }, [sessionId])
 
   const hasUnsettledRuns = runs.some((run) => isUnsettled(run.state))
+  const runsSigRef = useRef("")
+  runsSigRef.current = runsSignature(runs)
+  const taskIdsSigRef = useRef("")
+  taskIdsSigRef.current = taskIds.join("|")
 
+  // F01: keep discovering new runs/workspaces even after all earlier runs are
+  // settled (or when the session had no runs yet on initial mount). Poll fast
+  // while a run is unsettled, and at an idle discovery cadence otherwise.
   useEffect(() => {
-    if (!hasUnsettledRuns || taskIds.length === 0) return
+    if (loadingRuns) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
 
+    const nextInterval = (unsettled: boolean) =>
+      unsettled ? RUN_REFRESH_MS : IDLE_DISCOVERY_REFRESH_MS
+
     const poll = async () => {
-      let continuePolling = true
+      let unsettled = hasUnsettledRuns
       try {
-        const options = await loadRunOptions(taskIds)
+        const workspaces = await listTaskWorkspaces(sessionId)
+        const workspaceTaskIds = workspaces.map((workspace) => workspace.taskId)
+        const options = await loadRunOptions(workspaceTaskIds)
         if (cancelled) return
-        continuePolling = options.some((run) => isUnsettled(run.state))
-        setRuns(options)
-        setUntracked(options.length === 0)
-        setSelectedRunId((current) =>
-          current && options.some((run) => run.runId === current) ? current : options[0]?.runId
-        )
+        unsettled = options.some((run) => isUnsettled(run.state))
+        const nextTaskSig = workspaceTaskIds.join("|")
+        if (nextTaskSig !== taskIdsSigRef.current) {
+          setTaskIds(workspaceTaskIds)
+        }
+        const nextRunsSig = runsSignature(options)
+        if (nextRunsSig !== runsSigRef.current) {
+          setRuns(options)
+          setUntracked(options.length === 0)
+          setSelectedRunId((current) =>
+            current && options.some((run) => run.runId === current) ? current : options[0]?.runId
+          )
+        }
         setError(undefined)
       } catch (cause) {
         if (!cancelled) setError(message(cause))
       }
-      if (!cancelled && continuePolling) timer = setTimeout(poll, RUN_REFRESH_MS)
+      if (!cancelled) timer = setTimeout(poll, nextInterval(unsettled))
     }
 
-    timer = setTimeout(poll, RUN_REFRESH_MS)
+    timer = setTimeout(poll, nextInterval(hasUnsettledRuns))
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [hasUnsettledRuns, taskIds])
+  }, [sessionId, loadingRuns, hasUnsettledRuns])
 
   const selectedRunState = runs.find((run) => run.runId === selectedRunId)?.state
 

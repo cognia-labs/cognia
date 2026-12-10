@@ -23,12 +23,15 @@ import {
   listTaskWorkspaces,
   onTaskWorkspaceLedgerChange,
 } from "@/lib/task-workspace/client"
-import type { TaskRun, TaskWorkspace } from "@/lib/task-workspace/types"
+import { captureTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
+import type { TaskRun, TaskWorkspace, TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 
 export interface SessionLedgerRun {
   run: TaskRun
   task: TaskWorkspace
+  /** The Host this ledger row was listed from (F07). */
+  origin?: TaskWorkspaceOrigin
 }
 
 export interface SessionLedgerRuns {
@@ -40,10 +43,16 @@ export interface SessionLedgerRuns {
 
 /** Flatten tasks and their runs into one list, oldest run first. */
 export function orderSessionLedgerRuns(
-  entries: ReadonlyArray<{ task: TaskWorkspace; runs: readonly TaskRun[] }>
+  entries: ReadonlyArray<{
+    task: TaskWorkspace
+    runs: readonly TaskRun[]
+    origin?: TaskWorkspaceOrigin
+  }>
 ): SessionLedgerRun[] {
   return entries
-    .flatMap(({ task, runs }) => runs.map((run) => ({ run, task })))
+    .flatMap(({ task, runs, origin }) =>
+      runs.map((run) => ({ run, task, ...(origin ? { origin } : {}) }))
+    )
     .sort((a, b) => a.run.createdAt - b.run.createdAt || a.run.runId.localeCompare(b.run.runId))
 }
 
@@ -56,14 +65,23 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
   }>({ key: null, runs: [], error: null })
   const [epoch, setEpoch] = useState(0)
   const refresh = useCallback(() => setEpoch((value) => value + 1), [])
-  // A settled run publishes a provisional revision for its session's active
-  // task; reading it re-lists when the agent finishes while the tab is open.
+  // F01: watch both the active run's provisional revision AND the store's
+  // global `eventVersion`, so Host-only runs without local activation still
+  // refresh the ledger list as soon as the Host publishes resource events.
   const provisionalRevision = useTaskWorkspaceStore((store) => {
     const active = sessionId ? store.activeBySession[sessionId] : undefined
     return active ? (store.provisionalByRun[active.runId]?.revision ?? 0) : 0
   })
+  const eventVersion = useTaskWorkspaceStore((store) => store.eventVersion)
 
   useEffect(() => onTaskWorkspaceLedgerChange(refresh), [refresh])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onReconnect = () => refresh()
+    window.addEventListener("online", onReconnect)
+    return () => window.removeEventListener("online", onReconnect)
+  }, [refresh])
 
   useEffect(() => {
     let disposed = false
@@ -80,14 +98,24 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     }
   }, [])
 
-  const readKey = sessionId ? `${sessionId}:${epoch}:${provisionalRevision}` : null
+  const readKey = sessionId ? `${sessionId}:${epoch}:${provisionalRevision}:${eventVersion}` : null
   useEffect(() => {
     if (!sessionId || !readKey) return
     let cancelled = false
-    void listTaskWorkspaces(sessionId)
+    let origin: TaskWorkspaceOrigin | undefined
+    try {
+      origin = captureTaskWorkspaceOrigin()
+    } catch {
+      origin = undefined
+    }
+    void listTaskWorkspaces(sessionId, origin)
       .then(async (tasks) => {
         const entries = await Promise.all(
-          tasks.map(async (task) => ({ task, runs: await listTaskRuns(task.taskId) }))
+          tasks.map(async (task) => ({
+            task,
+            runs: await listTaskRuns(task.taskId, origin),
+            ...(origin ? { origin } : {}),
+          }))
         )
         if (cancelled) return
         setState({ key: readKey, runs: orderSessionLedgerRuns(entries), error: null })

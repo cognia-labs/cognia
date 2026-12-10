@@ -19,7 +19,6 @@
     "components/artifacts/artifact-list.tsx",
     "components/artifacts/artifact-preview.tsx",
     "components/artifacts/artifact-renderers.tsx",
-    "components/artifacts/workspace-mode/task-resources-panel.tsx",
     "components/browser/browser-preview-pane.tsx",
     "components/browser/remote-browser-preview.tsx",
     "components/canvas/code-execution-panel.tsx",

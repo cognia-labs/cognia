@@ -15,7 +15,6 @@ export default defineHostModule({
     "browser",
     "canvas",
     "chat",
-    "code-adoption",
     "codeserver",
     "context-workbench",
     "data",

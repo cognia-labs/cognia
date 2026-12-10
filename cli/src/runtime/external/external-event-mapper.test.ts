@@ -240,15 +240,15 @@ describe("externalAgentEventToActions", () => {
         input: {
           file_path: "/work/a.ts",
           edits: [
-            { old_string: "a", new_string: "b" },
-            { old_string: "c", new_string: "d" },
+            { file_path: "/work/a.ts", old_string: "a", new_string: "b" },
+            { file_path: "/work/a.ts", old_string: "c", new_string: "d" },
           ],
         },
       },
     ])
   })
 
-  it("omits a shared path when the hunks disagree about the file", () => {
+  it("omits a shared path when the hunks disagree about the file while preserving per-edit file_path (A13)", () => {
     const [action] = externalAgentEventToActions(
       event({
         type: "tool_call_update",
@@ -260,7 +260,41 @@ describe("externalAgentEventToActions", () => {
       })
     )
     expect(action.type).toBe("TOOL_UPDATE")
-    if (action.type === "TOOL_UPDATE") expect(action.input).not.toHaveProperty("file_path")
+    if (action.type === "TOOL_UPDATE") {
+      expect(action.input).not.toHaveProperty("file_path")
+      expect(action.input?.edits).toEqual([
+        { file_path: "/work/a.ts", old_string: "a", new_string: "b" },
+        { file_path: "/work/b.ts", old_string: "c", new_string: "d" },
+      ])
+    }
+  })
+
+  it("classifies an existing empty file (oldText === '') as Edit rather than Write (A13)", () => {
+    const [editEmpty] = externalAgentEventToActions(
+      event({
+        type: "tool_call_update",
+        toolCallId: "tool-empty",
+        content: [{ type: "diff", path: "/work/empty.ts", oldText: "", newText: "export {}" }],
+      })
+    )
+    expect(editEmpty).toMatchObject({
+      type: "TOOL_UPDATE",
+      toolName: "Edit",
+      input: { file_path: "/work/empty.ts", old_string: "", new_string: "export {}" },
+    })
+
+    const [newFile] = externalAgentEventToActions(
+      event({
+        type: "tool_call_update",
+        toolCallId: "tool-new",
+        content: [{ type: "diff", path: "/work/new.ts", newText: "export {}" }],
+      })
+    )
+    expect(newFile).toMatchObject({
+      type: "TOOL_UPDATE",
+      toolName: "Write",
+      input: { file_path: "/work/new.ts", content: "export {}" },
+    })
   })
 
   it("derives a canonical tool name from the ACP kind and keeps the title as a label", () => {

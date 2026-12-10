@@ -57,7 +57,15 @@ function taskRun(runId: string, createdAt: number, state: TaskRun["state"] = "re
   }
 }
 
-function patchSet(runId: string, paths: Array<{ path: string; hunks: number }>): PatchSet {
+function patchSet(
+  runId: string,
+  paths: Array<{
+    path: string
+    hunks: number
+    beforeHash?: string | null
+    afterHash?: string | null
+  }>
+): PatchSet {
   return {
     patchId: `patch:${runId}`,
     taskId: "task:1",
@@ -67,13 +75,13 @@ function patchSet(runId: string, paths: Array<{ path: string; hunks: number }>):
     appliedRevision: null,
     reversible: true,
     createdAt: 5,
-    files: paths.map(({ path, hunks }) => ({
+    files: paths.map(({ path, hunks, beforeHash = "b", afterHash = "a" }) => ({
       path,
       oldPath: null,
       kind: "modified" as const,
       resourceKind: "file" as const,
-      beforeHash: "b",
-      afterHash: "a",
+      beforeHash,
+      afterHash,
       beforeMode: null,
       afterMode: null,
       binary: false,
@@ -207,12 +215,26 @@ describe("useSessionChanges", () => {
     expect(result.current.diffs["app/.env"]).toBeUndefined()
   })
 
-  it("never requests a file the ledger stored no hunks for", async () => {
-    getTaskPatchSet.mockResolvedValue(patchSet("run:1", [{ path: "src/new.ts", hunks: 0 }]))
+  it("never requests a file with no textual diff (metadata-only / equal hashes) (F11)", async () => {
+    getTaskPatchSet.mockResolvedValue(
+      patchSet("run:1", [{ path: "src/chmod.sh", hunks: 0, beforeHash: "same", afterHash: "same" }])
+    )
     const { result } = renderHook(() => useSessionChanges("s1"))
     await waitFor(() => expect(result.current.changes).toBeDefined())
-    act(() => result.current.loadDiff("src/new.ts"))
+    expect(result.current.changes?.files[0].availability).toBe("noTextDiff")
+    act(() => result.current.loadDiff("src/chmod.sh"))
     expect(readTaskResourceDiff).not.toHaveBeenCalled()
+  })
+
+  it("reconstructs a legacy zero-hunk text record when retained before/after hashes differ (F11)", async () => {
+    getTaskPatchSet.mockResolvedValue(
+      patchSet("run:1", [{ path: "src/new.ts", hunks: 0, beforeHash: "b", afterHash: "a" }])
+    )
+    const { result } = renderHook(() => useSessionChanges("s1"))
+    await waitFor(() => expect(result.current.changes).toBeDefined())
+    expect(result.current.changes?.files[0].availability).toBe("available")
+    act(() => result.current.loadDiff("src/new.ts"))
+    await waitFor(() => expect(readTaskResourceDiff).toHaveBeenCalledWith("run:1", "src/new.ts", false))
   })
 
   it("distinguishes an empty body from a loaded one", async () => {
@@ -292,5 +314,26 @@ describe("useSessionChanges", () => {
     await waitFor(() => expect(result.current.runs[0]?.state).toBe("ready"))
     await waitFor(() => expect(result.current.changes?.runId).toBe("run:1"))
     expect(result.current.changes?.files[0].path).toBe("src/settled.ts")
+  })
+
+  it("discovers new runs that start after the session was already idle/settled (F01)", async () => {
+    jest.useFakeTimers()
+    listTaskRuns
+      .mockResolvedValueOnce([taskRun("run:1", 10, "ready")])
+      .mockResolvedValueOnce([taskRun("run:2", 20, "ready"), taskRun("run:1", 10, "ready")])
+    getTaskPatchSet.mockImplementation(async (runId: string) =>
+      patchSet(runId, [{ path: `${runId}.ts`, hunks: 1 }])
+    )
+
+    const { result } = renderHook(() => useSessionChanges("s1"))
+    await waitFor(() => expect(result.current.runs.map((r) => r.runId)).toEqual(["run:1"]))
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(4_000)
+    })
+
+    await waitFor(() =>
+      expect(result.current.runs.map((r) => r.runId)).toEqual(["run:2", "run:1"])
+    )
   })
 })
