@@ -128,4 +128,16 @@ describe("Continue headless lifecycle", () => {
     ).rejects.toThrow(/allowlists/)
     await s.adapter.disconnect()
   })
+
+  it("honors a new per-turn workingDirectory on a reused session (A10)", async () => {
+    const s = setup()
+    await s.adapter.connect(s.config)
+    const session = await s.adapter.createSession({ cwd: "/worktree-a" })
+    await collect(s.adapter.prompt(session.id, message))
+    await collect(s.adapter.prompt(session.id, message, { workingDirectory: "/worktree-b" }))
+    const spawn = s.processHost.spawn as jest.Mock
+    expect(spawn.mock.calls[0][0].cwd).toBe("/worktree-a")
+    expect(spawn.mock.calls[1][0].cwd).toBe("/worktree-b")
+    await s.adapter.disconnect()
+  })
 })

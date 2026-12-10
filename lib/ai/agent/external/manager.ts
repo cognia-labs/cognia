@@ -4160,6 +4160,33 @@ export class ExternalAgentManager {
       preferredSessionId = session.id
       session = undefined
     }
+    // A10: never silently reuse a cached session whose cwd differs from the
+    // requested execution root unless the protocol honors per-turn `workingDirectory`.
+    const perTurnCwdProtocols = new Set([
+      "codex-app-server",
+      "codex-siwc-app-server",
+      "continue-cli",
+      "aider-cli",
+      "pi-rpc",
+      "dsh-sdk",
+    ])
+    const normalizeDir = (value: unknown): string | undefined => {
+      if (typeof value !== "string") return undefined
+      const trimmed = value.trim().replace(/[\\/]+$/, "")
+      return trimmed.length > 0 ? trimmed : undefined
+    }
+    const requestedWorkingDir = normalizeDir(options?.workingDirectory ?? sessionOptions?.cwd)
+    const cachedWorkingDir = normalizeDir(session?.metadata?.cwd)
+    if (
+      session &&
+      requestedWorkingDir &&
+      cachedWorkingDir &&
+      requestedWorkingDir !== cachedWorkingDir &&
+      !perTurnCwdProtocols.has(instance.config.protocol)
+    ) {
+      preferredSessionId = undefined
+      session = undefined
+    }
     const prepare = protocolAdapterRegistry.runtimePolicy(
       instance.config.protocol
     ).prepareCachedSession
@@ -6057,9 +6084,16 @@ export class ExternalAgentManager {
             continue
           }
 
-          result = authoritySteps.reason
-            ? { ...attemptResult, success: false, error: authoritySteps.reason }
-            : attemptResult
+          // A04: a late adapter completion after abort must never report success.
+          result = options?.signal?.aborted
+            ? {
+                ...attemptResult,
+                success: false,
+                error: attemptResult.error || "External agent execution aborted",
+              }
+            : authoritySteps.reason
+              ? { ...attemptResult, success: false, error: authoritySteps.reason }
+              : attemptResult
           break
         } catch (error) {
           lastError = error

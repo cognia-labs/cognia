@@ -200,7 +200,8 @@ async function openScheduledWritableBundle(
     signal ? { signal } : {}
   )
   const lease = await openWorkspaceBundleTurnLease(bundle, primaryLogicalRootId, {
-    executorStopRequired: agentKind === "scheduled-chat",
+    executorStopRequired:
+      agentKind === "scheduled-chat" || agentKind === "scheduled-external-agent",
     taskId: `scheduled:${task.id}`,
     sessionId,
     runId: `scheduled:${execution.id}:${agentKind}`,
@@ -1267,9 +1268,25 @@ async function runChatPrompt(
     requestOwnedDisposal()
     recordTurnPhases(execution, promptSentAt, firstEventAt, Date.now())
     if (taskLease) {
-      await taskLease
-        .settle(result.success ? "ready" : signal?.aborted ? "cancelled" : "failed", executorStop)
-        .catch(() => undefined)
+      try {
+        await taskLease.settle(
+          result.success ? "ready" : signal?.aborted ? "cancelled" : "failed",
+          executorStop
+        )
+      } catch (settleErr) {
+        log.error("Scheduled chat workspace settle failed", {
+          taskId: task.id,
+          executionId: execution.id,
+          error: settleErr instanceof Error ? settleErr.message : String(settleErr),
+        })
+        if (result.success) {
+          const error = `Workspace changes could not be settled: ${
+            settleErr instanceof Error ? settleErr.message : String(settleErr)
+          }`
+          await permissions.finish("failed", error)
+          return { success: false, error, output: result.output }
+        }
+      }
     }
     await permissions.finish(
       result.success ? "completed" : signal?.aborted ? "cancelled" : "failed",
@@ -1279,10 +1296,17 @@ async function runChatPrompt(
   } catch (err) {
     requestOwnedDisposal()
     if (promptSentAt !== null) recordTurnPhases(execution, promptSentAt, firstEventAt, Date.now())
-    if (taskLease)
+    if (taskLease) {
       await taskLease
         .settle(signal?.aborted ? "cancelled" : "failed", executorStop)
-        .catch(() => undefined)
+        .catch((settleErr) => {
+          log.error("Scheduled chat workspace error settle failed", {
+            taskId: task.id,
+            executionId: execution.id,
+            error: settleErr instanceof Error ? settleErr.message : String(settleErr),
+          })
+        })
+    }
     await permissions.finish("failed", err instanceof Error ? err.message : String(err))
     return { success: false, error: err instanceof Error ? err.message : String(err) }
   } finally {
@@ -1607,6 +1631,11 @@ async function executeExternalAgentTask(
     agentId: payload.agentId,
   })
 
+  let confirmExecutorStop!: () => void
+  const executorStop = new Promise<void>((resolve) => {
+    confirmExecutorStop = resolve
+  })
+
   try {
     // On an always-on Host a workspace whose folder is not here runs in a
     // clone of its repository (ADR-0224 A11); one it cannot supply fails here.
@@ -1619,30 +1648,57 @@ async function executeExternalAgentTask(
       const project = await getDb().projects.get(task.projectId)
       cwd = await hostWorkingDirectory({ cwd, project })
     }
-    workspaceLease = cwd
-      ? await openScheduledWritableBundle(
-          task,
-          execution,
-          cwd,
-          "scheduled-external-agent",
-          undefined,
-          undefined,
-          signal
-        )
-      : null
+    const manager = getExternalAgentManager()
+    const registeredConfig = manager?.getAgent?.(payload.agentId)?.config
+    let captureAvailable = true
+    if (registeredConfig) {
+      const { externalAgentWorkspaceCaptureSupport } =
+        await import("@/lib/task-workspace/capture-support")
+      captureAvailable = externalAgentWorkspaceCaptureSupport(registeredConfig).available
+    }
+    workspaceLease =
+      cwd && captureAvailable
+        ? await openScheduledWritableBundle(
+            task,
+            execution,
+            cwd,
+            "scheduled-external-agent",
+            undefined,
+            undefined,
+            signal
+          )
+        : null
     // An always-on Host starts the agent in the project's runtime environment
     // (ADR-0224 A8); a refusal fails the run before anything starts.
     if (isHeadlessHost()) {
       const workingDirectory = workspaceLease?.primaryAlias ?? cwd
-      await ensureHostAgentPlacement(
+      const placement = await ensureHostAgentPlacement(
         {
           agentId: payload.agentId,
           ...(task.projectId ? { projectId: task.projectId } : {}),
           ...(workingDirectory ? { cwd: workingDirectory } : {}),
           ...(cwd ? { projectPath: cwd } : {}),
         },
-        getExternalAgentManager()
+        manager
       )
+      // F04 / A05: remote placement runs on another filesystem — abort any
+      // local capture instead of settling misleading local changes as `ready`.
+      if (
+        placement?.kind === "resolved" &&
+        placement.outcome.kind === "placed" &&
+        placement.outcome.target?.kind === "remote"
+      ) {
+        if (workspaceLease) {
+          const staleLease = workspaceLease
+          workspaceLease = null
+          confirmExecutorStop()
+          if (typeof staleLease.abort === "function") {
+            await staleLease.abort(executorStop).catch(() => undefined)
+          } else {
+            await staleLease.settle("cancelled", executorStop).catch(() => undefined)
+          }
+        }
+      }
     }
     const result = await executeOnExternalAgent(
       payload.prompt,
@@ -1650,22 +1706,33 @@ async function executeExternalAgentTask(
         {
           agentId: payload.agentId,
           permissionMode: payload.permissionMode,
-          workingDirectory: workspaceLease?.primaryAlias,
+          workingDirectory: workspaceLease?.primaryAlias ?? cwd,
           timeout,
+          signal,
+          onExecutorStopped: () => confirmExecutorStop(),
         },
         { executionRunId: execution.id }
       )
     )
 
+    // A04: a late adapter completion after cancellation must never report
+    // success or settle the workspace as `ready`.
+    if (signal?.aborted) {
+      await workspaceLease?.settle("cancelled", executorStop)
+      return { success: false, error: "External agent task aborted" }
+    }
+
     if (!result) {
-      await workspaceLease?.settle("failed")
+      confirmExecutorStop()
+      await workspaceLease?.settle("failed", executorStop)
       return {
         success: false,
         error: `No matching external agent for id: ${payload.agentId}`,
       }
     }
 
-    await workspaceLease?.settle(result.success ? "ready" : "failed")
+    confirmExecutorStop()
+    await workspaceLease?.settle(result.success ? "ready" : "failed", executorStop)
 
     return {
       success: result.success,
@@ -1679,7 +1746,9 @@ async function executeExternalAgentTask(
       error: result.error,
     }
   } catch (err) {
-    await workspaceLease?.settle(signal.aborted ? "cancelled" : "failed").catch(() => undefined)
+    await workspaceLease
+      ?.settle(signal.aborted ? "cancelled" : "failed", executorStop)
+      .catch(() => undefined)
     return { success: false, error: err instanceof Error ? err.message : String(err) }
   }
 }

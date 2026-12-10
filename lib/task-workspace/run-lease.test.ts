@@ -2,12 +2,14 @@ jest.mock("./origin", () => ({
   ...jest.requireActual("./origin"),
   captureTaskWorkspaceOrigin: jest.fn(() => ({ kind: "local" })),
 }))
+const acquireBundle = jest.fn()
 const beginBundleTurn = jest.fn()
 const settleBundleTurn = jest.fn()
 const abortBundleTurn = jest.fn()
 const getBundleTurn = jest.fn()
 
 jest.mock("./client", () => ({
+  acquireWorkspaceBundle: (...args: unknown[]) => acquireBundle(...args),
   beginWorkspaceBundleTurn: (...args: unknown[]) => beginBundleTurn(...args),
   settleWorkspaceBundleTurn: (...args: unknown[]) => settleBundleTurn(...args),
   abortWorkspaceBundleTurn: (...args: unknown[]) => abortBundleTurn(...args),
@@ -773,5 +775,72 @@ describe("a begin whose answer was lost", () => {
     await expect(openWorkspaceBundleTurnLease(bundle, "app", withoutTurnId)).rejects.toThrow()
 
     expect(getBundleTurn).not.toHaveBeenCalled()
+  })
+})
+
+describe("openSendOptionsWorkspaceTurn (F05)", () => {
+  const globals = globalThis as Record<string, unknown>
+  beforeEach(() => {
+    jest.clearAllMocks()
+    globals.__COGNIA_HEADLESS__ = true
+    openScope.mockResolvedValue({ close: jest.fn() })
+    acquireBundle.mockResolvedValue({ bundleId: "bundle-bg", leases: [] })
+    beginBundleTurn.mockResolvedValue({
+      bundleTurnId: "bt-bg",
+      bundleId: "bundle-bg",
+      primaryLogicalRootId: "primary",
+      primaryAlias: "/managed/repo",
+      additionalAliases: ["/managed/extra"],
+      runs: [
+        {
+          workspaceId: "ws-1",
+          logicalRootIds: ["primary"],
+          run: {
+            runId: "run:plugin:s1:t1",
+            taskId: "task:plugin:s1",
+            executionRoot: "/managed/repo",
+          },
+        },
+      ],
+    })
+  })
+  afterEach(() => {
+    delete globals.__COGNIA_HEADLESS__
+  })
+
+  it("opens one bundle turn lease, remaps cwd/confinement, and refuses double leases", async () => {
+    const { openSendOptionsWorkspaceTurn } = await import("./run-lease")
+    const inputOptions: import("./run-lease").WritableTurnSendOptions = {
+      cwd: "/repo",
+      additionalDirectories: ["/extra"],
+      confinement: { enabled: true, roots: ["/repo", "/extra"] },
+    }
+    const opened = await openSendOptionsWorkspaceTurn(inputOptions, {
+      sessionId: "s1",
+      turnId: "t1",
+      surface: "plugin",
+      agentId: "char-1",
+      agentKind: "plugin-turn",
+    })
+    expect(opened).not.toBeNull()
+    expect(opened?.options.cwd).toBe("/managed/repo")
+    expect(opened?.options.additionalDirectories).toEqual(["/managed/extra"])
+    expect(opened?.options.confinement?.roots).toEqual(["/managed/repo", "/managed/extra"])
+    expect(opened?.options.taskWorkspace).toMatchObject({
+      runId: "run:plugin:s1:t1",
+      workspaceRoot: "/repo",
+    })
+
+    // Passing options that already carry a taskWorkspace lease must not open a second lease.
+    acquireBundle.mockClear()
+    const second = await openSendOptionsWorkspaceTurn(opened!.options, {
+      sessionId: "s1",
+      turnId: "t1",
+      surface: "goal",
+      agentId: "g1",
+      agentKind: "scheduled-goal",
+    })
+    expect(second).toBeNull()
+    expect(acquireBundle).not.toHaveBeenCalled()
   })
 })

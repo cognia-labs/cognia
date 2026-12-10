@@ -251,7 +251,7 @@ describe("safeSendPrompt", () => {
         taskWorkspace: expect.objectContaining({ runId: "scratch-run" }),
       })
     )
-    expect(fx.settle).toHaveBeenCalledWith("ready")
+    expect(fx.settle).toHaveBeenCalledWith("ready", expect.any(Promise))
     expect(fx.abort).not.toHaveBeenCalled()
   })
 
@@ -729,7 +729,7 @@ describe("safeSendPrompt", () => {
       }),
       expect.any(Object)
     )
-    expect(settle).toHaveBeenCalledWith("ready")
+    expect(settle).toHaveBeenCalledWith("ready", expect.any(Promise))
     expect(abort).not.toHaveBeenCalled()
   })
 

@@ -388,19 +388,39 @@ export async function executeOnRemoteHostAgent(
     } else {
       clearPendingRemoteRun(options.chatSessionId, runId)
     }
-    settle({
-      runId,
-      success: false,
-      sessionId: externalSessionId,
-      finalResponse: text,
-      messages: [],
-      steps: [],
-      toolCalls: [],
-      duration: Date.now() - startedAt,
-      failureReason: reason,
-      error: `${reason}: control is unavailable; the remote run may still be running`,
-    })
-    giveUp()
+    // A15: losing the terminal frame must still persist an explicit
+    // diff-unavailable record so the turn never silently looks empty.
+    const unavailableReason = workspaceUnavailable ?? "capture-failed"
+    const finish = () => {
+      settle({
+        runId,
+        success: false,
+        sessionId: externalSessionId,
+        finalResponse: text,
+        messages: [],
+        steps: [],
+        toolCalls: [],
+        duration: Date.now() - startedAt,
+        ...(workspace ? { workspace } : {}),
+        workspaceUnavailable: unavailableReason,
+        failureReason: reason,
+        error: `${reason}: control is unavailable; the remote run may still be running`,
+      })
+      giveUp()
+    }
+    if (workspaceOrigin && databaseScope && isCodeAdoptionDatabaseScopeCurrent(databaseScope)) {
+      void recordUnavailableWorkspaceTurn(
+        options,
+        unavailableReason,
+        workspaceOrigin,
+        databaseScope,
+        workspace
+      )
+        .catch(() => undefined)
+        .finally(finish)
+      return
+    }
+    finish()
   }
   const controlLoss = createRemoteRunControlLossGuard({
     onGiveUp: () => abandon("control_lost"),

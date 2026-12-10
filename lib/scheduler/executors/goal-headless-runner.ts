@@ -462,10 +462,24 @@ async function driveGoalLoop(
           })
         )
       }
+      // F05: capture file changes for writable scheduled Goal turns without
+      // opening a second lease when the caller already owns one.
+      const combinedSignal = AbortSignal.any([loopSignal, turnAbort.signal])
+      const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
+      const workspaceTurn = await openSendOptionsWorkspaceTurn(resolved, {
+        sessionId,
+        turnId: resolved.turnId ?? turnRun.id,
+        executionRunId: turnRun.id,
+        surface: "goal",
+        agentId: goalId,
+        agentKind: "scheduled-goal",
+        signal: combinedSignal,
+      })
+      const effectiveResolved = workspaceTurn?.options ?? resolved
       try {
-        const capture = await sendTurn(sessionId, prompt, resolved, {
+        const capture = await sendTurn(sessionId, prompt, effectiveResolved, {
           onEvent: usageTracker.observe,
-          signal: AbortSignal.any([loopSignal, turnAbort.signal]),
+          signal: combinedSignal,
           ...(typeof input.perTurnTimeoutMs === "number"
             ? { timeoutMs: input.perTurnTimeoutMs }
             : {}),
@@ -477,12 +491,21 @@ async function driveGoalLoop(
           // ADR-0239: an IM-driven goal's requester answers in the conversation.
           outboundPolicy: { unattended: !input.onPermissionRequest, executionRunId: turnRun.id },
         })
+        workspaceTurn?.confirmStop()
+        if (workspaceTurn) {
+          await workspaceTurn.lease.settle("ready", workspaceTurn.executorStop)
+        }
         captureText = capture.text
         lastResponse = capture.text
         captureUsage = capture.usage
         tokensDelta = (capture.usage?.inputTokens ?? 0) + (capture.usage?.outputTokens ?? 0)
         budgetExceeded = capture.resultSubtype === "error_max_budget_usd"
       } catch (err) {
+        if (workspaceTurn) {
+          await workspaceTurn.lease
+            .settle(combinedSignal.aborted ? "cancelled" : "failed", workspaceTurn.executorStop)
+            .catch(() => undefined)
+        }
         bookTurn()
         await finishToolExecutionRun(turnRun.id, true)
         if (pastDeadline) return { status: "timed_out", turns, lastResponse, exit: "timed_out" }

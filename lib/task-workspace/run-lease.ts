@@ -1,12 +1,16 @@
 import { abortBundleTurnIfUndriven, releaseOpenBundleTurn } from "./abandoned-turns"
 import {
   abortWorkspaceBundleTurn,
+  acquireWorkspaceBundle,
   beginWorkspaceBundleTurn,
   getWorkspaceBundleTurn,
   isWorkspaceBusyRefusal,
   settleWorkspaceBundleTurn,
   type BeginTaskWorkspaceTurn,
 } from "./client"
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
+import { bundleRootsForPath, RUN_PRIMARY_ROOT_ID } from "./workspace-provisioning"
 import {
   bindApprovalScopeToTurn,
   closeApprovalScopeForTurn,
@@ -359,4 +363,156 @@ function scopedRunId(base: string, suffix: string): string {
     }
   }
   return `${prefix}:${suffix}`
+}
+
+export interface WritableTurnSendOptions {
+  cwd?: string
+  additionalDirectories?: string[]
+  confinement?: { roots: string[]; [key: string]: unknown }
+  trustedWorkspaceRoots?: string[]
+  sandboxRuntimeRef?: unknown
+  taskWorkspace?: {
+    taskId: string
+    runId: string
+    workspaceRoot: string
+    agentId: string
+    agentKind: string
+  }
+  turnId?: string
+}
+
+export interface SendOptionsWorkspaceTurn<T extends WritableTurnSendOptions> {
+  lease: WorkspaceBundleTurnLease
+  options: T
+  executorStop: Promise<void>
+  confirmStop: () => void
+}
+
+function remapRootPaths(roots: readonly string[], aliases: ReadonlyMap<string, string>): string[] {
+  return roots.map((root) => aliases.get(root) ?? root)
+}
+
+function boundaryId(prefix: string, value: string): string {
+  return `${prefix}${value.replace(/[^a-zA-Z0-9_.:-]/g, "_")}`.slice(0, 128)
+}
+
+/**
+ * Open a single Host-managed workspace bundle turn lease for a writable
+ * background send (Plugin `agent.turn`, Bot, Scheduled Goal — F05).
+ *
+ * Guarantees at most one lease per turn: returns `null` if the send options
+ * already carry a `taskWorkspace` lease, are governed by a `sandboxRuntimeRef`,
+ * have no `cwd`, or have no reachable Task Workspace Host.
+ */
+export async function openSendOptionsWorkspaceTurn<T extends WritableTurnSendOptions>(
+  options: T,
+  meta: {
+    sessionId: string
+    turnId: string
+    executionRunId?: string
+    surface: string
+    agentId: string
+    agentKind: string
+    signal?: AbortSignal
+  }
+): Promise<SendOptionsWorkspaceTurn<T> | null> {
+  const cwd = options.cwd?.trim()
+  if (!cwd) return null
+  if (options.taskWorkspace || options.sandboxRuntimeRef) return null
+  if (!isTauri() && !isHeadlessHost() && loadCompanionConfig() == null) return null
+
+  const uniqueAdditional: string[] = []
+  const seen = new Set<string>([cwd])
+  for (const dir of options.additionalDirectories ?? []) {
+    const trimmed = dir.trim()
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      uniqueAdditional.push(trimmed)
+    }
+  }
+
+  const provisioned = await bundleRootsForPath(cwd).catch(() => ({
+    roots: [{ logicalRootId: RUN_PRIMARY_ROOT_ID, role: "primary" as const, sourceRoot: cwd }],
+  }))
+  const roots = [
+    ...provisioned.roots,
+    ...uniqueAdditional
+      .filter((sourceRoot) => !provisioned.roots.some((r) => r.sourceRoot === sourceRoot))
+      .map((sourceRoot, index) => ({
+        logicalRootId: `extra-root-${index}`,
+        role: "additional" as const,
+        sourceRoot,
+      })),
+  ]
+  const { roots: _discardedRoots, ...provisioning } = provisioned
+  const base = { kind: "workingState" } as const
+  const bundle = await acquireWorkspaceBundle(
+    {
+      ownerType: "session",
+      ownerRef: meta.sessionId,
+      environmentKind: "managed",
+      base,
+      roots,
+      ...provisioning,
+    },
+    meta.signal ? { signal: meta.signal } : {}
+  )
+  const taskId = boundaryId(`task:${meta.surface}:`, meta.sessionId)
+  const runId = boundaryId(`run:${meta.surface}:`, `${meta.sessionId}:${meta.turnId}`)
+  const lease = await openWorkspaceBundleTurnLease(bundle, RUN_PRIMARY_ROOT_ID, {
+    executorStopRequired: true,
+    taskId,
+    sessionId: meta.sessionId,
+    runId,
+    executionRunId: meta.executionRunId ?? runId,
+    turnId: meta.turnId,
+    attemptId: "a1",
+    surface: meta.surface,
+    agentId: meta.agentId,
+    agentKind: meta.agentKind,
+    workspaceRoot: cwd,
+    base,
+  })
+  if (!lease) return null
+
+  const aliases = [lease.primaryAlias, ...lease.additionalAliases]
+  const aliasesBySource = new Map<string, string>()
+  roots.forEach((root, index) => {
+    const alias = aliases[index]
+    if (alias) aliasesBySource.set(root.sourceRoot, alias)
+  })
+  const remappedAdditional =
+    options.additionalDirectories !== undefined
+      ? remapRootPaths(options.additionalDirectories, aliasesBySource)
+      : undefined
+  const nextOptions: T = {
+    ...options,
+    cwd: lease.primaryAlias,
+    ...(remappedAdditional !== undefined ? { additionalDirectories: remappedAdditional } : {}),
+    ...(options.confinement
+      ? {
+          confinement: {
+            ...options.confinement,
+            roots: remapRootPaths(options.confinement.roots, aliasesBySource),
+          },
+        }
+      : {}),
+    ...(options.trustedWorkspaceRoots
+      ? {
+          trustedWorkspaceRoots: remapRootPaths(options.trustedWorkspaceRoots, aliasesBySource),
+        }
+      : {}),
+    taskWorkspace: {
+      taskId,
+      runId: lease.run.runId,
+      workspaceRoot: cwd,
+      agentId: meta.agentId,
+      agentKind: meta.agentKind,
+    },
+  }
+  let confirmStop!: () => void
+  const executorStop = new Promise<void>((resolve) => {
+    confirmStop = resolve
+  })
+  return { lease, options: nextOptions, executorStop, confirmStop }
 }

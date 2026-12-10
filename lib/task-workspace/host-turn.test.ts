@@ -139,3 +139,68 @@ it("forwards explicit Git ref baseline, environmentKind, projectId, and worktree
     },
   })
 })
+
+it("supports abort() and reports executorStopUnproven when stop proof is not confirmed (A05, A11)", async () => {
+  jest.useFakeTimers()
+  try {
+    const call = jest
+      .fn()
+      .mockResolvedValueOnce({ bundleId: "bundle-stop" })
+      .mockResolvedValueOnce({
+        bundleTurnId: "turn-stop",
+        primaryAlias: "/alias-stop",
+        runs: [{ run: { taskId: "task", runId: "run-stop", executionRoot: "/actual" } }],
+      })
+      .mockResolvedValueOnce({ resources: [] })
+    const lease = await openHostTaskWorkspaceTurn(
+      {
+        runId: "run-stop",
+        chatSessionId: "chat-stop",
+        agentId: "agent",
+        workingDirectory: "/source",
+        executorStopRequired: true,
+      },
+      { call }
+    )
+    expect(call).toHaveBeenNthCalledWith(
+      2,
+      "task_workspace_bundle_turn_begin",
+      expect.objectContaining({ executorStopRequired: true })
+    )
+    const neverStops = new Promise<void>(() => {})
+    const settled = lease.settle("cancelled", neverStops)
+    await jest.advanceTimersByTimeAsync(2_500)
+    await settled
+    expect(call).toHaveBeenLastCalledWith("task_workspace_bundle_turn_settle", {
+      bundleTurnId: "turn-stop",
+      finalState: "cancelled",
+      executorStopUnproven: true,
+    })
+
+    // Also verify abort() releases an already-opened managed turn.
+    const abortCall = jest
+      .fn()
+      .mockResolvedValueOnce({ bundleId: "bundle-abort" })
+      .mockResolvedValueOnce({
+        bundleTurnId: "turn-abort",
+        primaryAlias: "/alias-abort",
+        runs: [{ run: { taskId: "task", runId: "run-abort", executionRoot: "/actual" } }],
+      })
+      .mockResolvedValueOnce({ resources: [] })
+    const abortLease = await openHostTaskWorkspaceTurn(
+      {
+        runId: "run-abort",
+        chatSessionId: "chat-abort",
+        agentId: "agent",
+        workingDirectory: "/source",
+      },
+      { call: abortCall }
+    )
+    await abortLease.abort()
+    expect(abortCall).toHaveBeenLastCalledWith("task_workspace_bundle_turn_abort", {
+      bundleTurnId: "turn-abort",
+    })
+  } finally {
+    jest.useRealTimers()
+  }
+})

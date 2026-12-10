@@ -263,9 +263,32 @@ export async function stopChatTurn(
     // turn still running, and a cancelled checkout would strand it.
     checkoutAbortRef.current.get(sessionId)?.abort()
     checkoutAbortRef.current.delete(sessionId)
+    // A15: dispatch the interrupt BEFORE transitioning chat status to `idle`,
+    // so `subscribeToSettleEdges` never starts workspace settlement before the
+    // interrupt has been sent. The UI still leaves streaming immediately while
+    // workspace settlement waits for `stopProof` (bounded by `stopDeadline`).
+    abortDispatched = true
+    const abort = Promise.resolve()
+      .then(() => abortRunningTurn(sessionId, hostStateAbortQueued))
+      .finally(interruptSettled)
+    const stopProof: Promise<boolean> = (
+      stopDeadline
+        ? Promise.race([
+            abort.then(
+              () => true,
+              () => false
+            ),
+            stopDeadline.then(() => false),
+          ])
+        : abort.then(
+            () => true,
+            () => false
+          )
+    ).catch(() => false)
+
     const endingRunId = chat.sessions[sessionId]?.runId
     if (typeof endingRunId === "number") {
-      markTaskWorkspaceTurnCancelled(sessionId, endingRunId)
+      markTaskWorkspaceTurnCancelled(sessionId, endingRunId, stopProof)
     }
     chat.setSessionStatus(sessionId, "idle", { turnOutcome: "interrupted" })
     chatTurnPerformance.finish(sessionId, "cancelled")
@@ -282,10 +305,6 @@ export async function stopChatTurn(
     ])
 
     try {
-      abortDispatched = true
-      const abort = Promise.resolve()
-        .then(() => abortRunningTurn(sessionId, hostStateAbortQueued))
-        .finally(interruptSettled)
       await (stopDeadline ? Promise.race([abort, stopDeadline]) : abort)
     } catch (err) {
       console.error("interrupt failed", err)

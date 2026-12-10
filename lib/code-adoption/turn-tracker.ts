@@ -34,10 +34,14 @@ import {
 } from "./persist"
 import type { CodeAdoptionFile, CodeAdoptionRun, CodeAdoptionTurnRow } from "./types"
 
-const cancelledTaskWorkspaceTurns = new Set<string>()
+const cancelledTaskWorkspaceTurns = new Map<string, Promise<boolean> | undefined>()
 
-export function markTaskWorkspaceTurnCancelled(sessionId: string, runId: number): void {
-  cancelledTaskWorkspaceTurns.add(`${sessionId}:${runId}`)
+export function markTaskWorkspaceTurnCancelled(
+  sessionId: string,
+  runId: number,
+  stopProof?: Promise<boolean>
+): void {
+  cancelledTaskWorkspaceTurns.set(`${sessionId}:${runId}`, stopProof)
 }
 
 /**
@@ -326,7 +330,9 @@ async function settleTurn(sessionId: string, runId: number, status: ChatStatus):
   // reconciliation can finish after the next user/assistant messages arrive.
   // An absent assistant is pinned too: it must never borrow the next turn's.
   const closingMessage = resolveClosingMessageId(sessionId).catch(() => undefined)
-  const cancelled = cancelledTaskWorkspaceTurns.delete(turnKey)
+  const cancelled = cancelledTaskWorkspaceTurns.has(turnKey)
+  const stopProof = cancelledTaskWorkspaceTurns.get(turnKey)
+  cancelledTaskWorkspaceTurns.delete(turnKey)
   const unowned = unownedTaskWorkspaceTurns.delete(turnKey)
   const runState = useTaskWorkspaceStore.getState()
   // Resource/history presentation is independent of renderer lease ownership.
@@ -348,13 +354,26 @@ async function settleTurn(sessionId: string, runId: number, status: ChatStatus):
       executionRoot: run.executionRoot,
       ...(run.origin ? { origin: run.origin } : {}),
     }))
+  // A15: wait for the interrupt stop proof before settling a cancelled local
+  // chat turn so file capture does not race ahead of the interrupt dispatch.
+  let executorStopUnproven: boolean | undefined
+  if (cancelled && stopProof) {
+    executorStopUnproven = !(await stopProof.catch(() => false))
+  }
   const resources = !active
     ? null
-    : await settleTaskWorkspaceTurn(
-        sessionId,
-        runId,
-        cancelled ? "cancelled" : status === "error" ? "failed" : "ready"
-      )
+    : executorStopUnproven === undefined
+      ? await settleTaskWorkspaceTurn(
+          sessionId,
+          runId,
+          cancelled ? "cancelled" : status === "error" ? "failed" : "ready"
+        )
+      : await settleTaskWorkspaceTurn(
+          sessionId,
+          runId,
+          cancelled ? "cancelled" : status === "error" ? "failed" : "ready",
+          executorStopUnproven
+        )
   const legacy = await endCodeAdoptionTurn(turnKey)
   const attempt = consumeCodeAdoptionTrackingAttempt(turnKey)
   if (!databaseScope) return

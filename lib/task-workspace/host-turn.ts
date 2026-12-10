@@ -1,5 +1,6 @@
 import { taskWorkspaceHostTransport } from "./origin"
 import { resolvePullRequestWorkspaceBase } from "./pull-request-base"
+import { EXECUTOR_STOP_WAIT_MS } from "./run-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import type {
@@ -10,6 +11,22 @@ import type {
   WorkspaceBundleTurnOutcome,
 } from "./types"
 
+async function waitForExecutorStopProof(executorStop: Promise<void>): Promise<boolean> {
+  const proof = executorStop.then(
+    () => true,
+    () => false
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stopped = await Promise.race([
+    proof,
+    new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), EXECUTOR_STOP_WAIT_MS)
+    }),
+  ])
+  if (timer !== undefined) clearTimeout(timer)
+  return stopped
+}
+
 /** Host-owned external runs have no renderer lease; the execution Host owns it. */
 export async function openHostTaskWorkspaceTurn(
   input: {
@@ -19,6 +36,8 @@ export async function openHostTaskWorkspaceTurn(
     workingDirectory: string
     agentKind?: string
     observeInPlace?: boolean
+    /** Require stop proof before marking a cancelled/timed-out run reversible (A11). */
+    executorStopRequired?: boolean
     /** Requested Git baseline for managed turns; defaults to `workingState`. */
     base?: SessionWorkspaceBaseSpec
     projectId?: string
@@ -61,10 +80,24 @@ export async function openHostTaskWorkspaceTurn(
           origin: { kind: "local" as const },
         },
       ],
-      settle(state: "ready" | "failed" | "cancelled") {
+      settle(state: "ready" | "failed" | "cancelled", executorStop?: Promise<void>) {
+        completion ??= executorStop
+          ? waitForExecutorStopProof(executorStop).then(() =>
+              target.call<ResourceChange[]>("task_workspace_settle", {
+                runId: run.runId,
+                finalState: state,
+              })
+            )
+          : target.call<ResourceChange[]>("task_workspace_settle", {
+              runId: run.runId,
+              finalState: state,
+            })
+        return completion
+      },
+      abort() {
         completion ??= target.call<ResourceChange[]>("task_workspace_settle", {
           runId: run.runId,
-          finalState: state,
+          finalState: "cancelled",
         })
         return completion
       },
@@ -88,6 +121,7 @@ export async function openHostTaskWorkspaceTurn(
   })
   const lease = await target.call<WorkspaceBundleTurnLease>("task_workspace_bundle_turn_begin", {
     bundleId: bundle.bundleId,
+    ...(input.executorStopRequired ? { executorStopRequired: true } : {}),
     request: {
       primaryLogicalRootId: "primary",
       run: {
@@ -118,13 +152,32 @@ export async function openHostTaskWorkspaceTurn(
       executionRoot: run.executionRoot,
       origin: { kind: "local" as const },
     })),
-    settle(state: "ready" | "failed" | "cancelled") {
+    settle(state: "ready" | "failed" | "cancelled", executorStop?: Promise<void>) {
+      completion ??= executorStop
+        ? waitForExecutorStopProof(executorStop)
+            .then((stopped) =>
+              target.call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
+                bundleTurnId: lease.bundleTurnId,
+                finalState: state,
+                executorStopUnproven: !stopped,
+              })
+            )
+            .then((outcome) => outcome.resources)
+        : target
+            .call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
+              bundleTurnId: lease.bundleTurnId,
+              finalState: state,
+              ...(input.executorStopRequired ? { executorStopUnproven: false } : {}),
+            })
+            .then((outcome) => outcome.resources)
+      return completion
+    },
+    abort() {
       completion ??= target
-        .call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
+        .call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_abort", {
           bundleTurnId: lease.bundleTurnId,
-          finalState: state,
         })
-        .then((outcome) => outcome.resources)
+        .then((outcome) => outcome?.resources ?? [])
       return completion
     },
   }

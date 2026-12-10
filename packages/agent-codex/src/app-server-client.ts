@@ -2064,10 +2064,20 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         approvalsReviewer: "user",
         approvalPolicy: this.approvalPolicyFor(session?.permissionMode),
       }
+      // A10: honor per-turn `options.workingDirectory` on reused sessions so
+      // `turn/start.cwd` matches the active worktree instead of a stale session cwd.
       const cwd =
+        (typeof options?.workingDirectory === "string" && options.workingDirectory.trim()
+          ? options.workingDirectory
+          : undefined) ||
         (typeof session?.metadata?.cwd === "string" ? session.metadata.cwd : undefined) ||
         this._config?.process?.cwd
-      if (cwd) params.cwd = cwd
+      if (cwd) {
+        params.cwd = cwd
+        if (session && options?.workingDirectory?.trim()) {
+          session.metadata = { ...session.metadata, cwd: options.workingDirectory }
+        }
+      }
       const model = session?.metadata?.selectedModel
       if (typeof model === "string") params.model = model
       // The composer's thinking level can name a tier this model doesn't publish

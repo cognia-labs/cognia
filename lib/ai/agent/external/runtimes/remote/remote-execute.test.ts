@@ -1180,7 +1180,11 @@ describe("the turn's images", () => {
       handlers?.onControlLost?.(new Error("socket dropped"))
       await jest.advanceTimersByTimeAsync(120_000)
       const outcome = await lostRun
-      expect(outcome).toMatchObject({ success: false, failureReason: "control_lost" })
+      expect(outcome).toMatchObject({
+        success: false,
+        failureReason: "control_lost",
+        workspaceUnavailable: "capture-failed",
+      })
       expect(pendingUnknown).toContainEqual({ chatSessionId: "chat-track", runId: "run-track-2" })
     } finally {
       jest.useRealTimers()

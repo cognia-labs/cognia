@@ -413,13 +413,11 @@ beforeEach(() => {
   executeProjectEnvironmentMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
   // The workspace the cases' bindings name (`project-1`, at /repo) exists: a
   // run bound to a workspace that is gone is refused (A10), its own case.
-  getAllProjectsMock
-    .mockReset()
-    .mockResolvedValue([
-      makeProject("project-1", {
-        roots: [{ id: "project-1-root", path: "/repo", isPrimary: true }],
-      }),
-    ])
+  getAllProjectsMock.mockReset().mockResolvedValue([
+    makeProject("project-1", {
+      roots: [{ id: "project-1-root", path: "/repo", isPrimary: true }],
+    }),
+  ])
   getSessionMock.mockReset()
   getSessionMock.mockResolvedValue(undefined)
   getSettingsMock.mockClear()
@@ -2707,8 +2705,33 @@ describe("executeExternalAgentTask", () => {
         base: { kind: "remoteDefault" },
       })
     )
-    expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("ready")
+    expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("ready", expect.any(Promise))
     expect(r.success).toBe(true)
+  })
+
+  it("forwards abort signal and never settles ready or reports success after cancel (A04)", async () => {
+    const controller = new AbortController()
+    executeOnExternalAgentMock.mockImplementationOnce(async (_prompt, opts) => {
+      expect((opts as { signal?: AbortSignal } | undefined)?.signal).toBe(controller.signal)
+      controller.abort()
+      return {
+        success: true,
+        sessionId: "s",
+        finalResponse: "late response",
+        duration: 1,
+        messages: [],
+        steps: [],
+        toolCalls: [],
+      }
+    })
+    const r = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
+      makeExecution(),
+      controller.signal
+    )
+    expect(r.success).toBe(false)
+    expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("cancelled", expect.any(Promise))
+    expect(settleTaskWorkspaceMock).not.toHaveBeenCalledWith("ready", expect.anything())
   })
   describe("on an always-on host (ADR-0224 A8)", () => {
     const globals = globalThis as Record<string, unknown>
@@ -2756,7 +2779,30 @@ describe("executeExternalAgentTask", () => {
         error: "Approve this project's environment first.",
       })
       expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
-      expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("failed")
+      expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("failed", expect.any(Promise))
+    })
+
+    it("aborts local lease instead of settling ready when placement resolves to remote (F04, A05)", async () => {
+      ensureHostAgentPlacementMock.mockResolvedValueOnce({
+        kind: "resolved",
+        outcome: { kind: "placed", target: { kind: "remote" } },
+      } as never)
+      executeOnExternalAgentMock.mockResolvedValueOnce({
+        success: true,
+        sessionId: "s",
+        finalResponse: "done",
+        duration: 1,
+        messages: [],
+        steps: [],
+        toolCalls: [],
+      })
+      const r = await executeExternalAgentTask(
+        makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(r.success).toBe(true)
+      expect(settleTaskWorkspaceMock).not.toHaveBeenCalledWith("ready", expect.anything())
     })
   })
 

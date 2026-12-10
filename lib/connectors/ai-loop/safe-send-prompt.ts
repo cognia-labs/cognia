@@ -252,7 +252,8 @@ async function openConnectorWorkspaceTurn(
   const taskId = connectorBoundaryId("task:connector:", ownerSessionId)
   const runId = connectorBoundaryId("run:connector:", `${ownerSessionId}:${turnId}`)
   const primaryRoot = roots[0]
-  const run: BeginTaskWorkspaceTurn = {
+  const run: BeginTaskWorkspaceTurn & { executorStopRequired?: boolean } = {
+    executorStopRequired: true,
     taskId,
     sessionId: ownerSessionId,
     runId,
@@ -378,6 +379,10 @@ export async function safeSendPrompt(
     : undefined
   if (books && turnOptions) claimTurnUsage(sessionId, turnOptions.turnId)
   const usageTracker = trackCaptureUsage()
+  let confirmExecutorStop!: () => void
+  const executorStop = new Promise<void>((resolve) => {
+    confirmExecutorStop = resolve
+  })
   let result: RunAndCaptureResult | undefined
   try {
     result = await runAndCaptureAssistantReply(sessionId, prompt, turnOptions, {
@@ -403,6 +408,7 @@ export async function safeSendPrompt(
         label: `${opts.adapterId} · ${opts.conversationKey}`,
       },
     })
+    confirmExecutorStop()
     const grounding = groundSendOptionsAnswer(result.text, sendOptions, "external_send")
     if (grounding?.blocked) {
       await appendAudit({
@@ -419,9 +425,11 @@ export async function safeSendPrompt(
       })
       throw new GroundingGateBlocked(opts.adapterId, opts.conversationKey, grounding.supportRatio)
     }
-    if (workspaceTurn) await workspaceTurn.lease.settle("ready")
+    if (workspaceTurn) await workspaceTurn.lease.settle("ready", executorStop)
   } catch (error) {
-    if (workspaceTurn) await workspaceTurn.lease.abort().catch(() => undefined)
+    // A11: on timeout/abort where the executor never emitted a terminal stop,
+    // settle with `executorStop` so the Host marks unproven stops read-only.
+    if (workspaceTurn) await workspaceTurn.lease.abort(executorStop).catch(() => undefined)
     throw error
   } finally {
     // Also for a turn that failed, timed out or was blocked: its calls were billed.

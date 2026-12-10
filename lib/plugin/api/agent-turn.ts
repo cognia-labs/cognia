@@ -622,52 +622,88 @@ export async function runPluginAgentTurn(
         }
         const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
         await enforceRunAuthorityOnSendOptions(entry.id, sendOptions)
-        result = await runner.runAndCaptureAssistantReply(sessionId, prompt, sendOptions, {
-          currentMessageId: userMessageId,
-          onSdkEvent: (event) => {
-            try {
-              transcript = applySdkEvent(transcript, event).messages
-            } catch (error) {
-              projectionError = error
-            }
-          },
-          onExternalEvent: (event) => {
-            try {
-              externalParts = applyExternalAgentEventToParts(externalParts, event, { sessionId })
-            } catch (error) {
-              projectionError = error
-            }
-          },
+        // F05: capture file changes for writable builtin Plugin/Bot turns
+        // (no-op if caller already opened a lease or no workspace Host exists).
+        const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
+        const workspaceTurn = await openSendOptionsWorkspaceTurn(sendOptions, {
+          sessionId,
+          turnId: sendOptions.turnId,
+          executionRunId: entry.id,
+          surface: "plugin",
+          agentId: character.id,
+          agentKind: "plugin-turn",
           ...(request.signal ? { signal: request.signal } : {}),
-          ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
-          onPermissionRequest: permissions.onPermissionRequest,
-          onSdkSessionId: saveResumeId,
-          beforeSend: async () => {
-            if (getDb() !== turnDb)
-              throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
-            // Capture invokes this inside the transcript-runtime lock through
-            // engine dispatch. Never adopt a post-clear generation for an old
-            // in-memory prompt, including after retries or async middleware.
-            await turnDb.transaction("r", turnDb.sessions, turnDb.messages, async () => {
-              const sendingSession = await turnDb.sessions.get(sessionId)
-              if (!sendingSession || !(await userRowIntact()))
-                throw cancelForChangedUserRow("before send")
-              consumedGeneration = sendingSession.engineSession?.generation
-              consumedInvalidation = sendingSession.engineSession?.invalidated
-              engineDispatched = true
-            })
-          },
-          pauseTimeoutWhileAwaitingPermission: true,
-          outboundPolicy: {
-            unattended: true,
-            executionRunId: entry.id,
-            ...(options.outboundOrigin ? { origin: options.outboundOrigin } : {}),
-            ...(options.outboundPolicyGrants?.length
-              ? { policyGrants: options.outboundPolicyGrants }
-              : {}),
-          },
-          ...(usageTracker ? { onEvent: usageTracker.observe } : {}),
         })
+        const effectiveSendOptions = workspaceTurn?.options ?? sendOptions
+        try {
+          result = await runner.runAndCaptureAssistantReply(
+            sessionId,
+            prompt,
+            effectiveSendOptions,
+            {
+              currentMessageId: userMessageId,
+              onSdkEvent: (event) => {
+                if (event.type === "result") workspaceTurn?.confirmStop()
+                try {
+                  transcript = applySdkEvent(transcript, event).messages
+                } catch (error) {
+                  projectionError = error
+                }
+              },
+              onExternalEvent: (event) => {
+                if (event.type === "session_end") workspaceTurn?.confirmStop()
+                try {
+                  externalParts = applyExternalAgentEventToParts(externalParts, event, {
+                    sessionId,
+                  })
+                } catch (error) {
+                  projectionError = error
+                }
+              },
+              ...(request.signal ? { signal: request.signal } : {}),
+              ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+              onPermissionRequest: permissions.onPermissionRequest,
+              onSdkSessionId: saveResumeId,
+              beforeSend: async () => {
+                if (getDb() !== turnDb)
+                  throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
+                // Capture invokes this inside the transcript-runtime lock through
+                // engine dispatch. Never adopt a post-clear generation for an old
+                // in-memory prompt, including after retries or async middleware.
+                await turnDb.transaction("r", turnDb.sessions, turnDb.messages, async () => {
+                  const sendingSession = await turnDb.sessions.get(sessionId)
+                  if (!sendingSession || !(await userRowIntact()))
+                    throw cancelForChangedUserRow("before send")
+                  consumedGeneration = sendingSession.engineSession?.generation
+                  consumedInvalidation = sendingSession.engineSession?.invalidated
+                  engineDispatched = true
+                })
+              },
+              pauseTimeoutWhileAwaitingPermission: true,
+              outboundPolicy: {
+                unattended: true,
+                executionRunId: entry.id,
+                ...(options.outboundOrigin ? { origin: options.outboundOrigin } : {}),
+                ...(options.outboundPolicyGrants?.length
+                  ? { policyGrants: options.outboundPolicyGrants }
+                  : {}),
+              },
+              ...(usageTracker ? { onEvent: usageTracker.observe } : {}),
+            }
+          )
+          workspaceTurn?.confirmStop()
+          if (workspaceTurn) {
+            await workspaceTurn.lease.settle("ready", workspaceTurn.executorStop)
+          }
+        } catch (turnError) {
+          if (workspaceTurn) {
+            if (!engineDispatched) workspaceTurn.confirmStop()
+            await workspaceTurn.lease
+              .settle(request.signal?.aborted ? "cancelled" : "failed", workspaceTurn.executorStop)
+              .catch(() => undefined)
+          }
+          throw turnError
+        }
         if (projectionError) throw projectionError
         await resumeWrites
         // Rebuild the engine from the stored transcript next turn when its own

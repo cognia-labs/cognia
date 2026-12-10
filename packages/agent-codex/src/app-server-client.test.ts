@@ -6236,3 +6236,31 @@ it("discovers archived pages after reconnect and restores without automatically 
     await adapter.disconnect()
   }
 })
+
+it("sends the new per-turn workingDirectory in turn/start.cwd on a reused session (A10)", async () => {
+  responders["thread/start"] = () => ({ thread: { id: "thr_cwd" } })
+  responders["turn/start"] = ({ params }) => {
+    setTimeout(() => {
+      feed("turn/completed", {
+        threadId: (params as { threadId: string }).threadId,
+        turn: { id: "turn_1", status: "completed" },
+      })
+    }, 0)
+    return { turn: { id: "turn_1" } }
+  }
+  const adapter = await connectedAdapter()
+  try {
+    const session = await adapter.createSession({ cwd: "/worktree-old" })
+    const result = await adapter.execute(session.id, userMessage("edit"), {
+      workingDirectory: "/worktree-new",
+    })
+    expect(result.success).toBe(true)
+    const turnStart = lastWritten((m) => m.method === "turn/start")
+    expect(turnStart?.params).toMatchObject({
+      threadId: "thr_cwd",
+      cwd: "/worktree-new",
+    })
+  } finally {
+    await adapter.disconnect()
+  }
+})

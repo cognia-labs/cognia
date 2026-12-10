@@ -170,6 +170,12 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     if (state.turn) throw new Error("Continue session already has a turn in flight")
     validateOptions(options)
     const record = state.record
+    // A10: honor per-turn `options.workingDirectory` on reused sessions for
+    // both file containment checks and the spawned CLI process cwd.
+    const effectiveCwd = options.workingDirectory?.trim() || record.cwd
+    if (options.workingDirectory?.trim()) {
+      record.cwd = options.workingDirectory
+    }
     const permissionMode = mode(options.permissionMode ?? record.session.permissionMode)
     if (this._config.requireApprovalFor?.length || this._config.autoApprovePatterns?.length)
       throw new Error("Continue headless mode cannot enforce per-tool approval rules")
@@ -180,19 +186,20 @@ export class ContinueAdapter extends BaseProtocolAdapter {
         const absolute =
           part.path.startsWith("/") || /^[A-Za-z]:/.test(part.path)
             ? part.path
-            : `${record.cwd}/${part.path}`
-        if (!this.deps.fileHost.isWithinRoot(absolute, record.cwd))
+            : `${effectiveCwd}/${part.path}`
+        if (!this.deps.fileHost.isWithinRoot(absolute, effectiveCwd))
           throw new Error("Continue file is outside its workspace")
-        const content = part.content ?? (await this.deps.fileHost.readText(absolute, [record.cwd]))
+        const content =
+          part.content ?? (await this.deps.fileHost.readText(absolute, [effectiveCwd]))
         parts.push(`File context (${part.path}):\n${content}`)
       } else throw new Error(`Continue headless adapter does not support ${part.type} content`)
     }
     for (const file of options.files ?? []) {
-      const absolute = file.path.startsWith("/") ? file.path : `${record.cwd}/${file.path}`
-      if (!this.deps.fileHost.isWithinRoot(absolute, record.cwd))
+      const absolute = file.path.startsWith("/") ? file.path : `${effectiveCwd}/${file.path}`
+      if (!this.deps.fileHost.isWithinRoot(absolute, effectiveCwd))
         throw new Error("Continue file is outside its workspace")
       parts.push(
-        `File context (${file.path}):\n${file.content ?? (await this.deps.fileHost.readText(absolute, [record.cwd]))}`
+        `File context (${file.path}):\n${file.content ?? (await this.deps.fileHost.readText(absolute, [effectiveCwd]))}`
       )
     }
     if (options.context?.files?.length)
@@ -290,7 +297,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
           prompt,
         ],
         env: launchEnv,
-        cwd: record.cwd,
+        cwd: effectiveCwd,
         framing: "raw",
         sandboxPolicy: this._config.sandboxPolicy,
       })

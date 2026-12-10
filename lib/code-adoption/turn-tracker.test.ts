@@ -524,6 +524,25 @@ describe("startCodeAdoptionTracker", () => {
     expect(mockSettleTaskWorkspace).toHaveBeenCalledWith("s1", 7, "ready")
   })
 
+  it("waits for stopProof before settling a cancelled turn and marks unproven stop (A15)", async () => {
+    mockEnd.mockResolvedValue(null)
+    const { fn } = wire()
+    let resolveStop!: (stopped: boolean) => void
+    const stopProof = new Promise<boolean>((resolve) => {
+      resolveStop = resolve
+    })
+    markTaskWorkspaceTurnCancelled("s1", 11, stopProof)
+    fn(
+      { sessions: { s1: { status: "idle", runId: 11 } } },
+      { sessions: { s1: { status: "streaming", runId: 11 } } }
+    )
+    await flush()
+    expect(mockSettleTaskWorkspace).not.toHaveBeenCalled()
+    resolveStop(false)
+    await flush()
+    expect(mockSettleTaskWorkspace).toHaveBeenCalledWith("s1", 11, "cancelled", true)
+  })
+
   // The only subscriber to this edge, so a throw here is the last chance
   // anything hears that a turn did not close out.
   it("reports a settle that throws instead of swallowing it", async () => {
