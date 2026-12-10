@@ -36,6 +36,8 @@ import { exists, readTextFile, writeTextFile } from "@/lib/file/file-operations"
 import { piConfigTemplateFor } from "@/lib/pi-packages/config-templates"
 import { piPackageShortName } from "./pi-context-budget"
 
+configureMonacoLoader()
+
 export interface PiPackageConfigEditorProps {
   /** The package spec whose config is being edited, or null when closed. */
   spec: string | null
@@ -75,10 +77,6 @@ export function PiPackageConfigEditor({
   // file until then. Keying on `path` means switching packages discards the
   // previous edit buffer instead of leaking it into another file.
   const value = loading ? "" : (edited ?? loaded.text)
-
-  useEffect(() => {
-    configureMonacoLoader()
-  }, [])
 
   useEffect(() => {
     if (!spec || !path) return

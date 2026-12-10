@@ -1911,6 +1911,38 @@ describe("createPluginContext", () => {
         })
       })
     })
+
+    describe("openExternalUrl", () => {
+      it("opens https and manifest-declared schemes while rejecting undeclared or dangerous schemes", async () => {
+        const openSpy = jest.spyOn(window, "open").mockImplementation(() => null)
+        try {
+          const plugin = createMockPlugin({
+            manifest: {
+              ...createMockPlugin().manifest,
+              allowedExternalSchemes: ["feishu"],
+            },
+          })
+          const context = createPluginContext(plugin, mockManager)
+          await expect(context.ui.openExternalUrl("https://vc.feishu.cn/j/123")).resolves.toBe(true)
+          expect(openSpy).toHaveBeenCalledWith(
+            "https://vc.feishu.cn/j/123",
+            "_blank",
+            "noopener,noreferrer"
+          )
+          await expect(
+            context.ui.openExternalUrl("feishu://applink.feishu.cn/client/vc/join")
+          ).resolves.toBe(true)
+          await expect(context.ui.openExternalUrl("zoommtg://zoom.us/join")).rejects.toThrow(
+            /not allowed/i
+          )
+          await expect(context.ui.openExternalUrl("javascript:alert(1)")).rejects.toThrow(
+            /not allowed/i
+          )
+        } finally {
+          openSpy.mockRestore()
+        }
+      })
+    })
   })
 
   describe("a2ui", () => {
@@ -3190,6 +3222,37 @@ describe("agent imperative API", () => {
         expect.objectContaining({ reason: expect.stringContaining("own_tool") })
       )
       expect(result).toEqual({ ok: true, toolName: "own_tool" })
+    })
+
+    it("rejects agent.cancelAgent without agent:control", () => {
+      initializePluginPermissions(PLUGIN_ID, [])
+      const ctx = createPluginContext(createMockPlugin(), mockManager)
+      expect(() => ctx.agent.cancelAgent("run-1")).toThrow(/agent:control/)
+    })
+
+    it("rejects agent.invokeDependencyTool when target version violates declared semver range", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["agent:control"])
+      const original = createMockPlugin()
+      jest.mocked(mockManager.getPlugin).mockImplementation((id: string) => {
+        if (id === PLUGIN_ID) {
+          return {
+            ...original,
+            manifest: { ...original.manifest, dependencies: { dependency: "^2.0.0" } },
+          }
+        }
+        return {
+          ...original,
+          manifest: { ...original.manifest, id: "dependency", version: "1.5.0" },
+        }
+      })
+      try {
+        const ctx = createPluginContext(createMockPlugin(), mockManager)
+        await expect(ctx.agent.invokeDependencyTool("dependency", "dep_tool", {})).rejects.toThrow(
+          /does not satisfy declared range/
+        )
+      } finally {
+        jest.mocked(mockManager.getPlugin).mockReturnValue(original)
+      }
     })
 
     it("forwards the caller's session and message ids to the plugin's own tool", async () => {
@@ -4534,6 +4597,7 @@ describe("python host-call parity (ADR-0145)", () => {
         "hooks",
         "i18n",
         "integrations",
+        "libraries",
         "logger",
         "nodeRuntime",
         "notifications",
@@ -4541,6 +4605,7 @@ describe("python host-call parity (ADR-0145)", () => {
         // Center slots and resolves the user's edit of it, as plain data.
         "prompts",
         "secrets",
+        "services",
         "storage",
         "templates",
         // The user's schedule is request/response end to end, and its writes
@@ -4937,5 +5002,29 @@ describe("F2 retained plugin instance exposure", () => {
       mockEgressTaint.mockImplementation(async () => ({ verified: true, marks: [] }))
       await fixture.dispose()
     }
+  })
+
+  it("denies ctx.services.call/tryCall/callStream when the plugin lacks ipc:call permission", async () => {
+    const id = "svc-no-ipc-call"
+    const manifest: PluginManifest = {
+      ...mockManifest,
+      id,
+      permissions: [],
+      requiresServices: { "demo.svc": "^1.0.0" },
+    }
+    getPermissionGuard().registerPlugin(id, [])
+    // 1. Governed full context rejects without ipc:call permission.
+    const ctx = createFullPluginContext(createMockPlugin({ manifest }), mockManager)
+    expect(() => ctx.services.call("demo.svc", "ping")).toThrow(/permission|ipc:call/)
+    expect(() => ctx.services.tryCall("demo.svc", "ping")).toThrow(/permission|ipc:call/)
+    expect(() => ctx.services.callStream("demo.svc", "watch")).toThrow(/permission|ipc:call/)
+
+    // 2. Direct PluginManager.createPluginServicesAPI also enforces ipc:call (defense-in-depth).
+    const { PluginManager } = await import("./manager")
+    const mgr = new PluginManager({ pluginDirectory: "/tmp/test-plugins" })
+    const svc = mgr.createPluginServicesAPI(id)
+    await expect(svc.call("demo.svc", "ping")).rejects.toThrow(/ipc:call/)
+    await expect(svc.tryCall("demo.svc", "ping")).rejects.toThrow(/ipc:call/)
+    expect(() => svc.callStream("demo.svc", "watch")).toThrow(/ipc:call/)
   })
 })

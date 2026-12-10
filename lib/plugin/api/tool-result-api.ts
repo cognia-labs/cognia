@@ -17,6 +17,7 @@ import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-iden
  */
 
 import { createPluginSystemLogger } from "../core/logger"
+import { pluginHasApiPermission } from "./permission-api"
 import {
   clearToolResultRenderersForPlugin,
   registerToolResultRenderer,
@@ -29,6 +30,11 @@ export function createToolResultAPI(pluginId: string): PluginToolResultAPI {
   const logger = createPluginSystemLogger(pluginId)
   return {
     registerToolResultRenderer: (toolName, component) => {
+      if (!pluginHasApiPermission(pluginId, "extension:ui")) {
+        throw new Error(
+          'toolResult.registerToolResultRenderer requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
       const key = typeof toolName === "string" ? toolResultRendererKey(toolName.trim()) : ""
       if (!key) {
         logger.warn(`[toolResult] refusing to register a renderer for an empty tool name`)

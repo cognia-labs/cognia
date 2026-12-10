@@ -19,6 +19,7 @@ import type { PluginIntentPauseLease } from "@/lib/plugin/core/lifecycle-coordin
 import type { PluginManager } from "@/lib/plugin/core/manager"
 import { listPlugins, getPlugin, setPluginConfig } from "@/lib/db/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime"
+import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import { ConflictDetector, createPluginRegistration } from "@/lib/plugin/package/conflict-detector"
 import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
@@ -41,6 +42,12 @@ export interface PreInstallDependencyConflict {
   available: string
 }
 
+export interface PreInstallMissingService {
+  serviceId: string
+  required: string
+  availableVersion?: string
+}
+
 export interface PreInstallDependencyPayload {
   /** The install target. */
   pluginId: string
@@ -48,6 +55,8 @@ export interface PreInstallDependencyPayload {
   missing: string[]
   /** Required dependencies installed at an incompatible version. */
   conflicts: PreInstallDependencyConflict[]
+  /** Required services not satisfied by any installed plugin or host service provider. */
+  missingServices?: PreInstallMissingService[]
   actions?: Array<{
     pluginId: string
     required: string
@@ -375,7 +384,41 @@ export async function resolveDependencyIssues(
       conflicts.push({ pluginId: depId, required: constraint, available: installed.version })
     }
   }
-  return { pluginId, missing, conflicts }
+  const requiredServices = manifest.requiresServices ?? {}
+  const missingServices: PreInstallMissingService[] = []
+  if (Object.keys(requiredServices).length > 0) {
+    const installedRows = await listPlugins().catch(() => [])
+    for (const [serviceId, constraint] of Object.entries(requiredServices)) {
+      const liveProvider = pluginServiceRegistry.getProvider(serviceId, "global", constraint)
+      if (liveProvider) continue
+      let matchedInstalled = false
+      let mismatchedVersion: string | undefined
+      for (const row of installedRows) {
+        const provided = (row.manifest as unknown as PluginManifest | undefined)?.providesServices
+        const version =
+          provided && Object.hasOwn(provided, serviceId) ? provided[serviceId] : undefined
+        if (!version) continue
+        if (satisfiesConstraint(version, constraint)) {
+          matchedInstalled = true
+          break
+        }
+        mismatchedVersion = version
+      }
+      if (!matchedInstalled) {
+        missingServices.push({
+          serviceId,
+          required: constraint,
+          ...(mismatchedVersion ? { availableVersion: mismatchedVersion } : {}),
+        })
+      }
+    }
+  }
+  return {
+    pluginId,
+    missing,
+    conflicts,
+    ...(missingServices.length > 0 ? { missingServices } : {}),
+  }
 }
 
 /** Default installed-plugin probe — reads the Dexie plugin row. */

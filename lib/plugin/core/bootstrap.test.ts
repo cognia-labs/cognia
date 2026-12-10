@@ -1,5 +1,6 @@
 // `describe` / `it` / `expect` are global in Jest (see `@types/jest`); we
 // don't import from `@jest/globals` because that package isn't bundled.
+import { APP_VERSION } from "@/lib/app-version"
 import { resolvePluginRuntimeBootstrap } from "./bootstrap"
 
 describe("resolvePluginRuntimeBootstrap", () => {
@@ -12,13 +13,14 @@ describe("resolvePluginRuntimeBootstrap", () => {
     ).toEqual({
       shouldInitialize: true,
       config: {
+        hostVersion: APP_VERSION,
         runtimeProfile: "browser",
         pluginDirectory: "",
         enablePython: false,
         lifecycleFeatures: {
           ledgerV2: true,
           runtimeServices: true,
-          scopedRealms: false,
+          scopedRealms: true,
         },
       },
     })
@@ -34,13 +36,14 @@ describe("resolvePluginRuntimeBootstrap", () => {
     ).toEqual({
       shouldInitialize: true,
       config: {
+        hostVersion: APP_VERSION,
         runtimeProfile: "mobile",
         pluginDirectory: "",
         enablePython: false,
         lifecycleFeatures: {
           ledgerV2: true,
           runtimeServices: true,
-          scopedRealms: false,
+          scopedRealms: true,
         },
       },
     })
@@ -56,13 +59,14 @@ describe("resolvePluginRuntimeBootstrap", () => {
     ).toEqual({
       shouldInitialize: true,
       config: {
+        hostVersion: APP_VERSION,
         runtimeProfile: "tauri",
         pluginDirectory: "/plugins",
         enablePython: true,
         lifecycleFeatures: {
           ledgerV2: true,
           runtimeServices: true,
-          scopedRealms: false,
+          scopedRealms: true,
         },
       },
     })

@@ -60,6 +60,17 @@ export function PluginStatusPill({
       </Badge>
     )
   }
+  if (lifecycle?.actual === "waiting" && lifecycle.intent !== "disabled") {
+    return (
+      <Badge
+        variant="outline"
+        className={cn("border-amber-500/50 text-xs text-amber-700 dark:text-amber-400", className)}
+        data-status="waiting"
+      >
+        {t("waiting")}
+      </Badge>
+    )
+  }
   if (status === "suspended") {
     return (
       <Badge variant="outline" className={cn("text-xs", className)}>

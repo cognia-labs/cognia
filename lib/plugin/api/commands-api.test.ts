@@ -22,6 +22,7 @@ jest.mock("@/lib/plugin/api/workspace-root", () => ({
   getActiveWorkspaceRoot: () => activeRoot(),
 }))
 
+import { initializePluginPermissions, clearAllPluginApiPermissions } from "./permission-api"
 import {
   pluginExecutionContext,
   withPluginExecutionContext,
@@ -308,4 +309,38 @@ it("retains the Host-bound run when a plugin command omits or forges invocation 
     ).resolves.toEqual({ message: "bound" })
   })
   expect(pluginExecutionContext(PLUGIN)).toBeUndefined()
+})
+
+describe("ctx.commands.executeCommand (G03)", () => {
+  afterEach(() => {
+    clearAllPluginApiPermissions()
+  })
+
+  it("executes another plugin's registered slash command when holding commands:read and ipc:call", async () => {
+    initializePluginPermissions("provider", ["commands:write", "commands:read"])
+    initializePluginPermissions("caller", ["commands:read", "ipc:call"])
+    getPermissionGuard().registerPlugin("provider", ["commands:write", "commands:read"])
+    getPermissionGuard().registerPlugin("caller", ["commands:read", "ipc:call"])
+
+    const providerApi = createCommandsAPI("provider", { track: (fn) => fn })
+    const callerApi = createCommandsAPI("caller", { track: (fn) => fn })
+
+    const off = providerApi.registerSlashCommand({
+      id: "greet",
+      handler: (args) => ({ message: `hello:${args}` }),
+    })
+    try {
+      const res = await callerApi.executeCommand("provider.greet", "world")
+      expect(res).toEqual({ message: "hello:world" })
+    } finally {
+      off()
+    }
+  })
+
+  it("refuses executeCommand without ipc:call", async () => {
+    initializePluginPermissions("caller-no-ipc", ["commands:read"])
+    getPermissionGuard().registerPlugin("caller-no-ipc", ["commands:read"])
+    const callerApi = createCommandsAPI("caller-no-ipc", { track: (fn) => fn })
+    await expect(callerApi.executeCommand("provider.greet")).rejects.toThrow(/ipc:call/)
+  })
 })

@@ -1913,6 +1913,205 @@ async fn handle_network(
 /// permission, which is dangerous → user-consented at the renderer guard. The
 /// command runs with a CLEARED environment (only `PATH` + any plugin-supplied
 /// `env` survive) so plugin code can't read host secrets like API keys.
+
+const MAX_EXTERNAL_URL_LENGTH: usize = 4096;
+
+const FORBIDDEN_EXTERNAL_URL_SCHEMES: &[&str] = &[
+    "http",
+    "file",
+    "filesystem",
+    "javascript",
+    "jscript",
+    "livescript",
+    "ecmascript",
+    "data",
+    "blob",
+    "vbscript",
+    "about",
+    "view-source",
+    "chrome",
+    "chrome-extension",
+    "moz-extension",
+    "edge",
+    "devtools",
+    "tauri",
+    "ipc",
+    "asset",
+    "cognia",
+    "shell",
+    "cmd",
+    "applescript",
+    "ms-msdt",
+    "ms-appinstaller",
+    "ms-officecmd",
+    "ms-word",
+    "ms-excel",
+    "ms-powerpoint",
+    "ms-visio",
+    "ms-access",
+    "ms-project",
+    "ms-publisher",
+    "ms-settings",
+    "ms-windows-store",
+    "ms-cxh",
+    "search-ms",
+    "mhtml",
+    "its",
+    "mk",
+    "res",
+    "hcp",
+    "smb",
+    "ssh",
+    "telnet",
+    "ftp",
+    "sftp",
+    "ldap",
+    "ldaps",
+    "afp",
+    "nfs",
+    "dav",
+    "davs",
+    "webdav",
+    "rdp",
+    "vnc",
+    "jnlp",
+    "jar",
+    "ws",
+    "wss",
+];
+
+fn is_valid_external_scheme_name(scheme: &str) -> bool {
+    let bytes = scheme.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 || !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-'))
+}
+
+fn validate_plugin_external_url(
+    raw_url: &str,
+    declared_schemes: &[String],
+) -> std::result::Result<url::Url, PluginApiError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_EXTERNAL_URL_LENGTH {
+        return Err(PluginApiError::invalid(format!(
+            "External URL must be non-empty and at most {MAX_EXTERNAL_URL_LENGTH} characters"
+        )));
+    }
+    if trimmed
+        .chars()
+        .any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f)
+    {
+        return Err(PluginApiError::invalid(
+            "External URL must not contain control characters",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| PluginApiError::invalid("External URL is malformed"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(PluginApiError::invalid(
+            "External URL must not contain embedded credentials",
+        ));
+    }
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if FORBIDDEN_EXTERNAL_URL_SCHEMES.contains(&scheme.as_str()) {
+        return Err(PluginApiError::permission_denied(format!(
+            "External URL scheme '{scheme}:' is not allowed"
+        )));
+    }
+    let scheme_allowed = scheme == "https"
+        || declared_schemes.iter().any(|raw| {
+            let trimmed_raw = raw.trim();
+            let normalized = trimmed_raw.strip_suffix(':').unwrap_or(trimmed_raw).to_ascii_lowercase();
+            is_valid_external_scheme_name(&normalized)
+                && !FORBIDDEN_EXTERNAL_URL_SCHEMES.contains(&normalized.as_str())
+                && normalized == scheme
+        });
+    if !scheme_allowed {
+        return Err(PluginApiError::permission_denied(format!(
+            "External URL scheme '{scheme}:' is not declared in manifest.allowedExternalSchemes"
+        )));
+    }
+    if scheme == "https" && parsed.host_str().is_none_or(|h| h.is_empty()) {
+        return Err(PluginApiError::invalid(
+            "HTTPS external URL requires a hostname",
+        ));
+    }
+    Ok(parsed)
+}
+
+async fn handle_ui(
+    app: Option<&AppHandle>,
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    op: &str,
+    payload: &Value,
+) -> std::result::Result<Value, PluginApiError> {
+    #[cfg(feature = "tauri-host")]
+    use tauri::Manager;
+    #[cfg(feature = "tauri-host")]
+    use tauri_plugin_opener::OpenerExt;
+    match op {
+        "openExternalUrl" => {
+            let raw_url = payload_str(payload, "url")?;
+            let remote_declared = app.and_then(|_| {
+                payload
+                    .get("remoteHostAllowedSchemes")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+            });
+            let declared = if let Some(remote_schemes) = remote_declared {
+                remote_schemes
+            } else {
+                // Disabled, uninstalled, or errored local plugins must never open external URLs (F2-4).
+                if let Some(status) = state
+                    .plugins
+                    .read()
+                    .get(plugin_id)
+                    .map(|record| record.snapshot.status.clone())
+                {
+                    if matches!(status.as_str(), "disabled" | "uninstalled" | "error") {
+                        return Err(PluginApiError::permission_denied(format!(
+                            "plugin '{plugin_id}' is not active (status: {status})"
+                        )));
+                    }
+                }
+                #[allow(unused_mut)]
+                let mut extra_roots: Vec<PathBuf> = Vec::new();
+                #[cfg(feature = "tauri-host")]
+                if let Some(app_handle) = app {
+                    if let Ok(app_data) = app_handle.path().app_data_dir() {
+                        extra_roots.push(app_data.join("cognia").join("plugins"));
+                    }
+                }
+                state.allowed_external_schemes_with_extra_dirs(plugin_id, &extra_roots)
+            };
+            let parsed = validate_plugin_external_url(&raw_url, &declared)?;
+            let app = app.ok_or_else(|| PluginApiError::not_supported("ui:openExternalUrl"))?;
+            #[cfg(not(feature = "tauri-host"))]
+            {
+                let _ = parsed;
+                match *app {}
+            }
+            #[cfg(feature = "tauri-host")]
+            {
+                app.opener()
+                    .open_url(parsed.as_str(), None::<&str>)
+                    .map_err(|e| PluginApiError::internal(format!("ui:openExternalUrl: {e}")))?;
+                Ok(json!({ "opened": true }))
+            }
+        }
+        _ => Err(PluginApiError::not_supported(&format!("ui:{op}"))),
+    }
+}
+
 async fn handle_shell(
     app: Option<&AppHandle>,
     state: &PluginRuntimeState,
@@ -2241,6 +2440,7 @@ async fn dispatch(
                 .await
                 .map_err(|error| PluginApiError::internal(format!("db worker panicked: {error}")))?
         }
+        "ui" => handle_ui(app, state, plugin_id, op, payload).await,
         "shell" => handle_shell(app, state, plugin_id, op, payload).await,
         // `process:*` (spawn/kill of long-lived children) has no host backend;
         // `shell:execute` covers one-shot command execution.
@@ -2274,7 +2474,13 @@ async fn plugin_api_invoke_for_host(
         ));
     }
 
-    if !state.plugins.read().contains_key(&plugin_id) {
+    let remote_host_desktop_open = app.is_some()
+        && api == "ui:openExternalUrl"
+        && payload
+            .get("remoteHostAllowedSchemes")
+            .and_then(Value::as_array)
+            .is_some();
+    if !remote_host_desktop_open && !state.plugins.read().contains_key(&plugin_id) {
         return Ok(err_response(
             &request_id,
             &sdk_version,
@@ -2625,6 +2831,7 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("shell:execute", true, true, &["shell:execute"]),
         cap("shell:open", true, true, &["shell:execute"]),
         cap("shell:showInFolder", true, true, &["shell:execute"]),
+        cap("ui:openExternalUrl", true, false, &[]),
     ]
 }
 
@@ -2634,6 +2841,7 @@ pub fn plugin_get_capabilities_for_host(has_desktop_ui: bool) -> Vec<PluginApiCa
         for capability in &mut capabilities {
             if capability.api.starts_with("clipboard:")
                 || capability.api.starts_with("window:")
+                || capability.api.starts_with("ui:")
                 || matches!(capability.api.as_str(), "shell:open" | "shell:showInFolder")
             {
                 capability.supported = false;
@@ -4934,4 +5142,166 @@ mod tests {
         let stdout = out["stdout"].as_str().unwrap();
         assert!(stdout.len() >= 140_000, "got {} bytes", stdout.len());
     }
+
+    #[test]
+    fn validate_plugin_external_url_allows_https_and_declared_schemes_and_blocks_dangerous() {
+        assert!(validate_plugin_external_url("https://vc.feishu.cn/j/123456", &[]).is_ok());
+        assert!(
+            validate_plugin_external_url(
+                "feishu://applink.feishu.cn/client/vc/join",
+                &["feishu".to_string()]
+            )
+            .is_ok()
+        );
+        // Undeclared custom scheme fails closed.
+        assert!(
+            validate_plugin_external_url("feishu://applink.feishu.cn/client/vc/join", &[]).is_err()
+        );
+        // Forbidden schemes fail closed even if listed in declared_schemes.
+        for bad in [
+            "http://example.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "tauri://localhost",
+            "cognia://oauth/callback",
+            "https://user:pass@example.com/",
+        ] {
+            let declared = vec![
+                "http".to_string(),
+                "file".to_string(),
+                "javascript".to_string(),
+                "data".to_string(),
+                "tauri".to_string(),
+                "cognia".to_string(),
+            ];
+            assert!(
+                validate_plugin_external_url(bad, &declared).is_err(),
+                "expected {bad} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_ui_open_external_url_reads_manifest_schemes_and_reports_not_supported_headless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().to_path_buf());
+        let dir = state.plugin_dir("feishu-vc");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"id":"feishu-vc","allowedExternalSchemes":["feishu"]}"#,
+        )
+        .unwrap();
+        // Valid declared scheme passes validation and hits headless `not_supported` when app=None.
+        let err = handle_ui(
+            None,
+            &state,
+            "feishu-vc",
+            "openExternalUrl",
+            &json!({ "url": "feishu://applink.feishu.cn/client/vc/join" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "NOT_SUPPORTED");
+
+        // Undeclared scheme fails with PERMISSION_DENIED before app check.
+        let err = handle_ui(
+            None,
+            &state,
+            "feishu-vc",
+            "openExternalUrl",
+            &json!({ "url": "zoommtg://zoom.us/join" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PERMISSION_DENIED");
+
+        // Double-colon declaration `"feishu::"` must NOT normalize to `"feishu"` (F2-7).
+        assert!(
+            validate_plugin_external_url(
+                "feishu://applink.feishu.cn/client/vc/join",
+                &["feishu::".to_string()]
+            )
+            .is_err()
+        );
+
+        // Dangerous Office / LDAP / AppleScript schemes rejected even if declared (F2-4).
+        for bad in [
+            "ms-word:ofe|u|https://evil.test/a.docx",
+            "ldap://evil.test/cn=user",
+            "applescript://com.apple.scripteditor",
+            "rdp://evil.test",
+        ] {
+            assert!(
+                validate_plugin_external_url(
+                    bad,
+                    &[
+                        "ms-word".to_string(),
+                        "ldap".to_string(),
+                        "applescript".to_string(),
+                        "rdp".to_string()
+                    ]
+                )
+                .is_err(),
+                "expected {bad} to be rejected"
+            );
+        }
+
+        // Disabled plugin must be denied even for https:// (F2-4).
+        crate::lifecycle::plugin_set_status_for_state(
+            &state,
+            "feishu-vc".to_string(),
+            "disabled".to_string(),
+        )
+        .unwrap();
+        let err = handle_ui(
+            None,
+            &state,
+            "feishu-vc",
+            "openExternalUrl",
+            &json!({ "url": "https://vc.feishu.cn/j/123" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PERMISSION_DENIED");
+
+        // Headless (app=None) must ignore payload.remoteHostAllowedSchemes and fail closed.
+        let err = handle_ui(
+            None,
+            &state,
+            "feishu-vc",
+            "openExternalUrl",
+            &json!({
+                "url": "feishu://applink.feishu.cn/client/vc/join",
+                "remoteHostAllowedSchemes": ["feishu"]
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PERMISSION_DENIED");
+
+        // Host-neutral plugin_set_status_with_schemes_for_state registers and clears schemes.
+        crate::lifecycle::plugin_set_status_with_schemes_for_state(
+            &state,
+            "remote-only".into(),
+            "installed".into(),
+            Some(vec!["lark".into()]),
+        )
+        .unwrap();
+        assert_eq!(
+            state.allowed_external_schemes_with_extra_dirs("remote-only", &[]),
+            vec!["lark".to_string()]
+        );
+        crate::lifecycle::plugin_set_status_for_state(
+            &state,
+            "remote-only".into(),
+            "disabled".into(),
+        )
+        .unwrap();
+        assert!(state
+            .allowed_external_schemes_with_extra_dirs("remote-only", &[])
+            .is_empty());
+    }
+
 }

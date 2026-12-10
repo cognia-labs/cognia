@@ -459,3 +459,54 @@ it("R11 function renderer preserves arrays containing class elements", async () 
     restore()
   }
 })
+
+describe("plugin-defined extension points (G02)", () => {
+  afterEach(() => {
+    clearPluginExtensions("owner-plugin")
+    clearPluginExtensions("contrib-a")
+    clearPluginExtensions("contrib-b")
+  })
+
+  it("lets a plugin define a namespaced extension point, accept prioritized contributions, and auto-clean on teardown", () => {
+    const ownerApi = createExtensionAPI("owner-plugin", { hasPermission: () => true })
+    const contribA = createExtensionAPI("contrib-a", { hasPermission: () => true })
+    const contribB = createExtensionAPI("contrib-b", { hasPermission: () => true })
+
+    const handle = ownerApi.defineExtensionPoint<{ format: string }>("parsers", {
+      description: "Custom document parsers",
+      version: "1.0.0",
+    })
+    expect(handle.id).toBe("owner-plugin.parsers")
+
+    const observed: number[] = []
+    handle.onDidChange((items) => observed.push(items.length))
+
+    contribA.contributeToExtensionPoint("owner-plugin.parsers", { format: "csv" }, { priority: 10 })
+    contribB.contributeToExtensionPoint(
+      "owner-plugin.parsers",
+      { format: "yaml" },
+      { priority: 20 }
+    )
+
+    expect(handle.getContributions().map((c) => c.value.format)).toEqual(["yaml", "csv"])
+    expect(ownerApi.listExtensionPoints()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "owner-plugin.parsers",
+          ownerPluginId: "owner-plugin",
+          contributionCount: 2,
+        }),
+      ])
+    )
+    expect(observed).toEqual([1, 2])
+
+    clearPluginExtensions("contrib-b")
+    expect(handle.getContributions().map((c) => c.value.format)).toEqual(["csv"])
+    expect(observed).toEqual([1, 2, 1])
+
+    handle.dispose()
+    expect(ownerApi.listExtensionPoints().some((pt) => pt.id === "owner-plugin.parsers")).toBe(
+      false
+    )
+  })
+})

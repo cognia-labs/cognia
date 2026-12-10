@@ -86,8 +86,19 @@ export function PluginDetailData({ pluginId }: { pluginId: string }) {
     return <p className="text-sm text-muted-foreground">{t("notFound")}</p>
   }
   const plugin = rowState.row
-  const manifest = plugin.manifest as { dependencies?: Record<string, string> }
-  const declaredDependencies = Object.keys(manifest.dependencies ?? {}).length
+  const manifest = plugin.manifest as {
+    dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+    providesServices?: Record<string, string>
+    requiresServices?: Record<string, string>
+    optionalServices?: Record<string, string>
+    library?: import("@/types/plugin/plugin-library").PluginLibraryContract
+  }
+  const declaredDependencies =
+    Object.keys(manifest.dependencies ?? {}).length +
+    Object.keys(manifest.optionalDependencies ?? {}).length +
+    Object.keys(manifest.requiresServices ?? {}).length +
+    Object.keys(manifest.optionalServices ?? {}).length
 
   return (
     <div className="@container space-y-4" data-testid="plugin-detail-data">
@@ -140,7 +151,17 @@ export function PluginDetailData({ pluginId }: { pluginId: string }) {
         summary={td("dependencyCount", { count: declaredDependencies })}
         testId="data-sub-dependencies"
       >
-        <PluginDependencyGraph manifest={{ id: plugin.id, dependencies: manifest.dependencies }} />
+        <PluginDependencyGraph
+          manifest={{
+            id: plugin.id,
+            dependencies: manifest.dependencies,
+            optionalDependencies: manifest.optionalDependencies,
+            providesServices: manifest.providesServices,
+            requiresServices: manifest.requiresServices,
+            optionalServices: manifest.optionalServices,
+            library: manifest.library,
+          }}
+        />
       </DataSection>
     </div>
   )

@@ -8,6 +8,8 @@ import {
   listToolResultRenderers,
 } from "./tool-result-renderers"
 
+import { initializePluginPermissions, clearAllPluginApiPermissions } from "./permission-api"
+
 const Stub = () => null
 
 const warn = jest.fn()
@@ -22,6 +24,10 @@ jest.mock("../core/logger", () => ({
 }))
 
 beforeEach(() => {
+  clearAllPluginApiPermissions()
+  initializePluginPermissions("plugin-a", ["extension:ui"])
+  initializePluginPermissions("plugin-b", ["extension:ui"])
+  initializePluginPermissions("r11-render", ["extension:ui"])
   clearAllToolResultRenderers()
   warn.mockClear()
 })
@@ -104,4 +110,10 @@ it("R11 registration supplies the synchronous cold refusal policy", async () => 
   } finally {
     restore()
   }
+})
+
+it("throws when the plugin lacks the extension:ui permission", () => {
+  initializePluginPermissions("unprivileged", [])
+  const api = createToolResultAPI("unprivileged")
+  expect(() => api.registerToolResultRenderer("my_tool", Stub)).toThrow(/extension:ui/)
 })

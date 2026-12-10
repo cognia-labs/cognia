@@ -124,3 +124,24 @@ describe("PluginDeleteDialog", () => {
     expect(screen.getByRole("button", { name: "confirm" })).not.toBeDisabled()
   })
 })
+
+describe("PluginDeleteDialog dependency/service/library impact warning (G09)", () => {
+  it("renders pre-confirm warning for required dependents, service consumers, and library exports", () => {
+    render(
+      <PluginDeleteDialog
+        open
+        pluginName="Shared Library"
+        requiredDependents={["consumer-a"]}
+        serviceConsumers={["calendar-b"]}
+        libraryExportCount={2}
+        onCancel={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    )
+    const warning = screen.getByTestId("plugin-delete-impact-warning")
+    expect(warning).toBeInTheDocument()
+    expect(warning.textContent).toContain("requiredDependentsWarning")
+    expect(warning.textContent).toContain("serviceConsumersWarning")
+    expect(warning.textContent).toContain("libraryExportsWarning")
+  })
+})

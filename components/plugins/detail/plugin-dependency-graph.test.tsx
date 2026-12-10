@@ -24,6 +24,8 @@ async function openCanvas() {
   fireEvent.click(await screen.findByTestId("plugin-dependency-graph-toggle"))
 }
 
+import { listPlugins } from "@/lib/db/plugins"
+
 jest.mock("@/lib/db/plugins", () => ({
   listPlugins: jest.fn(async () => []),
 }))
@@ -243,5 +245,73 @@ describe("PluginDependencyGraph", () => {
     })
     render(<PluginDependencyGraph manifest={{ id: "alpha" }} />)
     await waitFor(() => expect(screen.getByText("resolver crashed")).toBeInTheDocument())
+  })
+})
+
+describe("PluginDependencyGraph extended metadata (G09)", () => {
+  it("renders optional dependencies, services, library exports, and reverse dependents", async () => {
+    resolveWith({
+      success: true,
+      resolved: [],
+      missing: [],
+      conflicts: [],
+      installOrder: [],
+      warnings: [],
+    })
+    jest.mocked(listPlugins).mockResolvedValueOnce([
+      {
+        id: "shared-lib",
+        manifest: {
+          id: "shared-lib",
+          version: "1.0.0",
+          providesServices: { "fmt.text": "1.0.0" },
+        },
+      },
+      {
+        id: "consumer-plugin",
+        manifest: {
+          id: "consumer-plugin",
+          version: "1.0.0",
+          dependencies: { "shared-lib": "^1.0.0" },
+          requiresServices: { "fmt.text": "^1.0.0" },
+        },
+      },
+    ] as never)
+    render(
+      <PluginDependencyGraph
+        manifest={{
+          id: "shared-lib",
+          optionalDependencies: { "opt-helper": "^1.0.0" },
+          providesServices: { "fmt.text": "1.0.0" },
+          requiresServices: { "auth.base": "^1.0.0" },
+          library: {
+            rpc: {
+              format: {
+                description: "Format text",
+                inputSchema: true,
+                outputSchema: true,
+                risk: "read",
+                requiredPermissions: [],
+              },
+            },
+            modules: {
+              utils: {
+                entry: "dist/utils.cjs",
+                description: "Helpers",
+                risk: "read",
+                requiredPermissions: [],
+                scope: "shared",
+              },
+            },
+          },
+        }}
+      />
+    )
+    expect(await screen.findByTestId("plugin-dependency-optional")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-dependency-services")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-dependency-library")).toBeInTheDocument()
+    const reverse = screen.getByTestId("plugin-dependency-reverse")
+    expect(reverse).toBeInTheDocument()
+    expect(reverse.textContent).toContain("consumer-plugin")
   })
 })

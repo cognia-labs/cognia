@@ -116,6 +116,29 @@ function isObject(value: unknown): value is Record<PropertyKey, unknown> {
   return !!value && (typeof value === "object" || typeof value === "function")
 }
 
+interface CachedSyncSessionProjection {
+  seed: unknown
+  seedContent: unknown
+  seedMarks: unknown
+  seedMarksLength: number
+  messages: unknown
+  messagesSnapshot: readonly unknown[] | undefined
+  history: unknown
+  historySnapshot: readonly unknown[] | undefined
+  initialMessages: unknown
+  initialMessagesSnapshot: readonly unknown[] | undefined
+  projected: Record<PropertyKey, unknown>
+}
+
+function shallowArrayEqual(a: readonly unknown[] | undefined, b: unknown): boolean {
+  if (a === undefined) return !Array.isArray(b)
+  if (!Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (!Object.is(a[i], b[i])) return false
+  }
+  return true
+}
+
 /** Preserve synchronous getter/disposer and stream-handle contracts. */
 export function withPluginPersonalReads<T extends object>(
   context: T,
@@ -123,6 +146,62 @@ export function withPluginPersonalReads<T extends object>(
 ): T {
   const wrappedNamespaces = new WeakMap<object, Map<string, object>>()
   const wrappedMethods = new WeakMap<object, Map<PropertyKey, { fn: unknown; wrapped: unknown }>>()
+  const syncSessionCache = new WeakMap<object, CachedSyncSessionProjection>()
+  const syncSessionArrayCache = new WeakMap<
+    readonly unknown[],
+    { items: readonly unknown[]; projected: unknown[] }
+  >()
+  const projectSyncSession = (row: Record<PropertyKey, unknown>): Record<PropertyKey, unknown> => {
+    const seed = row.branchSeed
+    const needsSeed =
+      isObject(seed) && Array.isArray(seed.personalMarks) && seed.personalMarks.length > 0
+    const messages = Array.isArray(row.messages) ? row.messages : undefined
+    const history = Array.isArray(row.history) ? row.history : undefined
+    const initialMessages = Array.isArray(row.initialMessages) ? row.initialMessages : undefined
+    if (!needsSeed && !messages && !history && !initialMessages) {
+      // Preserve the underlying store row identity so React useSyncExternalStore
+      // snapshots do not churn and trigger an infinite re-render loop.
+      syncSessionCache.delete(row)
+      return row
+    }
+    const seedContent = isObject(seed) ? seed.content : undefined
+    const seedMarks = isObject(seed) ? seed.personalMarks : undefined
+    const seedMarksLength = Array.isArray(seedMarks) ? seedMarks.length : 0
+    const cached = syncSessionCache.get(row)
+    if (
+      cached &&
+      cached.seed === seed &&
+      cached.seedContent === seedContent &&
+      cached.seedMarks === seedMarks &&
+      cached.seedMarksLength === seedMarksLength &&
+      cached.messages === messages &&
+      shallowArrayEqual(cached.messagesSnapshot, messages) &&
+      cached.history === history &&
+      shallowArrayEqual(cached.historySnapshot, history) &&
+      cached.initialMessages === initialMessages &&
+      shallowArrayEqual(cached.initialMessagesSnapshot, initialMessages)
+    ) {
+      return cached.projected
+    }
+    const output = needsSeed ? projectSeed(row) : { ...row }
+    for (const field of ["messages", "history", "initialMessages"] as const) {
+      if (Array.isArray(row[field])) output[field] = withholdForReaders(row[field], []).messages
+    }
+    syncSessionCache.set(row, {
+      seed,
+      seedContent,
+      seedMarks,
+      seedMarksLength,
+      messages,
+      messagesSnapshot: messages ? [...messages] : undefined,
+      history,
+      historySnapshot: history ? [...history] : undefined,
+      initialMessages,
+      initialMessagesSnapshot: initialMessages ? [...initialMessages] : undefined,
+      projected: output,
+    })
+    return output
+  }
   const wrap = (target: object, namespace: string): object => {
     let byNs = wrappedNamespaces.get(target)
     if (!byNs) {
@@ -240,14 +319,28 @@ export function withPluginPersonalReads<T extends object>(
         // Metadata getters stay synchronous. Project only embedded transcript
         // fields with positive stored marks; asynchronous transcript APIs use
         // the canonical effective-visibility reader above.
-        if (namespace === "session" && Array.isArray(result))
-          return result.map((row) => (isObject(row) ? projectSeed(row) : row))
+        if (namespace === "session" && Array.isArray(result)) {
+          const projected = result.map((row) => (isObject(row) ? projectSyncSession(row) : row))
+          let changed = false
+          for (let i = 0; i < result.length; i += 1) {
+            if (!Object.is(projected[i], result[i])) {
+              changed = true
+              break
+            }
+          }
+          if (!changed) {
+            syncSessionArrayCache.delete(result)
+            return result
+          }
+          const cachedArray = syncSessionArrayCache.get(result)
+          if (cachedArray && shallowArrayEqual(cachedArray.items, projected)) {
+            return cachedArray.projected
+          }
+          syncSessionArrayCache.set(result, { items: projected, projected })
+          return projected
+        }
         if (namespace === "session" && isObject(result)) {
-          const output = projectSeed({ ...result })
-          for (const field of ["messages", "history", "initialMessages"])
-            if (Array.isArray(result[field]))
-              output[field] = withholdForReaders(result[field], []).messages
-          return output
+          return projectSyncSession(result)
         }
         return result
       }

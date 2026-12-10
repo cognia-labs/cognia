@@ -293,6 +293,7 @@ function metadata(row: AuthConnectionRow): AuthConnectionMetadata {
     providerId: row.providerId,
     accountLabel: row.accountLabel,
     principalKind: row.principalKind,
+    ...(row.authMethod !== undefined ? { method: row.authMethod } : {}),
     issuer: row.issuer,
     tenantLabel: row.tenantLabel,
     scopes: [...row.scopes],
@@ -388,6 +389,20 @@ export class AuthConnectionManager {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
+  /** Read the stored auth method metadata for legacy rows missing `row.authMethod`. */
+  async getAuthMethod(ref: AuthConnectionRef): Promise<AuthMethod | undefined> {
+    const row = await this.store.get(ref)
+    if (!row) return undefined
+    if (row.authMethod) return row.authMethod
+    if (row.hostMetadata || row.legacySessionId) return undefined
+    try {
+      const snapshot = await this.credentials.read(ref)
+      return snapshot.authMethod
+    } catch {
+      return undefined
+    }
+  }
+
   /** Host-only connection lookup for injection and revision fences; never exposes credentials. */
   async getConnection(
     ref: AuthConnectionRef,
@@ -516,6 +531,18 @@ export class AuthConnectionManager {
             tenantLabel: description.tenantLabel,
             principalId: description.principal.id,
             principalKind: description.principal.kind,
+            ...((hostMetadata.authMethod ??
+            (description.principal.kind === "bot"
+              ? ("client-credentials" as const)
+              : latest?.authMethod))
+              ? {
+                  authMethod:
+                    hostMetadata.authMethod ??
+                    (description.principal.kind === "bot"
+                      ? ("client-credentials" as const)
+                      : latest?.authMethod),
+                }
+              : {}),
             accountLabel: description.accountLabel,
             scopes,
             revision: latest ? latest.revision + Number(authorizationChanged) : 1,
@@ -733,6 +760,9 @@ export class AuthConnectionManager {
             tenantLabel: description.tenantLabel,
             principalId: description.principal.id,
             principalKind: description.principal.kind,
+            ...((options.authMethod ?? current?.authMethod)
+              ? { authMethod: options.authMethod ?? current?.authMethod }
+              : {}),
             accountLabel: description.accountLabel,
             scopes,
             revision: current
@@ -763,6 +793,7 @@ export class AuthConnectionManager {
               options.authMethod
             )
             row.credentialRevision = next.revision
+            if (next.authMethod !== undefined) row.authMethod = next.authMethod
             committed = next
           }
           if (this.provider(provider.id) !== provider) {

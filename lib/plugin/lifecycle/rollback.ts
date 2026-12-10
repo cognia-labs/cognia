@@ -302,7 +302,9 @@ export class PluginRollbackManager {
         // Download and install from marketplace. A failed install rolls its
         // own transaction back, so the package only counts as changed once it
         // reports success.
-        const installResult = await getPluginMarketplace().installPlugin(pluginId, targetVersion)
+        const installResult = await getPluginMarketplace().installPlugin(pluginId, targetVersion, {
+          installDependencies: false,
+        })
         if (!installResult.success) {
           throw new Error(installResult.error || "Marketplace install failed")
         }

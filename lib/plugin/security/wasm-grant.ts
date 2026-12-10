@@ -166,6 +166,46 @@ export async function applyWasmCapabilityGrant(
  * re-launching an already-installed WASM plugin so the host's WASI ctx
  * preopens are reapplied.
  */
+/**
+ * Append user-approved WASM preopen paths to a plugin's grant ledger without
+ * disturbing its existing permissions or previously approved preopens (A11).
+ */
+/**
+ * Replace a plugin's persisted WASM preopen ledger with an exact set without
+ * touching its runtime capability grants in `PermissionGuard` (used by update
+ * rollback so failed updates restore prior preopens without revoking existing
+ * runtime permissions, A11).
+ */
+export async function replaceApprovedWasmPreopens(
+  pluginId: string,
+  preopens: readonly string[],
+  grantedBy: "user" | "system" = "user"
+): Promise<string[]> {
+  const normalized = Array.from(new Set(preopens.map((p) => p.trim()).filter(Boolean))).sort()
+  if (normalized.length > 0) {
+    await replaceWasmGrantRecords(pluginId, normalized, grantedBy)
+  } else {
+    await clearWasmGrantRecords(pluginId)
+  }
+  const ledger = readPreopenLedger()
+  if (normalized.length > 0) {
+    ledger[pluginId] = normalized
+  } else {
+    delete ledger[pluginId]
+  }
+  writePreopenLedger(ledger)
+  return normalized
+}
+
+export async function addApprovedWasmPreopens(
+  pluginId: string,
+  preopens: readonly string[],
+  grantedBy: "user" | "system" = "user"
+): Promise<string[]> {
+  const existing = await getGrantedPreopens(pluginId)
+  return replaceApprovedWasmPreopens(pluginId, [...existing, ...preopens], grantedBy)
+}
+
 export async function getGrantedPreopens(pluginId: string): Promise<string[]> {
   const records = await listWasmGrantRecords(pluginId)
   if (records.length > 0) {

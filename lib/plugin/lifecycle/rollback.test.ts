@@ -85,7 +85,10 @@ jest.mock("../dexie/data-rollback", () => ({
 jest.mock("../dexie/bridge", () => ({
   restorePluginDataSnapshot: (...args: unknown[]) => mockRestoreDataSnapshot(...args),
 }))
-jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ name: "test-db" }) }))
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ name: "test-db" }),
+  onActiveDatabaseChange: jest.fn(() => () => {}),
+}))
 
 jest.mock("../core/logger", () => ({
   loggers: {

@@ -67,59 +67,63 @@ async function openOverlaySurfaces(page: Page, harness: Locator): Promise<void> 
 test.describe("plugin UI surfaces", () => {
   test.describe.configure({ mode: "serial" })
 
-  test("enables the reference plugin and mounts every production host", async ({ page }) => {
-    const harness = await gotoHarness(page)
+  test(
+    "enables the reference plugin and mounts every production host",
+    { annotation: { type: "playground-case", description: "plugins.surface-mount" } },
+    async ({ page }) => {
+      const harness = await gotoHarness(page)
 
-    const actionCase = harness.locator('[data-reference-case="composer-action"]')
-    const actionSurface = actionCase.locator("[data-plugin-surface]")
-    await expect(actionSurface).toHaveCSS("min-width", "min(32px, 100%)")
-    await expect(actionSurface).toHaveCSS("max-width", "min(80px, 100%)")
+      const actionCase = harness.locator('[data-reference-case="composer-action"]')
+      const actionSurface = actionCase.locator("[data-plugin-surface]")
+      await expect(actionSurface).toHaveCSS("min-width", "min(32px, 100%)")
+      await expect(actionSurface).toHaveCSS("max-width", "min(80px, 100%)")
 
-    await expect(
-      harness.locator('[data-reference-case="context-panel"] [data-plugin-surface]')
-    ).toHaveCount(1)
-    await expect(
-      harness.locator('[data-reference-case="context-webview"] [data-plugin-surface]')
-    ).toHaveAttribute("data-plugin-surface", /context-panel-webview:/)
-    await expect(
-      harness.locator('[data-reference-case="context-webview"] [data-plugin-root]')
-    ).toHaveCount(0)
-    const viewContainer = harness.locator('[data-reference-case="view-container"]')
-    await expect(
-      viewContainer.locator('[data-plugin-surface="view-container:reference"]')
-    ).toHaveCount(1)
-    await expect(viewContainer.locator('[data-plugin-surface="view:reference-tree"]')).toHaveCount(
-      1
-    )
-    await expect(
-      viewContainer.locator('[data-plugin-surface="view:reference-custom"]')
-    ).toHaveCount(1)
-    await expect(
-      viewContainer.locator('[data-plugin-surface="view:reference-webview"]')
-    ).toHaveCount(1)
-    await expect(
-      viewContainer.locator('[data-plugin-surface="view:reference-webview"] [data-plugin-root]')
-    ).toHaveCount(0)
-    await expect(
-      harness.locator('[data-reference-case="message-renderer"] [data-plugin-surface]')
-    ).toHaveCount(1)
-    await expect(
-      harness.locator('[data-reference-case="tool-renderer"] [data-plugin-surface]')
-    ).toHaveCount(1)
-    await expect(
-      harness.locator('[data-reference-case="config"] [data-plugin-surface]')
-    ).toHaveCount(1)
-    await expect(page.locator('[data-plugin-surface^="modal:"]')).toHaveCount(1)
+      await expect(
+        harness.locator('[data-reference-case="context-panel"] [data-plugin-surface]')
+      ).toHaveCount(1)
+      await expect(
+        harness.locator('[data-reference-case="context-webview"] [data-plugin-surface]')
+      ).toHaveAttribute("data-plugin-surface", /context-panel-webview:/)
+      await expect(
+        harness.locator('[data-reference-case="context-webview"] [data-plugin-root]')
+      ).toHaveCount(0)
+      const viewContainer = harness.locator('[data-reference-case="view-container"]')
+      await expect(
+        viewContainer.locator('[data-plugin-surface="view-container:reference"]')
+      ).toHaveCount(1)
+      await expect(
+        viewContainer.locator('[data-plugin-surface="view:reference-tree"]')
+      ).toHaveCount(1)
+      await expect(
+        viewContainer.locator('[data-plugin-surface="view:reference-custom"]')
+      ).toHaveCount(1)
+      await expect(
+        viewContainer.locator('[data-plugin-surface="view:reference-webview"]')
+      ).toHaveCount(1)
+      await expect(
+        viewContainer.locator('[data-plugin-surface="view:reference-webview"] [data-plugin-root]')
+      ).toHaveCount(0)
+      await expect(
+        harness.locator('[data-reference-case="message-renderer"] [data-plugin-surface]')
+      ).toHaveCount(1)
+      await expect(
+        harness.locator('[data-reference-case="tool-renderer"] [data-plugin-surface]')
+      ).toHaveCount(1)
+      await expect(
+        harness.locator('[data-reference-case="config"] [data-plugin-surface]')
+      ).toHaveCount(1)
+      await expect(page.locator('[data-plugin-surface^="modal:"]')).toHaveCount(1)
 
-    await openOverlaySurfaces(page, harness)
-    await expect(page.locator('[data-reference-surface="composer-menu"]')).toBeVisible()
-    await page.keyboard.press("Escape")
-    await harness
-      .locator('[data-reference-case="quick-action"]')
-      .getByRole("button", { name: /quick actions/i })
-      .click()
-    await expect(page.locator('[data-plugin-surface^="quick-action:"]')).toBeVisible()
-  })
+      await openOverlaySurfaces(page, harness)
+      await expect(page.locator('[data-reference-surface="composer-menu"]')).toBeVisible()
+      await page.keyboard.press("Escape")
+      await harness
+        .locator('[data-reference-case="quick-action"]')
+        .getByRole("button", { name: /quick actions/i })
+        .click()
+      await expect(page.locator('[data-plugin-surface^="quick-action:"]')).toBeVisible()
+    }
+  )
 
   test("renders plugin links inline in both Markdown pipelines", async ({ page }) => {
     const harness = await gotoHarness(page)

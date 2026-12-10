@@ -938,3 +938,71 @@ it("keeps one Host identity through real nested own/dependency invocation", asyn
     __setInvokePluginToolDepsForTesting(null)
   }
 })
+
+describe("cross-plugin callerPluginId dual-principal gate (P01)", () => {
+  afterEach(() => {
+    __setInvokePluginToolDepsForTesting(null)
+  })
+
+  it("denies a cross-plugin caller lacking the tool's requiredPermissions", async () => {
+    const tool = makeTool({
+      pluginId: "office",
+      name: "office_export_xlsx",
+      definition: {
+        name: "office_export_xlsx",
+        description: "export",
+        requiredPermissions: ["artifact:read", "filesystem:write"],
+        parametersSchema: { type: "object" },
+      },
+    })
+    const deps = makeDeps({
+      plugins: {
+        office: { status: "enabled", permissions: ["artifact:read", "filesystem:write"] },
+        "work-mode": { status: "enabled", permissions: ["artifact:read", "agent:control"] },
+      },
+      tools: [tool],
+    })
+    __setInvokePluginToolDepsForTesting(deps)
+
+    await expect(
+      invokePluginTool("office", "office_export_xlsx", {}, { callerPluginId: "work-mode" })
+    ).rejects.toThrow(/lacks required permission "filesystem:write"/)
+    expect(tool.execute).not.toHaveBeenCalled()
+  })
+
+  it("allows a cross-plugin caller holding the narrower per-tool requiredPermissions", async () => {
+    const tool = makeTool({
+      pluginId: "office",
+      name: "office_create_workbook",
+      definition: {
+        name: "office_create_workbook",
+        description: "create",
+        requiredPermissions: ["artifact:read", "artifact:write"],
+        parametersSchema: { type: "object" },
+      },
+    })
+    const deps = makeDeps({
+      plugins: {
+        office: {
+          status: "enabled",
+          permissions: ["artifact:read", "artifact:write", "filesystem:write"],
+        },
+        "work-mode": {
+          status: "enabled",
+          permissions: ["artifact:read", "artifact:write", "agent:control"],
+        },
+      },
+      tools: [tool],
+    })
+    __setInvokePluginToolDepsForTesting(deps)
+
+    await expect(
+      invokePluginTool("office", "office_create_workbook", {}, { callerPluginId: "work-mode" })
+    ).resolves.toEqual({
+      pluginId: "office",
+      toolName: "office_create_workbook",
+      result: { ok: true },
+    })
+    expect(tool.execute).toHaveBeenCalledTimes(1)
+  })
+})

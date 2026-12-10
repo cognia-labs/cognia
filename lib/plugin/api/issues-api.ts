@@ -31,6 +31,7 @@ import {
  */
 
 import { listIssueEvents } from "@/lib/db/issue-events"
+import { loadPort } from "@/lib/modules/ports"
 import {
   bindPluginCallbacks,
   pluginExecutionContext,
@@ -605,6 +606,9 @@ export function createIssuesAPI(
       const root = await requireOwnedExecutionRoot(pluginId, input?.rootId)
       const decisionId = requireRunText(input.decisionId, "decisionId", REQUEST_KEY_MAX)
       const issue = await requireIssue(ref)
+      if (isTerminalRunStatus(root.status) || root.completionObligation?.closed) {
+        return { outcome: "refused", reason: "not_accepted" }
+      }
       // The receipt is the person's recorded answer, never the plugin's word:
       // only an approved acceptance asked on this very root satisfies the hold.
       const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
@@ -617,6 +621,21 @@ export function createIssuesAPI(
         decision.outcome?.outcome !== "approve"
       ) {
         return { outcome: "refused", reason: "not_accepted" }
+      }
+      if (decision.subject.kind === "changeset") {
+        // An acceptance bound to a changeset only counts while that changeset
+        // (and its published PR, if any) is still at the approved revision.
+        const verifier = await loadPort("changeset-acceptance")
+        if (
+          !verifier ||
+          !(await verifier.matchesRevision({
+            changesetId: decision.subject.id,
+            rootId: root.id,
+            expectedRevision: decision.subjectRevision,
+          }))
+        ) {
+          return { outcome: "refused", reason: "not_accepted" }
+        }
       }
       const accepted = await acceptIssueCompletionFromDecisionRecord(issue.id, {
         rootRunId: root.id,

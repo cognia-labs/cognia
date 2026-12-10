@@ -146,13 +146,16 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
       const updates = await updater.checkForUpdates(updatable.map((r) => r.id))
       let ok = 0
       let failed = 0
+      const reviewRequiredPlugins: string[] = []
       const errors: string[] = []
       await Promise.all(
         updates.map(async (u) => {
           try {
             const result = await updater.installUpdate(u.pluginId, u.latestVersion)
             if (result.success) ok++
-            else {
+            else if (result.reviewRequired) {
+              reviewRequiredPlugins.push(u.pluginId)
+            } else {
               failed++
               if (result.error) errors.push(result.error)
             }
@@ -162,9 +165,19 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
           }
         })
       )
-      const summary = t("updateResult", { ok, failed })
-      if (failed > 0) toast.error(summary, { description: errors.join("; ") || undefined })
-      else toast(summary)
+      if (reviewRequiredPlugins.length > 0) {
+        toast.warning(
+          t("updateNeedsReview", {
+            count: reviewRequiredPlugins.length,
+            plugins: reviewRequiredPlugins.join(", "),
+          })
+        )
+      }
+      if (ok > 0 || failed > 0 || reviewRequiredPlugins.length === 0) {
+        const summary = t("updateResult", { ok, failed })
+        if (failed > 0) toast.error(summary, { description: errors.join("; ") || undefined })
+        else toast(summary)
+      }
     } finally {
       setUpdating(false)
     }

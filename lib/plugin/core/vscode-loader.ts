@@ -28,7 +28,6 @@ import {
 } from "@/lib/plugin/vscode-shim/rpc-dispatcher"
 import { getVscodeHostSupervisor } from "@/lib/plugin/vscode-shim/host-supervisor"
 import { listWorkspaceFolders } from "@/lib/plugin/vscode-shim/lsp-workspace-manager"
-import { loadConfiguredMonaco } from "@/lib/canvas/monaco-loader"
 import { persistRuntimeStubWarning, RUNTIME_STUB_WARNINGS } from "./runtime-stub-warning"
 
 const vscodeLoaderLogger = loggers.plugin.child("vscode-loader")
@@ -252,6 +251,7 @@ async function configureDispatcher(): Promise<void> {
   // @monaco-editor/react. Loading its prebuilt AMD assets avoids bundling and
   // compiling the full monaco-editor ESM source graph during every dev start.
   try {
+    const { loadConfiguredMonaco } = await import("@/lib/canvas/monaco-loader")
     const monaco = await loadConfiguredMonaco()
     const bridge = await import("@/lib/plugin/vscode-shim/monaco-bridge")
     const { toMonacoMarkers } = await import("@/lib/plugin/vscode-shim/monaco-results")

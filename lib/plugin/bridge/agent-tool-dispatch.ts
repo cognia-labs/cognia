@@ -300,7 +300,26 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
         appSettings: s,
         featureId: "web_fetch_extract",
       })
-      if (client) deps.summarize = buildFetchExtractor(client)
+      if (client) {
+        const extractor = buildFetchExtractor(client)
+        const guardedSummarize: typeof extractor = async (text, prompt, signal) => {
+          if (activeScope() !== scope) {
+            throw new DOMException("Read authority changed", "AbortError")
+          }
+          return extractor(text, prompt, signal)
+        }
+        guardedSummarize.instructions = extractor.instructions
+        if (extractor.distillWithCoverage) {
+          const innerWithCoverage = extractor.distillWithCoverage
+          guardedSummarize.distillWithCoverage = async (text, prompt, signal) => {
+            if (activeScope() !== scope) {
+              throw new DOMException("Read authority changed", "AbortError")
+            }
+            return innerWithCoverage(text, prompt, signal)
+          }
+        }
+        deps.summarize = guardedSummarize
+      }
     } catch {
       // No renderer LLM stack available — skip query-focused extraction.
     }
@@ -317,19 +336,28 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
             method: init?.method,
             headers: init?.headers,
             body: typeof init?.body === "string" ? init.body : undefined,
+            ...(init?.redirect ? { redirect: init.redirect } : {}),
             signal: init?.signal,
           })) as typeof fetch
         deps.hostReachable = {}
         // CapacitorHttp only cancels the JS wait, not the native request.
         deps.transportCancels = false
       } else if (isTauri()) {
-        const { createProxyFetch } = await import("@/lib/network/proxy-fetch")
+        const [{ createProxyFetch }, { RESPONSE_BYTE_CEILING }] = await Promise.all([
+          import("@/lib/network/proxy-fetch"),
+          import("@cognia/web-search/operation-policy"),
+        ])
         const base = createProxyFetch()
         // Defense-in-depth: also ask the Rust backend to reject private hosts
-        // (mirrors the TS `web_fetch` guard) unless the user opted in.
+        // (mirrors the TS `web_fetch` guard) unless the user opted in, and cap
+        // response buffering at the shared Reader ceiling before base64 IPC.
         const blockPrivateHosts = deps.allowPrivateHosts !== true
         deps.fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) =>
-          base(input, { ...init, blockPrivateHosts })) as typeof fetch
+          base(input, {
+            ...init,
+            blockPrivateHosts,
+            maxResponseBytes: RESPONSE_BYTE_CEILING,
+          })) as typeof fetch
         deps.hostReachable = {}
         deps.transportCancels = true
       }
@@ -471,25 +499,55 @@ async function runPluginToolExec(
       const webDeps = hostDeps.resolveWebToolDeps
         ? await hostDeps.resolveWebToolDeps()
         : await resolveWebToolDeps()
-      const signal =
-        request.abortSignal && webDeps.signal
-          ? AbortSignal.any([request.abortSignal, webDeps.signal])
-          : (request.abortSignal ?? webDeps.signal)
-      const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
-      const result = await runPersonalEgressOperation(
-        {
-          sessionId: request.sessionId,
-          executionRunId: toolCallExecutionRunId(
-            request.sessionId,
-            request.turnId,
-            request.attemptId
-          ),
-        },
-        () => runWebBuiltinTool(request.name, request.args, { ...webDeps, signal }),
-        false,
-        request.name === "web_search" || request.name.endsWith("__web_search")
+      let authoritySignal: AbortSignal | undefined
+      const unsubscribers: Array<() => void> = []
+      if (webDeps.activeScope && webDeps.scope !== undefined) {
+        const authorityAbort = new AbortController()
+        authoritySignal = authorityAbort.signal
+        const checkAuthority = () => {
+          if (webDeps.activeScope?.() !== webDeps.scope && !authorityAbort.signal.aborted) {
+            authorityAbort.abort(new DOMException("Read authority changed", "AbortError"))
+          }
+        }
+        checkAuthority()
+        try {
+          const [{ subscribeRuntimeTargetContext }, { useSettingsStore }] = await Promise.all([
+            import("@/lib/runtime/runtime-target-context"),
+            import("@/stores/settings"),
+          ])
+          unsubscribers.push(subscribeRuntimeTargetContext(checkAuthority))
+          if (typeof useSettingsStore.subscribe === "function") {
+            unsubscribers.push(useSettingsStore.subscribe(checkAuthority))
+          }
+        } catch {
+          // Headless / CLI hosts without renderer stores still enforce activeScope at stage boundaries.
+        }
+        // Close any microtask window during the lazy imports above.
+        checkAuthority()
+      }
+      const signals = [request.abortSignal, webDeps.signal, authoritySignal].filter(
+        (s): s is AbortSignal => Boolean(s)
       )
-      return { ...baseResponse, result: assertSafePluginToolResult(result) }
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+      const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
+      try {
+        const result = await runPersonalEgressOperation(
+          {
+            sessionId: request.sessionId,
+            executionRunId: toolCallExecutionRunId(
+              request.sessionId,
+              request.turnId,
+              request.attemptId
+            ),
+          },
+          () => runWebBuiltinTool(request.name, request.args, { ...webDeps, signal }),
+          false,
+          request.name === "web_search" || request.name.endsWith("__web_search")
+        )
+        return { ...baseResponse, result: assertSafePluginToolResult(result) }
+      } finally {
+        for (const unsub of unsubscribers) unsub()
+      }
     }
     // ── Independent-session discovery and messaging ──────────────────────
     if (isSessionPeerBuiltinTool(request.name)) {

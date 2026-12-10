@@ -33,11 +33,16 @@ import { withPluginCommandExecution } from "@/lib/plugin/core/invocation-identit
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"
 import {
+  dispatchSlashCommand,
   listSlashCommands as listRegistrySlashCommands,
   registerSlashCommand as registerRegistrySlashCommand,
   unregisterSlashCommand as unregisterRegistrySlashCommand,
   type SlashCommandContext,
 } from "@/lib/slash-commands/registry"
+import { pluginHasApiPermission } from "./permission-api"
+
+const MAX_COMMAND_EXECUTION_DEPTH = 8
+let commandExecutionDepth = 0
 import {
   buildCommandFile,
   assertValidCommandName,
@@ -212,6 +217,30 @@ export function createCommandsAPI(
       return listRegistrySlashCommands().map(toSummary)
     },
 
+    async executeCommand(commandId, args = "", context) {
+      if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+        throw new Error(
+          'commands.executeCommand requires the "ipc:call" permission — declare it in the plugin manifest.'
+        )
+      }
+      const normalized = typeof commandId === "string" ? commandId.trim().replace(/^\/+/, "") : ""
+      if (!normalized) {
+        throw new Error("commands.executeCommand requires a non-empty command id")
+      }
+      if (commandExecutionDepth >= MAX_COMMAND_EXECUTION_DEPTH) {
+        throw new Error(
+          `commands.executeCommand exceeded maximum recursion depth (${MAX_COMMAND_EXECUTION_DEPTH})`
+        )
+      }
+      const line = args ? `/${normalized} ${args}` : `/${normalized}`
+      commandExecutionDepth += 1
+      try {
+        return await dispatchSlashCommand(line, context)
+      } finally {
+        commandExecutionDepth -= 1
+      }
+    },
+
     async listCustomCommands(options) {
       return readCommands(options?.cwd)
     },
@@ -264,6 +293,7 @@ export function createCommandsAPI(
       registerSlashCommand: "commands:write",
       unregisterSlashCommand: "commands:write",
       listSlashCommands: "commands:read",
+      executeCommand: "commands:read",
       listCustomCommands: "commands:read",
       getCustomCommand: "commands:read",
       saveCustomCommand: "commands:write",

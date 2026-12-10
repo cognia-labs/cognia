@@ -2,6 +2,7 @@
  * Tests for Plugin IPC
  */
 
+import { getCurrentIpcCallContext } from "./ipc"
 import {
   PluginIPC,
   getPluginIPC,
@@ -666,6 +667,11 @@ describe("createIPCAPI", () => {
         expect(contract?.requiredPermissions).toEqual(permission ? [permission] : [])
 
         getPluginIPC().expose("plugin-b", { ping: () => "pong" })
+        getPluginIPC().exposeStream("plugin-b", {
+          pingStream: async function* () {
+            yield "pong"
+          },
+        })
         const api = createIPCAPI("plugin-a")
         const invoke: Record<keyof typeof api, () => unknown> = {
           send: () => api.send("plugin-b", "test", {}),
@@ -674,6 +680,13 @@ describe("createIPCAPI", () => {
           describeExposedMethods: () => api.describeExposedMethods("plugin-b"),
           getExposedMethods: () => api.getExposedMethods("plugin-b"),
           expose: () => api.expose({ ping: () => "pong" }),
+          exposeStream: () =>
+            api.exposeStream({
+              pingStream: async function* () {
+                yield "pong"
+              },
+            }),
+          callStream: () => api.callStream("plugin-b", "pingStream"),
           on: () => api.on("test", jest.fn()),
         }
 
@@ -1104,4 +1117,93 @@ it("R11 IPC subscriber tags its synchronous filter contract", async () => {
   } finally {
     restore()
   }
+})
+
+describe("IPC call context forwarding and streaming RPC (G04)", () => {
+  it("exposes callerId and AbortSignal via getCurrentIpcCallContext during call()", async () => {
+    const ipc = new PluginIPC()
+    ipc.registerPlugin("provider", ["ipc:expose"])
+    ipc.registerPlugin("caller", ["ipc:call"])
+    let observed: { callerId: string; aborted?: boolean } | undefined
+    ipc.expose("provider", {
+      inspect: () => {
+        const ctx = getCurrentIpcCallContext()
+        observed = { callerId: ctx?.callerId ?? "", aborted: ctx?.signal?.aborted }
+        return "ok"
+      },
+    })
+    const controller = new AbortController()
+    await expect(
+      ipc.call("caller", "provider", "inspect", [], { signal: controller.signal })
+    ).resolves.toBe("ok")
+    expect(observed).toEqual({ callerId: "caller", aborted: false })
+  })
+
+  it("streams bounded chunks and forwards AbortSignal to provider via exposeStream/callStream", async () => {
+    const ipc = new PluginIPC()
+    ipc.registerPlugin("provider", ["ipc:expose"])
+    ipc.registerPlugin("caller", ["ipc:call"])
+    let seenAborted = false
+    const dispose = ipc.exposeStream("provider", {
+      count: async function* (args, ctx) {
+        const limit = Number(args[0] ?? 3)
+        for (let i = 1; i <= limit; i++) {
+          if (ctx.signal?.aborted) {
+            seenAborted = true
+            return
+          }
+          yield { step: i, caller: ctx.callerId }
+        }
+      },
+    })
+
+    const received: Array<{ step: number; caller: string }> = []
+    for await (const chunk of ipc.callStream<{ step: number; caller: string }>(
+      "caller",
+      "provider",
+      "count",
+      [3]
+    )) {
+      received.push(chunk)
+    }
+    expect(received).toEqual([
+      { step: 1, caller: "caller" },
+      { step: 2, caller: "caller" },
+      { step: 3, caller: "caller" },
+    ])
+    expect(seenAborted).toBe(false)
+
+    dispose()
+    const iter = ipc.callStream("caller", "provider", "count", [1])[Symbol.asyncIterator]()
+    await expect(iter.next()).rejects.toThrow("not found")
+  })
+
+  it("interrupts a stalled stream iterator on timeoutMs and on external AbortSignal", async () => {
+    const ipc = new PluginIPC()
+    ipc.registerPlugin("provider", ["ipc:expose"])
+    ipc.registerPlugin("caller", ["ipc:call"])
+    ipc.exposeStream("provider", {
+      hang: async function* () {
+        yield "first"
+        await new Promise(() => {})
+      },
+    })
+
+    // 1. Timeout interrupts stalled iterator.next()
+    const iterTimeout = ipc
+      .callStream<string>("caller", "provider", "hang", [], { timeoutMs: 25 })
+      [Symbol.asyncIterator]()
+    await expect(iterTimeout.next()).resolves.toEqual({ value: "first", done: false })
+    await expect(iterTimeout.next()).rejects.toThrow(/timed out/i)
+
+    // 2. External AbortSignal interrupts stalled iterator.next() with IPCAbortError
+    const ac = new AbortController()
+    const iterAbort = ipc
+      .callStream<string>("caller", "provider", "hang", [], { timeoutMs: 5000, signal: ac.signal })
+      [Symbol.asyncIterator]()
+    await expect(iterAbort.next()).resolves.toEqual({ value: "first", done: false })
+    const pendingNext = iterAbort.next()
+    ac.abort()
+    await expect(pendingNext).rejects.toMatchObject({ name: "AbortError" })
+  })
 })

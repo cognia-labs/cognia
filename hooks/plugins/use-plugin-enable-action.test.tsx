@@ -16,7 +16,7 @@ jest.mock("./use-plugin-runtime-profile", () => ({
   usePluginRuntimeProfile: jest.fn(() => "tauri"),
 }))
 jest.mock("sonner", () => ({
-  toast: { success: jest.fn(), error: jest.fn(), message: jest.fn() },
+  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn(), message: jest.fn() },
 }))
 
 import { toast } from "sonner"
@@ -97,5 +97,23 @@ describe("usePluginEnableAction", () => {
     })
     expect(setEnabled).toHaveBeenCalledWith("web", false, "manual")
     expect(toast.success).toHaveBeenCalledWith("Web Tools disabled")
+  })
+})
+
+describe("usePluginEnableAction waitingForService feedback (P08)", () => {
+  it("shows a warning toast instead of enabled success toast when waiting for a required service", async () => {
+    jest.mocked(setPluginEnabledForHost).mockResolvedValueOnce({
+      ok: true,
+      queued: false,
+      waitingForService: true,
+    })
+    jest.mocked(toast.warning).mockClear()
+    jest.mocked(toast.success).mockClear()
+
+    const { result } = renderHook(() => usePluginEnableAction())
+    await result.current({ id: "feishu-calendar", name: "Feishu Calendar" }, true)
+
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+    expect(toast.success).not.toHaveBeenCalled()
   })
 })

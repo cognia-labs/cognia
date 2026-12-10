@@ -47,6 +47,7 @@ import { serializeTrace } from "@/lib/observability/trace-export"
 import { buildTraceTimeline } from "@/lib/observability/trace-timeline"
 import { agentTraceWindowSinceOrZero } from "@/lib/observability/trace-window"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import { stripLocalScoringMetadata } from "@cognia/agent-trace/content-projection"
 import type { PluginLogsAPI, PluginTraceAPI } from "@cognia/plugin-contract/lib/plugin/api/logs-api"
 export type {
   PluginLogsAPI,
@@ -90,10 +91,12 @@ function createTraceAPI(pluginId: string): PluginTraceAPI {
       return filtered.slice(0, limit)
     },
 
-    spans: (traceId) => queryByTrace(traceId),
+    spans: async (traceId) => (await queryByTrace(traceId)).map(stripLocalScoringMetadata),
 
-    bySession: (sessionId, limit) =>
-      queryBySession(sessionId, clampLimit(limit, 500, MAX_QUERY_LIMIT)),
+    bySession: async (sessionId, limit) =>
+      (await queryBySession(sessionId, clampLimit(limit, 500, MAX_QUERY_LIMIT))).map(
+        stripLocalScoringMetadata
+      ),
 
     async waterfall(traceId) {
       return buildWaterfall(await queryByTrace(traceId))
@@ -139,7 +142,7 @@ function createTraceAPI(pluginId: string): PluginTraceAPI {
               seen.clear()
               for (const id of keep) seen.add(id)
             }
-            handler(fresh)
+            handler(fresh.map(stripLocalScoringMetadata))
           },
           error: () => {
             // A failed live query must not take the plugin down with it.

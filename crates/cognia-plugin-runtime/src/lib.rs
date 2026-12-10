@@ -187,6 +187,10 @@ pub struct PluginRuntimeState {
     /// declarative half of the shell capability gate (the user-consent +
     /// `shell:execute` permission is the other half).
     pub shell_allowlist: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    /// Per-plugin declared custom external URL schemes (from `manifest.allowedExternalSchemes`).
+    /// `https` is always allowed; non-https schemes require explicit manifest declaration and
+    /// must not appear in the forbidden scheme denylist.
+    pub external_url_schemes: Arc<RwLock<HashMap<String, Vec<String>>>>,
     /// Memoized `collect_command_hooks` merge product used by the hooks
     /// pipeline (`crates/cognia-plugin-runtime/src/command_hooks.rs`). Without it every hook
     /// dispatch would read + parse every enabled plugin manifest off disk.
@@ -246,6 +250,7 @@ impl PluginRuntimeState {
             db_connections: Arc::new(RwLock::new(HashMap::new())),
             managed_ide_connections: Arc::new(RwLock::new(HashMap::new())),
             shell_allowlist: Arc::new(RwLock::new(HashMap::new())),
+            external_url_schemes: Arc::new(RwLock::new(HashMap::new())),
             command_hooks_cache: Arc::new(RwLock::new(None)),
             installed_manifest_cache: Arc::new(RwLock::new(HashMap::new())),
         };
@@ -309,6 +314,106 @@ impl PluginRuntimeState {
             .is_some_and(|cmds| program_in_allowlist(cmds, program))
     }
 
+    /// Replace a plugin's declared `allowedExternalSchemes` allowlist.
+    pub fn set_external_url_schemes(&self, plugin_id: &str, schemes: Vec<String>) {
+        self.external_url_schemes
+            .write()
+            .insert(plugin_id.to_string(), schemes);
+    }
+
+    /// Clear a plugin's cached `allowedExternalSchemes`.
+    pub fn clear_external_url_schemes(&self, plugin_id: &str) {
+        self.external_url_schemes.write().remove(plugin_id);
+    }
+
+    /// Resolve a plugin's declared `allowedExternalSchemes`, consulting the
+    /// in-memory cache first, then disk manifests across canonical host plugin
+    /// directories in `scan.rs` precedence order (`plugin.json` before `manifest.json`).
+    pub fn allowed_external_schemes_with_extra_dirs(
+        &self,
+        plugin_id: &str,
+        extra_plugin_roots: &[PathBuf],
+    ) -> Vec<String> {
+        if let Some(schemes) = self.external_url_schemes.read().get(plugin_id) {
+            return schemes.clone();
+        }
+        let read_manifest_from_dir = |dir: &std::path::Path| -> Option<serde_json::Value> {
+            for filename in ["plugin.json", "manifest.json"] {
+                let path = dir.join(filename);
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        if parsed.get("id").and_then(|v| v.as_str()) == Some(plugin_id) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+            }
+            None
+        };
+        let sanitized = sanitize_plugin_id(plugin_id);
+        let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(install_path) = self
+            .plugins
+            .read()
+            .get(plugin_id)
+            .map(|r| PathBuf::from(&r.snapshot.install_path))
+        {
+            candidate_dirs.push(install_path);
+        }
+        candidate_dirs.push(self.plugin_dir(plugin_id));
+        for root in extra_plugin_roots {
+            candidate_dirs.push(root.join(plugin_id));
+            if sanitized != plugin_id {
+                candidate_dirs.push(root.join(&sanitized));
+            }
+        }
+        if let Some(home) = dirs::home_dir() {
+            let cli_plugins = home.join(".cognia").join("plugins");
+            candidate_dirs.push(cli_plugins.join(plugin_id));
+            if sanitized != plugin_id {
+                candidate_dirs.push(cli_plugins.join(&sanitized));
+            }
+        }
+        if let Ok(cognia_home) = std::env::var("COGNIA_HOME") {
+            let ch = PathBuf::from(cognia_home.trim());
+            if !ch.as_os_str().is_empty() {
+                for base in [ch.join("plugins"), ch.join(".cognia").join("plugins")] {
+                    candidate_dirs.push(base.join(plugin_id));
+                    if sanitized != plugin_id {
+                        candidate_dirs.push(base.join(&sanitized));
+                    }
+                }
+            }
+        }
+        if let Ok(data_dir) = std::env::var("COGNIA_DATA_DIR") {
+            let dd = PathBuf::from(data_dir.trim());
+            if !dd.as_os_str().is_empty() {
+                let base = dd.join(".cognia").join("plugins");
+                candidate_dirs.push(base.join(plugin_id));
+                if sanitized != plugin_id {
+                    candidate_dirs.push(base.join(&sanitized));
+                }
+            }
+        }
+
+        let manifest = candidate_dirs
+            .iter()
+            .find_map(|dir| read_manifest_from_dir(dir))
+            .or_else(|| crate::command_hooks::installed_manifest(self, plugin_id));
+        manifest
+            .and_then(|m| {
+                m.get("allowedExternalSchemes")
+                    .and_then(|value| value.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+            })
+            .unwrap_or_default()
+    }
+
     /// Install directory for one plugin. `pub` (not `pub(crate)`) because the
     /// app-side cli_bridge install/uninstall handlers resolve target dirs
     /// through it (ADR-0067 extraction widened this from crate-private).
@@ -332,6 +437,7 @@ impl PluginRuntimeState {
         self.tray_items
             .write()
             .retain(|_, record| record.plugin_id != plugin_id);
+        self.external_url_schemes.write().remove(plugin_id);
     }
 
     pub fn plugin_dir(&self, plugin_id: &str) -> PathBuf {
@@ -509,6 +615,7 @@ pub async fn teardown_account_runtimes(
     plugins.network_allowlist.write().clear();
     plugins.network_rules.write().clear();
     plugins.shell_allowlist.write().clear();
+    plugins.external_url_schemes.write().clear();
     plugins.plugins.write().clear();
 
     if failures.is_empty() {

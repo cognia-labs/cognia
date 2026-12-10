@@ -8,6 +8,7 @@ import "fake-indexeddb/auto"
 import {
   defaultWasmGrantDecision,
   WASM_GRANT_DRIFT_WARNING,
+  addApprovedWasmPreopens,
   applyWasmCapabilityGrant,
   clearWasmCapabilityGrant,
   getGrantedPreopens,
@@ -277,5 +278,17 @@ describe("reconcileWasmGrantLedgerWithManifest", () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it("appends approved WASM preopens without clearing existing grants (A11)", async () => {
+    await applyWasmCapabilityGrant({
+      pluginId: "demo.wasm",
+      grantedPermissions: ["filesystem:read"],
+      grantedPreopens: ["/work/a"],
+    })
+    const merged = await addApprovedWasmPreopens("demo.wasm", ["/work/b", "/work/a"])
+    expect(merged).toEqual(["/work/a", "/work/b"])
+    expect(await getGrantedPreopens("demo.wasm")).toEqual(["/work/a", "/work/b"])
+    expect(getPermissionGuard().getPluginPermissions("demo.wasm")).toEqual(["filesystem:read"])
   })
 })

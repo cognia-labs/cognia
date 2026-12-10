@@ -229,4 +229,150 @@ describe("PluginUpdateDialog", () => {
     await waitFor(() => expect(client.checkForUpdates).toHaveBeenCalledWith(undefined))
     expect(screen.getByText("title")).toBeInTheDocument()
   })
+
+  it("shows widened scope review details and retries with approvalKey on confirmation (A11)", async () => {
+    const client = makeClient([
+      { pluginId: "wasm-a", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    client.installUpdate
+      .mockResolvedValueOnce({
+        success: false,
+        pluginId: "wasm-a",
+        previousVersion: "1.0.0",
+        newVersion: "2.0.0",
+        duration: 0,
+        error: "PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: wasm.fs.preopens",
+        reviewRequired: {
+          pluginId: "wasm-a",
+          targetVersion: "2.0.0",
+          widenedScopes: ["wasm.fs.preopens"],
+          details: {
+            permissions: [],
+            networkAccess: false,
+            shellCommands: [],
+            readPaths: [],
+            writePaths: [],
+            wasmPreopens: ["/extra/new-dir"],
+          },
+          approvalKey: "key-v2",
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        pluginId: "wasm-a",
+        previousVersion: "1.0.0",
+        newVersion: "2.0.0",
+        duration: 0,
+      })
+
+    __resetPluginUpdateClientForTests(client)
+    render(<PluginUpdateDialog open onClose={() => {}} />)
+
+    const installBtn = await screen.findByRole("button", { name: "install" })
+    fireEvent.click(installBtn)
+    const region = await screen.findByRole("region", { name: "scopeReview.title" })
+    expect(region).toBeInTheDocument()
+    // Outer Install button stays disabled while a scope review is pending, and
+    // Install All skips rows awaiting explicit scope approval.
+    expect(installBtn).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "installAll" }))
+    expect(client.installUpdate).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "scopeReview.approveAndInstall" }))
+
+    await waitFor(() =>
+      expect(client.installUpdate).toHaveBeenLastCalledWith("wasm-a", "2.0.0", {
+        approvedScopeReview: { approvalKey: "key-v2" },
+      })
+    )
+    await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument())
+  })
+
+  it("clears pending scope reviews on recheck and when closed (A11)", async () => {
+    const client = makeClient([
+      { pluginId: "wasm-b", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    client.installUpdate.mockResolvedValue({
+      success: false,
+      pluginId: "wasm-b",
+      previousVersion: "1.0.0",
+      newVersion: "2.0.0",
+      duration: 0,
+      reviewRequired: {
+        pluginId: "wasm-b",
+        targetVersion: "2.0.0",
+        widenedScopes: ["wasm.fs.preopens"],
+        details: {
+          permissions: [],
+          networkAccess: false,
+          shellCommands: [],
+          readPaths: [],
+          writePaths: [],
+          wasmPreopens: ["/extra/dir"],
+        },
+        approvalKey: "key-b",
+      },
+    })
+    __resetPluginUpdateClientForTests(client)
+    const { rerender } = render(<PluginUpdateDialog open onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole("button", { name: "install" }))
+    expect(await screen.findByRole("region", { name: "scopeReview.title" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "recheck" }))
+    await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument())
+
+    fireEvent.click(await screen.findByRole("button", { name: "install" }))
+    expect(await screen.findByRole("region", { name: "scopeReview.title" })).toBeInTheDocument()
+
+    rerender(<PluginUpdateDialog open={false} onClose={() => {}} />)
+    rerender(<PluginUpdateDialog open onClose={() => {}} />)
+    await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument())
+  })
+
+  it("resets busyId and stops installAll when closed and reopened while an install is in flight", async () => {
+    let resolveFirst!: (value: {
+      success: boolean
+      pluginId: string
+      previousVersion: string
+      newVersion: string
+      duration: number
+    }) => void
+    const client = makeClient([
+      { pluginId: "p-1", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+      { pluginId: "p-2", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    client.installUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+    )
+    __resetPluginUpdateClientForTests(client)
+
+    const { rerender } = render(<PluginUpdateDialog open onClose={() => {}} />)
+    await screen.findByText("p-1")
+    fireEvent.click(screen.getByRole("button", { name: "installAll" }))
+    await waitFor(() => expect(client.installUpdate).toHaveBeenCalledTimes(1))
+
+    // Close and reopen while the first install is still pending.
+    rerender(<PluginUpdateDialog open={false} onClose={() => {}} />)
+    rerender(<PluginUpdateDialog open onClose={() => {}} />)
+    await screen.findByText("p-1")
+
+    // The reopened dialog must not remain wedged with disabled buttons.
+    const installButtons = screen.getAllByRole("button", { name: "install" })
+    expect(installButtons[0]).toBeEnabled()
+    expect(screen.getByRole("button", { name: "recheck" })).toBeEnabled()
+
+    // Settling the stale in-flight install must not continue installAll onto p-2.
+    resolveFirst({
+      success: true,
+      pluginId: "p-1",
+      previousVersion: "1.0.0",
+      newVersion: "2.0.0",
+      duration: 10,
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "recheck" })).toBeEnabled())
+    expect(client.installUpdate).toHaveBeenCalledTimes(1)
+  })
 })

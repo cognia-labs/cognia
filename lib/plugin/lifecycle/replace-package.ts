@@ -25,6 +25,7 @@ import type { PluginIntent } from "@/lib/plugin/core/lifecycle-state"
 import type { PluginStatus } from "@/types/plugin"
 
 import {
+  isPluginRuntimeStopped,
   quiesceRuntime,
   restoreRuntimeState,
   runtimeResumeStateOf,
@@ -32,12 +33,26 @@ import {
   type RuntimeStateOwner,
 } from "./runtime-state"
 
+/** Thrown before committing a package swap when an old runtime stayed dirty or live. */
+export class PluginRuntimeDirtyError extends Error {
+  readonly code = "plugin_runtime_dirty"
+
+  constructor(readonly pluginId: string) {
+    super(
+      `Plugin ${pluginId} still has live or unresolved runtime resources; a restart or cleanup is required before replacing its package`
+    )
+    this.name = "PluginRuntimeDirtyError"
+  }
+}
+
 /** What a replacement needs from the plugin manager. `PluginManager` satisfies it through {@link packageOwnerOf}. */
 export interface PackageReplacementOwner extends RuntimeStateOwner {
   /** The plugin's status in the runtime store; `undefined` when it is not installed. */
   statusOf(pluginId: string): PluginStatus | string | undefined
   /** The plugin's durable intent, when the host records one. */
   intentOf?(pluginId: string): Promise<PluginIntent | undefined>
+  /** Confirm the runtime has neither live status, dirty lifecycle state, nor held leases. */
+  isRuntimeStopped?(pluginId: string): Promise<boolean>
   reservePluginRuntimeGraph(pluginId: string): PluginGraphReservation
   releasePluginRuntimeGraph(reservation: PluginGraphReservation): unknown
   /** Serialize package I/O with activation of the same plugin. */
@@ -101,9 +116,10 @@ function withPackageLocks<T>(
 ): Promise<T> {
   return [...pluginIds]
     .sort()
-    .reduceRight<
-      () => Promise<T>
-    >((inner, pluginId) => () => owner.withPluginPackageMutation(pluginId, inner), operation)()
+    .reduceRight<() => Promise<T>>(
+      (inner, pluginId) => () => owner.withPluginPackageMutation(pluginId, inner),
+      operation
+    )()
 }
 
 /** Replace several plugins' packages in one commit. */
@@ -118,29 +134,68 @@ export async function replacePluginPackages<T>(
   const reservations = priors
     .filter((prior) => prior.status !== undefined)
     .map((prior) => owner.reservePluginRuntimeGraph(prior.pluginId))
-  const restoreRunning = async (subset: Prior[]): Promise<unknown[]> => {
-    const errors: unknown[] = []
+  const restoreRunning = async (
+    subset: Prior[]
+  ): Promise<Array<{ pluginId: string; error: unknown }>> => {
+    const errors: Array<{ pluginId: string; error: unknown }> = []
     for (const prior of subset) {
       try {
         await restoreRuntimeState(owner, prior.pluginId, prior.running, `${request.reason}-restore`)
       } catch (error) {
-        errors.push(error)
+        errors.push({ pluginId: prior.pluginId, error })
       }
     }
     return errors
   }
+  const verifyStopped = async (pluginId: string): Promise<boolean> =>
+    owner.isRuntimeStopped ? owner.isRuntimeStopped(pluginId) : true
   try {
-    for (const prior of priors) {
-      await quiesceRuntime(owner, prior.pluginId, prior.running, request.reason)
-      // A disabled plugin is inactive but still loaded from the old tree.
-      if (prior.status === "disabled") await owner.unloadPlugin(prior.pluginId)
-    }
+    const stoppedPriors: Prior[] = []
+    let inFlightQuiesce: Prior | null = null
     let result: T
     try {
-      result = await withPackageLocks(owner, pluginIds, request.commit)
+      for (const prior of priors) {
+        inFlightQuiesce = prior
+        await quiesceRuntime(owner, prior.pluginId, prior.running, request.reason)
+        // A disabled plugin is inactive but still loaded from the old tree.
+        if (prior.status === "disabled") await owner.unloadPlugin(prior.pluginId)
+        stoppedPriors.push(prior)
+        inFlightQuiesce = null
+      }
+      result = await withPackageLocks(owner, pluginIds, async () => {
+        for (const prior of priors) {
+          if (!(await verifyStopped(prior.pluginId))) {
+            throw new PluginRuntimeDirtyError(prior.pluginId)
+          }
+        }
+        return request.commit()
+      })
     } catch (error) {
-      const restoreErrors = await restoreRunning(priors)
-      if (restoreErrors.length > 0) {
+      const dirtyId = error instanceof PluginRuntimeDirtyError ? error.pluginId : undefined
+      const candidates = [...stoppedPriors]
+      // If a member threw mid-quiesce AFTER transitioning out of its prior running
+      // state (e.g. disablePlugin succeeded and unloadPlugin failed cleanly), include
+      // it for restore as well.
+      if (inFlightQuiesce && inFlightQuiesce.running !== "stopped") {
+        const currentState = runtimeResumeStateOf(owner.statusOf(inFlightQuiesce.pluginId))
+        if (currentState !== inFlightQuiesce.running) {
+          candidates.push(inFlightQuiesce)
+        }
+      }
+      const restorable: Prior[] = []
+      const probeFailures: Array<{ pluginId: string; error: unknown }> = []
+      for (const prior of candidates) {
+        if (prior.pluginId === dirtyId) continue
+        try {
+          if (!(await verifyStopped(prior.pluginId))) continue
+          restorable.push(prior)
+        } catch (probeError) {
+          probeFailures.push({ pluginId: prior.pluginId, error: probeError })
+        }
+      }
+      const restoreFailures = [...probeFailures, ...(await restoreRunning(restorable))]
+      if (restoreFailures.length > 0) {
+        const restoreErrors = restoreFailures.map((entry) => entry.error)
         throw new AggregateError(
           [error, ...restoreErrors],
           `${messageOf(error)}; restoring the previous runtime also failed: ${restoreErrors.map(messageOf).join("; ")}`
@@ -165,9 +220,7 @@ export async function replacePluginPackages<T>(
     // A plugin the commit left alone still has its old package: put back what
     // was running.
     const untouched = priors.filter((prior) => !replaced.has(prior.pluginId))
-    for (const [index, error] of (await restoreRunning(untouched)).entries()) {
-      failures.push({ pluginId: untouched[index]?.pluginId ?? "", error })
-    }
+    failures.push(...(await restoreRunning(untouched)))
     return { result, runtime, failures }
   } finally {
     for (const reservation of reservations) owner.releasePluginRuntimeGraph(reservation)
@@ -200,7 +253,9 @@ export async function replacePluginPackage<T>(
 /** The plugin manager as a {@link PackageReplacementOwner}. */
 export function packageOwnerOf(manager: {
   getPlugin(pluginId: string): { status: PluginStatus } | undefined
-  getPluginLifecycleState(pluginId: string): Promise<{ intent: PluginIntent }>
+  getPluginLifecycleState(pluginId: string): Promise<{ intent: PluginIntent; actual?: string }>
+  hasUnresolvedActivationResources?(pluginId: string): boolean
+  hasActiveActivationLease?(pluginId: string): boolean
   enablePlugin(pluginId: string, reason?: string): Promise<void>
   disablePlugin(pluginId: string, reason?: string): Promise<void>
   suspendPlugin(pluginId: string, reason?: string): Promise<void>
@@ -213,6 +268,17 @@ export function packageOwnerOf(manager: {
   return {
     statusOf: (pluginId) => manager.getPlugin(pluginId)?.status,
     intentOf: async (pluginId) => (await manager.getPluginLifecycleState(pluginId)).intent,
+    isRuntimeStopped: (pluginId) =>
+      isPluginRuntimeStopped(
+        {
+          statusOf: (id) => manager.getPlugin(id)?.status,
+          getPluginLifecycleState: (id) => manager.getPluginLifecycleState(id),
+          hasUnresolvedActivationResources: (id) =>
+            manager.hasUnresolvedActivationResources?.(id) ?? false,
+          hasActiveActivationLease: (id) => manager.hasActiveActivationLease?.(id) ?? false,
+        },
+        pluginId
+      ),
     enablePlugin: (pluginId, reason) => manager.enablePlugin(pluginId, reason),
     disablePlugin: (pluginId, reason) => manager.disablePlugin(pluginId, reason),
     suspendPlugin: (pluginId, reason) => manager.suspendPlugin(pluginId, reason),

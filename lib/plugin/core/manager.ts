@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 /**
  * Plugin Manager - Core plugin lifecycle management
  *
@@ -67,6 +68,11 @@ import type {
 } from "@/types/plugin"
 import { PluginLoader, type PluginLoaderOptions } from "@/lib/plugin/core/loader"
 import { PluginLibraryModules } from "@/lib/plugin/library/modules"
+import {
+  resolveLibraryServiceProvider,
+  PluginLibraryError,
+  type LibraryAccessOptions,
+} from "@/lib/plugin/library/access"
 import {
   PluginServiceRegistry,
   pluginServiceRegistry,
@@ -236,6 +242,7 @@ import {
   completePluginActivationProgress,
   failPluginActivationProgress,
 } from "@/stores/plugin-runtime/plugin-activation-progress-store"
+import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { grantPluginPermission, listPluginPermissions, revokePluginPermission } from "./transport"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
@@ -282,6 +289,7 @@ import {
   recordSilentFailure,
 } from "@/lib/plugin/contracts/diagnostics-store"
 import {
+  findCrossGraphCycles,
   resolveLoadOrder,
   type LoadOrderPluginInput,
   type LoadOrderBlockReason,
@@ -1038,6 +1046,7 @@ export class PluginManager {
     getPluginDisposableScope: (pluginId) => this.getPluginDisposableScope(pluginId),
     peekPluginDisposableScope: (pluginId) => this.disposableScopes.get(pluginId),
     importLibraryEntry: (provider, entry) => this.loader.importLibraryEntry(provider, entry),
+    getProviderContext: (providerId) => this.contexts.get(providerId),
   })
   private disposableScopes: Map<string, PluginDisposableScope> = new Map()
   private readonly runtimeCleanupFailures = new Map<
@@ -1184,7 +1193,7 @@ export class PluginManager {
     this.pluginPointGovernanceMode = resolveGovernanceMode(config.pluginPointGovernanceMode)
     this.runtimeProfile = config.runtimeProfile || "tauri"
     this.compatibilityRuntime = {
-      cogniaVersion: config.hostVersion || "0.1.0",
+      cogniaVersion: config.hostVersion || APP_VERSION,
       nodeVersion: typeof process !== "undefined" ? process.versions?.node : undefined,
     }
     this.syncHostServices()
@@ -1330,16 +1339,88 @@ export class PluginManager {
     consumerId: string,
     providerId: string,
     moduleName: string,
-    context: PluginContext
+    context: PluginContext,
+    options?: LibraryAccessOptions
   ): Promise<T> {
-    return this.libraryModules.importModule<T>(consumerId, providerId, moduleName, context)
+    return this.libraryModules.importModule<T>(consumerId, providerId, moduleName, context, options)
+  }
+
+  tryImportLibraryModule<T extends Record<string, unknown>>(
+    consumerId: string,
+    providerId: string,
+    moduleName: string,
+    context: PluginContext,
+    options?: LibraryAccessOptions
+  ): Promise<T | undefined> {
+    return this.libraryModules.tryImportModule<T>(
+      consumerId,
+      providerId,
+      moduleName,
+      context,
+      options
+    )
   }
 
   isPluginLedgerV2Enabled(): boolean {
     return this.config.lifecycleFeatures?.ledgerV2 !== false
   }
 
-  createPluginServicesAPI(pluginId?: string): import("@/types/plugin").PluginServicesAPI {
+  createPluginServicesAPI(
+    pluginId?: string,
+    getContext?: () => PluginContext | undefined
+  ): import("@/types/plugin").PluginServicesAPI {
+    const requireCaller = (): string => {
+      if (!pluginId) {
+        throw new Error("Service invocation requires an activated plugin context")
+      }
+      const root = this.disposableScopes.get(pluginId)
+      if (root?.signal.aborted) {
+        throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+      }
+      return pluginId
+    }
+    const mergeSignal = (
+      options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+    ): import("@/types/plugin/plugin-messaging").PluginIPCCallOptions => {
+      const scopeSignal = pluginId ? this.disposableScopes.get(pluginId)?.signal : undefined
+      const signals = [scopeSignal, options?.signal].filter((sig): sig is AbortSignal =>
+        Boolean(sig)
+      )
+      return {
+        ...options,
+        ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
+      }
+    }
+    const requireServiceIpcPermission = (callerId: string, op: string): void => {
+      if (!pluginHasApiPermission(callerId, "ipc:call")) {
+        throw new Error(
+          `services.${op} requires the "ipc:call" permission — declare it in the plugin manifest.`
+        )
+      }
+    }
+    const callService = async <T>(
+      serviceId: string,
+      method: string,
+      args: unknown[] = [],
+      options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+    ): Promise<T> => {
+      const callerId = requireCaller()
+      requireServiceIpcPermission(callerId, "call")
+      const resolved = resolveLibraryServiceProvider(callerId, serviceId, {
+        serviceRegistry: this.serviceRegistry,
+      })!
+      return getPluginIPC().call<T>(
+        callerId,
+        resolved.providerId,
+        method,
+        args,
+        mergeSignal(options),
+        {
+          serviceId,
+          serviceRegistry: this.serviceRegistry,
+        }
+      )
+    }
     return {
       isAvailable: (serviceId) => this.serviceRegistry.isAvailable(serviceId),
       getProvider: (serviceId) => {
@@ -1390,6 +1471,109 @@ export class PluginManager {
           await subscription.child?.dispose()
         }, `ctx.services.onOptionalServiceChange:${serviceId}`)
       },
+      call: callService,
+      tryCall: async <T>(
+        serviceId: string,
+        method: string,
+        args: unknown[] = [],
+        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        const callerId = requireCaller()
+        requireServiceIpcPermission(callerId, "tryCall")
+        const resolved = resolveLibraryServiceProvider(callerId, serviceId, {
+          serviceRegistry: this.serviceRegistry,
+          allowMissing: true,
+        })
+        if (!resolved) return { available: false as const }
+        try {
+          const value = await getPluginIPC().call<T>(
+            callerId,
+            resolved.providerId,
+            method,
+            args,
+            mergeSignal(options),
+            { serviceId, serviceRegistry: this.serviceRegistry }
+          )
+          return { available: true as const, value }
+        } catch (error) {
+          if (error instanceof PluginLibraryError && error.code === "unavailable") {
+            return { available: false as const }
+          }
+          throw error
+        }
+      },
+      callStream: <T>(
+        serviceId: string,
+        method: string,
+        args: unknown[] = [],
+        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        const callerId = requireCaller()
+        requireServiceIpcPermission(callerId, "callStream")
+        const resolved = resolveLibraryServiceProvider(callerId, serviceId, {
+          serviceRegistry: this.serviceRegistry,
+        })!
+        return getPluginIPC().callStream<T>(
+          callerId,
+          resolved.providerId,
+          method,
+          args,
+          mergeSignal(options),
+          { serviceId, serviceRegistry: this.serviceRegistry }
+        )
+      },
+      importModule: async <T extends Record<string, unknown>>(
+        serviceId: string,
+        moduleName: string
+      ) => {
+        const callerId = requireCaller()
+        const ctx = getContext?.() ?? this.contexts.get(callerId)
+        if (!ctx) {
+          throw new PluginLibraryError("unavailable", "Calling plugin context is unavailable")
+        }
+        const resolved = resolveLibraryServiceProvider(callerId, serviceId, {
+          serviceRegistry: this.serviceRegistry,
+        })!
+        return this.libraryModules.importModule<T>(callerId, resolved.providerId, moduleName, ctx, {
+          serviceId,
+          serviceRegistry: this.serviceRegistry,
+        })
+      },
+      tryImportModule: async <T extends Record<string, unknown>>(
+        serviceId: string,
+        moduleName: string
+      ) => {
+        const callerId = requireCaller()
+        const ctx = getContext?.() ?? this.contexts.get(callerId)
+        if (!ctx) return undefined
+        const resolved = resolveLibraryServiceProvider(callerId, serviceId, {
+          serviceRegistry: this.serviceRegistry,
+          allowMissing: true,
+        })
+        if (!resolved) return undefined
+        return this.libraryModules.tryImportModule<T>(
+          callerId,
+          resolved.providerId,
+          moduleName,
+          ctx,
+          { serviceId, serviceRegistry: this.serviceRegistry }
+        )
+      },
+      createClient: <
+        TMethods extends Record<string, (...args: never[]) => unknown> = Record<
+          string,
+          (...args: unknown[]) => unknown
+        >,
+      >(
+        serviceId: string,
+        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) =>
+        new Proxy({} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>, {
+          get: (_target, prop) => {
+            if (typeof prop !== "string" || prop === "then") return undefined
+            return (...args: unknown[]) => callService(serviceId, prop, args, options)
+          },
+        }),
     }
   }
 
@@ -1421,13 +1605,19 @@ export class PluginManager {
   private requiredServiceCycle(pluginId: string): string[] | undefined {
     const manifests = Object.values(usePluginStore.getState().plugins).map((plugin) => ({
       id: plugin.manifest.id,
+      dependencies: plugin.manifest.dependencies,
       providesServices: plugin.manifest.providesServices,
       requiresServices: plugin.manifest.requiresServices,
       optionalServices: plugin.manifest.optionalServices,
     }))
-    return this.serviceRegistry
+    const serviceCycle = this.serviceRegistry
       .findRequiredCycles(manifests)
       .find((cycle) => cycle.includes(pluginId))
+    if (serviceCycle) return serviceCycle
+    return findCrossGraphCycles(manifests, (serviceId, constraint) => {
+      const provider = this.serviceRegistry.getProvider(serviceId, "global", constraint)
+      return Boolean(provider?.hostProviderId)
+    }).find((cycle) => cycle.includes(pluginId))
   }
 
   private async publishPluginServices(plugin: Plugin): Promise<void> {
@@ -1922,6 +2112,10 @@ export class PluginManager {
       this.runtimeCleanupFailures.has(pluginId) ||
       this.pythonRuntimeGenerations.has(pluginId)
     )
+  }
+
+  hasActiveActivationLease(pluginId: string): boolean {
+    return this.activationLeases.has(pluginId)
   }
 
   private async confirmIsolatedRuntimeAbsent(
@@ -4655,7 +4849,13 @@ export class PluginManager {
       // Register only after trust/permissions, and do not publish "loaded"
       // until activation actually succeeds.
       if (this.canInvokeNativeHost()) {
-        await this.invokeNativeHost("plugin_set_status", { pluginId, status: "installed" })
+        await this.invokeNativeHost("plugin_set_status", {
+          pluginId,
+          status: "installed",
+          ...(plugin.manifest.allowedExternalSchemes?.length
+            ? { allowedExternalSchemes: plugin.manifest.allowedExternalSchemes }
+            : {}),
+        })
       }
 
       // Seed declarative-config defaults into the persisted row BEFORE building

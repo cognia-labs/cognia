@@ -1,4 +1,4 @@
-import { resolveLoadOrder, type LoadOrderPluginInput } from "./load-order"
+import { findCrossGraphCycles, resolveLoadOrder, type LoadOrderPluginInput } from "./load-order"
 
 // Convenience builder so each test reads as a small dependency declaration.
 function plugin(
@@ -171,5 +171,41 @@ describe("resolveLoadOrder", () => {
       expect(layers.flat()).toEqual(order)
       expect(layers.flat()).toEqual(["a"])
     })
+  })
+})
+
+describe("findCrossGraphCycles (P06)", () => {
+  it("detects a cycle spanning dependencies and requiresServices/providesServices", () => {
+    const cycles = findCrossGraphCycles([
+      {
+        id: "plugin-a",
+        dependencies: { "plugin-b": "^1.0.0" },
+        providesServices: { "svc.a": "1.0.0" },
+      },
+      {
+        id: "plugin-b",
+        requiresServices: { "svc.a": "^1.0.0" },
+      },
+    ])
+    expect(cycles).toHaveLength(1)
+    expect(cycles[0]?.sort()).toEqual(["plugin-a", "plugin-b"])
+  })
+
+  it("ignores service edges already satisfied by a host provider", () => {
+    const cycles = findCrossGraphCycles(
+      [
+        {
+          id: "plugin-a",
+          dependencies: { "plugin-b": "^1.0.0" },
+          providesServices: { "auth.feishu": "1.0.0" },
+        },
+        {
+          id: "plugin-b",
+          requiresServices: { "auth.feishu": "^1.0.0" },
+        },
+      ],
+      (serviceId) => serviceId === "auth.feishu"
+    )
+    expect(cycles).toEqual([])
   })
 })

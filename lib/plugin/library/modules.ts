@@ -3,7 +3,12 @@ import type { PluginContext } from "@/types/plugin"
 import { PluginDisposableScope, withPluginDisposableScope } from "../core/disposable-scope"
 import { PLUGIN_RESOURCE_EFFECTS } from "../core/resource-effects"
 import { loggers } from "../core/logger"
-import { assertLibraryAccess, authorizeLibraryAccess } from "./access"
+import {
+  assertLibraryAccess,
+  authorizeLibraryAccess,
+  PluginLibraryError,
+  type LibraryAccessOptions,
+} from "./access"
 
 export class LibraryModuleError extends Error {
   constructor(
@@ -19,6 +24,7 @@ interface ModuleHost {
   getPluginDisposableScope(pluginId: string): PluginDisposableScope
   peekPluginDisposableScope(pluginId: string): PluginDisposableScope | undefined
   importLibraryEntry(provider: Plugin, entry: string): Promise<Record<string, unknown>>
+  getProviderContext?: (providerId: string) => PluginContext | undefined
 }
 
 interface ModuleInstance {
@@ -147,6 +153,10 @@ export class PluginLibraryModules {
     PluginDisposableScope,
     Map<string, Promise<Record<string, unknown>>>
   >()
+  private readonly sharedInstances = new WeakMap<
+    PluginDisposableScope,
+    Map<string, Promise<Record<string, unknown>>>
+  >()
   private readonly providerIds = new WeakMap<PluginDisposableScope, number>()
   private sequence = 0
 
@@ -156,12 +166,33 @@ export class PluginLibraryModules {
     consumerId: string,
     providerId: string,
     moduleName: string,
-    context: PluginContext
+    context: PluginContext,
+    options: LibraryAccessOptions = {}
   ): Promise<T> {
     const execution = pluginExecutionContext(consumerId) ?? HOST_BACKGROUND
     return withPluginExecutionContext(providerId, execution, () =>
-      this.importBoundModule<T>(consumerId, providerId, moduleName, context, execution)
+      this.importBoundModule<T>(consumerId, providerId, moduleName, context, execution, options)
     )
+  }
+
+  async tryImportModule<T extends Record<string, unknown>>(
+    consumerId: string,
+    providerId: string,
+    moduleName: string,
+    context: PluginContext,
+    options: LibraryAccessOptions = { allowOptional: true }
+  ): Promise<T | undefined> {
+    try {
+      return await this.importModule<T>(consumerId, providerId, moduleName, context, {
+        ...options,
+        allowOptional: options.serviceId ? options.allowOptional : true,
+      })
+    } catch (error) {
+      if (error instanceof PluginLibraryError && error.code === "unavailable") {
+        return undefined
+      }
+      throw error
+    }
   }
 
   private async importBoundModule<T extends Record<string, unknown>>(
@@ -169,14 +200,15 @@ export class PluginLibraryModules {
     providerId: string,
     moduleName: string,
     context: PluginContext,
-    execution: PersonalCredentialContext
+    execution: PersonalCredentialContext,
+    options: LibraryAccessOptions
   ): Promise<T> {
     const started = Date.now()
     let outcome: "success" | "failure" = "failure"
     let version: string | null = null
     let risk: string | null = null
     try {
-      const { caller, provider } = assertLibraryAccess(consumerId, providerId)
+      const { caller, provider } = assertLibraryAccess(consumerId, providerId, options)
       version = provider.manifest.version
       if (provider.status === "suspended") {
         throw new LibraryModuleError("disposed", "Library module provider is suspended")
@@ -219,10 +251,139 @@ export class PluginLibraryModules {
         consumerId,
         providerId,
         declaration.requiredPermissions,
-        `libraries.importModule:${moduleName}`
+        `libraries.importModule:${moduleName}`,
+        options
       )
       checkScopes()
       recheck()
+      if (declaration.scope === "shared") {
+        let shared = this.sharedInstances.get(providerScope)
+        if (!shared) {
+          shared = new Map()
+          this.sharedInstances.set(providerScope, shared)
+        }
+        const sharedKey = moduleName
+        let pendingShared = shared.get(sharedKey)
+        if (!pendingShared) {
+          const providerContext = this.host.getProviderContext?.(providerId)
+          if (!providerContext) {
+            throw new PluginLibraryError(
+              "unavailable",
+              `Shared library provider ${providerId} context is unavailable`
+            )
+          }
+          const providerChild = providerScope.createChildScope(
+            `library-shared:${++this.sequence}:${providerId}:${moduleName}`
+          )
+          const checkProvider = () => {
+            if (
+              providerScope.signal.aborted ||
+              providerChild.signal.aborted ||
+              this.host.peekPluginDisposableScope(providerId) !== providerScope
+            ) {
+              throw new LibraryModuleError("disposed", "Shared library module was disposed")
+            }
+          }
+          const scopedProviderContext = withPluginDisposableScope(
+            providerChild,
+            "ctx",
+            Object.create(Object.getPrototypeOf(providerContext), {
+              ...Object.fromEntries(
+                Reflect.ownKeys(providerContext).map((prop) => [
+                  prop,
+                  {
+                    enumerable:
+                      Reflect.getOwnPropertyDescriptor(providerContext, prop)?.enumerable ?? true,
+                    configurable: true,
+                    get: () => Reflect.get(providerContext, prop),
+                  },
+                ])
+              ),
+              lifecycle: {
+                enumerable: true,
+                configurable: true,
+                value: {
+                  signal: providerChild.signal,
+                  onDispose: (
+                    dispose: () => void | Promise<void>,
+                    label = "library.shared.lifecycle"
+                  ) => {
+                    providerChild.track(dispose, label)
+                  },
+                },
+              },
+            }),
+            PLUGIN_RESOURCE_EFFECTS
+          ) as PluginContext
+          const initShared = async () => {
+            try {
+              const bundle = await this.host.importLibraryEntry(provider, declaration.entry)
+              checkProvider()
+              const factory = bundle.default
+              if (typeof factory !== "function")
+                throw new LibraryModuleError(
+                  "invalid-module",
+                  "Library entry must default-export a factory"
+                )
+              const instance = bindPluginCallbacks(
+                providerId,
+                (await withPluginExecutionContext(providerId, HOST_BACKGROUND, () =>
+                  factory(fenceContext(scopedProviderContext, checkProvider))
+                )) as ModuleInstance
+              )
+              if (instance && typeof instance.dispose === "function") {
+                const dispose = providerChild.track(
+                  () =>
+                    withPluginExecutionContext(providerId, HOST_BACKGROUND, () =>
+                      instance.dispose!()
+                    ),
+                  "library.shared.dispose"
+                )
+                if (providerChild.signal.aborted || providerScope.signal.aborted) await dispose()
+              }
+              if (
+                !instance ||
+                typeof instance.exports !== "object" ||
+                instance.exports === null ||
+                Array.isArray(instance.exports) ||
+                (instance.dispose !== undefined && typeof instance.dispose !== "function")
+              ) {
+                throw new LibraryModuleError(
+                  "invalid-module",
+                  "Library factory must return { exports, dispose? }"
+                )
+              }
+              checkProvider()
+              return instance.exports
+            } catch (error) {
+              shared!.delete(sharedKey)
+              await providerChild.dispose()
+              throw error
+            }
+          }
+          pendingShared = providerScope.trackPendingWork(
+            initShared(),
+            `library-shared:${providerId}/${moduleName}`
+          )
+          shared.set(sharedKey, pendingShared)
+        }
+        const sharedExports = await pendingShared
+        const checkConsumer = () => {
+          checkScopes()
+          recheck()
+        }
+        checkConsumer()
+        outcome = "success"
+        return fenceContext(
+          bindPluginCallbacks(
+            providerId,
+            sharedExports,
+            () => pluginExecutionContext(consumerId) ?? HOST_BACKGROUND
+          ),
+          checkConsumer
+        ) as T
+      }
+
       let instances = this.instances.get(consumerScope)
       if (!instances) {
         instances = new Map()

@@ -1,6 +1,7 @@
 import type { Plugin, PluginManifest, PluginPermission } from "@/types/plugin"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { satisfiesConstraint } from "../package/dependency-resolver"
+import { pluginServiceRegistry, type PluginServiceRegistry } from "../core/service-registry"
 import { pluginRuntimeAccountAvailable } from "../security/account-runtime-gate"
 import { getPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker } from "../security/consent-broker"
@@ -15,6 +16,22 @@ export class PluginLibraryError extends Error {
   }
 }
 
+export interface LibraryAccessOptions {
+  /**
+   * When true, `manifest.optionalDependencies[providerId]` also authorizes access
+   * (used by `tryCall` / `tryImportModule`). Direct `importModule` and `ipc.call`
+   * remain strictly gated on required `manifest.dependencies` (ADR-0226).
+   */
+  allowOptional?: boolean
+  /**
+   * Service-interface access (G01): authorizes access when the caller declares
+   * `requiresServices[serviceId]` or `optionalServices[serviceId]` and `providerId`
+   * is the active provider of `serviceId` satisfying the declared semver range.
+   */
+  serviceId?: string
+  serviceRegistry?: PluginServiceRegistry
+}
+
 export function supportsPluginLibraries(manifest: PluginManifest): boolean {
   return (
     ["frontend", "hybrid", "python"].includes(manifest.type) &&
@@ -23,10 +40,57 @@ export function supportsPluginLibraries(manifest: PluginManifest): boolean {
   )
 }
 
+function readDeclaredRange(
+  record: Record<string, string> | undefined,
+  key: string
+): string | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined
+}
+
+/**
+ * Resolve the active provider plugin for a declared required or optional service.
+ * Returns `undefined` when the service is currently unavailable and `allowMissing` is true.
+ */
+export function resolveLibraryServiceProvider(
+  callerId: string,
+  serviceId: string,
+  options: {
+    serviceRegistry?: PluginServiceRegistry
+    allowMissing?: boolean
+  } = {}
+): { providerId: string; serviceVersion: string } | undefined {
+  const { plugins } = usePluginStore.getState()
+  const caller = plugins[callerId]
+  if (!pluginRuntimeAccountAvailable() || !caller) {
+    if (options.allowMissing) return undefined
+    throw new PluginLibraryError("unavailable", "Calling plugin is unavailable")
+  }
+  const requiredRange = readDeclaredRange(caller.manifest.requiresServices, serviceId)
+  const optionalRange = readDeclaredRange(caller.manifest.optionalServices, serviceId)
+  const range = requiredRange ?? optionalRange
+  if (!range) {
+    throw new PluginLibraryError(
+      "dependency",
+      `Plugin ${callerId} has not declared service requirement "${serviceId}"`
+    )
+  }
+  const registry = options.serviceRegistry ?? pluginServiceRegistry
+  const record = registry.getProvider(serviceId, "global", range)
+  if (!record || record.hostProviderId) {
+    if (options.allowMissing) return undefined
+    throw new PluginLibraryError(
+      "unavailable",
+      `No compatible plugin provider is currently active for service "${serviceId}"`
+    )
+  }
+  return { providerId: record.providerPluginId, serviceVersion: record.version }
+}
+
 /** Eligibility is host-owned and never inferred from an author's caller list. */
 export function assertLibraryAccess(
   callerId: string,
-  providerId: string
+  providerId: string,
+  options: LibraryAccessOptions = {}
 ): { caller: Plugin; provider: Plugin } {
   const { plugins } = usePluginStore.getState()
   const caller = plugins[callerId]
@@ -41,14 +105,38 @@ export function assertLibraryAccess(
     throw new PluginLibraryError("unavailable", `Library ${providerId} is not active`)
   }
   if (callerId !== providerId) {
-    const dependencies = caller.manifest.dependencies
-    const range =
-      dependencies && Object.hasOwn(dependencies, providerId) && dependencies[providerId]
-    if (!range || !satisfiesConstraint(provider.manifest.version, range)) {
-      throw new PluginLibraryError(
-        "dependency",
-        `Compatible required dependency ${providerId} is missing`
-      )
+    if (options.serviceId) {
+      const requiredRange = readDeclaredRange(caller.manifest.requiresServices, options.serviceId)
+      const optionalRange = readDeclaredRange(caller.manifest.optionalServices, options.serviceId)
+      const range = requiredRange ?? optionalRange
+      const registry = options.serviceRegistry ?? pluginServiceRegistry
+      const record = range ? registry.getProvider(options.serviceId, "global", range) : undefined
+      if (
+        !range ||
+        !record ||
+        record.hostProviderId ||
+        record.providerPluginId !== providerId ||
+        !satisfiesConstraint(record.version, range)
+      ) {
+        throw new PluginLibraryError(
+          "dependency",
+          `Compatible service provider ${providerId} for "${options.serviceId}" is missing`
+        )
+      }
+    } else {
+      const requiredRange = readDeclaredRange(caller.manifest.dependencies, providerId)
+      const optionalRange = options.allowOptional
+        ? readDeclaredRange(caller.manifest.optionalDependencies, providerId)
+        : undefined
+      const range = requiredRange ?? optionalRange
+      if (!range || !satisfiesConstraint(provider.manifest.version, range)) {
+        throw new PluginLibraryError(
+          "dependency",
+          options.allowOptional
+            ? `Compatible required or optional dependency ${providerId} is missing`
+            : `Compatible required dependency ${providerId} is missing`
+        )
+      }
     }
   }
   return { caller, provider }
@@ -59,9 +147,10 @@ export async function authorizeLibraryAccess(
   callerId: string,
   providerId: string,
   requiredPermissions: PluginPermission[],
-  operation: string
+  operation: string,
+  options: LibraryAccessOptions = {}
 ): Promise<() => void> {
-  const initial = assertLibraryAccess(callerId, providerId)
+  const initial = assertLibraryAccess(callerId, providerId, options)
   const callerManifest = initial.caller.manifest
   const providerManifest = initial.provider.manifest
   const guard = getPermissionGuard()
@@ -69,7 +158,7 @@ export async function authorizeLibraryAccess(
   const permissions = [...new Set(requiredPermissions)]
   const context = `library:${providerId}:${operation}:caller:${callerId}`
   const recheck = () => {
-    const current = assertLibraryAccess(callerId, providerId)
+    const current = assertLibraryAccess(callerId, providerId, options)
     if (
       current.caller.manifest !== callerManifest ||
       current.provider.manifest !== providerManifest

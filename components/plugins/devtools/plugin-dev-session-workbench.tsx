@@ -11,6 +11,11 @@ import {
   SquareIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { DesktopActiveWorkDialog } from "@/components/updates/active-work-dialog"
+import {
+  inspectDesktopActiveWork,
+  type DesktopActiveWorkSummary,
+} from "@/lib/updates/desktop-readiness"
 
 import { PluginPointDiagnosticsPanel } from "../plugin-point-diagnostics-panel"
 import { ApiAuditPane } from "./api-audit-pane"
@@ -64,17 +69,25 @@ export function PluginDevSessionWorkbench() {
   const sessions = usePluginDevSessionStore((state) => state.sessions)
   const [actionPending, setActionPending] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const [pendingActiveWork, setPendingActiveWork] = useState<DesktopActiveWorkSummary | null>(null)
   const session = sessions[0]
   const attempt = session?.attempts[0]
   const isAppSession = Boolean(session?.terminalSessionId)
 
   const stageSet = useMemo(() => new Set(attempt?.stages ?? []), [attempt?.stages])
 
-  async function restartApp(): Promise<void> {
+  async function restartApp(allowInterruptActiveWork = false): Promise<void> {
+    if (!allowInterruptActiveWork) {
+      const summary = inspectDesktopActiveWork()
+      if (summary.hasActiveWork) {
+        setPendingActiveWork(summary)
+        return
+      }
+    }
     setRestarting(true)
     try {
       const { relaunchApp } = await import("@/lib/tauri/updater")
-      await relaunchApp()
+      await relaunchApp({ allowInterruptActiveWork })
     } catch (error) {
       setRestarting(false)
       toast.error(
@@ -186,7 +199,7 @@ export function PluginDevSessionWorkbench() {
                   variant="destructive"
                   disabled={restarting}
                   title={t("actions.restartRequired")}
-                  onClick={() => void restartApp()}
+                  onClick={() => void restartApp(false)}
                   data-testid="dev-session-restart-app"
                 >
                   <RotateCcwIcon aria-hidden="true" />
@@ -300,6 +313,14 @@ export function PluginDevSessionWorkbench() {
           <PluginPointDiagnosticsPanel />
         </TabsContent>
       </Tabs>
+      <DesktopActiveWorkDialog
+        summary={pendingActiveWork}
+        onWait={() => setPendingActiveWork(null)}
+        onProceed={() => {
+          setPendingActiveWork(null)
+          void restartApp(true)
+        }}
+      />
     </div>
   )
 }

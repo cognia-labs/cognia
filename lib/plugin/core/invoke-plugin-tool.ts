@@ -106,6 +106,8 @@ export interface InvokePluginToolOptions {
   autoActivate?: boolean
   /** Reason string shown in the consent overlay / audit log. */
   reason?: string
+  /** Calling plugin id when invoked cross-plugin via `ctx.agent.invokeDependencyTool`. */
+  callerPluginId?: string
 }
 
 export interface InvokePluginToolResult {
@@ -139,6 +141,7 @@ export interface InvokePluginToolDeps {
     recordPluginToolUse?: (pluginId: string) => void
   }
   getGuard: () => {
+    check?: (pluginId: string, permission: PluginPermission) => boolean
     getTier: (pluginId: string, permission: PluginPermission) => "silent" | "confirm" | "forbid"
     checkWithConsent: (
       pluginId: string,
@@ -371,6 +374,43 @@ async function invokeBoundPluginTool(
   // consent broker; `forbid` denies. Same mechanism as `createGuardedAPI`.
   const guard = deps.getGuard()
   const broker = deps.getBroker()
+
+  // Dual-principal cross-plugin gate (P01): when another plugin invokes this
+  // tool through `invokeDependencyTool`, the caller must independently hold
+  // the tool's required permissions (falling back to the target plugin's
+  // manifest permissions when a tool does not declare a narrower subset).
+  if (options.callerPluginId && options.callerPluginId !== pluginId) {
+    const caller = deps.getManager().getPlugin(options.callerPluginId)
+    const callerRequired = tool.definition.requiredPermissions ?? plugin.manifest.permissions ?? []
+    for (const permission of callerRequired) {
+      const callerHas = guard.check
+        ? guard.check(options.callerPluginId, permission)
+        : (caller?.manifest.permissions ?? []).includes(permission)
+      if (!callerHas) {
+        throw new PluginToolInvocationError(
+          "permission-denied",
+          pluginId,
+          toolName,
+          `calling plugin ${options.callerPluginId} lacks required permission "${permission}" to invoke ${pluginId}/${toolName}`
+        )
+      }
+      const callerTier = guard.getTier(options.callerPluginId, permission)
+      if (callerTier === "silent") continue
+      const allowed = await guard.checkWithConsent(options.callerPluginId, permission, broker, {
+        reason: options.reason,
+        context: `invokeDependencyTool:${pluginId}/${toolName}`,
+      })
+      if (!allowed) {
+        throw new PluginToolInvocationError(
+          "permission-denied",
+          pluginId,
+          toolName,
+          `permission ${permission} denied for calling plugin ${options.callerPluginId}`
+        )
+      }
+    }
+  }
+
   const declared = plugin.manifest.permissions ?? []
   for (const permission of declared) {
     const tier = guard.getTier(pluginId, permission)

@@ -356,3 +356,41 @@ describe("Singleton", () => {
     expect(instance1).toBe(instance2)
   })
 })
+
+describe("DependencyResolver uninstalled marketplace installOrder (P06)", () => {
+  it("orders uninstalled marketplace dependencies topologically before dependents", async () => {
+    const resolver = new DependencyResolver()
+    const manifests: Record<string, PluginManifest> = {
+      app: {
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+        description: "",
+        type: "frontend",
+        capabilities: [],
+        dependencies: { mid: "^1.0.0" },
+      },
+      mid: {
+        id: "mid",
+        name: "Mid",
+        version: "1.0.0",
+        description: "",
+        type: "frontend",
+        capabilities: [],
+        dependencies: { base: "^1.0.0" },
+      },
+      base: {
+        id: "base",
+        name: "Base",
+        version: "1.0.0",
+        description: "",
+        type: "frontend",
+        capabilities: [],
+      },
+    }
+    resolver.setPluginProvider(async (id) => manifests[id] ?? null)
+    const res = await resolver.resolve("app")
+    expect(res.success).toBe(true)
+    expect(res.installOrder).toEqual(["base", "mid", "app"])
+  })
+})

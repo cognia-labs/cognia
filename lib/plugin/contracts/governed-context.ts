@@ -86,12 +86,23 @@ export function withGovernedPluginContext<T extends object>(
             throw new PluginApiPolicyError(options.pluginId, methodId, decision.reason)
           }
 
+          const shadowDenialCode = !decision.allowed
+            ? `SHADOW_${decision.reason.toUpperCase()}`
+            : undefined
+          const finishSuccess = () => {
+            if (shadowDenialCode) {
+              finish("denied", shadowDenialCode)
+            } else {
+              finish("allowed")
+            }
+          }
+
           try {
             const result = member.apply(target, args)
             if (result instanceof Promise) {
               return result.then(
                 (resolved) => {
-                  finish("allowed")
+                  finishSuccess()
                   return resolved
                 },
                 (error: unknown) => {
@@ -100,7 +111,7 @@ export function withGovernedPluginContext<T extends object>(
                 }
               )
             }
-            finish("allowed")
+            finishSuccess()
             return result
           } catch (error) {
             finish("error", error instanceof Error ? error.name : "UNKNOWN")

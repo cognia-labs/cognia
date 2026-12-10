@@ -77,6 +77,7 @@ export function connectionMetadata(row: AuthConnectionRow): AuthConnectionMetada
     providerId: row.providerId,
     accountLabel: row.accountLabel,
     principalKind: row.principalKind,
+    ...(row.authMethod !== undefined ? { method: row.authMethod } : {}),
     issuer: row.issuer,
     ...(row.tenantLabel !== undefined ? { tenantLabel: row.tenantLabel } : {}),
     scopes: [...row.scopes],

@@ -93,23 +93,49 @@ pub struct HostState {
     /// the generation this instance belongs to. `None` keeps them in tracing
     /// only. Installed by the activation and call paths in `commands.rs`.
     pub log_sink: Option<super::capabilities::logger::WasmLogSink>,
-    /// The access mode the extra preopens were mounted with: `Some(true)`
-    /// read-write, `Some(false)` read-only, `None` when no extra preopen was
-    /// mounted. WASI fixes a mount's mode when the store is built, so a
-    /// retained instance whose `filesystem:write` grant changed since must be
-    /// rebuilt (see [`HostState::extra_mounts_match`]).
-    pub extra_mount_writable: Option<bool>,
+    /// The access mode the extra preopens were built with: `Some(ReadWrite)`
+    /// or `Some(ReadOnly)` when mounted, `Some(None)` when valid extra preopens
+    /// exist but neither `filesystem:read` nor `filesystem:write` was granted,
+    /// and `None` when no valid extra preopen exists. WASI fixes mounts when
+    /// the store is built, so a retained instance whose filesystem grants
+    /// changed must be rebuilt (see [`HostState::extra_mounts_match`]).
+    pub extra_mount_mode: Option<ExtraMountMode>,
     pub limits: StoreLimits,
     pub table: ResourceTable,
     pub wasi: WasiCtx,
 }
 
+/// Access mode applied to declared extra WASI preopens (`filesystem:read` /
+/// `filesystem:write`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtraMountMode {
+    None,
+    ReadOnly,
+    ReadWrite,
+}
+
+impl ExtraMountMode {
+    pub fn from_capabilities(capabilities: &CapabilitySet) -> Self {
+        // WASI `FsPerms::ReadWrite` grants both read and write; there is no
+        // write-only WASI preopen mode. Fail closed unless `filesystem:read` is
+        // granted so a write-only capability never escalates to read access.
+        match (
+            capabilities.allows("filesystem:read"),
+            capabilities.allows("filesystem:write"),
+        ) {
+            (true, true) => Self::ReadWrite,
+            (true, false) => Self::ReadOnly,
+            (false, _) => Self::None,
+        }
+    }
+}
+
 impl HostState {
     /// Whether the extra preopens were mounted with the mode `capabilities`
-    /// grants now. A store without extra mounts always matches.
+    /// grants now. A store with no mountable extra preopens always matches.
     pub fn extra_mounts_match(&self, capabilities: &CapabilitySet) -> bool {
-        self.extra_mount_writable
-            .is_none_or(|writable| writable == capabilities.allows("filesystem:write"))
+        self.extra_mount_mode
+            .is_none_or(|mode| mode == ExtraMountMode::from_capabilities(capabilities))
     }
 }
 
@@ -126,27 +152,36 @@ impl WasiView for HostState {
 pub const MAX_MEMORY_LIMIT_MB: u32 = 4096;
 pub const MAX_CALL_TIMEOUT_MS: u64 = 600_000;
 
-fn is_forbidden_preopen_path(path: &Path) -> bool {
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return true,
-    };
+fn is_forbidden_preopen_candidate(path: &Path) -> bool {
     // Never allow preopening filesystem root or drive root.
-    if canonical.parent().is_none() {
+    if path.parent().is_none() {
         return true;
     }
-    let lower = canonical.to_string_lossy().to_ascii_lowercase();
+    let lower = path.to_string_lossy().to_ascii_lowercase();
     for forbidden in [".host-state", "/.ssh", "\\.ssh", "/.aws", "\\.aws", "/.gnupg", "\\.gnupg"] {
         if lower.contains(forbidden) {
             return true;
         }
     }
-    if let Some(home) = dirs::home_dir().and_then(|h| h.canonicalize().ok()) {
-        if canonical == home {
+    if let Some(home) = dirs::home_dir() {
+        if path == home {
             return true;
+        }
+        if let Ok(home_canonical) = home.canonicalize() {
+            if path == home_canonical {
+                return true;
+            }
         }
     }
     false
+}
+
+fn is_forbidden_preopen_path(path: &Path) -> bool {
+    let canonical = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => return true,
+    };
+    is_forbidden_preopen_candidate(&canonical)
 }
 
 /// Construct a fresh `Store<HostState>` ready for component instantiation.
@@ -176,18 +211,18 @@ pub fn build_store(
         })?;
     }
     wasi_builder.preopened_dir(data_dir, "/", FsPerms::ReadWrite)?;
-    let extra_writable = capabilities.allows("filesystem:write");
-    let extra_perms = if extra_writable {
-        FsPerms::ReadWrite
-    } else {
-        FsPerms::ReadOnly
-    };
-    let mut mounted_extra = false;
+    let mount_mode = ExtraMountMode::from_capabilities(&capabilities);
+    let mut has_mountable_extra = false;
     for extra in extra_preopens {
         // Skip non-existent extra preopens silently — the user may have
         // granted a path that no longer exists, and a hard failure here
-        // would prevent the plugin from booting entirely.
+        // would prevent the plugin from booting entirely. Still record the
+        // mount mode when the declared path is not forbidden so creating the
+        // directory later and changing grants triggers a store rebuild.
         if !extra.exists() {
+            if !is_forbidden_preopen_candidate(extra) {
+                has_mountable_extra = true;
+            }
             continue;
         }
         if let Ok(meta) = std::fs::symlink_metadata(extra) {
@@ -202,9 +237,14 @@ pub fn build_store(
             );
             continue;
         }
+        has_mountable_extra = true;
+        let extra_perms = match mount_mode {
+            ExtraMountMode::ReadWrite => FsPerms::ReadWrite,
+            ExtraMountMode::ReadOnly => FsPerms::ReadOnly,
+            ExtraMountMode::None => continue,
+        };
         let guest_path = format!("/extra/{}", sanitize_extra_label(extra));
         wasi_builder.preopened_dir(extra, &guest_path, extra_perms)?;
-        mounted_extra = true;
     }
 
     let memory_bytes = (bounded_memory_mb as usize).saturating_mul(1024 * 1024);
@@ -231,7 +271,7 @@ pub fn build_store(
             // set when the host has one.
             services: None,
             log_sink: None,
-            extra_mount_writable: mounted_extra.then_some(extra_writable),
+            extra_mount_mode: has_mountable_extra.then_some(mount_mode),
             limits,
             table: ResourceTable::new(),
             wasi: wasi_builder.build(),
@@ -289,7 +329,7 @@ pub(crate) fn test_host_state_with(
         call_timeout_ms,
         services,
         log_sink: None,
-        extra_mount_writable: None,
+        extra_mount_mode: None,
         limits: StoreLimitsBuilder::new().build(),
         table: ResourceTable::new(),
         wasi: WasiCtxBuilder::new().build(),
@@ -411,27 +451,56 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let extra = tempfile::tempdir().unwrap();
         let extras = [extra.path().to_path_buf()];
+        let none = CapabilitySet::default();
         let read_only = CapabilitySet::from_iter(["filesystem:read".to_string()]);
-        let writable = CapabilitySet::from_iter(["filesystem:write".to_string()]);
+        let write_only = CapabilitySet::from_iter(["filesystem:write".to_string()]);
+        let read_write = CapabilitySet::from_iter([
+            "filesystem:read".to_string(),
+            "filesystem:write".to_string(),
+        ]);
+
+        // Without filesystem:read, extra preopens are not mounted (even with filesystem:write alone).
+        let store = build_store("mounts", data.path(), &extras, none.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::None));
+        assert!(store.data().extra_mounts_match(&none));
+        assert!(store.data().extra_mounts_match(&write_only));
+        assert!(!store.data().extra_mounts_match(&read_only));
+        assert!(!store.data().extra_mounts_match(&read_write));
+
+        let store =
+            build_store("mounts", data.path(), &extras, write_only.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::None));
 
         let store =
             build_store("mounts", data.path(), &extras, read_only.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_writable, Some(false));
+        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadOnly));
         assert!(store.data().extra_mounts_match(&read_only));
-        // Gaining write access later does not widen the existing mount.
-        assert!(!store.data().extra_mounts_match(&writable));
+        // Revoking filesystem:read or gaining filesystem:write invalidates the mount.
+        assert!(!store.data().extra_mounts_match(&none));
+        assert!(!store.data().extra_mounts_match(&write_only));
+        assert!(!store.data().extra_mounts_match(&read_write));
 
-        let store = build_store("mounts", data.path(), &extras, writable.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_writable, Some(true));
-        // A revoked or expired write grant leaves a read-write mount stale.
+        let store =
+            build_store("mounts", data.path(), &extras, read_write.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadWrite));
+        // A revoked or expired read/write grant leaves a read-write mount stale.
         assert!(!store.data().extra_mounts_match(&read_only));
-        assert!(!store.data().extra_mounts_match(&CapabilitySet::default()));
+        assert!(!store.data().extra_mounts_match(&write_only));
+        assert!(!store.data().extra_mounts_match(&none));
 
-        // No extra mount (none declared, or the path vanished): nothing to rebuild.
+        // A non-forbidden path that does not exist yet still records mount mode so
+        // creating it later + changing grants forces a store rebuild.
         let gone = [data.path().join("missing")];
-        let store = build_store("mounts", data.path(), &gone, writable.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_writable, None);
+        let store =
+            build_store("mounts", data.path(), &gone, read_write.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadWrite));
+        assert!(!store.data().extra_mounts_match(&read_only));
+
+        // No extra preopens declared at all: nothing to rebuild.
+        let store = build_store("mounts", data.path(), &[], read_write.clone(), 1, 5000).unwrap();
+        assert_eq!(store.data().extra_mount_mode, None);
         assert!(store.data().extra_mounts_match(&read_only));
+        assert!(store.data().extra_mounts_match(&none));
     }
 
     #[test]

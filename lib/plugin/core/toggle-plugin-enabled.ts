@@ -28,6 +28,8 @@ export interface TogglePluginResult {
   ok: boolean
   /** Present when the transition failed; already human-readable. */
   error?: string
+  /** True when enabling succeeded in intent but the runtime parked in `waiting` for a service provider. */
+  waitingForService?: boolean
 }
 
 /**
@@ -47,6 +49,12 @@ export async function togglePluginEnabled(
   const manager = getPluginManager()
   try {
     await manager.setPluginIntent(pluginId, next ? "enabled" : "disabled", reason)
+    if (next) {
+      const lifecycle = await manager.getPluginLifecycleState?.(pluginId)
+      if (lifecycle?.actual === "waiting") {
+        return { ok: true, waitingForService: true }
+      }
+    }
     return { ok: true }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

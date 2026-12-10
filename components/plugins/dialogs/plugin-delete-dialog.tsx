@@ -38,6 +38,9 @@ interface Props {
   open: boolean
   pluginName: string
   providesAuth?: boolean
+  requiredDependents?: string[]
+  serviceConsumers?: string[]
+  libraryExportCount?: number
   onCancel: () => void
   onConfirm: (options: { cascade: boolean }) => void | Promise<void>
 }
@@ -46,6 +49,9 @@ export function PluginDeleteDialog({
   open,
   pluginName,
   providesAuth = false,
+  requiredDependents = [],
+  serviceConsumers = [],
+  libraryExportCount = 0,
   onCancel,
   onConfirm,
 }: Props) {
@@ -80,6 +86,32 @@ export function PluginDeleteDialog({
             {t(providesAuth ? "providerAccess" : "consumerAccess")}
           </AlertDialogDescription>
         </AlertDialogHeader>
+
+        {(requiredDependents.length > 0 ||
+          serviceConsumers.length > 0 ||
+          libraryExportCount > 0) && (
+          <div
+            className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
+            role="note"
+            data-testid="plugin-delete-impact-warning"
+          >
+            {requiredDependents.length > 0 && (
+              <p className="font-medium text-destructive">
+                {t("requiredDependentsWarning", { dependents: requiredDependents.join(", ") })}
+              </p>
+            )}
+            {serviceConsumers.length > 0 && (
+              <p className="text-amber-700 dark:text-amber-400">
+                {t("serviceConsumersWarning", { consumers: serviceConsumers.join(", ") })}
+              </p>
+            )}
+            {libraryExportCount > 0 && (
+              <p className="text-muted-foreground">
+                {t("libraryExportsWarning", { count: libraryExportCount })}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="flex items-start gap-2 rounded-md border p-3">
           <Checkbox

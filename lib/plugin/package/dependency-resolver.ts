@@ -217,11 +217,20 @@ export class DependencyResolver {
 
     const visited = new Set<string>()
     const visiting = new Set<string>()
+    const resolvedManifests = new Map<string, PluginManifest>()
 
-    await this.resolveRecursive(pluginId, targetVersion, result, visited, visiting, [])
+    await this.resolveRecursive(
+      pluginId,
+      targetVersion,
+      result,
+      visited,
+      visiting,
+      [],
+      resolvedManifests
+    )
 
-    // Calculate install order (topological sort)
-    result.installOrder = this.calculateInstallOrder(result.resolved)
+    // Calculate install order (topological sort) using BOTH installed and newly fetched manifests
+    result.installOrder = this.calculateInstallOrder(result.resolved, resolvedManifests)
 
     // Determine success
     result.success = result.missing.length === 0 && result.conflicts.length === 0
@@ -236,7 +245,8 @@ export class DependencyResolver {
     result: ResolutionResult,
     visited: Set<string>,
     visiting: Set<string>,
-    path: string[]
+    path: string[],
+    resolvedManifests: Map<string, PluginManifest> = new Map()
   ): Promise<void> {
     if (visited.has(pluginId)) {
       const existing = result.resolved.find((entry) => entry.id === pluginId)
@@ -298,10 +308,20 @@ export class DependencyResolver {
         })
       }
 
+      resolvedManifests.set(pluginId, installed)
+
       // Resolve transitive dependencies
       if (installed.dependencies) {
         for (const [depId, depConstraint] of Object.entries(installed.dependencies)) {
-          await this.resolveRecursive(depId, depConstraint, result, visited, visiting, [...path])
+          await this.resolveRecursive(
+            depId,
+            depConstraint,
+            result,
+            visited,
+            visiting,
+            [...path],
+            resolvedManifests
+          )
         }
       }
     } else {
@@ -345,12 +365,20 @@ export class DependencyResolver {
             })
           }
 
+          resolvedManifests.set(pluginId, marketplacePlugin)
+
           // Resolve transitive dependencies
           if (marketplacePlugin.dependencies) {
             for (const [depId, depConstraint] of Object.entries(marketplacePlugin.dependencies)) {
-              await this.resolveRecursive(depId, depConstraint, result, visited, visiting, [
-                ...path,
-              ])
+              await this.resolveRecursive(
+                depId,
+                depConstraint,
+                result,
+                visited,
+                visiting,
+                [...path],
+                resolvedManifests
+              )
             }
           }
         } else {
@@ -379,7 +407,10 @@ export class DependencyResolver {
     visited.add(pluginId)
   }
 
-  private calculateInstallOrder(resolved: ResolvedDependency[]): string[] {
+  private calculateInstallOrder(
+    resolved: ResolvedDependency[],
+    resolvedManifests: ReadonlyMap<string, PluginManifest> = new Map()
+  ): string[] {
     const order: string[] = []
     const inDegree = new Map<string, number>()
     const graph = new Map<string, string[]>()
@@ -392,9 +423,9 @@ export class DependencyResolver {
       }
     }
 
-    // Build graph based on installed plugins' dependencies
+    // Build graph based on BOTH installed plugins and resolved marketplace manifests
     for (const dep of resolved) {
-      const plugin = this.installedPlugins.get(dep.id)
+      const plugin = resolvedManifests.get(dep.id) ?? this.installedPlugins.get(dep.id)
       if (plugin?.dependencies) {
         for (const depId of Object.keys(plugin.dependencies)) {
           if (inDegree.has(depId)) {

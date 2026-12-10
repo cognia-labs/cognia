@@ -1,5 +1,10 @@
 import type { PluginAuthConnectionsAPI } from "@cognia/plugin-contract/lib/plugin/api/auth-api"
-import type { AuthConnectionMetadata } from "@cognia/plugin-contract/types/plugin/plugin-auth"
+import type {
+  AuthConnectionMetadata,
+  AuthConnectionRef,
+  AuthMethod,
+  AuthPrincipalKind,
+} from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { getAuthConnection, listAuthConnections } from "@/lib/db/auth-connections"
 import {
@@ -28,6 +33,32 @@ import { connectProvider } from "./connect"
 import { requestConnectionPrompt, type ConnectionGrantOperation } from "./connection-prompts"
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
+const VALID_PRINCIPAL_KINDS = new Set<AuthPrincipalKind>(["user", "bot", "service"])
+const VALID_AUTH_METHODS = new Set<AuthMethod>([
+  "oauth-pkce",
+  "oauth-confidential",
+  "client-credentials",
+  "device-code",
+  "api-key",
+])
+
+function assertConnectionFilters(filter: {
+  principalKind?: AuthPrincipalKind
+  method?: AuthMethod
+}): void {
+  if (filter.principalKind !== undefined && !VALID_PRINCIPAL_KINDS.has(filter.principalKind)) {
+    throw new AuthConnectionApiError(
+      "invalid-request",
+      `Unsupported principalKind: ${String(filter.principalKind)}`
+    )
+  }
+  if (filter.method !== undefined && !VALID_AUTH_METHODS.has(filter.method)) {
+    throw new AuthConnectionApiError(
+      "invalid-request",
+      `Unsupported auth method: ${String(filter.method)}`
+    )
+  }
+}
 const HTTP_METHODS = new Set([
   ...READ_METHODS,
   "POST",
@@ -123,11 +154,64 @@ export function createAuthConnectionsAPI(
     return typeof manifest?.name === "string" ? manifest.name : pluginId
   }
 
-  async function list(filter: { providerId?: string; service?: string } = {}) {
+  async function resolveMethodOf(
+    row: Awaited<ReturnType<typeof listAuthConnections>>[number]
+  ): Promise<AuthMethod | undefined> {
+    if (row.authMethod) return row.authMethod
+    const mgr = getConnectionManager()
+    return typeof mgr.getAuthMethod === "function" ? mgr.getAuthMethod(row.id) : undefined
+  }
+
+  // Scoped in-memory selection cache for filtered queries (principalKind/method)
+  // so a single plugin using both `user` and `bot` connections on the same
+  // `providerId` does not clobber its persisted `[pluginId, providerId]` slot.
+  const filteredBindings = new Map<string, AuthConnectionRef>()
+  const filteredBindingKey = (
+    providerId: string,
+    principalKind?: AuthPrincipalKind,
+    method?: AuthMethod
+  ) => `${providerId}|${principalKind ?? "*"}|${method ?? "*"}`
+
+  async function matchesIdentityFilter(
+    row: Awaited<ReturnType<typeof listAuthConnections>>[number],
+    filter: { principalKind?: AuthPrincipalKind; method?: AuthMethod }
+  ): Promise<{ ok: boolean; method?: AuthMethod }> {
+    if (filter.principalKind !== undefined && row.principalKind !== filter.principalKind) {
+      return { ok: false }
+    }
+    const actual =
+      row.authMethod !== undefined
+        ? row.authMethod
+        : !row.hostMetadata && !row.legacySessionId
+          ? await checked(() => resolveMethodOf(row))
+          : undefined
+    if (filter.method !== undefined && actual !== filter.method) {
+      return { ok: false }
+    }
+    return { ok: true, method: actual }
+  }
+
+  async function list(
+    filter: {
+      providerId?: string
+      service?: string
+      principalKind?: AuthPrincipalKind
+      method?: AuthMethod
+    } = {}
+  ) {
+    assertConnectionFilters(filter)
     const rows = await checked(() => listAuthConnections(filter.providerId))
     const result: AuthConnectionMetadata[] = []
-    for (const row of rows)
-      if (await visible(row, filter.service)) result.push(connectionMetadata(row))
+    for (const row of rows) {
+      if (!(await visible(row, filter.service))) continue
+      const matched = await matchesIdentityFilter(row, filter)
+      if (!matched.ok) continue
+      const meta = connectionMetadata(row)
+      if (matched.method !== undefined && meta.method === undefined) {
+        meta.method = matched.method
+      }
+      result.push(meta)
+    }
     check()
     return result
   }
@@ -138,6 +222,7 @@ export function createAuthConnectionsAPI(
       const credentialContext = pluginExecutionContext(pluginId)
       check()
       request = { ...request, scopes: [...(request.scopes ?? [])] }
+      assertConnectionFilters(request)
       if (Boolean(request.providerId) === Boolean(request.service))
         throw new AuthConnectionApiError(
           "invalid-request",
@@ -147,7 +232,34 @@ export function createAuthConnectionsAPI(
       const candidates = (await list(request)).filter(
         (row) => row.status === "connected" && scopes.every((scope) => row.scopes.includes(scope))
       )
+      const hasIdentityFilter = request.principalKind !== undefined || request.method !== undefined
+      if (hasIdentityFilter) {
+        for (const candidate of candidates) {
+          const fKey = filteredBindingKey(
+            candidate.providerId,
+            request.principalKind,
+            request.method
+          )
+          if (filteredBindings.get(fKey) !== candidate.ref) continue
+          const current = await connected(candidate.ref)
+          const matched = current ? await matchesIdentityFilter(current, request) : { ok: false }
+          if (
+            current &&
+            (await visible(current, request.service)) &&
+            scopes.every((scope) => current.scopes.includes(scope)) &&
+            matched.ok
+          ) {
+            const meta = connectionMetadata(current)
+            if (matched.method !== undefined && meta.method === undefined) {
+              meta.method = matched.method
+            }
+            return meta
+          }
+          filteredBindings.delete(fKey)
+        }
+      }
       const bindings = await checked(() => listConnectionBindings(pluginId))
+      const liveBindingByProvider = new Map<string, Awaited<ReturnType<typeof getAuthConnection>>>()
       for (const binding of bindings) {
         const row = await checked(() => getAuthConnection(binding.connectionRef))
         if (
@@ -160,11 +272,21 @@ export function createAuthConnectionsAPI(
           await checked(() => removeConnectionBinding(pluginId, binding.providerId))
           continue
         }
+        liveBindingByProvider.set(binding.providerId, row)
         const candidate = candidates.find((item) => item.ref === binding.connectionRef)
         if (candidate) {
           const current = await connected(candidate.ref)
-          if (current && scopes.every((scope) => current.scopes.includes(scope)))
-            return connectionMetadata(current)
+          if (
+            current &&
+            scopes.every((scope) => current.scopes.includes(scope)) &&
+            (await matchesIdentityFilter(current, request)).ok
+          ) {
+            const meta = connectionMetadata(current)
+            if (candidate.method !== undefined && meta.method === undefined) {
+              meta.method = candidate.method
+            }
+            return meta
+          }
         }
       }
       let selected: AuthConnectionMetadata | undefined
@@ -208,11 +330,36 @@ export function createAuthConnectionsAPI(
           ))
         )
           return undefined
+        let connectMethod = request.method
+        if (!connectMethod && request.principalKind !== undefined) {
+          const ownerManifest = provider.pluginId
+            ? (await checked(() => getPlugin(provider.pluginId!)))?.manifest
+            : undefined
+          const declarations = (
+            ownerManifest as
+              { authProviders?: Array<{ id?: string; methods?: AuthMethod[] }> } | undefined
+          )?.authProviders
+          const declaredMethods = declarations?.find((item) => item.id === provider.id)?.methods
+          if (request.principalKind === "bot" && declaredMethods?.includes("client-credentials")) {
+            connectMethod = "client-credentials"
+          } else if (request.principalKind === "user" && declaredMethods) {
+            connectMethod = (["oauth-pkce", "oauth-confidential", "device-code"] as const).find(
+              (m) => declaredMethods.includes(m)
+            )
+          }
+        }
         const ref = await checked(() =>
-          connectProvider({ providerId: provider.id, scopes, credentialContext })
+          connectProvider({
+            providerId: provider.id,
+            scopes,
+            ...(connectMethod ? { method: connectMethod } : {}),
+            credentialContext,
+          })
         )
         const row = await connected(ref)
-        if (row) selected = connectionMetadata(row)
+        if (row && (await matchesIdentityFilter(row, request)).ok) {
+          selected = connectionMetadata(row)
+        }
       } else if (candidates.length > 1 && request.interactive) {
         const pluginName = await name()
         const decision = await checked(() =>
@@ -228,17 +375,47 @@ export function createAuthConnectionsAPI(
       }
       if (!selected) return undefined
       const current = await connected(selected.ref)
+      const finalMatch = current ? await matchesIdentityFilter(current, request) : { ok: false }
       if (
         !current ||
         !(await visible(current, request.service)) ||
-        !scopes.every((scope) => current.scopes.includes(scope))
+        !scopes.every((scope) => current.scopes.includes(scope)) ||
+        !finalMatch.ok
       )
         return undefined
-      const bound = await checked(() =>
-        putConnectionBinding(pluginId, current.providerId, current.id, current.revision)
-      )
-      if (!bound) return undefined
-      return connectionMetadata(current)
+      const existingProviderBinding = liveBindingByProvider.get(current.providerId)
+      const preservesOtherIdentityBinding =
+        hasIdentityFilter &&
+        existingProviderBinding !== undefined &&
+        existingProviderBinding.id !== current.id &&
+        existingProviderBinding.status === "connected" &&
+        (existingProviderBinding.principalKind !== current.principalKind ||
+          (request.method !== undefined && existingProviderBinding.authMethod !== request.method))
+      if (preservesOtherIdentityBinding) {
+        // Verify disconnect race fence without overwriting the other identity's persisted slot.
+        const stillAlive = await connected(current.id)
+        if (!stillAlive || stillAlive.revision !== current.revision) return undefined
+        filteredBindings.set(
+          filteredBindingKey(current.providerId, request.principalKind, request.method),
+          current.id
+        )
+      } else {
+        const bound = await checked(() =>
+          putConnectionBinding(pluginId, current.providerId, current.id, current.revision)
+        )
+        if (!bound) return undefined
+        if (hasIdentityFilter) {
+          filteredBindings.set(
+            filteredBindingKey(current.providerId, request.principalKind, request.method),
+            current.id
+          )
+        }
+      }
+      const meta = connectionMetadata(current)
+      if (finalMatch.method !== undefined && meta.method === undefined) {
+        meta.method = finalMatch.method
+      }
+      return meta
     },
     async requestGrant(ref, request) {
       const credentialContext = pluginExecutionContext(pluginId)
@@ -395,11 +572,13 @@ export function createAuthConnectionsAPI(
             if (!row || !(await visible(row))) return
             if (!active) return
             check()
+            const resolvedMethod = event.method ?? row.authMethod
             const metadata: AuthConnectionMetadata = {
               ref: event.ref,
               providerId: event.providerId,
               accountLabel: event.accountLabel,
               principalKind: event.principalKind,
+              ...(resolvedMethod !== undefined ? { method: resolvedMethod } : {}),
               issuer: event.issuer,
               tenantLabel: event.tenantLabel,
               scopes: [...event.scopes],

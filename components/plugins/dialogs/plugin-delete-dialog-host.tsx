@@ -14,7 +14,7 @@
 import { usePluginUninstall } from "@/hooks/plugins/use-plugin-uninstall"
 import { usePluginsStore } from "@/stores/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import { useSyncExternalStore } from "react"
+import { useMemo, useSyncExternalStore } from "react"
 import {
   hasAuthProviderOwnership,
   subscribeAuthProviders,
@@ -35,6 +35,42 @@ export function PluginDeleteDialogHost() {
       ) || Boolean(manifest?.authProviders?.length)
     )
   })
+  const pluginsMap = usePluginStore((s) => s.plugins)
+  const impact = useMemo(() => {
+    if (!target) {
+      return {
+        requiredDependents: [] as string[],
+        serviceConsumers: [] as string[],
+        libraryExportCount: 0,
+      }
+    }
+    const targetManifest = pluginsMap[target.pluginId]?.manifest
+    const providedServices = new Set(Object.keys(targetManifest?.providesServices ?? {}))
+    const requiredDependents: string[] = []
+    const serviceConsumers: string[] = []
+    for (const [id, plugin] of Object.entries(pluginsMap)) {
+      if (id === target.pluginId) continue
+      const deps = plugin.manifest.dependencies
+      if (deps && Object.prototype.hasOwnProperty.call(deps, target.pluginId)) {
+        requiredDependents.push(id)
+      }
+      if (providedServices.size > 0) {
+        const reqSvc = Object.keys(plugin.manifest.requiresServices ?? {})
+        const optSvc = Object.keys(plugin.manifest.optionalServices ?? {})
+        if ([...reqSvc, ...optSvc].some((svc) => providedServices.has(svc))) {
+          serviceConsumers.push(id)
+        }
+      }
+    }
+    const libraryExportCount =
+      Object.keys(targetManifest?.library?.rpc ?? {}).length +
+      Object.keys(targetManifest?.library?.modules ?? {}).length
+    return {
+      requiredDependents: requiredDependents.sort(),
+      serviceConsumers: serviceConsumers.sort(),
+      libraryExportCount,
+    }
+  }, [pluginsMap, target])
   const ownsAuth = useSyncExternalStore(
     subscribeAuthProviders,
     () => (target ? hasAuthProviderOwnership(target.pluginId) : false),
@@ -56,6 +92,9 @@ export function PluginDeleteDialogHost() {
       open={target !== null}
       pluginName={target?.name ?? ""}
       providesAuth={declaresAuth || ownsAuth}
+      requiredDependents={impact.requiredDependents}
+      serviceConsumers={impact.serviceConsumers}
+      libraryExportCount={impact.libraryExportCount}
       onCancel={advance}
       onConfirm={async ({ cascade }) => {
         if (!target) return

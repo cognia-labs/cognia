@@ -221,7 +221,7 @@ import { createWorkflowAuthorAPI } from "../api/workflow-author-api"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
 import { getTemplateRuntime } from "@/lib/templates/runtime"
 import { getDb } from "@/lib/db/schema"
-import { createIPCAPI } from "../messaging/ipc"
+import { createIPCAPI, getPluginIPC } from "../messaging/ipc"
 import { createEventAPI } from "../messaging/message-bus"
 import { getPluginDebugger } from "../devtools/debugger"
 import {
@@ -237,6 +237,7 @@ import { createTrayAPI } from "@/lib/plugin/api/tray-api"
 import { createGlanceAPI } from "@/lib/plugin/api/glance-api"
 import { createQuickActionsAPI } from "@/lib/plugin/api/quick-actions-api"
 import { requestPluginNavigation } from "@/lib/plugin/api/navigation-request"
+import { openPluginExternalUrl } from "@/lib/plugin/api/open-external-url"
 import { createViewContainerAPI } from "@/lib/plugin/api/view-container-api"
 import { prefixPluginKind } from "../bridge/kind-prefix"
 import { dispatchPluginTrigger } from "../bridge/plugin-trigger-dispatch"
@@ -258,6 +259,7 @@ import {
   listContextProviderIds,
 } from "@/lib/plugin/registries/context-provider-registry"
 import { invokePluginTool } from "@/lib/plugin/core/invoke-plugin-tool"
+import { satisfiesConstraint } from "../package/dependency-resolver"
 import type {
   PluginAgentRun,
   PluginAgentRunOptions,
@@ -265,7 +267,7 @@ import type {
 } from "@/types/plugin/plugin-agent-sdk"
 import type { PluginContext as PublicPluginContext } from "@cognia/plugin-sdk/context"
 import { PluginDisposableScope, withPluginDisposableScope } from "./disposable-scope"
-import { PluginLibraryError } from "../library/access"
+import { PluginLibraryError, resolveLibraryServiceProvider } from "../library/access"
 import { PLUGIN_RESOURCE_EFFECTS } from "./resource-effects"
 import { resolvePluginApiPlatform, withGovernedPluginContext } from "../contracts/governed-context"
 import { pluginApiRuntimeForType } from "../contracts/interface-catalog"
@@ -294,7 +296,7 @@ export function createPluginContext(
     // field with the complete runtime contract.
     storage: createStorage(pluginId),
     events: createEventEmitter(pluginId),
-    ui: createUIAPI(pluginId),
+    ui: createUIAPI(pluginId, plugin.manifest.allowedExternalSchemes),
     a2ui: buildModulePluginNamespace("a2ui", pluginId, modulePluginApiHostOf(manager)),
     agent: createAgentAPI(pluginId, manager),
     settings: createSettingsAPI(pluginId),
@@ -377,6 +379,15 @@ export function createFullPluginContext(
   const scope = manager.getPluginDisposableScope?.(pluginId) ?? new PluginDisposableScope(pluginId)
   let lifecycleDisposerSequence = 0
 
+  // Deferred reference populated after wrapping so library/service methods see the final guarded context.
+  const scopedContextRef: { current?: PluginContext } = {}
+  const getBoundScopedContext = (): PluginContext => {
+    if (!scopedContextRef.current) {
+      throw new Error(`Plugin context for "${pluginId}" accessed before initialization`)
+    }
+    return scopedContextRef.current
+  }
+
   // Create feature APIs
   const contextAPI: PluginContextAPI = {
     libraries: {
@@ -386,7 +397,147 @@ export function createFullPluginContext(
       ) => {
         if (scope.signal.aborted)
           throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
-        return manager.importLibraryModule<T>(pluginId, providerId, moduleName, scopedContext)
+        return manager.importLibraryModule<T>(
+          pluginId,
+          providerId,
+          moduleName,
+          getBoundScopedContext()
+        )
+      },
+      tryImportModule: async <T extends Record<string, unknown>>(
+        providerId: string,
+        moduleName: string
+      ) => {
+        if (scope.signal.aborted)
+          throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+        if (typeof manager.tryImportLibraryModule === "function") {
+          return manager.tryImportLibraryModule<T>(
+            pluginId,
+            providerId,
+            moduleName,
+            getBoundScopedContext(),
+            {
+              allowOptional: true,
+            }
+          )
+        }
+        try {
+          return await manager.importLibraryModule<T>(
+            pluginId,
+            providerId,
+            moduleName,
+            getBoundScopedContext(),
+            { allowOptional: true }
+          )
+        } catch (error) {
+          if (error instanceof PluginLibraryError && error.code === "unavailable") {
+            return undefined
+          }
+          throw error
+        }
+      },
+      call: async <T = unknown>(
+        providerId: string,
+        method: string,
+        args: unknown[] = [],
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        if (scope.signal.aborted)
+          throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+        if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+          throw new Error(
+            'libraries.call requires the "ipc:call" permission — declare it in the plugin manifest.'
+          )
+        }
+        const signals = [scope.signal, callOptions?.signal].filter((sig): sig is AbortSignal =>
+          Boolean(sig)
+        )
+        return getPluginIPC().call<T>(pluginId, providerId, method, args, {
+          ...callOptions,
+          ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
+        })
+      },
+      tryCall: async <T = unknown>(
+        providerId: string,
+        method: string,
+        args: unknown[] = [],
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        if (scope.signal.aborted)
+          throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+        if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+          throw new Error(
+            'libraries.tryCall requires the "ipc:call" permission — declare it in the plugin manifest.'
+          )
+        }
+        const signals = [scope.signal, callOptions?.signal].filter((sig): sig is AbortSignal =>
+          Boolean(sig)
+        )
+        try {
+          const value = await getPluginIPC().call<T>(
+            pluginId,
+            providerId,
+            method,
+            args,
+            {
+              ...callOptions,
+              ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
+            },
+            { allowOptional: true }
+          )
+          return { available: true as const, value }
+        } catch (error) {
+          if (error instanceof PluginLibraryError && error.code === "unavailable") {
+            return { available: false as const }
+          }
+          throw error
+        }
+      },
+      callStream: <T = unknown>(
+        providerId: string,
+        method: string,
+        args: unknown[] = [],
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        if (scope.signal.aborted)
+          throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+        if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+          throw new Error(
+            'libraries.callStream requires the "ipc:call" permission — declare it in the plugin manifest.'
+          )
+        }
+        const signals = [scope.signal, callOptions?.signal].filter((sig): sig is AbortSignal =>
+          Boolean(sig)
+        )
+        return getPluginIPC().callStream<T>(pluginId, providerId, method, args, {
+          ...callOptions,
+          ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
+        })
+      },
+      createClient: <
+        TMethods extends Record<string, (...args: never[]) => unknown> = Record<
+          string,
+          (...args: unknown[]) => unknown
+        >,
+      >(
+        providerId: string,
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ) => {
+        if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+          throw new Error(
+            'libraries.createClient requires the "ipc:call" permission — declare it in the plugin manifest.'
+          )
+        }
+        return new Proxy(
+          {} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>,
+          {
+            get: (_target, prop) => {
+              if (typeof prop !== "string" || prop === "then") return undefined
+              return (...args: unknown[]) =>
+                contextAPI.libraries.call(providerId, prop, args, callOptions)
+            },
+          }
+        )
       },
     },
     session: createSessionAPI(pluginId),
@@ -461,7 +612,147 @@ export function createFullPluginContext(
   const fullContext = {
     ...baseContext,
     ...contextAPI,
-    services: baseContext.services ?? manager.createPluginServicesAPI(pluginId),
+    services: ((): import("@/types/plugin").PluginServicesAPI => {
+      const base =
+        manager.createPluginServicesAPI?.(pluginId, () => getBoundScopedContext()) ??
+        baseContext.services
+      const mergeSignal = (
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ): import("@/types/plugin/plugin-messaging").PluginIPCCallOptions => {
+        const signals = [scope.signal, callOptions?.signal].filter((sig): sig is AbortSignal =>
+          Boolean(sig)
+        )
+        return {
+          ...callOptions,
+          ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
+        }
+      }
+      const requireServiceIpc = (op: string): void => {
+        if (!pluginHasApiPermission(pluginId, "ipc:call")) {
+          throw new Error(
+            `services.${op} requires the "ipc:call" permission — declare it in the plugin manifest.`
+          )
+        }
+      }
+      const fallbackCall = async <T = unknown>(
+        serviceId: string,
+        method: string,
+        args: unknown[] = [],
+        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ): Promise<T> => {
+        if (scope.signal.aborted)
+          throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+        requireServiceIpc("call")
+        const resolved = resolveLibraryServiceProvider(pluginId, serviceId)!
+        return getPluginIPC().call<T>(
+          pluginId,
+          resolved.providerId,
+          method,
+          args,
+          mergeSignal(callOptions),
+          { serviceId }
+        )
+      }
+      return {
+        ...base,
+        call: base?.call ?? fallbackCall,
+        tryCall:
+          base?.tryCall ??
+          (async <T = unknown>(
+            serviceId: string,
+            method: string,
+            args: unknown[] = [],
+            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+          ) => {
+            if (scope.signal.aborted)
+              throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+            requireServiceIpc("tryCall")
+            const resolved = resolveLibraryServiceProvider(pluginId, serviceId, {
+              allowMissing: true,
+            })
+            if (!resolved) return { available: false as const }
+            try {
+              const value = await getPluginIPC().call<T>(
+                pluginId,
+                resolved.providerId,
+                method,
+                args,
+                mergeSignal(callOptions),
+                { serviceId }
+              )
+              return { available: true as const, value }
+            } catch (error) {
+              if (error instanceof PluginLibraryError && error.code === "unavailable") {
+                return { available: false as const }
+              }
+              throw error
+            }
+          }),
+        callStream:
+          base?.callStream ??
+          (<T = unknown>(
+            serviceId: string,
+            method: string,
+            args: unknown[] = [],
+            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+          ) => {
+            if (scope.signal.aborted)
+              throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+            requireServiceIpc("callStream")
+            const resolved = resolveLibraryServiceProvider(pluginId, serviceId)!
+            return getPluginIPC().callStream<T>(
+              pluginId,
+              resolved.providerId,
+              method,
+              args,
+              mergeSignal(callOptions),
+              { serviceId }
+            )
+          }),
+        importModule:
+          base?.importModule ??
+          (async <T extends Record<string, unknown>>(serviceId: string, moduleName: string) => {
+            if (scope.signal.aborted)
+              throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+            const resolved = resolveLibraryServiceProvider(pluginId, serviceId)!
+            return manager.importLibraryModule<T>(
+              pluginId,
+              resolved.providerId,
+              moduleName,
+              getBoundScopedContext(),
+              { serviceId }
+            )
+          }),
+        tryImportModule:
+          base?.tryImportModule ??
+          (async <T extends Record<string, unknown>>(serviceId: string, moduleName: string) => {
+            if (scope.signal.aborted)
+              throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
+            const resolved = resolveLibraryServiceProvider(pluginId, serviceId, {
+              allowMissing: true,
+            })
+            if (!resolved) return undefined
+            return contextAPI.libraries.tryImportModule<T>(resolved.providerId, moduleName)
+          }),
+        createClient:
+          base?.createClient ??
+          (<
+            TMethods extends Record<string, (...args: never[]) => unknown> = Record<
+              string,
+              (...args: unknown[]) => unknown
+            >,
+          >(
+            serviceId: string,
+            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+          ) =>
+            new Proxy({} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>, {
+              get: (_target, prop) => {
+                if (typeof prop !== "string" || prop === "then") return undefined
+                return (...args: unknown[]) => fallbackCall(serviceId, prop, args, callOptions)
+              },
+            })),
+      }
+    })(),
     lifecycle: {
       signal: scope.signal,
       onDispose: (dispose: () => void | Promise<void>, label?: string) => {
@@ -557,7 +848,7 @@ export function createFullPluginContext(
     }
   )
   scope.track(() => revokePluginFileHandles(pluginId), "ctx.files.handles")
-  const scopedContext = bindPluginContextCallbacks(
+  const scopedContext: PluginContext = bindPluginContextCallbacks(
     pluginId,
     withPluginDisposableScope(
       scope,
@@ -569,6 +860,7 @@ export function createFullPluginContext(
   // Capture every host guard before publishing the mutable plugin context.
   // Re-reading ctx.network would let a plugin intercept and replay genuine
   // PKCE provenance by replacing fetch (or the entire namespace).
+  scopedContextRef.current = scopedContext
   const authNetworkFetch: PluginNetworkAPI["fetch"] = scopedContext.network.fetch
   return scopedContext
 }
@@ -748,7 +1040,7 @@ const PluginDataDialog = dynamic(() =>
   )
 )
 
-function createUIAPI(pluginId: string): PluginUIAPI {
+function createUIAPI(pluginId: string, allowedExternalSchemes?: readonly string[]): PluginUIAPI {
   // Push a data-driven dialog onto the plugin modal stack and resolve when the
   // user acts (or with the dismiss default if they close it). Routes through
   // the WIRED `<PluginModalRoot />` instead of `window.prompt`/`confirm`, which
@@ -801,6 +1093,8 @@ function createUIAPI(pluginId: string): PluginUIAPI {
   return {
     navigate: (href: string) => requestPluginNavigation(pluginId, href),
     openViewContainer: (containerId: string) => viewContainers.openViewContainer(containerId),
+    openExternalUrl: (url: string) =>
+      openPluginExternalUrl(url, { pluginId, allowedSchemes: allowedExternalSchemes }),
     showNotification: async (options: PluginNotification) => {
       try {
         // `plugin_show_notification(app, args: ShowNotificationArgs)` takes a
@@ -1080,8 +1374,19 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
         )
       }
       const caller = manager.getPlugin(pluginId)
-      if (!caller?.manifest.dependencies?.[dependencyId]) {
+      const declaredDependencies = caller?.manifest.dependencies
+      const range =
+        declaredDependencies && Object.hasOwn(declaredDependencies, dependencyId)
+          ? declaredDependencies[dependencyId]
+          : undefined
+      if (!range) {
         throw new Error(`plugin ${pluginId} has not declared dependency ${dependencyId}`)
+      }
+      const target = manager.getPlugin(dependencyId)
+      if (target && !satisfiesConstraint(target.manifest.version, range)) {
+        throw new Error(
+          `dependency ${dependencyId}@${target.manifest.version} does not satisfy declared range "${range}" for plugin ${pluginId}`
+        )
       }
       if (!name) throw new Error("agent.invokeDependencyTool requires a tool name")
       const { result } = await invokePluginTool(dependencyId, name, args ?? {}, {
@@ -1089,6 +1394,7 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts?.messageId ? { messageId: opts.messageId } : {}),
         ...pluginExecutionContext(pluginId),
+        callerPluginId: pluginId,
         reason: `plugin ${pluginId} invoked dependency tool ${dependencyId}/${name}`,
       })
       return result
@@ -1100,6 +1406,11 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
     },
 
     cancelAgent: (agentId: string) => {
+      if (!pluginHasApiPermission(pluginId, "agent:control")) {
+        throw new Error(
+          'agent.cancelAgent requires the "agent:control" permission — declare it in the plugin manifest.'
+        )
+      }
       void Promise.all([
         import("@/lib/ai/agent/background-agent-manager"),
         import("@/lib/ai/agent/execution/delegation/cancel-subagent"),

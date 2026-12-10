@@ -129,3 +129,18 @@ describe("PluginRuntimeWarnings", () => {
     expect(screen.getByTestId("plugin-runtime-warning-other-issue")).toBeInTheDocument()
   })
 })
+
+describe("PluginStatusPill waiting state (P08)", () => {
+  it("renders waiting badge instead of enabled when lifecycle.actual is waiting", () => {
+    const { container } = render(
+      <PluginStatusPill
+        status="installed"
+        enabled={true}
+        lifecycle={{ intent: "enabled", actual: "waiting" }}
+      />
+    )
+    const pill = container.querySelector('[data-status="waiting"]')
+    expect(pill).not.toBeNull()
+    expect(pill?.textContent).toBe("waiting")
+  })
+})

@@ -28,11 +28,16 @@ import type { PiPackageSource } from "./types"
 const PACKAGES_KEY = "packages"
 
 /** Just enough of {@link AgentReadResult} to decide read/write safety. */
-type PiConfigRead = Pick<AgentReadResult, "parsed" | "exists" | "parseError">
+type PiConfigRead = Pick<AgentReadResult, "parsed" | "exists" | "parseError"> & { raw?: string }
 
 export interface PiSettingsIoDeps {
   readAgentConfig: (agent: "pi") => Promise<PiConfigRead>
-  writeAgentConfig: (agent: "pi", value: unknown) => Promise<{ path: string; backupPath?: string }>
+  writeAgentConfig: (
+    agent: "pi",
+    value: unknown,
+    expectedRaw?: string,
+    options?: { expectAbsent?: boolean }
+  ) => Promise<{ path: string; backupPath?: string }>
   readTextFile: (path: string) => Promise<string>
   writeTextFile: (path: string, contents: string) => Promise<void>
   exists: (path: string) => Promise<boolean>
@@ -55,7 +60,8 @@ async function defaultDeps(): Promise<PiSettingsIoDeps> {
   ])
   return {
     readAgentConfig: (agent) => agentConfig.readAgentConfig(agent),
-    writeAgentConfig: (agent, value) => agentConfig.writeAgentConfig(agent, value),
+    writeAgentConfig: (agent, value, expectedRaw, options) =>
+      agentConfig.writeAgentConfig(agent, value, expectedRaw, options),
     readTextFile: files.readTextFile,
     writeTextFile: files.writeTextFile,
     exists: files.exists,
@@ -218,7 +224,14 @@ export async function writeUserPiPackages(
     current.parsed && typeof current.parsed === "object" && !Array.isArray(current.parsed)
       ? (current.parsed as Record<string, unknown>)
       : {}
-  return resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] })
+  if (!current.exists) {
+    return resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] }, undefined, {
+      expectAbsent: true,
+    })
+  }
+  return typeof current.raw === "string"
+    ? resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] }, current.raw)
+    : resolved.writeAgentConfig("pi", { ...base, [PACKAGES_KEY]: [...packages] })
 }
 
 /**

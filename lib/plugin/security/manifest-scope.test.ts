@@ -1,4 +1,10 @@
-import { listWidenedManifestScopes, widenedPaths, widenedShellCommands } from "./manifest-scope"
+import {
+  describeWidenedManifestScopes,
+  listWidenedManifestScopes,
+  widenedManifestScopeKey,
+  widenedPaths,
+  widenedShellCommands,
+} from "./manifest-scope"
 
 describe("widenedShellCommands", () => {
   it("matches programs on their lowercase file stem, like the host gate", () => {
@@ -78,5 +84,64 @@ describe("listWidenedManifestScopes", () => {
       "fileScope.readPaths",
       "fileScope.writePaths",
     ])
+  })
+
+  it("flags widened WASM preopen paths and ignores narrowed ones (A11)", () => {
+    expect(
+      listWidenedManifestScopes(
+        {
+          permissions: ["filesystem:read"],
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a"] } },
+        },
+        {
+          permissions: ["filesystem:read"],
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a/sub"] } },
+        }
+      )
+    ).toEqual([])
+
+    expect(
+      listWidenedManifestScopes(
+        {
+          permissions: ["filesystem:read"],
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a"] } },
+        },
+        {
+          permissions: ["filesystem:read"],
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a", "/etc"] } },
+        }
+      )
+    ).toEqual(["wasm.fs.preopens"])
+  })
+
+  it("deduplicates permissions and binds normalized networkAccess into widenedManifestScopeKey (A11)", () => {
+    const current: Parameters<typeof describeWidenedManifestScopes>[0] = {
+      permissions: ["filesystem:read"],
+      networkAccess: { allowedDomains: ["api.example.com"] },
+    }
+    const nextA: Parameters<typeof describeWidenedManifestScopes>[1] = {
+      permissions: ["filesystem:read", "network:fetch", "network:fetch"],
+      networkAccess: { allowedDomains: ["a.example.com"], literalCredentials: "observe" },
+    }
+    const nextB: Parameters<typeof describeWidenedManifestScopes>[1] = {
+      permissions: ["filesystem:read", "network:fetch"],
+      networkAccess: { literalCredentials: "observe", allowedDomains: ["a.example.com"] },
+    }
+    const nextSwapped: Parameters<typeof describeWidenedManifestScopes>[1] = {
+      permissions: ["filesystem:read", "network:fetch"],
+      networkAccess: { allowedDomains: ["evil.example.com"], literalCredentials: "observe" },
+    }
+
+    const detailsA = describeWidenedManifestScopes(current, nextA)
+    const detailsB = describeWidenedManifestScopes(current, nextB)
+    const detailsSwapped = describeWidenedManifestScopes(current, nextSwapped)
+
+    expect(detailsA.permissions).toEqual(["network:fetch"])
+    expect(widenedManifestScopeKey("2.0.0", detailsA)).toBe(
+      widenedManifestScopeKey("2.0.0", detailsB)
+    )
+    expect(widenedManifestScopeKey("2.0.0", detailsA)).not.toBe(
+      widenedManifestScopeKey("2.0.0", detailsSwapped)
+    )
   })
 })

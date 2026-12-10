@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import * as React from "react"
+import { act, render, screen } from "@testing-library/react"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import * as ts from "typescript"
@@ -218,4 +220,144 @@ it("R11 synchronous agent registration preserves its adapter factory", () => {
   const dispose = ctx.agent.registerExternalAgentAdapter(() => adapter)
   expect(factory()).toBe(adapter)
   expect(dispose()).toBeUndefined()
+})
+
+it("getCurrentSession preserves snapshot identity for useSyncExternalStore across unmarked and marked sessions", async () => {
+  const unmarked = { id: "s-unmarked", title: "Alpha" }
+  const marked = {
+    id: "s-marked",
+    title: "Beta",
+    branchSeed: {
+      kind: "transcript",
+      content: "private seed",
+      personalMarks: [{ person: { kind: "local-person" as const }, source: "Q1", markedAt: 1 }],
+    },
+    messages: [
+      {
+        id: "m-1",
+        parts: [{ type: "text", text: "private inline" }],
+        metadata: {
+          personalMarks: [{ person: { kind: "local-person" as const }, source: "Q1", markedAt: 1 }],
+        },
+      },
+    ],
+  }
+  let current: typeof unmarked | typeof marked = unmarked
+  const listeners = new Set<() => void>()
+  const ctx = withPluginPersonalReads({
+    session: {
+      getCurrentSession: () => current,
+      onSessionChange: (cb: () => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    },
+  })
+
+  // Unmarked session: exact store identity is preserved.
+  expect(ctx.session.getCurrentSession()).toBe(unmarked)
+  expect(ctx.session.getCurrentSession()).toBe(unmarked)
+
+  // Marked session: withheld content is projected, and repeated reads keep cached identity.
+  current = marked
+  const projectedFirst = ctx.session.getCurrentSession()
+  const projectedSecond = ctx.session.getCurrentSession()
+  expect(projectedSecond).toBe(projectedFirst)
+  expect(JSON.stringify(projectedFirst)).not.toContain("private seed")
+  expect(JSON.stringify(projectedFirst)).not.toContain("private inline")
+
+  // Real React useSyncExternalStore renders cleanly without getSnapshot loop warnings or errors.
+  const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+  try {
+    current = unmarked
+    function Probe() {
+      const session = React.useSyncExternalStore(
+        React.useCallback((onChange: () => void) => ctx.session.onSessionChange(onChange), []),
+        React.useCallback(() => ctx.session.getCurrentSession(), []),
+        () => null
+      )
+      return React.createElement(
+        "output",
+        { "aria-label": "session-title" },
+        session?.title ?? "none"
+      )
+    }
+    render(React.createElement(Probe))
+    expect(screen.getByLabelText("session-title").textContent).toBe("Alpha")
+
+    await act(async () => {
+      current = marked
+      for (const listener of [...listeners]) listener()
+      await Promise.resolve()
+    })
+    expect(screen.getByLabelText("session-title").textContent).toBe("Beta")
+    expect(consoleError).not.toHaveBeenCalled()
+  } finally {
+    consoleError.mockRestore()
+  }
+})
+
+it("useSyncExternalStore against ctx.session.getCurrentSession does not trigger infinite re-renders", async () => {
+  const unmarked = { id: "s-loop", title: "Gamma" }
+  const listeners = new Set<() => void>()
+  const ctx = withPluginPersonalReads({
+    session: {
+      getCurrentSession: () => unmarked,
+      onSessionChange: (cb: () => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    },
+  })
+  const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+  try {
+    function Probe() {
+      const session = React.useSyncExternalStore(
+        React.useCallback((onChange: () => void) => ctx.session.onSessionChange(onChange), []),
+        React.useCallback(() => ctx.session.getCurrentSession(), []),
+        () => null
+      )
+      return React.createElement("output", { "aria-label": "loop-probe" }, session?.title ?? "none")
+    }
+    render(React.createElement(Probe))
+    expect(screen.getByLabelText("loop-probe").textContent).toBe("Gamma")
+    expect(consoleError).not.toHaveBeenCalled()
+  } finally {
+    consoleError.mockRestore()
+  }
+})
+
+it("invalidates cached sync session projection on in-place mark mutation and preserves sync array identity", () => {
+  const row: {
+    id: string
+    title: string
+    branchSeed?: { kind: string; content: string; personalMarks?: unknown[] }
+  } = {
+    id: "s-mutate",
+    title: "Mutable",
+    branchSeed: { kind: "transcript", content: "initially public" },
+  }
+  const unmarkedList = [row]
+  const ctx = withPluginPersonalReads({
+    session: {
+      getCurrentSession: () => row,
+      listSessions: () => unmarkedList as never,
+    },
+  })
+
+  expect(ctx.session.getCurrentSession()).toBe(row)
+  expect(ctx.session.listSessions()).toBe(unmarkedList)
+
+  // Mutating personalMarks in place must immediately withhold and cache the new projection.
+  row.branchSeed!.personalMarks = [{ person: { kind: "local-person" }, source: "Q1", markedAt: 2 }]
+  const projected1 = ctx.session.getCurrentSession()
+  const projected2 = ctx.session.getCurrentSession()
+  expect(projected1).not.toBe(row)
+  expect(projected2).toBe(projected1)
+  expect(JSON.stringify(projected1.branchSeed)).not.toContain("initially public")
+
+  const projectedList1 = ctx.session.listSessions()
+  const projectedList2 = ctx.session.listSessions()
+  expect(projectedList2).toBe(projectedList1)
+  expect(JSON.stringify(projectedList1)).not.toContain("initially public")
 })

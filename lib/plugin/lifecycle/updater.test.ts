@@ -872,6 +872,17 @@ describe("PluginUpdater", () => {
         "shellCommands",
       ],
       [
+        "WASM preopens",
+        {
+          permissions: ["filesystem:read"],
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/data/a"] } },
+        },
+        {
+          wasm: { apiVersion: "0.2", fs: { preopens: ["/data/a", "/data/b"] } },
+        },
+        "wasm.fs.preopens",
+      ],
+      [
         "Node read paths",
         { permissions: ["filesystem:read"], fileScope: { readPaths: ["/data/notes"] } },
         { fileScope: { readPaths: ["/data"] } },
@@ -902,6 +913,131 @@ describe("PluginUpdater", () => {
         expect(backupModule.__createBackupSpy).not.toHaveBeenCalled()
       }
     )
+
+    it("returns structured reviewRequired and lets an explicitly approved widened update proceed (A11)", async () => {
+      const state = mockGetStoreState()
+      Object.assign(state.plugins["plugin-a"].manifest, {
+        permissions: ["shell:execute"],
+        shellCommands: ["git"],
+      })
+      const stagedManifest = {
+        ...state.plugins["plugin-a"].manifest,
+        version: "2.0.0",
+        shellCommands: ["git", "curl"],
+      }
+      stagePluginUpdate.mockImplementation(async () => ({
+        transactionId: "scope-approve-tx",
+        pluginId: "plugin-a",
+        version: "2.0.0",
+        stagedPath: "/staged",
+        manifest: stagedManifest,
+      }))
+
+      const blocked = await updater.installUpdate("plugin-a", "2.0.0")
+      expect(blocked.success).toBe(false)
+      expect(blocked.reviewRequired).toMatchObject({
+        pluginId: "plugin-a",
+        targetVersion: "2.0.0",
+        widenedScopes: ["shellCommands"],
+        details: expect.objectContaining({ shellCommands: ["curl"] }),
+      })
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+
+      // Wrong approval key is still refused.
+      const mismatched = await updater.installUpdate("plugin-a", "2.0.0", {
+        approvedScopeReview: { approvalKey: "stale-key" },
+      })
+      expect(mismatched.success).toBe(false)
+      expect(mismatched.reviewRequired?.approvalKey).toBe(blocked.reviewRequired?.approvalKey)
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+
+      // Matching approval key allows the update to commit.
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        state.plugins["plugin-a"].manifest.version = "2.0.0"
+      })
+      const approved = await updater.installUpdate("plugin-a", "2.0.0", {
+        approvedScopeReview: { approvalKey: blocked.reviewRequired!.approvalKey },
+      })
+      expect(approved.success).toBe(true)
+      expect(commitStagedPluginUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it("persists approved WASM preopens (intersected with reviewed paths) before activation and rolls them back on failure (A11)", async () => {
+      const { addApprovedWasmPreopens, clearWasmCapabilityGrant, getGrantedPreopens } =
+        await import("@/lib/plugin/security/wasm-grant")
+      const { getPermissionGuard } = await import("@/lib/plugin/security/permission-guard")
+      await clearWasmCapabilityGrant("plugin-a")
+      getPermissionGuard().grant("plugin-a", "filesystem:read")
+      await addApprovedWasmPreopens("plugin-a", ["/work/a"], "user")
+      const state = mockGetStoreState() as never as {
+        plugins: Record<
+          string,
+          { manifest: import("@/types/plugin").PluginManifest; status: string }
+        >
+      }
+      state.plugins["plugin-a"].status = "enabled"
+      const prevManifest: import("@/types/plugin").PluginManifest = {
+        ...state.plugins["plugin-a"].manifest,
+        permissions: ["filesystem:read"],
+        wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a"] } },
+      }
+      state.plugins["plugin-a"].manifest = prevManifest
+      const nextManifest: import("@/types/plugin").PluginManifest = {
+        ...prevManifest,
+        version: "2.0.0",
+        wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a", "/extra/one", "/extra/two"] } },
+      }
+      stagePluginUpdate.mockImplementation(async () => ({
+        transactionId: "wasm-preopen-tx",
+        pluginId: "plugin-a",
+        version: "2.0.0",
+        stagedPath: "/staged",
+        manifest: nextManifest,
+      }))
+
+      const blocked = await updater.installUpdate("plugin-a", "2.0.0")
+      expect(blocked.success).toBe(false)
+      expect(blocked.reviewRequired?.details.wasmPreopens).toEqual(["/extra/one", "/extra/two"])
+
+      // 1) Failure during activation must roll back newly granted WASM preopens.
+      let preopensDuringActivation: string[] = []
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        state.plugins["plugin-a"].manifest = nextManifest
+      })
+      managerModule.__enablePluginSpy.mockImplementationOnce(async () => {
+        // Preopens were persisted BEFORE activation, and unreviewed "/evil" was filtered out.
+        preopensDuringActivation = await getGrantedPreopens("plugin-a")
+        throw new Error("activation boom")
+      })
+      backupModule.__restoreBackupSpy.mockImplementationOnce(async () => {
+        state.plugins["plugin-a"].manifest = prevManifest
+        return { success: true }
+      })
+      const failed = await updater.installUpdate("plugin-a", "2.0.0", {
+        approvedScopeReview: {
+          approvalKey: blocked.reviewRequired!.approvalKey,
+          approvedWasmPreopens: ["/extra/one", "/evil"],
+        },
+      })
+      expect(failed.success).toBe(false)
+      expect(preopensDuringActivation).toEqual(["/extra/one", "/work/a"])
+      expect(await getGrantedPreopens("plugin-a")).toEqual(["/work/a"])
+      // Rollback must restore preopens WITHOUT revoking existing runtime capability grants.
+      expect(getPermissionGuard().check("plugin-a", "filesystem:read")).toBe(true)
+
+      // 2) Successful approved update persists only the intersected subset before activation.
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        state.plugins["plugin-a"].manifest = nextManifest
+      })
+      const succeeded = await updater.installUpdate("plugin-a", "2.0.0", {
+        approvedScopeReview: {
+          approvalKey: blocked.reviewRequired!.approvalKey,
+          approvedWasmPreopens: ["/extra/one", "/evil"],
+        },
+      })
+      expect(succeeded.success).toBe(true)
+      expect(await getGrantedPreopens("plugin-a")).toEqual(["/extra/one", "/work/a"])
+    })
 
     it("lets an update narrow commands and paths without a review (A11)", async () => {
       const state = mockGetStoreState()

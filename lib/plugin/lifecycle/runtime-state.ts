@@ -81,3 +81,37 @@ export async function restoreRuntimeState(
       return
   }
 }
+
+const ACTIVE_LIFECYCLE_STATES = new Set(["active", "activating", "stopping", "dirty"])
+const LIVE_PLUGIN_STATUSES = new Set([
+  "loading",
+  "loaded",
+  "enabling",
+  "enabled",
+  "disabling",
+  "suspended",
+])
+
+export interface PluginRuntimeStopProbe {
+  statusOf(pluginId: string): PluginStatus | string | undefined
+  getPluginLifecycleState?(pluginId: string): Promise<{ actual?: string }>
+  hasUnresolvedActivationResources?(pluginId: string): boolean
+  hasActiveActivationLease?(pluginId: string): boolean
+}
+
+/**
+ * True only when the plugin has neither live store status, an active/dirty
+ * lifecycle state, nor unresolved activation resources or leases.
+ */
+export async function isPluginRuntimeStopped(
+  probe: PluginRuntimeStopProbe,
+  pluginId: string
+): Promise<boolean> {
+  if (probe.hasUnresolvedActivationResources?.(pluginId)) return false
+  if (probe.hasActiveActivationLease?.(pluginId)) return false
+  const lifecycle = await probe.getPluginLifecycleState?.(pluginId)
+  if (lifecycle?.actual && ACTIVE_LIFECYCLE_STATES.has(lifecycle.actual)) return false
+  const status = probe.statusOf(pluginId)
+  if (status && LIVE_PLUGIN_STATUSES.has(status)) return false
+  return true
+}

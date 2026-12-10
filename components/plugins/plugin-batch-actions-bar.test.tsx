@@ -73,11 +73,13 @@ jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
 const toastMock = jest.fn()
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
+const toastWarning = jest.fn()
 const toastMessage = jest.fn()
 jest.mock("sonner", () => ({
   toast: Object.assign((...args: unknown[]) => toastMock(...args), {
     success: (...args: unknown[]) => toastSuccess(...args),
     error: (...args: unknown[]) => toastError(...args),
+    warning: (...args: unknown[]) => toastWarning(...args),
     message: (...args: unknown[]) => toastMessage(...args),
   }),
 }))
@@ -85,10 +87,19 @@ jest.mock("sonner", () => ({
 const checkForUpdatesMock = jest.fn(async (_ids?: string[]) => [
   { pluginId: "a", latestVersion: "2.0.0" },
 ])
-const installUpdateMock = jest.fn(async (_id: string, _v: string) => ({
-  success: true,
-  error: undefined as string | undefined,
-}))
+const installUpdateMock = jest.fn(
+  async (
+    _id: string,
+    _v: string
+  ): Promise<{
+    success: boolean
+    error?: string
+    reviewRequired?: Record<string, unknown>
+  }> => ({
+    success: true,
+    error: undefined,
+  })
+)
 jest.mock("@/lib/plugin/lifecycle/updater", () => ({
   getPluginUpdater: () => ({
     checkForUpdates: (ids?: string[]) => checkForUpdatesMock(ids),
@@ -107,6 +118,7 @@ beforeEach(() => {
   toastMock.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
+  toastWarning.mockClear()
   toastMessage.mockClear()
   mockRows[0].source = "marketplace"
   mockRows[0].enabled = true
@@ -261,6 +273,32 @@ describe("PluginBatchActionsBar", () => {
         description: "Restart required",
       })
     )
+  })
+
+  it("warns separately when a batch update requires scope review (A11)", async () => {
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    installUpdateMock.mockResolvedValueOnce({
+      success: false,
+      error: "PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: shellCommands",
+      reviewRequired: {
+        pluginId: "a",
+        targetVersion: "2.0.0",
+        widenedScopes: ["shellCommands"],
+        details: {
+          permissions: [],
+          networkAccess: false,
+          shellCommands: ["curl"],
+          readPaths: [],
+          writePaths: [],
+          wasmPreopens: [],
+        },
+        approvalKey: "k1",
+      },
+    })
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("updateNeedsReview:1"))
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it("shows the update button and applies updates to updatable selected plugins", async () => {

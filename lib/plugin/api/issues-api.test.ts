@@ -50,10 +50,28 @@ const mockListDecisions = jest.fn(async (_runId: string): Promise<unknown[]> => 
 jest.mock("@/lib/execution/delivery-decision", () => ({
   listDeliveryDecisions: (runId: string) => mockListDecisions(runId),
 }))
+const mockMatchesRevision = jest.fn(
+  async (_input: { changesetId: string; rootId: string; expectedRevision: string }) => true
+)
+const mockLoadPort = jest.fn(async (id: string): Promise<unknown> =>
+  id === "changeset-acceptance" ? { matchesRevision: mockMatchesRevision } : null
+)
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: (id: string) => mockLoadPort(id),
+}))
 const mockRequireRoot = jest.fn(
-  async (_plugin: string, rootId: string): Promise<{ id: string; status: string }> => {
-    if (rootId === "root-1" || rootId === "root-done") {
-      return { id: rootId, status: rootId === "root-done" ? "completed" : "running" }
+  async (
+    _plugin: string,
+    rootId: string
+  ): Promise<{
+    id: string
+    status: string
+    completionObligation?: { closed?: { kind: string; ref: string } }
+  }> => {
+    if (rootId === "root-1" || rootId === "root-done" || rootId === "root-cancelled") {
+      const status =
+        rootId === "root-done" ? "completed" : rootId === "root-cancelled" ? "cancelled" : "running"
+      return { id: rootId, status }
     }
     throw new Error(`'${rootId}' is not one of this plugin's execution roots`)
   }
@@ -837,6 +855,54 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     await expect(
       api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: " " })
     ).rejects.toThrow(/decisionId/)
+  })
+
+  it("refuses acceptCompletion when the changeset verifier rejects the revision or is unavailable", async () => {
+    const api = createIssuesAPI("acme")
+
+    mockListDecisions.mockResolvedValueOnce([decision()])
+    mockMatchesRevision.mockResolvedValueOnce(false)
+    expect(await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })).toEqual({
+      outcome: "refused",
+      reason: "not_accepted",
+    })
+    expect(mockMatchesRevision).toHaveBeenCalledWith({
+      changesetId: "cs-1",
+      rootId: "root-1",
+      expectedRevision: "abc123",
+    })
+
+    mockListDecisions.mockResolvedValueOnce([decision()])
+    mockLoadPort.mockResolvedValueOnce(null)
+    expect(await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })).toEqual({
+      outcome: "refused",
+      reason: "not_accepted",
+    })
+    expect(mockAcceptRecord).not.toHaveBeenCalled()
+  })
+
+  it("refuses acceptCompletion when the execution root is already terminal or its obligation closed", async () => {
+    const api = createIssuesAPI("acme")
+
+    mockListDecisions.mockResolvedValueOnce([decision({ runId: "root-cancelled" })])
+    expect(
+      await api.acceptCompletion("MERC-1", { rootId: "root-cancelled", decisionId: "dd-1" })
+    ).toEqual({
+      outcome: "refused",
+      reason: "not_accepted",
+    })
+
+    mockRequireRoot.mockResolvedValueOnce({
+      id: "root-1",
+      status: "running",
+      completionObligation: { closed: { kind: "manual-report", ref: "other" } },
+    })
+    mockListDecisions.mockResolvedValueOnce([decision()])
+    expect(await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })).toEqual({
+      outcome: "refused",
+      reason: "not_accepted",
+    })
+    expect(mockAcceptRecord).not.toHaveBeenCalled()
   })
 
   it("reads an issue's project by id or key", async () => {

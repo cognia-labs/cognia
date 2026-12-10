@@ -2,7 +2,7 @@ import type { Plugin } from "@/types/plugin"
 import type { PluginContext } from "@/types/plugin"
 import { PluginDisposableScope } from "../core/disposable-scope"
 import { evaluatePluginBundle } from "../core/evaluate-plugin-bundle"
-import { assertLibraryAccess, authorizeLibraryAccess } from "./access"
+import { assertLibraryAccess, authorizeLibraryAccess, PluginLibraryError } from "./access"
 import { PluginLibraryModules } from "./modules"
 import { loggers } from "../core/logger"
 import {
@@ -14,7 +14,11 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 jest.mock("../core/logger", () => ({ loggers: { manager: { info: jest.fn() } } }))
 
-jest.mock("./access", () => ({ assertLibraryAccess: jest.fn(), authorizeLibraryAccess: jest.fn() }))
+jest.mock("./access", () => ({
+  ...jest.requireActual("./access"),
+  assertLibraryAccess: jest.fn(),
+  authorizeLibraryAccess: jest.fn(),
+}))
 
 describe("consumer-owned library modules", () => {
   let scopes: Map<string, PluginDisposableScope>
@@ -366,5 +370,185 @@ describe("consumer-owned library modules", () => {
     await expect(modules.importModule("a", "lib", "utils", context)).rejects.toThrow(
       "ordinary JavaScript"
     )
+  })
+})
+
+describe("library modules shared scope and optional tryImportModule", () => {
+  it("returns undefined from tryImportModule when an optional dependency is unavailable", async () => {
+    const scopeA = new PluginDisposableScope("a", 1)
+    jest.mocked(assertLibraryAccess).mockImplementation(() => {
+      throw new PluginLibraryError("unavailable", "Library missingLib is not active")
+    })
+    const modules = new PluginLibraryModules({
+      getPluginDisposableScope: () => scopeA,
+      peekPluginDisposableScope: (id) => (id === "a" ? scopeA : undefined),
+      importLibraryEntry: jest.fn(),
+    })
+    await expect(
+      modules.tryImportModule("a", "missingLib", "utils", {} as unknown as PluginContext)
+    ).resolves.toBeUndefined()
+  })
+
+  it("shares one provider-scoped instance across consumers when scope is shared", async () => {
+    const scopeA = new PluginDisposableScope("a", 1)
+    const scopeB = new PluginDisposableScope("b", 1)
+    const scopeLib = new PluginDisposableScope("lib", 1)
+    const dispose = jest.fn()
+    let evalCount = 0
+    const providerPlugin: Plugin = {
+      manifest: {
+        id: "lib",
+        name: "Lib",
+        description: "Lib",
+        version: "1.0.0",
+        type: "frontend",
+        capabilities: ["library"],
+        library: {
+          modules: {
+            cache: {
+              entry: "dist/cache.cjs",
+              description: "Shared cache",
+              risk: "read",
+              requiredPermissions: [],
+              scope: "shared",
+            },
+          },
+        },
+      },
+      status: "enabled",
+      source: "local",
+      path: "/plugins/lib",
+      config: {},
+    }
+    const consumerPlugin = (id: string): Plugin => ({
+      manifest: {
+        id,
+        name: id,
+        description: id,
+        version: "1.0.0",
+        type: "frontend",
+        capabilities: [],
+        dependencies: { lib: "^1.0.0" },
+      },
+      status: "enabled",
+      source: "local",
+      path: `/plugins/${id}`,
+      config: {},
+    })
+    jest.mocked(assertLibraryAccess).mockImplementation((callerId) => ({
+      caller: consumerPlugin(callerId),
+      provider: providerPlugin,
+    }))
+    jest.mocked(authorizeLibraryAccess).mockResolvedValue(() => undefined)
+
+    const providerContext = { pluginId: "lib" } as unknown as PluginContext
+    const consumerAContext = { pluginId: "a" } as unknown as PluginContext
+    const consumerBContext = { pluginId: "b" } as unknown as PluginContext
+    let observedCtxPluginId: string | undefined
+    const modules = new PluginLibraryModules({
+      getPluginDisposableScope: (id) => (id === "a" ? scopeA : id === "b" ? scopeB : scopeLib),
+      peekPluginDisposableScope: (id) => (id === "a" ? scopeA : id === "b" ? scopeB : scopeLib),
+      getProviderContext: (id) => (id === "lib" ? providerContext : undefined),
+      importLibraryEntry: async () => ({
+        default: (ctx: PluginContext) => {
+          observedCtxPluginId = ctx.pluginId
+          evalCount += 1
+          let counter = 0
+          return {
+            exports: { inc: () => ++counter },
+            dispose,
+          }
+        },
+      }),
+    })
+
+    const first = await modules.importModule<{ inc: () => number }>(
+      "a",
+      "lib",
+      "cache",
+      consumerAContext
+    )
+    const second = await modules.importModule<{ inc: () => number }>(
+      "b",
+      "lib",
+      "cache",
+      consumerBContext
+    )
+    expect(evalCount).toBe(1)
+    expect(observedCtxPluginId).toBe("lib")
+    expect(first.inc()).toBe(1)
+    expect(second.inc()).toBe(2)
+
+    await scopeA.dispose()
+    expect(() => first.inc()).toThrow("activation has ended")
+    expect(second.inc()).toBe(3)
+    expect(dispose).not.toHaveBeenCalled()
+
+    await scopeLib.dispose()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(() => second.inc()).toThrow("activation has ended")
+  })
+
+  it("fails closed when a shared library provider context is unavailable instead of falling back to consumer context", async () => {
+    const scopeA = new PluginDisposableScope("a", 1)
+    const scopeLib = new PluginDisposableScope("lib", 1)
+    const providerPlugin: Plugin = {
+      manifest: {
+        id: "lib",
+        name: "Lib",
+        description: "Lib",
+        version: "1.0.0",
+        type: "frontend",
+        capabilities: ["library"],
+        library: {
+          modules: {
+            cache: {
+              entry: "dist/cache.cjs",
+              description: "Shared cache",
+              risk: "read",
+              requiredPermissions: [],
+              scope: "shared",
+            },
+          },
+        },
+      },
+      status: "enabled",
+      source: "local",
+      path: "/plugins/lib",
+      config: {},
+    }
+    const consumerPlugin: Plugin = {
+      manifest: {
+        id: "a",
+        name: "a",
+        description: "a",
+        version: "1.0.0",
+        type: "frontend",
+        capabilities: [],
+        dependencies: { lib: "^1.0.0" },
+      },
+      status: "enabled",
+      source: "local",
+      path: "/plugins/a",
+      config: {},
+    }
+    jest.mocked(assertLibraryAccess).mockReturnValue({
+      caller: consumerPlugin,
+      provider: providerPlugin,
+    })
+    jest.mocked(authorizeLibraryAccess).mockResolvedValue(() => undefined)
+
+    const importLibraryEntry = jest.fn()
+    const modules = new PluginLibraryModules({
+      getPluginDisposableScope: (id) => (id === "a" ? scopeA : scopeLib),
+      peekPluginDisposableScope: (id) => (id === "a" ? scopeA : scopeLib),
+      getProviderContext: () => undefined,
+      importLibraryEntry,
+    })
+
+    await expect(
+      modules.importModule("a", "lib", "cache", { pluginId: "a" } as unknown as PluginContext)
+    ).rejects.toThrow("context is unavailable")
+    expect(importLibraryEntry).not.toHaveBeenCalled()
   })
 })

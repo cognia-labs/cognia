@@ -4,6 +4,8 @@
 import { createMessagePartAPI, purgeMessagePartRenderersForPlugin } from "./message-part-api"
 import { clearAllMessagePartRenderers, getMessagePartRenderer } from "./message-part-renderers"
 
+import { initializePluginPermissions, clearAllPluginApiPermissions } from "./permission-api"
+
 const Stub = () => null
 
 jest.mock("../core/logger", () => ({
@@ -17,6 +19,10 @@ jest.mock("../core/logger", () => ({
 }))
 
 beforeEach(() => {
+  clearAllPluginApiPermissions()
+  initializePluginPermissions("plugin-a", ["extension:ui"])
+  initializePluginPermissions("plugin-b", ["extension:ui"])
+  initializePluginPermissions("r11-render", ["extension:ui"])
   clearAllMessagePartRenderers()
 })
 
@@ -107,4 +113,10 @@ it("R11 registration supplies the synchronous cold refusal policy", async () => 
   } finally {
     restore()
   }
+})
+
+it("throws when the plugin lacks the extension:ui permission", () => {
+  initializePluginPermissions("unprivileged", [])
+  const api = createMessagePartAPI("unprivileged")
+  expect(() => api.registerPartRenderer("weather", Stub)).toThrow(/extension:ui/)
 })

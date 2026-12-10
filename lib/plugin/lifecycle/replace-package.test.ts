@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import {
+  PluginRuntimeDirtyError,
   packageOwnerOf,
   replacePluginPackage,
   replacePluginPackages,
@@ -42,12 +43,10 @@ function owner(
       events.push(`release:${reservation.pluginId}`)
       return true
     }) as PackageReplacementOwner["releasePluginRuntimeGraph"],
-    withPluginPackageMutation: jest.fn(
-      async <T>(pluginId: string, operation: () => Promise<T>) => {
-        events.push(`lock:${pluginId}`)
-        return operation()
-      }
-    ),
+    withPluginPackageMutation: jest.fn(async <T>(pluginId: string, operation: () => Promise<T>) => {
+      events.push(`lock:${pluginId}`)
+      return operation()
+    }),
   }
   return fake
 }
@@ -182,6 +181,72 @@ describe("replacePluginPackages", () => {
     expect(outcome.runtime).toEqual({})
     expect(outcome.failures.map((failure) => failure.pluginId)).toEqual(["moved"])
   })
+
+  it("refuses to commit when an unloaded plugin stays dirty and restores cleanly stopped peers (HU-02)", async () => {
+    const o = owner({ clean: "enabled", stuck: "enabled" })
+    o.isRuntimeStopped = jest.fn(async (pluginId: string) => pluginId !== "stuck")
+    const commit = jest.fn(async () => ["clean", "stuck"])
+
+    await expect(
+      replacePluginPackages(o, {
+        pluginIds: ["clean", "stuck"],
+        commit,
+        register: register(o),
+        reason: "test",
+      })
+    ).rejects.toThrow(PluginRuntimeDirtyError)
+
+    expect(commit).not.toHaveBeenCalled()
+    expect(o.status.clean).toBe("enabled")
+    expect(o.enablePlugin).toHaveBeenCalledWith("clean", "test-restore")
+    expect(o.enablePlugin).not.toHaveBeenCalledWith("stuck", "test-restore")
+  })
+
+  it("restores already-stopped plugins when a later member fails to quiesce (HU-03)", async () => {
+    const o = owner({ a: "enabled", b: "enabled" })
+    ;(o.disablePlugin as jest.Mock).mockImplementation(async (pluginId: string) => {
+      if (pluginId === "b") throw new Error("b still busy")
+      o.events.push(`disable:${pluginId}`)
+      o.status[pluginId] = "disabled"
+    })
+    const commit = jest.fn(async () => ["a", "b"])
+
+    await expect(
+      replacePluginPackages(o, {
+        pluginIds: ["a", "b"],
+        commit,
+        register: register(o),
+        reason: "test",
+      })
+    ).rejects.toThrow("b still busy")
+
+    expect(commit).not.toHaveBeenCalled()
+    expect(o.status.a).toBe("enabled")
+    expect(o.status.b).toBe("enabled")
+    expect(o.enablePlugin).toHaveBeenCalledWith("a", "test-restore")
+  })
+
+  it("attributes untouched restore failures to the actual failing plugin id (HU-24)", async () => {
+    const o = owner({ first: "enabled", second: "enabled", moved: "enabled" })
+    ;(o.enablePlugin as jest.Mock).mockImplementation(async (pluginId: string) => {
+      if (pluginId === "second") throw new Error("second failed to restart")
+      o.status[pluginId] = "enabled"
+    })
+
+    const outcome = await replacePluginPackages(o, {
+      pluginIds: ["first", "second", "moved"],
+      commit: async () => ["moved"],
+      replaced: (result) => result,
+      register: register(o),
+      reason: "test",
+    })
+
+    expect(o.status.first).toBe("enabled")
+    expect(o.status.second).toBe("installed")
+    expect(outcome.failures).toHaveLength(1)
+    expect(outcome.failures[0]?.pluginId).toBe("second")
+    expect(String(outcome.failures[0]?.error)).toContain("second failed to restart")
+  })
 })
 
 describe("packageOwnerOf", () => {
@@ -201,5 +266,29 @@ describe("packageOwnerOf", () => {
     const adapted = packageOwnerOf(manager)
     expect(adapted.statusOf("demo")).toBe("suspended")
     await expect(adapted.intentOf?.("demo")).resolves.toBe("disabled")
+  })
+
+  it("reports not stopped when an activation lease or dirty actual state remains (HU-02)", async () => {
+    const manager = {
+      getPlugin: jest.fn(() => ({ status: "installed" as const })),
+      getPluginLifecycleState: jest.fn(async () => ({
+        intent: "auto" as const,
+        actual: "inactive",
+      })),
+      hasUnresolvedActivationResources: jest.fn(() => false),
+      hasActiveActivationLease: jest.fn(() => true),
+      enablePlugin: jest.fn(),
+      disablePlugin: jest.fn(),
+      suspendPlugin: jest.fn(),
+      loadPlugin: jest.fn(),
+      unloadPlugin: jest.fn(),
+      reservePluginRuntimeGraph: jest.fn(),
+      releasePluginRuntimeGraph: jest.fn(),
+      withPluginPackageMutation: jest.fn(),
+    }
+    const adapted = packageOwnerOf(manager)
+    await expect(adapted.isRuntimeStopped?.("demo")).resolves.toBe(false)
+    manager.hasActiveActivationLease.mockReturnValue(false)
+    await expect(adapted.isRuntimeStopped?.("demo")).resolves.toBe(true)
   })
 })

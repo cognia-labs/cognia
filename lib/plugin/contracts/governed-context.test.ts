@@ -102,6 +102,13 @@ describe("withGovernedPluginContext", () => {
 
     expect(context.auth.registerProvider()).toBe("ok")
     expect(fn).toHaveBeenCalled()
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        methodId: "auth.registerProvider",
+        outcome: "denied",
+        errorCode: "SHADOW_PERMISSION",
+      })
+    )
   })
 
   it("fails closed for methods missing from the catalog", () => {

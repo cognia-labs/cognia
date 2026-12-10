@@ -14,6 +14,10 @@ import type {
   ExtensionOptions,
   ExtensionRegistration,
   ExtensionProps,
+  PluginDefinedExtensionPointHandle,
+  PluginDefinedExtensionPointSummary,
+  PluginExtensionPointContribution,
+  PluginExtensionPointDefinitionOptions,
 } from "@/types/plugin/plugin"
 import { nanoid } from "nanoid"
 import React from "react"
@@ -39,6 +43,57 @@ interface CreateExtensionAPIOptions {
 const extensions = new Map<ExtensionPoint, ExtensionRegistration[]>()
 const pluginExtensionIds = new Map<string, Set<string>>()
 const extensionDiagnostics = new Map<string, PluginPointDiagnostic[]>()
+
+// Plugin-defined extension points registry (G02 — Backstage / IntelliJ style)
+interface DefinedExtensionPointRecord {
+  id: string
+  ownerPluginId: string
+  description?: string
+  version?: string
+}
+interface StoredExtensionPointContribution {
+  id: string
+  pointId: string
+  contributorPluginId: string
+  priority: number
+  order: number
+  value: unknown
+}
+interface ExtensionPointListenerRecord {
+  ownerPluginId: string
+  listener: (contributions: PluginExtensionPointContribution<unknown>[]) => void
+}
+
+const DEFINED_POINT_NAME_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,127}$/
+const DEFINED_POINT_ID_RE = /^[a-zA-Z0-9._-]+.[a-zA-Z][a-zA-Z0-9._-]{0,127}$/
+const definedExtensionPoints = new Map<string, DefinedExtensionPointRecord>()
+const extensionPointContributions = new Map<string, StoredExtensionPointContribution[]>()
+const extensionPointListeners = new Map<string, Set<ExtensionPointListenerRecord>>()
+let extensionPointContributionSequence = 0
+
+function snapshotContributions<T>(pointId: string): PluginExtensionPointContribution<T>[] {
+  const list = extensionPointContributions.get(pointId) ?? []
+  return list.map(({ id, pointId: pid, contributorPluginId, priority, value }) => ({
+    id,
+    pointId: pid,
+    contributorPluginId,
+    priority,
+    value: value as T,
+  }))
+}
+
+function notifyExtensionPointChange(pointId: string): void {
+  const listeners = extensionPointListeners.get(pointId)
+  if (!listeners || listeners.size === 0) return
+  const snapshot = snapshotContributions<unknown>(pointId)
+  for (const record of [...listeners]) {
+    try {
+      record.listener(snapshot)
+    } catch {
+      // Listener errors must never block other subscribers or plugin teardown.
+    }
+  }
+}
 
 // Revision counter for reactivity — incremented on every mutation
 let extensionRevision = 0
@@ -219,6 +274,173 @@ export function createExtensionAPI(
       const pointExtensions = extensions.get(point) || []
       return pointExtensions.some(passesVisibility)
     },
+
+    defineExtensionPoint: <T = unknown>(
+      name: string,
+      defOptions?: PluginExtensionPointDefinitionOptions
+    ): PluginDefinedExtensionPointHandle<T> => {
+      if (options.hasPermission && !options.hasPermission("extension:ui")) {
+        throw new Error(
+          'extensions.defineExtensionPoint requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
+      const trimmed = typeof name === "string" ? name.trim() : ""
+      if (!DEFINED_POINT_NAME_RE.test(trimmed)) {
+        throw new Error(`Invalid extension point name "${String(name)}"`)
+      }
+      const pointId = `${pluginId}.${trimmed}`
+      const existing = definedExtensionPoints.get(pointId)
+      if (existing && existing.ownerPluginId !== pluginId) {
+        throw new Error(
+          `Extension point "${pointId}" is already owned by plugin "${existing.ownerPluginId}"`
+        )
+      }
+      definedExtensionPoints.set(pointId, {
+        id: pointId,
+        ownerPluginId: pluginId,
+        ...(defOptions?.description ? { description: defOptions.description } : {}),
+        ...(defOptions?.version ? { version: defOptions.version } : {}),
+      })
+      notifyExtensionPointChange(pointId)
+      const ownedListeners = new Set<() => void>()
+      return {
+        id: pointId,
+        getContributions: () => snapshotContributions<T>(pointId),
+        onDidChange: (listener) => {
+          const record: ExtensionPointListenerRecord = {
+            ownerPluginId: pluginId,
+            listener: listener as (
+              contributions: PluginExtensionPointContribution<unknown>[]
+            ) => void,
+          }
+          let set = extensionPointListeners.get(pointId)
+          if (!set) {
+            set = new Set()
+            extensionPointListeners.set(pointId, set)
+          }
+          set.add(record)
+          const off = () => {
+            set?.delete(record)
+            if (set && set.size === 0) extensionPointListeners.delete(pointId)
+          }
+          ownedListeners.add(off)
+          return () => {
+            ownedListeners.delete(off)
+            off()
+          }
+        },
+        dispose: () => {
+          for (const off of [...ownedListeners]) off()
+          ownedListeners.clear()
+          if (definedExtensionPoints.get(pointId)?.ownerPluginId === pluginId) {
+            definedExtensionPoints.delete(pointId)
+            notifyExtensionPointChange(pointId)
+          }
+        },
+      }
+    },
+
+    contributeToExtensionPoint: <T = unknown>(
+      pointId: string,
+      value: T,
+      contributionOptions?: { id?: string; priority?: number }
+    ): (() => void) => {
+      if (options.hasPermission && !options.hasPermission("extension:ui")) {
+        throw new Error(
+          'extensions.contributeToExtensionPoint requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
+      const normalizedPointId = typeof pointId === "string" ? pointId.trim() : ""
+      if (!DEFINED_POINT_ID_RE.test(normalizedPointId)) {
+        throw new Error(
+          `Invalid extension point id "${String(pointId)}" — expected "<ownerPluginId>.<pointName>"`
+        )
+      }
+      const contributionId = contributionOptions?.id?.trim() || `${pluginId}:${nanoid()}`
+      const priority =
+        typeof contributionOptions?.priority === "number" &&
+        Number.isFinite(contributionOptions.priority)
+          ? contributionOptions.priority
+          : 0
+      const list = extensionPointContributions.get(normalizedPointId) ?? []
+      const existingIndex = list.findIndex(
+        (item) => item.id === contributionId && item.contributorPluginId === pluginId
+      )
+      const entry: StoredExtensionPointContribution = {
+        id: contributionId,
+        pointId: normalizedPointId,
+        contributorPluginId: pluginId,
+        priority,
+        order: ++extensionPointContributionSequence,
+        value,
+      }
+      if (existingIndex !== -1) list[existingIndex] = entry
+      else list.push(entry)
+      list.sort((a, b) => b.priority - a.priority || a.order - b.order)
+      extensionPointContributions.set(normalizedPointId, list)
+      notifyExtensionPointChange(normalizedPointId)
+      return () => {
+        const current = extensionPointContributions.get(normalizedPointId)
+        if (!current) return
+        const next = current.filter(
+          (item) => !(item.id === contributionId && item.contributorPluginId === pluginId)
+        )
+        if (next.length === 0) extensionPointContributions.delete(normalizedPointId)
+        else extensionPointContributions.set(normalizedPointId, next)
+        notifyExtensionPointChange(normalizedPointId)
+      }
+    },
+
+    getExtensionPointContributions: <T = unknown>(
+      pointId: string
+    ): PluginExtensionPointContribution<T>[] => {
+      if (options.hasPermission && !options.hasPermission("extension:ui")) {
+        throw new Error(
+          'extensions.getExtensionPointContributions requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
+      return snapshotContributions<T>(pointId)
+    },
+
+    onExtensionPointChange: <T = unknown>(
+      pointId: string,
+      listener: (contributions: PluginExtensionPointContribution<T>[]) => void
+    ): (() => void) => {
+      if (options.hasPermission && !options.hasPermission("extension:ui")) {
+        throw new Error(
+          'extensions.onExtensionPointChange requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
+      const record: ExtensionPointListenerRecord = {
+        ownerPluginId: pluginId,
+        listener: listener as (contributions: PluginExtensionPointContribution<unknown>[]) => void,
+      }
+      let set = extensionPointListeners.get(pointId)
+      if (!set) {
+        set = new Set()
+        extensionPointListeners.set(pointId, set)
+      }
+      set.add(record)
+      return () => {
+        set?.delete(record)
+        if (set && set.size === 0) extensionPointListeners.delete(pointId)
+      }
+    },
+
+    listExtensionPoints: (): PluginDefinedExtensionPointSummary[] => {
+      if (options.hasPermission && !options.hasPermission("extension:ui")) {
+        throw new Error(
+          'extensions.listExtensionPoints requires the "extension:ui" permission — declare it in the plugin manifest.'
+        )
+      }
+      return Array.from(definedExtensionPoints.values()).map((point) => ({
+        id: point.id,
+        ownerPluginId: point.ownerPluginId,
+        ...(point.description ? { description: point.description } : {}),
+        ...(point.version ? { version: point.version } : {}),
+        contributionCount: extensionPointContributions.get(point.id)?.length ?? 0,
+      }))
+    },
   }
 }
 
@@ -295,6 +517,28 @@ export function clearPluginExtensions(pluginId: string) {
     const filtered = pointExtensions.filter((ext) => ext.pluginId !== pluginId)
     extensions.set(point, filtered)
   }
+  const changedPoints = new Set<string>()
+  for (const [pointId, record] of definedExtensionPoints) {
+    if (record.ownerPluginId === pluginId) {
+      definedExtensionPoints.delete(pointId)
+      changedPoints.add(pointId)
+    }
+  }
+  for (const [pointId, contributions] of extensionPointContributions) {
+    const remaining = contributions.filter((item) => item.contributorPluginId !== pluginId)
+    if (remaining.length !== contributions.length) {
+      if (remaining.length === 0) extensionPointContributions.delete(pointId)
+      else extensionPointContributions.set(pointId, remaining)
+      changedPoints.add(pointId)
+    }
+  }
+  for (const [pointId, listeners] of extensionPointListeners) {
+    for (const record of [...listeners]) {
+      if (record.ownerPluginId === pluginId) listeners.delete(record)
+    }
+    if (listeners.size === 0) extensionPointListeners.delete(pointId)
+  }
+  for (const pointId of changedPoints) notifyExtensionPointChange(pointId)
   pluginExtensionIds.delete(pluginId)
   extensionDiagnostics.delete(pluginId)
   clearPluginPointDiagnostics(pluginId)

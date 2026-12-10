@@ -91,7 +91,12 @@ export function usePluginEnableAction(): (
         return result
       }
 
-      if (next) {
+      if (next && result.waitingForService) {
+        toast.warning(t("waitingForService", { name }), {
+          description: t("waitingForServiceHint"),
+          action: viewDetails,
+        })
+      } else if (next) {
         toast.success(t("enabled", { name }), {
           action: {
             label: t("viewContributions"),

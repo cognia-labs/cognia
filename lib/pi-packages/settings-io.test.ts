@@ -205,7 +205,9 @@ describe("writeUserPiPackages", () => {
         parseError: undefined,
       })),
     })
-    expect(writeAgentConfig).toHaveBeenCalledWith("pi", { packages: ["npm:new"] })
+    expect(writeAgentConfig).toHaveBeenCalledWith("pi", { packages: ["npm:new"] }, undefined, {
+      expectAbsent: true,
+    })
   })
 })
 
@@ -250,5 +252,27 @@ describe("projectSettingsPath", () => {
   it("is always <cwd>/.pi/settings.json", () => {
     expect(projectSettingsPath("/repo")).toBe("/repo/.pi/settings.json")
     expect(projectSettingsPath("/repo/")).toBe("/repo/.pi/settings.json")
+  })
+})
+
+describe("writeUserPiPackages external-edit guard", () => {
+  it("forwards expectedRaw when overwriting an existing Pi settings file", async () => {
+    const writeAgentConfig = jest.fn(async () => ({ path: "/s.json" }))
+    await writeUserPiPackages(["npm:a"], {
+      readAgentConfig: async () => ({
+        exists: true,
+        parsed: { theme: "dark" },
+        raw: '{"theme":"dark"}',
+      }),
+      writeAgentConfig,
+      readTextFile: async () => "",
+      writeTextFile: async () => {},
+      exists: async () => false,
+    })
+    expect(writeAgentConfig).toHaveBeenCalledWith(
+      "pi",
+      { theme: "dark", packages: ["npm:a"] },
+      '{"theme":"dark"}'
+    )
   })
 })

@@ -30,7 +30,9 @@ import {
   type ResolutionResult,
 } from "@/lib/plugin/package/dependency-resolver"
 import { cn } from "@/lib/utils"
+import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import type { PluginManifest } from "@/types/plugin"
+import type { PluginLibraryContract } from "@/types/plugin/plugin-library"
 import {
   buildDependencyGraph,
   type DependencyGraphModel,
@@ -96,12 +98,24 @@ interface Props {
   manifest: {
     id: string
     dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+    providesServices?: Record<string, string>
+    requiresServices?: Record<string, string>
+    optionalServices?: Record<string, string>
+    library?: PluginLibraryContract
   }
+}
+
+interface ReverseDependentRow {
+  pluginId: string
+  relation: "required" | "optional" | "service"
+  detail: string
 }
 
 export function PluginDependencyGraph({ manifest }: Props) {
   const t = useTranslations("plugins.dependencyGraph")
   const [result, setResult] = useState<ResolutionResult | null>(null)
+  const [installedMap, setInstalledMap] = useState<Map<string, PluginManifest>>(() => new Map())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [graphOpen, setGraphOpen] = useState(false)
@@ -117,12 +131,14 @@ export function PluginDependencyGraph({ manifest }: Props) {
     void (async () => {
       try {
         const installed = await listPlugins()
+        const manifests = installed
+          .filter((row) => row.manifest)
+          .map((row) => row.manifest as unknown as PluginManifest)
         const client = getClient()
-        client.setInstalledPlugins(
-          installed.map((row) => row.manifest as unknown as PluginManifest)
-        )
+        client.setInstalledPlugins(manifests)
         const r = await client.resolve(manifest.id)
         if (!cancelled) {
+          setInstalledMap(new Map(manifests.map((m) => [m.id, m])))
           setResult(r)
           setLoading(false)
         }
@@ -145,6 +161,71 @@ export function PluginDependencyGraph({ manifest }: Props) {
   const flow = useMemo(() => (model ? toFlow(model) : null), [model])
 
   const dependencyCount = result ? result.resolved.length + result.missing.length : 0
+  const optionalDeps = useMemo(
+    () => Object.entries(manifest.optionalDependencies ?? {}),
+    [manifest.optionalDependencies]
+  )
+  const providedServices = useMemo(
+    () => Object.entries(manifest.providesServices ?? {}),
+    [manifest.providesServices]
+  )
+  const requiredServices = useMemo(
+    () => Object.entries(manifest.requiresServices ?? {}),
+    [manifest.requiresServices]
+  )
+  const optionalServices = useMemo(
+    () => Object.entries(manifest.optionalServices ?? {}),
+    [manifest.optionalServices]
+  )
+  const libraryRpcEntries = useMemo(
+    () => Object.entries(manifest.library?.rpc ?? {}),
+    [manifest.library]
+  )
+  const libraryModuleEntries = useMemo(
+    () => Object.entries(manifest.library?.modules ?? {}),
+    [manifest.library]
+  )
+  const reverseDependents = useMemo<ReverseDependentRow[]>(() => {
+    const rows: ReverseDependentRow[] = []
+    const myServices = new Set(Object.keys(manifest.providesServices ?? {}))
+    for (const [id, other] of installedMap) {
+      if (id === manifest.id) continue
+      if (
+        other.dependencies &&
+        Object.prototype.hasOwnProperty.call(other.dependencies, manifest.id)
+      ) {
+        rows.push({ pluginId: id, relation: "required", detail: other.dependencies[manifest.id]! })
+      } else if (
+        other.optionalDependencies &&
+        Object.prototype.hasOwnProperty.call(other.optionalDependencies, manifest.id)
+      ) {
+        rows.push({
+          pluginId: id,
+          relation: "optional",
+          detail: other.optionalDependencies[manifest.id]!,
+        })
+      }
+      if (myServices.size > 0) {
+        for (const [svcId, range] of Object.entries({
+          ...(other.optionalServices ?? {}),
+          ...(other.requiresServices ?? {}),
+        })) {
+          if (myServices.has(svcId)) {
+            rows.push({ pluginId: id, relation: "service", detail: `${svcId} ${range}` })
+          }
+        }
+      }
+    }
+    return rows.sort((a, b) => a.pluginId.localeCompare(b.pluginId))
+  }, [installedMap, manifest.id, manifest.providesServices])
+  const hasExtendedMetadata =
+    optionalDeps.length > 0 ||
+    providedServices.length > 0 ||
+    requiredServices.length > 0 ||
+    optionalServices.length > 0 ||
+    libraryRpcEntries.length > 0 ||
+    libraryModuleEntries.length > 0 ||
+    reverseDependents.length > 0
   const resolvedRows = result?.resolved ?? []
   const missingRows = result?.missing ?? []
   const rowCount = resolvedRows.length + missingRows.length
@@ -171,7 +252,7 @@ export function PluginDependencyGraph({ manifest }: Props) {
       {!loading && result && (
         <>
           {/* The verdict, readable without opening the canvas. */}
-          {dependencyCount === 0 && result.conflicts.length === 0 ? (
+          {dependencyCount === 0 && result.conflicts.length === 0 && !hasExtendedMetadata ? (
             <p
               className="flex items-center gap-2 text-xs text-muted-foreground"
               data-testid="plugin-dependency-none"
@@ -324,6 +405,151 @@ export function PluginDependencyGraph({ manifest }: Props) {
                 </div>
               )}
             </>
+          )}
+
+          {optionalDeps.length > 0 && (
+            <div className="space-y-1 pt-1" data-testid="plugin-dependency-optional">
+              <p className="text-xs font-medium text-muted-foreground">{t("optionalTitle")}</p>
+              <ul className="divide-y text-xs">
+                {optionalDeps.map(([depId, range]) => {
+                  const found = installedMap.get(depId)
+                  return (
+                    <li key={depId} className="flex flex-wrap items-center gap-x-2 py-1">
+                      <code className="font-mono break-all">{depId}</code>
+                      <span className="text-muted-foreground">{range}</span>
+                      <span className="ml-auto text-muted-foreground">
+                        {found ? t("source.installed") : t("optionalBadge")}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+
+          {(providedServices.length > 0 ||
+            requiredServices.length > 0 ||
+            optionalServices.length > 0) && (
+            <div className="space-y-2 pt-1" data-testid="plugin-dependency-services">
+              {providedServices.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t("providesServicesTitle")}
+                  </p>
+                  <ul className="divide-y text-xs">
+                    {providedServices.map(([svcId, version]) => (
+                      <li key={svcId} className="flex flex-wrap items-center gap-x-2 py-1">
+                        <code className="font-mono break-all">{svcId}</code>
+                        <span className="ml-auto text-muted-foreground">
+                          {t("atVersion", { version })}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {requiredServices.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t("requiresServicesTitle")}
+                  </p>
+                  <ul className="divide-y text-xs">
+                    {requiredServices.map(([svcId, range]) => {
+                      const available = pluginServiceRegistry.isAvailable(svcId)
+                      return (
+                        <li key={svcId} className="flex flex-wrap items-center gap-x-2 py-1">
+                          <code className="font-mono break-all">{svcId}</code>
+                          <span className="text-muted-foreground">{range}</span>
+                          <span
+                            className={cn(
+                              "ml-auto",
+                              available
+                                ? "text-muted-foreground"
+                                : "text-amber-700 dark:text-amber-400"
+                            )}
+                          >
+                            {available ? t("serviceAvailable") : t("serviceUnavailable")}
+                          </span>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
+              {optionalServices.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t("optionalServicesTitle")}
+                  </p>
+                  <ul className="divide-y text-xs">
+                    {optionalServices.map(([svcId, range]) => {
+                      const available = pluginServiceRegistry.isAvailable(svcId)
+                      return (
+                        <li key={svcId} className="flex flex-wrap items-center gap-x-2 py-1">
+                          <code className="font-mono break-all">{svcId}</code>
+                          <span className="text-muted-foreground">{range}</span>
+                          <span className="ml-auto text-muted-foreground">
+                            {available ? t("serviceAvailable") : t("optionalBadge")}
+                          </span>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(libraryRpcEntries.length > 0 || libraryModuleEntries.length > 0) && (
+            <div className="space-y-1 pt-1" data-testid="plugin-dependency-library">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t("libraryExportsTitle")}
+              </p>
+              <ul className="divide-y text-xs">
+                {libraryRpcEntries.map(([name, decl]) => (
+                  <li key={`rpc:${name}`} className="flex flex-wrap items-center gap-x-2 py-1">
+                    <code className="font-mono break-all">{name}</code>
+                    <span className="text-muted-foreground">{decl.risk}</span>
+                    <span className="ml-auto text-muted-foreground">{t("libraryRpcKind")}</span>
+                  </li>
+                ))}
+                {libraryModuleEntries.map(([name, decl]) => (
+                  <li key={`mod:${name}`} className="flex flex-wrap items-center gap-x-2 py-1">
+                    <code className="font-mono break-all">{name}</code>
+                    {decl.scope === "shared" && (
+                      <span className="text-muted-foreground">{t("librarySharedScope")}</span>
+                    )}
+                    <span className="ml-auto text-muted-foreground">{t("libraryModuleKind")}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {reverseDependents.length > 0 && (
+            <div className="space-y-1 pt-1" data-testid="plugin-dependency-reverse">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t("reverseDependentsTitle")}
+              </p>
+              <ul className="divide-y text-xs">
+                {reverseDependents.map((row) => (
+                  <li
+                    key={`${row.pluginId}:${row.relation}:${row.detail}`}
+                    className="flex flex-wrap items-center gap-x-2 py-1"
+                  >
+                    <code className="font-mono break-all">{row.pluginId}</code>
+                    <span className="text-muted-foreground">{row.detail}</span>
+                    <span className="ml-auto text-muted-foreground">
+                      {row.relation === "required"
+                        ? t("reverseRequiredTag")
+                        : row.relation === "optional"
+                          ? t("reverseOptionalTag")
+                          : t("reverseServiceTag")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}

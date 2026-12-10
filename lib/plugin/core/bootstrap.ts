@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version"
 import { WINDOW_LABELS } from "@/lib/native/utils"
 import type { PluginRuntimeProfile } from "@/types/plugin"
 
@@ -53,13 +54,14 @@ export function resolvePluginRuntimeBootstrap(
     return {
       shouldInitialize: true,
       config: {
+        hostVersion: APP_VERSION,
         runtimeProfile: pluginRuntimeProfileFor(options),
         pluginDirectory: "",
         enablePython: false,
         lifecycleFeatures: {
           ledgerV2: true,
           runtimeServices: true,
-          scopedRealms: false,
+          scopedRealms: true,
         },
       },
     }
@@ -82,13 +84,14 @@ export function resolvePluginRuntimeBootstrap(
   return {
     shouldInitialize: true,
     config: {
+      hostVersion: APP_VERSION,
       runtimeProfile: "tauri",
       pluginDirectory: options.pluginDirectory,
       enablePython: true,
       lifecycleFeatures: {
         ledgerV2: true,
         runtimeServices: true,
-        scopedRealms: false,
+        scopedRealms: true,
       },
     },
   }

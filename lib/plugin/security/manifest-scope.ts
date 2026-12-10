@@ -14,8 +14,19 @@ import { hasNetworkAccessWidened } from "./network-allowlist"
 
 type ScopeManifest = Pick<
   PluginManifest,
-  "permissions" | "shellCommands" | "fileScope" | "networkAccess"
+  "permissions" | "shellCommands" | "fileScope" | "networkAccess" | "wasm"
 >
+
+export interface WidenedManifestScopeDetails {
+  permissions: string[]
+  networkAccess: boolean
+  /** Canonical snapshot of the target manifest's networkAccess when widened, bound into approvalKey. */
+  networkAccessSnapshot?: PluginManifest["networkAccess"]
+  shellCommands: string[]
+  readPaths: string[]
+  writePaths: string[]
+  wasmPreopens: string[]
+}
 
 /**
  * The host's shell gate matches a command on its lowercase file stem
@@ -84,28 +95,71 @@ export function widenedPaths(
   return [...added].sort()
 }
 
+/** Structured diff of every scope `next` widens over `current`. */
+export function describeWidenedManifestScopes(
+  current: ScopeManifest,
+  next: ScopeManifest
+): WidenedManifestScopeDetails {
+  const held = new Set(current.permissions ?? [])
+  const permissions = [
+    ...new Set((next.permissions ?? []).filter((permission) => !held.has(permission))),
+  ].sort()
+  const networkWidened = hasNetworkAccessWidened(current.networkAccess, next.networkAccess)
+  return {
+    permissions,
+    networkAccess: networkWidened,
+    ...(networkWidened ? { networkAccessSnapshot: next.networkAccess } : {}),
+    shellCommands: widenedShellCommands(current.shellCommands, next.shellCommands),
+    readPaths: widenedPaths(current.fileScope?.readPaths, next.fileScope?.readPaths),
+    writePaths: widenedPaths(current.fileScope?.writePaths, next.fileScope?.writePaths),
+    wasmPreopens: widenedPaths(current.wasm?.fs?.preopens, next.wasm?.fs?.preopens),
+  }
+}
+
+function stableJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableJson)
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, stableJson(v)])
+    )
+  }
+  return value
+}
+
+/** Deterministic key binding a user's scope approval to one target version and exact diff. */
+export function widenedManifestScopeKey(
+  targetVersion: string,
+  details: WidenedManifestScopeDetails
+): string {
+  return JSON.stringify({
+    version: targetVersion,
+    permissions: details.permissions,
+    networkAccess: details.networkAccess,
+    ...(details.networkAccess
+      ? { networkAccessSnapshot: stableJson(details.networkAccessSnapshot ?? null) }
+      : {}),
+    shellCommands: details.shellCommands,
+    readPaths: details.readPaths,
+    writePaths: details.writePaths,
+    wasmPreopens: details.wasmPreopens,
+  })
+}
+
 /**
  * Every scope `next` gains, as the review labels the update preflight reports:
  * added permission ids, then `networkAccess`, `shellCommands`,
- * `fileScope.readPaths` and `fileScope.writePaths`. Empty when the new
- * manifest asks for nothing the installed one did not already hold.
+ * `fileScope.readPaths`, `fileScope.writePaths` and `wasm.fs.preopens`. Empty
+ * when the new manifest asks for nothing the installed one did not already hold.
  */
 export function listWidenedManifestScopes(current: ScopeManifest, next: ScopeManifest): string[] {
-  const held = new Set(current.permissions ?? [])
-  const scopes: string[] = (next.permissions ?? [])
-    .filter((permission) => !held.has(permission))
-    .sort()
-  if (hasNetworkAccessWidened(current.networkAccess, next.networkAccess)) {
-    scopes.push("networkAccess")
-  }
-  if (widenedShellCommands(current.shellCommands, next.shellCommands).length > 0) {
-    scopes.push("shellCommands")
-  }
-  if (widenedPaths(current.fileScope?.readPaths, next.fileScope?.readPaths).length > 0) {
-    scopes.push("fileScope.readPaths")
-  }
-  if (widenedPaths(current.fileScope?.writePaths, next.fileScope?.writePaths).length > 0) {
-    scopes.push("fileScope.writePaths")
-  }
+  const details = describeWidenedManifestScopes(current, next)
+  const scopes: string[] = [...details.permissions]
+  if (details.networkAccess) scopes.push("networkAccess")
+  if (details.shellCommands.length > 0) scopes.push("shellCommands")
+  if (details.readPaths.length > 0) scopes.push("fileScope.readPaths")
+  if (details.writePaths.length > 0) scopes.push("fileScope.writePaths")
+  if (details.wasmPreopens.length > 0) scopes.push("wasm.fs.preopens")
   return scopes
 }

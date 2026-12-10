@@ -48,7 +48,17 @@ import { compareVersions } from "../package/dependency-resolver"
 import { loggers } from "../core/logger"
 import { getPluginBackupManager } from "./backup"
 import { getPluginManager } from "../core/manager"
-import { listWidenedManifestScopes } from "../security/manifest-scope"
+import {
+  describeWidenedManifestScopes,
+  listWidenedManifestScopes,
+  widenedManifestScopeKey,
+  type WidenedManifestScopeDetails,
+} from "../security/manifest-scope"
+import {
+  addApprovedWasmPreopens,
+  getGrantedPreopens,
+  replaceApprovedWasmPreopens,
+} from "../security/wasm-grant"
 import { getDb } from "@/lib/db/schema"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
@@ -58,6 +68,7 @@ import { codeServerClient, type CodeServerProxyArtifact } from "@/lib/codeserver
 import { stageManagedIdeProxy } from "../ide/proxy-manager"
 import { recordInstallOrigin, resolvePluginOrigin } from "../origin/install-origin"
 import {
+  isPluginRuntimeStopped,
   quiesceRuntime,
   restoreRuntimeState,
   runtimeResumeStateOf,
@@ -102,6 +113,29 @@ export async function resolveAppliedCogsetPins(): Promise<Map<string, CogsetPin>
   return pins
 }
 
+export interface UpdateScopeReview {
+  pluginId: string
+  targetVersion: string
+  widenedScopes: string[]
+  details: WidenedManifestScopeDetails
+  approvalKey: string
+}
+
+export interface ApprovedUpdateScopeReview {
+  approvalKey: string
+  /** Explicit WASM preopen paths approved for this update; defaults to the widened preopens. */
+  approvedWasmPreopens?: string[]
+}
+
+class PluginUpdateScopeReviewError extends Error {
+  readonly review: UpdateScopeReview
+  constructor(review: UpdateScopeReview) {
+    super(`PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${review.widenedScopes.join(", ")}`)
+    this.name = "PluginUpdateScopeReviewError"
+    this.review = review
+  }
+}
+
 export interface UpdateResult {
   success: boolean
   pluginId: string
@@ -110,6 +144,7 @@ export interface UpdateResult {
   duration: number
   error?: string
   requiresRestart?: boolean
+  reviewRequired?: UpdateScopeReview
   rollback?: {
     attempted: boolean
     succeeded: boolean
@@ -523,6 +558,7 @@ export class PluginUpdater {
       version?: string
       backup?: boolean
       force?: boolean
+      approvedScopeReview?: ApprovedUpdateScopeReview
     } = {}
   ): Promise<UpdateResult> {
     const startTime = Date.now()
@@ -602,6 +638,7 @@ export class PluginUpdater {
     let stagedProxy: CodeServerProxyArtifact | null = null
     let lifecycleManager: ReturnType<typeof getPluginManager> | undefined
     let graphReservation: PluginGraphReservation | undefined
+    let priorWasmPreopens: string[] | undefined
     if (!targetVersion) {
       const latest = await marketplace.getPlugin(pluginId)
       targetVersion = latest?.latestVersion || ""
@@ -633,9 +670,10 @@ export class PluginUpdater {
       ) {
         throw new Error(`Staged plugin does not match requested version ${targetVersion}`)
       }
-      this.validateUpdatePreflight(
+      const approvedReview = this.validateUpdatePreflight(
         usePluginStore.getState().plugins[pluginId]?.manifest,
-        stagedUpdate.manifest
+        stagedUpdate.manifest,
+        options.approvedScopeReview
       )
       stagedProxy = await stageManagedIdeProxy({
         manifest: stagedUpdate.manifest,
@@ -728,6 +766,22 @@ export class PluginUpdater {
       // proxy on failure.
       if (stagedProxy && (resumeState === "enabled" || resumeState === "suspended")) {
         await codeServerClient.activateProxy(stagedProxy)
+      }
+      // Persist newly approved WASM preopens before restoring/activating so
+      // normal load, restart and recovery share the same approved scope (A11).
+      // Any explicit subset is intersected with the reviewed widened set so
+      // unreviewed paths can never enter the ledger, and prior preopens are
+      // snapshotted for rollback if post-commit activation fails.
+      if (approvedReview && approvedReview.details.wasmPreopens.length > 0) {
+        const allowedSet = new Set(approvedReview.details.wasmPreopens)
+        const requested = options.approvedScopeReview?.approvedWasmPreopens
+        const preopensToGrant = requested
+          ? requested.filter((path) => allowedSet.has(path))
+          : approvedReview.details.wasmPreopens
+        if (preopensToGrant.length > 0) {
+          priorWasmPreopens = await getGrantedPreopens(pluginId)
+          await addApprovedWasmPreopens(pluginId, preopensToGrant, "user")
+        }
       }
       await restoreRuntimeState(manager, pluginId, resumeState, "transactional-update")
       await marketplace.finalizeStagedPluginUpdate(stagedUpdate)
@@ -873,6 +927,14 @@ export class PluginUpdater {
             failures.push(String(rollbackError))
           }
         }
+        if (priorWasmPreopens !== undefined) {
+          try {
+            await replaceApprovedWasmPreopens(pluginId, priorWasmPreopens, "user")
+            priorWasmPreopens = undefined
+          } catch (preopenRestoreError) {
+            failures.push(`restore WASM preopens: ${String(preopenRestoreError)}`)
+          }
+        }
         rollback = {
           attempted: true,
           succeeded: packageRestored && failures.length === 0,
@@ -880,6 +942,15 @@ export class PluginUpdater {
         }
         if (failures.length > 0) {
           errorMessage = `${originalError}; rollback: ${failures.join("; ")}`
+        }
+      }
+      // Also restore newly persisted preopens if activation failed without a
+      // package backup (e.g. `backup: false`).
+      if (priorWasmPreopens !== undefined) {
+        try {
+          await replaceApprovedWasmPreopens(pluginId, priorWasmPreopens, "user")
+        } catch (preopenRestoreError) {
+          errorMessage = `${errorMessage}; restore WASM preopens: ${String(preopenRestoreError)}`
         }
       }
 
@@ -899,6 +970,7 @@ export class PluginUpdater {
         duration: Date.now() - startTime,
         error: errorMessage,
         requiresRestart,
+        ...(error instanceof PluginUpdateScopeReviewError ? { reviewRequired: error.review } : {}),
         ...(rollback ? { rollback } : {}),
       }
 
@@ -926,8 +998,16 @@ export class PluginUpdater {
    * actions bar call. `force` lets it install the requested version even when
    * no pending-update record was seeded first (e.g. a direct batch install).
    */
-  async installUpdate(pluginId: string, version: string): Promise<UpdateResult> {
-    return this.update(pluginId, { version, force: true })
+  async installUpdate(
+    pluginId: string,
+    version: string,
+    options?: { approvedScopeReview?: ApprovedUpdateScopeReview }
+  ): Promise<UpdateResult> {
+    return this.update(pluginId, {
+      version,
+      force: true,
+      ...(options?.approvedScopeReview ? { approvedScopeReview: options.approvedScopeReview } : {}),
+    })
   }
 
   /**
@@ -964,25 +1044,43 @@ export class PluginUpdater {
     manager: ReturnType<typeof getPluginManager>,
     pluginId: string
   ): Promise<boolean> {
-    const lifecycle = await manager.getPluginLifecycleState(pluginId)
-    return (
-      !manager.hasUnresolvedActivationResources(pluginId) &&
-      !["active", "activating", "stopping", "dirty"].includes(lifecycle.actual) &&
-      !["loading", "loaded", "enabling", "enabled", "disabling", "suspended"].includes(
-        usePluginStore.getState().plugins[pluginId]?.status ?? ""
-      )
+    return isPluginRuntimeStopped(
+      {
+        statusOf: (id) => usePluginStore.getState().plugins[id]?.status,
+        getPluginLifecycleState: (id) => manager.getPluginLifecycleState(id),
+        hasUnresolvedActivationResources: (id) => manager.hasUnresolvedActivationResources(id),
+        hasActiveActivationLease: (id) => manager.hasActiveActivationLease?.(id) ?? false,
+      },
+      pluginId
     )
   }
 
-  private validateUpdatePreflight(current: PluginManifest | undefined, next: PluginManifest): void {
+  private validateUpdatePreflight(
+    current: PluginManifest | undefined,
+    next: PluginManifest,
+    approvedScopeReview?: ApprovedUpdateScopeReview
+  ): UpdateScopeReview | null {
     if (!current) throw new Error(`Installed plugin manifest is unavailable for ${next.id}`)
     // A permission the user already granted is only as wide as the scope the
-    // manifest attaches to it, so a wider command, file or network scope needs
-    // the same review as a new permission. Restoring the runtime afterwards
-    // syncs whatever this manifest declares, so nothing wider may get past here.
+    // manifest attaches to it, so a wider command, file, WASM preopen or
+    // network scope needs the same review as a new permission. Restoring the
+    // runtime afterwards syncs whatever this manifest declares, so nothing wider
+    // may get past here unless explicitly approved for this exact diff (A11).
     const widened = listWidenedManifestScopes(current, next)
+    let matchedReview: UpdateScopeReview | null = null
     if (widened.length > 0) {
-      throw new Error(`PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${widened.join(", ")}`)
+      const details = describeWidenedManifestScopes(current, next)
+      const review: UpdateScopeReview = {
+        pluginId: next.id,
+        targetVersion: next.version,
+        widenedScopes: widened,
+        details,
+        approvalKey: widenedManifestScopeKey(next.version, details),
+      }
+      if (!approvedScopeReview || approvedScopeReview.approvalKey !== review.approvalKey) {
+        throw new PluginUpdateScopeReviewError(review)
+      }
+      matchedReview = review
     }
 
     const currentTables = new Map(
@@ -994,7 +1092,7 @@ export class PluginUpdater {
     const destructiveSchemaChange = [...currentTables].some(
       ([name, schema]) => nextTables.get(name) !== schema
     )
-    if (!destructiveSchemaChange) return
+    if (!destructiveSchemaChange) return matchedReview
 
     const currentMajor = Number.parseInt(current.version.split(".")[0] || "", 10)
     const nextMajor = Number.parseInt(next.version.split(".")[0] || "", 10)
@@ -1012,6 +1110,7 @@ export class PluginUpdater {
         `PLUGIN_UPDATE_MIGRATION_REQUIRED: no migration targets schema version ${nextMajor}`
       )
     }
+    return matchedReview
   }
 
   private async requiresRestart(): Promise<boolean> {

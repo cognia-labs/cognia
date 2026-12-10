@@ -2,7 +2,12 @@ import type { Plugin } from "@/types/plugin"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker } from "../security/consent-broker"
-import { assertLibraryAccess, authorizeLibraryAccess } from "./access"
+import { PluginServiceRegistry } from "../core/service-registry"
+import {
+  assertLibraryAccess,
+  authorizeLibraryAccess,
+  resolveLibraryServiceProvider,
+} from "./access"
 
 jest.mock("@/stores/plugin-runtime", () => ({ usePluginStore: { getState: jest.fn() } }))
 jest.mock("../security/consent-broker", () => ({
@@ -129,5 +134,35 @@ describe("library access", () => {
     } finally {
       Reflect.deleteProperty(globalThis, "window")
     }
+  })
+
+  it("supports optionalDependencies only when allowOptional is explicitly enabled", () => {
+    delete plugins.consumer.manifest.dependencies
+    plugins.consumer.manifest.optionalDependencies = { library: "^1.0.0" }
+    expect(() => assertLibraryAccess("consumer", "library")).toThrow(
+      "Compatible required dependency"
+    )
+    expect(assertLibraryAccess("consumer", "library", { allowOptional: true }).provider).toBe(
+      plugins.library
+    )
+  })
+
+  it("authorizes service-interface library access via requiresServices or optionalServices", () => {
+    delete plugins.consumer.manifest.dependencies
+    plugins.consumer.manifest.requiresServices = { "formatter.markdown": "^1.0.0" }
+    const registry = new PluginServiceRegistry()
+    registry.beginProvider("library", 1, { "formatter.markdown": "1.2.0" })
+    registry.publishProvider("library", 1)
+
+    const resolved = resolveLibraryServiceProvider("consumer", "formatter.markdown", {
+      serviceRegistry: registry,
+    })
+    expect(resolved).toEqual({ providerId: "library", serviceVersion: "1.2.0" })
+    expect(
+      assertLibraryAccess("consumer", "library", {
+        serviceId: "formatter.markdown",
+        serviceRegistry: registry,
+      }).provider
+    ).toBe(plugins.library)
   })
 })

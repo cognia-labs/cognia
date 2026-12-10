@@ -38,6 +38,8 @@ pub struct PluginManifestPayload {
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub allowed_external_schemes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +96,10 @@ pub async fn plugin_load(
         loaded_at: Some(Utc::now().to_rfc3339()),
         install_path: install_path.to_string_lossy().into_owned(),
     };
+    match manifest.allowed_external_schemes.clone() {
+        Some(schemes) => state.set_external_url_schemes(&plugin_id, schemes),
+        None => state.clear_external_url_schemes(&plugin_id),
+    }
     let runtime_state = read_state_file(&state, &plugin_id).unwrap_or(serde_json::Value::Null);
     state.plugins.write().insert(
         plugin_id,
@@ -1913,8 +1919,30 @@ pub async fn plugin_set_status(
     state: State<'_, PluginRuntimeState>,
     plugin_id: String,
     status: String,
+    allowed_external_schemes: Option<Vec<String>>,
 ) -> Result<()> {
-    plugin_set_status_for_state(state.inner(), plugin_id, status)
+    plugin_set_status_with_schemes_for_state(
+        state.inner(),
+        plugin_id,
+        status,
+        allowed_external_schemes,
+    )
+}
+
+/// Host-neutral status ledger update with optional external URL scheme
+/// registration used by both Tauri and the headless Companion RPC service.
+pub fn plugin_set_status_with_schemes_for_state(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    status: String,
+    allowed_external_schemes: Option<Vec<String>>,
+) -> Result<()> {
+    if matches!(status.as_str(), "disabled" | "uninstalled") {
+        state.clear_external_url_schemes(&plugin_id);
+    } else if let Some(schemes) = allowed_external_schemes {
+        state.set_external_url_schemes(&plugin_id, schemes);
+    }
+    upsert_status(state, &plugin_id, &status)
 }
 
 /// Host-neutral status ledger update used by Tauri and the headless service.
@@ -1923,7 +1951,7 @@ pub fn plugin_set_status_for_state(
     plugin_id: String,
     status: String,
 ) -> Result<()> {
-    upsert_status(state, &plugin_id, &status)
+    plugin_set_status_with_schemes_for_state(state, plugin_id, status, None)
 }
 
 #[cfg(feature = "tauri-host")]
@@ -2922,6 +2950,7 @@ mod tests {
                 version: "1.0.0".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await
@@ -2945,6 +2974,7 @@ mod tests {
                 version: "1.0.0".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await
@@ -2973,6 +3003,7 @@ mod tests {
                 version: "1.0.0".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await
@@ -3028,6 +3059,7 @@ mod tests {
                 version: "2.3.4".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await
@@ -3053,6 +3085,7 @@ mod tests {
                 version: "1.0.0".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await
@@ -3179,6 +3212,7 @@ mod tests {
                 version: "1.0.0".into(),
                 name: None,
                 description: None,
+                allowed_external_schemes: None,
             },
         )
         .await

@@ -1797,7 +1797,12 @@ describe("resolveWebToolDeps (default resolver)", () => {
     const deps = await resolveWebToolDeps()
     const signal = new AbortController().signal
     await deps.fetchImpl!("https://example.test", { signal })
-    expect(proxy).toHaveBeenCalledWith("https://example.test", { signal, blockPrivateHosts: true })
+    const { RESPONSE_BYTE_CEILING } = await import("@cognia/web-search/operation-policy")
+    expect(proxy).toHaveBeenCalledWith("https://example.test", {
+      signal,
+      blockPrivateHosts: true,
+      maxResponseBytes: RESPONSE_BYTE_CEILING,
+    })
     expect(deps.hostReachable).toEqual({})
     expect(deps.transportCancels).toBe(true)
   })
@@ -1807,11 +1812,11 @@ describe("resolveWebToolDeps (default resolver)", () => {
     ;(isCapacitor as jest.Mock).mockReturnValue(true)
     const deps = await resolveWebToolDeps()
     const signal = new AbortController().signal
-    await deps.fetchImpl!("https://example.test", { signal })
+    await deps.fetchImpl!("https://example.test", { signal, redirect: "manual" })
     const { pinnedFetch } = await import("@/lib/tauri/pinned-fetch")
     expect(pinnedFetch).toHaveBeenCalledWith(
       "https://example.test",
-      expect.objectContaining({ signal })
+      expect.objectContaining({ signal, redirect: "manual" })
     )
     expect(deps.hostReachable).toEqual({})
     expect(deps.transportCancels).toBe(false)

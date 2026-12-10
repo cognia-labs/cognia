@@ -1078,3 +1078,243 @@ it.each(["revoke", "dispose"] as const)(
     }
   }
 )
+
+it("filters list() and get() by principalKind and method without reusing a mismatched user binding", async () => {
+  // Re-register vendor provider so describe distinguishes bot vs user by account label.
+  registerAuthenticationProvider({
+    id: "vendor",
+    pluginId: "owner",
+    label: "Vendor",
+    getSessions: async () => [],
+    createSession: async () => {
+      throw new Error("unused")
+    },
+    removeSession: async () => {},
+    authorization: { clientId: "private-client", issuer: "https://issuer.vendor.test" },
+    exchange: jest.fn(),
+    describe: async (credentials) => ({
+      issuer: "https://issuer.vendor.test",
+      clientId: "private-client",
+      tenantId: "private-tenant",
+      tenantLabel: "Organization",
+      principal: {
+        id: credentials.extra!.account,
+        kind: credentials.extra!.account === "BotApp" ? "bot" : "user",
+      },
+      accountLabel: credentials.extra!.account,
+      scopes: credentials.scopes,
+    }),
+  })
+  const botRef = await manager.createConnectionFromCredentials(
+    getProvider("vendor")!,
+    {
+      accessToken: "bot-host-token",
+      scopes: ["read", "write"],
+      extra: { account: "BotApp" },
+    },
+    { authMethod: "client-credentials" }
+  )
+
+  // First bind the existing user connection.
+  expect((await api().get({ service: "auth.vendor", principalKind: "user" }))?.ref).toBe(ref)
+
+  // list() filters by principalKind and method accurately.
+  const bots = await api().list({
+    service: "auth.vendor",
+    principalKind: "bot",
+    method: "client-credentials",
+  })
+  expect(bots).toHaveLength(1)
+  expect(bots[0]).toMatchObject({
+    ref: botRef,
+    principalKind: "bot",
+    method: "client-credentials",
+  })
+
+  // get() with principalKind: "bot" must NOT reuse the cached user binding.
+  const selectedBot = await api().get({
+    service: "auth.vendor",
+    principalKind: "bot",
+    method: "client-credentials",
+  })
+  expect(selectedBot?.ref).toBe(botRef)
+  expect(selectedBot?.principalKind).toBe("bot")
+  expect(selectedBot?.method).toBe("client-credentials")
+
+  // Invalid filter values fail closed with AuthConnectionApiError.
+  await expect(
+    api().get({ service: "auth.vendor", principalKind: "admin" as never })
+  ).rejects.toThrow("Unsupported principalKind")
+})
+
+it("forwards requested method or auto-selects client-credentials for bot interactive connect", async () => {
+  registerAuthenticationProvider({
+    id: "vendor",
+    pluginId: "owner",
+    label: "Vendor",
+    getSessions: async () => [],
+    createSession: async () => {
+      throw new Error("unused")
+    },
+    removeSession: async () => {},
+    authorization: { clientId: "private-client", issuer: "https://issuer.vendor.test" },
+    exchange: jest.fn(),
+    describe: async (credentials) => ({
+      issuer: "https://issuer.vendor.test",
+      clientId: "private-client",
+      tenantId: "private-tenant",
+      tenantLabel: "Organization",
+      principal: {
+        id: credentials.extra?.account ?? "bot-new",
+        kind: credentials.extra?.kind === "bot" ? "bot" : "user",
+      },
+      accountLabel: credentials.extra?.account ?? "New Bot",
+      scopes: credentials.scopes,
+    }),
+  })
+  const createdBotRef = await manager.createConnectionFromCredentials(
+    getProvider("vendor")!,
+    {
+      accessToken: "bot-host-token",
+      scopes: ["read"],
+      extra: { account: "New Bot", kind: "bot" },
+    },
+    { authMethod: "client-credentials" }
+  )
+  await getDb().authConnections.update(createdBotRef, { status: "revoked" })
+  jest.mocked(connectProvider).mockImplementationOnce(async () => {
+    await getDb().authConnections.update(createdBotRef, { status: "connected" })
+    return createdBotRef
+  })
+
+  const dispose = prompt((request) => resolveConnectionPrompt(request.id, { kind: "sign-in" }))
+  try {
+    const result = await api().get({
+      service: "auth.vendor",
+      principalKind: "bot",
+      scopes: ["read"],
+      interactive: true,
+    })
+    expect(connectProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "vendor",
+        method: "client-credentials",
+      })
+    )
+    expect(result?.ref).toBe(createdBotRef)
+    expect(result?.principalKind).toBe("bot")
+    expect(result?.method).toBe("client-credentials")
+  } finally {
+    dispose()
+  }
+})
+
+it("does not misclassify a host user OAuth connection with hostMetadata.bot=true as client-credentials", async () => {
+  const { registerHostConnectionDriver } = await import("./connection-manager")
+  const { registerHostAuthProviderService } = await import("./connection-access")
+  const disposeDriver = registerHostConnectionDriver("host-feishu", {
+    publisher: "cognia",
+    synchronize: async () => {},
+    disconnect: async () => {},
+    getCredentials: async () => ({ accessToken: "user-tok", scopes: ["read"] }),
+  })
+  const disposeProvider = registerAuthenticationProvider({
+    id: "host-feishu",
+    pluginId: null,
+    label: "Host Feishu",
+    getSessions: async () => [],
+    createSession: async () => {
+      throw new Error("unused")
+    },
+    removeSession: async () => {},
+  })
+  const disposeService = registerHostAuthProviderService("host-feishu", "auth.vendor")
+  try {
+    const userRef = await manager.reconcileHostConnection(
+      "host-feishu",
+      {
+        issuer: "https://accounts.feishu.cn",
+        clientId: "cli_app",
+        tenantId: "tenant_1",
+        principal: { id: "ou_user_1", kind: "user" },
+        accountLabel: "Alice",
+        scopes: ["read"],
+      },
+      {
+        adapterId: "adapter_1",
+        principal: "lark_user_1",
+        authorizationEpoch: "epoch_1",
+        bot: true,
+      },
+      true
+    )
+    const userRows = await api().list({ providerId: "host-feishu", principalKind: "user" })
+    expect(userRows).toHaveLength(1)
+    expect(userRows[0].ref).toBe(userRef)
+    expect(userRows[0].method).toBeUndefined()
+    // Filtering by method: "client-credentials" must NOT return this user OAuth connection.
+    expect(await api().list({ providerId: "host-feishu", method: "client-credentials" })).toEqual(
+      []
+    )
+  } finally {
+    disposeService()
+    disposeProvider()
+    disposeDriver()
+  }
+})
+
+it("preserves a persisted user picker binding when the same plugin also resolves a bot connection on the same provider", async () => {
+  registerAuthenticationProvider({
+    id: "vendor",
+    pluginId: "owner",
+    label: "Vendor",
+    getSessions: async () => [],
+    createSession: async () => {
+      throw new Error("unused")
+    },
+    removeSession: async () => {},
+    authorization: { clientId: "private-client", issuer: "https://issuer.vendor.test" },
+    exchange: jest.fn(),
+    describe: async (credentials) => ({
+      issuer: "https://issuer.vendor.test",
+      clientId: "private-client",
+      tenantId: "private-tenant",
+      tenantLabel: "Organization",
+      principal: {
+        id: credentials.extra!.account,
+        kind: credentials.extra!.kind === "bot" ? "bot" : "user",
+      },
+      accountLabel: credentials.extra!.account,
+      scopes: credentials.scopes,
+    }),
+  })
+  const bobRef = await manager.createConnectionFromCredentials(
+    getProvider("vendor")!,
+    { accessToken: "bob-tok", scopes: ["read"], extra: { account: "Bob", kind: "user" } },
+    { authMethod: "oauth-pkce" }
+  )
+  const botRef = await manager.createConnectionFromCredentials(
+    getProvider("vendor")!,
+    { accessToken: "bot-tok", scopes: ["read"], extra: { account: "Bot1", kind: "bot" } },
+    { authMethod: "client-credentials" }
+  )
+
+  const consumer = api()
+  // User picks Bob among 2 user connections (ref + bobRef).
+  const disposePrompt = prompt((req) =>
+    resolveConnectionPrompt(req.id, { kind: "selected", ref: bobRef })
+  )
+  try {
+    expect(
+      (await consumer.get({ service: "auth.vendor", principalKind: "user", interactive: true }))
+        ?.ref
+    ).toBe(bobRef)
+  } finally {
+    disposePrompt()
+  }
+
+  // Resolving the bot connection must NOT clobber the persisted Bob user binding.
+  expect((await consumer.get({ service: "auth.vendor", principalKind: "bot" }))?.ref).toBe(botRef)
+  // Silent user get still returns Bob!
+  expect((await consumer.get({ service: "auth.vendor", principalKind: "user" }))?.ref).toBe(bobRef)
+})

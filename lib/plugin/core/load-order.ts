@@ -232,3 +232,46 @@ export function resolveLoadOrder(plugins: readonly LoadOrderPluginInput[]): Load
 
   return { order, layers, cycles, blocked, degraded }
 }
+
+export interface CrossGraphPluginInput {
+  id: string
+  dependencies?: Record<string, string>
+  providesServices?: Record<string, string>
+  requiresServices?: Record<string, string>
+}
+
+/**
+ * Detect cycles across BOTH `manifest.dependencies` AND `requiresServices -> providesServices`
+ * edges (P06). Services already satisfied by a host provider do not create plugin-to-plugin edges.
+ */
+export function findCrossGraphCycles(
+  plugins: readonly CrossGraphPluginInput[],
+  hostSatisfiesService?: (serviceId: string, constraint: string) => boolean
+): string[][] {
+  const byId = new Set(plugins.map((p) => p.id))
+  const providersByService = new Map<string, string[]>()
+  for (const plugin of plugins) {
+    for (const serviceId of Object.keys(plugin.providesServices ?? {})) {
+      const list = providersByService.get(serviceId) ?? []
+      list.push(plugin.id)
+      providersByService.set(serviceId, list)
+    }
+  }
+  const edges = new Map<string, string[]>()
+  for (const plugin of plugins) {
+    const targets = new Set<string>()
+    for (const depId of Object.keys(plugin.dependencies ?? {})) {
+      if (byId.has(depId)) targets.add(depId)
+    }
+    for (const [serviceId, constraint] of Object.entries(plugin.requiresServices ?? {})) {
+      if (hostSatisfiesService?.(serviceId, constraint)) continue
+      const providers = providersByService.get(serviceId) ?? []
+      if (providers.length === 1) targets.add(providers[0]!)
+    }
+    edges.set(plugin.id, [...targets])
+  }
+  return findCycles(
+    plugins.map((p) => p.id),
+    edges
+  )
+}
