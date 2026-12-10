@@ -150,13 +150,8 @@ export function buildHeadlessTurnLlmClient({
     Boolean(session?.accountId) &&
     (!override?.providerOverride || override.providerOverride === session?.providerOverride)
 
-  const client: LlmClient = {
-    ...(initialProvider ? { provider: initialProvider } : {}),
-    ...(initialModel ? { model: initialModel } : {}),
-    complete: (prompt, options) => runTurn(prompt, options),
-    stream: (prompt, options) =>
-      deltasFromRunningTotal((onTotal) => runTurn(prompt, options, onTotal)),
-  }
+  let resolvedProvider = initialProvider
+  let resolvedModel = initialModel
 
   const runTurn = async (
     prompt: string,
@@ -189,8 +184,8 @@ export function buildHeadlessTurnLlmClient({
       appSettings: useSettingsStore.getState().settings,
     })
 
-    if (base.provider) client.provider = base.provider
-    if (base.model) client.model = base.model
+    if (base.provider) resolvedProvider = base.provider
+    if (base.model) resolvedModel = base.model
 
     const modelParams =
       options?.maxTokens !== undefined ||
@@ -234,8 +229,10 @@ export function buildHeadlessTurnLlmClient({
     )
     if (result.usage) {
       options?.onUsage?.({
-        inputTokens: result.usage.inputTokens,
-        outputTokens: result.usage.outputTokens,
+        inputTokens: result.usage.inputTokens ?? 0,
+        outputTokens: result.usage.outputTokens ?? 0,
+        cacheReadTokens: result.usage.cacheReadInputTokens ?? 0,
+        cacheCreationTokens: result.usage.cacheCreationInputTokens ?? 0,
       })
     }
     const unfinished = capturedTurnUnfinished(result)
@@ -245,5 +242,15 @@ export function buildHeadlessTurnLlmClient({
     return result.text
   }
 
-  return client
+  return {
+    get provider() {
+      return resolvedProvider
+    },
+    get model() {
+      return resolvedModel
+    },
+    complete: (prompt, options) => runTurn(prompt, options),
+    stream: (prompt, options) =>
+      deltasFromRunningTotal((onTotal) => runTurn(prompt, options, onTotal)),
+  }
 }

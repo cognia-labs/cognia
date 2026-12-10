@@ -162,7 +162,7 @@ describe("streaming a headless turn", () => {
     mockRun.mockResolvedValueOnce({
       text: "clean output",
       usage: { inputTokens: 12, outputTokens: 8 },
-    })
+    } as unknown as Awaited<ReturnType<typeof runAndCaptureAssistantReply>>)
     const onUsage = jest.fn()
     const client = buildHeadlessTurnLlmClient({ session: null, label: "Selection rewrite" })!
     await expect(
@@ -188,7 +188,12 @@ describe("streaming a headless turn", () => {
         maxRetries: 1,
       },
     })
-    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 12, outputTokens: 8 })
+    expect(onUsage).toHaveBeenCalledWith({
+      inputTokens: 12,
+      outputTokens: 8,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+    })
   })
 
   it.each([
@@ -207,7 +212,10 @@ describe("streaming a headless turn", () => {
   ])(
     "rejects partial content when the headless turn ends unfinished ($label) (#26)",
     async ({ turnOutcome }) => {
-      mockRun.mockResolvedValueOnce({ text: "truncated partial", turnOutcome })
+      mockRun.mockResolvedValueOnce({
+        text: "truncated partial",
+        turnOutcome,
+      } as unknown as Awaited<ReturnType<typeof runAndCaptureAssistantReply>>)
       const client = buildHeadlessTurnLlmClient({ session: null, label: "Selection rewrite" })!
       await expect(client.complete("rewrite this")).rejects.toThrow(/Headless turn failed/)
     }
