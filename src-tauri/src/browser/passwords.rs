@@ -16,7 +16,7 @@
 //! a pending id, and the renderer resolves it with
 //! `browser_password_pending_resolve`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,8 +31,10 @@ use cognia_browser_cookies::import::{password_sources, SourceInfo};
 use cognia_browser_cookies::passwords::csv::{import_csv, CsvFormat};
 use cognia_browser_cookies::passwords::import_browser_passwords;
 use cognia_browser_cookies::passwords::vault::{
-    now_ms, CredentialMeta, CredentialPatch, NewCredential, PendingKind, SecretStoreBackend, Vault,
+    now_ms, CredentialMeta, CredentialPatch, ImportConflictPolicy, ImportPreviewEntry,
+    NewCredential, PendingKind, SecretStoreBackend, Vault,
 };
+use cognia_browser_cookies::passwords::ImportedCredential;
 use cognia_browser_cookies::secret::SecretString;
 use cognia_browser_cookies::system::SystemSecrets;
 use cognia_browser_cookies::ImportError;
@@ -58,9 +60,21 @@ struct PendingSave {
     created: Instant,
 }
 
+struct PendingImportPreview {
+    source: String,
+    credentials: Vec<ImportedCredential>,
+    skipped_source: usize,
+    skipped_app_bound: usize,
+    errors: Vec<String>,
+    created: Instant,
+}
+
+const PREVIEW_LIMIT: usize = 8;
+
 struct VaultInner {
     vault: Vault<SecretStoreBackend>,
     pending: Mutex<HashMap<String, PendingSave>>,
+    previews: Mutex<HashMap<String, PendingImportPreview>>,
     clipboard_generation: AtomicU64,
 }
 
@@ -76,9 +90,37 @@ impl Default for PasswordVaultState {
             inner: Arc::new(VaultInner {
                 vault: Vault::new(SecretStoreBackend),
                 pending: Mutex::new(HashMap::new()),
+                previews: Mutex::new(HashMap::new()),
                 clipboard_generation: AtomicU64::new(0),
             }),
         }
+    }
+}
+
+fn lock_previews(
+    inner: &VaultInner,
+) -> std::sync::MutexGuard<'_, HashMap<String, PendingImportPreview>> {
+    inner
+        .previews
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn prune_expired_previews(previews: &mut HashMap<String, PendingImportPreview>, now: Instant) {
+    previews.retain(|_, entry| now.duration_since(entry.created) < PENDING_TTL);
+}
+
+fn evict_previews_for_insert(previews: &mut HashMap<String, PendingImportPreview>, now: Instant) {
+    prune_expired_previews(previews, now);
+    while previews.len() >= PREVIEW_LIMIT {
+        let Some(oldest) = previews
+            .iter()
+            .min_by_key(|(_, entry)| entry.created)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        previews.remove(&oldest);
     }
 }
 
@@ -164,13 +206,20 @@ pub fn stash_pending(
     }
 }
 
-fn zeroize_string(value: &mut String) {
-    // SAFETY: only NUL bytes are written, which keeps the buffer valid UTF-8,
-    // and each `byte` is a valid element of the String's buffer.
+fn zeroize_bytes(bytes: &mut [u8]) {
+    // SAFETY: every element in `bytes` is valid for volatile byte writes so
+    // the compiler cannot elide clearing sensitive buffers before drop.
     unsafe {
-        for byte in value.as_bytes_mut().iter_mut() {
+        for byte in bytes.iter_mut() {
             std::ptr::write_volatile(byte, 0);
         }
+    }
+}
+
+fn zeroize_string(value: &mut String) {
+    // SAFETY: writing NUL bytes preserves valid UTF-8 before `clear()`.
+    unsafe {
+        zeroize_bytes(value.as_bytes_mut());
     }
     value.clear();
 }
@@ -204,7 +253,26 @@ pub struct PasswordImportResult {
     conflicts_skipped: usize,
     failed: usize,
     skipped_app_bound: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_id: Option<String>,
     errors: Vec<String>,
+}
+
+/// Value-free dry-run preview returned before committing an import (F6).
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordImportPreview {
+    preview_id: Option<String>,
+    entries: Vec<ImportPreviewEntry>,
+    skipped: usize,
+    skipped_app_bound: usize,
+    errors: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordBatchClearResult {
+    removed: usize,
 }
 
 #[derive(Deserialize)]
@@ -352,16 +420,23 @@ pub async fn browser_password_import_browser(
             }
             Err(error) => return Err(code(error)),
         };
-        let tally = inner
-            .vault
-            .import_with_policy(batch.credentials, browser.id(), now_ms(), policy);
+        let empty = HashSet::new();
+        let outcome = inner.vault.import_with_overrides(
+            batch.credentials,
+            browser.id(),
+            now_ms(),
+            policy,
+            &empty,
+            &empty,
+        );
         Ok(PasswordImportResult {
-            imported: tally.imported,
-            updated: tally.updated,
-            skipped: tally.skipped + batch.skipped,
-            conflicts_skipped: tally.conflicts_skipped,
-            failed: tally.failed,
+            imported: outcome.tally.imported,
+            updated: outcome.tally.updated,
+            skipped: outcome.tally.skipped + batch.skipped,
+            conflicts_skipped: outcome.tally.conflicts_skipped,
+            failed: outcome.tally.failed,
             skipped_app_bound: batch.skipped_app_bound,
+            batch_id: outcome.batch_id,
             errors: batch.errors,
         })
     })
@@ -390,6 +465,7 @@ pub async fn browser_password_import_csv(
     conflict_policy: Option<cognia_browser_cookies::passwords::vault::ImportConflictPolicy>,
 ) -> Result<PasswordImportResult, String> {
     require_main_window(webview.label())?;
+    require_presence("import saved passwords from a CSV file").await?;
     let policy = conflict_policy.unwrap_or_default();
     let inner = state.inner.clone();
     blocking(move || {
@@ -400,22 +476,222 @@ pub async fn browser_password_import_csv(
         let bytes = std::fs::read(&path).map_err(|_| "file_unreadable".to_string())?;
         let text = String::from_utf8(bytes).map_err(|error| {
             let mut bytes = error.into_bytes();
-            bytes.iter_mut().for_each(|byte| *byte = 0);
+            zeroize_bytes(&mut bytes);
             code(ImportError::InvalidFormat)
         })?;
         let batch = import_csv(text, format).map_err(code)?;
-        let tally = inner
-            .vault
-            .import_with_policy(batch.credentials, &csv_source(format), now_ms(), policy);
+        let empty = HashSet::new();
+        let outcome = inner.vault.import_with_overrides(
+            batch.credentials,
+            &csv_source(format),
+            now_ms(),
+            policy,
+            &empty,
+            &empty,
+        );
         Ok(PasswordImportResult {
-            imported: tally.imported,
-            updated: tally.updated,
-            skipped: tally.skipped + batch.skipped,
-            conflicts_skipped: tally.conflicts_skipped,
-            failed: tally.failed,
+            imported: outcome.tally.imported,
+            updated: outcome.tally.updated,
+            skipped: outcome.tally.skipped + batch.skipped,
+            conflicts_skipped: outcome.tally.conflicts_skipped,
+            failed: outcome.tally.failed,
+            skipped_app_bound: 0,
+            batch_id: outcome.batch_id,
+            errors: batch.errors,
+        })
+    })
+    .await
+}
+
+/// Preview passwords from another browser profile without writing to the vault
+/// or sending any password values to the renderer (F6).
+#[tauri::command]
+pub async fn browser_password_preview_browser(
+    webview: Webview,
+    state: State<'_, PasswordVaultState>,
+    browser: Browser,
+    profile: String,
+) -> Result<PasswordImportPreview, String> {
+    require_main_window(webview.label())?;
+    require_presence("preview saved passwords from another browser").await?;
+    let inner = state.inner.clone();
+    blocking(move || {
+        let keychain = host_keychain();
+        let secrets = SystemSecrets::new(keychain.as_ref());
+        let batch = match import_browser_passwords(
+            browser,
+            &profile,
+            Os::current(),
+            &HostDirs::detect(),
+            &secrets,
+        ) {
+            Ok(batch) => batch,
+            Err(ImportError::PrimaryPasswordSet) => {
+                return Ok(PasswordImportPreview {
+                    errors: vec![ImportError::PrimaryPasswordSet.code().into()],
+                    ..Default::default()
+                })
+            }
+            Err(error) => return Err(code(error)),
+        };
+        let entries = inner.vault.preview_import(&batch.credentials).map_err(code)?;
+        let preview_id = new_pending_id();
+        let mut previews = lock_previews(&inner);
+        evict_previews_for_insert(&mut previews, Instant::now());
+        previews.insert(
+            preview_id.clone(),
+            PendingImportPreview {
+                source: browser.id().to_owned(),
+                credentials: batch.credentials,
+                skipped_source: batch.skipped,
+                skipped_app_bound: batch.skipped_app_bound,
+                errors: batch.errors.clone(),
+                created: Instant::now(),
+            },
+        );
+        Ok(PasswordImportPreview {
+            preview_id: Some(preview_id),
+            entries,
+            skipped: batch.skipped,
+            skipped_app_bound: batch.skipped_app_bound,
+            errors: batch.errors,
+        })
+    })
+    .await
+}
+
+/// Preview passwords from a CSV export without writing to the vault or
+/// returning any password values to the renderer (F6).
+#[tauri::command]
+pub async fn browser_password_preview_csv(
+    webview: Webview,
+    state: State<'_, PasswordVaultState>,
+    path: String,
+    format: Option<CsvFormat>,
+) -> Result<PasswordImportPreview, String> {
+    require_main_window(webview.label())?;
+    // Require OS user presence before reading CSV files or comparing candidate
+    // passwords against vault secrets (prevents unauthenticated comparison oracle).
+    require_presence("preview saved passwords from a CSV file").await?;
+    let inner = state.inner.clone();
+    blocking(move || {
+        let metadata = std::fs::metadata(&path).map_err(|_| "file_unreadable".to_string())?;
+        if !metadata.is_file() || metadata.len() > CSV_MAX_BYTES {
+            return Err(code(ImportError::InvalidFormat));
+        }
+        let bytes = std::fs::read(&path).map_err(|_| "file_unreadable".to_string())?;
+        let text = String::from_utf8(bytes).map_err(|error| {
+            let mut bytes = error.into_bytes();
+            zeroize_bytes(&mut bytes);
+            code(ImportError::InvalidFormat)
+        })?;
+        let batch = import_csv(text, format).map_err(code)?;
+        let entries = inner.vault.preview_import(&batch.credentials).map_err(code)?;
+        let preview_id = new_pending_id();
+        let mut previews = lock_previews(&inner);
+        evict_previews_for_insert(&mut previews, Instant::now());
+        previews.insert(
+            preview_id.clone(),
+            PendingImportPreview {
+                source: csv_source(format),
+                credentials: batch.credentials,
+                skipped_source: batch.skipped,
+                skipped_app_bound: 0,
+                errors: batch.errors.clone(),
+                created: Instant::now(),
+            },
+        );
+        Ok(PasswordImportPreview {
+            preview_id: Some(preview_id),
+            entries,
+            skipped: batch.skipped,
             skipped_app_bound: 0,
             errors: batch.errors,
         })
+    })
+    .await
+}
+
+/// Commit a previously previewed password import with optional per-item
+/// overwrite/skip selections (F6).
+#[tauri::command]
+pub async fn browser_password_import_commit(
+    webview: Webview,
+    state: State<'_, PasswordVaultState>,
+    preview_id: String,
+    conflict_policy: Option<ImportConflictPolicy>,
+    overwrite_indices: Option<Vec<usize>>,
+    skip_indices: Option<Vec<usize>>,
+) -> Result<PasswordImportResult, String> {
+    require_main_window(webview.label())?;
+    let policy = conflict_policy.unwrap_or_default();
+    let overwrite_set: HashSet<usize> = overwrite_indices.unwrap_or_default().into_iter().collect();
+    let skip_set: HashSet<usize> = skip_indices.unwrap_or_default().into_iter().collect();
+    let inner = state.inner.clone();
+    blocking(move || {
+        let staged = {
+            let mut previews = lock_previews(&inner);
+            prune_expired_previews(&mut previews, Instant::now());
+            previews
+                .remove(&preview_id)
+                .ok_or_else(|| "preview_not_found".to_string())?
+        };
+        let outcome = inner.vault.import_with_overrides(
+            staged.credentials,
+            &staged.source,
+            now_ms(),
+            policy,
+            &overwrite_set,
+            &skip_set,
+        );
+        Ok(PasswordImportResult {
+            imported: outcome.tally.imported,
+            updated: outcome.tally.updated,
+            skipped: outcome.tally.skipped + staged.skipped_source,
+            conflicts_skipped: outcome.tally.conflicts_skipped,
+            failed: outcome.tally.failed,
+            skipped_app_bound: staged.skipped_app_bound,
+            batch_id: outcome.batch_id,
+            errors: staged.errors,
+        })
+    })
+    .await
+}
+
+/// Undo newly created entries from a recorded password import batch (F6).
+#[tauri::command]
+pub async fn browser_password_import_undo(
+    webview: Webview,
+    state: State<'_, PasswordVaultState>,
+    batch_id: String,
+) -> Result<PasswordBatchClearResult, String> {
+    require_main_window(webview.label())?;
+    require_presence("undo a password import batch").await?;
+    let inner = state.inner.clone();
+    blocking(move || {
+        let removed = inner.vault.undo_import_batch(&batch_id).map_err(code)?;
+        Ok(PasswordBatchClearResult { removed })
+    })
+    .await
+}
+
+/// Atomically clear every saved password, metadata entry, never-save rule, and
+/// import batch record from the local desktop password vault (F5).
+#[tauri::command]
+pub async fn browser_password_clear_all(
+    webview: Webview,
+    state: State<'_, PasswordVaultState>,
+) -> Result<PasswordBatchClearResult, String> {
+    require_main_window(webview.label())?;
+    require_presence("clear all saved browser passwords").await?;
+    let inner = state.inner.clone();
+    blocking(move || {
+        let removed = inner.vault.clear_all().map_err(code)?;
+        // Also purge any in-memory plaintext import previews and pending save
+        // prompts so cleared credentials cannot linger or be re-committed.
+        lock_previews(&inner).clear();
+        lock_pending(&inner).clear();
+        Ok(PasswordBatchClearResult { removed })
     })
     .await
 }
@@ -1311,5 +1587,78 @@ mod tests {
             presence_error(UserPresenceError::Cancelled),
             "user_presence_cancelled"
         );
+    }
+
+    #[test]
+    fn preview_ipc_shapes_omit_passwords_and_prune_enforces_ttl_and_cap() {
+        let preview = PasswordImportPreview {
+            preview_id: Some("pv-1".into()),
+            entries: vec![ImportPreviewEntry {
+                index: 0,
+                origin: "https://github.com".into(),
+                realm: None,
+                username: "octocat".into(),
+                status: cognia_browser_cookies::passwords::vault::ImportPreviewStatus::Conflict,
+            }],
+            skipped: 1,
+            skipped_app_bound: 2,
+            errors: vec![],
+        };
+        let encoded = serde_json::to_value(&preview).unwrap();
+        assert_eq!(encoded["previewId"], "pv-1");
+        assert_eq!(encoded["entries"][0]["status"], "conflict");
+        assert!(encoded["entries"][0].get("password").is_none());
+
+        let with_batch = PasswordImportResult {
+            imported: 1,
+            batch_id: Some("batch-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_value(&with_batch).unwrap()["batchId"], "batch-1");
+        let without_batch = PasswordImportResult::default();
+        assert!(serde_json::to_value(&without_batch).unwrap().get("batchId").is_none());
+
+        let cleared = PasswordBatchClearResult { removed: 3 };
+        assert_eq!(serde_json::to_value(&cleared).unwrap()["removed"], 3);
+
+        let now = Instant::now();
+        let mut previews = HashMap::new();
+        previews.insert(
+            "expired".into(),
+            PendingImportPreview {
+                source: "csv".into(),
+                credentials: vec![],
+                skipped_source: 0,
+                skipped_app_bound: 0,
+                errors: vec![],
+                created: now - PENDING_TTL - Duration::from_secs(1),
+            },
+        );
+        for i in 0..=PREVIEW_LIMIT {
+            previews.insert(
+                format!("live-{i}"),
+                PendingImportPreview {
+                    source: "csv".into(),
+                    credentials: vec![],
+                    skipped_source: 0,
+                    skipped_app_bound: 0,
+                    errors: vec![],
+                    created: now - Duration::from_secs((PREVIEW_LIMIT - i) as u64),
+                },
+            );
+        }
+        // Commit path only drops expired previews and keeps all PREVIEW_LIMIT live ones.
+        prune_expired_previews(&mut previews, now);
+        assert!(!previews.contains_key("expired"));
+        assert!(previews.contains_key("live-0"));
+
+        // Insert path evicts oldest live preview so room exists for the new entry.
+        evict_previews_for_insert(&mut previews, now);
+        assert!(!previews.contains_key("live-0"));
+        assert_eq!(previews.len(), PREVIEW_LIMIT - 1);
+
+        let mut buf = b"secret-bytes".to_vec();
+        zeroize_bytes(&mut buf);
+        assert!(buf.iter().all(|b| *b == 0));
     }
 }

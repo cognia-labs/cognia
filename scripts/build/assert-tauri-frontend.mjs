@@ -56,6 +56,9 @@ export async function rejectTauriFrontend(output) {
     return `${output} is the ${JSON.stringify(identity.variant)} export, not the shared web export`
   }
   if (identity.e2e === true) return `${output} is an E2E export with test bridges compiled in`
+  if (identity.sameOriginHost === true) {
+    return `${output} is a Compose same-origin web export, not the shared Tauri/Web export`
+  }
   return null
 }
 

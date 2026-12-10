@@ -11,6 +11,8 @@ pub struct DesktopUpdateMetadata {
     version: String,
     date: Option<String>,
     body: Option<String>,
+    download_url: String,
+    signature: String,
     raw_json: serde_json::Value,
 }
 
@@ -92,6 +94,8 @@ pub async fn desktop_update_check(
         version: update.version.clone(),
         date,
         body: update.body.clone(),
+        download_url: update.download_url.to_string(),
+        signature: update.signature.clone(),
         raw_json: update.raw_json.clone(),
         rid: webview.resources_table().add(update),
     }))

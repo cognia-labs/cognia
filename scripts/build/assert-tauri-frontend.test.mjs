@@ -57,6 +57,9 @@ test("rejects anything that is not this build's shared web export", async () => 
 
     await writeFile(path.join(directory, "index.html"), page({ ...WEB, e2e: true }))
     assert.match(await rejectTauriFrontend(directory), /E2E export/)
+
+    await writeFile(path.join(directory, "index.html"), page({ ...WEB, sameOriginHost: true }))
+    assert.match(await rejectTauriFrontend(directory), /Compose same-origin web export/)
   })
 })
 

@@ -27,7 +27,7 @@ function decodeAttribute(value) {
 /**
  * @param {string} html an exported page
  * @returns {{ version?: string, commit?: string | null, builtAt?: string | null,
- *   variant?: string, e2e?: boolean } | null}
+ *   variant?: string, e2e?: boolean, sameOriginHost?: boolean } | null}
  */
 export function readBuildIdentity(html) {
   for (const tag of html.match(META_TAG) ?? []) {

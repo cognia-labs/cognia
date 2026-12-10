@@ -308,6 +308,11 @@ pub struct ProxyHttpRequestInput {
     pub block_private: Option<bool>,
     #[serde(default)]
     pub download_policy: Option<cognia_net::guarded_http::DownloadPolicy>,
+    /// Optional per-request decoded response byte ceiling (clamped to the bridge max).
+    /// Lets callers such as `web_fetch` enforce their 8 MiB budget before buffering
+    /// and base64-encoding up to 64 MiB across IPC.
+    #[serde(default)]
+    pub max_response_bytes: Option<usize>,
 }
 
 pub(super) use cognia_net::guarded_http::host_is_private;
@@ -316,8 +321,12 @@ pub(super) use cognia_net::guarded_http::host_is_private;
 #[serde(rename_all = "camelCase")]
 pub struct ProxyHttpRequestOutput {
     pub status: u16,
+    pub url: String,
     pub headers: HashMap<String, String>,
     pub body_base64: String,
+    /// Native elapsed milliseconds until HTTP response headers arrived (F01).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers_ms: Option<f64>,
 }
 
 const MAX_PROXY_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -428,6 +437,10 @@ pub async fn proxy_http_request(
         .unwrap_or("GET")
         .parse::<reqwest::Method>()
         .map_err(|e| format!("invalid HTTP method: {e}"))?;
+    let is_head = method == reqwest::Method::HEAD;
+    if matches!(input.max_response_bytes, Some(0)) {
+        return Err("invalid response byte limit".into());
+    }
 
     let mut req = client.request(method, &input.url);
     if let Some(headers) = &input.headers {
@@ -471,6 +484,7 @@ pub async fn proxy_http_request(
         } else {
             None
         };
+        let request_started = std::time::Instant::now();
         let resp = if let Some(policy) = &input.download_policy {
             cognia_net::guarded_http::send_download(req, policy, make_builder, timeout).await?
         } else {
@@ -483,10 +497,12 @@ pub async fn proxy_http_request(
             )
             .await?
         };
+        let headers_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
         if strict && !resp.status().is_success() {
             return Err("download_http_error".into());
         }
         let status = resp.status().as_u16();
+        let final_url = resp.url().as_str().to_string();
         let headers: HashMap<String, String> = resp
             .headers()
             .iter()
@@ -499,24 +515,33 @@ pub async fn proxy_http_request(
             })
             .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        let max_bytes = input
-            .download_policy
-            .as_ref()
-            .map_or(MAX_PROXY_HTTP_BODY_BYTES, |policy| policy.max_bytes);
-        let body = cognia_net::http_download::read_bounded_response(resp, max_bytes)
-            .await
-            .map_err(|error| {
-                // Existing video callers classify this as a non-retryable size failure.
-                if !strict && error == "download_body_too_large" {
-                    "response body exceeds proxy bridge byte limit".to_string()
-                } else {
-                    error
-                }
-            })?;
+        let body = if is_head || matches!(status, 101 | 103 | 204 | 205 | 304) {
+            Vec::new()
+        } else {
+            let max_bytes = if let Some(policy) = input.download_policy.as_ref() {
+                policy.max_bytes
+            } else if let Some(limit) = input.max_response_bytes {
+                limit.min(MAX_PROXY_HTTP_BODY_BYTES)
+            } else {
+                MAX_PROXY_HTTP_BODY_BYTES
+            };
+            cognia_net::http_download::read_bounded_response(resp, max_bytes)
+                .await
+                .map_err(|error| {
+                    // Existing video callers classify this as a non-retryable size failure.
+                    if !strict && error == "download_body_too_large" {
+                        "response body exceeds proxy bridge byte limit".to_string()
+                    } else {
+                        error
+                    }
+                })?
+        };
         Ok(ProxyHttpRequestOutput {
             status,
+            url: final_url,
             headers,
             body_base64: B64.encode(body),
+            headers_ms,
         })
     };
 
@@ -751,7 +776,9 @@ mod tests {
         assert_eq!(status["requestAdmissionVersion"], 1);
         assert!(status.get("state").is_some());
         assert!(status.get("credentialConfigured").is_some());
-        assert!(status["revision"].as_str().is_some_and(|label| !label.is_empty()));
+        assert!(status["revision"]
+            .as_str()
+            .is_some_and(|label| !label.is_empty()));
         assert!(status["applications"].is_array());
     }
 
@@ -885,6 +912,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxy_http_request_enforces_caller_max_response_bytes_before_buffering() {
+        apply_current(ProxyConfig::default()).unwrap();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 64]))
+            .mount(&server)
+            .await;
+        let input: ProxyHttpRequestInput = serde_json::from_value(serde_json::json!({
+            "requestId": "caller-max-bytes",
+            "url": server.uri(),
+            "timeoutMs": 1000,
+            "maxResponseBytes": 16
+        }))
+        .unwrap();
+        let error = proxy_http_request(input).await.unwrap_err();
+        assert_eq!(error, "response body exceeds proxy bridge byte limit");
+    }
+
+    #[tokio::test]
+    async fn proxy_http_request_allows_head_and_304_with_large_content_length_and_reports_url() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        apply_current(ProxyConfig::default()).unwrap();
+        for (method, status_line) in [
+            ("HEAD", "HTTP/1.1 200 OK"),
+            ("GET", "HTTP/1.1 304 Not Modified"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let resp_bytes = format!(
+                "{status_line}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                MAX_PROXY_HTTP_BODY_BYTES + 1024
+            );
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = [0; 4096];
+                socket.read(&mut req).await.unwrap();
+                socket.write_all(resp_bytes.as_bytes()).await.unwrap();
+            });
+            let url = format!("http://{addr}/resource");
+            let input: ProxyHttpRequestInput = serde_json::from_value(serde_json::json!({
+                "requestId": format!("bodyless-{method}"),
+                "url": url,
+                "method": method,
+                "timeoutMs": 1000,
+                "maxResponseBytes": 32
+            }))
+            .unwrap();
+            let output = proxy_http_request(input).await.unwrap();
+            server.await.unwrap();
+            assert_eq!(output.status, if method == "HEAD" { 200 } else { 304 });
+            assert_eq!(output.body_base64, "");
+            assert_eq!(output.url, url);
+        }
+    }
+
+    #[tokio::test]
     async fn proxy_http_request_rejects_invalid_url() {
         apply_current(ProxyConfig::default()).unwrap();
         let res = proxy_http_request(ProxyHttpRequestInput {
@@ -898,6 +981,7 @@ mod tests {
             redirect: None,
             block_private: None,
             download_policy: None,
+            max_response_bytes: None,
         })
         .await;
         assert!(res.is_err());
@@ -916,6 +1000,7 @@ mod tests {
             redirect: None,
             block_private: None,
             download_policy: None,
+            max_response_bytes: None,
         })
         .await;
         assert!(res.is_err());
@@ -940,6 +1025,7 @@ mod tests {
                 redirect: None,
                 block_private: Some(true),
                 download_policy: None,
+                max_response_bytes: None,
             })
             .await
             .unwrap_err();

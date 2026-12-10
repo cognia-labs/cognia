@@ -177,8 +177,12 @@ pub async fn session_import_fs(
 /// Read every OpenCode session from the local SQLite store. A missing install
 /// returns []; existing corrupt, unreadable or unsupported stores return errors.
 #[tauri::command]
-pub fn opencode_sessions_read(home: String) -> Result<Vec<Value>, String> {
-    cognia_agent_state::session_import::read_opencode_sessions(home)
+pub async fn opencode_sessions_read(home: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_agent_state::session_import::read_opencode_sessions(home)
+    })
+    .await
+    .map_err(|error| format!("opencode session reader task failed: {error}"))?
 }
 
 /// Read-only SQLite projection for Cursor, Cline, and Copilot CLI histories.
@@ -320,9 +324,10 @@ mod tests {
     /// worth pinning is that it still forwards to the extracted reader
     /// (ADR-0067 Tier C) and preserves its never-error-on-missing-install
     /// contract.
-    #[test]
-    fn command_forwards_to_the_extracted_reader_and_tolerates_a_missing_install() {
+    #[tokio::test]
+    async fn command_forwards_to_the_extracted_reader_and_tolerates_a_missing_install() {
         let out = opencode_sessions_read("/nonexistent-home-xyz".to_string())
+            .await
             .expect("a missing OpenCode install must not be an error");
         assert!(out.is_empty());
     }

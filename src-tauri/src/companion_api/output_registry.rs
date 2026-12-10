@@ -633,6 +633,7 @@ mod tests {
         ("host_update_refresh", OutputShape::Declared(RootType::Object)),
         ("host_update_configure", OutputShape::Declared(RootType::Object)),
         ("host_update_install", OutputShape::Declared(RootType::Object)),
+        ("host_update_install_checked", OutputShape::Declared(RootType::Object)),
         ("host_runtime_status", OutputShape::Declared(RootType::Object)),
         ("recovery_startup_status", OutputShape::Declared(RootType::Object)),
         ("host_runtime_restart", OutputShape::Declared(RootType::Object)),
@@ -651,6 +652,7 @@ mod tests {
         ("companion_workspace_grants_list", OutputShape::Declared(RootType::Array)),
         ("companion_workspace_grant_set", OutputShape::Declared(RootType::Object)),
         ("companion_workspace_grant_revoke", OutputShape::Declared(RootType::Object)),
+        ("companion_device_promote", OutputShape::Declared(RootType::Object)),
 
         // ── source_control (rpc/source_control.rs) ───────────────────────────
         ("git_is_repo", OutputShape::Scalar(ScalarShape::Bool)),
@@ -829,6 +831,8 @@ mod tests {
         ("task_workspace_get_resource", OutputShape::Derived(DerivedOutput { rust_type: "Option<cognia_task_workspace::ResourceChange>", schema: schema_of::<Option<cognia_task_workspace::ResourceChange>> })),
         ("task_workspace_get_patch_set", OutputShape::Derived(DerivedOutput { rust_type: "Option<cognia_task_workspace::PatchSet>", schema: schema_of::<Option<cognia_task_workspace::PatchSet>> })),
         ("task_resource_read_diff", OutputShape::Scalar(ScalarShape::Text)),
+        ("task_workspace_session_net_changes", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::SessionNetChanges", schema: schema_of::<cognia_task_workspace::SessionNetChanges> })),
+        ("task_resource_read_session_net_diff", OutputShape::Scalar(ScalarShape::Text)),
         ("task_resource_read_text", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::ResourceRead", schema: schema_of::<cognia_task_workspace::ResourceRead> })),
         ("task_resource_download_open", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::DownloadHandle", schema: schema_of::<cognia_task_workspace::DownloadHandle> })),
         ("task_resource_download_read_chunk", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::TransferChunk", schema: schema_of::<cognia_task_workspace::TransferChunk> })),
