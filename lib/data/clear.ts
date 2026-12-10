@@ -28,6 +28,30 @@ import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { purgeDatabaseAppData } from "@/lib/tauri/account-app-data"
 import { loggers } from "@cognia/logging"
+import {
+  BEHAVIOR_TELEMETRY_STORAGE_KEY,
+  DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+  saveBehaviorTelemetrySettings,
+} from "@/lib/telemetry/events/settings"
+
+// Mirrors `LOGGING_TRANSPORTS_STORAGE_KEY` in `lib/logging/bootstrap.ts` without
+// creating a kernel (`lib/data`) -> module (`lib/logging`) G2 dependency edge.
+const LOGGING_TRANSPORTS_STORAGE_KEY = "cognia-logging-transports"
+
+function clearLocalTelemetryState(): void {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    destinations: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.destinations },
+    categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories },
+  })
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.removeItem(BEHAVIOR_TELEMETRY_STORAGE_KEY)
+    window.localStorage.removeItem(LOGGING_TRANSPORTS_STORAGE_KEY)
+  } catch {
+    // Best effort: runtime state is already disabled.
+  }
+}
 import { forgetProviderSecretsForDatabases } from "@/lib/settings/provider-secret-store"
 
 export type ClearableTable =
@@ -195,8 +219,12 @@ export async function clearTables(names: ClearableTable[]): Promise<void> {
   }
   await deletion?.finish(true)
   assertActive()
-  // ADR-0256: clearing the settings row also clears its provider credentials.
-  if (names.includes("settings")) await forgetProviderSecretsForDatabases([db.name])
+  // ADR-0256: clearing the settings row also clears its provider credentials
+  // and withdraws local telemetry consent / transport storage (audit F01 sibling).
+  if (names.includes("settings")) {
+    clearLocalTelemetryState()
+    await forgetProviderSecretsForDatabases([db.name])
+  }
   if (names.includes("mcpServers")) {
     for (const server of mcpServersToPurge) {
       if (!server?.config || typeof server.config !== "object") continue
@@ -403,6 +431,7 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
   lastClearAllContext = { databaseName: mainName, localAccountId, mcpServers }
   const fusionName = fusionDatabaseName(mainName)
   await db.delete()
+  clearLocalTelemetryState()
   clearTemporarySessionAssets()
   await Dexie.delete(fusionName)
 

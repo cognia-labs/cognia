@@ -33,10 +33,15 @@ import {
   listBehaviorEvents,
 } from "@/lib/db/behavior-events"
 import type { BehaviorEventRow } from "@/lib/db/behavior-event-types"
-import { resolvePostHogDestinations } from "@/lib/logging"
+import {
+  getLoggingBootstrapState,
+  resolvePostHogDestinations,
+  subscribeLoggingBootstrapState,
+} from "@/lib/logging"
 import {
   BEHAVIOR_TELEMETRY_CATEGORIES,
   getBehaviorTelemetrySettings,
+  subscribeBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 import { TELEMETRY_EVENT_CATALOG, type TelemetryEventName } from "@/lib/telemetry/events/catalog"
 import {
@@ -164,10 +169,35 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
   const [testState, setTestState] = useState<TestProbeState>({ kind: "idle" })
   const [recentEvents, setRecentEvents] = useState<BehaviorEventRow[]>([])
   const [loadingPreview, setLoadingPreview] = useState(false)
+  const [savedBehavior, setSavedBehavior] = useState(() => getBehaviorTelemetrySettings())
+  const [savedTransports, setSavedTransports] = useState(
+    () => getLoggingBootstrapState().transports
+  )
+
+  // Clear stale probe feedback when save/discard/reset changes draft status or
+  // changedCount (React 19 state-from-props transition without an effect).
+  const draftTransitionKey = `${draft.status}:${draft.changedCount}`
+  const [prevDraftTransitionKey, setPrevDraftTransitionKey] = useState(draftTransitionKey)
+  if (prevDraftTransitionKey !== draftTransitionKey) {
+    setPrevDraftTransitionKey(draftTransitionKey)
+    if (testState.kind !== "idle") setTestState({ kind: "idle" })
+  }
+
+  useEffect(() => {
+    const unsubBehavior = subscribeBehaviorTelemetrySettings((_prev, next) => {
+      setSavedBehavior(next)
+    })
+    const unsubLogging = subscribeLoggingBootstrapState((state) => {
+      setSavedTransports(state.transports)
+    })
+    return () => {
+      unsubBehavior()
+      unsubLogging()
+    }
+  }, [])
 
   const behavior = draft.behaviorTelemetry
   const posthog = draft.transports.posthogConfig
-  const savedBehavior = getBehaviorTelemetrySettings()
 
   const managedAvailable = isValidPostHogProject(
     process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "",
@@ -181,6 +211,18 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
     .filter((destination) => destination.productAnalytics)
     .map((destination) => `posthog-${destination.id}`)
   const hasProductDestination = productDestinationIds.length > 0
+
+  // Saved/runtime destinations MUST come from persisted bootstrap state, never
+  // unsaved draft toggles, and only include OTLP when an OTLP endpoint is
+  // actually configured (audit A05/F05).
+  const savedPostHogProductIds = resolvePostHogDestinations(savedTransports.posthogConfig)
+    .filter((destination) => destination.productAnalytics)
+    .map((destination) => `posthog-${destination.id}`)
+  const hasSavedOtlpEndpoint =
+    savedTransports.agentTraceOtlpConfig.preset === "grafana-cloud"
+      ? savedTransports.agentTraceOtlpConfig.grafanaCloud.instanceId.trim().length > 0
+      : savedTransports.agentTraceOtlpConfig.preset !== "off" &&
+        savedTransports.agentTraceOtlpConfig.endpoint.trim().length > 0
 
   const refreshPreview = useCallback(async () => {
     setLoadingPreview(true)
@@ -226,9 +268,11 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
 
   const savedDestinations: string[] = []
   if (savedBehavior.enabled && savedBehavior.destinations.local) savedDestinations.push("local")
-  if (savedBehavior.enabled && savedBehavior.destinations.remote) savedDestinations.push("otlp")
+  if (savedBehavior.enabled && savedBehavior.destinations.remote && hasSavedOtlpEndpoint) {
+    savedDestinations.push("otlp")
+  }
   if (savedBehavior.enabled) {
-    for (const id of productDestinationIds) {
+    for (const id of savedPostHogProductIds) {
       if (!savedDestinations.includes(id)) savedDestinations.push(id)
     }
   }
@@ -271,9 +315,10 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
             id="behavior-telemetry-switch"
             data-testid="behavior-telemetry-switch"
             checked={behavior.enabled}
-            onCheckedChange={(enabled) =>
+            onCheckedChange={(enabled) => {
               draft.setBehaviorTelemetry((previous) => ({ ...previous, enabled }))
-            }
+              setTestState({ kind: "idle" })
+            }}
           />
         </SettingsField>
 
@@ -299,12 +344,13 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
                 data-testid={`behavior-telemetry-${destination}-switch`}
                 checked={behavior.destinations[destination]}
                 disabled={!behavior.enabled}
-                onCheckedChange={(checked) =>
+                onCheckedChange={(checked) => {
                   draft.setBehaviorTelemetry((previous) => ({
                     ...previous,
                     destinations: { ...previous.destinations, [destination]: checked },
                   }))
-                }
+                  setTestState({ kind: "idle" })
+                }}
               />
             </SettingsField>
           ))}
@@ -336,12 +382,13 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
                   data-testid={`behavior-telemetry-category-${category}`}
                   checked={behavior.categories[category]}
                   disabled={!behavior.enabled}
-                  onCheckedChange={(checked) =>
+                  onCheckedChange={(checked) => {
                     draft.setBehaviorTelemetry((previous) => ({
                       ...previous,
                       categories: { ...previous.categories, [category]: checked },
                     }))
-                  }
+                    setTestState({ kind: "idle" })
+                  }}
                 />
               </div>
             ))}

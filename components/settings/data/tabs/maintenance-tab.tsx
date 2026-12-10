@@ -682,10 +682,13 @@ function PrivacyBlock() {
   const t = useTranslations("settings.data")
   const save = useSettingsStore((s) => s.save)
   const [savingTelemetry, setSavingTelemetry] = useState(false)
+  const [localOptOutOverride, setLocalOptOutOverride] = useState(false)
   const canonicalTelemetryEnabled = useSettingsStore(
     (s) => s.settings?.behaviorTelemetry?.enabled ?? s.settings?.telemetryEnabled
   )
-  const telemetryEnabled = canonicalTelemetryEnabled ?? getBehaviorTelemetrySettings().enabled
+  const telemetryEnabled = localOptOutOverride
+    ? false
+    : (canonicalTelemetryEnabled ?? getBehaviorTelemetrySettings().enabled)
 
   return (
     <Card className="space-y-3 p-4" data-setting-id="telemetry">
@@ -708,13 +711,16 @@ function PrivacyBlock() {
             try {
               if (!v) {
                 // Opt-out applies locally first and never blocks or emits over
-                // remote telemetry (audit F01 / F08).
+                // remote telemetry (audit F01 / F08). Keep UI reflecting OFF
+                // even if account persistence fails.
+                setLocalOptOutOverride(true)
                 saveBehaviorTelemetrySettings(nextBehavior)
                 await save({ telemetryEnabled: false, behaviorTelemetry: nextBehavior })
               } else {
                 // Opt-in persists before activating runtime collection so a
                 // failed or pending save never sends events (audit A03 / F08).
                 await save({ telemetryEnabled: true, behaviorTelemetry: nextBehavior })
+                setLocalOptOutOverride(false)
                 saveBehaviorTelemetrySettings(nextBehavior)
                 void trackEvent("telemetry.preference.changed", { enabled: true })
                 void trackEvent("settings.change.settled", {

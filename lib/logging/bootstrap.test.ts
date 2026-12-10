@@ -1725,4 +1725,125 @@ describe("cross-window withdrawal and fail-closed transport persistence (A02, SC
 
     expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
   })
+
+  it("disables a repointed PostHog BYO destination in memory and on disk if persistence fails (review R1-2)", async () => {
+    const mod = await import("./bootstrap")
+    const { getBehaviorEventExporterHealthSnapshot } =
+      await import("@/lib/telemetry/events/track-event")
+    const initialTransports = {
+      ...mod.DEFAULT_TRANSPORT_SETTINGS,
+      posthogConfig: {
+        managed: { productAnalytics: false, aiObservability: false },
+        byo: {
+          productAnalytics: true,
+          aiObservability: false,
+          host: "https://old.posthog.example",
+          projectToken: "phc_old_token",
+        },
+      },
+    }
+    localStorage.setItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY, JSON.stringify(initialTransports))
+    mod.bootstrapLogger()
+
+    const realSetItem = Storage.prototype.setItem
+    const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === mod.LOGGING_TRANSPORTS_STORAGE_KEY) {
+        throw new DOMException("quota exceeded", "QuotaExceededError")
+      }
+      return realSetItem.call(this, key, value)
+    })
+    try {
+      expect(() =>
+        mod.applyLoggingSettings({
+          transports: {
+            ...initialTransports,
+            posthogConfig: {
+              ...initialTransports.posthogConfig,
+              byo: {
+                ...initialTransports.posthogConfig.byo,
+                host: "https://unsaved-new.posthog.example",
+              },
+            },
+          },
+          persist: true,
+        })
+      ).toThrow("quota exceeded")
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(localStorage.getItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY)).toBeNull()
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+    expect(mod.getLoggingBootstrapState().transports.posthogConfig.byo.productAnalytics).toBe(false)
+  })
+
+  it("writes retention before transports so a quota error on retention never leaves new transports on disk (review R1-2)", async () => {
+    const mod = await import("./bootstrap")
+    mod.bootstrapLogger()
+
+    const realSetItem = Storage.prototype.setItem
+    const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === mod.LOGGING_RETENTION_STORAGE_KEY) {
+        throw new DOMException("quota exceeded", "QuotaExceededError")
+      }
+      return realSetItem.call(this, key, value)
+    })
+    try {
+      expect(() =>
+        mod.applyLoggingSettings({
+          transports: {
+            ...mod.DEFAULT_TRANSPORT_SETTINGS,
+            posthogConfig: {
+              managed: { productAnalytics: false, aiObservability: false },
+              byo: {
+                productAnalytics: true,
+                aiObservability: false,
+                host: "https://new.posthog.example",
+                projectToken: "phc_partial_token",
+              },
+            },
+          },
+          persist: true,
+        })
+      ).toThrow("quota exceeded")
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(localStorage.getItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY)).toBeNull()
+  })
+
+  it("syncs langfuseConfig.enabled when disabling langfuse so peer windows and reloads stay off (review R1-8)", async () => {
+    const mod = await import("./bootstrap")
+    mod.bootstrapLogger()
+    mod.applyLoggingSettings({
+      transports: {
+        langfuse: true,
+        langfuseConfig: {
+          ...mod.DEFAULT_TRANSPORT_SETTINGS.langfuseConfig,
+          enabled: true,
+          publicKey: "pk-test",
+        },
+      },
+      persist: true,
+    })
+
+    mod.applyLoggingSettings({
+      transports: { langfuse: false },
+      persist: true,
+    })
+
+    const stored = JSON.parse(localStorage.getItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY) || "{}")
+    expect(stored.langfuse).toBe(false)
+    expect(stored.langfuseConfig.enabled).toBe(false)
+    expect(mod.bootstrapLogger().transports.langfuse).toBe(false)
+  })
 })

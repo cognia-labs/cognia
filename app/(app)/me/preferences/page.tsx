@@ -63,14 +63,16 @@ export default function MobilePreferencesPage() {
   const { updatePolicy: updateBiometric, pending: policyPending } = useBiometricPolicyUpdate(update)
 
   const [savingTelemetry, setSavingTelemetry] = useState(false)
+  const [localOptOutOverride, setLocalOptOutOverride] = useState(false)
   const fontScale = settings?.fontScale ?? "md"
   const defaultModel = settings?.defaultModel ?? ""
   const policy: BiometricGuardPolicy = settings?.biometricRequiredFor ?? DEFAULT_BIOMETRIC_GUARD
   const reduceMotion = resolveReduceMotion(settings)
-  const telemetryEnabled =
-    settings?.behaviorTelemetry?.enabled ??
-    settings?.telemetryEnabled ??
-    getBehaviorTelemetrySettings().enabled
+  const telemetryEnabled = localOptOutOverride
+    ? false
+    : (settings?.behaviorTelemetry?.enabled ??
+      settings?.telemetryEnabled ??
+      getBehaviorTelemetrySettings().enabled)
 
   useEffect(() => {
     if (!settings?.behaviorTelemetry && settings?.telemetryEnabled) {
@@ -227,12 +229,15 @@ export default function MobilePreferencesPage() {
               setSavingTelemetry(true)
               try {
                 if (!v) {
-                  // Opt-out withdraws locally first (audit F01 / F08).
+                  // Opt-out withdraws locally first (audit F01 / F08). Keep UI
+                  // reflecting OFF even if account persistence fails.
+                  setLocalOptOutOverride(true)
                   saveBehaviorTelemetrySettings(nextBehavior)
                   await update({ telemetryEnabled: false, behaviorTelemetry: nextBehavior })
                 } else {
                   // Opt-in persists before activating runtime collection (audit A03 / F08).
                   await update({ telemetryEnabled: true, behaviorTelemetry: nextBehavior })
+                  setLocalOptOutOverride(false)
                   saveBehaviorTelemetrySettings(nextBehavior)
                   void trackEvent("telemetry.preference.changed", { enabled: true })
                   void trackEvent("settings.change.settled", {

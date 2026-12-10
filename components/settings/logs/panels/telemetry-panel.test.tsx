@@ -386,5 +386,31 @@ describe("PostHog", () => {
 
     await user.click(screen.getByRole("button", { name: /Send test event/i }))
     expect(screen.getByRole("status")).toHaveTextContent("System telemetry category is disabled")
+
+    // Editing a behavior switch clears stale probe status immediately (review R1-4).
+    await user.click(screen.getByTestId("behavior-telemetry-category-system"))
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("keeps saved active destinations anchored to persisted state, not unsaved draft toggles (review R1-4/R2-11)", async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+
+    await user.click(screen.getByTestId("behavior-telemetry-switch"))
+    await user.click(screen.getByTestId("behavior-telemetry-remote-switch"))
+    await act(async () => {
+      await draft.save()
+    })
+
+    // Without an OTLP endpoint configured, OTLP must NOT appear as an active saved destination.
+    const preview = screen.getByTestId("logs-telemetry-local-preview")
+    expect(preview).toHaveTextContent("Local store")
+    expect(preview).not.toHaveTextContent("OTLP")
+
+    // Enabling BYO PostHog in the draft without saving must NOT mutate saved destinations.
+    await user.type(screen.getByLabelText("BYO PostHog host"), "https://draft.posthog.example")
+    await user.type(screen.getByLabelText("BYO project token"), "phc_draft_only")
+    await user.click(screen.getByTestId("posthog-byo-product-switch"))
+    expect(preview).not.toHaveTextContent("PostHog BYO")
   })
 })

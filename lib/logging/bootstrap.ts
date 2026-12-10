@@ -327,7 +327,7 @@ function readTransportSettings(override?: StorageOverride): LoggingTransportSett
   const langfusePublicKey =
     typeof langfuseConfig.publicKey === "string" ? langfuseConfig.publicKey : ""
   const langfuseSecretConfigured = langfuseConfig.secretKeyConfigured === true
-  const langfuseEnabled = langfuseConfig.enabled === true
+  const langfuseEnabled = raw.langfuse !== false && langfuseConfig.enabled === true
   const langfuseBaseUrl =
     typeof langfuseConfig.baseUrl === "string" && langfuseConfig.baseUrl.trim().length > 0
       ? langfuseConfig.baseUrl
@@ -723,9 +723,12 @@ function persistSettings(
   if (typeof window === "undefined") {
     return
   }
+  // Write config and retention BEFORE transports so a quota error on either
+  // auxiliary key never leaves newly-enabled outbound transports half-persisted
+  // on disk or broadcast to peer windows (audit SC01).
   localStorage.setItem(LOGGING_CONFIG_STORAGE_KEY, JSON.stringify(getPersistedConfig(config)))
-  localStorage.setItem(LOGGING_TRANSPORTS_STORAGE_KEY, JSON.stringify(transports))
   localStorage.setItem(LOGGING_RETENTION_STORAGE_KEY, JSON.stringify(retention))
+  localStorage.setItem(LOGGING_TRANSPORTS_STORAGE_KEY, JSON.stringify(transports))
 }
 
 /**
@@ -1395,6 +1398,25 @@ function persistPendingSpan(span: AgentTraceSpan): void {
   void transport.flush()
 }
 
+function otlpDestinationSignature(config: AgentTraceOtlpSettings): string {
+  return [
+    config.preset,
+    config.endpoint.trim(),
+    config.metricsEndpoint.trim(),
+    config.grafanaCloud.instanceId.trim(),
+  ].join("|")
+}
+
+function hasOtlpDestinationConfigured(transports: LoggingTransportSettings): boolean {
+  const cfg = transports.agentTraceOtlpConfig
+  return (
+    transports.agentTraceOtlp ||
+    transports.otlpLogs ||
+    cfg.endpoint.trim().length > 0 ||
+    (cfg.preset === "grafana-cloud" && cfg.grafanaCloud.instanceId.trim().length > 0)
+  )
+}
+
 function hasWithdrawnOutboundDestination(
   previous: LoggingTransportSettings,
   next: LoggingTransportSettings
@@ -1412,20 +1434,22 @@ function hasWithdrawnOutboundDestination(
     previous.langfuse &&
     (!next.langfuse ||
       previous.langfuseConfig.baseUrl !== next.langfuseConfig.baseUrl ||
-      previous.langfuseConfig.publicKey !== next.langfuseConfig.publicKey)
+      previous.langfuseConfig.publicKey !== next.langfuseConfig.publicKey ||
+      (previous.langfuseConfig.captureModelContent && !next.langfuseConfig.captureModelContent) ||
+      (previous.langfuseConfig.captureToolContent && !next.langfuseConfig.captureToolContent))
   ) {
     return true
   }
-  if (
-    previous.agentTraceOtlp &&
-    (!next.agentTraceOtlp ||
-      previous.agentTraceOtlpConfig.preset !== next.agentTraceOtlpConfig.preset ||
-      previous.agentTraceOtlpConfig.endpoint !== next.agentTraceOtlpConfig.endpoint ||
-      previous.agentTraceOtlpConfig.metricsEndpoint !== next.agentTraceOtlpConfig.metricsEndpoint)
-  ) {
+  const otlpTargetChanged =
+    otlpDestinationSignature(previous.agentTraceOtlpConfig) !==
+    otlpDestinationSignature(next.agentTraceOtlpConfig)
+  if (previous.agentTraceOtlp && (!next.agentTraceOtlp || otlpTargetChanged)) {
     return true
   }
-  if (previous.otlpLogs && !next.otlpLogs) return true
+  if (previous.otlpLogs && (!next.otlpLogs || otlpTargetChanged)) return true
+  // Even when trace/log switches are off, behavior telemetry reuses the OTLP
+  // endpoint whenever `genericTraceEndpoint` is configured (bootstrap.ts:1165).
+  if (hasOtlpDestinationConfigured(previous) && otlpTargetChanged) return true
 
   const prevManaged = previous.posthogConfig.managed
   const nextManaged = next.posthogConfig.managed
@@ -1447,16 +1471,49 @@ function failClosedOutboundTransports(
   previous: LoggingTransportSettings,
   next: LoggingTransportSettings
 ): LoggingTransportSettings {
+  const remoteTargetChanged =
+    previous.remoteConfig.endpoint.trim() !== next.remoteConfig.endpoint.trim()
+  const langfuseTargetChanged =
+    previous.langfuseConfig.baseUrl !== next.langfuseConfig.baseUrl ||
+    previous.langfuseConfig.publicKey !== next.langfuseConfig.publicKey
+  const otlpTargetChanged =
+    otlpDestinationSignature(previous.agentTraceOtlpConfig) !==
+    otlpDestinationSignature(next.agentTraceOtlpConfig)
+  const byoTargetChanged =
+    previous.posthogConfig.byo.host.trim() !== next.posthogConfig.byo.host.trim() ||
+    previous.posthogConfig.byo.projectToken.trim() !== next.posthogConfig.byo.projectToken.trim()
+
+  const safeLangfuse = previous.langfuse && next.langfuse && !langfuseTargetChanged
+  const safeOtlpConfig = otlpTargetChanged
+    ? {
+        ...next.agentTraceOtlpConfig,
+        preset: "off" as const,
+        endpoint: "",
+        metricsEndpoint: "",
+        grafanaCloud: { ...next.agentTraceOtlpConfig.grafanaCloud, instanceId: "" },
+      }
+    : next.agentTraceOtlpConfig
+
   return {
     ...next,
-    remote: previous.remote && next.remote,
-    langfuse: previous.langfuse && next.langfuse,
+    remote: previous.remote && next.remote && !remoteTargetChanged,
+    remoteConfig: remoteTargetChanged ? { ...next.remoteConfig, endpoint: "" } : next.remoteConfig,
+    langfuse: safeLangfuse,
     langfuseConfig: {
       ...next.langfuseConfig,
-      enabled: previous.langfuse && next.langfuse,
+      enabled: safeLangfuse,
+      captureModelContent:
+        safeLangfuse &&
+        previous.langfuseConfig.captureModelContent &&
+        next.langfuseConfig.captureModelContent,
+      captureToolContent:
+        safeLangfuse &&
+        previous.langfuseConfig.captureToolContent &&
+        next.langfuseConfig.captureToolContent,
     },
-    agentTraceOtlp: previous.agentTraceOtlp && next.agentTraceOtlp,
-    otlpLogs: previous.otlpLogs && next.otlpLogs,
+    agentTraceOtlp: previous.agentTraceOtlp && next.agentTraceOtlp && !otlpTargetChanged,
+    agentTraceOtlpConfig: safeOtlpConfig,
+    otlpLogs: previous.otlpLogs && next.otlpLogs && !otlpTargetChanged,
     posthogConfig: {
       managed: {
         productAnalytics:
@@ -1469,9 +1526,13 @@ function failClosedOutboundTransports(
       byo: {
         ...next.posthogConfig.byo,
         productAnalytics:
-          previous.posthogConfig.byo.productAnalytics && next.posthogConfig.byo.productAnalytics,
+          previous.posthogConfig.byo.productAnalytics &&
+          next.posthogConfig.byo.productAnalytics &&
+          !byoTargetChanged,
         aiObservability:
-          previous.posthogConfig.byo.aiObservability && next.posthogConfig.byo.aiObservability,
+          previous.posthogConfig.byo.aiObservability &&
+          next.posthogConfig.byo.aiObservability &&
+          !byoTargetChanged,
       },
     },
   }
@@ -1590,9 +1651,24 @@ export function applyLoggingSettings(params: {
   }
 
   const requestedTransports = params.transports || {}
+  const mergedLangfuseConfig = requestedTransports.langfuseConfig
+    ? { ...existing.transports.langfuseConfig, ...requestedTransports.langfuseConfig }
+    : { ...existing.transports.langfuseConfig }
+  const resolvedLangfuseEnabled =
+    requestedTransports.langfuse !== undefined &&
+    requestedTransports.langfuseConfig?.enabled === undefined
+      ? requestedTransports.langfuse
+      : requestedTransports.langfuse !== undefined
+        ? Boolean(requestedTransports.langfuse && mergedLangfuseConfig.enabled)
+        : mergedLangfuseConfig.enabled
   const nextTransports: LoggingTransportSettings = {
     ...existing.transports,
     ...requestedTransports,
+    langfuse: resolvedLangfuseEnabled,
+    langfuseConfig: {
+      ...mergedLangfuseConfig,
+      enabled: resolvedLangfuseEnabled,
+    },
     ...(requestedTransports.agentTraceOtlpConfig
       ? {
           agentTraceOtlpConfig: {

@@ -76,6 +76,7 @@ describe("account storage lifecycle registry", () => {
     window.localStorage.setItem("cognia-project-editor-sessions:acct_drop:s", "4")
     window.localStorage.setItem("cognia:plugin:account-storage:acct_drop:p1:k", "5")
     window.localStorage.setItem("cognia-account-acct_keep:plugins", "keep")
+    window.localStorage.setItem("cognia.globalSearch.recentQueries", '["legacy"]')
 
     purgeAccountStorageLifecycles("acct_drop")
 
@@ -85,6 +86,14 @@ describe("account storage lifecycle registry", () => {
     expect(window.localStorage.getItem("cognia-agent-teams:acct_drop:state")).toBeNull()
     expect(window.localStorage.getItem("cognia-project-editor-sessions:acct_drop:s")).toBeNull()
     expect(window.localStorage.getItem("cognia:plugin:account-storage:acct_drop:p1:k")).toBeNull()
+    expect(window.localStorage.getItem("cognia.globalSearch.recentQueries")).toBeNull()
     expect(window.localStorage.getItem("cognia-account-acct_keep:plugins")).toBe("keep")
+  })
+
+  it("invokes clear immediately for stores lazy-loaded after clearAccountStorageLifecycles (review R1-5)", () => {
+    clearAccountStorageLifecycles()
+    const clear = jest.fn()
+    registerAccountStorageLifecycle({ id: "lazy-after-clear", clear })
+    expect(clear).toHaveBeenCalledTimes(1)
   })
 })

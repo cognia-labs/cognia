@@ -22,11 +22,16 @@ export interface AccountStorageLifecycle {
 
 const lifecycles = new Map<string, AccountStorageLifecycle>()
 let activeAccountId: string | null = null
+let lifecycleState: "uninitialized" | "active" | "cleared" = "uninitialized"
 
 export function registerAccountStorageLifecycle(lifecycle: AccountStorageLifecycle): () => void {
   lifecycles.set(lifecycle.id, lifecycle)
-  if (activeAccountId !== null) {
+  if (lifecycleState === "active" && activeAccountId !== null) {
     lifecycle.activate?.(activeAccountId)
+  } else if (lifecycleState === "cleared") {
+    // A store lazy-loaded after sign-out/lock must fail closed immediately
+    // rather than falling back to unscoped legacy keys (audit A07).
+    lifecycle.clear?.()
   }
   return () => {
     if (lifecycles.get(lifecycle.id) === lifecycle) {
@@ -37,6 +42,7 @@ export function registerAccountStorageLifecycle(lifecycle: AccountStorageLifecyc
 
 export function activateAccountStorageLifecycles(localAccountId: string): void {
   activeAccountId = localAccountId
+  lifecycleState = "active"
   for (const lifecycle of lifecycles.values()) {
     lifecycle.activate?.(localAccountId)
   }
@@ -44,11 +50,13 @@ export function activateAccountStorageLifecycles(localAccountId: string): void {
 
 export function activateAccountStorageLifecycle(id: string, localAccountId: string): void {
   activeAccountId = localAccountId
+  lifecycleState = "active"
   lifecycles.get(id)?.activate?.(localAccountId)
 }
 
 export function clearAccountStorageLifecycles(): void {
   activeAccountId = null
+  lifecycleState = "cleared"
   for (const lifecycle of lifecycles.values()) {
     lifecycle.clear?.()
   }
@@ -66,9 +74,13 @@ export function purgeAccountStorageLifecycles(localAccountId: string): void {
     `cognia-project-editor-sessions:${localAccountId}:`,
     `cognia:plugin:account-storage:${encodeURIComponent(localAccountId)}:`,
   ]
+  const legacyExactKeys = new Set([
+    "cognia.globalSearch.recentQueries",
+    "cognia.globalSearch.recentItems",
+  ])
   for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
     const key = window.localStorage.key(index)
-    if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
+    if (key && (prefixes.some((prefix) => key.startsWith(prefix)) || legacyExactKeys.has(key))) {
       window.localStorage.removeItem(key)
     }
   }
@@ -77,5 +89,6 @@ export function purgeAccountStorageLifecycles(localAccountId: string): void {
 /** Test-only — reset active account tracking (preserves or clears registrations). */
 export function __resetAccountStorageRegistryForTesting(clearRegistrations = false): void {
   activeAccountId = null
+  lifecycleState = "uninitialized"
   if (clearRegistrations) lifecycles.clear()
 }

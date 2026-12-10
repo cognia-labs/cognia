@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useSettingsStore } from "@/stores/settings"
 import { followStoredSettings } from "@/stores/settings/follow-stored-settings"
@@ -88,16 +88,23 @@ export function SettingsHydrator(): null {
   )
 
   // AppSettings is the canonical account-scoped policy. Mirror it into the
-  // renderer's synchronous runtime reader so settings sync, companion writes,
-  // and section resets take effect without requiring a page reload.
+  // renderer's synchronous runtime reader only when its serialized value
+  // actually changes — `saveSettings()` allocates a new `behaviorTelemetry`
+  // reference on every unrelated settings write, which would otherwise
+  // resurrect a locally withdrawn opt-out whose Dexie save failed (audit F01/A01/A02).
+  const lastHydratedBehaviorJsonRef = useRef<string | null>(null)
   useEffect(() => {
     if (!behaviorTelemetry) return
+    const serialized = JSON.stringify(behaviorTelemetry)
+    if (lastHydratedBehaviorJsonRef.current === serialized) return
+    lastHydratedBehaviorJsonRef.current = serialized
     configureBehaviorTelemetrySettings(behaviorTelemetry)
     saveBehaviorTelemetrySettings(behaviorTelemetry)
   }, [behaviorTelemetry])
 
   useEffect(
     () => () => {
+      lastHydratedBehaviorJsonRef.current = null
       configureBehaviorTelemetrySettings(null)
     },
     []

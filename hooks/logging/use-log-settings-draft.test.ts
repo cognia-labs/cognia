@@ -538,4 +538,36 @@ describe("useLogSettingsDraft", () => {
     expect(result.current.changedCount).toBeGreaterThan(0)
     expect(result.current.status).toBe("dirty")
   })
+
+  it("does not persist newly enabled outbound transports if expanding saveAppSettings fails (review R1-1)", async () => {
+    const { BEHAVIOR_TELEMETRY_STORAGE_KEY, DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS } =
+      await import("@/lib/telemetry/events/settings")
+    window.localStorage.setItem(
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+        enabled: true,
+        sampleRate: 0,
+      })
+    )
+    saveAppSettings.mockRejectedValueOnce(new Error("account save failed"))
+
+    const { result } = renderHook(() => useLogSettingsDraft())
+    act(() => {
+      result.current.setBehaviorTelemetry((prev) => ({ ...prev, sampleRate: 1 }))
+      result.current.setPostHog("byo", "host", "https://new.posthog.example")
+      result.current.setPostHog("byo", "projectToken", "phc_unsaved")
+      result.current.setPostHog("byo", "productAnalytics", true)
+    })
+
+    await act(async () => {
+      await result.current.save()
+    })
+
+    expect(result.current.saveError).toBe(true)
+    const persistedCalls = applyLoggingSettings.mock.calls.filter(
+      (call) => (call[0] as { persist?: boolean })?.persist === true
+    )
+    expect(persistedCalls).toHaveLength(0)
+  })
 })

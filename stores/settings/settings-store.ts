@@ -1,6 +1,11 @@
 "use client"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 
+import {
+  DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+  getBehaviorTelemetrySettings,
+  saveBehaviorTelemetrySettings,
+} from "@/lib/telemetry/events/settings"
 import { create } from "zustand"
 import { readBootLocalePreference, resolveLocalePreference } from "@/lib/i18n/locale-preference"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
@@ -1115,23 +1120,38 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     resetSettings: async (keys) => {
-      const [{ buildResetPatch }, { globalResetKeys }, { saveBehaviorTelemetrySettings }] =
-        await Promise.all([
-          import("@/lib/settings/profile-transfer"),
-          import("@/lib/settings/section-keys"),
-          import("@/lib/telemetry/events/settings"),
-        ])
+      // Withdraw local behavior telemetry synchronously before any async import
+      // or Dexie write whenever this reset touches telemetry consent (audit F01).
+      const resetsTelemetry =
+        !keys ||
+        keys.length === 0 ||
+        keys.includes("behaviorTelemetry") ||
+        keys.includes("telemetryEnabled")
+      if (resetsTelemetry) {
+        saveBehaviorTelemetrySettings({
+          ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+          destinations: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.destinations },
+          categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories },
+        })
+      }
+
+      const [{ buildResetPatch }, { globalResetKeys }] = await Promise.all([
+        import("@/lib/settings/profile-transfer"),
+        import("@/lib/settings/section-keys"),
+      ])
       // A section's reset takes its keys; "Reset all" resets every preference
       // key and keeps the credentials its confirmation promises to keep.
       const patch =
         keys && keys.length > 0
           ? buildResetPatch(keys)
           : buildResetPatch(globalResetKeys(), { keepCredentialsOf: get().settings })
-      // Withdraw local behavior telemetry immediately before awaiting Dexie
-      // persistence whenever a reset disables it (audit F01 sibling for Reset
-      // All and ChangedSettingsDialog).
-      if (patch.behaviorTelemetry && !patch.behaviorTelemetry.enabled) {
-        saveBehaviorTelemetrySettings(patch.behaviorTelemetry)
+      // Single-key reset of legacy `telemetryEnabled` also keeps canonical
+      // `behaviorTelemetry.enabled` disabled in lock-step.
+      if (patch.telemetryEnabled === false && !patch.behaviorTelemetry) {
+        patch.behaviorTelemetry = {
+          ...getBehaviorTelemetrySettings(),
+          enabled: false,
+        }
       }
       await get().save(patch)
     },

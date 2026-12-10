@@ -1,4 +1,7 @@
-import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
+import {
+  DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+  getBehaviorTelemetrySettings,
+} from "@/lib/telemetry/events/settings"
 import { getDb } from "./schema"
 import type { BehaviorEventRow } from "./behavior-event-types"
 
@@ -20,21 +23,38 @@ function defaultBehaviorEventRetention(): BehaviorEventRetention {
   }
 }
 
+function sanitizeMaxAgeDays(value: number): number {
+  return Number.isFinite(value)
+    ? Math.max(1, value)
+    : DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.retentionDays
+}
+
+function sanitizeMaxEntries(value: number): number {
+  return Number.isFinite(value)
+    ? Math.max(1, Math.floor(value))
+    : DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.maxStoredEvents
+}
+
 async function applyRetentionInTransaction(
   table: ReturnType<typeof getDb>["behaviorEvents"],
   retention: BehaviorEventRetention,
-  now: number
+  now: number,
+  options: { scanPerRowExpiry?: boolean } = {}
 ): Promise<number> {
-  const maxAgeDays = Math.max(1, retention.maxAgeDays)
+  const maxAgeDays = sanitizeMaxAgeDays(retention.maxAgeDays)
   const cutoff = now - maxAgeDays * MS_PER_DAY
   let removed = await table.where("at").below(cutoff).delete()
 
-  // Also honor stricter per-row expiry windows stamped at write time (audit F03).
-  removed += await table
-    .filter((row) => typeof row.expiresAt === "number" && row.expiresAt <= now)
-    .delete()
+  // Scan per-row `expiresAt` on read/export/central-sweep boundaries (not every
+  // hot-path append) so rows stamped with a stricter prior window still expire
+  // without an unindexed full-table scan per event write (audit F03).
+  if (options.scanPerRowExpiry) {
+    removed += await table
+      .filter((row) => typeof row.expiresAt === "number" && row.expiresAt <= now)
+      .delete()
+  }
 
-  const maxEntries = Math.max(1, Math.floor(retention.maxEntries))
+  const maxEntries = sanitizeMaxEntries(retention.maxEntries)
   const overflow = (await table.count()) - maxEntries
   if (overflow > 0) {
     const oldestIds = (await table.orderBy("at").limit(overflow).primaryKeys()) as string[]
@@ -55,7 +75,9 @@ export async function pruneBehaviorEvents(
 ): Promise<number> {
   const effective = retention ?? defaultBehaviorEventRetention()
   const table = getDb().behaviorEvents
-  return table.db.transaction("rw", table, () => applyRetentionInTransaction(table, effective, now))
+  return table.db.transaction("rw", table, () =>
+    applyRetentionInTransaction(table, effective, now, { scanPerRowExpiry: true })
+  )
 }
 
 export async function appendBehaviorEvent(
@@ -65,7 +87,8 @@ export async function appendBehaviorEvent(
   const now = Date.now()
   const at = draft.at ?? now
   const expiresAt =
-    draft.expiresAt ?? (retention ? at + Math.max(1, retention.maxAgeDays) * MS_PER_DAY : undefined)
+    draft.expiresAt ??
+    (retention ? at + sanitizeMaxAgeDays(retention.maxAgeDays) * MS_PER_DAY : undefined)
   const row: BehaviorEventRow = {
     id: draft.id ?? crypto.randomUUID(),
     eventName: draft.eventName,
@@ -78,7 +101,7 @@ export async function appendBehaviorEvent(
   await table.db.transaction("rw", table, async () => {
     await table.add(row)
     if (!retention) return
-    await applyRetentionInTransaction(table, retention, now)
+    await applyRetentionInTransaction(table, retention, now, { scanPerRowExpiry: false })
   })
   return row
 }
