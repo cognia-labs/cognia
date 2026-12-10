@@ -126,6 +126,8 @@ export type SelectionToolbarAction =
 export interface SelectionLiveStagePayload {
   candidateId: string
   action: SelectionToolbarAction
+  /** Overlay-minted action correlation id; echoed back in result/speech receipts. */
+  requestId?: string
 }
 
 export interface SelectionStagePayload {
@@ -158,19 +160,32 @@ export interface SelectionShortcutPayload {
   candidateId: string
 }
 
-/** Outcome of a `remember` handoff, reported back by the main window. */
+export type SelectionRememberOutcome = "added" | "updated" | "unchanged" | "conflict"
+
+/** Outcome of a built-in `holds_toolbar` handoff, reported back by the main window. */
 export interface SelectionResultPayload {
   candidateId: string
+  requestId?: string
+  action?: string
   ok: boolean
-  /** Present when `ok` is false — e.g. `"pii_blocked"`. */
+  /** Structured outcome when `ok` is true for `remember`. */
+  outcome?: SelectionRememberOutcome
+  /** Whether the memory consolidator ran (vs degraded direct insert). */
+  consolidated?: boolean
+  /** Present when `ok` is false — e.g. `"pii_blocked"`, `"disabled"`, `"policy_denied"`. */
   reason?: string
 }
 
+export type SelectionSpeechErrorCode = "disabled" | "piiBlocked" | "noKey" | "failed"
+
 export interface SelectionSpeechPayload {
   candidateId: string
+  requestId?: string
   playing: boolean
   /** 0-1, or undefined when the provider reports no duration. */
   progress?: number
+  /** Present when `playing` is false due to a failure or disabled speech. */
+  errorCode?: SelectionSpeechErrorCode
 }
 
 export interface SelectionActionCatalogPayload {
@@ -428,10 +443,15 @@ export async function startRegionPickerFromToolbar(): Promise<string> {
 
 export async function executeSelectionToolbarAction(
   candidateId: string,
-  action: SelectionToolbarAction
+  action: SelectionToolbarAction,
+  requestId?: string
 ): Promise<void> {
   if (!isTauri()) return
-  await invoke(OVERLAY_COMMANDS.execute, { candidateId, action })
+  await invoke(OVERLAY_COMMANDS.execute, {
+    candidateId,
+    action,
+    ...(requestId ? { requestId } : {}),
+  })
 }
 
 export async function revealSelectionToolbar(candidateId: string): Promise<void> {

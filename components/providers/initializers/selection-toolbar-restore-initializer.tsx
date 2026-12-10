@@ -25,7 +25,10 @@ export function SelectionToolbarRestoreInitializer() {
     ]).then(([savedMode, disabledApps, disabledSites]) => {
       const mode = parseSelectionToolbarMode(savedMode)
       if (mode === "off") return
-      void ensureBootCapability("desktop-tools")
+      // Wait for the selection-toolbar host listeners themselves (not merely
+      // the parent desktop-tools bundle) so the very first startup action
+      // cannot arrive before `selection://stage` is subscribed.
+      void ensureBootCapability("selection-toolbar-host")
         .then(() =>
           startSelectionToolbar({
             mode,

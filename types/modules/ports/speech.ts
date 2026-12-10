@@ -49,7 +49,7 @@ export interface SpeechReadAloud {
    */
   watchSelection(
     candidateId: string,
-    onChange: (update: { playing: boolean; progress?: number }) => void
+    onChange: (update: { playing: boolean; progress?: number; error?: string }) => void
   ): () => void
 }
 

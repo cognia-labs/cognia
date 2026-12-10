@@ -205,6 +205,7 @@ export function SelectionToolbarSettings() {
             {t("title")}
           </Label>
           <p className="text-xs text-muted-foreground">{t("description")}</p>
+          <p className="text-xs text-muted-foreground">{t("rememberScopeHint")}</p>
         </div>
         <Switch
           checked={enabled}

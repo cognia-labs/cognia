@@ -9,7 +9,25 @@
     "captureRegionBusy": "已经有一个框选正在进行",
     "captureRegionPermission": "需要屏幕录制权限，请在 Cognia 中查看",
     "generic": "该操作未能完成",
-    "piiBlocked": "含敏感信息，未存入记忆"
+    "invalidResult": "该动作返回了不可用的结果",
+    "memoryDenied": "受记忆策略限制，未保存此选区",
+    "memoryDisabled": "记忆功能已在设置中关闭",
+    "memoryTemporary": "当前处于临时记忆模式，未保存此选区",
+    "noModel": "请先在设置中配置可用模型后再改写",
+    "noOutput": "未生成可用的改写结果",
+    "permissionDenied": "该划词动作的权限已被拒绝",
+    "piiBlocked": "含敏感信息，未存入记忆",
+    "rewritePiiBlocked": "含敏感信息，未发送至改写模型",
+    "speechDisabled": "朗读功能已在语音设置中关闭",
+    "speechFailed": "未能朗读此段选区",
+    "speechNoKey": "请先在设置中配置语音服务密钥",
+    "speechPiiBlocked": "含敏感信息，未发送至语音服务",
+    "stale": "选区已变化或失效"
+  },
+  "rememberStatus": {
+    "conflict": "已保存并标记冲突待确认",
+    "unchanged": "记忆中已存在，未新增",
+    "updated": "已合并更新既有记忆"
   },
   "explain": "解释",
   "languages": {

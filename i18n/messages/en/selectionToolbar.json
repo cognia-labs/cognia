@@ -9,7 +9,25 @@
     "captureRegionBusy": "A screen selection is already open",
     "captureRegionPermission": "Screen Recording permission is needed — see Cognia",
     "generic": "That action could not be completed",
-    "piiBlocked": "Contains sensitive data — not saved to memory"
+    "invalidResult": "The action returned an unusable result",
+    "memoryDenied": "Memory policy blocked saving this selection",
+    "memoryDisabled": "Long-term memory is turned off in Settings",
+    "memoryTemporary": "Memory is in temporary mode — nothing was saved",
+    "noModel": "Configure a model in Settings before rewriting",
+    "noOutput": "No rewrite result was returned",
+    "permissionDenied": "Permission was denied for this selection action",
+    "piiBlocked": "Contains sensitive data — not saved to memory",
+    "rewritePiiBlocked": "Contains sensitive data — not sent for rewrite",
+    "speechDisabled": "Read aloud is disabled in Speech settings",
+    "speechFailed": "Could not read this selection aloud",
+    "speechNoKey": "Configure a speech provider key in Settings",
+    "speechPiiBlocked": "Contains sensitive data — not sent for speech",
+    "stale": "The selection changed or expired"
+  },
+  "rememberStatus": {
+    "conflict": "Saved with conflict for review",
+    "unchanged": "Already in memory — no change",
+    "updated": "Updated existing memory"
   },
   "explain": "Explain",
   "languages": {

@@ -110,6 +110,8 @@ import {
 
 /** How long a ✓ stays up before the toolbar leaves. */
 const SUCCESS_DWELL_MS = 420
+/** How long a non-trivial outcome message (e.g. merged/deduped memory) stays readable. */
+const STATUS_DWELL_MS = 2_400
 /** How long an error stays up. Longer — it has to be read, not just noticed. */
 const ERROR_DWELL_MS = 6_000
 
@@ -173,6 +175,8 @@ export function SelectionToolbarView() {
   // answer moves when the user grants Screen Recording and comes back.
   const [regionPickerSupported, setRegionPickerSupported] = useState(false)
   const pendingRequestRef = useRef<string | null>(null)
+  const activeBuiltInRef = useRef<{ requestId: string; action: string } | null>(null)
+  const activeSpeechRequestRef = useRef<string | null>(null)
   const candidateIdRef = useRef<string | null>(null)
   const [consent, setConsent] = useState<SelectionConsentPayload | null>(null)
   const [shortcut, setShortcut] = useState<SelectionShortcutPayload | null>(null)
@@ -191,6 +195,7 @@ export function SelectionToolbarView() {
     (preserveOpen = false) => {
       const requestId = pendingRequestRef.current ?? (preserveOpen ? null : openRequest.current)
       pendingRequestRef.current = null
+      activeBuiltInRef.current = null
       if (!preserveOpen) openRequest.current = null
       if (!openRequest.current) clearResponseTimer()
       if (requestId) {
@@ -385,6 +390,7 @@ export function SelectionToolbarView() {
           if (candidateIdRef.current !== current.id) {
             clearDwell()
             cancelPending()
+            activeSpeechRequestRef.current = null
             setConsent(null)
             setPluginActions([])
             setCatalogId(null)
@@ -448,6 +454,7 @@ export function SelectionToolbarView() {
         dismissRevision += 1
         clearDwell()
         cancelPending(true)
+        activeSpeechRequestRef.current = null
         setConsent(null)
         setShortcut(null)
         setCatalogId(null)
@@ -537,6 +544,7 @@ export function SelectionToolbarView() {
     (candidateId: string, action: string) => {
       if (candidateIdRef.current !== candidateId) return
       cancelPending()
+      if (action === "speak") activeSpeechRequestRef.current = null
       setConsent(null)
       clearDwell()
       setPhase({ kind: "error", action, reason: t("errors.generic") })
@@ -627,15 +635,24 @@ export function SelectionToolbarView() {
       setLocaleOpen(false)
       clearDwell()
 
+      const requestId = globalThis.crypto.randomUUID()
+      activeBuiltInRef.current = { requestId, action: id }
+      if (id === "speak") activeSpeechRequestRef.current = requestId
       setPhase({ kind: "pending", action: id })
       responseTimer.current = setTimeout(
         () => failAction(candidate.id, id),
         SELECTION_REQUEST_TIMEOUT_MS
       )
-      void executeSelectionToolbarAction(candidate.id, action)
+      void executeSelectionToolbarAction(candidate.id, action, requestId)
         .then(() => {
-          if (candidateIdRef.current !== candidate.id || !responseTimer.current) return
+          if (
+            candidateIdRef.current !== candidate.id ||
+            activeBuiltInRef.current?.requestId !== requestId ||
+            !responseTimer.current
+          )
+            return
           if (descriptor.mode === "local") {
+            activeBuiltInRef.current = null
             clearResponseTimer()
             setPhase({ kind: "ok", action: id })
             dwellRef.current = setTimeout(() => finish(candidate.id), SUCCESS_DWELL_MS)
@@ -755,17 +772,61 @@ export function SelectionToolbarView() {
     void Promise.all([
       listenSelectionControl<SelectionResultPayload>(SELECTION_RESULT_EVENT, (event) => {
         if (!alive || event.payload.candidateId !== candidate.id) return
+        const active = activeBuiltInRef.current
+        if (!active || event.payload.requestId !== active.requestId) return
+        if (event.payload.action && event.payload.action !== active.action) return
+        activeBuiltInRef.current = null
         clearResponseTimer()
         clearDwell()
         if (event.payload.ok) {
-          setPhase({ kind: "ok", action: "remember" })
-          dwellRef.current = setTimeout(() => finish(candidate.id), SUCCESS_DWELL_MS)
-          return
+          switch (event.payload.outcome) {
+            case "updated":
+              setPhase({
+                kind: "status",
+                action: active.action,
+                message: t("rememberStatus.updated"),
+              })
+              dwellRef.current = setTimeout(() => finish(candidate.id), STATUS_DWELL_MS)
+              return
+            case "unchanged":
+              setPhase({
+                kind: "status",
+                action: active.action,
+                message: t("rememberStatus.unchanged"),
+              })
+              dwellRef.current = setTimeout(() => finish(candidate.id), STATUS_DWELL_MS)
+              return
+            case "conflict":
+              setPhase({
+                kind: "status",
+                action: active.action,
+                message: t("rememberStatus.conflict"),
+              })
+              dwellRef.current = setTimeout(() => finish(candidate.id), STATUS_DWELL_MS)
+              return
+            default:
+              setPhase({ kind: "ok", action: active.action })
+              dwellRef.current = setTimeout(() => finish(candidate.id), SUCCESS_DWELL_MS)
+              return
+          }
         }
         const reason =
-          event.payload.reason === "pii_blocked" ? t("errors.piiBlocked") : t("errors.generic")
-        setPhase({ kind: "error", action: "remember", reason })
-        dwellRef.current = setTimeout(() => finish(candidate.id), ERROR_DWELL_MS)
+          event.payload.reason === "pii_blocked"
+            ? t("errors.piiBlocked")
+            : event.payload.reason === "disabled"
+              ? t("errors.memoryDisabled")
+              : event.payload.reason === "temporary"
+                ? t("errors.memoryTemporary")
+                : event.payload.reason === "policy_denied" ||
+                    event.payload.reason === "scope_denied" ||
+                    event.payload.reason === "unauthorized_namespace"
+                  ? t("errors.memoryDenied")
+                  : t("errors.generic")
+        setPhase({ kind: "error", action: active.action, reason })
+        dwellRef.current = setTimeout(
+          () => (active.action === "remember" ? finish(candidate.id) : setPhase({ kind: "idle" })),
+          ERROR_DWELL_MS
+        )
       }).then(track),
       listenSelectionControl<SelectionActionExecutionPayload & { stored?: boolean }>(
         SELECTION_ACTION_RESULT_EVENT,
@@ -801,7 +862,21 @@ export function SelectionToolbarView() {
           setConsent(null)
           clearDwell()
           if (!payload.ok) {
-            setPhase({ kind: "error", action: payload.actionId, reason: t("errors.generic") })
+            const reason =
+              payload.error === "noModel"
+                ? t("errors.noModel")
+                : payload.error === "piiBlocked"
+                  ? t("errors.rewritePiiBlocked")
+                  : payload.error === "noOutput"
+                    ? t("errors.noOutput")
+                    : payload.error === "permissionDenied"
+                      ? t("errors.permissionDenied")
+                      : payload.error === "invalidResult"
+                        ? t("errors.invalidResult")
+                        : payload.error === "stale"
+                          ? t("errors.stale")
+                          : t("errors.generic")
+            setPhase({ kind: "error", action: payload.actionId, reason })
             dwellRef.current = setTimeout(() => setPhase({ kind: "idle" }), ERROR_DWELL_MS)
             return
           }
@@ -853,12 +928,37 @@ export function SelectionToolbarView() {
       ).then(track),
       listenSelectionControl<SelectionSpeechPayload>(SELECTION_SPEECH_EVENT, (event) => {
         if (!alive || event.payload.candidateId !== candidate.id) return
+        if (
+          !activeSpeechRequestRef.current ||
+          event.payload.requestId !== activeSpeechRequestRef.current
+        )
+          return
         clearResponseTimer()
         if (event.payload.playing) {
+          if (activeBuiltInRef.current?.requestId === event.payload.requestId) {
+            activeBuiltInRef.current = null
+          }
           setPhase({ kind: "speaking", progress: event.payload.progress })
           return
         }
+        activeSpeechRequestRef.current = null
+        if (activeBuiltInRef.current?.requestId === event.payload.requestId) {
+          activeBuiltInRef.current = null
+        }
         clearDwell()
+        if (event.payload.errorCode) {
+          const reason =
+            event.payload.errorCode === "disabled"
+              ? t("errors.speechDisabled")
+              : event.payload.errorCode === "piiBlocked"
+                ? t("errors.speechPiiBlocked")
+                : event.payload.errorCode === "noKey"
+                  ? t("errors.speechNoKey")
+                  : t("errors.speechFailed")
+          setPhase({ kind: "error", action: "speak", reason })
+          dwellRef.current = setTimeout(() => setPhase({ kind: "idle" }), ERROR_DWELL_MS)
+          return
+        }
         finish(candidate.id)
       }).then(track),
       listenSelectionControl<SelectionResultPayload & { requestId: string }>(

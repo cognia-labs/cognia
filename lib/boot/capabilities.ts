@@ -5,6 +5,7 @@ export const BOOT_CAPABILITIES = [
   "integrations",
   "knowledge-agents",
   "desktop-tools",
+  "selection-toolbar-host",
 ] as const
 
 export type BootCapability = (typeof BOOT_CAPABILITIES)[number]
@@ -28,6 +29,7 @@ const CAPABILITY_DEPENDENCIES: Partial<Record<BootCapability, readonly BootCapab
   integrations: ["plugin-runtime"],
   "knowledge-agents": ["plugin-runtime"],
   "desktop-tools": ["plugin-runtime"],
+  "selection-toolbar-host": ["desktop-tools"],
 }
 
 export function resolveBootProfile(

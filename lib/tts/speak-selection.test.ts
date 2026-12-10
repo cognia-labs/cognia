@@ -141,4 +141,22 @@ describe("watchSelectionSpeech", () => {
     emit({ activeSource: "selection", activeSourceId: "c1", isPlaying: true })
     expect(seen).toHaveLength(0)
   })
+
+  it("reports an error message when playback ends in an error state (#18)", () => {
+    const seen: Array<{ playing: boolean; progress?: number; error?: string }> = []
+    watchSelectionSpeech("c1", (update) => seen.push(update))
+    emit({ activeSource: "selection", activeSourceId: "c1", isLoading: true, progress: 0 })
+    emit({
+      activeSource: undefined,
+      activeSourceId: undefined,
+      playbackState: "error",
+      error: "Configure an API key for OpenAI",
+      isLoading: false,
+      isPlaying: false,
+    })
+    expect(seen.at(-1)).toEqual({
+      playing: false,
+      error: "Configure an API key for OpenAI",
+    })
+  })
 })

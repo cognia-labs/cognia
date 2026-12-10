@@ -100,7 +100,8 @@ jest.mock("@/lib/memory/api/store-memory", () => ({
 
 const speakSelectionMock = jest.fn()
 const stopSelectionSpeechMock = jest.fn()
-let speechSubscriber: ((update: { playing: boolean; progress?: number }) => void) | null = null
+let speechSubscriber:
+  ((update: { playing: boolean; progress?: number; error?: string }) => void) | null = null
 const unwatchMock = jest.fn()
 // The `speech` port: `null` where no module provides it.
 let speechProvided = true
@@ -113,7 +114,7 @@ jest.mock("@/lib/modules/ports", () => ({
             stopSelection: (...args: unknown[]) => stopSelectionSpeechMock(...args),
             watchSelection: (
               _candidateId: string,
-              onChange: (update: { playing: boolean; progress?: number }) => void
+              onChange: (update: { playing: boolean; progress?: number; error?: string }) => void
             ) => {
               speechSubscriber = onChange
               return unwatchMock
@@ -134,6 +135,18 @@ jest.mock("next-intl", () => ({
     vars?.language ? `${key}:${vars.language}` : key,
 }))
 
+const markBootCapabilityReadyMock = jest.fn()
+jest.mock("@/lib/boot/capabilities", () => ({
+  markBootCapabilityReady: (...args: unknown[]) => markBootCapabilityReadyMock(...args),
+}))
+
+const resolveComposerDestinationMock = jest.fn()
+const composerDestinationSessionMock = jest.fn()
+jest.mock("@/lib/chat/composer-destinations", () => ({
+  resolveComposerDestination: () => resolveComposerDestinationMock(),
+  composerDestinationSession: (...args: unknown[]) => composerDestinationSessionMock(...args),
+}))
+
 const startNewSessionMock = jest.fn()
 jest.mock("@/lib/chat/start-session", () => ({
   startNewSession: () => startNewSessionMock(),
@@ -141,6 +154,8 @@ jest.mock("@/lib/chat/start-session", () => ({
 
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+import { useSessionStore } from "@/stores/chat/session-store"
+import { useUIStore } from "@/stores/ui"
 
 const candidate = {
   id: "candidate-1",
@@ -155,10 +170,16 @@ const candidate = {
 }
 
 const stage = () => handlers.get("selection://stage")
-function deliverStage() {
+function deliverStage(requestId?: string) {
   const payload = stagePayloadMock()
   getCurrentCandidateMock.mockResolvedValue(payload.candidate)
-  stage()?.({ payload: { candidateId: payload.candidate.id, action: payload.action } })
+  stage()?.({
+    payload: {
+      candidateId: payload.candidate.id,
+      action: payload.action,
+      ...(requestId ? { requestId } : {}),
+    },
+  })
 }
 
 beforeEach(() => {
@@ -168,14 +189,23 @@ beforeEach(() => {
   jest.clearAllMocks()
   takePendingStageMock.mockResolvedValue(null)
   getCurrentCandidateMock.mockResolvedValue(null)
+  resolveComposerDestinationMock.mockReturnValue(undefined)
+  composerDestinationSessionMock.mockReturnValue(null)
   listQuickActionsMock.mockReturnValue([])
   getQuickActionMock.mockReturnValue(undefined)
   executePluginSelectionQuickActionMock.mockResolvedValue(undefined)
-  storeExternalMemoryMock.mockResolvedValue({ ok: true, stored: true, consolidated: false })
+  storeExternalMemoryMock.mockResolvedValue({
+    ok: true,
+    stored: true,
+    consolidated: false,
+    applied: ["ADD"],
+  })
   speakSelectionMock.mockResolvedValue(undefined)
   speechProvided = true
   useChatStore.getState().clear()
-  useComposerIntentStore.setState({ pendingBySession: {} })
+  useComposerIntentStore.setState({ pendingBySession: {}, queuedBySession: {} })
+  useSessionStore.setState({ sessions: [] })
+  useUIStore.setState({ selectedGuild: { kind: "dm" } })
 })
 
 it("publishes eligible plugin descriptors and executes them only in the main window", async () => {
@@ -300,6 +330,7 @@ it("stages an external context and explain intent in the active session", async 
   expect(useComposerIntentStore.getState().pendingBySession["session-1"]).toEqual({
     candidateId: "candidate-1",
     prompt: "prompts.explain",
+    mode: "append",
   })
   expect(pushMock).toHaveBeenCalledWith("/")
   expect(showMainWindowMock).toHaveBeenCalled()
@@ -371,6 +402,7 @@ it("sharpens detected-language and measurement prompts", async () => {
   expect(useComposerIntentStore.getState().pendingBySession["session-1"]?.prompt).toBe(
     "prompts.translateDetected:languages.en"
   )
+  useComposerIntentStore.getState().consume("session-1", "foreign")
 
   stagePayloadMock.mockReturnValueOnce({
     candidate: { ...candidate, id: "measurement", text: "12.5 km" },
@@ -403,27 +435,69 @@ it("deduplicates a candidate and leaves ask without a stock prompt", async () =>
 })
 
 describe("remember", () => {
-  it("writes the memory and reports success back to the toolbar", async () => {
+  it("writes the memory with database scope and deterministic operationId, and reports outcome", async () => {
     render(<SelectionToolbarInitializer />)
     await waitFor(() => expect(stage()).toBeDefined())
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-rem-1")
     })
 
     expect(storeExternalMemoryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ text: "selected text", tags: ["selection", "TextEdit"] }),
-      { channel: "selection" }
+      expect.objectContaining({
+        text: "selected text",
+        tags: ["selection", "TextEdit"],
+        operationId: "selection-remember:candidate-1",
+      }),
+      { channel: "selection" },
+      undefined,
+      expect.objectContaining({
+        databaseScope: expect.objectContaining({ assertActive: expect.any(Function) }),
+      })
     )
     expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://result", {
       candidateId: "candidate-1",
+      requestId: "req-rem-1",
+      action: "remember",
       ok: true,
+      outcome: "added",
+      consolidated: false,
       reason: undefined,
     })
     // Remembering must never yank the app forward or touch the composer.
     expect(pushMock).not.toHaveBeenCalled()
     expect(useChatStore.getState().contextSelections).toHaveLength(0)
+  })
+
+  it("reports updated, unchanged, and conflict consolidation outcomes distinctly (#06, #16)", async () => {
+    render(<SelectionToolbarInitializer />)
+    await waitFor(() => expect(stage()).toBeDefined())
+
+    for (const [storeOutcome, expected] of [
+      [{ ok: true, stored: true, consolidated: true, applied: ["UPDATE"] }, "updated"],
+      [{ ok: true, stored: false, consolidated: true, applied: ["NOOP"] }, "unchanged"],
+      [{ ok: true, stored: true, consolidated: true, applied: ["CONFLICT"] }, "conflict"],
+    ] as const) {
+      emitToMock.mockClear()
+      storeExternalMemoryMock.mockResolvedValueOnce(storeOutcome)
+      stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
+      await act(async () => {
+        deliverStage(`req-${expected}`)
+      })
+      expect(emitToMock).toHaveBeenCalledWith(
+        "selection-toolbar",
+        "selection://result",
+        expect.objectContaining({
+          candidateId: "candidate-1",
+          requestId: `req-${expected}`,
+          action: "remember",
+          ok: true,
+          outcome: expected,
+          consolidated: true,
+        })
+      )
+    }
   })
 
   it("forwards a PII refusal, which the gate returns rather than throws", async () => {
@@ -433,11 +507,13 @@ describe("remember", () => {
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-pii")
     })
 
     expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://result", {
       candidateId: "candidate-1",
+      requestId: "req-pii",
+      action: "remember",
       ok: false,
       reason: "pii_blocked",
     })
@@ -450,11 +526,13 @@ describe("remember", () => {
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-err")
     })
 
     expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://result", {
       candidateId: "candidate-1",
+      requestId: "req-err",
+      action: "remember",
       ok: false,
       reason: undefined,
     })
@@ -462,7 +540,7 @@ describe("remember", () => {
 })
 
 describe("speak", () => {
-  it("plays here and streams playback state to the toolbar", async () => {
+  it("plays here and streams playback state with requestId to the toolbar", async () => {
     speakSelectionMock.mockImplementationOnce(async () => {
       speechSubscriber?.({ playing: true })
     })
@@ -471,7 +549,7 @@ describe("speak", () => {
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-speak-1")
     })
 
     expect(speakSelectionMock).toHaveBeenCalledWith({
@@ -486,6 +564,7 @@ describe("speak", () => {
     })
     expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://speech", {
       candidateId: "candidate-1",
+      requestId: "req-speak-1",
       playing: true,
       progress: 0.5,
     })
@@ -500,7 +579,7 @@ describe("speak", () => {
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-speak-end")
     })
     await act(async () => {
       speechSubscriber?.({ playing: false })
@@ -508,38 +587,65 @@ describe("speak", () => {
     expect(unwatchMock).toHaveBeenCalled()
   })
 
-  it("reports completion when synthesis fails, instead of leaving a spinner up forever", async () => {
+  it("reports a speech error code when synthesis fails instead of normal completion (#18)", async () => {
     speakSelectionMock.mockRejectedValueOnce(new Error("no provider key"))
     render(<SelectionToolbarInitializer />)
     await waitFor(() => expect(stage()).toBeDefined())
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-speak-fail")
     })
 
     await waitFor(() =>
       expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://speech", {
         candidateId: "candidate-1",
+        requestId: "req-speak-fail",
         playing: false,
+        errorCode: "noKey",
       })
     )
   })
 
-  it("tells the toolbar nothing plays where no module provides the speech port", async () => {
+  it("propagates playback watcher synthesis errors with an errorCode (#18)", async () => {
+    speakSelectionMock.mockImplementationOnce(async () => {
+      speechSubscriber?.({ playing: true })
+      speechSubscriber?.({ playing: false, error: "Blocked sensitive PII content" })
+    })
+    render(<SelectionToolbarInitializer />)
+    await waitFor(() => expect(stage()).toBeDefined())
+
+    stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
+    await act(async () => {
+      deliverStage("req-speak-pii")
+    })
+
+    await waitFor(() =>
+      expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://speech", {
+        candidateId: "candidate-1",
+        requestId: "req-speak-pii",
+        playing: false,
+        errorCode: "piiBlocked",
+      })
+    )
+  })
+
+  it("reports disabled speech when no module provides the speech port (#18)", async () => {
     speechProvided = false
     render(<SelectionToolbarInitializer />)
     await waitFor(() => expect(stage()).toBeDefined())
 
     stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
     await act(async () => {
-      deliverStage()
+      deliverStage("req-speak-none")
     })
 
     await waitFor(() =>
       expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://speech", {
         candidateId: "candidate-1",
+        requestId: "req-speak-none",
         playing: false,
+        errorCode: "disabled",
       })
     )
     expect(speakSelectionMock).not.toHaveBeenCalled()
@@ -585,14 +691,16 @@ it("disposes listeners that resolve after unmount, and drains no stage", async (
   expect(takePendingStageMock).not.toHaveBeenCalled()
 })
 
-it("settles Speak when disabled synthesis returns without playback", async () => {
+it("settles Speak with disabled errorCode when disabled synthesis returns without playback (#18)", async () => {
   render(<SelectionToolbarInitializer />)
   await waitFor(() => expect(stage()).toBeDefined())
   stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "speak" } })
-  await act(async () => deliverStage())
+  await act(async () => deliverStage("req-disabled"))
   expect(emitToMock).toHaveBeenCalledWith("selection-toolbar", "selection://speech", {
     candidateId: candidate.id,
+    requestId: "req-disabled",
     playing: false,
+    errorCode: "disabled",
   })
 })
 
@@ -666,4 +774,145 @@ it("aborts a running Rewrite and drops its late completion", async () => {
   })
   expect(options.signal.aborted).toBe(true)
   expect(selectionActionResultMock).not.toHaveBeenCalled()
+})
+
+it("marks selection-toolbar-host ready only after listeners attach (#14)", async () => {
+  const { listen } = jest.requireMock("@tauri-apps/api/event") as { listen: jest.Mock }
+  const original = listen.getMockImplementation()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  listen.mockImplementation(async (event: string, handler: (e: { payload: unknown }) => void) => {
+    handlers.set(event, handler)
+    await gate
+    return jest.fn()
+  })
+  try {
+    render(<SelectionToolbarInitializer />)
+    await Promise.resolve()
+    expect(markBootCapabilityReadyMock).not.toHaveBeenCalled()
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(markBootCapabilityReadyMock).toHaveBeenCalledWith("selection-toolbar-host")
+    )
+  } finally {
+    if (original) listen.mockImplementation(original)
+    else {
+      listen.mockImplementation(
+        async (event: string, handler: (e: { payload: unknown }) => void) => {
+          handlers.set(event, handler)
+          return jest.fn()
+        }
+      )
+    }
+  }
+})
+
+it("prefers the focused composer destination, exits Canvas guild, and avoids read-only sessions (#09)", async () => {
+  useChatStore.getState().setActiveSession("session-global")
+  useUIStore.setState({ selectedGuild: { kind: "canvas" } })
+  resolveComposerDestinationMock.mockReturnValue({ textarea: () => null })
+  composerDestinationSessionMock.mockReturnValue("session-composer")
+
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() => expect(stage()).toBeDefined())
+
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "explain" } })
+  await act(async () => deliverStage("req-dest"))
+
+  expect(useChatStore.getState().activeSessionId).toBe("session-composer")
+  expect(useUIStore.getState().selectedGuild).toEqual({ kind: "dm" })
+  expect(useComposerIntentStore.getState().pendingBySession["session-composer"]?.prompt).toBe(
+    "prompts.explain"
+  )
+  expect(pushMock).toHaveBeenCalledWith("/")
+
+  // A read-only subagent active session falls back to a fresh writable session.
+  resolveComposerDestinationMock.mockReturnValue(undefined)
+  useChatStore.getState().setActiveSession("subagent-1")
+  useSessionStore.setState({
+    sessions: [{ id: "subagent-1", kind: "subagent" } as never],
+  })
+  startNewSessionMock.mockResolvedValueOnce({ id: "fresh-writable" })
+  stagePayloadMock.mockReturnValueOnce({
+    candidate: { ...candidate, id: "candidate-ro" },
+    action: { kind: "explain" },
+  })
+  await act(async () => deliverStage("req-ro"))
+
+  expect(startNewSessionMock).toHaveBeenCalledTimes(1)
+  expect(useComposerIntentStore.getState().pendingBySession["fresh-writable"]?.prompt).toBe(
+    "prompts.explain"
+  )
+})
+
+it("preserves both chips and both prompts for sequential selections before hydration (#10)", async () => {
+  useChatStore.getState().setActiveSession("session-1")
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() => expect(stage()).toBeDefined())
+
+  stagePayloadMock.mockReturnValueOnce({
+    candidate: { ...candidate, id: "c-explain", text: "first excerpt" },
+    action: { kind: "explain" },
+  })
+  await act(async () => deliverStage("req-1"))
+
+  stagePayloadMock.mockReturnValueOnce({
+    candidate: { ...candidate, id: "c-translate", text: "second excerpt" },
+    action: { kind: "translate", targetLocale: "ja" },
+  })
+  await act(async () => deliverStage("req-2"))
+
+  expect(useChatStore.getState().contextSelections).toHaveLength(2)
+  expect(useComposerIntentStore.getState().pendingBySession["session-1"]?.prompt).toBe(
+    "prompts.explain\n\nprompts.translate:languages.ja"
+  )
+})
+
+it("aborts staging text and generated results if the candidate is dismissed during window reveal (#11)", async () => {
+  useChatStore.getState().setActiveSession("session-1")
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() => expect(stage()).toBeDefined())
+
+  // Dismiss candidate during showMainWindow for text handoff.
+  showMainWindowMock.mockImplementationOnce(async () => {
+    getCurrentCandidateMock.mockResolvedValue(null)
+    return true
+  })
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "explain" } })
+  await act(async () => deliverStage("req-dismissed-text"))
+
+  expect(useChatStore.getState().contextSelections).toHaveLength(0)
+  expect(useComposerIntentStore.getState().pendingBySession["session-1"]).toBeUndefined()
+  expect(finishMock).not.toHaveBeenCalled()
+
+  // Same for Open in Cognia generated result handoff.
+  getCurrentCandidateMock.mockResolvedValue(candidate)
+  selectionActionResultMock.mockResolvedValueOnce({
+    result: { kind: "text", text: "Rewritten output" },
+  })
+  showMainWindowMock.mockImplementationOnce(async () => {
+    getCurrentCandidateMock.mockResolvedValue(null)
+    return true
+  })
+  await act(async () => {
+    handlers.get("selection://open-result")?.({
+      payload: {
+        requestId: "open-dismissed",
+        candidateId: candidate.id,
+        resultRequestId: "gen-1",
+        variantIndex: 0,
+      },
+    })
+  })
+  expect(useChatStore.getState().contextSelections).toHaveLength(0)
+  expect(emitToMock).toHaveBeenCalledWith(
+    "selection-toolbar",
+    "selection://open-result-ack",
+    expect.objectContaining({ requestId: "open-dismissed", ok: false })
+  )
 })

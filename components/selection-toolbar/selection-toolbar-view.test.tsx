@@ -327,7 +327,7 @@ describe("SelectionToolbarView", () => {
       fireEvent.click(within(capsule()).getByRole("button", { name: "copy" }))
       await act(async () => {})
 
-      expect(executeMock).toHaveBeenCalledWith("candidate-1", { kind: "copy" })
+      expect(executeMock).toHaveBeenCalledWith("candidate-1", { kind: "copy" }, expect.any(String))
       expect(finishMock).not.toHaveBeenCalled()
       await act(async () => {
         jest.advanceTimersByTime(420)
@@ -343,7 +343,7 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "ask" }))
     await act(async () => {})
-    expect(executeMock).toHaveBeenCalledWith("candidate-1", { kind: "ask" })
+    expect(executeMock).toHaveBeenCalledWith("candidate-1", { kind: "ask" }, expect.any(String))
     expect(finishMock).not.toHaveBeenCalled()
   })
 
@@ -352,9 +352,16 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
     await act(async () => {})
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
     expect(finishMock).not.toHaveBeenCalled()
 
-    await emit("selection://result", { candidateId: "candidate-1", ok: true })
+    await emit("selection://result", {
+      candidateId: "candidate-1",
+      requestId,
+      action: "remember",
+      ok: true,
+      outcome: "added",
+    })
     expect(finishMock).not.toHaveBeenCalled() // the ✓ still has to be seen
   })
 
@@ -363,8 +370,11 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
     await act(async () => {})
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
     await emit("selection://result", {
       candidateId: "candidate-1",
+      requestId,
+      action: "remember",
       ok: false,
       reason: "pii_blocked",
     })
@@ -376,7 +386,13 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
     await act(async () => {})
-    await emit("selection://result", { candidateId: "other", ok: false, reason: "pii_blocked" })
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
+    await emit("selection://result", {
+      candidateId: "other",
+      requestId,
+      ok: false,
+      reason: "pii_blocked",
+    })
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
@@ -385,15 +401,21 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "speak" }))
     await act(async () => {})
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
 
     await emit("selection://speech", {
       candidateId: "candidate-1",
+      requestId,
       playing: true,
       progress: 0.3,
     })
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30")
 
-    await emit("selection://speech", { candidateId: "candidate-1", playing: false })
+    await emit("selection://speech", {
+      candidateId: "candidate-1",
+      requestId,
+      playing: false,
+    })
     expect(finishMock).toHaveBeenCalledWith("candidate-1")
   })
 
@@ -402,7 +424,12 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "speak" }))
     await act(async () => {})
-    await emit("selection://speech", { candidateId: "candidate-1", playing: true })
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
+    await emit("selection://speech", {
+      candidateId: "candidate-1",
+      requestId,
+      playing: true,
+    })
 
     fireEvent.click(within(capsule()).getByRole("button", { name: "stopSpeaking" }))
     expect(emitToMock).toHaveBeenCalledWith("main", "selection://speech-stop", {
@@ -417,7 +444,11 @@ describe("SelectionToolbarView", () => {
       shortcutId: "selection.remember",
       candidateId: "candidate-1",
     })
-    expect(executeMock).toHaveBeenCalledWith("candidate-1", { kind: "remember" })
+    expect(executeMock).toHaveBeenCalledWith(
+      "candidate-1",
+      { kind: "remember" },
+      expect.any(String)
+    )
   })
 
   it("ignores a chord aimed at a candidate that has already gone", async () => {
@@ -444,10 +475,14 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
 
     expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.translateLocale", "ja")
-    expect(executeMock).toHaveBeenCalledWith("candidate-1", {
-      kind: "translate",
-      targetLocale: "ja",
-    })
+    expect(executeMock).toHaveBeenCalledWith(
+      "candidate-1",
+      {
+        kind: "translate",
+        targetLocale: "ja",
+      },
+      expect.any(String)
+    )
   })
 
   it("restores the persisted translation target", async () => {
@@ -456,10 +491,14 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "translate" }))
     await act(async () => {})
-    expect(executeMock).toHaveBeenCalledWith("candidate-1", {
-      kind: "translate",
-      targetLocale: "de",
-    })
+    expect(executeMock).toHaveBeenCalledWith(
+      "candidate-1",
+      {
+        kind: "translate",
+        targetLocale: "de",
+      },
+      expect.any(String)
+    )
   })
 
   it("swaps to a fresh candidate and resets any in-flight state", async () => {
@@ -467,8 +506,11 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
     await act(async () => {})
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
     await emit("selection://result", {
       candidateId: "candidate-1",
+      requestId,
+      action: "remember",
       ok: false,
       reason: "pii_blocked",
     })
@@ -658,7 +700,9 @@ it("reuses the capsule layout when an equal-sized selection replaces the candida
 it("runs a cold shortcut after authoritative candidate hydration", async () => {
   currentMock.mockResolvedValueOnce({ ...candidate, activationShortcut: "selection.copy" })
   render(<SelectionToolbarView />)
-  await waitFor(() => expect(executeMock).toHaveBeenCalledWith(candidate.id, { kind: "copy" }))
+  await waitFor(() =>
+    expect(executeMock).toHaveBeenCalledWith(candidate.id, { kind: "copy" }, expect.any(String))
+  )
   expect(executeMock).toHaveBeenCalledTimes(1)
 })
 
@@ -700,5 +744,127 @@ it("reloads translation preferences before enabling a new candidate", async () =
   await emit("selection://candidate", next)
   await waitFor(() => expect(revealMock).toHaveBeenCalledWith(next.id))
   await emit("selection://shortcut", { candidateId: next.id, shortcutId: "selection.translate" })
-  expect(executeMock).toHaveBeenCalledWith(next.id, { kind: "translate", targetLocale: "ja" })
+  expect(executeMock).toHaveBeenCalledWith(
+    next.id,
+    { kind: "translate", targetLocale: "ja" },
+    expect.any(String)
+  )
+})
+
+it("ignores a late Remember receipt after timeout so it cannot settle a newer Explain (#12)", async () => {
+  jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+  try {
+    render(<SelectionToolbarView />)
+    await act(async () => {})
+    fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
+    await act(async () => {})
+    const rememberReq = executeMock.mock.calls.at(-1)?.[2] as string
+
+    // Remember times out, then error dwell finishes back to idle.
+    await act(async () => {
+      jest.advanceTimersByTime(60_000)
+    })
+    await act(async () => {
+      jest.advanceTimersByTime(6_000)
+    })
+
+    // User triggers Explain on the same candidate.
+    fireEvent.click(within(capsule()).getByRole("button", { name: "explain" }))
+    await act(async () => {})
+
+    // Late Remember result arrives for the same candidateId but old requestId.
+    await emit("selection://result", {
+      candidateId: "candidate-1",
+      requestId: rememberReq,
+      action: "remember",
+      ok: true,
+      outcome: "added",
+    })
+    await act(async () => {
+      jest.advanceTimersByTime(1_000)
+    })
+    expect(finishMock).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("displays distinct Remember consolidation statuses for updated, unchanged, and conflict (#06, #16)", async () => {
+  for (const [outcome, key] of [
+    ["updated", "rememberStatus.updated"],
+    ["unchanged", "rememberStatus.unchanged"],
+    ["conflict", "rememberStatus.conflict"],
+  ] as const) {
+    const { unmount } = render(<SelectionToolbarView />)
+    await act(async () => {})
+    fireEvent.click(within(capsule()).getByRole("button", { name: "remember" }))
+    await act(async () => {})
+    const requestId = executeMock.mock.calls.at(-1)?.[2] as string
+    await emit("selection://result", {
+      candidateId: "candidate-1",
+      requestId,
+      action: "remember",
+      ok: true,
+      outcome,
+      consolidated: true,
+    })
+    expect(screen.getByRole("status")).toHaveTextContent(key)
+    unmount()
+  }
+})
+
+it("surfaces specific Rewrite failure reasons instead of a generic error (#17)", async () => {
+  for (const [code, expectedKey] of [
+    ["noModel", "errors.noModel"],
+    ["piiBlocked", "errors.rewritePiiBlocked"],
+    ["noOutput", "errors.noOutput"],
+  ] as const) {
+    emitToMock.mockClear()
+    const { unmount } = render(<SelectionToolbarView />)
+    await screen.findByRole("button", { name: "copy" })
+    await emit("selection://action-catalog", {
+      candidateId: "candidate-1",
+      actions: [
+        {
+          id: "cognia:rewrite",
+          title: "Rewrite",
+          source: "cognia",
+          input: "text",
+          output: "replace",
+          children: [{ id: "cognia:rewrite:improve", title: "Improve" }],
+        },
+      ],
+    })
+    fireEvent.click(screen.getByRole("button", { name: "more" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rewrite/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Improve/ }))
+    const requestCall = emitToMock.mock.calls.find(
+      (call) => call[1] === "selection://action-request"
+    )
+    const request = requestCall?.[2] as {
+      requestId: string
+      candidateId: string
+      actionId: string
+    }
+    await emit("selection://action-result", { ...request, ok: false, error: code })
+    expect(screen.getByRole("alert")).toHaveTextContent(expectedKey)
+    unmount()
+  }
+})
+
+it("shows an error alert instead of silently dismissing when Speak fails or is disabled (#18)", async () => {
+  render(<SelectionToolbarView />)
+  await act(async () => {})
+  fireEvent.click(within(capsule()).getByRole("button", { name: "speak" }))
+  await act(async () => {})
+  const requestId = executeMock.mock.calls.at(-1)?.[2] as string
+
+  await emit("selection://speech", {
+    candidateId: "candidate-1",
+    requestId,
+    playing: false,
+    errorCode: "disabled",
+  })
+  expect(screen.getByRole("alert")).toHaveTextContent("errors.speechDisabled")
+  expect(finishMock).not.toHaveBeenCalled()
 })

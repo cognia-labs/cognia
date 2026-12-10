@@ -116,6 +116,25 @@ describe("boot capability coordination", () => {
     await expect(ensureBootCapability("desktop-tools")).resolves.toBeUndefined()
   })
 
+  it("holds selection-toolbar-host until both desktop-tools and its own listeners are ready (#14)", async () => {
+    const waiter = ensureBootCapability("selection-toolbar-host")
+    let resolved = false
+    void waiter.then(() => {
+      resolved = true
+    })
+    markBootCapabilityReady("plugin-runtime")
+    markBootCapabilityReady("desktop-tools")
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+    expect(isBootCapabilityReady("selection-toolbar-host")).toBe(false)
+
+    markBootCapabilityReady("selection-toolbar-host")
+    await waiter
+    expect(resolved).toBe(true)
+    expect(isBootCapabilityReady("selection-toolbar-host")).toBe(true)
+  })
+
   it("rejects a failed load and allows the next request to retry", async () => {
     const first = ensureBootCapability("integrations")
     markBootCapabilityReady("plugin-runtime")

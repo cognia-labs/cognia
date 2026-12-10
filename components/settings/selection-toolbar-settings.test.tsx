@@ -317,3 +317,8 @@ it("keeps the toggle off and reports a permission failure", async () => {
   expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "off")
   expect(screen.getByRole("switch", { name: "toggle" })).not.toBeChecked()
 })
+
+it("discloses Remember consolidation behavior in Settings (#06)", async () => {
+  render(<SelectionToolbarSettings />)
+  expect(await screen.findByText("rememberScopeHint")).toBeInTheDocument()
+})

@@ -40,6 +40,7 @@
   "schedulerBackgroundHint": "定时任务（聊天、智能体、脚本）仅在 Cognia 运行时执行。开启“登录时启动”并将关闭按钮设为“最小化到托盘”，即可让它们在后台持续触发。",
   "selectionToolbar": {
     "description": "在受支持的 macOS 和 Windows 应用中划词后显示紧凑工具栏。",
+    "rememberScopeHint": "当已配置实用模型时，「记忆」可能会将选区与相似旧记忆比对，按你的记忆策略去重或更新既有记录，并在浮窗中提示已新增、已更新或未变更。",
     "disabledApps": "禁用的应用",
     "disabledAppsHint": "每行输入一个应用名称。候选文本和窗口标题仅保存在内存中。",
     "disabledAppsPlaceholder": "1Password\nAuthy",

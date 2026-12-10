@@ -63,7 +63,7 @@ export function stopSelectionSpeech(candidateId: string): void {
  */
 export function watchSelectionSpeech(
   candidateId: string,
-  onChange: (update: { playing: boolean; progress?: number }) => void
+  onChange: (update: { playing: boolean; progress?: number; error?: string }) => void
 ): () => void {
   let sawPlaying = false
   let settled = false
@@ -77,10 +77,15 @@ export function watchSelectionSpeech(
     }
     // The orchestrator clears `activeSourceId` on stop/end/error, so "was ours,
     // now isn't" is the completion signal — whether playback finished, the user
-    // hit stop, or another surface took the player over.
+    // hit stop, another surface took the player over, or synthesis failed.
     if (sawPlaying) {
       settled = true
-      onChange({ playing: false })
+      onChange({
+        playing: false,
+        ...(state.playbackState === "error"
+          ? { error: state.error ?? "Failed to generate speech" }
+          : {}),
+      })
     }
   })
   return unsubscribe

@@ -45,7 +45,7 @@ it("restores an enabled toolbar with its disabled app list", async () => {
       disabledSites: ["accounts.example.com"],
     })
   )
-  expect(ensureBootCapabilityMock).toHaveBeenCalledWith("desktop-tools")
+  expect(ensureBootCapabilityMock).toHaveBeenCalledWith("selection-toolbar-host")
 })
 
 it("restores manual mode", async () => {

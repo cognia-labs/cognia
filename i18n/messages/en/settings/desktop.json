@@ -40,6 +40,7 @@
   "schedulerBackgroundHint": "Scheduled tasks (chat, agent, scripts) only run while Cognia is running. Enable launch-at-login and set the close button to “Minimize to tray” so they keep firing in the background.",
   "selectionToolbar": {
     "description": "Show a compact toolbar after selecting text in supported macOS and Windows apps.",
+    "rememberScopeHint": "When a utility model is configured, Remember may compare your selection with similar memories to deduplicate or update existing records according to your memory policy, and reports whether a memory was added, updated, or unchanged.",
     "disabledApps": "Disabled applications",
     "disabledAppsHint": "Enter one application name per line. Candidate text and window titles stay in memory only.",
     "disabledAppsPlaceholder": "1Password\nAuthy",

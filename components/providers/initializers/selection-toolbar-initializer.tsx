@@ -19,7 +19,15 @@ import { listen } from "@tauri-apps/api/event"
 import { useRouter } from "next/navigation"
 import { useLocale, useTranslations } from "next-intl"
 
+import { markBootCapabilityReady } from "@/lib/boot/capabilities"
+import {
+  composerDestinationSession,
+  resolveComposerDestination,
+} from "@/lib/chat/composer-destinations"
+import { guildFromSession } from "@/lib/chat/session-guild"
 import { startNewSession } from "@/lib/chat/start-session"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { getSession } from "@/lib/db/sessions"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { storeExternalMemory } from "@/lib/memory/api/store-memory"
 import { loadPort } from "@/lib/modules/ports"
@@ -50,9 +58,14 @@ import {
   type SelectionOpenResultPayload,
   type ExternalSelectionCandidate,
   type SelectionLiveStagePayload,
+  type SelectionRememberOutcome,
+  type SelectionResultPayload,
+  type SelectionSpeechErrorCode,
 } from "@/lib/tauri/selection-toolbar"
 import { selectComposerContextSelections, useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+import { useSessionStore } from "@/stores/chat/session-store"
+import { useUIStore } from "@/stores/ui"
 import type { ExternalSelectionRef } from "@/types/artifact/artifact"
 import { classifySelection } from "@/lib/selection/classify-selection"
 import { selectionIsSecure } from "@/components/selection-toolbar/selection-toolbar-actions"
@@ -184,23 +197,123 @@ function promptForAction(
   }
 }
 
-async function reportResult(candidateId: string, ok: boolean, reason?: string): Promise<void> {
-  await sendSelectionControl(SELECTION_RESULT_EVENT, { candidateId, ok, reason })
+async function reportResult(payload: SelectionResultPayload): Promise<void> {
+  await sendSelectionControl(SELECTION_RESULT_EVENT, payload)
 }
 
-async function rememberSelection(candidate: ExternalSelectionCandidate): Promise<void> {
+function classifyRememberOutcome(result: {
+  stored?: boolean
+  applied?: readonly string[]
+}): SelectionRememberOutcome {
+  if (result.stored === false) return "unchanged"
+  const applied = result.applied ?? []
+  if (applied.includes("CONFLICT")) return "conflict"
+  if (applied.includes("UPDATE") || applied.includes("DELETE")) return "updated"
+  return "added"
+}
+
+function classifySpeechError(error: unknown): SelectionSpeechErrorCode {
+  const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase()
+  if (message.includes("pii") || message.includes("sensitive")) return "piiBlocked"
+  if (message.includes("api key") || message.includes("provider key")) return "noKey"
+  return "failed"
+}
+
+interface WritableSelectionDestination {
+  sessionId: string
+  session?: { kind?: string; teamId?: string | null } | null
+}
+
+async function lookupSessionRecord(sessionId: string) {
+  const cached = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
+  if (cached) return cached
+  return getSession(sessionId).catch(() => undefined)
+}
+
+function isSessionReadOnly(
+  session: { kind?: string; handoffLock?: unknown } | null | undefined
+): boolean {
+  if (!session) return false
+  return session.kind === "subagent" || Boolean(session.handoffLock)
+}
+
+async function resolveWritableSelectionSession(): Promise<WritableSelectionDestination> {
+  const destination = resolveComposerDestination()
+  const composerSessionId = destination ? composerDestinationSession(destination) : null
+  const preferredId = composerSessionId ?? useChatStore.getState().activeSessionId
+  if (preferredId) {
+    const record = await lookupSessionRecord(preferredId)
+    if (!isSessionReadOnly(record)) {
+      return { sessionId: preferredId, session: record }
+    }
+  }
+  const created = await startNewSession()
+  return { sessionId: created.id, session: created }
+}
+
+function revealChatWorkspaceForSession(target: WritableSelectionDestination): void {
+  useChatStore.getState().setActiveSession(target.sessionId)
+  const ui = useUIStore.getState()
+  if (ui.selectedGuild.kind !== "dm" && ui.selectedGuild.kind !== "team") {
+    ui.setSelectedGuild(guildFromSession(target.session))
+  }
+}
+
+async function rememberSelection(
+  candidate: ExternalSelectionCandidate,
+  requestId: string | undefined,
+  assertOwner: () => void
+): Promise<void> {
+  const databaseScope = captureDatabaseScope()
   try {
     const result = await storeExternalMemory(
       {
         text: candidate.text,
         tags: ["selection", candidate.sourceApp].filter(Boolean),
         source: {},
+        // Deterministic per captured candidate so retries after an overlay
+        // timeout join the in-flight operation or replay its recorded receipt.
+        operationId: `selection-remember:${candidate.id}`,
       },
-      { channel: "selection" }
+      { channel: "selection" },
+      undefined,
+      { databaseScope }
     )
-    await reportResult(candidate.id, result.ok, result.ok ? undefined : result.reason)
+    assertOwner()
+    databaseScope.assertActive()
+    if (result.ok) {
+      await reportResult({
+        candidateId: candidate.id,
+        ...(requestId ? { requestId } : {}),
+        action: "remember",
+        ok: true,
+        outcome: classifyRememberOutcome(result),
+        consolidated: result.consolidated,
+        reason: undefined,
+      })
+      return
+    }
+    await reportResult({
+      candidateId: candidate.id,
+      ...(requestId ? { requestId } : {}),
+      action: "remember",
+      ok: false,
+      reason: result.reason,
+    })
   } catch {
-    await reportResult(candidate.id, false)
+    if (!databaseScope.isActive()) return
+    try {
+      assertOwner()
+    } catch {
+      return
+    }
+    await reportResult({
+      candidateId: candidate.id,
+      ...(requestId ? { requestId } : {}),
+      action: "remember",
+      ok: false,
+      reason: undefined,
+    })
   }
 }
 
@@ -414,8 +527,11 @@ export function SelectionToolbarInitializer() {
     }
 
     // Read aloud through the `speech` port (ADR-0250 §14). Where no module
-    // provides it, the toolbar hears at once that nothing is playing.
-    const beginSpeaking = (candidate: ExternalSelectionCandidate) => {
+    // provides it, the toolbar hears at once that speech is unavailable.
+    const beginSpeaking = (
+      candidate: ExternalSelectionCandidate,
+      requestId: string | undefined
+    ) => {
       stopWatching?.()
       let started = false
       let settled = false
@@ -431,12 +547,14 @@ export function SelectionToolbarInitializer() {
         stopPlayback?.()
       }
       stopWatching = cancelSpeech
-      const ended = () => {
+      const emitTerminal = (errorCode?: SelectionSpeechErrorCode) => {
         if (settled || !alive) return
         retire()
         void sendSelectionControl(SELECTION_SPEECH_EVENT, {
           candidateId: candidate.id,
+          ...(requestId ? { requestId } : {}),
           playing: false,
+          ...(errorCode ? { errorCode } : {}),
         }).catch(() => {})
       }
       void loadPort("speech")
@@ -444,18 +562,19 @@ export function SelectionToolbarInitializer() {
           await requireCandidate(candidate.id)
           if (settled) return
           if (!speech) {
-            ended()
+            emitTerminal("disabled")
             return
           }
           unwatch = speech.readAloud.watchSelection(candidate.id, (update) => {
             if (settled || !alive) return
             if (!update.playing) {
-              ended()
+              emitTerminal(update.error ? classifySpeechError(update.error) : undefined)
               return
             }
             started = true
             void sendSelectionControl(SELECTION_SPEECH_EVENT, {
               candidateId: candidate.id,
+              ...(requestId ? { requestId } : {}),
               playing: true,
               progress: update.progress,
             }).catch(() => {})
@@ -475,20 +594,28 @@ export function SelectionToolbarInitializer() {
               if (settled) throw new Error("Selection playback was canceled")
             },
           })
-          if (!started) ended()
+          // Resolved without ever starting playback: TTS is disabled or audio
+          // focus blocked playback. Report explicitly instead of silently closing.
+          if (!started) emitTerminal("disabled")
         })
-        .catch(ended)
+        .catch((error) => {
+          emitTerminal(classifySpeechError(error))
+        })
     }
 
     const stageIntoComposer = async (
       candidate: ExternalSelectionCandidate,
       action: SelectionLiveStagePayload["action"]
     ) => {
-      const sessionId = useChatStore.getState().activeSessionId ?? (await startNewSession()).id
+      const target = await resolveWritableSelectionSession()
       await requireCandidate(candidate.id)
       if (!(await showMainWindow({ checked: true })))
         throw new Error("Could not show the main window")
-      assertOwner()
+      // Re-verify candidate liveness and account ownership AFTER the async
+      // window reveal so a selection dismissed during reveal is never staged.
+      await requireCandidate(candidate.id)
+      const sessionId = target.sessionId
+      revealChatWorkspaceForSession(target)
       const chat = useChatStore.getState()
       if (
         !selectComposerContextSelections(chat, sessionId).some(
@@ -513,8 +640,9 @@ export function SelectionToolbarInitializer() {
       useComposerIntentStore.getState().stage(sessionId, {
         candidateId: candidate.id,
         prompt: promptForAction(action, candidate, localeRef.current, tRef.current),
+        mode: "append",
       })
-      if (useChatStore.getState().activeSessionId === sessionId) router.push("/")
+      router.push("/")
       await finishSelectionToolbar(candidate.id)
     }
 
@@ -538,11 +666,14 @@ export function SelectionToolbarInitializer() {
               : undefined
         if (!text) return
         const attribution = stored?.attribution ?? tRef.current("cogniaAttribution")
-        const sessionId = useChatStore.getState().activeSessionId ?? (await startNewSession()).id
+        const target = await resolveWritableSelectionSession()
         await requireCandidate(candidate.id, signal)
         if (!(await showMainWindow({ checked: true }))) return
-        signal.throwIfAborted()
-        assertOwner()
+        // Re-verify candidate liveness, abort signal, and account ownership
+        // AFTER native window reveal.
+        await requireCandidate(candidate.id, signal)
+        const sessionId = target.sessionId
+        revealChatWorkspaceForSession(target)
         const resultCandidateId = `${candidate.id}:result:${payload.requestId}`
         useChatStore.getState().addContextSelection(
           {
@@ -563,8 +694,9 @@ export function SelectionToolbarInitializer() {
         useComposerIntentStore.getState().stage(sessionId, {
           candidateId: resultCandidateId,
           prompt: null,
+          mode: "append",
         })
-        if (useChatStore.getState().activeSessionId === sessionId) router.push("/")
+        router.push("/")
         ok = true
       } finally {
         clearTimeout(timeout)
@@ -579,22 +711,38 @@ export function SelectionToolbarInitializer() {
       }
     }
 
-    const consumeStage = async ({ candidateId, action }: SelectionLiveStagePayload) => {
+    const consumeStage = async ({ candidateId, action, requestId }: SelectionLiveStagePayload) => {
       try {
         const candidate = await requireCandidate(candidateId)
         switch (action.kind) {
           case "remember":
             assertOwner()
-            await rememberSelection(candidate)
+            await rememberSelection(candidate, requestId, assertOwner)
             return
           case "speak":
-            beginSpeaking(candidate)
+            beginSpeaking(candidate, requestId)
             return
           default:
             await stageIntoComposer(candidate, action)
         }
       } catch {
-        if (alive) await reportResult(candidateId, false).catch(() => {})
+        if (!alive) return
+        if (action.kind === "speak") {
+          await sendSelectionControl(SELECTION_SPEECH_EVENT, {
+            candidateId,
+            ...(requestId ? { requestId } : {}),
+            playing: false,
+            errorCode: "failed" as const,
+          }).catch(() => {})
+          return
+        }
+        await reportResult({
+          candidateId,
+          ...(requestId ? { requestId } : {}),
+          action: action.kind,
+          ok: false,
+          reason: undefined,
+        }).catch(() => {})
       }
     }
 
@@ -653,7 +801,10 @@ export function SelectionToolbarInitializer() {
         else safeUnlisten(dispose)
       }),
     ])
-      .then(publishPluginCatalog)
+      .then(() => {
+        if (alive) markBootCapabilityReady("selection-toolbar-host")
+        return publishPluginCatalog()
+      })
       .catch(() => {})
     const unsubscribeAccount = useAccountStore.subscribe((account) => {
       if (
