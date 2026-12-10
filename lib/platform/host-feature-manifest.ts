@@ -807,6 +807,12 @@ export function buildLocalHostFeatureManifest({
         // clients discard), so a client may treat their absence as lost
         // control instead of waiting forever for a terminal frame.
         "external_agent_run_heartbeat",
+        // A capability marker: `external_agent_resolve_decision` accepts
+        // structured `answers` (`Record<string, string[]>`), and the run
+        // service registers non-blocking `async_questions` with a `requestId`
+        // so both blocking and non-blocking Codex/OpenCode forms resolve over
+        // the native RPC channel without leaking secrets into chat.
+        "external_agent_resolve_decision_answers",
       ],
     }
     // Starting the process. Named per operation like its neighbours: a host

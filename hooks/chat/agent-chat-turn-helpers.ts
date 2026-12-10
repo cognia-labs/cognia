@@ -410,8 +410,12 @@ export function createExternalIdleEventConsumer(
       }
     | undefined
   const cleanupDecisions = async () => {
-    const { resolveExternalApproval, elicitationCancelResponse, getExternalApprovalTarget } =
-      await import("@/lib/ai/agent/external/session/chat-decision-bridge")
+    const {
+      deliverExternalElicitation,
+      resolveExternalApproval,
+      elicitationCancelResponse,
+      getExternalApprovalTarget,
+    } = await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
     const manager = getExternalAgentManager()
     for (const id of approvalIds) {
@@ -430,17 +434,9 @@ export function createExternalIdleEventConsumer(
     for (const entry of useExternalElicitationStore.getState().bySession[chatSessionId] ?? []) {
       if (!elicitationIds.has(entry.request.id)) continue
       useExternalElicitationStore.getState().remove(chatSessionId, entry.request.id)
-      if (entry.remoteDecisionId) {
-        const { resolveRemoteElicitation } =
-          await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-        await resolveRemoteElicitation(
-          entry.remoteDecisionId,
-          elicitationCancelResponse(entry)
-        ).catch(() => undefined)
-      } else
-        await manager
-          .respondToElicitation(entry.agentId, elicitationCancelResponse(entry))
-          .catch(() => undefined)
+      await deliverExternalElicitation(entry, elicitationCancelResponse(entry)).catch(
+        () => undefined
+      )
     }
     approvalIds.clear()
     elicitationIds.clear()
@@ -456,9 +452,12 @@ export function createExternalIdleEventConsumer(
     )
       return
     const {
+      externalApprovalRequestId,
+      hasStructuredUserInput,
       registerExternalApproval,
       registerExternalElicitation,
       registerExternalQuestionTarget,
+      registerExternalUserInputPermission,
     } = await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     const { useExternalElicitationStore } =
       await import("@/stores/agent/external-elicitation-store")
@@ -472,13 +471,27 @@ export function createExternalIdleEventConsumer(
     }
     if (event.type === "permission_request") {
       const runId = remoteDecisionRunId?.()
+      const responseRequestId = event.request.requestId ?? event.request.id
+      const remoteDecisionId =
+        runId && responseRequestId ? `${runId}:${responseRequestId}` : undefined
+      if (hasStructuredUserInput(event.request)) {
+        const pending = registerExternalUserInputPermission({
+          agentId,
+          chatSessionId,
+          event,
+          ...(remoteDecisionId ? { remoteDecisionId } : {}),
+        })
+        if (pending) {
+          elicitationIds.add(pending.request.id)
+          useExternalElicitationStore.getState().push(pending)
+        }
+        return
+      }
       const approval = registerExternalApproval({
         agentId,
         chatSessionId,
         event,
-        ...(runId
-          ? { remoteDecisionId: `${runId}:${event.request.requestId ?? event.request.id}` }
-          : {}),
+        ...(remoteDecisionId ? { remoteDecisionId } : {}),
       })
       if (approval) {
         approvalIds.add(approval.requestId)
@@ -503,6 +516,13 @@ export function createExternalIdleEventConsumer(
     if (event.type === "elicitation_complete") {
       useExternalElicitationStore.getState().remove(chatSessionId, event.elicitationId)
       return
+    }
+    if (event.type === "permission_response" && event.response?.requestId) {
+      useExternalElicitationStore.getState().remove(chatSessionId, event.response.requestId)
+      state.clearApproval(
+        externalApprovalRequestId(agentId, event.response.requestId),
+        chatSessionId
+      )
     }
     if (event.type === "session_start" && !run) {
       run = { id: crypto.randomUUID(), startedAt: Date.now(), parts: [] }
@@ -546,12 +566,24 @@ export function createExternalIdleEventConsumer(
     }
     const capture = captureEventFromCanonical(canonicalEventFromExternalEvent(event))
     if (capture) void projectDirectChatCaptureEvent(chatSessionId, capture)
-    const inlineQuestions =
-      !remoteDecisionRunId &&
-      useSettingsStore.getState().settings?.inlineQuestions?.enabled === true
+    const watchRunId = remoteDecisionRunId?.()
+    const { remoteRunSupportsDecisionAnswers } = watchRunId
+      ? await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+      : { remoteRunSupportsDecisionAnswers: null }
+    const inlineQuestions = useSettingsStore.getState().settings?.inlineQuestions?.enabled === true
+    const canResolveRemoteQuestion =
+      !watchRunId || Boolean(remoteRunSupportsDecisionAnswers?.(watchRunId))
     const questionRequestId =
-      event.type === "async_questions" && event.requestId && inlineQuestions
-        ? registerExternalQuestionTarget({ agentId, chatSessionId, event })
+      event.type === "async_questions" &&
+      event.requestId &&
+      inlineQuestions &&
+      canResolveRemoteQuestion
+        ? registerExternalQuestionTarget({
+            agentId,
+            chatSessionId,
+            event,
+            ...(watchRunId ? { remoteDecisionId: `${watchRunId}:${event.requestId}` } : {}),
+          })
         : null
     const { applyExternalAgentEventToParts } =
       await import("@/lib/ai/agent/external/session/event-to-parts")

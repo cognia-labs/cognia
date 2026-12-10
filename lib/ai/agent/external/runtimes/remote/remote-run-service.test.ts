@@ -8,6 +8,7 @@ import {
   FRAME_PUBLISH_RETRY_DELAYS_MS,
   REMOTE_RUN_HEARTBEAT_MS,
   TERMINAL_RETRANSMIT_DELAYS_MS,
+  parseRemoteDecisionAnswers,
   parseRemoteRunAttachments,
   remoteRunAttachmentScope,
   REMOTE_RUN_MAX_ATTACHMENTS,
@@ -1945,4 +1946,163 @@ it("Q3 remote correlation mints a real Host run and retains source-session marks
   } finally {
     await fixture.dispose()
   }
+})
+
+describe("structured decision answers and non-blocking async_questions (F1, F7)", () => {
+  it("parses valid answers maps and rejects malformed entries", () => {
+    expect(parseRemoteDecisionAnswers(undefined)).toBeUndefined()
+    expect(parseRemoteDecisionAnswers({ q1: ["yes"], q2: ["a", "b"] })).toEqual({
+      q1: ["yes"],
+      q2: ["a", "b"],
+    })
+    expect(() => parseRemoteDecisionAnswers("bad")).toThrow(/record of string arrays/)
+    expect(() => parseRemoteDecisionAnswers({ q1: [123] })).toThrow(/array of strings/)
+  })
+
+  it("registers non-blocking async_questions with requestId, enforces device ownership, and resolves once (F1)", async () => {
+    await startRemoteExternalRun({
+      runId: "run-q1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      callerDeviceId: "phone",
+    })
+    h.emit(
+      evt({
+        type: "async_questions",
+        sessionId: "codex-s1",
+        messageId: "ui-async-1",
+        requestId: "ui-async-1",
+        questions: [{ id: "tok", title: "Token?", secret: true }],
+      } as never)
+    )
+    await flush()
+
+    const decisionId = remoteDecisionId("run-q1", "ui-async-1")
+    await expect(
+      resolveRemoteDecision({
+        decisionId,
+        callerDeviceId: "other-phone",
+        answers: { tok: ["nope"] },
+      })
+    ).resolves.toEqual({ resolved: false, reason: "wrong-device" })
+    expect(h.manager.permissions).toEqual([])
+
+    await expect(
+      resolveRemoteDecision({
+        decisionId,
+        callerDeviceId: "phone",
+        answers: { tok: ["s3cret-token"] },
+      })
+    ).resolves.toEqual({ resolved: true })
+    expect(h.manager.permissions).toEqual([
+      {
+        agentId: "eac_1",
+        sessionId: "codex-s1",
+        response: {
+          requestId: "ui-async-1",
+          granted: true,
+          answers: { tok: ["s3cret-token"] },
+        },
+      },
+    ])
+
+    // Settled once — replay is rejected as unknown.
+    await expect(
+      resolveRemoteDecision({
+        decisionId,
+        callerDeviceId: "phone",
+        answers: { tok: ["again"] },
+      })
+    ).resolves.toEqual({ resolved: false, reason: "unknown" })
+  })
+
+  it("forwards structured answers on blocking permission_request for Codex userInput / MCP forms (F7)", async () => {
+    await startRemoteExternalRun({
+      runId: "run-f7",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      callerDeviceId: "phone",
+    })
+    h.emit(
+      evt({
+        type: "permission_request",
+        sessionId: "codex-s1",
+        request: {
+          id: "mcp_elicitation_9",
+          requestId: "mcp_elicitation_9",
+          sessionId: "codex-s1",
+          title: "Provide fields",
+          kind: "other",
+          toolInfo: { id: "mcp_elicitation_9", name: "mcp:github:elicitation", category: "other" },
+          metadata: {
+            codexUserInput: {
+              requestId: "mcp_elicitation_9",
+              questions: [
+                { id: "owner", question: "Owner" },
+                { id: "repo", question: "Repo" },
+              ],
+            },
+          },
+        },
+      } as never)
+    )
+    await flush()
+
+    const decisionId = remoteDecisionId("run-f7", "mcp_elicitation_9")
+    await expect(
+      resolveRemoteDecision({
+        decisionId,
+        callerDeviceId: "phone",
+        decision: "allow",
+        answers: { owner: ["acme"], repo: ["cognia"] },
+      })
+    ).resolves.toEqual({ resolved: true })
+    expect(h.manager.permissions).toEqual([
+      {
+        agentId: "eac_1",
+        sessionId: "codex-s1",
+        response: {
+          requestId: "mcp_elicitation_9",
+          granted: true,
+          answers: { owner: ["acme"], repo: ["cognia"] },
+        },
+      },
+    ])
+  })
+
+  it("drops a pending question decision when permission_response arrives from the adapter", async () => {
+    await startRemoteExternalRun({
+      runId: "run-auto",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      callerDeviceId: "phone",
+    })
+    h.emit(
+      evt({
+        type: "async_questions",
+        sessionId: "codex-s1",
+        requestId: "ui-auto-1",
+        questions: [{ id: "q", title: "Continue?" }],
+      } as never)
+    )
+    h.emit(
+      evt({
+        type: "permission_response",
+        sessionId: "codex-s1",
+        response: { requestId: "ui-auto-1", granted: false, reason: "auto_resolved" },
+      } as never)
+    )
+    await flush()
+
+    await expect(
+      resolveRemoteDecision({
+        decisionId: remoteDecisionId("run-auto", "ui-auto-1"),
+        callerDeviceId: "phone",
+        answers: { q: ["yes"] },
+      })
+    ).resolves.toEqual({ resolved: false, reason: "unknown" })
+  })
 })

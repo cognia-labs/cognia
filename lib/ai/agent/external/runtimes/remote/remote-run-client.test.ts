@@ -79,7 +79,9 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
 
 import {
   HostConfigsUnsupportedError,
+  HostDecisionAnswersUpdateRequiredError,
   HostSessionResetUpdateRequiredError,
+  HOST_CONFIG_CAPABILITIES,
   __setRemoteHostConfigDepsForTests,
 } from "./remote-host-configs"
 import { transport } from "@/lib/tauri"
@@ -100,6 +102,8 @@ import {
   EXTERNAL_RUN_EVENT_TOPIC,
   REMOTE_RUN_COMMANDS,
   cancelRemoteExternalTurn,
+  remoteRunSupportsDecisionAnswers,
+  resolveRemoteAnswers,
   resolveRemoteElicitation,
   resolveRemotePermission,
   stageRemoteRunAttachments,
@@ -1894,4 +1898,131 @@ it("rejects unsupported image MIME types before sending a queued host input", as
     )
   ).rejects.toThrow("MIME")
   expect(calls).toHaveLength(0)
+})
+
+describe("structured decision answers and async_questions origin pinning (F1, F7)", () => {
+  it("pins decision origin for async_questions frames and sends answers when Host supports them", async () => {
+    const origin: TaskWorkspaceOrigin = { kind: "remote", hostId: "host-A" }
+    const targetCalls: Array<{ command: string; payload: unknown }> = []
+    let onFrame: ((value: unknown) => void) | undefined
+    jest.mocked(acquireManagementChannel).mockResolvedValue({
+      host: {
+        id: "host-A",
+        featureManifest: {
+          schemaVersion: 1,
+          features: {
+            "external-agent.host-configs": {
+              version: 1,
+              operations: [
+                ...Object.values(REMOTE_RUN_COMMANDS),
+                HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers,
+              ],
+            },
+          },
+        },
+      },
+      transport: {
+        call: async (command: string, payload: unknown) => {
+          targetCalls.push({ command, payload })
+          return { resolved: true }
+        },
+        subscribe: (_topic: string, handler: (value: unknown) => void) => {
+          onFrame = handler
+          return () => {}
+        },
+        whenSubscribed: async () => {},
+        hasSubscribedChannels: () => true,
+      },
+      release: jest.fn(),
+    } as never)
+
+    const stop = subscribeRemoteExternalRun(
+      "run-ans",
+      { onEvent: jest.fn(), onTerminal: jest.fn() },
+      origin
+    )
+    try {
+      await whenRemoteRunChannelSubscribed("run-ans")
+      expect(remoteRunSupportsDecisionAnswers("run-ans")).toBe(true)
+      onFrame?.(
+        frame({
+          runId: "run-ans",
+          seq: 1,
+          event: {
+            type: "async_questions",
+            timestamp: new Date(0),
+            requestId: "q-99",
+            questions: [{ id: "tok", title: "Token", secret: true }],
+          } as ExternalAgentEvent,
+        })
+      )
+      expect(remoteExternalDecisionOrigin("run-ans:q-99")).toEqual(origin)
+      await expect(
+        resolveRemoteAnswers("run-ans:q-99", { tok: ["s3cret"] }, "allow")
+      ).resolves.toEqual({ resolved: true })
+      expect(targetCalls).toEqual([
+        {
+          command: REMOTE_RUN_COMMANDS.resolve,
+          payload: { decisionId: "run-ans:q-99", decision: "allow", answers: { tok: ["s3cret"] } },
+        },
+      ])
+    } finally {
+      stop()
+    }
+  })
+
+  it("refuses resolveRemoteAnswers on an outdated Host lacking resolveDecisionAnswers", async () => {
+    const origin: TaskWorkspaceOrigin = { kind: "remote", hostId: "host-old" }
+    let onFrame: ((value: unknown) => void) | undefined
+    jest.mocked(acquireManagementChannel).mockResolvedValue({
+      host: {
+        id: "host-old",
+        featureManifest: {
+          schemaVersion: 1,
+          features: {
+            "external-agent.host-configs": {
+              version: 1,
+              operations: [...Object.values(REMOTE_RUN_COMMANDS)],
+            },
+          },
+        },
+      },
+      transport: {
+        call: jest.fn(),
+        subscribe: (_topic: string, handler: (value: unknown) => void) => {
+          onFrame = handler
+          return () => {}
+        },
+        whenSubscribed: async () => {},
+        hasSubscribedChannels: () => true,
+      },
+      release: jest.fn(),
+    } as never)
+
+    const stop = subscribeRemoteExternalRun(
+      "run-old",
+      { onEvent: jest.fn(), onTerminal: jest.fn() },
+      origin
+    )
+    try {
+      await whenRemoteRunChannelSubscribed("run-old")
+      expect(remoteRunSupportsDecisionAnswers("run-old")).toBe(false)
+      onFrame?.(
+        frame({
+          runId: "run-old",
+          seq: 1,
+          event: {
+            type: "permission_request",
+            timestamp: new Date(0),
+            request: { id: "ui-1", requestId: "ui-1" },
+          } as ExternalAgentEvent,
+        })
+      )
+      await expect(resolveRemoteAnswers("run-old:ui-1", { q: ["hello"] })).rejects.toBeInstanceOf(
+        HostDecisionAnswersUpdateRequiredError
+      )
+    } finally {
+      stop()
+    }
+  })
 })

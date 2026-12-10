@@ -7848,6 +7848,15 @@
         },
         "elicitation": {
           "type": "object"
+        },
+        "answers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "additionalProperties": false

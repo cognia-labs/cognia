@@ -185,6 +185,27 @@ export function parseRemoteRunAttachments(value: unknown): RemoteRunAttachment[]
   })
 }
 
+/**
+ * `answers` off the wire for `external_agent_resolve_decision`.
+ *
+ * Strictly validates `Record<string, string[]>` so malformed payloads fail
+ * loudly instead of silently sending empty answers to Codex / MCP forms.
+ */
+export function parseRemoteDecisionAnswers(value: unknown): Record<string, string[]> | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("external_agent_resolve_decision.answers must be a record of string arrays")
+  }
+  const parsed: Record<string, string[]> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!key || !Array.isArray(entry) || !entry.every((item) => typeof item === "string")) {
+      throw new Error(`external_agent_resolve_decision.answers[${key}] must be an array of strings`)
+    }
+    parsed[key] = [...entry]
+  }
+  return parsed
+}
+
 /** One staged image of a run, as the client names it. */
 export interface RemoteRunAttachment {
   ref: string
@@ -278,7 +299,7 @@ export type RemoteRunStart =
 
 interface PendingDecision {
   runId: string
-  kind: "permission" | "elicitation"
+  kind: "permission" | "elicitation" | "question"
   agentId: string
   /** The agent's own session id — where the answer has to be delivered. */
   externalSessionId: string
@@ -928,12 +949,19 @@ export function remoteDecisionId(runId: string, responseRequestId: string): stri
 }
 
 function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
-  const kind = event.type === "permission_request" ? "permission" : "elicitation"
+  const kind: PendingDecision["kind"] =
+    event.type === "permission_request"
+      ? "permission"
+      : event.type === "async_questions"
+        ? "question"
+        : "elicitation"
   const request = (event as { request?: Record<string, unknown> }).request
   const responseRequestId =
     kind === "permission"
       ? (request?.requestId as string) || (request?.id as string) || ""
-      : (request?.id as string) || ""
+      : kind === "question"
+        ? ((event as { requestId?: string }).requestId ?? "")
+        : (request?.id as string) || ""
   if (!responseRequestId) return
 
   const externalSessionId =
@@ -1001,6 +1029,11 @@ async function expireDecision(id: string): Promise<void> {
       }
       if (decision.reply) decision.reply(response)
       else await manager.respondToPermission(decision.agentId, decision.externalSessionId, response)
+    } else if (decision.kind === "question") {
+      await manager.respondToPermission(decision.agentId, decision.externalSessionId, {
+        requestId: decision.responseRequestId,
+        granted: false,
+      })
     } else {
       await manager.respondToElicitation(decision.agentId, {
         requestId: decision.responseRequestId,
@@ -1035,6 +1068,7 @@ export async function resolveRemoteDecision(input: {
   callerDeviceId?: string
   decision?: ApprovalDecision
   elicitation?: AcpElicitationResponse
+  answers?: Record<string, string[]>
 }): Promise<ResolveDecisionOutcome> {
   let held = decisions.get(input.decisionId)
   while (held?.delivering) {
@@ -1067,16 +1101,33 @@ export async function resolveRemoteDecision(input: {
 
 async function deliverDecision(
   held: PendingDecision,
-  input: { decision?: ApprovalDecision; elicitation?: AcpElicitationResponse }
+  input: {
+    decision?: ApprovalDecision
+    elicitation?: AcpElicitationResponse
+    answers?: Record<string, string[]>
+  }
 ): Promise<void> {
   const manager = await deps.getManager()
   if (held.kind === "permission") {
-    const decision: ApprovalDecision = input.decision ?? "deny"
+    const hasAnswers = input.answers !== undefined
+    const decision: ApprovalDecision = input.decision ?? (hasAnswers ? "allow" : "deny")
+    const granted = decision !== "deny"
     const response: AcpPermissionResponse = {
       requestId: held.responseRequestId,
-      granted: decision !== "deny",
+      granted,
       ...(decision === "allow_always" ? { rememberChoice: true, scope: "session" as const } : {}),
-      optionId: pickPermissionOptionId(decision, held.options),
+      ...(granted && hasAnswers
+        ? { answers: input.answers }
+        : { optionId: pickPermissionOptionId(decision, held.options) }),
+    }
+    if (held.reply) held.reply(response)
+    else await manager.respondToPermission(held.agentId, held.externalSessionId, response)
+  } else if (held.kind === "question") {
+    const granted = input.decision !== "deny" && input.answers !== undefined
+    const response: AcpPermissionResponse = {
+      requestId: held.responseRequestId,
+      granted,
+      ...(granted && input.answers ? { answers: input.answers } : {}),
     }
     if (held.reply) held.reply(response)
     else await manager.respondToPermission(held.agentId, held.externalSessionId, response)
@@ -1309,8 +1360,16 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
                   revision: request.stamp.revision,
                 })
               }
-              if (event.type === "permission_request" || event.type === "elicitation_request") {
+              if (
+                event.type === "permission_request" ||
+                event.type === "elicitation_request" ||
+                (event.type === "async_questions" && Boolean(event.requestId))
+              ) {
                 registerDecision(run, event)
+              } else if (event.type === "permission_response" && event.response?.requestId) {
+                forget(remoteDecisionId(run.runId, event.response.requestId))
+              } else if (event.type === "elicitation_complete" && event.elicitationId) {
+                forget(remoteDecisionId(run.runId, event.elicitationId))
               }
               // A dropped frame is a hole the client can see (its `seq` gap) and
               // recover from; a crashed host is neither.
@@ -1842,8 +1901,16 @@ export async function executeRemoteSessionOperation(
               )
             )
               return
-            if (event.type === "permission_request" || event.type === "elicitation_request")
+            if (
+              event.type === "permission_request" ||
+              event.type === "elicitation_request" ||
+              (event.type === "async_questions" && Boolean(event.requestId))
+            )
               registerDecision(run, event)
+            else if (event.type === "permission_response" && event.response?.requestId)
+              forget(remoteDecisionId(run.runId, event.response.requestId))
+            else if (event.type === "elicitation_complete" && event.elicitationId)
+              forget(remoteDecisionId(run.runId, event.elicitationId))
             void emit(run, event).catch(() => undefined)
           })
           const timer = setTimeout(() => {
@@ -1853,8 +1920,16 @@ export async function executeRemoteSessionOperation(
           sessionWatches.set(action.watchId, { run, unsubscribe, timer, purpose })
           retainLease = true
           for (const event of purpose === "transcript" ? (owner.pending?.splice(0) ?? []) : []) {
-            if (event.type === "permission_request" || event.type === "elicitation_request")
+            if (
+              event.type === "permission_request" ||
+              event.type === "elicitation_request" ||
+              (event.type === "async_questions" && Boolean(event.requestId))
+            )
               registerDecision(run, event)
+            else if (event.type === "permission_response" && event.response?.requestId)
+              forget(remoteDecisionId(run.runId, event.response.requestId))
+            else if (event.type === "elicitation_complete" && event.elicitationId)
+              forget(remoteDecisionId(run.runId, event.elicitationId))
             await emit(run, event)
           }
         }

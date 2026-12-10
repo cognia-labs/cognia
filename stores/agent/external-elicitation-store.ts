@@ -37,6 +37,21 @@ export interface PendingExternalElicitation {
    * same request either way — so only the responder branches on this.
    */
   remoteDecisionId?: string
+  /**
+   * Set when this form was projected from a structured `permission_request`
+   * (Codex blocking `requestUserInput`, Codex MCP elicitation, or OpenCode
+   * `question.*`). Submitting converts form values into `answers` and replies
+   * via `respondToPermission` (local) or `resolveRemoteAnswers` (paired Host).
+   */
+  permissionAnswerTarget?: {
+    externalSessionId: string
+    responseRequestId: string
+    questions: Array<{
+      id: string
+      notesField?: string
+      multiple?: boolean
+    }>
+  }
 }
 
 interface ExternalElicitationState {

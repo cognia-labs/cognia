@@ -42,8 +42,11 @@
  */
 
 import type {
+  AcpElicitationPropertySchema,
+  AcpElicitationRequest,
   AcpElicitationResponse,
   AcpPermissionOption,
+  AcpPermissionRequest,
   AcpPermissionResponse,
   ExternalAgentAsyncQuestionsEvent,
   ExternalAgentElicitationRequestEvent,
@@ -277,12 +280,19 @@ export async function resolveExternalQuestion(
     answers,
   }
   if (target.remoteDecisionId) {
-    // The remote decision channel carries an ApprovalDecision, not an answers
-    // map — a host-run question cannot be answered this way. The caller never
-    // registers remote targets for questions (the card renders the
-    // message-answer variant instead), so reaching this line means the run
-    // moved mid-flight; report unresolved rather than silently dropping it.
-    return false
+    const { resolveRemoteAnswers, remoteExternalDecisionOrigin } =
+      await import("../runtimes/remote/remote-run-client")
+    const outcome = await resolveRemoteAnswers(
+      target.remoteDecisionId,
+      answers,
+      "allow",
+      remoteExternalDecisionOrigin(target.remoteDecisionId)
+    )
+    if (!outcome.resolved && outcome.reason === "wrong-device") {
+      throw new Error("This device is not the one that was asked.")
+    }
+    targets.delete(requestId)
+    return outcome.resolved
   }
   const { getExternalAgentManager } = await import("../manager")
   await getExternalAgentManager().respondToPermission(
@@ -378,6 +388,244 @@ export function __resetExternalApprovalsForTests(): void {
   targets.clear()
 }
 
+// ---- Structured user-input / MCP elicitation permission requests -----------
+
+interface StructuredUserInputOption {
+  label: string
+  description?: string
+  preview?: string
+}
+
+interface StructuredUserInputQuestion {
+  id: string
+  prompt: string
+  header?: string
+  options: StructuredUserInputOption[]
+  isOther: boolean
+  multiple: boolean
+  secret: boolean
+  required: boolean
+}
+
+function parseStructuredUserInputQuestions(
+  request: AcpPermissionRequest
+): StructuredUserInputQuestion[] | null {
+  const raw = request.metadata?.codexUserInput as { questions?: unknown } | undefined
+  if (!Array.isArray(raw?.questions) || raw.questions.length === 0) return null
+  const parsed: StructuredUserInputQuestion[] = []
+  for (const item of raw.questions) {
+    if (!item || typeof item !== "object") return null
+    const q = item as {
+      id?: unknown
+      header?: unknown
+      question?: unknown
+      title?: unknown
+      options?: unknown
+      isOther?: unknown
+      multiple?: unknown
+      isSecret?: unknown
+      secret?: unknown
+      required?: unknown
+    }
+    if (typeof q.id !== "string" || !q.id) return null
+    const options: StructuredUserInputOption[] = Array.isArray(q.options)
+      ? q.options.flatMap((entry) => {
+          if (typeof entry === "string" && entry) return [{ label: entry }]
+          if (entry && typeof entry === "object") {
+            const option = entry as { label?: unknown; description?: unknown; preview?: unknown }
+            if (typeof option.label === "string" && option.label) {
+              return [
+                {
+                  label: option.label,
+                  ...(typeof option.description === "string"
+                    ? { description: option.description }
+                    : {}),
+                  ...(typeof option.preview === "string" ? { preview: option.preview } : {}),
+                },
+              ]
+            }
+          }
+          return []
+        })
+      : []
+    const prompt =
+      (typeof q.question === "string" && q.question) ||
+      (typeof q.header === "string" && q.header) ||
+      (typeof q.title === "string" && q.title) ||
+      q.id
+    parsed.push({
+      id: q.id,
+      prompt,
+      ...(typeof q.header === "string" && q.header ? { header: q.header } : {}),
+      options,
+      isOther: q.isOther !== false,
+      multiple: q.multiple === true,
+      secret: q.isSecret === true || q.secret === true,
+      required: q.required !== false,
+    })
+  }
+  return parsed.length > 0 ? parsed : null
+}
+
+/**
+ * True when a `permission_request` carries structured user-input questions
+ * (Codex blocking `requestUserInput`, Codex MCP elicitation forms, or OpenCode
+ * `question.*`) rather than an approve/deny tool capability ask.
+ */
+export function hasStructuredUserInput(request: AcpPermissionRequest | undefined): boolean {
+  return Boolean(request && parseStructuredUserInputQuestions(request))
+}
+
+/**
+ * Project a structured `permission_request` (`metadata.codexUserInput`) onto
+ * the elicitation dialog store so free-text, secret, single/multi-select and
+ * MCP multi-field forms render with full inputs and reply with `{ answers }`.
+ */
+export function registerExternalUserInputPermission(params: {
+  agentId: string
+  chatSessionId: string
+  event: ExternalAgentPermissionRequestEvent
+  remoteDecisionId?: string
+}): PendingExternalElicitation | null {
+  const { agentId, chatSessionId, event, remoteDecisionId } = params
+  const request = event.request
+  const responseRequestId = request.requestId || request.id
+  if (!responseRequestId) return null
+  const questions = parseStructuredUserInputQuestions(request)
+  if (!questions) return null
+
+  const properties: Record<string, AcpElicitationPropertySchema> = {}
+  const propertyOrder: string[] = []
+  const required: string[] = []
+  const choiceOrText: Array<{
+    id: string
+    notesField: string
+    question: string
+    options: StructuredUserInputOption[]
+  }> = []
+  const targetQuestions: NonNullable<
+    PendingExternalElicitation["permissionAnswerTarget"]
+  >["questions"] = []
+
+  for (const q of questions) {
+    const label = q.header && q.header !== q.prompt ? `${q.header}: ${q.prompt}` : q.prompt
+    const hasChoices = q.options.length > 0
+    const usesChoiceOrText = hasChoices && q.isOther && q.required
+    const notesField = usesChoiceOrText ? `${q.id}__other` : undefined
+
+    if (hasChoices && q.multiple) {
+      properties[q.id] = {
+        type: "array",
+        title: label,
+        items: {
+          type: "string",
+          oneOf: q.options.map((opt) => ({ const: opt.label, title: opt.label })),
+        },
+      }
+    } else if (hasChoices) {
+      properties[q.id] = {
+        type: "string",
+        title: label,
+        oneOf: q.options.map((opt) => ({ const: opt.label, title: opt.label })),
+      }
+    } else {
+      properties[q.id] = {
+        type: "string",
+        title: label,
+        ...(q.secret ? { writeOnly: true } : {}),
+      }
+    }
+    propertyOrder.push(q.id)
+
+    if (notesField) {
+      properties[notesField] = {
+        type: "string",
+        title: label,
+        ...(q.secret ? { writeOnly: true } : {}),
+      }
+      propertyOrder.push(notesField)
+      choiceOrText.push({
+        id: q.id,
+        notesField,
+        question: q.prompt,
+        options: q.options,
+      })
+    } else if (q.required) {
+      required.push(q.id)
+    }
+
+    targetQuestions.push({
+      id: q.id,
+      ...(notesField ? { notesField } : {}),
+      ...(q.multiple ? { multiple: true } : {}),
+    })
+  }
+
+  const elicitationRequest: AcpElicitationRequest = {
+    id: responseRequestId,
+    elicitationId: responseRequestId,
+    mode: "form",
+    message: request.title || questions[0]?.prompt || "Input requested",
+    requestedSchema: {
+      type: "object",
+      ...(request.title ? { title: request.title } : {}),
+      properties,
+      ...(required.length > 0 ? { required } : {}),
+    },
+    propertyOrder,
+    ...(choiceOrText.length > 0 ? { _meta: { userInput: { questions: choiceOrText } } } : {}),
+  }
+
+  return {
+    chatSessionId,
+    agentId,
+    request: elicitationRequest,
+    ...(remoteDecisionId ? { remoteDecisionId } : {}),
+    permissionAnswerTarget: {
+      externalSessionId: event.sessionId || request.sessionId || chatSessionId,
+      responseRequestId,
+      questions: targetQuestions,
+    },
+  }
+}
+
+/** Convert submitted `ElicitationForm` values back into Codex/OpenCode `answers`. */
+export function extractPermissionAnswersFromElicitation(
+  target: NonNullable<PendingExternalElicitation["permissionAnswerTarget"]>,
+  content: AcpElicitationResponse["content"]
+): Record<string, string[]> {
+  const answers: Record<string, string[]> = {}
+  const values = content ?? {}
+  for (const q of target.questions) {
+    const rawValue = values[q.id]
+    const rawNotes = q.notesField ? values[q.notesField] : undefined
+    const notes = typeof rawNotes === "string" ? rawNotes.trim() : ""
+
+    if (q.multiple) {
+      const selected = Array.isArray(rawValue)
+        ? rawValue.filter((item): item is string => typeof item === "string" && item.length > 0)
+        : []
+      const combined = notes ? [...selected, notes] : selected
+      if (combined.length > 0) answers[q.id] = combined
+      continue
+    }
+
+    if (notes) {
+      answers[q.id] = [notes]
+      continue
+    }
+
+    if (typeof rawValue === "boolean") {
+      answers[q.id] = [rawValue ? "true" : "false"]
+    } else if (typeof rawValue === "number" && Number.isFinite(rawValue)) {
+      answers[q.id] = [String(rawValue)]
+    } else if (typeof rawValue === "string" && rawValue.trim().length > 0) {
+      answers[q.id] = [rawValue]
+    }
+  }
+  return answers
+}
+
 // ---- Elicitations ----------------------------------------------------------
 
 /**
@@ -443,6 +691,33 @@ export async function deliverExternalElicitation(
   options: { strict?: boolean } = {}
 ): Promise<boolean> {
   try {
+    if (entry.permissionAnswerTarget) {
+      const target = entry.permissionAnswerTarget
+      const accepted = response.action === "accept"
+      const answers = accepted
+        ? extractPermissionAnswersFromElicitation(target, response.content)
+        : undefined
+      if (entry.remoteDecisionId) {
+        const { resolveRemoteAnswers, resolveRemotePermission, remoteExternalDecisionOrigin } =
+          await import("../runtimes/remote/remote-run-client")
+        const origin = remoteExternalDecisionOrigin(entry.remoteDecisionId)
+        const outcome = accepted
+          ? await resolveRemoteAnswers(entry.remoteDecisionId, answers ?? {}, "allow", origin)
+          : await resolveRemotePermission(entry.remoteDecisionId, "deny", origin)
+        if (outcome.resolved) return true
+        if (options.strict && outcome.reason === "wrong-device") {
+          throw new Error(`External elicitation response was not accepted: ${outcome.reason}`)
+        }
+        return false
+      }
+      const { getExternalAgentManager } = await import("../manager")
+      await getExternalAgentManager().respondToPermission(entry.agentId, target.externalSessionId, {
+        requestId: target.responseRequestId,
+        granted: accepted,
+        ...(accepted && answers ? { answers } : {}),
+      })
+      return true
+    }
     if (entry.remoteDecisionId) {
       const { resolveRemoteElicitation, remoteExternalDecisionOrigin } =
         await import("../runtimes/remote/remote-run-client")

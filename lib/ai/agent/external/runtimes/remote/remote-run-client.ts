@@ -59,10 +59,12 @@ import {
   type HostConfigTarget,
   type HostConfigCommand,
   HOST_CONFIG_CAPABILITIES,
+  HostDecisionAnswersUpdateRequiredError,
   HostNativeSubagentUpdateRequiredError,
   HostConfigTargetError,
   HostSessionResetUpdateRequiredError,
   hostConfigsAvailability,
+  hostSupportsDecisionAnswers,
   hostSupportsRunHeartbeat,
   hostSupportsSessionResetTurns,
   callApprovedHostConfigCommand,
@@ -86,6 +88,8 @@ interface RunOriginPin {
   sessionResetSupported: boolean
   /** The Host heartbeats its runs (`external_agent_run_heartbeat`). */
   heartbeatSupported: boolean
+  /** The Host accepts structured `answers` on `external_agent_resolve_decision`. */
+  decisionAnswersSupported: boolean
   /** Told when the Host accepts the turn, which starts liveness checking. */
   started: Set<() => void>
   stops: Set<() => void>
@@ -103,6 +107,12 @@ export function remoteExternalDecisionOrigin(decisionId: string): TaskWorkspaceO
   const origin = decisionOrigins.get(decisionId)?.origin
   if (!origin) throw new HostConfigTargetError("host-changed")
   return { ...origin }
+}
+
+/** Whether the pinned Host for `runId` accepts structured `answers` decisions. */
+export function remoteRunSupportsDecisionAnswers(runId: string): boolean {
+  const pin = runOrigins.get(runId)
+  return pin ? pin.decisionAnswersSupported : hostSupportsDecisionAnswers()
 }
 
 /**
@@ -209,28 +219,38 @@ export function subscribeRemoteExternalRun(
     decisions: new Set(),
     stops: new Set(),
     target: Promise.resolve(local ?? openTaskWorkspaceOrigin(origin, { retainedRun: true })).then(
-      (authority) => ({
-        ...authority,
-        assertCurrent() {
-          if (pin.refs === 0) throw new HostConfigTargetError("host-changed", origin)
-          authority.assertCurrent()
-        },
-        assertSupports(operation: HostConfigCommand) {
-          if (origin.kind === "local") return
-          const manifest = authority.host?.featureManifest
-          const availability = manifest
-            ? supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)
-              ? { ok: true as const }
-              : { ok: false as const, reason: "unsupported" as const }
-            : support.get(operation)!
-          if (!availability.ok)
-            throw new HostConfigsUnsupportedError(availability.reason, operation)
-        },
-      })
+      (authority) => {
+        const manifest = authority.host?.featureManifest
+        if (origin.kind !== "local" && manifest) {
+          pin.decisionAnswersSupported = supportsHostFeatureOperation(
+            manifest,
+            HOST_CONFIGS_FEATURE,
+            HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers
+          )
+        }
+        return {
+          ...authority,
+          assertCurrent() {
+            if (pin.refs === 0) throw new HostConfigTargetError("host-changed", origin)
+            authority.assertCurrent()
+          },
+          assertSupports(operation: HostConfigCommand) {
+            if (origin.kind === "local") return
+            const availability = manifest
+              ? supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)
+                ? { ok: true as const }
+                : { ok: false as const, reason: "unsupported" as const }
+              : support.get(operation)!
+            if (!availability.ok)
+              throw new HostConfigsUnsupportedError(availability.reason, operation)
+          },
+        }
+      }
     ),
     ready: Promise.resolve(),
     sessionResetSupported: hostSupportsSessionResetTurns(),
     heartbeatSupported: hostSupportsRunHeartbeat(),
+    decisionAnswersSupported: origin.kind === "local" ? true : hostSupportsDecisionAnswers(),
     started: new Set(),
   }
   pin.refs += 1
@@ -303,7 +323,9 @@ export function subscribeRemoteExternalRun(
         ? (event.request.requestId ?? event.request.id)
         : event.type === "elicitation_request"
           ? event.request.id
-          : undefined
+          : event.type === "async_questions"
+            ? event.requestId
+            : undefined
     if (requestId) {
       const decisionId = `${runId}:${requestId}`
       pin.decisions.add(decisionId)
@@ -712,6 +734,28 @@ export async function resolveRemoteElicitation(
   origin: TaskWorkspaceOrigin = remoteExternalDecisionOrigin(decisionId)
 ): Promise<RemoteDecisionOutcome> {
   return resolve(origin, { decisionId, elicitation: response })
+}
+
+/**
+ * Submit structured per-question answers (`Record<string, string[]>`) for a
+ * blocking Codex/OpenCode `permission_request` (including MCP forms) or a
+ * non-blocking `async_questions` server request.
+ */
+export async function resolveRemoteAnswers(
+  decisionId: string,
+  answers: Record<string, string[]>,
+  decision: ApprovalDecision = "allow",
+  origin: TaskWorkspaceOrigin = remoteExternalDecisionOrigin(decisionId)
+): Promise<RemoteDecisionOutcome> {
+  const pin = decisionOrigins.get(decisionId)
+  const supported =
+    origin.kind === "local"
+      ? true
+      : pin
+        ? pin.decisionAnswersSupported
+        : hostSupportsDecisionAnswers()
+  if (!supported) throw new HostDecisionAnswersUpdateRequiredError()
+  return resolve(origin, { decisionId, decision, answers })
 }
 
 async function pinnedTarget(pin: RunOriginPin | undefined, origin: TaskWorkspaceOrigin) {

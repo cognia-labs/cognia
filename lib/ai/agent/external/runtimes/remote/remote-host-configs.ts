@@ -101,6 +101,9 @@ export const HOST_CONFIG_CAPABILITIES = Object.freeze({
   runTurnResetSession: "external_agent_run_turn_reset_session",
   // An active run heartbeats on the run topic; its silence means lost control.
   runHeartbeat: "external_agent_run_heartbeat",
+  // `external_agent_resolve_decision` accepts structured `answers` and
+  // registers non-blocking `async_questions` requests on the Host.
+  resolveDecisionAnswers: "external_agent_resolve_decision_answers",
 } as const)
 
 export type HostConfigCapability =
@@ -463,6 +466,20 @@ export class HostNativeSubagentUpdateRequiredError extends HostConfigsUnsupporte
   }
 }
 
+/**
+ * The paired Host predates structured `answers` on
+ * `external_agent_resolve_decision` (Codex/OpenCode user-input & MCP forms).
+ */
+export class HostDecisionAnswersUpdateRequiredError extends HostConfigsUnsupportedError {
+  readonly code = "host-update-required" as const
+
+  constructor() {
+    super("unsupported", HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers)
+    this.name = "HostDecisionAnswersUpdateRequiredError"
+    this.message = "Update the Host to submit structured answers to this agent."
+  }
+}
+
 /** Whether create/update can carry role overrides to the active Host. */
 export function hostSupportsModelRoles(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.configModelRoles).ok
@@ -501,6 +518,14 @@ export function hostSupportsSessionResetTurns(): boolean {
  */
 export function hostSupportsRunHeartbeat(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runHeartbeat).ok
+}
+
+/**
+ * Does the active Host accept structured `answers` on
+ * `external_agent_resolve_decision` and register non-blocking `async_questions`?
+ */
+export function hostSupportsDecisionAnswers(): boolean {
+  return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers).ok
 }
 
 /**

@@ -269,4 +269,20 @@ describe("AsyncQuestionsCard", () => {
     expect(screen.getByText("Closed without an answer")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "yes" })).not.toBeInTheDocument()
   })
+
+  it("refuses to degrade a secret question into a plain chat message when requestId is absent (F1)", () => {
+    const part = makePart({
+      itemId: "item-secret",
+      sessionId: "s-1",
+      questions: [{ id: "tok", title: "API token?", secret: true, options: ["fallback-opt"] }],
+    })
+    seedMessage("s-1", "m-1", part)
+    render(<AsyncQuestionsCard part={part} messageId="m-1" />)
+
+    expect(screen.getByRole("status")).toHaveTextContent(/direct Host response channel/i)
+    expect(screen.queryByPlaceholderText("Type an answer…")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "fallback-opt" })).not.toBeInTheDocument()
+    expect(mockSend).not.toHaveBeenCalled()
+    expect(mockPersist).not.toHaveBeenCalled()
+  })
 })

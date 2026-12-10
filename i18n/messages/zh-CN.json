@@ -8392,6 +8392,7 @@
       "answerPlaceholder": "输入回答…",
       "answered": "已回答:{answer}",
       "eyebrow": "Agent 提问",
+      "secretUnavailable": "敏感回答需要直接的 Host 响应通道，不能作为普通聊天消息发送。",
       "sendAnswer": "发送回答",
       "sendFailed": "回答发送失败——聊天运行时不可用。",
       "unanswered": "未作答已关闭"

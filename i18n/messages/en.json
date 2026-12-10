@@ -8392,6 +8392,7 @@
       "answerPlaceholder": "Type an answer…",
       "answered": "Answered: {answer}",
       "eyebrow": "Agent question",
+      "secretUnavailable": "Sensitive answers require a direct Host response channel and cannot be sent as a chat message.",
       "sendAnswer": "Send answer",
       "sendFailed": "Could not send the answer — the chat runtime is unavailable.",
       "unanswered": "Closed without an answer"

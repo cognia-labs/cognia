@@ -169,6 +169,12 @@ export function AsyncQuestionsCard({
         }
         return
       }
+      // A secret question MUST NEVER degrade into a plain chat message or
+      // clear-text transcript persistence when no direct RPC target exists.
+      if (question.secret) {
+        toast.error(t("secretUnavailable"))
+        return
+      }
       if (!targetSessionId) return
       const ok = sendChatMessage(targetSessionId, formatAsyncQuestionAnswer(question.title, value))
       if (!ok) {
@@ -209,6 +215,11 @@ export function AsyncQuestionsCard({
             ) : settled ? (
               // The backing request is gone — nothing more can be sent.
               <p className="text-muted-foreground/70 text-xs italic">{t("unanswered")}</p>
+            ) : question.secret && !data.requestId ? (
+              // Never render a password input whose submit would leak into chat.
+              <p className="text-muted-foreground text-xs" role="status">
+                {t("secretUnavailable")}
+              </p>
             ) : (
               <>
                 {question.options?.length ? (

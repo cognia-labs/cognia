@@ -13,13 +13,16 @@ import {
   EXTERNAL_AGENT_APPROVAL_PREFIX,
   __resetExternalApprovalsForTests,
   externalApprovalRequestId,
+  extractPermissionAnswersFromElicitation,
   getExternalApprovalTarget,
+  hasStructuredUserInput,
   isExternalAgentApprovalRequestId,
   pickPermissionOptionId,
   elicitationCancelResponse,
   registerExternalApproval,
   registerExternalElicitation,
   registerExternalQuestionTarget,
+  registerExternalUserInputPermission,
   releaseExternalApprovals,
   resolveExternalApproval,
   resolveExternalElicitation,
@@ -468,17 +471,198 @@ describe("async question targets (requestUserInput isBlocking:false)", () => {
     expect(mockLocalPermission).not.toHaveBeenCalled()
   })
 
-  it("refuses remote targets — the decision channel cannot carry answers", async () => {
+  it("routes remote async question answers through resolveRemoteAnswers (F1)", async () => {
+    mockRemoteAnswers.mockResolvedValueOnce({ resolved: true })
     const requestId = registerExternalQuestionTarget({
       agentId: "a",
       chatSessionId: "chat-1",
       event: questionsEvent("wire-remote"),
-      remoteDecisionId: "host-decision",
+      remoteDecisionId: "run-1:wire-remote",
     })!
-    await expect(resolveExternalQuestion(requestId, { q1: ["x"] })).resolves.toBe(false)
+    await expect(resolveExternalQuestion(requestId, { q1: ["s3cret"] })).resolves.toBe(true)
     expect(mockLocalPermission).not.toHaveBeenCalled()
-    // The target stays — nothing answered it.
+    expect(mockRemoteAnswers).toHaveBeenCalledWith(
+      "run-1:wire-remote",
+      { q1: ["s3cret"] },
+      "allow",
+      { kind: "remote", hostId: "host-A" }
+    )
+    expect(getExternalApprovalTarget(requestId)).toBeUndefined()
+  })
+
+  it("throws when a paired Host reports wrong-device on a remote question answer", async () => {
+    mockRemoteAnswers.mockResolvedValueOnce({ resolved: false, reason: "wrong-device" })
+    const requestId = registerExternalQuestionTarget({
+      agentId: "a",
+      chatSessionId: "chat-1",
+      event: questionsEvent("wire-remote-wrong"),
+      remoteDecisionId: "run-1:wire-remote-wrong",
+    })!
+    await expect(resolveExternalQuestion(requestId, { q1: ["x"] })).rejects.toThrow(/not the one/)
     expect(getExternalApprovalTarget(requestId)).toBeDefined()
+  })
+})
+
+describe("structured user-input and MCP elicitation permission forms (F7)", () => {
+  beforeEach(() => {
+    mockLocalPermission.mockReset().mockResolvedValue(undefined)
+    mockRemoteAnswers.mockReset().mockResolvedValue({ resolved: true })
+    mockRemotePermission.mockReset().mockResolvedValue({ resolved: true })
+  })
+
+  it("projects Codex blocking multi-question and secret forms into ElicitationForm and delivers remote answers", async () => {
+    const reqEvent = event({
+      id: "ui-1",
+      requestId: "ui-1",
+      title: "Configure deployment",
+      metadata: {
+        codexUserInput: {
+          requestId: "ui-1",
+          questions: [
+            {
+              id: "env",
+              header: "Environment",
+              question: "Which environment?",
+              options: [{ label: "staging" }, { label: "prod" }],
+              isOther: true,
+            },
+            {
+              id: "token",
+              question: "Deploy token",
+              isSecret: true,
+            },
+          ],
+        },
+      },
+    })
+    expect(hasStructuredUserInput(reqEvent.request)).toBe(true)
+
+    const pending = registerExternalUserInputPermission({
+      agentId: "codex-1",
+      chatSessionId: "chat-1",
+      event: reqEvent,
+      remoteDecisionId: "run-1:ui-1",
+    })!
+    expect(pending.request.requestedSchema?.properties.token.writeOnly).toBe(true)
+    expect(pending.request._meta).toMatchObject({
+      userInput: {
+        questions: [expect.objectContaining({ id: "env", notesField: "env__other" })],
+      },
+    })
+
+    const delivered = await deliverExternalElicitation(
+      pending,
+      {
+        requestId: "ui-1",
+        action: "accept",
+        content: { env: "", env__other: "canary-eu", token: "tok-123" },
+      },
+      { strict: true }
+    )
+    expect(delivered).toBe(true)
+    expect(mockRemoteAnswers).toHaveBeenCalledWith(
+      "run-1:ui-1",
+      { env: ["canary-eu"], token: ["tok-123"] },
+      "allow",
+      { kind: "remote", hostId: "host-A" }
+    )
+  })
+
+  it("preserves MCP elicitation multi-field answers and sends deny on decline", async () => {
+    const mcpEvent = event({
+      id: "mcp_elicitation_7",
+      requestId: "mcp_elicitation_7",
+      title: "Provide repository settings",
+      metadata: {
+        codexUserInput: {
+          requestId: "mcp_elicitation_7",
+          questions: [
+            { id: "owner", question: "Owner", options: null, isOther: false, required: true },
+            {
+              id: "private",
+              question: "Private?",
+              options: [{ label: "true" }, { label: "false" }],
+              isOther: false,
+              required: true,
+            },
+            {
+              id: "scopes",
+              question: "Scopes",
+              options: [{ label: "read" }, { label: "write" }],
+              isOther: false,
+              multiple: true,
+              required: false,
+            },
+            {
+              id: "note",
+              question: "Optional note",
+              options: null,
+              isOther: false,
+              required: false,
+            },
+          ],
+        },
+        codexMcpElicitation: { serverName: "github", mode: "form" },
+      },
+    })
+    const pending = registerExternalUserInputPermission({
+      agentId: "codex-1",
+      chatSessionId: "chat-1",
+      event: mcpEvent,
+      remoteDecisionId: "run-1:mcp_elicitation_7",
+    })!
+    expect(pending.request.requestedSchema?.required).toEqual(["owner", "private"])
+
+    expect(
+      extractPermissionAnswersFromElicitation(pending.permissionAnswerTarget!, {
+        owner: "acme",
+        private: "true",
+        scopes: ["read", "write"],
+        note: "",
+      })
+    ).toEqual({
+      owner: ["acme"],
+      private: ["true"],
+      scopes: ["read", "write"],
+    })
+
+    await deliverExternalElicitation(
+      pending,
+      { requestId: "mcp_elicitation_7", action: "decline" },
+      { strict: true }
+    )
+    expect(mockRemotePermission).toHaveBeenCalledWith("run-1:mcp_elicitation_7", "deny", {
+      kind: "remote",
+      hostId: "host-A",
+    })
+  })
+
+  it("delivers local structured permission answers directly to respondToPermission", async () => {
+    const reqEvent = event({
+      id: "ui-local",
+      requestId: "ui-local",
+      metadata: {
+        codexUserInput: {
+          requestId: "ui-local",
+          questions: [{ id: "q1", question: "Branch name?" }],
+        },
+      },
+    })
+    const pending = registerExternalUserInputPermission({
+      agentId: "codex-local",
+      chatSessionId: "chat-1",
+      event: reqEvent,
+    })!
+    await deliverExternalElicitation(
+      pending,
+      { requestId: "ui-local", action: "accept", content: { q1: "feat/mobile" } },
+      { strict: true }
+    )
+    expect(mockLocalPermission).toHaveBeenCalledWith("codex-local", "ext-session", {
+      requestId: "ui-local",
+      granted: true,
+      answers: { q1: ["feat/mobile"] },
+    })
   })
 })
 
@@ -499,6 +683,7 @@ describe("elicitationCancelResponse", () => {
 
 const mockLocalElicitation = jest.fn()
 const mockLocalPermission = jest.fn()
+const mockRemoteAnswers = jest.fn()
 const mockRemoteElicitation = jest.fn()
 const mockRemotePermission = jest.fn()
 jest.mock("../manager", () => ({
@@ -509,6 +694,7 @@ jest.mock("../manager", () => ({
 }))
 jest.mock("../runtimes/remote/remote-run-client", () => ({
   remoteExternalDecisionOrigin: () => ({ kind: "remote", hostId: "host-A" }),
+  resolveRemoteAnswers: (...args: unknown[]) => mockRemoteAnswers(...args),
   resolveRemoteElicitation: (...args: unknown[]) => mockRemoteElicitation(...args),
   resolveRemotePermission: (...args: unknown[]) => mockRemotePermission(...args),
 }))

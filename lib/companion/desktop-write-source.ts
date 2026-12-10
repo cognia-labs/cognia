@@ -4230,13 +4230,15 @@ async function externalAgentResolveDecision(
 ): Promise<{ resolved: boolean; reason?: string }> {
   const decisionId = payload.decisionId as string | undefined
   if (!decisionId) throw new Error("external_agent_resolve_decision.decisionId is required")
-  const { resolveRemoteDecision } =
+  const { parseRemoteDecisionAnswers, resolveRemoteDecision } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-run-service")
+  const answers = parseRemoteDecisionAnswers(payload.answers)
   const outcome = await resolveRemoteDecision({
     decisionId,
     callerDeviceId: payload.callerDeviceId as string | undefined,
     decision: payload.decision as never,
     elicitation: payload.elicitation as never,
+    ...(answers !== undefined ? { answers } : {}),
   })
   return outcome.resolved ? { resolved: true } : { resolved: false, reason: outcome.reason }
 }

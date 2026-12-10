@@ -433,7 +433,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
    * Idempotent, so running it twice costs nothing.
    */
   const releaseExternalDecisionSurfaces = async (): Promise<void> => {
-    const { releaseExternalApprovals, elicitationCancelResponse } =
+    const { deliverExternalElicitation, releaseExternalApprovals, elicitationCancelResponse } =
       await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     for (const requestId of releaseExternalApprovals(sessionId)) {
       store.getState().clearApproval(requestId, sessionId)
@@ -442,16 +442,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       await import("@/stores/agent/external-elicitation-store")
     const stranded = elicitations.getState().clearSession(sessionId)
     if (stranded.length === 0) return
-    const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-    const manager = getExternalAgentManager()
     // Best effort: the adapter is usually already gone, which is why the
     // question was stranded in the first place. Telling it the user
     // walked away costs nothing and lets an agent that IS still
-    // listening stop waiting.
+    // listening stop waiting — over either local or remote channel.
     for (const entry of stranded) {
-      void manager
-        .respondToElicitation(entry.agentId, elicitationCancelResponse(entry))
-        .catch(() => undefined)
+      void deliverExternalElicitation(entry, elicitationCancelResponse(entry)).catch(
+        () => undefined
+      )
     }
   }
   const assistantId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -612,6 +610,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const { executeOnRemoteHostAgent, remoteApprovalDecisionId } = hostSelection
       ? await import("@/lib/ai/agent/external/runtimes/remote/remote-execute")
       : { executeOnRemoteHostAgent: null, remoteApprovalDecisionId: null }
+    const { remoteRunSupportsDecisionAnswers } = hostSelection
+      ? await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+      : { remoteRunSupportsDecisionAnswers: null }
     // The run id a host turn is addressed by. Captured here so the
     // decision ids the event handler mints below refer to the same run
     // the executor is about to start.
@@ -622,9 +623,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       await import("@/lib/ai/agent/external/session/event-to-parts")
     const {
       deliverExternalApproval,
+      externalApprovalRequestId,
+      hasStructuredUserInput,
       registerExternalApproval,
       registerExternalElicitation,
       registerExternalQuestionTarget,
+      registerExternalUserInputPermission,
       toPermissionResponse,
     } = await import("@/lib/ai/agent/external/session/chat-decision-bridge")
     const { useExternalElicitationStore } =
@@ -930,6 +934,23 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       if (event.type === "permission_request") {
         const responseRequestId = event.request?.requestId || event.request?.id
         const nativePermissionSessionId = event.sessionId ?? event.request.sessionId
+        const remoteDecisionId =
+          remoteRunId && remoteApprovalDecisionId && responseRequestId
+            ? remoteApprovalDecisionId(remoteRunId, responseRequestId)
+            : undefined
+        // Structured user-input / MCP elicitation forms (Codex blocking
+        // requestUserInput, Codex MCP elicitation, OpenCode question.*) carry
+        // fields and answers rather than an allow/deny capability decision.
+        if (hasStructuredUserInput(event.request)) {
+          const pending = registerExternalUserInputPermission({
+            agentId: extAgentId,
+            chatSessionId: sessionId,
+            event,
+            ...(remoteDecisionId ? { remoteDecisionId } : {}),
+          })
+          if (pending) useExternalElicitationStore.getState().push(pending)
+          return
+        }
         if (
           !hostSelection &&
           nativePermissionSessionId &&
@@ -958,9 +979,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
           agentId: extAgentId,
           chatSessionId: sessionId,
           event,
-          ...(remoteRunId && remoteApprovalDecisionId && responseRequestId
-            ? { remoteDecisionId: remoteApprovalDecisionId(remoteRunId, responseRequestId) }
-            : {}),
+          ...(remoteDecisionId ? { remoteDecisionId } : {}),
         })
         if (!approval) return
         // Workspace Trust and the outbound policy see the call before a
@@ -1009,6 +1028,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         useExternalElicitationStore.getState().remove(sessionId, event.elicitationId)
         return
       }
+      if (event.type === "permission_response" && event.response?.requestId) {
+        useExternalElicitationStore.getState().remove(sessionId, event.response.requestId)
+        store
+          .getState()
+          .clearApproval(externalApprovalRequestId(extAgentId, event.response.requestId), sessionId)
+      }
       // `async_questions` is opt-in UI: off, the same event degrades
       // to a plain text part rather than rendering an answer card.
       // Read per event so a mid-turn settings flip takes effect.
@@ -1019,16 +1044,23 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       // the card's answer must resolve that RPC, not arrive as a chat
       // message. Register the delivery target so the card can call
       // `resolveExternalQuestion` with the chat-side key stamped into
-      // the part's data. Skipped when the feature is off — a degraded
-      // text part has no way to resolve, so the entry would only leak —
-      // and on host-lane runs, whose remote decision channel cannot
-      // carry an answers map.
+      // the part's data. On paired host-lane runs this requires Host support
+      // for structured `answers` (`external_agent_resolve_decision_answers`).
+      const canResolveRemoteQuestion =
+        !remoteRunId ||
+        Boolean(remoteApprovalDecisionId && remoteRunSupportsDecisionAnswers?.(remoteRunId))
       const questionRequestId =
-        event.type === "async_questions" && event.requestId && inlineQuestions && !remoteRunId
+        event.type === "async_questions" &&
+        event.requestId &&
+        inlineQuestions &&
+        canResolveRemoteQuestion
           ? registerExternalQuestionTarget({
               agentId: extAgentId,
               chatSessionId: sessionId,
               event,
+              ...(remoteRunId && remoteApprovalDecisionId
+                ? { remoteDecisionId: remoteApprovalDecisionId(remoteRunId, event.requestId) }
+                : {}),
             })
           : null
       const nextParts = applyExternalAgentEventToParts(assistantParts, event, {

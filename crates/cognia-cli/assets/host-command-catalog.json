@@ -26870,6 +26870,16 @@
           },
           "elicitation": {
             "type": "object"
+          },
+          "answers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "example": {}
           }
         },
         "additionalProperties": false
