@@ -1456,6 +1456,7 @@ export function validateTelemetryEventAttributes(
   name: TelemetryEventName,
   value: unknown
 ): Record<string, string | number | boolean> | null {
+  if (!Object.prototype.hasOwnProperty.call(TELEMETRY_EVENT_CATALOG, name)) return null
   const definition = TELEMETRY_EVENT_CATALOG[name]
   if (!definition) return null
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
@@ -1466,8 +1467,8 @@ export function validateTelemetryEventAttributes(
   const rules = definition.attributes
   for (const [key, attribute] of entries) {
     if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key)) return null
+    if (!Object.prototype.hasOwnProperty.call(rules, key)) return null
     const rule = rules[key]
-    if (!rule) return null
     if (attribute === undefined) {
       if (rule.required) return null
       continue

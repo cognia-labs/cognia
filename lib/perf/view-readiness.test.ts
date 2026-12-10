@@ -125,6 +125,21 @@ describe("ViewReadinessRecorder (audit UI03)", () => {
       },
     ])
   })
+
+  it("avoids key collisions between actionKinds containing colons and explicit scopeKeys", () => {
+    const h = createHarness()
+    h.at(10)
+    const inboxAll = h.recorder.begin("inbox", "open:all")
+    h.at(20)
+    const scopedOpen = h.recorder.begin("inbox", "open", { scopeKey: "all" })
+    h.at(30)
+    inboxAll.settle("ready", { waitForFrame: false })
+    scopedOpen.settle("ready", { waitForFrame: false })
+    expect(h.samples.map((s) => ({ actionKind: s.actionKind, outcome: s.outcome }))).toEqual([
+      { actionKind: "open:all", outcome: "ready" },
+      { actionKind: "open", outcome: "ready" },
+    ])
+  })
 })
 
 describe("UI performance instrumentation overhead budget (audit UI11)", () => {

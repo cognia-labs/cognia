@@ -166,10 +166,26 @@ function randomEventId(): string {
  * keeps the install anonymous (no person row), `$geoip_disable: true` is the
  * documented way to stop server-side IP enrichment.
  */
+const RESERVED_POSTHOG_ENVELOPE_KEYS = new Set([
+  "schema_version",
+  "category",
+  "runtime",
+  "app_version",
+  "identity_scope",
+  "sample_rate",
+])
+
 export function buildPostHogEventProperties(
   event: BehaviorEventEnvelope,
   options: Pick<BuildPostHogProductExportersOptions, "appVersion" | "runtime">
 ): Record<string, unknown> {
+  const sampleRate =
+    typeof event.sampleRate === "number" &&
+    Number.isFinite(event.sampleRate) &&
+    event.sampleRate >= 0 &&
+    event.sampleRate <= 1
+      ? event.sampleRate
+      : 1
   const properties: Record<string, unknown> = {
     "cognia.schema_version": 1,
     "cognia.category": event.category,
@@ -180,7 +196,7 @@ export function buildPostHogEventProperties(
     // identity scope and effective sample rate so dashboards do not conflate
     // installations with users or ignore sampling differences across sinks.
     "cognia.identity_scope": "installation",
-    "cognia.sample_rate": event.sampleRate ?? 1,
+    "cognia.sample_rate": sampleRate,
     $lib: "cognia",
     $lib_version: options.appVersion,
     $process_person_profile: false,
@@ -188,7 +204,12 @@ export function buildPostHogEventProperties(
   }
   for (const [key, value] of Object.entries(event.attributes)) {
     if (isContentAttributeName(key)) continue
-    properties[`cognia.${key}`] = value
+    // Never let an event attribute (e.g. `agent.execution.resolved.runtime`)
+    // overwrite reserved shell/envelope metadata such as `cognia.runtime`.
+    const targetKey = RESERVED_POSTHOG_ENVELOPE_KEYS.has(key)
+      ? `cognia.event_${key}`
+      : `cognia.${key}`
+    properties[targetKey] = value
   }
   return properties
 }
@@ -421,7 +442,11 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     }
     const signal = batch[0]?.signal
     if (signal?.aborted) {
-      this.rejectBatch(batch, signal.reason, batchEpoch, category, batchCategoryEpoch)
+      const abortError =
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error(String(signal.reason ?? "PostHog export aborted"))
+      this.rejectBatch(batch, abortError, batchEpoch, category, batchCategoryEpoch)
       return
     }
     const sentAt = new Date().toISOString()

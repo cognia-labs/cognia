@@ -117,20 +117,38 @@ export interface ViewReadinessHandle {
   settle(outcome: BusinessViewOutcome, options?: { waitForFrame?: boolean }): void
 }
 
+const MAX_ACTIVE_VIEW_OPERATIONS = 64
+const STALE_VIEW_OPERATION_MS = 5 * 60 * 1000
+
 export class ViewReadinessRecorder {
   private readonly active = new Map<string, ActiveViewOperation>()
   private nextToken = 0
 
   constructor(private readonly dependencies: ViewReadinessDependencies = DEFAULT_DEPENDENCIES) {}
 
+  private pruneStale(now: number): void {
+    for (const [entryKey, entry] of this.active) {
+      if (entry.settled || now - entry.startedAt > STALE_VIEW_OPERATION_MS) {
+        this.active.delete(entryKey)
+      }
+    }
+    while (this.active.size >= MAX_ACTIVE_VIEW_OPERATIONS) {
+      const oldestKey = this.active.keys().next().value
+      if (oldestKey === undefined) break
+      this.active.delete(oldestKey)
+    }
+  }
+
   begin(
     viewKind: BusinessViewKind,
     actionKind: string,
     beginOptions?: ViewReadinessBeginOptions
   ): ViewReadinessHandle {
-    const key = beginOptions?.scopeKey
-      ? `${viewKind}:${actionKind}:${beginOptions.scopeKey}`
-      : `${viewKind}:${actionKind}`
+    const now = this.dependencies.now()
+    this.pruneStale(now)
+    // Unambiguous tuple key prevents collisions between actionKinds containing
+    // colons (e.g. `inbox` + `"open:all"`) and explicit `scopeKey` values.
+    const key = JSON.stringify([viewKind, actionKind, beginOptions?.scopeKey ?? null])
     const prior = this.active.get(key)
     if (prior && !prior.settled) {
       this.finalize(prior, "cancelled")
@@ -140,7 +158,7 @@ export class ViewReadinessRecorder {
       key,
       viewKind,
       actionKind,
-      startedAt: this.dependencies.now(),
+      startedAt: now,
       route: this.dependencies.route(),
       settled: false,
       reportAfterHidden: beginOptions?.reportAfterHidden === true,
@@ -176,14 +194,16 @@ export class ViewReadinessRecorder {
     if (this.active.get(op.key) === op) this.active.delete(op.key)
     const wasHidden =
       this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt
-    if (outcome !== "cancelled" && wasHidden && !op.reportAfterHidden) {
+    if (wasHidden && !op.reportAfterHidden) {
       return
     }
     const endTime = Math.max(op.startedAt, this.dependencies.now())
     const durationMs = Math.max(0, Math.round(endTime - op.startedAt))
     // Suppress zero-ms synchronous mount→unmount cancels (for example React StrictMode).
     if (outcome === "cancelled" && endTime === op.startedAt) return
-    this.dependencies.measure(`view:${op.viewKind}:${op.actionKind}`, op.startedAt, endTime)
+    if (!wasHidden) {
+      this.dependencies.measure(`view:${op.viewKind}:${op.actionKind}`, op.startedAt, endTime)
+    }
     try {
       this.dependencies.report({
         viewKind: op.viewKind,

@@ -229,6 +229,7 @@ describe("telemetry attempt lifecycle (#22, #23, #26, #27, #28, #29, #30)", () =
     expect(
       classifyBehaviorEventDelivery({ delivered: [], failed: [], skippedReason: "disabled" })
     ).toBe("skipped")
+    expect(classifyBehaviorEventDelivery({ delivered: [], failed: [] })).toBe("skipped")
 
     const parsedOtlp = JSON.parse(otlpBodies[0])
     const attrs = parsedOtlp.resourceLogs[0].scopeLogs[0].logRecords[0].attributes
@@ -251,5 +252,98 @@ describe("telemetry attempt lifecycle (#22, #23, #26, #27, #28, #29, #30)", () =
     )
     expect(posthogProps["cognia.identity_scope"]).toBe("installation")
     expect(posthogProps["cognia.sample_rate"]).toBe(0.5)
+  })
+
+  it("rejects cross-category emission, pre-consent storage writes, and ON->OFF->ON resurrection", async () => {
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: false,
+    })
+    const offAttempt = beginTelemetryAttempt("app", { persistKey: "pre-consent-key" })
+    expect(offAttempt.consentedAtStart).toBe(false)
+    expect(sessionStorage.getItem("pre-consent-key")).toBeNull()
+
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, app: true, chat: false },
+      sampleRate: 1,
+    })
+    const appAttempt = beginTelemetryAttempt("app", { persistKey: "app-key" })
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, app: true, chat: true },
+      sampleRate: 1,
+    })
+    // Cross-category event on an `app` attempt must be rejected.
+    const cross = await appAttempt.track("chat.message.sent", {
+      sessionId: "s1",
+      provider: "anthropic",
+      surface: "chat",
+    })
+    expect(cross.skippedReason).toBe("invalid")
+
+    // Withdrawing consent and later turning it back ON permanently invalidates the prior attempt.
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: false,
+      sampleRate: 1,
+    })
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      sampleRate: 1,
+    })
+    const resurrected = await appAttempt.track("app.screen.viewed", { route: "/chat" })
+    expect(resurrected.skippedReason).toBe("disabled")
+    expect(resumeTelemetryAttempt("app-key", "app")).toBeNull()
+  })
+
+  it("purges corrupted or impossible sessionStorage snapshots and rejects invalid frozenSampling rates", async () => {
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      sampleRate: 1,
+    })
+    sessionStorage.setItem(
+      "bad-inf",
+      '{"attemptId":"a","category":"app","consentedAtStart":true,"sampledIn":true,"sampleRate":1e309,"startedAt":10,"consentEpoch":0}'
+    )
+    expect(resumeTelemetryAttempt("bad-inf", "app")).toBeNull()
+    expect(sessionStorage.getItem("bad-inf")).toBeNull()
+
+    sessionStorage.setItem(
+      "bad-invariant",
+      '{"attemptId":"a","category":"app","consentedAtStart":false,"sampledIn":true,"sampleRate":1,"startedAt":10,"consentEpoch":0}'
+    )
+    expect(resumeTelemetryAttempt("bad-invariant", "app")).toBeNull()
+    expect(sessionStorage.getItem("bad-invariant")).toBeNull()
+
+    const badFrozen = await trackEventDelivery(
+      "app.screen.viewed",
+      { route: "/chat" },
+      { frozenSampling: { decision: "in", sampleRate: Number.POSITIVE_INFINITY } }
+    )
+    expect(badFrozen.skippedReason).toBe("invalid")
+
+    const preservedShellRuntime = buildPostHogEventProperties(
+      {
+        name: "agent.execution.resolved",
+        category: "system",
+        at: Date.now(),
+        attributes: {
+          surface: "team",
+          runtime: "claude-agent-sdk",
+          routeKind: "direct",
+          executionKind: "local",
+          legacyMigrated: false,
+        },
+        sampleRate: 1,
+      },
+      { appVersion: "1.0.0", runtime: "tauri" }
+    )
+    expect(preservedShellRuntime["cognia.runtime"]).toBe("tauri")
+    expect(preservedShellRuntime["cognia.event_runtime"]).toBe("claude-agent-sdk")
   })
 })

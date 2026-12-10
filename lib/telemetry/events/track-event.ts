@@ -117,7 +117,8 @@ export function classifyBehaviorEventDelivery(
   if (result.skippedReason) return "skipped"
   if (result.delivered.length > 0 && result.failed.length === 0) return "delivered"
   if (result.delivered.length > 0 && result.failed.length > 0) return "partial"
-  return "failed"
+  if (result.failed.length > 0) return "failed"
+  return "skipped"
 }
 
 let exporters: BehaviorEventExporter[] = []
@@ -375,6 +376,7 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
   const settings = getBehaviorTelemetrySettings()
   if (options?.signal?.aborted) return empty("aborted")
   if (!settings.enabled) return empty("disabled")
+  if (!Object.prototype.hasOwnProperty.call(TELEMETRY_EVENT_CATALOG, name)) return empty("invalid")
   const definition = TELEMETRY_EVENT_CATALOG[name]
   if (!definition) return empty("invalid")
   if (!settings.categories[definition.category]) return empty("category-disabled")
@@ -387,10 +389,14 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
   let effectiveSampleRate = settings.sampleRate
   if (!isDeliveryProbe) {
     if (options?.frozenSampling) {
+      const frozenRate = options.frozenSampling.sampleRate
+      if (!Number.isFinite(frozenRate) || frozenRate < 0 || frozenRate > 1) {
+        return empty("invalid")
+      }
       if (settings.sampleRate <= 0 || options.frozenSampling.decision === "out") {
         return empty("sampled-out")
       }
-      effectiveSampleRate = options.frozenSampling.sampleRate
+      effectiveSampleRate = frozenRate
     } else if (!sampledIn(settings.sampleRate, samplingKey, options?.correlationSamplingKey)) {
       return empty("sampled-out")
     }
