@@ -864,3 +864,36 @@ it("sweeps expired action-review receipts and keeps live ones (ADR-0239 WP1)", a
   ])
   expect(await getDb().actionReviewReceipts.toCollection().primaryKeys()).toEqual(["live"])
 })
+
+it("sweeps expired behaviorEvents centrally even when trace retention is keep-forever and telemetry is off (audit F03)", async () => {
+  const now = Date.now()
+  await saveSettings({
+    behaviorTelemetry: {
+      ...DEFAULTS.behaviorTelemetry!,
+      enabled: false,
+      retentionDays: 1,
+      maxStoredEvents: 100,
+    },
+  })
+  await getDb().behaviorEvents.bulkPut([
+    {
+      id: "old-behavior",
+      eventName: "app.screen.viewed",
+      at: now - 2 * MS_PER_DAY,
+      attributes: { route: "/settings" },
+    },
+    {
+      id: "recent-behavior",
+      eventName: "app.screen.viewed",
+      at: now - 1000,
+      attributes: { route: "/settings" },
+    },
+  ])
+  const target = RETENTION_TARGETS.find((row) => row.id === "behaviorEvents")!
+  expect(target).toBeDefined()
+  expect(target.policy).toBe("row-expiry")
+  expect(await pruneRetainedTables(0, [target])).toEqual([
+    { id: "behaviorEvents", removed: 1, status: "completed" },
+  ])
+  expect(await getDb().behaviorEvents.toCollection().primaryKeys()).toEqual(["recent-behavior"])
+})

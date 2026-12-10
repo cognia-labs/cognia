@@ -456,6 +456,91 @@ describe("settings merge", () => {
     expect((await getSettings()).apiKey).toBe("secret")
   })
 
+  it("never enables telemetry consent from a restored backup package (audit F02)", async () => {
+    const db = getDb()
+    await db.settings.clear()
+    await applyBackupPackage(
+      pkg({
+        settings: {
+          id: "singleton",
+          theme: "dark",
+          telemetryEnabled: true,
+          behaviorTelemetry: {
+            enabled: true,
+            destinations: { local: true, remote: true },
+            categories: {
+              chat: true,
+              workflow: true,
+              connector: true,
+              agentTeam: true,
+              app: true,
+              system: true,
+            },
+            sampleRate: 1,
+            retentionDays: 30,
+            maxStoredEvents: 10_000,
+          },
+        } as never,
+      }),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
+    )
+    const fresh = await db.settings.get("singleton")
+    expect(fresh?.theme).toBe("dark")
+    expect(fresh?.telemetryEnabled).toBe(false)
+    expect(fresh?.behaviorTelemetry?.enabled).toBe(false)
+    expect(fresh?.behaviorTelemetry?.destinations.remote).toBe(false)
+
+    // Overwriting an existing row also preserves the target machine's opted-out consent.
+    await saveSettings({
+      telemetryEnabled: false,
+      behaviorTelemetry: {
+        enabled: false,
+        destinations: { local: true, remote: false },
+        categories: {
+          chat: true,
+          workflow: true,
+          connector: true,
+          agentTeam: true,
+          app: true,
+          system: true,
+        },
+        sampleRate: 1,
+        retentionDays: 30,
+        maxStoredEvents: 10_000,
+      },
+    })
+    await applyBackupPackage(
+      pkg({
+        settings: {
+          id: "singleton",
+          theme: "light",
+          telemetryEnabled: true,
+          behaviorTelemetry: {
+            enabled: true,
+            destinations: { local: true, remote: true },
+            categories: {
+              chat: true,
+              workflow: true,
+              connector: true,
+              agentTeam: true,
+              app: true,
+              system: true,
+            },
+            sampleRate: 1,
+            retentionDays: 30,
+            maxStoredEvents: 10_000,
+          },
+        } as never,
+      }),
+      { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
+    )
+    const overwritten = await db.settings.get("singleton")
+    expect(overwritten?.theme).toBe("light")
+    expect(overwritten?.telemetryEnabled).toBe(false)
+    expect(overwritten?.behaviorTelemetry?.enabled).toBe(false)
+    expect(overwritten?.behaviorTelemetry?.destinations.remote).toBe(false)
+  })
+
   describe("provider credentials (ADR-0256)", () => {
     const SECRET = "sk-synthetic-restore-secret"
     const values = new Map<string, string>()

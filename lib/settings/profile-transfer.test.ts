@@ -413,3 +413,62 @@ describe("stripSettingsRowSecrets (full backup without keys)", () => {
 it("drops a CLIProxyAPI management key in the generic scrub", () => {
   expect(deepStripSecrets({ managementKey: "m" })).toEqual({})
 })
+
+describe("telemetry consent boundary (audit F02)", () => {
+  it("excludes telemetryEnabled and behaviorTelemetry from exported profiles", () => {
+    const exported = exportSettingsProfile(
+      {
+        ...sampleSettings(),
+        telemetryEnabled: true,
+        behaviorTelemetry: {
+          ...DEFAULTS.behaviorTelemetry!,
+          enabled: true,
+          destinations: { local: true, remote: true },
+        },
+      },
+      NOW
+    )
+    const raw = exported.settings as Record<string, unknown>
+    expect(raw.telemetryEnabled).toBeUndefined()
+    expect(raw.behaviorTelemetry).toBeUndefined()
+  })
+
+  it("refuses to import telemetry consent from legacy or hand-edited profiles and lists them as skipped", () => {
+    const result = importSettingsProfile(
+      JSON.stringify({
+        schema: SETTINGS_PROFILE_SCHEMA,
+        version: SETTINGS_PROFILE_VERSION,
+        exportedAt: NOW,
+        settings: {
+          theme: "dark",
+          telemetryEnabled: true,
+          behaviorTelemetry: {
+            ...DEFAULTS.behaviorTelemetry!,
+            enabled: true,
+            destinations: { local: true, remote: true },
+          },
+        },
+      })
+    )
+    expect(result).toEqual({
+      ok: true,
+      patch: { theme: "dark" },
+      skipped: ["telemetryEnabled", "behaviorTelemetry"],
+    })
+  })
+
+  it("rejects a profile that contains only telemetry consent keys as empty", () => {
+    const result = importSettingsProfile(
+      JSON.stringify({
+        schema: SETTINGS_PROFILE_SCHEMA,
+        version: SETTINGS_PROFILE_VERSION,
+        exportedAt: NOW,
+        settings: {
+          telemetryEnabled: true,
+          behaviorTelemetry: { ...DEFAULTS.behaviorTelemetry!, enabled: true },
+        },
+      })
+    )
+    expect(result).toEqual({ ok: false, errorKey: "emptyProfile" })
+  })
+})

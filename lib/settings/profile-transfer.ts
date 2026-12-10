@@ -49,6 +49,18 @@ export const NON_TRANSFERABLE_KEYS = [
 ] as const satisfies readonly (keyof AppSettings)[]
 
 /**
+ * Device-local telemetry consent keys (audit F02). Exporting or importing an
+ * ordinary preferences profile must never silently opt another machine into
+ * behavior collection or remote export.
+ */
+export const CONSENT_KEYS = [
+  "telemetryEnabled",
+  "behaviorTelemetry",
+] as const satisfies readonly (keyof AppSettings)[]
+
+const CONSENT_KEY_SET = new Set<string>(CONSENT_KEYS)
+
+/**
  * Provider connections are carried by the dedicated Provider export
  * (`components/settings/provider/provider-import-export.tsx`), which has a
  * per-row schema, conflict resolution and keeps destination credentials. A
@@ -250,9 +262,14 @@ function portableSearchProviders(value: unknown): unknown {
   )
 }
 
-/** Keys excluded from any export: explicit secrets + identity/instance fields. */
+/** Keys excluded from any export: explicit secrets, identity/instance, consent, and provider connections. */
 function excludedExportKeys(): Set<string> {
-  return new Set<string>([...SECRET_KEYS, ...NON_TRANSFERABLE_KEYS, ...PROVIDER_CONNECTION_KEYS])
+  return new Set<string>([
+    ...SECRET_KEYS,
+    ...NON_TRANSFERABLE_KEYS,
+    ...CONSENT_KEYS,
+    ...PROVIDER_CONNECTION_KEYS,
+  ])
 }
 
 /**
@@ -307,6 +324,12 @@ export function importSettingsProfile(raw: unknown): ImportResult {
   const patch: Record<string, unknown> = {}
   const skipped: string[] = []
   for (const [k, v] of Object.entries(parsed.settings)) {
+    // Telemetry consent is never imported from an ordinary profile (audit F02);
+    // surface it in `skipped` so callers see it was deliberately not applied.
+    if (CONSENT_KEY_SET.has(k)) {
+      skipped.push(k)
+      continue
+    }
     // Secrets, identity and provider connections never come in, by design.
     if (excluded.has(k)) continue
     if (!Object.hasOwn(SETTINGS_SYNC, k) || !acceptsValue(k, v)) {

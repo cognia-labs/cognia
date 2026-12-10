@@ -2225,9 +2225,13 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
       "Receipts receive an indexed expiresAt when written; the central sweeper deletes expired rows, including fence-bearing ones (ADR-0239), which the row cap never trims.",
   },
   behaviorEvents: {
-    mode: "cap",
-    enforcement: "domain",
-    reason: "The behavior-event writer applies its caller-provided age and row caps.",
+    mode: "ttl",
+    days: 30,
+    maxRows: 10_000,
+    enforcement: "central",
+    executorId: "behaviorEvents",
+    reason:
+      "The behavior-event store enforces age/row caps on write, read, and export, and the central sweeper prunes expired rows even when telemetry is disabled or idle (audit F03).",
   },
   notifications: {
     mode: "cap",

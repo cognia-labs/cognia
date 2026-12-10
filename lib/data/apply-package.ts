@@ -124,6 +124,7 @@ import {
   PROFILE_STORE_SCHEMA_VERSION,
 } from "@cognia/provider-types"
 import { stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
+import { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS } from "@/lib/telemetry/events/settings"
 import { isEmptySecretSet, splitSettingsSecrets } from "@/lib/settings/provider-secret-split"
 import {
   PROVIDER_SECRETS_REF_FIELD,
@@ -832,11 +833,26 @@ async function applyBackupPackageLocked(
                 id: "singleton",
               }
         ) as AppSettings
-        const incoming: AppSettings = restoredWallpaperAssets.updatedWallpapers
+        const incomingRaw: AppSettings = restoredWallpaperAssets.updatedWallpapers
           ? { ...baseIncoming, wallpapers: restoredWallpaperAssets.updatedWallpapers }
           : baseIncoming
+        // Telemetry consent is device-local and must never be silently enabled
+        // by restoring a backup package (audit F02).
+        const {
+          telemetryEnabled: _incomingTelemetryEnabled,
+          behaviorTelemetry: _incomingBehaviorTelemetry,
+          ...incomingWithoutConsent
+        } = incomingRaw
         if (!existing) {
-          await db.settings.put(incoming)
+          await db.settings.put({
+            ...incomingWithoutConsent,
+            telemetryEnabled: false,
+            behaviorTelemetry: {
+              ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+              destinations: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.destinations },
+              categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories },
+            },
+          } as AppSettings)
           incrementCounter(summary.added, "settings")
         } else if (opts.mergeStrategy === "skip") {
           incrementCounter(summary.skipped, "settings")
@@ -849,7 +865,14 @@ async function applyBackupPackageLocked(
             defaultProvider: _existingDefaultProvider,
             ...existingWithoutDefaultModelPair
           } = existing
-          await db.settings.put({ ...existingWithoutDefaultModelPair, ...incoming })
+          await db.settings.put({
+            ...existingWithoutDefaultModelPair,
+            ...incomingWithoutConsent,
+            telemetryEnabled: existing.telemetryEnabled,
+            ...(existing.behaviorTelemetry !== undefined
+              ? { behaviorTelemetry: existing.behaviorTelemetry }
+              : {}),
+          } as AppSettings)
           incrementCounter(summary.overwritten, "settings")
         }
       } else if (restoredWallpaperAssets.updatedWallpapers) {

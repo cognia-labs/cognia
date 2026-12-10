@@ -35,6 +35,8 @@ import { pruneRetrievalControlData } from "@/lib/db/retrieval-control"
 import { pruneSettledVideoJobs } from "@/lib/db/media-generation-jobs"
 import { purgeOrphanedSessionSideChats } from "@/lib/db/session-aside-orphans"
 import { pruneNotificationDelivery } from "@/lib/db/notification-delivery-retention"
+import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
+import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
 import { getDb } from "@/lib/db/schema"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
@@ -257,6 +259,19 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   agentTraces: {
     policy: "configured-window",
     prune: (cutoff) => pruneAgentTraces(cutoff),
+  },
+  // Local behavior events follow the user's behavior-telemetry retention policy
+  // even when collection is disabled or idle (audit F03).
+  behaviorEvents: {
+    policy: "row-expiry",
+    prune: async () => {
+      const settings = await getSettings()
+      const policy = settings.behaviorTelemetry ?? getBehaviorTelemetrySettings()
+      return pruneBehaviorEvents({
+        maxAgeDays: policy.retentionDays,
+        maxEntries: policy.maxStoredEvents,
+      })
+    },
   },
   // Notification V2's delivery ledger (ADR-0190) follows the inbox's own
   // window, read live so a Settings change lands on the next sweep. `0` keeps
