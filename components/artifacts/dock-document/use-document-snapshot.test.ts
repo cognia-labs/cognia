@@ -558,3 +558,69 @@ it("finishes loading a kept asset even if the provider disappears during its rea
   await waitFor(() => expect(result.current.content?.text).toBe("kept body"))
   expect(result.current.error).toBe("notConfigured")
 })
+
+it("distinguishes refreshOutcome failed with staleCacheShown from cached ready state (#19)", async () => {
+  const { configureBehaviorEventExporters } = await import("@/lib/telemetry/events/track-event")
+  const { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, configureBehaviorTelemetrySettings } =
+    await import("@/lib/telemetry/events/settings")
+  const captured: Array<{ name: string; attributes: Record<string, unknown> }> = []
+  configureBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: true },
+    sampleRate: 1,
+  })
+  configureBehaviorEventExporters([
+    {
+      id: "capture",
+      export: async (event) => {
+        captured.push({ name: event.name, attributes: event.attributes })
+      },
+    },
+  ])
+  try {
+    bindDockDocument(tab.id, binding)
+    updateDocumentMemory(tab.id, {
+      sent: {
+        title: "Report",
+        text: "cached body",
+        format: "text",
+        fetchedAt: 1,
+        origin: "sent",
+        completeness: { status: "complete" },
+      },
+    })
+    jest.mocked(provider.fetch).mockRejectedValueOnce(new DocsProviderError("network"))
+
+    const { result } = renderHook(() => useDocumentSnapshot("s", tab))
+    expect(result.current.state).toBe("ready")
+    expect(result.current.refreshOutcome).toBe("idle")
+
+    await act(async () => {
+      await result.current.refresh(undefined, { trigger: "manual" })
+    })
+
+    // Cached content stays readable (`state === "ready"`), while the refresh outcome
+    // and telemetry explicitly report failure with `staleCacheShown: true`.
+    expect(result.current.state).toBe("ready")
+    expect(result.current.refreshFailed).toBe(true)
+    expect(result.current.refreshOutcome).toBe("failed")
+    expect(result.current.refreshTrigger).toBe("manual")
+    await waitFor(() =>
+      expect(captured).toContainEqual({
+        name: "right_panel.attempt.settled",
+        attributes: expect.objectContaining({
+          entry: "manual-refresh",
+          panelCategory: "document",
+          warmth: "warm",
+          outcome: "failed",
+          reasonCode: "network",
+          staleCacheShown: true,
+        }),
+      })
+    )
+  } finally {
+    configureBehaviorEventExporters([])
+    configureBehaviorTelemetrySettings(null)
+  }
+})

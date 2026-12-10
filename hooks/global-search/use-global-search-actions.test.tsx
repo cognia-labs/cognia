@@ -78,8 +78,11 @@ jest.mock("@/stores/settings", () => ({
     }),
   },
 }))
+const trackEventDeliveryMock = jest.fn(async () => ({ delivered: ["local"], failed: [] }))
 jest.mock("@/lib/telemetry/events/track-event", () => ({
   trackEvent: (...args: unknown[]) => trackEvent(...(args as [])),
+  trackEventDelivery: (...args: unknown[]) => trackEventDeliveryMock(...(args as [])),
+  correlationSamplingScore: () => 0,
 }))
 jest.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark", setTheme }) }))
 jest.mock("sonner", () => ({
@@ -649,5 +652,40 @@ it("filters a palette aside's display title before handing its reference to the 
     expect(JSON.stringify(selection)).not.toContain("Private-derived aside title")
   } finally {
     unsubscribe()
+  }
+})
+
+it("emits command-recent attribution and app.search.activated when re-running a recent panel action (#11)", async () => {
+  const { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, configureBehaviorTelemetrySettings } =
+    await import("@/lib/telemetry/events/settings")
+  configureBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 1,
+  })
+  trackEventDeliveryMock.mockClear()
+  try {
+    const { result } = setup()
+
+    act(() => {
+      result.current.runStoredAction({ type: "reveal-panel", panelId: "workspace" })
+    })
+
+    await waitFor(() =>
+      expect(trackEvent).toHaveBeenCalledWith("app.search.activated", {
+        kind: "recent",
+        actionType: "reveal-panel",
+      })
+    )
+    expect(trackEventDeliveryMock).toHaveBeenCalledWith(
+      "right_panel.attempt.started",
+      expect.objectContaining({
+        entry: "command-recent",
+        panelCategory: "workspace",
+      }),
+      expect.any(Object)
+    )
+  } finally {
+    configureBehaviorTelemetrySettings(null)
   }
 })

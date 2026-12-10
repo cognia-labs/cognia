@@ -706,4 +706,23 @@ describe("useArtifactPanelState", () => {
     })
     expect(toast.error).toHaveBeenCalledWith("exportFailedSource")
   })
+
+  it("does not log artifacts.action.download or export-as when save is cancelled (#15)", async () => {
+    const { loggers } = await import("@cognia/logging")
+    const infoSpy = jest.spyOn(loggers.ui, "info")
+    makeArtifact()
+    saveExportMock.mockResolvedValueOnce({ kind: "cancelled" })
+    saveExportMock.mockResolvedValueOnce({ kind: "cancelled" })
+
+    const { result } = renderHook(() => useArtifactPanelState())
+    await act(async () => {
+      await result.current.handleDownload()
+      await result.current.handleExportAs("raw")
+    })
+
+    const loggedEvents = infoSpy.mock.calls.map(([event]) => event)
+    expect(loggedEvents).not.toContain("artifacts.action.download")
+    expect(loggedEvents).not.toContain("artifacts.action.export-as")
+    infoSpy.mockRestore()
+  })
 })

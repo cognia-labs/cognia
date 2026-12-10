@@ -115,6 +115,7 @@ describe("saveExport — Tauri", () => {
       platform: "tauri",
       location: "/picked/out.md",
       filename: "out.md",
+      confirmation: "written",
     })
   })
 
@@ -222,6 +223,7 @@ describe("saveExport — Capacitor", () => {
       location: "file:///docs/x.md",
       uri: "file:///docs/x.md",
       filename: "x.md",
+      confirmation: "written",
     })
   })
 
@@ -317,6 +319,7 @@ describe("saveExport — web", () => {
       platform: "web",
       location: "downloads",
       filename: "x.md",
+      confirmation: "handed-off",
     })
   })
 
@@ -361,6 +364,7 @@ describe("saveExportStream — Capacitor chunked streaming", () => {
       uri: "file:///docs/cognia/backups/b.cbk",
       filename: "b.cbk",
       sizeBytes: 25,
+      confirmation: "written",
     })
     expect(capWriteFileMock).toHaveBeenCalledTimes(1)
     expect(capAppendFileMock).toHaveBeenCalledTimes(2)

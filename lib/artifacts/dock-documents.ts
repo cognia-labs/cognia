@@ -38,7 +38,7 @@ import {
 
 export const DOCK_DOCUMENT_PANEL_ID = "cloud-document"
 export type DockDocumentEntry =
-  "link" | "picker" | "staged-attachment" | "sent-attachment" | "source" | "tool-result"
+  "link" | "picker" | "reopen" | "staged-attachment" | "sent-attachment" | "source" | "tool-result"
 export interface DockDocumentSnapshotContent {
   title: string
   text: string

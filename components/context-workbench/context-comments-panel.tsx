@@ -29,6 +29,10 @@ import {
   updateContextComment,
 } from "@/lib/db/context-comments"
 import { REACTION_EMOJIS } from "@/lib/canvas/constants"
+import {
+  classifyRightPanelSurface,
+  recordRightPanelAction,
+} from "@/lib/telemetry/right-panel-telemetry"
 import type {
   ContextComment,
   ContextCommentAnchor,
@@ -192,8 +196,23 @@ export function ContextCommentsPanel({
         authorName,
         content,
       })
+      void recordRightPanelAction({
+        surface: classifyRightPanelSurface(resource.kind),
+        panelCategory: "comments",
+        actionKind: "comment",
+        outcome: "succeeded",
+        confirmationKind: "applied",
+      })
       setDraft((current) => (current === draft ? "" : current))
     } catch {
+      void recordRightPanelAction({
+        surface: classifyRightPanelSurface(resource.kind),
+        panelCategory: "comments",
+        actionKind: "comment",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+      })
       setSubmitError(true)
     } finally {
       setSubmitting(false)
@@ -203,13 +222,31 @@ export function ContextCommentsPanel({
   const submitReply = async (parentId: string) => {
     const content = replyDraft.trim()
     if (!content) return
-    await replyToContextComment(parentId, {
-      authorId: currentUserId,
-      authorName,
-      content,
-    })
-    setReplyDraft("")
-    setReplyingTo(null)
+    try {
+      await replyToContextComment(parentId, {
+        authorId: currentUserId,
+        authorName,
+        content,
+      })
+      void recordRightPanelAction({
+        surface: classifyRightPanelSurface(resource.kind),
+        panelCategory: "comments",
+        actionKind: "comment",
+        outcome: "succeeded",
+        confirmationKind: "applied",
+      })
+      setReplyDraft("")
+      setReplyingTo(null)
+    } catch {
+      void recordRightPanelAction({
+        surface: classifyRightPanelSurface(resource.kind),
+        panelCategory: "comments",
+        actionKind: "comment",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+      })
+    }
   }
 
   const submitEdit = async (commentId: string) => {

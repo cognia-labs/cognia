@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { recordRightPanelAction } from "@/lib/telemetry/right-panel-telemetry"
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { useKeptCopySource } from "@/hooks/chat/use-remote-doc-kept-copy-source"
@@ -329,16 +330,42 @@ export function useDocumentComments(sessionId: string, tab: DockDocumentTab) {
           credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
           signal: controller.signal,
         })
-        if (!mounted.current || !currentTab()) return null
-        setLastReceipt(receipt)
+        // Persist the remote revision and record the real provider completion
+        // receipt BEFORE checking whether this tab is still mounted/selected,
+        // so switching tabs mid-request never drops a completed comment (#17).
         if (receipt.documentRevision) {
           updateDocumentMemory(tab.id, { remoteRevision: receipt.documentRevision })
         }
+        const applied = receipt.commentStatus === "applied"
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "document",
+          actionKind: "comment",
+          outcome: applied ? "succeeded" : "failed",
+          confirmationKind: "provider-receipt",
+          ...(applied ? {} : { reasonCode: "provider-error" }),
+        })
+        if (!mounted.current || !currentTab()) return receipt
+        setLastReceipt(receipt)
         await refresh()
         return receipt
       } catch (error) {
+        const code = error instanceof DocsProviderError ? error.code : "network"
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "document",
+          actionKind: "comment",
+          outcome: "failed",
+          confirmationKind: "none",
+          reasonCode:
+            code === "notAuthorized"
+              ? "not-authorized"
+              : code === "notFound"
+                ? "not-found"
+                : "network",
+        })
         if (mounted.current && currentTab()) {
-          setActionError(error instanceof DocsProviderError ? error.code : "network")
+          setActionError(code)
         }
         return null
       } finally {

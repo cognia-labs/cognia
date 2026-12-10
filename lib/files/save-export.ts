@@ -59,8 +59,22 @@ export interface SaveExportOptions {
   mobileDirectory?: Directory
 }
 
+export type SaveExportConfirmation = "written" | "handed-off"
+
 export type SaveExportOutcome =
-  | { kind: "saved"; platform: Platform; location: string; uri?: string; filename: string }
+  | {
+      kind: "saved"
+      platform: Platform
+      location: string
+      uri?: string
+      filename: string
+      /**
+       * Distinguishes native disk/filesystem writes (`"written"`) from browser
+       * download handoffs (`"handed-off"`), where the web shell cannot confirm
+       * whether the user completed or cancelled the browser save.
+       */
+      confirmation?: SaveExportConfirmation
+    }
   | { kind: "cancelled" }
   | { kind: "error"; message: string }
 
@@ -83,6 +97,7 @@ export type SaveExportStreamOutcome =
       uri?: string
       filename: string
       sizeBytes: number
+      confirmation?: SaveExportConfirmation
     }
   | { kind: "cancelled" }
   | { kind: "error"; message: string }
@@ -177,7 +192,13 @@ async function saveViaTauri(opts: SaveExportOptions): Promise<SaveExportOutcome>
     if (opts.shouldContinue?.() === false) return { kind: "cancelled" }
     await fs.writeFile(path, bytes)
   }
-  return { kind: "saved", platform: "tauri", location: path, filename: opts.filename }
+  return {
+    kind: "saved",
+    platform: "tauri",
+    location: path,
+    filename: opts.filename,
+    confirmation: "written",
+  }
 }
 
 type CapacitorSaveOutcome = SaveExportOutcome | { kind: "unsupported" }
@@ -304,6 +325,7 @@ async function saveViaCapacitor(opts: SaveExportOptions): Promise<CapacitorSaveO
         location: out.value.uri,
         uri: out.value.uri,
         filename,
+        confirmation: "written",
       }
     }
     if (out.kind === "unsupported") return { kind: "unsupported" }
@@ -436,6 +458,7 @@ async function saveStreamViaCapacitor(
       uri: savedUri,
       filename,
       sizeBytes,
+      confirmation: "written",
     }
   } catch (err) {
     await cleanupPartial()
@@ -452,7 +475,13 @@ function saveViaWeb(opts: SaveExportOptions): SaveExportOutcome {
       : new Blob([opts.data as BlobPart], { type: opts.mimeType })
   if (opts.shouldContinue?.() === false) return { kind: "cancelled" }
   void downloadBlob(blob, opts.filename)
-  return { kind: "saved", platform: "web", location: "downloads", filename: opts.filename }
+  return {
+    kind: "saved",
+    platform: "web",
+    location: "downloads",
+    filename: opts.filename,
+    confirmation: "handed-off",
+  }
 }
 
 // --- data conversion (reuses encodeBase64 — no bespoke base64 impl) ---------

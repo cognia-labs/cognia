@@ -56,6 +56,10 @@ import { WorkspaceReview } from "./workspace-review"
 import { isSnapshotSelection } from "./snapshot-review"
 import { changedPathCount } from "@/lib/git/conversation-scope"
 import { usePort } from "@/hooks/modules/use-port"
+import {
+  beginRightPanelAttempt,
+  resolveRightPanelLayout,
+} from "@/lib/telemetry/right-panel-telemetry"
 
 interface DockWorkspaceProps {
   activeSessionId: string | null
@@ -504,6 +508,13 @@ function WorkspaceEditorBody({
       const seq = ++proIdeOpenSeqRef.current
       const targetRoot = rootPath
       let settled = false
+      const attempt = beginRightPanelAttempt({
+        surface: "chat-dock",
+        entry: "message",
+        panelCategory: "workspace",
+        layout: resolveRightPanelLayout("wide", layout),
+        warmth: "warm",
+      })
       queueMicrotask(() => {
         if (!settled && proIdeOpenSeqRef.current === seq) setProIdeOpenError(null)
       })
@@ -513,17 +524,26 @@ function WorkspaceEditorBody({
         .then(
           () => {
             settled = true
-            if (proIdeOpenSeqRef.current === seq) setProIdeOpenError(null)
+            if (proIdeOpenSeqRef.current === seq) {
+              setProIdeOpenError(null)
+              void attempt.settle("ready")
+            } else {
+              void attempt.settle("cancelled", { reasonCode: "superseded" })
+            }
           },
           () => {
             settled = true
-            if (proIdeOpenSeqRef.current !== seq) return
+            if (proIdeOpenSeqRef.current !== seq) {
+              void attempt.settle("cancelled", { reasonCode: "superseded" })
+              return
+            }
             setProIdeOpenError({ root: targetRoot, relPath, line, column })
             toast.error(t("proIdeOpenFailed", { path: relPath }))
+            void attempt.settle("failed", { reasonCode: "pro-ide-open-failed" })
           }
         )
     },
-    [rootPath, t]
+    [layout, rootPath, t]
   )
   const activeProIdeOpenError =
     engine === "codeserver" && proIdeOpenError?.root === rootPath ? proIdeOpenError : null

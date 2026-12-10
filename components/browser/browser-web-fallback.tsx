@@ -20,6 +20,10 @@ import { useElementWidth } from "@/hooks/use-element-width"
 import { normalizePreviewUrl } from "@/lib/browser/protocol"
 import { REMOTE_BROWSER_SETTINGS_HREF } from "@/lib/browser/preview-data"
 import { openExternal } from "@/lib/tauri/opener"
+import {
+  beginRightPanelAttempt,
+  type RightPanelAttemptController,
+} from "@/lib/telemetry/right-panel-telemetry"
 
 export interface BrowserWebFallbackProps {
   initialUrl?: string
@@ -96,6 +100,24 @@ export function BrowserWebFallback({
    */
   const [loading, setLoading] = useState(!!normalizedInitialUrl)
   const [frameIssue, setFrameIssue] = useState<"error" | "timeout" | null>(null)
+  const navAttemptRef = useRef<RightPanelAttemptController | null>(null)
+  useEffect(() => {
+    if (!currentUrl) return
+    navAttemptRef.current?.abandon()
+    const attempt = beginRightPanelAttempt({
+      surface: "chat-dock",
+      entry: "other",
+      panelCategory: "browser",
+      warmth: reloadKey > 0 ? "warm" : "cold",
+    })
+    navAttemptRef.current = attempt
+    return () => {
+      if (navAttemptRef.current === attempt) {
+        navAttemptRef.current = null
+        void attempt.abandon()
+      }
+    }
+  }, [currentUrl, reloadKey])
   useEffect(() => {
     if (currentUrl) onNavigated?.(currentUrl)
   }, [currentUrl, onNavigated])
@@ -104,6 +126,7 @@ export function BrowserWebFallback({
     const timer = setTimeout(() => {
       setLoading(false)
       setFrameIssue("timeout")
+      void navAttemptRef.current?.settle("timeout")
     }, 20_000)
     return () => clearTimeout(timer)
   }, [loading, currentUrl, reloadKey])
@@ -228,6 +251,7 @@ export function BrowserWebFallback({
             onClick={() => {
               setLoading(false)
               setFrameIssue("error")
+              void navAttemptRef.current?.settle("blocked", { reasonCode: "iframe-blocked" })
             }}
           >
             {t("loadError.frameHelp")}
@@ -256,10 +280,24 @@ export function BrowserWebFallback({
           onLoad={() => {
             setLoading(false)
             setFrameIssue((issue) => (issue === "timeout" ? null : issue))
+            // A cross-origin iframe fires `load` even when framing is refused
+            // by X-Frame-Options / CSP, so only mark same-origin loads as
+            // verified `ready`; opaque cross-origin loads settle `unverified` (#13).
+            let sameOrigin = false
+            try {
+              if (currentUrl && typeof window !== "undefined") {
+                sameOrigin =
+                  new URL(currentUrl, window.location.href).origin === window.location.origin
+              }
+            } catch {
+              sameOrigin = false
+            }
+            void navAttemptRef.current?.settle(sameOrigin ? "ready" : "unverified")
           }}
           onError={() => {
             setLoading(false)
             setFrameIssue("error")
+            void navAttemptRef.current?.settle("blocked", { reasonCode: "iframe-blocked" })
           }}
         />
         {currentUrl && frameIssue && (

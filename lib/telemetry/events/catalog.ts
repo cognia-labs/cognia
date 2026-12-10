@@ -338,6 +338,323 @@ export interface TelemetryEventCatalog {
     channel: string
     sessionId?: string
   }
+  // --- Right panel (Chat Dock & shared Context Workbench) ------------------
+  // Closed-enum, zero-PII product analytics (ADR-0074). Never carry titles,
+  // URLs, file paths, task/file ids, plugin ids, or raw error text.
+  /** Visible right-panel entry shown to the user (denominator for entry CTR). */
+  "right_panel.entry.exposed": {
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    entry: "header-toggle" | "tab-strip" | "new-tab" | "message-card" | "unavailable-recovery"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
+  }
+  /** An explicit right-panel open/refresh attempt started (denominator for readiness rate). */
+  "right_panel.attempt.started": {
+    attemptId: string
+    visitId: string
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    entry:
+      | "header"
+      | "shortcut"
+      | "message"
+      | "new-tab"
+      | "command-palette"
+      | "command-recent"
+      | "auto-reveal"
+      | "restore"
+      | "reopen"
+      | "manual-refresh"
+      | "auto-refresh"
+      | "other"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
+    warmth: "cold" | "warm"
+  }
+  /** Terminal outcome for one right-panel open/refresh attempt, paired by `attemptId`. */
+  "right_panel.attempt.settled": {
+    attemptId: string
+    visitId: string
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    entry:
+      | "header"
+      | "shortcut"
+      | "message"
+      | "new-tab"
+      | "command-palette"
+      | "command-recent"
+      | "auto-reveal"
+      | "restore"
+      | "reopen"
+      | "manual-refresh"
+      | "auto-refresh"
+      | "other"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
+    warmth: "cold" | "warm"
+    outcome:
+      | "ready"
+      | "unverified"
+      | "empty"
+      | "blocked"
+      | "failed"
+      | "timeout"
+      | "cancelled"
+      | "degraded"
+      | "abandoned"
+    reasonCode?:
+      | "none"
+      | "host-not-paired"
+      | "host-offline"
+      | "no-session"
+      | "no-project"
+      | "no-project-root"
+      | "pro-ide-open-failed"
+      | "runtime-error"
+      | "iframe-blocked"
+      | "network"
+      | "not-authorized"
+      | "not-found"
+      | "provider-error"
+      | "stale-cache-fallback"
+      | "superseded"
+      | "unmounted"
+      | "other"
+    durationMs: number
+    hiddenDuringAttempt: boolean
+    staleCacheShown?: boolean
+  }
+  /** Real value-action completion receipt (copy, export, download, comment, apply-change, refresh). */
+  "right_panel.action.completed": {
+    visitId: string
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    actionKind:
+      | "copy"
+      | "export"
+      | "download"
+      | "save-to-project"
+      | "comment"
+      | "apply-change"
+      | "refresh"
+      | "open-external"
+    outcome: "succeeded" | "handed-off" | "cancelled" | "failed"
+    confirmationKind?:
+      "written" | "handed-off" | "provider-receipt" | "clipboard" | "applied" | "none"
+    reasonCode?:
+      | "none"
+      | "host-not-paired"
+      | "host-offline"
+      | "no-session"
+      | "no-project"
+      | "no-project-root"
+      | "pro-ide-open-failed"
+      | "runtime-error"
+      | "iframe-blocked"
+      | "network"
+      | "not-authorized"
+      | "not-found"
+      | "provider-error"
+      | "stale-cache-fallback"
+      | "superseded"
+      | "unmounted"
+      | "other"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
+    repeatInVisit: boolean
+    returnVisit: boolean
+  }
+  /** User started a recovery action from an unavailable right-panel state. */
+  "right_panel.recovery.started": {
+    recoveryId: string
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    unavailableReason:
+      | "host-not-paired"
+      | "host-offline"
+      | "no-session"
+      | "no-project"
+      | "no-project-root"
+      | "provider-unavailable"
+      | "other"
+    recoveryKind: "pair" | "reconnect" | "configure-project" | "link-project" | "provider-auth"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+  }
+  /** Original recovery target became available again (or failed/abandoned). */
+  "right_panel.recovery.settled": {
+    recoveryId: string
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    unavailableReason:
+      | "host-not-paired"
+      | "host-offline"
+      | "no-session"
+      | "no-project"
+      | "no-project-root"
+      | "provider-unavailable"
+      | "other"
+    recoveryKind: "pair" | "reconnect" | "configure-project" | "link-project" | "provider-auth"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    outcome: "recovered" | "failed" | "abandoned"
+    durationMs: number
+  }
+  /** Separates layout restore, warm/cold content continuation, and explicit reopen. */
+  "right_panel.continuity.recorded": {
+    continuityKind: "layout-restore" | "content-continue" | "explicit-reopen"
+    surface: "chat-dock" | "project-workbench" | "canvas-workbench" | "workflow-workbench"
+    panelCategory:
+      | "workspace"
+      | "review"
+      | "artifact"
+      | "browser"
+      | "document"
+      | "sidechat"
+      | "overview"
+      | "comments"
+      | "runs"
+      | "plugin"
+      | "other"
+    drawerVisible: boolean
+    warmth: "cold" | "warm"
+    platform: "tauri" | "browser" | "capacitor-ios" | "capacitor-android"
+    layout: "desktop-narrow" | "desktop-wide" | "desktop-focus" | "mobile-sheet"
+  }
+  // --- Settings task & discovery funnels (audit F06–F10) -------------------
+  // Strictly closed enums, bucketed counts, and allowlisted section/control
+  // ids. Raw search queries, old/new values, URLs, keys, and raw exception
+  // text are forbidden.
+  /** Canonical settings section view across desktop `/settings` and compact `/me/*` (F06). */
+  "settings.section.viewed": {
+    sectionId: string
+    shell: "desktop" | "compact"
+    source: "sidebar" | "search" | "deep_link" | "mobile_me" | "redirect" | "initial"
+    reachable: boolean
+  }
+  /** Settled settings search result bucket and latency across palette, sidebar, and `/me` (F07). */
+  "settings.search.completed": {
+    surface: "global_search" | "settings_sidebar" | "mobile_me"
+    hitBucket: "0" | "1" | "2_5" | "6_plus"
+    durationMs: number
+  }
+  /** Settings search closed or cleared without activating any result (F07). */
+  "settings.search.abandoned": {
+    surface: "global_search" | "settings_sidebar" | "mobile_me"
+    hadHits: boolean
+    durationMs: number
+  }
+  /** Control-level `?focus=` resolution outcome and latency (F07). */
+  "settings.control.focused": {
+    sectionId: string
+    controlId: string
+    outcome: "found" | "not_found"
+    durationMs: number
+  }
+  /** Unified save-vs-effective settlement signal for settings writes (F08). */
+  "settings.change.settled": {
+    surface: "logs_draft" | "quick_toggle_data" | "quick_toggle_mobile" | "settings_action"
+    outcome: "persisted" | "applied_restart_required" | "host_applied" | "sync_pending" | "failed"
+    errorCode?: string
+  }
+  /** Provider first-setup funnel: started (F09, correlated via `beginTelemetryAttempt`). */
+  "settings.provider.setup.started": {
+    entry: "quick_add" | "custom_dialog" | "onboarding"
+    presetCategory?: "china" | "global" | "proxy" | "custom"
+  }
+  /** Provider first-setup funnel: connection probe attempted (F09). */
+  "settings.provider.setup.tested": {
+    entry: "quick_add" | "custom_dialog" | "onboarding"
+    outcome: "succeeded" | "auth_error" | "network_error" | "config_blocked" | "failed"
+    durationMs: number
+  }
+  /** Provider first-setup funnel: terminal save or abandonment outcome (F09). */
+  "settings.provider.setup.completed": {
+    entry: "quick_add" | "custom_dialog" | "onboarding"
+    outcome: "saved" | "failed" | "abandoned"
+    testState: "passed" | "failed" | "skipped"
+    durationMs: number
+  }
+  /** Settings profile transfer, section reset, global reset, and changed-item recovery outcome (F10). */
+  "settings.maintenance.completed": {
+    operation:
+      | "profile_export"
+      | "profile_import"
+      | "section_reset"
+      | "reset_all"
+      | "changed_item_reset"
+      | "changed_group_reset"
+    outcome: "succeeded" | "failed" | "invalid"
+    appliedBucket?: "0" | "1" | "2_5" | "6_plus"
+    skippedBucket?: "0" | "1" | "2_5" | "6_plus"
+    errorCode?: string
+  }
 }
 
 export type TelemetryEventName = keyof TelemetryEventCatalog
@@ -401,6 +718,127 @@ const ROW_ACTIONS = [
   "branch",
   "copy-link",
   "export",
+] as const
+
+const RIGHT_PANEL_SURFACES = [
+  "chat-dock",
+  "project-workbench",
+  "canvas-workbench",
+  "workflow-workbench",
+] as const
+const RIGHT_PANEL_CATEGORIES = [
+  "workspace",
+  "review",
+  "artifact",
+  "browser",
+  "document",
+  "sidechat",
+  "overview",
+  "comments",
+  "runs",
+  "plugin",
+  "other",
+] as const
+const RIGHT_PANEL_PLATFORMS = ["tauri", "browser", "capacitor-ios", "capacitor-android"] as const
+const SETTINGS_COUNT_BUCKETS = ["0", "1", "2_5", "6_plus"] as const
+const SETTINGS_SEARCH_SURFACES = ["global_search", "settings_sidebar", "mobile_me"] as const
+const SETTINGS_PROVIDER_ENTRIES = ["quick_add", "custom_dialog", "onboarding"] as const
+const RIGHT_PANEL_LAYOUTS = [
+  "desktop-narrow",
+  "desktop-wide",
+  "desktop-focus",
+  "mobile-sheet",
+] as const
+const RIGHT_PANEL_EXPOSURE_ENTRIES = [
+  "header-toggle",
+  "tab-strip",
+  "new-tab",
+  "message-card",
+  "unavailable-recovery",
+] as const
+const RIGHT_PANEL_ATTEMPT_ENTRIES = [
+  "header",
+  "shortcut",
+  "message",
+  "new-tab",
+  "command-palette",
+  "command-recent",
+  "auto-reveal",
+  "restore",
+  "reopen",
+  "manual-refresh",
+  "auto-refresh",
+  "other",
+] as const
+const RIGHT_PANEL_ATTEMPT_OUTCOMES = [
+  "ready",
+  "unverified",
+  "empty",
+  "blocked",
+  "failed",
+  "timeout",
+  "cancelled",
+  "degraded",
+  "abandoned",
+] as const
+const RIGHT_PANEL_REASON_CODES = [
+  "none",
+  "host-not-paired",
+  "host-offline",
+  "no-session",
+  "no-project",
+  "no-project-root",
+  "pro-ide-open-failed",
+  "runtime-error",
+  "iframe-blocked",
+  "network",
+  "not-authorized",
+  "not-found",
+  "provider-error",
+  "stale-cache-fallback",
+  "superseded",
+  "unmounted",
+  "other",
+] as const
+const RIGHT_PANEL_ACTION_KINDS = [
+  "copy",
+  "export",
+  "download",
+  "save-to-project",
+  "comment",
+  "apply-change",
+  "refresh",
+  "open-external",
+] as const
+const RIGHT_PANEL_ACTION_OUTCOMES = ["succeeded", "handed-off", "cancelled", "failed"] as const
+const RIGHT_PANEL_CONFIRMATION_KINDS = [
+  "written",
+  "handed-off",
+  "provider-receipt",
+  "clipboard",
+  "applied",
+  "none",
+] as const
+const RIGHT_PANEL_UNAVAILABLE_REASONS = [
+  "host-not-paired",
+  "host-offline",
+  "no-session",
+  "no-project",
+  "no-project-root",
+  "provider-unavailable",
+  "other",
+] as const
+const RIGHT_PANEL_RECOVERY_KINDS = [
+  "pair",
+  "reconnect",
+  "configure-project",
+  "link-project",
+  "provider-auth",
+] as const
+const RIGHT_PANEL_CONTINUITY_KINDS = [
+  "layout-restore",
+  "content-continue",
+  "explicit-reopen",
 ] as const
 
 export const TELEMETRY_EVENT_CATALOG: Readonly<
@@ -818,6 +1256,193 @@ export const TELEMETRY_EVENT_CATALOG: Readonly<
       surface: reqEnum(SUPPORT_REPORT_SURFACES),
       channel: REQ_STR,
       sessionId: OPT_STR,
+    },
+  },
+  "right_panel.entry.exposed": {
+    category: "app",
+    attributes: {
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      entry: reqEnum(RIGHT_PANEL_EXPOSURE_ENTRIES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      layout: reqEnum(RIGHT_PANEL_LAYOUTS),
+    },
+  },
+  "right_panel.attempt.started": {
+    category: "app",
+    attributes: {
+      attemptId: { type: "string", required: true, maxLength: 64 },
+      visitId: { type: "string", required: true, maxLength: 64 },
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      entry: reqEnum(RIGHT_PANEL_ATTEMPT_ENTRIES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      layout: reqEnum(RIGHT_PANEL_LAYOUTS),
+      warmth: reqEnum(["cold", "warm"]),
+    },
+  },
+  "right_panel.attempt.settled": {
+    category: "app",
+    attributes: {
+      attemptId: { type: "string", required: true, maxLength: 64 },
+      visitId: { type: "string", required: true, maxLength: 64 },
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      entry: reqEnum(RIGHT_PANEL_ATTEMPT_ENTRIES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      layout: reqEnum(RIGHT_PANEL_LAYOUTS),
+      warmth: reqEnum(["cold", "warm"]),
+      outcome: reqEnum(RIGHT_PANEL_ATTEMPT_OUTCOMES),
+      reasonCode: optEnum(RIGHT_PANEL_REASON_CODES),
+      durationMs: { type: "number", required: true, min: 0 },
+      hiddenDuringAttempt: REQ_BOOL,
+      staleCacheShown: OPT_BOOL,
+    },
+  },
+  "right_panel.action.completed": {
+    category: "app",
+    attributes: {
+      visitId: { type: "string", required: true, maxLength: 64 },
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      actionKind: reqEnum(RIGHT_PANEL_ACTION_KINDS),
+      outcome: reqEnum(RIGHT_PANEL_ACTION_OUTCOMES),
+      confirmationKind: optEnum(RIGHT_PANEL_CONFIRMATION_KINDS),
+      reasonCode: optEnum(RIGHT_PANEL_REASON_CODES),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      layout: reqEnum(RIGHT_PANEL_LAYOUTS),
+      repeatInVisit: REQ_BOOL,
+      returnVisit: REQ_BOOL,
+    },
+  },
+  "right_panel.recovery.started": {
+    category: "app",
+    attributes: {
+      recoveryId: { type: "string", required: true, maxLength: 64 },
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      unavailableReason: reqEnum(RIGHT_PANEL_UNAVAILABLE_REASONS),
+      recoveryKind: reqEnum(RIGHT_PANEL_RECOVERY_KINDS),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+    },
+  },
+  "right_panel.recovery.settled": {
+    category: "app",
+    attributes: {
+      recoveryId: { type: "string", required: true, maxLength: 64 },
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      unavailableReason: reqEnum(RIGHT_PANEL_UNAVAILABLE_REASONS),
+      recoveryKind: reqEnum(RIGHT_PANEL_RECOVERY_KINDS),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      outcome: reqEnum(["recovered", "failed", "abandoned"]),
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "right_panel.continuity.recorded": {
+    category: "app",
+    attributes: {
+      continuityKind: reqEnum(RIGHT_PANEL_CONTINUITY_KINDS),
+      surface: reqEnum(RIGHT_PANEL_SURFACES),
+      panelCategory: reqEnum(RIGHT_PANEL_CATEGORIES),
+      drawerVisible: REQ_BOOL,
+      warmth: reqEnum(["cold", "warm"]),
+      platform: reqEnum(RIGHT_PANEL_PLATFORMS),
+      layout: reqEnum(RIGHT_PANEL_LAYOUTS),
+    },
+  },
+  "settings.section.viewed": {
+    category: "app",
+    attributes: {
+      sectionId: REQ_STR,
+      shell: reqEnum(["desktop", "compact"]),
+      source: reqEnum(["sidebar", "search", "deep_link", "mobile_me", "redirect", "initial"]),
+      reachable: REQ_BOOL,
+    },
+  },
+  "settings.search.completed": {
+    category: "app",
+    attributes: {
+      surface: reqEnum(SETTINGS_SEARCH_SURFACES),
+      hitBucket: reqEnum(SETTINGS_COUNT_BUCKETS),
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "settings.search.abandoned": {
+    category: "app",
+    attributes: {
+      surface: reqEnum(SETTINGS_SEARCH_SURFACES),
+      hadHits: REQ_BOOL,
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "settings.control.focused": {
+    category: "app",
+    attributes: {
+      sectionId: REQ_STR,
+      controlId: REQ_STR,
+      outcome: reqEnum(["found", "not_found"]),
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "settings.change.settled": {
+    category: "system",
+    attributes: {
+      surface: reqEnum([
+        "logs_draft",
+        "quick_toggle_data",
+        "quick_toggle_mobile",
+        "settings_action",
+      ]),
+      outcome: reqEnum([
+        "persisted",
+        "applied_restart_required",
+        "host_applied",
+        "sync_pending",
+        "failed",
+      ]),
+      errorCode: OPT_STR,
+    },
+  },
+  "settings.provider.setup.started": {
+    category: "app",
+    attributes: {
+      entry: reqEnum(SETTINGS_PROVIDER_ENTRIES),
+      presetCategory: optEnum(["china", "global", "proxy", "custom"]),
+    },
+  },
+  "settings.provider.setup.tested": {
+    category: "app",
+    attributes: {
+      entry: reqEnum(SETTINGS_PROVIDER_ENTRIES),
+      outcome: reqEnum(["succeeded", "auth_error", "network_error", "config_blocked", "failed"]),
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "settings.provider.setup.completed": {
+    category: "app",
+    attributes: {
+      entry: reqEnum(SETTINGS_PROVIDER_ENTRIES),
+      outcome: reqEnum(["saved", "failed", "abandoned"]),
+      testState: reqEnum(["passed", "failed", "skipped"]),
+      durationMs: { type: "number", required: true, min: 0 },
+    },
+  },
+  "settings.maintenance.completed": {
+    category: "app",
+    attributes: {
+      operation: reqEnum([
+        "profile_export",
+        "profile_import",
+        "section_reset",
+        "reset_all",
+        "changed_item_reset",
+        "changed_group_reset",
+      ]),
+      outcome: reqEnum(["succeeded", "failed", "invalid"]),
+      appliedBucket: optEnum(SETTINGS_COUNT_BUCKETS),
+      skippedBucket: optEnum(SETTINGS_COUNT_BUCKETS),
+      errorCode: OPT_STR,
     },
   },
 }

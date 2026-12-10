@@ -203,3 +203,79 @@ it("reports unsupported when a provider does not implement listComments", () => 
   const { result } = renderHook(() => useDocumentComments("s", tab))
   expect(result.current.state).toBe("unsupported")
 })
+
+it("still persists remoteRevision and records provider completion if the user switches tabs mid-mutation (#17)", async () => {
+  const { configureBehaviorEventExporters } = await import("@/lib/telemetry/events/track-event")
+  const { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, configureBehaviorTelemetrySettings } =
+    await import("@/lib/telemetry/events/settings")
+  const captured: Array<{ name: string; attributes: Record<string, unknown> }> = []
+  configureBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: true },
+    sampleRate: 1,
+  })
+  configureBehaviorEventExporters([
+    {
+      id: "capture",
+      export: async (event) => {
+        captured.push({ name: event.name, attributes: event.attributes })
+      },
+    },
+  ])
+  try {
+    bindDockDocument(tab.id, binding)
+    let resolveCreate!: (
+      value: Awaited<ReturnType<NonNullable<DocsProvider["createComment"]>>>
+    ) => void
+    jest.mocked(provider.createComment!).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        })
+    )
+
+    const { result } = renderHook(() => useDocumentComments("s", tab))
+    await waitFor(() => expect(result.current.state).toBe("ready"))
+
+    let pending!: ReturnType<typeof result.current.createComment>
+    act(() => {
+      pending = result.current.createComment({ content: "Ship it" })
+    })
+    await waitFor(() => expect(provider.createComment).toHaveBeenCalledTimes(1))
+
+    // Switch away to another tab before the provider receipt resolves.
+    act(() => {
+      useDockDocumentsStore.getState().put("s", { ...tab, id: "other-doc", view: "snapshot" })
+      useDockDocumentsStore.getState().activate("s", "other-doc")
+    })
+
+    resolveCreate({
+      operation: "create-comment",
+      commentId: "c99",
+      documentRevision: "rev-99",
+      bodyStatus: "not-requested",
+      commentStatus: "applied",
+      commentUpdateState: "ALL_SAVED",
+      partialSuccess: false,
+    })
+
+    const receipt = await pending
+    expect(receipt?.commentId).toBe("c99")
+    expect(documentMemory(tab.id).remoteRevision).toBe("rev-99")
+    await waitFor(() =>
+      expect(captured).toContainEqual({
+        name: "right_panel.action.completed",
+        attributes: expect.objectContaining({
+          panelCategory: "document",
+          actionKind: "comment",
+          outcome: "succeeded",
+          confirmationKind: "provider-receipt",
+        }),
+      })
+    )
+  } finally {
+    configureBehaviorEventExporters([])
+    configureBehaviorTelemetrySettings(null)
+  }
+})

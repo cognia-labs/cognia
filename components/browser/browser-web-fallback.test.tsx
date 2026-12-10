@@ -327,4 +327,43 @@ describe("BrowserWebFallback", () => {
     render(<BrowserWebFallback />)
     expect(screen.getByTestId("browser-empty-recent")).toHaveTextContent("docs.example.com/guide")
   })
+
+  it("settles opaque cross-origin iframe load as unverified rather than verified ready (#13)", async () => {
+    const { configureBehaviorEventExporters } = await import("@/lib/telemetry/events/track-event")
+    const { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, configureBehaviorTelemetrySettings } =
+      await import("@/lib/telemetry/events/settings")
+    const captured: Array<{ name: string; attributes: Record<string, unknown> }> = []
+    configureBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: false, remote: true },
+      sampleRate: 1,
+    })
+    configureBehaviorEventExporters([
+      {
+        id: "capture",
+        export: async (event) => {
+          captured.push({ name: event.name, attributes: event.attributes })
+        },
+      },
+    ])
+    try {
+      render(<BrowserWebFallback initialUrl="https://blocked.example.com/app" />)
+      const iframe = screen.getByTitle("browser.webFallback.frameTitle")
+      fireEvent.load(iframe)
+
+      await waitFor(() =>
+        expect(captured).toContainEqual({
+          name: "right_panel.attempt.settled",
+          attributes: expect.objectContaining({
+            panelCategory: "browser",
+            outcome: "unverified",
+          }),
+        })
+      )
+    } finally {
+      configureBehaviorEventExporters([])
+      configureBehaviorTelemetrySettings(null)
+    }
+  })
 })

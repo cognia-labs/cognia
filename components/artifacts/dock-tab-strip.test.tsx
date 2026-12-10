@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import {
@@ -1005,5 +1005,56 @@ describe("reopening closed tabs", () => {
 
     expect(toast.error).toHaveBeenCalledWith('reopenUnavailable{"name":"Plugin report"}')
     expect(useDockDocumentsStore.getState().bySession[SESSION]?.documents ?? []).toHaveLength(0)
+  })
+
+  it("attributes reopened closed documents as explicit-reopen rather than picker (#20)", async () => {
+    const user = userEvent.setup()
+    const { configureBehaviorEventExporters } = await import("@/lib/telemetry/events/track-event")
+    const { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, configureBehaviorTelemetrySettings } =
+      await import("@/lib/telemetry/events/settings")
+    const captured: Array<{ name: string; attributes: Record<string, unknown> }> = []
+    configureBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: false, remote: true },
+      sampleRate: 1,
+    })
+    configureBehaviorEventExporters([
+      {
+        id: "capture",
+        export: async (event) => {
+          captured.push({ name: event.name, attributes: event.attributes })
+        },
+      },
+    ])
+    try {
+      jest.mocked(hasDocumentViewerPage).mockReturnValue(false)
+      useChatStore.setState({ sessions: { [SESSION]: {} } as never })
+      putDocument("d2", "Architecture Doc")
+      setPanels(["cloud-document", "workspace"], "workspace")
+      renderStrip()
+
+      fireEvent.click(screen.getByRole("button", { name: 'close{"name":"Architecture Doc"}' }))
+      screen.getByRole("tab", { name: "artifacts.dock.workspaceMode" }).focus()
+
+      await user.keyboard(reopenChord)
+
+      expect(useDockDocumentsStore.getState().bySession[SESSION].documents[0]).toMatchObject({
+        title: "Architecture Doc",
+        view: "snapshot",
+      })
+      await waitFor(() =>
+        expect(captured).toContainEqual({
+          name: "right_panel.continuity.recorded",
+          attributes: expect.objectContaining({
+            continuityKind: "explicit-reopen",
+            panelCategory: "document",
+          }),
+        })
+      )
+    } finally {
+      configureBehaviorEventExporters([])
+      configureBehaviorTelemetrySettings(null)
+    }
   })
 })

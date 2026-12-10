@@ -58,6 +58,10 @@ import {
 } from "@/lib/artifacts/preview-view-request"
 import { loggers } from "@cognia/logging"
 import {
+  recordRightPanelAction,
+  resolveRightPanelLayout,
+} from "@/lib/telemetry/right-panel-telemetry"
+import {
   getArtifactExportFormats,
   getPreferredArtifactExportFormat,
   isPluginModelArtifact,
@@ -413,6 +417,11 @@ export function useArtifactPanelState() {
     setLocalFullscreen((prev) => !prev)
   }, [workbench])
 
+  const currentPanelLayout = resolveRightPanelLayout(
+    workbench?.layout.mode,
+    compact ? "mobile" : "desktop"
+  )
+
   const handleCopy = async () => {
     if (!activeArtifact) return
     try {
@@ -429,7 +438,24 @@ export function useArtifactPanelState() {
         copyTimerRef.current = null
         setCopied(false)
       }, 2000)
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "copy",
+        outcome: "succeeded",
+        confirmationKind: "clipboard",
+        layout: currentPanelLayout,
+      })
     } catch (error) {
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "copy",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+        layout: currentPanelLayout,
+      })
       loggers.ui.warn("artifacts.copy.failed", {
         artifactId: activeArtifact.id,
         error: error instanceof Error ? error.message : String(error),
@@ -450,14 +476,44 @@ export function useArtifactPanelState() {
       // inside a mobile WebView, so artifact exports vanished on Capacitor.
       const outcome = await exportArtifact(activeArtifact, preferredFormat)
       if (outcome.kind === "error") throw new Error(outcome.message)
-      if (outcome.kind === "saved" && isDesktop) {
+      if (outcome.kind !== "saved") {
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "artifact",
+          actionKind: "download",
+          outcome: "cancelled",
+          confirmationKind: "none",
+          layout: currentPanelLayout,
+        })
+        return
+      }
+      if (isDesktop) {
         setLastDownloadPath(outcome.location)
       }
+      const handedOff = outcome.confirmation === "handed-off" || outcome.platform === "web"
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "download",
+        outcome: handedOff ? "handed-off" : "succeeded",
+        confirmationKind: handedOff ? "handed-off" : "written",
+        layout: currentPanelLayout,
+      })
       loggers.ui.info("artifacts.action.download", {
         artifactId: activeArtifact.id,
         format: preferredFormat,
+        confirmation: handedOff ? "handed-off" : "written",
       })
     } catch (error) {
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "download",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+        layout: currentPanelLayout,
+      })
       loggers.ui.error("artifacts.action.download-failed", error, {
         artifactId: activeArtifact.id,
       })
@@ -534,12 +590,43 @@ export function useArtifactPanelState() {
       }
       const outcome = await exportArtifact(activeArtifact, format)
       if (outcome.kind === "error") throw new Error(outcome.message)
-      if (outcome.kind === "saved") {
-        if (isDesktop) setLastDownloadPath(outcome.location)
-        reportExportLosses(outcome.losses)
+      if (outcome.kind !== "saved") {
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "artifact",
+          actionKind: "export",
+          outcome: "cancelled",
+          confirmationKind: "none",
+          layout: currentPanelLayout,
+        })
+        return
       }
-      loggers.ui.info("artifacts.action.export-as", { artifactId: activeArtifact.id, format })
+      if (isDesktop) setLastDownloadPath(outcome.location)
+      reportExportLosses(outcome.losses)
+      const handedOff = outcome.confirmation === "handed-off" || outcome.platform === "web"
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "export",
+        outcome: handedOff ? "handed-off" : "succeeded",
+        confirmationKind: handedOff ? "handed-off" : "written",
+        layout: currentPanelLayout,
+      })
+      loggers.ui.info("artifacts.action.export-as", {
+        artifactId: activeArtifact.id,
+        format,
+        confirmation: handedOff ? "handed-off" : "written",
+      })
     } catch (error) {
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "export",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+        layout: currentPanelLayout,
+      })
       loggers.ui.error("artifacts.action.export-as-failed", error, {
         artifactId: activeArtifact.id,
         format,
@@ -562,12 +649,43 @@ export function useArtifactPanelState() {
     try {
       const outcome = await exportArtifactAsWord(activeArtifact)
       if (outcome.kind === "error") throw new Error(outcome.message)
-      if (outcome.kind === "saved") {
-        if (isDesktop) setLastDownloadPath(outcome.location)
-        reportExportLosses(outcome.losses)
+      if (outcome.kind !== "saved") {
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "artifact",
+          actionKind: "export",
+          outcome: "cancelled",
+          confirmationKind: "none",
+          layout: currentPanelLayout,
+        })
+        return
       }
-      loggers.ui.info("artifacts.action.download-as", { artifactId: activeArtifact.id, format })
+      if (isDesktop) setLastDownloadPath(outcome.location)
+      reportExportLosses(outcome.losses)
+      const handedOff = outcome.confirmation === "handed-off" || outcome.platform === "web"
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "export",
+        outcome: handedOff ? "handed-off" : "succeeded",
+        confirmationKind: handedOff ? "handed-off" : "written",
+        layout: currentPanelLayout,
+      })
+      loggers.ui.info("artifacts.action.download-as", {
+        artifactId: activeArtifact.id,
+        format,
+        confirmation: handedOff ? "handed-off" : "written",
+      })
     } catch (error) {
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "export",
+        outcome: "failed",
+        confirmationKind: "none",
+        reasonCode: "other",
+        layout: currentPanelLayout,
+      })
       loggers.ui.error("artifacts.action.download-as-failed", error, {
         artifactId: activeArtifact.id,
       })
@@ -643,8 +761,27 @@ export function useArtifactPanelState() {
         defaultDirectory: root ?? undefined,
       })
       if (outcome.kind === "error") throw new Error(outcome.message)
-      if (outcome.kind !== "saved") return
+      if (outcome.kind !== "saved") {
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "artifact",
+          actionKind: "save-to-project",
+          outcome: "cancelled",
+          confirmationKind: "none",
+          layout: currentPanelLayout,
+        })
+        return
+      }
       if (isDesktop) setLastDownloadPath(outcome.location)
+      const handedOff = outcome.confirmation === "handed-off" || outcome.platform === "web"
+      void recordRightPanelAction({
+        surface: "chat-dock",
+        panelCategory: "artifact",
+        actionKind: "save-to-project",
+        outcome: handedOff ? "handed-off" : "succeeded",
+        confirmationKind: handedOff ? "handed-off" : "written",
+        layout: currentPanelLayout,
+      })
 
       // The dialog lets the user leave the project entirely; only a path that
       // landed under a mounted root can be revealed in the workspace panel.

@@ -35,6 +35,11 @@ import { piPackageInstallHref } from "@/lib/pi-packages/deep-link"
 import { detectPlatform } from "@/lib/platform/detect"
 import { getQuickAction, runQuickAction } from "@/lib/plugin/registries/quick-action-registry"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import {
+  beginRightPanelAttempt,
+  classifyRightPanelCategory,
+  type RightPanelAttemptEntry,
+} from "@/lib/telemetry/right-panel-telemetry"
 import { isTauri } from "@/lib/tauri"
 import { getUpdateCheckOptions } from "@/lib/tauri/updater"
 import { checkDesktopUpdateCandidate } from "@/lib/updates/desktop-check"
@@ -408,7 +413,7 @@ export function useGlobalSearchActions({
   )
 
   const runAction = useCallback(
-    async (action: GlobalSearchAction) => {
+    async (action: GlobalSearchAction, entry: RightPanelAttemptEntry = "command-palette") => {
       switch (action.type) {
         case "open-session":
           openSession(action.sessionId, action.messageId, action.parentSessionId)
@@ -425,9 +430,19 @@ export function useGlobalSearchActions({
         case "command":
           await runCommand(action.id)
           return
-        case "reveal-panel":
-          revealActiveWorkbenchPanel(action.panelId)
+        case "reveal-panel": {
+          const attempt = beginRightPanelAttempt({
+            surface: "chat-dock",
+            entry,
+            panelCategory: classifyRightPanelCategory(action.panelId),
+          })
+          const revealed = revealActiveWorkbenchPanel(action.panelId)
+          void attempt.settle(
+            revealed ? "ready" : "blocked",
+            revealed ? undefined : { reasonCode: "other" }
+          )
           return
+        }
         case "quick-action":
           await runQuickAction(action.entry).catch((err) => {
             log.warn("global-search quick action failed", {
@@ -519,7 +534,7 @@ export function useGlobalSearchActions({
       })
       close()
       recordRecentItem(item)
-      void runAction(item.action).catch((err) => {
+      void runAction(item.action, "command-palette").catch((err) => {
         log.error("global-search action failed", err, { id: item.id })
         toast.error(err instanceof Error ? err.message : String(err))
       })
@@ -537,10 +552,18 @@ export function useGlobalSearchActions({
           toast.error(t("recents.unavailable"))
           return
         }
-        void runAction({ type: "quick-action", entry })
+        void trackEvent("app.search.activated", {
+          kind: "recent",
+          actionType: "quick-action",
+        })
+        void runAction({ type: "quick-action", entry }, "command-recent")
         return
       }
-      void runAction(action as unknown as GlobalSearchAction).catch((err) => {
+      void trackEvent("app.search.activated", {
+        kind: "recent",
+        actionType: String(action.type),
+      })
+      void runAction(action as unknown as GlobalSearchAction, "command-recent").catch((err) => {
         log.error("global-search recent action failed", err)
         toast.error(err instanceof Error ? err.message : String(err))
       })

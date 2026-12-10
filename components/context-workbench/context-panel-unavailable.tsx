@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback } from "react"
+import { useCallback, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import {
@@ -41,6 +41,15 @@ import type {
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useSessionStore } from "@/stores/chat/session-store"
 import { useUIStore } from "@/stores/ui/ui-store"
+import {
+  beginRightPanelRecovery,
+  classifyRightPanelCategory,
+  classifyRightPanelSurface,
+  recordRightPanelEntryExposure,
+  type RightPanelCategory,
+  type RightPanelRecoveryKind,
+  type RightPanelSurface,
+} from "@/lib/telemetry/right-panel-telemetry"
 
 /** The `contextWorkbench.availability.recovery.*` key naming a recovery step. */
 export function contextPanelRecoveryLabelKey(
@@ -56,17 +65,52 @@ export function contextPanelRecoveryLabelKey(
   }
 }
 
+function toTelemetryRecoveryKind(recovery: ContextPanelRecovery): RightPanelRecoveryKind {
+  switch (recovery.kind) {
+    case "connect-host":
+      return recovery.intent
+    case "configure-project":
+      return "configure-project"
+    case "link-project":
+      return "link-project"
+  }
+}
+
+export interface ContextPanelRecoveryTelemetryContext {
+  scopeKey?: string
+  panelId?: string
+  resourceKind?: string
+  workbenchInstanceId?: string
+  unavailableReason?: ContextPanelUnavailableReason
+}
+
 /**
  * Run a one-step recovery. One runner for every surface that offers one — the
  * panel body, the workbench menus, Quick Switch — so "Connect a Host" goes to
  * the same place wherever it is clicked: the route every runtime notice uses,
  * or the desktop's connectivity settings as the status bar opens them.
  */
-export function useContextPanelRecovery(): (recovery: DirectContextPanelRecovery) => void {
+export function useContextPanelRecovery(
+  telemetry?: ContextPanelRecoveryTelemetryContext
+): (recovery: DirectContextPanelRecovery) => void {
   const router = useRouter()
   const requestOpenSettings = useUIStore((state) => state.requestOpenSettings)
+  const scopeKey = telemetry?.scopeKey
+  const panelId = telemetry?.panelId
+  const resourceKind = telemetry?.resourceKind
+  const workbenchInstanceId = telemetry?.workbenchInstanceId
+  const unavailableReason = telemetry?.unavailableReason
   return useCallback(
     (recovery: DirectContextPanelRecovery) => {
+      if (scopeKey && panelId) {
+        beginRightPanelRecovery({
+          scopeKey,
+          surface: classifyRightPanelSurface(resourceKind, workbenchInstanceId),
+          panelCategory: classifyRightPanelCategory(panelId),
+          unavailableReason: unavailableReason ?? "other",
+          recoveryKind: toTelemetryRecoveryKind(recovery),
+        })
+      }
       if (recovery.kind === "configure-project") {
         requestWorkspaceDialog("manage", { workspaceId: recovery.projectId })
         return
@@ -74,7 +118,15 @@ export function useContextPanelRecovery(): (recovery: DirectContextPanelRecovery
       if (recovery.destination.kind === "route") router.push(recovery.destination.href)
       else requestOpenSettings("connectivity")
     },
-    [requestOpenSettings, router]
+    [
+      panelId,
+      requestOpenSettings,
+      resourceKind,
+      router,
+      scopeKey,
+      unavailableReason,
+      workbenchInstanceId,
+    ]
   )
 }
 
@@ -92,12 +144,29 @@ const REASON_ICONS: Record<ContextPanelUnavailableReason, typeof UnplugIcon> = {
  */
 export function ContextPanelUnavailable({
   unavailability,
+  scopeKey,
+  panelId,
+  surface,
 }: {
   unavailability: ContextPanelUnavailability
+  scopeKey?: string
+  panelId?: string
+  surface?: RightPanelSurface
 }) {
   const t = useTranslations("contextWorkbench.availability")
   const { reason, recovery } = unavailability
   const Icon = REASON_ICONS[reason]
+  const panelCategory: RightPanelCategory = classifyRightPanelCategory(panelId)
+  const resolvedSurface: RightPanelSurface = surface ?? "chat-dock"
+  useEffect(() => {
+    if (!recovery) return
+    void recordRightPanelEntryExposure({
+      surface: resolvedSurface,
+      entry: "unavailable-recovery",
+      panelCategory,
+      dedupeKey: `unavailable:${scopeKey ?? "none"}:${panelCategory}:${reason}`,
+    })
+  }, [panelCategory, reason, recovery, resolvedSurface, scopeKey])
   return (
     <Empty
       className="h-full rounded-none border-0"
@@ -113,18 +182,49 @@ export function ContextPanelUnavailable({
       </EmptyHeader>
       {recovery ? (
         <EmptyContent>
-          <ContextPanelRecoveryAction recovery={recovery} />
+          <ContextPanelRecoveryAction
+            recovery={recovery}
+            scopeKey={scopeKey}
+            panelId={panelId}
+            surface={resolvedSurface}
+            unavailableReason={reason}
+          />
         </EmptyContent>
       ) : null}
     </Empty>
   )
 }
 
-function ContextPanelRecoveryAction({ recovery }: { recovery: ContextPanelRecovery }) {
+function ContextPanelRecoveryAction({
+  recovery,
+  scopeKey,
+  panelId,
+  surface,
+  unavailableReason,
+}: {
+  recovery: ContextPanelRecovery
+  scopeKey?: string
+  panelId?: string
+  surface: RightPanelSurface
+  unavailableReason: ContextPanelUnavailableReason
+}) {
   const t = useTranslations("contextWorkbench.availability.recovery")
-  const run = useContextPanelRecovery()
+  const run = useContextPanelRecovery({
+    scopeKey,
+    panelId,
+    unavailableReason,
+    workbenchInstanceId: surface,
+  })
   if (recovery.kind === "link-project")
-    return <LinkProjectRecovery sessionId={recovery.sessionId} />
+    return (
+      <LinkProjectRecovery
+        sessionId={recovery.sessionId}
+        scopeKey={scopeKey}
+        panelId={panelId}
+        surface={surface}
+        unavailableReason={unavailableReason}
+      />
+    )
   return (
     <Button
       type="button"
@@ -137,13 +237,45 @@ function ContextPanelRecoveryAction({ recovery }: { recovery: ContextPanelRecove
   )
 }
 
-function LinkProjectRecovery({ sessionId }: { sessionId: string }) {
+function LinkProjectRecovery({
+  sessionId,
+  scopeKey,
+  panelId,
+  surface,
+  unavailableReason,
+}: {
+  sessionId: string
+  scopeKey?: string
+  panelId?: string
+  surface: RightPanelSurface
+  unavailableReason: ContextPanelUnavailableReason
+}) {
   const session = useSessionStore((state) => state.sessions.find((row) => row.id === sessionId))
-  return session ? <LinkProjectMenu session={session} /> : null
+  return session ? (
+    <LinkProjectMenu
+      session={session}
+      scopeKey={scopeKey}
+      panelId={panelId}
+      surface={surface}
+      unavailableReason={unavailableReason}
+    />
+  ) : null
 }
 
 /** The conversation list's own "Move to workspace" menu, offered where it is needed. */
-function LinkProjectMenu({ session }: { session: MovableSession }) {
+function LinkProjectMenu({
+  session,
+  scopeKey,
+  panelId,
+  surface,
+  unavailableReason,
+}: {
+  session: MovableSession
+  scopeKey?: string
+  panelId?: string
+  surface: RightPanelSurface
+  unavailableReason: ContextPanelUnavailableReason
+}) {
   const t = useTranslations("contextWorkbench.availability.recovery")
   const { workspaceTargets, canMoveWorkspace, movingWorkspace, onMoveWorkspace } =
     useSessionWorkspaceMoveMenu(session)
@@ -170,7 +302,18 @@ function LinkProjectMenu({ session }: { session: MovableSession }) {
               disabled={current}
               aria-current={current ? "true" : undefined}
               data-testid={`context-panel-recovery-workspace-${workspace.id}`}
-              onSelect={() => onMoveWorkspace(workspace.id)}
+              onSelect={() => {
+                if (scopeKey && panelId) {
+                  beginRightPanelRecovery({
+                    scopeKey,
+                    surface,
+                    panelCategory: classifyRightPanelCategory(panelId),
+                    unavailableReason,
+                    recoveryKind: "link-project",
+                  })
+                }
+                onMoveWorkspace(workspace.id)
+              }}
             >
               {current ? <CheckIcon className="size-4" /> : <FolderIcon className="size-4" />}
               <span className="truncate">{workspace.name}</span>

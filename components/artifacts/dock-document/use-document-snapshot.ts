@@ -1,6 +1,11 @@
 "use client"
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  beginRightPanelAttempt,
+  recordRightPanelAction,
+  type RightPanelReasonCode,
+} from "@/lib/telemetry/right-panel-telemetry"
 
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { requestComposerDocument } from "@/lib/chat/composer-document-request"
@@ -45,6 +50,21 @@ import { useKeptCopySource } from "@/hooks/chat/use-remote-doc-kept-copy-source"
 
 export type DocumentSnapshotState =
   "idle" | "resolving" | "loading" | "refreshing" | "ready" | "partial" | "empty" | "error"
+export type DocumentRefreshTrigger = "auto" | "manual"
+export type DocumentRefreshOutcome = "idle" | "in_flight" | "succeeded" | "failed"
+
+function mapDocsErrorReason(code: DocsProviderErrorCode): RightPanelReasonCode {
+  switch (code) {
+    case "notAuthorized":
+      return "not-authorized"
+    case "notFound":
+      return "not-found"
+    case "network":
+      return "network"
+    default:
+      return "provider-error"
+  }
+}
 
 async function assetSnapshot(
   sessionId: string,
@@ -99,7 +119,9 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
     phase: DocumentSnapshotState
     generation?: number
     error?: DocsProviderErrorCode
-  }>({ phase: "idle" })
+    refreshOutcome?: DocumentRefreshOutcome
+    refreshTrigger?: DocumentRefreshTrigger
+  }>({ phase: "idle", refreshOutcome: "idle" })
   const [accounts, setAccounts] = useState<DocsProviderAccount[] | null>(null)
   const showLatest = memory?.showing !== "sent"
   const setShowLatest = useCallback(
@@ -197,12 +219,23 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
   }, [currentTab, memory?.generation, needsAsset, sessionId, tab])
 
   const refresh = useCallback(
-    async (choice?: DocsProviderAccountBinding) => {
+    async (choice?: DocsProviderAccountBinding, options?: { trigger?: DocumentRefreshTrigger }) => {
       if (!provider || !reach.available || !source.canReopen || !currentTab()) return
+      const trigger: DocumentRefreshTrigger = options?.trigger ?? "manual"
+      const hadCachedContent = Boolean(content)
+      const telemetryAttempt = beginRightPanelAttempt({
+        surface: "chat-dock",
+        entry: trigger === "auto" ? "auto-refresh" : "manual-refresh",
+        panelCategory: "document",
+        warmth: hadCachedContent ? "warm" : "cold",
+      })
       try {
         if (tab.remoteDocument?.connectionScoped) {
           const connection = await resolveKeptCopyConnection(tab.remoteDocument)
-          if (!connection || !currentTab()) return
+          if (!connection || !currentTab()) {
+            void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+            return
+          }
           // Restore only the captured identity, never another account chosen by coincidence.
           choice = { accountId: connection.id, authorizationEpoch: String(connection.revision) }
         }
@@ -211,17 +244,28 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
           const resolved = await resolveDocsAccountBinding(provider, storedBinding, undefined, {
             credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
           })
-          if (!currentTab()) return
+          if (!currentTab()) {
+            void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+            return
+          }
           if (resolved) choice = resolved
         }
       } catch (error) {
+        const errorCode: DocsProviderErrorCode =
+          error instanceof DocsProviderError ? error.code : "network"
+        void telemetryAttempt.settle("failed", {
+          reasonCode: mapDocsErrorReason(errorCode),
+          staleCacheShown: hadCachedContent,
+        })
         // Resolving the binding reads the Host (IPC, keyring); a failure there is
         // a retryable preview error, never an unhandled rejection from void refresh().
         if (mounted.current && currentTab())
           setOperation({
             phase: "error",
             generation: documentMemory(tab.id).generation,
-            error: error instanceof DocsProviderError ? error.code : "network",
+            error: errorCode,
+            refreshOutcome: "failed",
+            refreshTrigger: trigger,
           })
         return
       }
@@ -246,7 +290,12 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
         requestId.current === attempt &&
         useDockDocumentCache.getState().byId[tab.id]?.generation === captured.generation
       const phase = content ? "refreshing" : "loading"
-      setOperation({ phase, generation: captured.generation })
+      setOperation({
+        phase,
+        generation: captured.generation,
+        refreshOutcome: "in_flight",
+        refreshTrigger: trigger,
+      })
       try {
         if (!binding) {
           const available = await provider.listAccounts({
@@ -254,7 +303,15 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
           })
           if (alive()) {
             setAccounts(available)
-            setOperation({ phase: "idle", generation: captured.generation })
+            setOperation({
+              phase: "idle",
+              generation: captured.generation,
+              refreshOutcome: "idle",
+              refreshTrigger: trigger,
+            })
+            void telemetryAttempt.settle("blocked", { reasonCode: "not-authorized" })
+          } else {
+            void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
           }
           return
         }
@@ -272,6 +329,12 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
               phase: "error",
               generation: documentMemory(tab.id).generation,
               error: "notAuthorized",
+              refreshOutcome: "failed",
+              refreshTrigger: trigger,
+            })
+            void telemetryAttempt.settle("blocked", {
+              reasonCode: "not-authorized",
+              staleCacheShown: false,
             })
             return false
           }
@@ -284,10 +347,16 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
             return false
           return true
         }
-        if (!(await verify())) return
+        if (!(await verify())) {
+          void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+          return
+        }
         if (tab.snapshotRef && !documentMemory(tab.id).sent && !sourceRemoved) {
           const snapshot = await assetSnapshot(sessionId, tab)
-          if (!alive()) return
+          if (!alive()) {
+            void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+            return
+          }
           if (snapshot)
             updateDocumentMemory(tab.id, {
               sent: snapshot.content,
@@ -320,9 +389,15 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
             await recordKeptCopySourceFailure(tab.remoteDocument, error)
           throw error
         }
-        if (!(await verify())) return
+        if (!(await verify())) {
+          void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+          return
+        }
         const provenance = tab.remoteDocument ?? (await captureKeptCopyProvenance(fetched, binding))
-        if (!(await verify())) return
+        if (!(await verify())) {
+          void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+          return
+        }
         const snapshot: DockDocumentSnapshotContent = {
           title: fetched.title,
           text: unwrapUntrustedContent(fetched.text),
@@ -349,17 +424,62 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
           })
         }
         setAccounts(null)
-        setOperation({ phase: "ready", generation: captured.generation })
+        setOperation({
+          phase: "ready",
+          generation: captured.generation,
+          refreshOutcome: "succeeded",
+          refreshTrigger: trigger,
+        })
+        const degraded = snapshot.completeness.status === "partial" || Boolean(snapshot.truncated)
+        void telemetryAttempt.settle(
+          !snapshot.text.trim() ? "empty" : degraded ? "degraded" : "ready"
+        )
+        if (trigger === "manual") {
+          void recordRightPanelAction({
+            surface: "chat-dock",
+            panelCategory: "document",
+            actionKind: "refresh",
+            outcome: "succeeded",
+            confirmationKind: "provider-receipt",
+          })
+        }
       } catch (error) {
-        if (alive())
+        const errorCode: DocsProviderErrorCode =
+          error instanceof DocsProviderError ? error.code : "network"
+        if (alive()) {
           setOperation({
             phase:
               error instanceof DocsProviderError && error.code === "empty" && !content
                 ? "empty"
                 : "error",
             generation: captured.generation,
-            error: error instanceof DocsProviderError ? error.code : "network",
+            error: errorCode,
+            refreshOutcome: "failed",
+            refreshTrigger: trigger,
           })
+          // Cached content remaining readable must never mask this refresh failure (#19).
+          void telemetryAttempt.settle(
+            error instanceof DocsProviderError && error.code === "empty" && !content
+              ? "empty"
+              : "failed",
+            {
+              reasonCode: mapDocsErrorReason(errorCode),
+              staleCacheShown: Boolean(content),
+            }
+          )
+          if (trigger === "manual") {
+            void recordRightPanelAction({
+              surface: "chat-dock",
+              panelCategory: "document",
+              actionKind: "refresh",
+              outcome: "failed",
+              confirmationKind: "none",
+              reasonCode: mapDocsErrorReason(errorCode),
+            })
+          }
+        } else {
+          void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+        }
       } finally {
         untrack()
         controller.abort()
@@ -400,7 +520,7 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
     void Promise.resolve().then(() => {
       // A manual refresh can replace this generation before this queued task
       // runs. It must not supersede the user's request while capture persists.
-      if (autoFetched.current === key) return refresh()
+      if (autoFetched.current === key) return refresh(undefined, { trigger: "auto" })
     })
   }, [
     binding,
@@ -472,6 +592,12 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
         ? validOperation.error
         : undefined,
     refreshFailed: !!content && validOperation.phase === "error",
+    refreshOutcome:
+      "refreshOutcome" in validOperation && validOperation.refreshOutcome
+        ? validOperation.refreshOutcome
+        : ("idle" as DocumentRefreshOutcome),
+    refreshTrigger:
+      "refreshTrigger" in validOperation ? (validOperation.refreshTrigger ?? null) : null,
     sourceRemoved,
     provider,
     canAttach,

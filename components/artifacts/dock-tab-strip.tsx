@@ -118,6 +118,11 @@ import {
 } from "@/stores/artifact/dock-tabs-store"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
+import {
+  classifyRightPanelCategory,
+  recordRightPanelContinuity,
+  resolveRightPanelLayout,
+} from "@/lib/telemetry/right-panel-telemetry"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import type { ContextPanelMode } from "@/types/context-workbench"
 
@@ -669,7 +674,7 @@ export function DockTabStrip({
             title: doc.title,
             ...(doc.sourceType ? { sourceType: doc.sourceType } : {}),
           },
-          entry: "picker",
+          entry: "reopen",
           view: doc.view,
           ...(doc.snapshotRef ? { snapshot: { ...doc.snapshotRef } } : {}),
           ...(doc.remoteDocument ? { remoteDocument: doc.remoteDocument } : {}),
@@ -718,6 +723,22 @@ export function DockTabStrip({
     }
     // Asked for from the strip (its menu or its chord), so focus follows the tab.
     requestDockTabFocus(sessionScopeKey, key)
+    const reopenedCategory =
+      closed.kind === "panel"
+        ? classifyRightPanelCategory(closed.panelId)
+        : closed.kind === "artifact"
+          ? "artifact"
+          : closed.kind === "page"
+            ? "browser"
+            : "document"
+    void recordRightPanelContinuity({
+      continuityKind: "explicit-reopen",
+      surface: "chat-dock",
+      panelCategory: reopenedCategory,
+      drawerVisible: true,
+      warmth: closed.kind === "panel" ? "warm" : "cold",
+      layout: resolveRightPanelLayout(layout?.mode, "desktop"),
+    })
     return true
   }
 

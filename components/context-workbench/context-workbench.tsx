@@ -138,6 +138,13 @@ import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { measureWorkbenchHeaderMinimumWidth } from "./header-minimum-width"
 import { NamedLayoutsDialog } from "./named-layouts-dialog"
 import {
+  beginRightPanelAttempt,
+  classifyRightPanelCategory,
+  classifyRightPanelSurface,
+  completeRightPanelRecovery,
+  resolveRightPanelLayout,
+} from "@/lib/telemetry/right-panel-telemetry"
+import {
   ContextPanelUnavailable,
   contextPanelRecoveryLabelKey,
   useContextPanelRecovery,
@@ -1534,8 +1541,39 @@ function ContextWorkbenchView({
     lastVisibleKeyRef.current.set(scopeKey, JSON.stringify(remaining))
   }
 
+  const telemetrySurface = classifyRightPanelSurface(resource.kind, workbenchInstanceId)
+  const activePanelCategory = activePanel ? classifyRightPanelCategory(activePanel.id) : null
+  const activeUnavailable = activePanel ? unavailabilityOf(activePanel.id) : undefined
+  const activeWaitingForChatScope = Boolean(activePanel?.requiresChatScope && !resourceSession)
+  useEffect(() => {
+    if (concealed || bodyHidden || !activePanelCategory) return
+    if (activeUnavailable || activeWaitingForChatScope) return
+    // Complete any pending recovery flow once the original target panel is
+    // visibly available again in this scope (#18).
+    void completeRightPanelRecovery(scopeKey, activePanelCategory, "recovered")
+  }, [
+    activePanelCategory,
+    activeUnavailable,
+    activeWaitingForChatScope,
+    bodyHidden,
+    concealed,
+    scopeKey,
+  ])
+
   const handleActivate = (panel: ContextPanelDefinition, source: "rail" | "tab" = "tab") => {
     touchActiveContextHost(scopeKey)
+    const panelUnavailable = unavailabilityOf(panel.id)
+    const activationAttempt = beginRightPanelAttempt({
+      surface: telemetrySurface,
+      entry: "header",
+      panelCategory: classifyRightPanelCategory(panel.id),
+      layout: resolveRightPanelLayout(layout.mode, placement),
+      warmth: layout.activatedPanelIds.includes(panel.id) ? "warm" : "cold",
+    })
+    void activationAttempt.settle(
+      panelUnavailable ? "blocked" : "ready",
+      panelUnavailable ? { reasonCode: panelUnavailable.reason } : undefined
+    )
     if (source === "rail" && bodyHidden) {
       // From the rail there is nothing to toggle shut — every click opens,
       // including a click on whatever was last in front. It then falls through
@@ -2906,7 +2944,12 @@ function ContextWorkbenchView({
                 const rendererContent = unavailable ? (
                   // The panel said it cannot work here: its reason and the step
                   // that clears it, not a renderer that would only discover it.
-                  <ContextPanelUnavailable unavailability={unavailable} />
+                  <ContextPanelUnavailable
+                    unavailability={unavailable}
+                    scopeKey={scopeKey}
+                    panelId={panel.id}
+                    surface={telemetrySurface}
+                  />
                 ) : waitingForChatScope ? (
                   <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
                     {t("contextWorkbench.aiLoading")}

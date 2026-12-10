@@ -41,6 +41,10 @@ import { rememberedDockFor, useDockTabsStore } from "@/stores/artifact/dock-tabs
 import { retryTitleIfNeeded } from "@/lib/ai/generation/title-retry"
 import { subscribeResume } from "@/lib/capacitor/app"
 import { migrateLegacyConversationListState } from "@/lib/connectors/session-bindings"
+import {
+  detectRightPanelPlatform,
+  recordRightPanelContinuity,
+} from "@/lib/telemetry/right-panel-telemetry"
 
 /**
  * Apply the per-switch resets. Exported for the test and for any future caller
@@ -62,8 +66,24 @@ export function applySessionFocusChange(sessionId: string | null): void {
  */
 export function restoreDockFor(sessionId: string | null): void {
   const remembered = rememberedDockFor(sessionId)
-  if (remembered) useArtifactDockLayoutStore.getState().restoreDock(remembered)
-  else parkIdleArtifactDock(sessionId)
+  if (remembered) {
+    useArtifactDockLayoutStore.getState().restoreDock(remembered)
+    const platform = detectRightPanelPlatform()
+    const isMobile = platform === "capacitor-ios" || platform === "capacitor-android"
+    // Attribute layout restore separately from content continuation and explicit
+    // reopen; on mobile, restoring layout keeps the sheet closed (`drawerVisible: false`) (#20).
+    void recordRightPanelContinuity({
+      continuityKind: "layout-restore",
+      surface: "chat-dock",
+      panelCategory: "other",
+      drawerVisible: !isMobile && remembered.open && !remembered.dismissed,
+      warmth: "warm",
+      platform,
+      layout: isMobile ? "mobile-sheet" : "desktop-narrow",
+    })
+  } else {
+    parkIdleArtifactDock(sessionId)
+  }
 }
 
 /**
