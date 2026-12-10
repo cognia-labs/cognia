@@ -295,7 +295,9 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
         ? `Node kind ${node.type} was removed in ${retired.removedIn} and has no executor. ` +
             (retired.replacedBy
               ? `Re-author this step with ${retired.replacedBy}.`
-              : `Re-author this step, or install the compatibility plugin that provides it.`)
+              : retired.hasCompatPlugin
+                ? `Re-author this step, or install the compatibility plugin that provides it.`
+                : `Re-author this step.`)
         : `No executor registered for ${node.type}@${node.typeVersion}. ` +
             `Install the plugin that provides it, or change the node type.`
     )

@@ -75,7 +75,32 @@ describe("checkKindAvailability", () => {
       severity: "error",
       code: "kindRetired",
       nodeId: "a",
-      messageParams: { kind: "action.github.runIssueLoop", removedIn: "0.2.0" },
+      messageParams: {
+        kind: "action.github.runIssueLoop",
+        removedIn: "0.2.0",
+        hasCompatPlugin: "yes",
+      },
+    })
+  })
+
+  it("reports retired ai.council as kindReplaced and ai.ensemble as kindRetired without a compat plugin", () => {
+    const council = node("c")
+    council.type = "ai.council" as WorkflowNode["type"]
+    const ensemble = node("e")
+    ensemble.type = "ai.ensemble" as WorkflowNode["type"]
+    const diags = checkKindAvailability(wf([council, ensemble]), () => false)
+    expect(diags).toHaveLength(2)
+    expect(diags[0]).toMatchObject({
+      severity: "error",
+      code: "kindReplaced",
+      nodeId: "c",
+      messageParams: { kind: "ai.council", removedIn: "1.0.0", replacedBy: "ai.prompt" },
+    })
+    expect(diags[1]).toMatchObject({
+      severity: "error",
+      code: "kindRetired",
+      nodeId: "e",
+      messageParams: { kind: "ai.ensemble", removedIn: "1.0.0", hasCompatPlugin: "no" },
     })
   })
 

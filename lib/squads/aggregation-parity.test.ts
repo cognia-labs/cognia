@@ -1,16 +1,16 @@
 /**
- * The four surfaces that aggregate several agents' answers, run on the same
- * inputs (ADR-0252 §8, P5): the Squad consensus vote, the workflow ensemble,
- * the judge panel and the council.
+ * The surfaces that aggregate several agents' answers, run on the same inputs
+ * (ADR-0252 §8, P5): the Squad consensus vote and the judge panel, each
+ * against the shared rules in `@cognia/agent-orchestration/aggregate`. The
+ * workflow ensemble and the council used to be pinned here too; they folded
+ * into Router + Fusion's Panel (ADR-0268 R5), whose judge has its own suite.
  *
  * Each case feeds one input to every surface that can take it and pins what
  * each one answers, so an agreement stays an agreement and every kept
- * difference is visible here, not only in a comment. Written before the four
- * moved onto `@cognia/agent-orchestration/aggregate`; the cases the move
- * changed say what the surface did before.
+ * difference is visible here, not only in a comment.
  */
 
-import { leader, tally } from "@cognia/agent-orchestration/aggregate"
+import { bestByScore, leader, rankByScore, tally } from "@cognia/agent-orchestration/aggregate"
 import { computeWinner, tallyVotes } from "./consensus-orchestrator"
 import { judgePanelNode } from "./patterns/judge-panel"
 import {
@@ -18,8 +18,6 @@ import {
   __resetTeamRunContextForTesting,
   type TeamRunContext,
 } from "./team-run-context"
-import { runEnsemble, type EnsembleAggregation } from "@/lib/ai/ensemble/run-ensemble"
-import { runCouncil } from "@/lib/ai/council/run-council"
 import type { ConsensusVote } from "@/types/agent/agent-team"
 import type { StepExecutionContext } from "@/types/workflow/visual"
 
@@ -50,16 +48,6 @@ const votes = (indices: number[]): ConsensusVote[] =>
     votedAt: new Date(0),
   }))
 
-async function ensemble(
-  outputs: Array<{ text?: string; object?: unknown }>,
-  policy: EnsembleAggregation
-) {
-  return runEnsemble(
-    { n: outputs.length, aggregation: policy, iterationConcurrency: 1 },
-    { runSample: async ({ index }) => outputs[index]! }
-  )
-}
-
 /** Run the judge panel over attempts whose judges return `scores[i]` (`null` = the judge failed). */
 async function judgePanel(scores: Array<Array<number | null>>) {
   registerTeamRunContext({
@@ -89,25 +77,12 @@ async function judgePanel(scores: Array<Array<number | null>>) {
   return judgePanelNode.execute(ctx)
 }
 
-async function council(completions: string[]) {
-  const runPrompt = jest.fn(async (input: { systemPrompt?: string; modelAlias: string }) =>
-    input.systemPrompt
-      ? { completion: "## Council Response\nok\nConfidence: majority" }
-      : { completion: completions[Number(input.modelAlias)]! }
-  )
-  return runCouncil(
-    {
-      prompt: "q",
-      councillors: completions.map((_, i) => ({ name: `c${i}`, modelAlias: String(i) })),
-      synthesizerAlias: "synth",
-      maxConcurrency: 1,
-    },
-    { runPrompt }
-  )
-}
+/** The shared rule's pick among scored candidates: `scores[i]` is candidate i's score, or none. */
+const sharedBest = (scores: Array<number | undefined>) =>
+  bestByScore(rankByScore(scores, (score) => (score === undefined ? [] : [score])))
 
 describe("aggregation across surfaces", () => {
-  it("breaks a tie for the most votes to the first option in order, on both vote surfaces", async () => {
+  it("breaks a tie for the most votes to the first option in order", () => {
     // y, x, x, y, z: x and y tie at two. A weighted Squad vote with a heavier
     // x ballot and a heavier y ballot shows which option the tie leans to.
     const weighted = votes([1, 0, 0, 1, 2]).map((vote, i) => ({
@@ -126,42 +101,16 @@ describe("aggregation across surfaces", () => {
         )
       )?.key
     ).toBe(0)
-    const result = await ensemble(
-      ["x", "y", "y", "x", "z"].map((text) => ({ text })),
-      { kind: "majority-vote-on-field" }
-    )
-    expect(result.result).toEqual({ value: "x", count: 2, total: 5 })
   })
 
-  it("decides a quorum only for the Squad vote; the ensemble reports the most common answer", async () => {
-    // Two of five agree, three differ. A Squad vote needs a majority of its
-    // voters; the ensemble's "majority vote" returns the mode with its count.
+  it("decides a quorum only with a majority of the Squad's voters", () => {
+    // Two of five agree, three differ: the most common answer is no majority.
     expect(computeWinner(votes([0, 0, 1, 2, 3]), ["a", "b", "c", "d"], "majority", 5)).toBeNull()
-    const result = await ensemble(
-      ["a", "a", "b", "c", "d"].map((text) => ({ text })),
-      { kind: "majority-vote-on-field" }
-    )
-    expect(result.result).toEqual({ value: "a", count: 2, total: 5 })
-  })
-
-  // Before, the ensemble counted both blank samples as responses (3).
-  it("does not count an empty answer as an answer", async () => {
-    const ensembled = await ensemble([{ text: "yes" }, { text: "  " }, {}], {
-      kind: "majority-vote-on-field",
+    expect(leader(tally(votes([0, 0, 1, 2, 3]).map((v) => ({ key: v.optionIndex }))))).toEqual({
+      key: 0,
+      weight: 2,
+      count: 2,
     })
-    const counciled = await council(["yes", "  ", ""])
-    expect(counciled.respondedCount).toBe(1)
-    expect(ensembled.respondedCount).toBe(1)
-  })
-
-  // Before, the ensemble split "yes" and "yes\n" into two answers (count 1).
-  it("compares answers without their surrounding whitespace", async () => {
-    const ensembled = await ensemble([{ text: "yes" }, { text: "yes\n" }, { text: "no" }], {
-      kind: "majority-vote-on-field",
-    })
-    const counciled = await council(["yes\n"])
-    expect(counciled.councillors[0]!.text).toBe("yes")
-    expect(ensembled.result).toEqual({ value: "yes", count: 2, total: 3 })
   })
 
   // Before, the judge panel ranked the unscored attempt 0 as a zero and,
@@ -169,11 +118,7 @@ describe("aggregation across surfaces", () => {
   it("never lets an attempt nobody scored win over one that was scored", async () => {
     // Attempt 0's judge failed, attempt 1 scored 0, attempt 2's judge failed.
     const judged = await judgePanel([[null], [0], [null]])
-    const ensembled = await ensemble([{ object: {} }, { object: { score: 0 } }, { object: {} }], {
-      kind: "best-of-by-score",
-      scoreField: "score",
-    })
-    expect(ensembled.result).toMatchObject({ index: 1, score: 0 })
+    expect(sharedBest([undefined, 0, undefined])).toMatchObject({ index: 1, mean: 0 })
     expect((judged.output as { winner: { attempt: { angle: string } } }).winner.attempt.angle).toBe(
       "a1"
     )
@@ -181,21 +126,13 @@ describe("aggregation across surfaces", () => {
 
   // Before, the judge panel named attempt 0 the winner at an average of 0.
   it("names no winner when nothing was scored", async () => {
-    const ensembled = await ensemble([{ object: {} }, { object: {} }], {
-      kind: "best-of-by-score",
-      scoreField: "score",
-    })
-    expect(ensembled.result).toBeNull()
+    expect(sharedBest([undefined, undefined])).toBeUndefined()
     await expect(judgePanel([[null], [null]])).rejects.toThrow(/every judge failed/)
   })
 
-  it("breaks a score tie to the first candidate, on both score surfaces", async () => {
+  it("breaks a score tie to the first candidate", async () => {
     const judged = await judgePanel([[5], [5]])
-    const ensembled = await ensemble([{ object: { score: 5 } }, { object: { score: 5 } }], {
-      kind: "best-of-by-score",
-      scoreField: "score",
-    })
-    expect(ensembled.result).toMatchObject({ index: 0 })
+    expect(sharedBest([5, 5])).toMatchObject({ index: 0 })
     expect((judged.output as { winner: { attempt: { angle: string } } }).winner.attempt.angle).toBe(
       "a0"
     )

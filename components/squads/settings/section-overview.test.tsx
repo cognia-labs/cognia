@@ -4,8 +4,18 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
+const MISSING_EXECUTOR_KEYS = new Set(["council", "ensemble"])
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: (ns?: string) => {
+    if (ns === "agentTeamsWorkspace.autoCompose.executors") {
+      const fn = (key: string) => {
+        if (MISSING_EXECUTOR_KEYS.has(key)) throw new Error(`MISSING_MESSAGE: ${key}`)
+        return key
+      }
+      return Object.assign(fn, { has: (key: string) => !MISSING_EXECUTOR_KEYS.has(key) })
+    }
+    return (key: string) => key
+  },
 }))
 
 const markSavedMock = jest.fn()
@@ -268,6 +278,21 @@ describe("OverviewSection", () => {
     // tExecutors key passthrough → the executor kind itself.
     expect(within(badge).getByText("background-handoff")).toBeInTheDocument()
     expect(badge).toHaveAttribute("title", "long-running")
+  })
+
+  it("falls back to the raw executor kind when a team carries an unknown or legacy kind", () => {
+    const withLegacy = {
+      ...makeTeam(),
+      dispatchDecision: {
+        kind: "council" as unknown as NonNullable<AgentTeam["dispatchDecision"]>["kind"],
+        fromPattern: "manager_worker" as const,
+        confidence: 0.7,
+        reason: "legacy record",
+      },
+    }
+    render(<OverviewSection team={withLegacy} />)
+    const badge = screen.getByTestId("overview-dispatch-decision")
+    expect(within(badge).getByText("council")).toBeInTheDocument()
   })
 
   it("shows awaiting-external-pickup and claimed badges by pickup state", () => {

@@ -7,13 +7,13 @@
  * that gap: it maps the assessment (plus an explicit operator consensus signal)
  * to a higher-level {@link ExecutorKind} — the actual thing that should run.
  *
- * Design: infer ABOVE `TeamExecutionPattern`, never widen it. Council and
- * ensemble are not team shapes (no roster/DAG/store team), and the pattern enum
+ * Design: infer ABOVE `TeamExecutionPattern`, never widen it. A Panel is not a
+ * team shape (no roster/DAG/store team), and the pattern enum
  * is woven through exhaustive switches, `materialize`, and `isUltracodeActive`.
  * So this stays a pure mapping layer on top; the pattern enum is untouched.
  *
- * `assessRouting` cannot emit council/ensemble today (its LLM contract is
- * pattern-only), so those two are opt-in via {@link ConsensusSignal}. Runs
+ * `assessRouting` cannot recommend a Panel (its LLM contract is pattern-only),
+ * so it is opt-in via {@link PanelSignal}. Runs
  * after `assessRouting`, reusing the computed assessment — it never calls a
  * model.
  */
@@ -34,15 +34,13 @@ import type {
 export type ExecutorKind = TeamExecutorKind
 
 /**
- * Operator-provided signals that opt into a consensus/verification executor.
- * These override the pattern-derived choice because `assessRouting` cannot
- * currently recommend council/ensemble on its own.
+ * The operator asked for a Panel: two models answer independently and a judge
+ * writes one answer, for a question that wants cross-model agreement or
+ * verification. It overrides the pattern-derived choice because
+ * `assessRouting` cannot recommend a Panel on its own.
  */
-export interface ConsensusSignal {
-  /** Want cross-model agreement on one answer → council. */
-  consensusNeeded?: boolean
-  /** Want N-sample / adversarial verification of one answer → ensemble. */
-  verificationNeeded?: boolean
+export interface PanelSignal {
+  panelNeeded?: boolean
 }
 
 export type DispatchDecision = TeamDispatchDecision
@@ -70,30 +68,21 @@ function patternToKind(pattern: TeamExecutionPattern): ExecutorKind {
 }
 
 /**
- * Choose the executor for an assessed objective. Consensus/verify signals win
- * (they can't be inferred by the router); otherwise the recommended pattern
- * maps 1:1 to a kind.
+ * Choose the executor for an assessed objective. A Panel request wins (the
+ * router can't infer it); otherwise the recommended pattern maps 1:1 to a kind.
  */
 export function chooseExecutor(
   assessment: TeamRoutingAssessment,
-  signal?: ConsensusSignal
+  signal?: PanelSignal
 ): DispatchDecision {
   const pattern = assessment.recommendedPattern
   const base = { fromPattern: pattern, confidence: assessment.confidence }
 
-  if (signal?.verificationNeeded) {
+  if (signal?.panelNeeded) {
     return {
       ...base,
-      kind: "ensemble",
-      reason:
-        "Operator requested verification — running an ensemble of samples with a synthesizer.",
-    }
-  }
-  if (signal?.consensusNeeded) {
-    return {
-      ...base,
-      kind: "council",
-      reason: "Operator requested consensus — convening a council of models with a synthesizer.",
+      kind: "panel",
+      reason: "Operator asked for a Panel — two models answer and a judge writes one answer.",
     }
   }
   return { ...base, kind: patternToKind(pattern), reason: assessment.reason }

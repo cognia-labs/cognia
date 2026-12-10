@@ -48,22 +48,13 @@ function cloneSerializable<T>(value: T): T {
  * names the workflow whose completions it listens to, an `eval.run` names what
  * it evaluates — and treating them as dependencies let an unrelated
  * unpublish block every formal run of the subscriber. A disabled node never
- * runs, and an ensemble whose target is an agent turn calls no workflow.
+ * runs.
  */
 export function workflowCallTargetOf(node: VisualWorkflow["nodes"][number]): string | undefined {
   if (node.data?.disabled === true) return undefined
   const params = (node.data?.params ?? {}) as Record<string, unknown>
   if (node.type === "flow.subworkflow") {
     const workflowId = typeof params.workflowId === "string" ? params.workflowId.trim() : ""
-    return workflowId || undefined
-  }
-  if (node.type === "ai.ensemble") {
-    const target =
-      params.target && typeof params.target === "object"
-        ? (params.target as Record<string, unknown>)
-        : undefined
-    if (target?.kind !== "subworkflow") return undefined
-    const workflowId = typeof target.workflowId === "string" ? target.workflowId.trim() : ""
     return workflowId || undefined
   }
   return undefined

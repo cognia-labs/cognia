@@ -31,6 +31,7 @@ interface Pending {
   resolve: Resolver
   reject: (err: Error) => void
   timeoutHandle?: ReturnType<typeof setTimeout>
+  cleanup: () => void
 }
 
 const pending = new Map<string, Pending>()
@@ -47,26 +48,43 @@ export interface SubscribeOptions {
  * `emitWake(key, payload)` fires, or rejects on timeout / abort.
  */
 export function subscribeWake(key: string, options: SubscribeOptions = {}): Promise<WakePayload> {
+  if (options.signal?.aborted) {
+    return Promise.reject(new Error("wake bus: aborted"))
+  }
   return new Promise<WakePayload>((resolve, reject) => {
     // If a previous subscription is hanging around (shouldn't happen — we
     // delete on resolve/cancel), kick it off so the new subscriber wins.
     const previous = pending.get(key)
     if (previous) {
       previous.reject(new Error("wake bus: superseded by a new subscriber"))
-      if (previous.timeoutHandle) clearTimeout(previous.timeoutHandle)
     }
 
+    let settled = false
+    const onAbort = () => {
+      entry.reject(new Error("wake bus: aborted"))
+    }
+    const cleanup = () => {
+      if (entry.timeoutHandle) {
+        clearTimeout(entry.timeoutHandle)
+        entry.timeoutHandle = undefined
+      }
+      options.signal?.removeEventListener("abort", onAbort)
+      if (pending.get(key) === entry) pending.delete(key)
+    }
     const entry: Pending = {
       resolve: (payload) => {
-        if (entry.timeoutHandle) clearTimeout(entry.timeoutHandle)
-        pending.delete(key)
+        if (settled) return
+        settled = true
+        cleanup()
         resolve(payload)
       },
       reject: (err) => {
-        if (entry.timeoutHandle) clearTimeout(entry.timeoutHandle)
-        pending.delete(key)
+        if (settled) return
+        settled = true
+        cleanup()
         reject(err)
       },
+      cleanup,
     }
 
     if (options.timeoutMs && options.timeoutMs > 0) {
@@ -76,17 +94,7 @@ export function subscribeWake(key: string, options: SubscribeOptions = {}): Prom
     }
 
     if (options.signal) {
-      if (options.signal.aborted) {
-        entry.reject(new Error("wake bus: aborted"))
-        return
-      }
-      options.signal.addEventListener(
-        "abort",
-        () => {
-          entry.reject(new Error("wake bus: aborted"))
-        },
-        { once: true }
-      )
+      options.signal.addEventListener("abort", onAbort, { once: true })
     }
 
     pending.set(key, entry)
@@ -125,8 +133,8 @@ export function _peekWakeKeys(): string[] {
 
 /** Test-only — wipe all in-flight subscriptions without rejecting them. */
 export function _clearWakeBusForTest(): void {
-  for (const entry of pending.values()) {
-    if (entry.timeoutHandle) clearTimeout(entry.timeoutHandle)
+  for (const entry of [...pending.values()]) {
+    entry.cleanup()
   }
   pending.clear()
 }

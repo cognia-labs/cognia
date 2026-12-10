@@ -37,33 +37,18 @@ describe("chooseExecutor — pattern mapping", () => {
   })
 })
 
-describe("chooseExecutor — consensus signal precedence", () => {
-  it("verificationNeeded wins → ensemble (over any pattern)", () => {
-    const d = chooseExecutor(assess("manager_worker"), { verificationNeeded: true })
-    expect(d.kind).toBe("ensemble")
+describe("chooseExecutor — a Panel request", () => {
+  it("wins over any pattern", () => {
+    const d = chooseExecutor(assess("manager_worker"), { panelNeeded: true })
+    expect(d.kind).toBe("panel")
     expect(d.fromPattern).toBe("manager_worker")
-  })
-
-  it("consensusNeeded → council", () => {
-    const d = chooseExecutor(assess("single_agent_recommended"), { consensusNeeded: true })
-    expect(d.kind).toBe("council")
-  })
-
-  it("verification takes precedence over consensus when both set", () => {
-    const d = chooseExecutor(assess("ultracode_orchestration"), {
-      consensusNeeded: true,
-      verificationNeeded: true,
-    })
-    expect(d.kind).toBe("ensemble")
+    expect(d.reason).toMatch(/Panel/)
   })
 
   it("ignores an empty signal and falls through to the pattern", () => {
     expect(chooseExecutor(assess("parallel_specialists"), {}).kind).toBe("team-flat")
-    expect(
-      chooseExecutor(assess("single_agent_recommended"), {
-        consensusNeeded: false,
-        verificationNeeded: false,
-      }).kind
-    ).toBe("single-send")
+    expect(chooseExecutor(assess("single_agent_recommended"), { panelNeeded: false }).kind).toBe(
+      "single-send"
+    )
   })
 })

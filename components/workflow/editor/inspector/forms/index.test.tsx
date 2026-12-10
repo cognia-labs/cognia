@@ -17,7 +17,6 @@ import {
   AiPromptConfig,
   AiClassifyConfig,
   AiExtractConfig,
-  AiCouncilConfig,
   BrowserModelConfig,
   GoalCompletedTriggerConfig,
   GoalAnalyticsConfig,
@@ -328,36 +327,6 @@ const messages = {
           label: "Item id",
           hint: "Optional shop item consumed by the pet controller.",
           placeholder: "pet_item_",
-        },
-      },
-      aiCouncil: {
-        prompt: { label: "Prompt" },
-        councillorsJson: {
-          label: "Councillors JSON",
-          hint: "Array of { name, modelAlias, systemPrompt? } objects.",
-          placeholder: '[{"name":"Reviewer","modelAlias":"smart"}]',
-        },
-        synthesizerAlias: {
-          label: "Synthesizer alias",
-          hint: "Routing alias for the final synthesizer model.",
-          placeholder: "quality",
-        },
-        synthesisInstructions: {
-          label: "Synthesis instructions",
-          hint: "Optional instructions for the final synthesis pass.",
-        },
-        executionMode: {
-          label: "Execution mode",
-          options: { parallel: "Parallel", serial: "Serial" },
-        },
-        timeoutMs: { label: "Timeout (ms)", hint: "Per councillor timeout." },
-        maxConcurrency: { label: "Max concurrency", hint: "Parallel councillor limit." },
-        piiGate: {
-          label: "PII gate",
-          hint: "Runs before prompt egresses to every councillor and synthesizer.",
-          off: "Off",
-          block: "Block",
-          redact: "Redact",
         },
       },
       aiPrompt: {
@@ -912,55 +881,6 @@ describe("PetInteractConfig", () => {
     expect(container.querySelector('[data-field="kind"]')).toBeInTheDocument()
     fireEvent.change(fieldInput(container, "itemId"), { target: { value: "snack_1" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ itemId: "snack_1" }))
-  })
-})
-
-describe("AiCouncilConfig", () => {
-  it("edits prompt, synthesizer alias, and parses councillor JSON into structured params", () => {
-    const onChange = jest.fn()
-    const { container } = wrap(<AiCouncilConfig params={{}} onChange={onChange} />)
-    expect(container.querySelector('[data-field="prompt"]')).toBeInTheDocument()
-    fireEvent.change(fieldInput(container, "synthesizerAlias"), {
-      target: { value: "quality" },
-    })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ synthesizerAlias: "quality" }))
-    fireEvent.change(fieldInput(container, "councillors"), {
-      target: {
-        value:
-          '[{"name":"Fast reviewer","modelAlias":"fast"},{"name":"Careful reviewer","modelAlias":"smart","systemPrompt":"Find risks."}]',
-      },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({
-        councillors: [
-          { name: "Fast reviewer", modelAlias: "fast" },
-          { name: "Careful reviewer", modelAlias: "smart", systemPrompt: "Find risks." },
-        ],
-      })
-    )
-  })
-
-  it("clamps timeout and concurrency to schema bounds", () => {
-    const onChange = jest.fn()
-    const { container } = wrap(<AiCouncilConfig params={{}} onChange={onChange} />)
-    fireEvent.change(fieldInput(container, "timeoutMs"), { target: { value: "1" } })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 1000 }))
-    fireEvent.change(fieldInput(container, "maxConcurrency"), { target: { value: "99" } })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ maxConcurrency: 16 }))
-  })
-
-  it("binds the councillors textarea to the raw councillorsJson so invalid intermediate text survives", () => {
-    // Regression: the value used to be re-stringified from the parsed array, so
-    // a partially-typed (invalid) JSON reverted every keystroke. Raw-first means
-    // the in-progress string is echoed verbatim even while it doesn't parse.
-    const onChange = jest.fn()
-    const { container } = wrap(
-      <AiCouncilConfig
-        params={{ councillorsJson: "[{ partial", councillors: [{ name: "Old", modelAlias: "x" }] }}
-        onChange={onChange}
-      />
-    )
-    expect(fieldInput(container, "councillors")).toHaveValue("[{ partial")
   })
 })
 

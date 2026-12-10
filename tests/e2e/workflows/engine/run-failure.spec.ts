@@ -24,56 +24,60 @@ test.describe("workflow engine — real failure path", () => {
     await resetCogniaDb(page)
   })
 
-  test("@critical a node that throws drives the run to a failed status", async ({ page }) => {
-    // Seed via the bridge (runs in the app bundle) — a page.evaluate
-    // `import("@/lib/db/workflows")` does not resolve under Turbopack dev.
-    const id = await page.evaluate(async () => {
-      const w = window as Window & {
-        __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
-      }
-      if (typeof w.__cogniaSeedRawWorkflow !== "function") {
-        throw new Error("window.__cogniaSeedRawWorkflow is not wired")
-      }
-      return w.__cogniaSeedRawWorkflow({
-        name: "E2E failure path",
-        nodes: [
-          {
-            id: "n_trigger",
-            type: "trigger.manual",
-            typeVersion: 1,
-            position: { x: 60, y: 80 },
-            data: { label: "Manual", params: {} },
-          },
-          {
-            id: "n_boom",
-            type: "data.code",
-            typeVersion: 1,
-            position: { x: 300, y: 80 },
-            data: {
-              label: "Boom",
-              // Throws at execution — the engine must mark the node (and run) failed.
-              params: { code: "throw new Error('e2e-intentional-failure')" },
+  test(
+    "@critical a node that throws drives the run to a failed status",
+    { annotation: { type: "playground-case", description: "workflows.failure-path" } },
+    async ({ page }) => {
+      // Seed via the bridge (runs in the app bundle) — a page.evaluate
+      // `import("@/lib/db/workflows")` does not resolve under Turbopack dev.
+      const id = await page.evaluate(async () => {
+        const w = window as Window & {
+          __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
+        }
+        if (typeof w.__cogniaSeedRawWorkflow !== "function") {
+          throw new Error("window.__cogniaSeedRawWorkflow is not wired")
+        }
+        return w.__cogniaSeedRawWorkflow({
+          name: "E2E failure path",
+          nodes: [
+            {
+              id: "n_trigger",
+              type: "trigger.manual",
+              typeVersion: 1,
+              position: { x: 60, y: 80 },
+              data: { label: "Manual", params: {} },
             },
-          },
-        ],
-        edges: [{ id: "e1", source: "n_trigger", target: "n_boom" }],
+            {
+              id: "n_boom",
+              type: "data.code",
+              typeVersion: 1,
+              position: { x: 300, y: 80 },
+              data: {
+                label: "Boom",
+                // Throws at execution — the engine must mark the node (and run) failed.
+                params: { code: "throw new Error('e2e-intentional-failure')" },
+              },
+            },
+          ],
+          edges: [{ id: "e1", source: "n_trigger", target: "n_boom" }],
+        })
       })
-    })
 
-    await page.goto(`/workflows/editor?id=${id}`)
-    await expect(page.getByTestId("workflow-canvas")).toBeVisible()
-    await page.getByTestId("workflow-run").click()
+      await page.goto(`/workflows/editor?id=${id}`)
+      await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+      await page.getByTestId("workflow-run").click()
 
-    // Poll until a terminal run row lands; assert it is FAILED (not succeeded).
-    await expect
-      .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
-      .toBe("failed")
+      // Poll until a terminal run row lands; assert it is FAILED (not succeeded).
+      await expect
+        .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
+        .toBe("failed")
 
-    // The run must carry a real error signal — not just a bare "failed" status.
-    // The signal can land on the run-level `error` field and/or an `error`-type
-    // event in the per-step timeline, so we assert across both.
-    const run = await readLatestRun(page, id)
-    const serialized = JSON.stringify({ error: run?.error, events: run?.events ?? [] })
-    expect(serialized).toMatch(/e2e-intentional-failure|error|failed/i)
-  })
+      // The run must carry a real error signal — not just a bare "failed" status.
+      // The signal can land on the run-level `error` field and/or an `error`-type
+      // event in the per-step timeline, so we assert across both.
+      const run = await readLatestRun(page, id)
+      const serialized = JSON.stringify({ error: run?.error, events: run?.events ?? [] })
+      expect(serialized).toMatch(/e2e-intentional-failure|error|failed/i)
+    }
+  )
 })

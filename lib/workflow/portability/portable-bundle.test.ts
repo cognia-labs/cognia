@@ -167,6 +167,30 @@ describe("Portable Bundle", () => {
     })
   })
 
+  it("does not fabricate plugin dependencies for retired built-in nodes", async () => {
+    const withRetired = workflow({
+      nodes: [
+        ...workflow().nodes,
+        {
+          id: "legacy-council",
+          type: "ai.council" as VisualWorkflow["nodes"][number]["type"],
+          typeVersion: 1,
+          position: { x: 200, y: 0 },
+          data: { label: "Legacy Council", params: {} },
+        },
+        {
+          id: "legacy-ensemble",
+          type: "ai.ensemble" as VisualWorkflow["nodes"][number]["type"],
+          typeVersion: 1,
+          position: { x: 300, y: 0 },
+          data: { label: "Legacy Ensemble", params: {} },
+        },
+      ],
+    })
+    const bundle = await createWorkflowPortableBundle({ workflow: withRetired, now: 10 })
+    expect(bundle.dependencies.filter((d) => d.kind === "plugin")).toEqual([])
+  })
+
   it("detects digest tampering and performs zero writes", async () => {
     const bundle = await createWorkflowPortableBundle({ workflow: workflow() })
     bundle.workflows[0].name = "Tampered"

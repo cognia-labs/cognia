@@ -15,9 +15,9 @@
  * Every attempt is ledgered (ADR-0188 D27): the production `makeClient` wraps
  * each candidate's client with `ledgerUtilityCalls`, so each attempt — the
  * primary and every fallback — is its own reservation, sent with no hidden SDK
- * retries and settled from its own usage. The caller names the surface: a
- * workflow node or an Agent feature is `agentsWorkflows`, the `/council` slash
- * command is `utilityLedger`. Off — the default — the client is returned as it
+ * retries and settled from its own usage. The caller names the surface (e.g.
+ * `agentsWorkflows` for a workflow node or Agent feature). Off — the default —
+ * the client is returned as it
  * was built. A candidate the ledger refuses (its data class, its budget) is
  * skipped like one with no credentials: nothing was sent, and it says nothing
  * about the provider's health.
@@ -116,7 +116,7 @@ export interface RoutedPromptOutput {
 export interface RoutedPromptLedger {
   surface: Extract<RouterFusionSurface, "utilityLedger" | "agentsWorkflows">
   origin: UtilityRunOrigin
-  /** Stable id of the feature, e.g. `workflow:<stepId>` or `slash-council`. */
+  /** Stable id of the feature, e.g. `workflow:<stepId>` or `agent-team-auto:single-send`. */
   featureId: string
   /** Workspace whose data the prompt carries, for the data-class policy. */
   workspaceId: string | null

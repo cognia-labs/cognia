@@ -1551,3 +1551,49 @@ it.each(["1", "0"])(
     }
   }
 )
+
+it("refuses deployed background workflow admission in an archived workspace before persisting a run (F02)", async () => {
+  const db = getDb()
+  await db.projects.put({
+    id: "ws-archived-admit",
+    name: "Archived Vault",
+    roots: [],
+    isArchived: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  } as never)
+  const { persistActiveProjectId } = await import("@/lib/db/projects")
+  await persistActiveProjectId("ws-archived-admit")
+  const workflow = await createWorkflow({
+    name: "Archived BG",
+    nodes: [
+      {
+        id: "wh",
+        type: "trigger.webhook",
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Webhook", params: { path: "hook", method: "POST", responseStatus: 200 } },
+      },
+    ],
+  })
+  await publishWorkflow(workflow.id, 10)
+  const onAdmitted = jest.fn()
+  const runsBefore = await db.workflowRuns.count()
+  try {
+    await expect(
+      executeDeployedWorkflow({
+        workflowId: workflow.id,
+        entrypoint: "trigger",
+        caller: "webhook:test",
+        triggerKind: "trigger.webhook",
+        payload: {},
+        onAdmitted,
+      })
+    ).rejects.toMatchObject({ name: "WorkflowAdmissionError", code: "workspace_archived" })
+    expect(onAdmitted).not.toHaveBeenCalled()
+    expect(await db.workflowRuns.count()).toBe(runsBefore)
+  } finally {
+    await persistActiveProjectId(null)
+    await db.projects.delete("ws-archived-admit")
+  }
+})

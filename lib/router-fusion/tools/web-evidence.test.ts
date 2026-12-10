@@ -232,6 +232,27 @@ describe("createWebEvidence", () => {
     webSearch.mockResolvedValueOnce({ ok: false } as never)
     await expect(evidence.search!("tariffs", new AbortController().signal)).resolves.toBeNull()
   })
+
+  it("maps non-SSRF Reader blocks (such as sensitive-data) to POLICY_BLOCKED instead of SSRF_BLOCKED (#20)", async () => {
+    const piiBlocked = createWebEvidence(
+      deps({
+        webFetch: jest.fn(async () => ({
+          ok: false,
+          code: "blocked",
+          reason: "sensitive-data",
+          error: "web_fetch blocked: outbound request contains sensitive data",
+        })) as unknown as WebEvidenceDeps["webFetch"],
+      })
+    )
+    const out = await piiBlocked.fetchPage("https://example.com/a", new AbortController().signal)
+    expect(out).toEqual({
+      ok: false,
+      code: "POLICY_BLOCKED",
+      reason: "sensitive-data",
+      message: "web_fetch blocked: outbound request contains sensitive data",
+      audit: [],
+    })
+  })
 })
 
 describe("webEvidenceAvailable", () => {

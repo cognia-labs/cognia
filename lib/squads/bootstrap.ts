@@ -178,7 +178,7 @@ async function defaultInstallAdapters(): Promise<void> {
 
 async function defaultRecoverInterrupts(now: number): Promise<void> {
   const { recoverPendingRunInterrupts } = await import("@/lib/execution/run-control")
-  await recoverPendingRunInterrupts(now)
+  await recoverPendingRunInterrupts(now, { releaseForeignWaiterClaims: false })
 }
 
 async function defaultRecoverRuns(signal: AbortSignal) {

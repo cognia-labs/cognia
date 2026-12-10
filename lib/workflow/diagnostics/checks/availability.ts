@@ -77,7 +77,11 @@ export function checkKindAvailability(
                 }
               : {
                   code: "kindRetired" as const,
-                  messageParams: { kind: node.type, removedIn: retired.removedIn },
+                  messageParams: {
+                    kind: node.type,
+                    removedIn: retired.removedIn,
+                    hasCompatPlugin: retired.hasCompatPlugin ? "yes" : "no",
+                  },
                 }),
           })
         : makeDiagnostic({

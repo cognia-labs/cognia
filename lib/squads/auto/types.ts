@@ -90,8 +90,8 @@ export interface AutoOrchestrationProposal {
    */
   twinRoster?: TwinRosterEntry[]
   /**
-   * The chosen executor (single-send / council / ensemble / team-* / handoff),
-   * derived from the assessment + operator consensus signal. Optional so
+   * The chosen executor (single-send / panel / team-* / handoff),
+   * derived from the assessment + operator Panel signal. Optional so
    * materialize-only callers and older proposals are unaffected; consumers
    * recompute via `chooseExecutor` when absent. See `dispatch-executor.ts`.
    */

@@ -170,16 +170,6 @@ describe("workflow-json", () => {
             data: { label: "Sub", params: { workflowId: "wf_old_child" } },
           },
           {
-            id: "ens",
-            type: "ai.ensemble",
-            typeVersion: 1,
-            position: { x: 100, y: 0 },
-            data: {
-              label: "Ensemble",
-              params: { target: { kind: "subworkflow", workflowId: "wf_old_child" } },
-            },
-          },
-          {
             id: "trig",
             type: "trigger.workflow.completed",
             typeVersion: 1,
@@ -212,19 +202,14 @@ describe("workflow-json", () => {
       expect(childEntry.id).not.toBe("wf_old_child")
       expect(parentEntry.id).not.toBe("wf_old_parent")
 
-      // All three in-bundle references point to the new child id, never wf_old_child.
+      // Both in-bundle references point to the new child id, never wf_old_child.
       const subNode = parentEntry.draft.nodes!.find((n) => n.id === "sub")!
-      const ensNode = parentEntry.draft.nodes!.find((n) => n.id === "ens")!
       const trigNode = parentEntry.draft.nodes!.find((n) => n.id === "trig")!
       expect((subNode.data.params as Record<string, unknown>).workflowId).toBe(childEntry.id)
-      expect(
-        ((ensNode.data.params as Record<string, unknown>).target as Record<string, unknown>)
-          .workflowId
-      ).toBe(childEntry.id)
       expect((trigNode.data.params as Record<string, unknown>).workflowId).toBe(childEntry.id)
 
       // Out-of-bundle reference is left intact and surfaced in externalReferences.
-      expect(plan.remappedReferences).toBe(3)
+      expect(plan.remappedReferences).toBe(2)
       expect(plan.externalReferences).toEqual(["wf_external_only"])
     })
   })

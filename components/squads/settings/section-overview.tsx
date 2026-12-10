@@ -106,7 +106,12 @@ export function OverviewSection({ team }: OverviewSectionProps) {
                 title={team.dispatchDecision.reason}
               >
                 <span className="text-muted-foreground text-xs">{t("dispatchDecisionLabel")}</span>
-                <Badge variant="outline">{tExecutors(team.dispatchDecision.kind)}</Badge>
+                <Badge variant="outline">
+                  {typeof tExecutors.has === "function" &&
+                  !tExecutors.has(team.dispatchDecision.kind)
+                    ? team.dispatchDecision.kind
+                    : tExecutors(team.dispatchDecision.kind)}
+                </Badge>
               </div>
             ) : null}
             {team.externalPickup && !team.externalPickup.claimedAt ? (

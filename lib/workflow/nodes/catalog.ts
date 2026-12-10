@@ -2441,37 +2441,33 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   // ── AI primitives ─────────────────────────────────────────────────────────
   "ai.prompt": {
     label: "AI prompt",
-    description: "Direct LLM call. Uses the configured provider routing.",
+    description:
+      "One LLM call, or a Cascade or Panel of models (its action). Uses the configured provider routing.",
     iconName: "Bot",
-    keywords: ["llm", "prompt", "chat", "claude", "openai", "ai"],
+    // Panel is the workflow's multi-model answer: the Council and Ensemble
+    // nodes folded into it (ADR-0268 R5), so their words still find it.
+    keywords: [
+      "llm",
+      "prompt",
+      "chat",
+      "claude",
+      "openai",
+      "ai",
+      "panel",
+      "cascade",
+      "council",
+      "consensus",
+      "multi-model",
+      "ensemble",
+      "verify",
+      "synthesize",
+    ],
   },
   "ai.classify": {
     label: "Classify",
     description: "LLM-based classification into one of N labels.",
     iconName: "Bot",
     keywords: ["classify", "label", "category"],
-  },
-  "ai.council": {
-    label: "Council",
-    description: "Fan the prompt out to several models, then synthesize a consensus answer.",
-    iconName: "Users",
-    keywords: ["council", "consensus", "multi-model", "ensemble", "vote", "synthesize", "panel"],
-  },
-  "ai.ensemble": {
-    label: "Ensemble",
-    description: "Run a target N times, then vote / threshold / best-of / synthesize the samples.",
-    iconName: "Vote",
-    keywords: [
-      "ensemble",
-      "n-vote",
-      "vote",
-      "majority",
-      "adversarial",
-      "verify",
-      "best-of",
-      "sample",
-      "self-consistency",
-    ],
   },
   "ai.extract": {
     label: "Extract data",

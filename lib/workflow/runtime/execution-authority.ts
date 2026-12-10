@@ -2,7 +2,14 @@ import { nanoid } from "nanoid"
 import { generateTraceId } from "@cognia/logging"
 import Dexie from "dexie"
 
+import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
+import {
+  archivedWorkspaceRunMessage,
+  findArchivedWorkspace,
+  WORKSPACE_ARCHIVED_CODE,
+} from "@/lib/workspace/archived-workspace"
+import { isInteractiveRun } from "./risk-gate"
 import {
   resolveLockedWorkflowDeployment,
   resolveWorkflowDeployment,
@@ -441,10 +448,41 @@ export async function executeDeployedWorkflow(
     payload: input.payload,
     originAt: input.triggerOriginAt ?? now,
   }
+  const payloadRecord =
+    input.payload && typeof input.payload === "object"
+      ? (input.payload as Record<string, unknown>)
+      : undefined
+  const explicitProjectId =
+    typeof payloadRecord?.projectId === "string" && payloadRecord.projectId.trim().length > 0
+      ? payloadRecord.projectId.trim()
+      : undefined
+  const scopedProjectId =
+    explicitProjectId ?? (await resolveScopeProjectId().catch(() => undefined))
+  // F02: Archived workspaces accept no new background runs (webhooks, cron,
+  // issue/memory triggers, IM/API triggers, bots). Check before admission writes
+  // any invocation or pending run row, or acknowledges the trigger.
+  const isBackgroundEntrypoint =
+    input.entrypoint === "trigger" ||
+    input.entrypoint === "schedule" ||
+    input.entrypoint === "http" ||
+    input.entrypoint === "bot"
+  const isBackgroundAdmission = input.triggeredBy
+    ? !isInteractiveRun(input.triggeredBy)
+    : isBackgroundEntrypoint
+  if (isBackgroundAdmission && scopedProjectId) {
+    const archived = await findArchivedWorkspace([scopedProjectId])
+    if (archived) {
+      throw new WorkflowAdmissionError(
+        WORKSPACE_ARCHIVED_CODE,
+        archivedWorkspaceRunMessage(archived)
+      )
+    }
+  }
   executionBinding.invocationId = invocation.id
   const pendingRun: WorkflowRunRow = {
     id: proposedRunId,
     workflowId: resolved.workflow.id,
+    ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
     versionId: resolved.version.id,
     deploymentId: resolved.deployment.id,
     deploymentRevision: resolved.deployment.revision,

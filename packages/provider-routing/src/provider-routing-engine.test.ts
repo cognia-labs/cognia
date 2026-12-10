@@ -929,7 +929,7 @@ describe("ProviderRoutingEngine", () => {
       expect(plan.replayPolicy).toBe("pre-commit-only")
     })
 
-    it.each(["chat", "gateway", "workflow", "council"] as const)(
+    it.each(["chat", "gateway", "workflow", "agent"] as const)(
       "keeps equivalent request ordering identical on the %s surface",
       async (surface) => {
         const engine = new ProviderRoutingEngine(

@@ -3028,4 +3028,96 @@ describe("runWorkflow — re-entry replays recorded routing", () => {
     expect(res.status).toBe("succeeded")
     expect(await completedSteps("concurrency-gate-hold")).toContain("n_after_hold")
   })
+
+  it("refuses new background workflow runs in an archived workspace (F02)", async () => {
+    const db = getDb()
+    await db.projects.put({
+      id: "ws-archived",
+      name: "Archived Vault",
+      roots: [],
+      isArchived: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as never)
+    const { persistActiveProjectId } = await import("@/lib/db/projects")
+    await persistActiveProjectId("ws-archived")
+    try {
+      const workflow = buildWorkflow(
+        [triggerNode(), setNode("n_never", "blocked")],
+        [{ id: "e1", source: "n_start", target: "n_never" }]
+      )
+      const res = await runWorkflow({
+        workflow,
+        trigger: {
+          kind: "trigger.webhook",
+          workflowId: workflow.id,
+          originAt: Date.now(),
+          payload: { ok: true },
+        },
+        triggeredBy: { source: "trigger" },
+        runId: "archived-bg-run",
+      })
+      expect(res.status).toBe("failed")
+      expect(res.error?.code).toBe("workspace_archived")
+      expect(await completedSteps("archived-bg-run")).toHaveLength(0)
+
+      // Interactive desktop runs remain permitted in an archived workspace.
+      const interactive = await runWorkflow({
+        workflow,
+        trigger: {
+          kind: "trigger.manual",
+          workflowId: workflow.id,
+          originAt: Date.now(),
+          payload: {},
+        },
+        triggeredBy: { source: "desktop" },
+        runId: "archived-interactive-run",
+      })
+      expect(interactive.status).toBe("succeeded")
+      expect(await completedSteps("archived-interactive-run")).toContain("n_never")
+
+      // A previously admitted pending background run (even with omitted triggeredBy
+      // on a background entrypoint) must settle its persisted row to failed.
+      await db.workflowRuns.put({
+        id: "archived-pending-bg",
+        workflowId: workflow.id,
+        projectId: "ws-archived",
+        status: "pending",
+        triggerKind: "trigger.webhook",
+        triggerPayload: {},
+        triggerOriginAt: Date.now(),
+        startedAt: Date.now(),
+        workflowSnapshot: workflow,
+        triggeredBySource: "ui",
+        executionBinding: {
+          entrypoint: "trigger",
+          caller: "webhook:test",
+          deploymentId: "dep-1",
+          deploymentRevision: 1,
+          versionId: "ver-1",
+          invocationId: "inv-1",
+          dependencyLock: { workflows: {}, indexes: {} },
+        },
+      } as never)
+      const pendingRes = await runWorkflow({
+        workflow,
+        trigger: {
+          kind: "trigger.webhook",
+          workflowId: workflow.id,
+          originAt: Date.now(),
+          payload: {},
+        },
+        runId: "archived-pending-bg",
+      })
+      expect(pendingRes.status).toBe("failed")
+      expect(pendingRes.error?.code).toBe("workspace_archived")
+      expect(await db.workflowRuns.get("archived-pending-bg")).toMatchObject({
+        status: "failed",
+        error: expect.objectContaining({ code: "workspace_archived" }),
+      })
+    } finally {
+      await persistActiveProjectId(null)
+      await db.projects.delete("ws-archived")
+    }
+  })
 })

@@ -24,7 +24,7 @@ import { composeRoster } from "./compose-roster"
 import { decomposeTasks } from "./decompose-tasks"
 import { gatherCapabilityCatalog, EMPTY_CAPABILITY_CATALOG } from "./capability-catalog"
 import { gatherTwinRoster } from "./twin-roster"
-import { chooseExecutor, type ConsensusSignal } from "./dispatch-executor"
+import { chooseExecutor, type PanelSignal } from "./dispatch-executor"
 import type { AutoOrchestrationProposal, CapabilityCatalog, TwinRosterEntry } from "./types"
 import { loadPromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 
@@ -72,11 +72,10 @@ export interface PlanAutoOrchestrationInput {
   /** Injectable PII gate (default {@link defaultPiiGate}). */
   piiGate?: (objective: string) => PiiGateResult
   /**
-   * Operator consensus/verification signal. Opts into a council/ensemble
-   * executor, which the router can't recommend on its own. Threaded into
-   * `chooseExecutor` to populate `proposal.executor`.
+   * The operator asked for a Panel, which the router can't recommend on its
+   * own. Threaded into `chooseExecutor` to populate `proposal.executor`.
    */
-  consensusSignal?: ConsensusSignal
+  panelSignal?: PanelSignal
 }
 
 /**
@@ -131,14 +130,10 @@ export async function planAutoOrchestration(
     : assessed
 
   // Choose the concrete executor immediately after routing assessment so
-  // non-team executors (`single-send`, `council`, `ensemble`) skip roster
-  // composition and task DAG decomposition (0 extra LLM calls).
-  const executor = chooseExecutor(assessment, input.consensusSignal)
-  if (
-    executor.kind === "single-send" ||
-    executor.kind === "council" ||
-    executor.kind === "ensemble"
-  ) {
+  // non-team executors (`single-send`, `panel`) skip roster composition and
+  // task DAG decomposition (0 extra LLM calls).
+  const executor = chooseExecutor(assessment, input.panelSignal)
+  if (executor.kind === "single-send" || executor.kind === "panel") {
     return {
       objective,
       assessment,

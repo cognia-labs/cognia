@@ -2,7 +2,10 @@ import { retiredNodeKind, retiredNodeKinds } from "./retired-kinds"
 
 describe("retiredNodeKind", () => {
   it("reports a retired kind with the version that removed it", () => {
-    expect(retiredNodeKind("action.github.runIssueLoop")).toEqual({ removedIn: "0.2.0" })
+    expect(retiredNodeKind("action.github.runIssueLoop")).toEqual({
+      removedIn: "0.2.0",
+      hasCompatPlugin: true,
+    })
   })
 
   it("returns undefined for a kind that still ships", () => {
@@ -22,9 +25,9 @@ describe("retiredNodeKind", () => {
     expect(retiredNodeKind("__proto__")).toBeUndefined()
   })
 
-  it("lists every github-delivery kind that was removed", () => {
+  it("lists every retired kind including github-delivery, retrieval, and council/ensemble", () => {
     const kinds = retiredNodeKinds()
-    expect(kinds).toHaveLength(17)
+    expect(kinds).toHaveLength(19)
     expect(kinds.filter((k) => k.startsWith("action.github."))).toHaveLength(13)
     expect(kinds).toContain("trigger.github.webhook")
   })
@@ -32,6 +35,16 @@ describe("retiredNodeKind", () => {
   it("points the three retired retrieval nodes at retrieval.search", () => {
     for (const kind of ["knowledge.retrieve", "action.twin.rag", "action.memory.recall"])
       expect(retiredNodeKind(kind)).toEqual({ removedIn: "1.0.0", replacedBy: "retrieval.search" })
+  })
+
+  it("retires ai.council with ai.prompt replacement and ai.ensemble without a compatibility plugin", () => {
+    expect(retiredNodeKind("ai.council")).toEqual({
+      removedIn: "1.0.0",
+      replacedBy: "ai.prompt",
+    })
+    expect(retiredNodeKind("ai.ensemble")).toEqual({
+      removedIn: "1.0.0",
+    })
   })
 
   it("exposes a frozen record so a caller cannot register a retirement at runtime", () => {

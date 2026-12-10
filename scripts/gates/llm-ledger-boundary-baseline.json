@@ -34,7 +34,7 @@
     "lib/ai/agent/agent-executor.ts": {
       "reason": "ledgered-entry",
       "entries": ["ai:streamText"],
-      "note": "executeAgent completion rail: every routing attempt's streamText is reserved through beginLedgeredGeneration (lib/ai/ledgered-model-call.ts) on agentsWorkflows and settled from the stream's usage; ai.ensemble binds it to its step. The tool (sidecar) rail makes no direct call here and is ledgered only for a stamped chat send."
+      "note": "executeAgent completion rail: every routing attempt's streamText is reserved through beginLedgeredGeneration (lib/ai/ledgered-model-call.ts) on agentsWorkflows and settled from the stream's usage. The tool (sidecar) rail makes no direct call here and is ledgered only for a stamped chat send."
     },
     "lib/ai/chat/standalone-engine.ts": {
       "reason": "unwrapped",
@@ -126,7 +126,7 @@
     "lib/workflow/nodes/ai/ai-prompt-routed.ts": {
       "reason": "ledgered-entry",
       "entries": ["llm-client:createLlmClient"],
-      "note": "ai.prompt routed mode, ai.council, ai.ensemble's synthesizer and /council: the production makeClient wraps each routing candidate's createLlmClient with ledgerUtilityCalls, so the primary and every fallback attempt is its own reservation (agentsWorkflows for workflow and Agent callers, utilityLedger for /council)."
+      "note": "ai.prompt routed mode and single-send agent prompts: the production makeClient wraps each routing candidate's createLlmClient with ledgerUtilityCalls, so the primary and every fallback attempt is its own reservation on agentsWorkflows."
     },
     "lib/workflow/nodes/ai/ai-prompt.ts": {
       "reason": "ledgered-entry",

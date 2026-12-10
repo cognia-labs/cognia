@@ -6,6 +6,7 @@ import {
   DEFAULT_LEASE_TTL_MS,
   claimRunLease,
   getExecutorId,
+  heldRunIds,
   releaseRunLease,
   renewRunLease,
   startLeaseHeartbeat,
@@ -140,11 +141,47 @@ describe("lease heartbeat", () => {
     stopLeaseHeartbeat("run_lease")
   })
 
-  it("stop is idempotent and replaces a prior heartbeat for the run", async () => {
+  it("stop is idempotent and a superseded stop() does not kill the replacement heartbeat", async () => {
     await claimRunLease("run_lease")
-    const stop = startLeaseHeartbeat("run_lease", { ttlMs: 3_000 })
-    startLeaseHeartbeat("run_lease", { ttlMs: 3_000 })
-    stop()
-    stopLeaseHeartbeat("run_lease")
+    const stopFirst = startLeaseHeartbeat("run_lease", { ttlMs: 3_000 })
+    const stopSecond = startLeaseHeartbeat("run_lease", { ttlMs: 3_000 })
+    stopFirst()
+    expect(heldRunIds()).toEqual(["run_lease"])
+    stopSecond()
+    expect(heldRunIds()).toEqual([])
+    stopSecond()
+  })
+
+  it("does not fire onCancelRequested when stopped while a tick is in flight", async () => {
+    await claimRunLease("run_lease")
+    await getDb().workflowRuns.update("run_lease", {
+      lease: { ownerId: "exec-other", claimedAt: Date.now(), expiresAt: Date.now() + 30_000 },
+      cancelRequestedAt: Date.now(),
+    })
+    let tick!: () => void
+    const intervalSpy = jest.spyOn(globalThis, "setInterval").mockImplementation(((
+      fn: () => void
+    ) => {
+      tick = fn
+      return 12345 as unknown as ReturnType<typeof setInterval>
+    }) as typeof setInterval)
+    const clearSpy = jest.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined)
+    try {
+      const onCancel = jest.fn()
+      const onLeaseLost = jest.fn()
+      const stop = startLeaseHeartbeat("run_lease", {
+        ttlMs: 3_000,
+        onCancelRequested: onCancel,
+        onLeaseLost,
+      })
+      tick()
+      stop()
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(onLeaseLost).not.toHaveBeenCalled()
+    } finally {
+      intervalSpy.mockRestore()
+      clearSpy.mockRestore()
+    }
   })
 })

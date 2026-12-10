@@ -65,12 +65,12 @@ jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: (sel: (s: { activeProjectId: string | null }) => unknown) =>
     sel({ activeProjectId: "ws-5" }),
 }))
-const mockDefaultCouncilRunPrompt = jest.fn(async (_ledger: unknown) => async () => ({
+const mockRoutedAgentPrompt = jest.fn(async (_ledger: unknown) => async () => ({
   completion: "x",
 }))
-jest.mock("@/lib/ai/council/run-council", () => ({
-  ...jest.requireActual("@/lib/ai/council/run-council"),
-  defaultCouncilRunPrompt: (ledger: unknown) => mockDefaultCouncilRunPrompt(ledger),
+jest.mock("@/lib/squads/auto/run-executor", () => ({
+  ...jest.requireActual("@/lib/squads/auto/run-executor"),
+  routedAgentPrompt: (ledger: unknown) => mockRoutedAgentPrompt(ledger),
 }))
 jest.mock("@/lib/squads/auto/clarify-objective", () => {
   const actual = jest.requireActual("@/lib/squads/auto/clarify-objective")
@@ -538,21 +538,23 @@ describe("AutoComposeDialog — approve + options passthrough", () => {
   })
 })
 
-describe("AutoComposeDialog — executor dispatch (council / ensemble)", () => {
-  const councilProposal: AutoOrchestrationProposal = {
+describe("AutoComposeDialog — executor dispatch (panel / single-send)", () => {
+  const panelProposal: AutoOrchestrationProposal = {
     ...proposal,
     executor: {
-      kind: "council",
+      kind: "panel",
       fromPattern: "manager_worker",
       confidence: 0.8,
-      reason: "consensus requested",
+      reason: "panel requested",
     },
   }
 
   function setupExec(over: Partial<React.ComponentProps<typeof AutoComposeDialog>> = {}) {
     const onResult = jest.fn()
-    const runCouncilExec = jest.fn(async () => ({ markdown: "COUNCIL REPORT", ok: true }))
-    const runEnsembleExec = jest.fn(async () => ({ markdown: "ENSEMBLE REPORT", ok: true }))
+    const runPanelExec = jest.fn(async (_p: unknown, _deps: unknown) => ({
+      markdown: "PANEL REPORT",
+      ok: true,
+    }))
     render(
       <AutoComposeDialog
         open
@@ -560,80 +562,70 @@ describe("AutoComposeDialog — executor dispatch (council / ensemble)", () => {
         onComposed={jest.fn()}
         onResult={onResult}
         getCatalog={getCatalog}
-        runCouncilExec={runCouncilExec}
-        runEnsembleExec={runEnsembleExec}
+        runPanelExec={runPanelExec}
         loadAliases={async () => ["fast", "balanced"]}
         makeRunPrompt={async () => async () => ({ completion: "x" })}
         {...over}
       />
     )
-    return { onResult, runCouncilExec, runEnsembleExec }
+    return { onResult, runPanelExec }
   }
 
-  it("runs a council on approve (not materialize) and shows the report + onResult", async () => {
-    mockPlan.mockResolvedValue(councilProposal)
-    const { onResult, runCouncilExec } = setupExec()
+  it("asks a Panel on approve (not materialize) in the active workspace and shows the report + onResult", async () => {
+    mockPlan.mockResolvedValue(panelProposal)
+    const { onResult, runPanelExec } = setupExec()
     typeObjective("decide the architecture")
     fireEvent.click(screen.getByTestId("auto-compose-submit"))
     await waitFor(() => screen.getByTestId("auto-compose-approve"))
     // The preview shows the chosen executor.
-    expect(screen.getByTestId("auto-compose-executor")).toBeInTheDocument()
+    expect(screen.getByTestId("auto-compose-executor")).toHaveTextContent("executors.panel")
 
     fireEvent.click(screen.getByTestId("auto-compose-approve"))
     await waitFor(() => screen.getByTestId("auto-compose-result"))
-    expect(runCouncilExec).toHaveBeenCalled()
+    expect(runPanelExec).toHaveBeenCalledWith(
+      panelProposal,
+      expect.objectContaining({ workspaceId: "ws-5", featureId: "agent-team-auto:panel" })
+    )
     expect(mockMaterialize).not.toHaveBeenCalled()
-    expect(screen.getByTestId("auto-compose-result")).toHaveTextContent("COUNCIL REPORT")
-    expect(onResult).toHaveBeenCalledWith("COUNCIL REPORT")
+    expect(screen.getByTestId("auto-compose-result")).toHaveTextContent("PANEL REPORT")
+    expect(onResult).toHaveBeenCalledWith("PANEL REPORT")
   })
 
-  it("runs an ensemble when the executor is ensemble", async () => {
+  it("ledgers an in-dialog single-send's calls as Agent work when no runner is injected", async () => {
     mockPlan.mockResolvedValue({
       ...proposal,
       executor: {
-        kind: "ensemble",
-        fromPattern: "manager_worker",
+        kind: "single-send",
+        fromPattern: "single_agent_recommended",
         confidence: 0.8,
-        reason: "verify",
+        reason: "one pass",
       },
     })
-    const { runEnsembleExec } = setupExec()
-    typeObjective("verify the proof")
-    fireEvent.click(screen.getByTestId("auto-compose-submit"))
-    await waitFor(() => screen.getByTestId("auto-compose-approve"))
-    fireEvent.click(screen.getByTestId("auto-compose-approve"))
-    await waitFor(() => screen.getByTestId("auto-compose-result"))
-    expect(runEnsembleExec).toHaveBeenCalled()
-    expect(screen.getByTestId("auto-compose-result")).toHaveTextContent("ENSEMBLE REPORT")
-  })
-
-  it("ledgers the in-dialog council's calls as Agent work when no runner is injected", async () => {
-    mockPlan.mockResolvedValue(councilProposal)
     setupExec({ makeRunPrompt: undefined })
-    typeObjective("decide the architecture")
+    typeObjective("explain the log")
     fireEvent.click(screen.getByTestId("auto-compose-submit"))
     await waitFor(() => screen.getByTestId("auto-compose-approve"))
     fireEvent.click(screen.getByTestId("auto-compose-approve"))
     await waitFor(() => screen.getByTestId("auto-compose-result"))
-    expect(mockDefaultCouncilRunPrompt).toHaveBeenCalledWith({
+    expect(mockRoutedAgentPrompt).toHaveBeenCalledWith({
       surface: "agentsWorkflows",
       origin: "agent",
-      featureId: "agent-team-auto:council",
+      featureId: "agent-team-auto:single-send",
       workspaceId: "ws-5",
     })
   })
 
-  it("threads the consensus signal into plan when the toggle is on", async () => {
+  it("threads the Panel request into plan when the toggle is on", async () => {
     const user = userEvent.setup()
-    mockPlan.mockResolvedValue(councilProposal)
+    mockPlan.mockResolvedValue(panelProposal)
     setupExec()
     typeObjective("decide")
     fireEvent.click(screen.getByTestId("auto-compose-advanced-trigger"))
-    await user.click(screen.getByTestId("auto-compose-consensus"))
+    await user.click(screen.getByTestId("auto-compose-panel"))
     fireEvent.click(screen.getByTestId("auto-compose-submit"))
     await waitFor(() => expect(mockPlan).toHaveBeenCalled())
     expect(mockPlan).toHaveBeenCalledWith(
-      expect.objectContaining({ consensusSignal: { consensusNeeded: true } })
+      expect.objectContaining({ panelSignal: { panelNeeded: true } })
     )
   })
 
@@ -669,7 +661,7 @@ describe("AutoComposeDialog — executor dispatch (council / ensemble)", () => {
         getCatalog={getCatalog}
         runSingleSendExec={runSingleSendExec}
         loadAliases={async () => ["fast"]}
-        makeRunPrompt={async () => async () => ({ completion: "x", model: "m", provider: "p" })}
+        makeRunPrompt={async () => async () => ({ completion: "x" })}
       />
     )
     typeObjective("Explain the error log")

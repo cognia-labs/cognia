@@ -31,6 +31,12 @@ import Dexie from "dexie"
 import { generateTraceId } from "@cognia/logging"
 import { getDb } from "@/lib/db/schema"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
+import {
+  archivedWorkspaceRunMessage,
+  findArchivedWorkspace,
+  WORKSPACE_ARCHIVED_CODE,
+} from "@/lib/workspace/archived-workspace"
+import { isInteractiveRun } from "./risk-gate"
 import { DEFAULT_MAX_CONCURRENCY } from "@/types/workflow/visual"
 import type { PersistRunStateInput } from "@/types/workflow/visual"
 import { validateWorkflow, type ValidatedVisualWorkflow } from "@/lib/workflow/definition/validate"
@@ -304,7 +310,53 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // Workspace isolation (Dexie v86): a run belongs to the active workspace at
   // trigger time. Shared workflow definitions, per-workspace run history.
   const activeProjectId = await resolveScopeProjectId()
-  const projectId = existingRow ? existingRow.projectId : activeProjectId
+  const triggerPayloadRecord =
+    trigger.payload && typeof trigger.payload === "object"
+      ? (trigger.payload as Record<string, unknown>)
+      : undefined
+  const payloadProjectId =
+    typeof triggerPayloadRecord?.projectId === "string" &&
+    triggerPayloadRecord.projectId.trim().length > 0
+      ? triggerPayloadRecord.projectId.trim()
+      : undefined
+  const projectId = existingRow?.projectId ?? payloadProjectId ?? activeProjectId
+  // F02: Archived workspaces accept no new background runs (webhooks, issue
+  // events, memory triggers, IM/API/bot/schedule triggers). Runs already running
+  // finish, and interactive UI/desktop/chat runs stay untouched (`isInteractiveRun`).
+  const effectiveEntrypoint =
+    executionBinding?.entrypoint ?? existingRow?.executionBinding?.entrypoint
+  const isBackgroundEntrypoint =
+    effectiveEntrypoint === "trigger" ||
+    effectiveEntrypoint === "schedule" ||
+    effectiveEntrypoint === "http" ||
+    effectiveEntrypoint === "bot"
+  const effectiveTriggeredBy = triggeredBy ?? existingRow?.triggeredBy
+  const isFreshOrPending = !existingRow || existingRow.status === "pending"
+  const isBackgroundStart =
+    isFreshOrPending &&
+    (effectiveTriggeredBy !== undefined
+      ? !isInteractiveRun(effectiveTriggeredBy)
+      : isBackgroundEntrypoint)
+  if (isBackgroundStart && projectId) {
+    const archived = await findArchivedWorkspace([projectId])
+    if (archived) {
+      const message = archivedWorkspaceRunMessage(archived)
+      const failedRow = await failUnstartedWorkflowRun(runId, {
+        code: WORKSPACE_ARCHIVED_CODE,
+        message,
+      })
+      if (failedRow) {
+        await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
+        await ackRunCompleted(runId)
+        void drainWorkflowRunQueue(workflow.id).catch(() => undefined)
+      }
+      return {
+        runId,
+        status: "failed",
+        error: { message, code: WORKSPACE_ARCHIVED_CODE },
+      }
+    }
+  }
   let runRow: WorkflowRunRow = {
     id: runId,
     workflowId: workflow.id,

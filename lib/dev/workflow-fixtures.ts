@@ -1358,23 +1358,14 @@ const FIXTURES = {
       "Workflow Completed",
       {}
     ),
-  "ai-council": () =>
-    single("E2E AI Council", {
-      id: "n_ai_council",
-      type: "ai.council",
-      label: "AI Council",
-      params: {
-        prompt: "Review the fixture output",
-        councillors: [{ name: "Reviewer", modelAlias: "fast" }],
-        synthesizerAlias: "balanced",
-      },
-    }),
-  "ai-ensemble": () =>
-    single("E2E AI Ensemble", {
-      id: "n_ai_ensemble",
-      type: "ai.ensemble",
-      label: "AI Ensemble",
-      params: { prompt: "Generate fixture alternatives", n: 2 },
+  // The workflow's multi-model answer: an AI prompt asking for a Panel
+  // (the Council and Ensemble nodes folded into it, ADR-0268 R5).
+  "ai-prompt-panel": () =>
+    single("E2E AI Prompt Panel", {
+      id: "n_ai_prompt_panel",
+      type: "ai.prompt",
+      label: "AI Panel",
+      params: { userPrompt: "Review the fixture output", action: "panel" },
     }),
   "data-aggregate": () =>
     single("E2E Data Aggregate", {

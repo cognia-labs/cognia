@@ -1507,61 +1507,6 @@ const BrowserModelParams = z
     }
   })
 
-// ai.council — multi-model consensus. Councillors + synthesizer are addressed
-// by routing alias; the prompt fans out, then one synthesizer merges them.
-const CouncillorSpecSchema = z.object({
-  name: requiredString("required"),
-  modelAlias: requiredString("required"),
-  systemPrompt: optionalString,
-})
-
-const AiCouncilParams = z.object({
-  prompt: requiredString("required"),
-  councillors: z.array(CouncillorSpecSchema).min(1),
-  synthesizerAlias: requiredString("required"),
-  synthesisInstructions: optionalString,
-  timeoutMs: numberRange(1000, 600000).optional(),
-  executionMode: z.enum(["parallel", "serial"]).optional(),
-  maxConcurrency: numberRange(1, 16).optional(),
-  piiGate: z.enum(["off", "block", "redact"]).optional(),
-})
-
-const AiEnsembleAggregationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("majority-vote-on-field"), field: optionalString }),
-  z.object({
-    kind: z.literal("threshold-count"),
-    field: optionalString,
-    equals: z.unknown().optional(),
-    threshold: numberRange(1),
-  }),
-  z.object({ kind: z.literal("best-of-by-score"), scoreField: requiredString("required") }),
-  z.object({ kind: z.literal("synthesize-by-final-agent"), instructions: optionalString }),
-])
-
-const AiEnsembleParams = z.object({
-  prompt: optionalString,
-  target: z
-    .object({
-      kind: z.enum(["agent.turn", "subworkflow"]).optional(),
-      systemPrompt: optionalString,
-      model: optionalString,
-      characterId: optionalString,
-      allowedTools: z.array(z.string()).optional(),
-      toolsEnabled: z.boolean().optional(),
-      outputSchema: z.record(z.string(), z.unknown()).optional(),
-      workflowId: optionalString,
-    })
-    .optional(),
-  n: numberRange(1, 50).optional(),
-  iterationConcurrency: numberRange(1, 16).optional(),
-  lens: z.array(z.string()).optional(),
-  aggregation: AiEnsembleAggregationSchema.optional(),
-  synthesizerAlias: optionalString,
-  synthesisInstructions: optionalString,
-  timeoutMs: numberRange(1000, 600000).optional(),
-  piiGate: z.enum(["off", "block", "redact"]).optional(),
-})
-
 // ── Flow ────────────────────────────────────────────────────────────────────
 
 // Structured condition language — mirrors
@@ -2152,8 +2097,6 @@ export const PARAMS_SCHEMAS = {
   "ai.extract": AiExtractParams,
   "ai.embed": AiEmbedParams,
   "ai.browserModel": BrowserModelParams,
-  "ai.council": AiCouncilParams,
-  "ai.ensemble": AiEnsembleParams,
   // Flow
   "flow.branch": BranchParams,
   "flow.switch": SwitchParams,

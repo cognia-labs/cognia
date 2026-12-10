@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 93,
-    "business": 48,
+    "members": 91,
+    "business": 46,
     "native": 45,
     "unclassified": 0
   },
@@ -428,30 +428,6 @@
       "language": "typescript",
       "evidence": "0950a4935b39d53f",
       "segment": "business"
-    },
-    {
-      "key": "lib/ai/council/run-council.ts#runCouncil::councillors/mapLimited",
-      "owner": "lib/ai",
-      "note": "runCouncil at lib/ai/council/run-council.ts:272 passes councillor calls through mapLimited for one council request. The width is one in serial mode or opts.maxConcurrency/default four otherwise, bounding requested model turns within that council.",
-      "file": "lib/ai/council/run-council.ts",
-      "symbol": "runCouncil::councillors/mapLimited",
-      "value": null,
-      "line": 272,
-      "language": "typescript",
-      "segment": "business",
-      "evidence": "33b77ea223b39c04"
-    },
-    {
-      "key": "lib/ai/ensemble/run-ensemble.ts#runEnsemble::samples/mapLimited",
-      "owner": "lib/ai",
-      "note": "runEnsemble at lib/ai/ensemble/run-ensemble.ts:215 maps sample indices through mapLimited using iterationConcurrency, default four. The scope is one ensemble iteration; it admits alternative model samples before their later judge pass.",
-      "file": "lib/ai/ensemble/run-ensemble.ts",
-      "symbol": "runEnsemble::samples/mapLimited",
-      "value": null,
-      "line": 215,
-      "language": "typescript",
-      "segment": "business",
-      "evidence": "d6c31b6d9bf0e1a2"
     },
     {
       "key": "lib/ai/eval/multiagentbench.ts#buildResearchSquad::team::config/maxConcurrentTeammates",
@@ -1497,61 +1473,6 @@
       "reason": "durableTeamSpec serializes config.maxConcurrentTeammates at lib/squads/durable/durable-runtime.ts:139; the actual per-team policy is admitted by the separately listed coordinator policy at packages/agent-orchestration/src/coordinator.ts:372."
     },
     {
-      "key": "lib/ai/council/run-council.ts#DEFAULT_CONCURRENCY",
-      "owner": "lib/ai",
-      "file": "lib/ai/council/run-council.ts",
-      "symbol": "DEFAULT_CONCURRENCY",
-      "value": 4,
-      "language": "typescript",
-      "line": 87,
-      "reason": "lib/ai/council/run-council.ts:87: Only supplies the default for the listed runCouncil::councillors/mapLimited cap; counting the declaration again would duplicate that limiter.",
-      "evidence": "e41ae87e50211d13"
-    },
-    {
-      "key": "lib/ai/council/run-council.ts#runCouncil::concurrency/maxConcurrency",
-      "owner": "lib/ai",
-      "file": "lib/ai/council/run-council.ts",
-      "symbol": "runCouncil::concurrency/maxConcurrency",
-      "value": null,
-      "line": 265,
-      "language": "typescript",
-      "evidence": "599e7a7efb814ead",
-      "reason": "The optional maxConcurrency expression at lib/ai/council/run-council.ts:265 supplies the width for the separately kept runCouncil::councillors/mapLimited gate at lib/ai/council/run-council.ts:272; these AST shapes describe one councillor admission site."
-    },
-    {
-      "key": "lib/ai/council/run-council.ts#runCouncil/concurrency",
-      "owner": "lib/ai",
-      "file": "lib/ai/council/run-council.ts",
-      "symbol": "runCouncil/concurrency",
-      "value": null,
-      "line": 264,
-      "language": "typescript",
-      "evidence": "77e3211dee9c384f",
-      "reason": "The concurrency variable at lib/ai/council/run-council.ts:264 holds the width consumed by the kept runCouncil::councillors/mapLimited gate at lib/ai/council/run-council.ts:272; the binding does not impose another independent cap."
-    },
-    {
-      "key": "lib/ai/ensemble/run-ensemble.ts#DEFAULT_CONCURRENCY",
-      "owner": "lib/ai",
-      "file": "lib/ai/ensemble/run-ensemble.ts",
-      "symbol": "DEFAULT_CONCURRENCY",
-      "value": 4,
-      "language": "typescript",
-      "line": 74,
-      "reason": "lib/ai/ensemble/run-ensemble.ts:74: Only supplies the default for the listed runEnsemble::samples/mapLimited cap; counting the declaration again would duplicate that limiter.",
-      "evidence": "e41ae87e50211d13"
-    },
-    {
-      "key": "lib/ai/ensemble/run-ensemble.ts#runEnsemble/concurrency",
-      "owner": "lib/ai",
-      "file": "lib/ai/ensemble/run-ensemble.ts",
-      "symbol": "runEnsemble/concurrency",
-      "value": null,
-      "line": 206,
-      "language": "typescript",
-      "evidence": "5a30d70bc408e80c",
-      "reason": "The iterationConcurrency fallback at lib/ai/ensemble/run-ensemble.ts:206 supplies the width to the kept runEnsemble::samples/mapLimited gate at lib/ai/ensemble/run-ensemble.ts:215; counting the variable would duplicate that sample-admission gate."
-    },
-    {
       "key": "lib/ai/eval/team-execution.ts#runIsolatedTeamEval::coordinator/globalConcurrency",
       "owner": "lib/ai",
       "file": "lib/ai/eval/team-execution.ts",
@@ -2053,28 +1974,6 @@
       "language": "typescript",
       "evidence": "c72d886e7d6cb42c",
       "reason": "settingsSchema parses and backfills maxConcurrency at lib/workflow/definition/validate.ts:144; the kept runWorkflow controller at lib/workflow/runtime/orchestrator.ts:436 enforces the same per-run node width."
-    },
-    {
-      "key": "lib/workflow/nodes/ai/ai-council.ts#executeAiCouncil::result/maxConcurrency",
-      "owner": "lib/workflow",
-      "file": "lib/workflow/nodes/ai/ai-council.ts",
-      "symbol": "executeAiCouncil::result/maxConcurrency",
-      "value": null,
-      "line": 86,
-      "language": "typescript",
-      "evidence": "433fd9fbfe4629d4",
-      "reason": "executeAiCouncil forwards params.maxConcurrency into runCouncil at lib/workflow/nodes/ai/ai-council.ts:86; the council width and mapLimited consumer are already kept at lib/ai/council/run-council.ts:265."
-    },
-    {
-      "key": "lib/workflow/nodes/params-schemas.ts#AiCouncilParams/maxConcurrency",
-      "owner": "lib/workflow",
-      "file": "lib/workflow/nodes/params-schemas.ts",
-      "symbol": "AiCouncilParams/maxConcurrency",
-      "value": null,
-      "line": 1539,
-      "language": "typescript",
-      "evidence": "f203f715b36d52e2",
-      "reason": "AiCouncilParams only validates an optional number range at lib/workflow/nodes/params-schemas.ts:1539; runCouncil/mapLimited owns the separately kept councillor admission."
     },
     {
       "key": "lib/workflow/nodes/params-schemas.ts#WebCloneParams/concurrency",

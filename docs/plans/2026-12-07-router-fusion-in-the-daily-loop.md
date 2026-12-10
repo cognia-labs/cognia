@@ -82,7 +82,7 @@ ADR-0268 §11 原定删除 Fusion、Council、Ensemble。2026-12-07 使用者改
 - Auto 判断「回合需要工具」时计入引擎自带工具。
 - 在官方引擎线程上，Direct 就是普通回合，不经过 chat 账本。
 
-### R5　Council / Ensemble 并入 Panel
+### R5　Council / Ensemble 并入 Panel（已完成）
 
 - `/council`、Squad 自动编排中的选项、工作流节点改为发起 Panel 运行，共用账本、角色别名和运行记录。
 - 删除 `lib/ai/council`、`lib/ai/ensemble` 及其提示词条目和测试。

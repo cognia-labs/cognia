@@ -512,4 +512,68 @@ describe("resumeInFlightRuns", () => {
       unregister()
     }
   })
+
+  it("does not dispatch replay() when signal aborts while followLease is reading Dexie", async () => {
+    const wf = workflowOf("wf_follow_abort", [nodeOf("n_manual", "trigger.manual")])
+    const resume = jest.fn(async () => "succeeded" as const)
+    const unregister = registerRunRecoveryOwner({
+      id: "follow-abort-owner",
+      owns: (row) => row.runId === "run_follow_abort",
+      resume,
+    })
+    const db = getDb()
+    let getCount = 0
+    let markReadEntered!: () => void
+    const readEntered = new Promise<void>((resolve) => {
+      markReadEntered = resolve
+    })
+    let releaseRead!: (row: WorkflowRunRow | undefined) => void
+    const origGet = db.workflowRuns.get.bind(db.workflowRuns)
+    const getSpy = jest.spyOn(db.workflowRuns, "get").mockImplementation((async (key: unknown) => {
+      const real = await origGet(key as string)
+      if (key === "run_follow_abort") {
+        getCount += 1
+        if (getCount === 2) {
+          markReadEntered()
+          return new Promise<WorkflowRunRow | undefined>((resolve) => {
+            releaseRead = resolve
+          })
+        }
+      }
+      return real
+    }) as unknown as typeof db.workflowRuns.get)
+    try {
+      const baseRow = interruptedRow({
+        id: "run_follow_abort",
+        workflowId: wf.id,
+        workflowSnapshot: wf,
+        lease: {
+          ownerId: "exec_dead",
+          claimedAt: Date.now() - 10_000,
+          expiresAt: Date.now() + 5,
+        },
+      })
+      await db.workflowRuns.add(baseRow)
+      mockedReload.mockResolvedValueOnce([
+        { runId: "run_follow_abort", workflowId: wf.id, startedAt: 0, snapshot: wf },
+      ])
+
+      const controller = new AbortController()
+      const res = await resumeInFlightRuns({ signal: controller.signal })
+      expect(res.deferred).toBe(1)
+
+      await readEntered
+      controller.abort()
+      releaseRead({
+        ...baseRow,
+        lease: { ownerId: "exec_dead", claimedAt: 0, expiresAt: 0 },
+      })
+      await new Promise((r) => setTimeout(r, 25))
+
+      expect(resume).not.toHaveBeenCalled()
+    } finally {
+      getSpy.mockRestore()
+      unregister()
+    }
+  })
 })

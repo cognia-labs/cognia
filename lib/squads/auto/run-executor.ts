@@ -1,41 +1,65 @@
 /**
  * Non-team executor bindings for the orchestration dispatcher.
  *
- * When `chooseExecutor` picks `council` or `ensemble`, the proposal isn't a
+ * When `chooseExecutor` picks `single-send` or `panel`, the proposal isn't a
  * team — there's no roster/DAG to materialize. These helpers bind the
- * (PII-redacted) `proposal.objective` to the existing `runCouncil` / `runEnsemble`
- * engines using the configured routing aliases, and return a chat-facing
- * markdown report. This is the single place council/ensemble are wired to a
- * proposal, shared by the GUI dialog and the CLI controller.
+ * (PII-redacted) `proposal.objective` to one routed prompt or to a Router +
+ * Fusion Panel (ADR-0268 R5) and return a chat-facing markdown report. This is
+ * the single place those executors are wired to a proposal, shared by the GUI
+ * dialog and the CLI controller.
  *
- * Pure-ish: all model access is injected via {@link RunExecutorDeps} so callers
- * (and tests) supply their own routed-prompt runner and alias source.
+ * All model access is injected, so callers (and tests) supply their own
+ * routed-prompt runner, alias source and Panel runner.
  */
 
-import { runCouncil, renderCouncilReport, type RunCouncilDeps } from "@/lib/ai/council/run-council"
-import { resolveCouncilRoster } from "@/lib/ai/council/roster"
-import {
-  runEnsemble,
-  type EnsembleSampleResult,
-  type RunEnsembleDeps,
-} from "@/lib/ai/ensemble/run-ensemble"
+import { askPanel, panelReportMarkdown } from "@/lib/router-fusion/gate/panel-run"
+import type { RouterFusionGateSettings } from "@/lib/router-fusion/gate/feature-gate"
+import type { RoutedPromptLedger } from "@/lib/workflow/nodes/ai/ai-prompt-routed"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { AutoOrchestrationProposal } from "./types"
 
+/** One routed prompt on a model alias. */
+export type RoutedPromptRunner = (input: {
+  modelAlias: string
+  userPrompt: string
+  signal?: AbortSignal
+}) => Promise<{ completion: string }>
+
 export interface RunExecutorDeps {
-  /** Enabled routing aliases available to convene / sample. */
+  /** Enabled routing aliases; single-send answers on the first. */
   loadAliases: () => Promise<string[]>
-  /** Routed prompt runner (councillors, samples, synthesizer). */
-  runPrompt: RunCouncilDeps["runPrompt"]
+  /** Routed prompt runner for single-send. */
+  runPrompt: RoutedPromptRunner
   /** Direct renderer LLM client fallback for single-send when no routing aliases exist. */
   client?: LlmClient | null
-  log?: (level: "info" | "warn", message: string) => void
 }
 
 /** Common result shape: a chat-facing report + whether it actually ran. */
 export interface ExecutorRunResult {
   markdown: string
   ok: boolean
+}
+
+/**
+ * A routed prompt booked as Agent work (ADR-0188 D27): every attempt, the
+ * fallbacks included, is its own reservation on the ledger's surface.
+ */
+export async function routedAgentPrompt(ledger: RoutedPromptLedger): Promise<RoutedPromptRunner> {
+  const { runRoutedPrompt, defaultRoutedPromptDeps } =
+    await import("@/lib/workflow/nodes/ai/ai-prompt-routed")
+  const routedDeps = await defaultRoutedPromptDeps({ routingSurface: "agent", ledger })
+  return async (input) => {
+    const out = await runRoutedPrompt(
+      {
+        modelAlias: input.modelAlias,
+        userPrompt: input.userPrompt,
+        ...(input.signal ? { signal: input.signal } : {}),
+        log: () => {},
+      },
+      routedDeps
+    )
+    return { completion: out.completion }
+  }
 }
 
 /**
@@ -66,89 +90,36 @@ export async function runSingleSendFromProposal(
   }
 }
 
-/**
- * Convene a council over the proposal's objective. Reuses `resolveCouncilRoster`
- * so an unconfigured user gets the same clear "no aliases" message the
- * `/council` command surfaces.
- */
-export async function runCouncilFromProposal(
-  proposal: AutoOrchestrationProposal,
-  deps: RunExecutorDeps
-): Promise<ExecutorRunResult> {
-  const aliases = await deps.loadAliases()
-  const roster = resolveCouncilRoster({ prompt: proposal.objective }, aliases)
-  if ("error" in roster) return { markdown: roster.error, ok: false }
-
-  const result = await runCouncil(
-    {
-      prompt: proposal.objective,
-      councillors: roster.councillors,
-      synthesizerAlias: roster.synthesizerAlias,
-    },
-    { runPrompt: deps.runPrompt, ...(deps.log ? { log: deps.log } : {}) }
-  )
-  return { markdown: renderCouncilReport(result), ok: true }
-}
-
-/** Default sample count for verification ensembles. */
-const DEFAULT_ENSEMBLE_N = 3
-
-/** Format ensemble samples into a synthesis prompt (parallels the council synth). */
-function formatSamplesForSynthesis(samples: EnsembleSampleResult[]): string {
-  const completed = samples.filter((s) => s.status === "completed" && s.text)
-  const blocks = completed.map((s, i) => `### Sample ${i + 1}\n${s.text}`)
-  return blocks.join("\n\n")
+export interface PanelExecutorDeps {
+  /** The account settings the gate reads and the run is routed against. */
+  settings: RouterFusionGateSettings | null | undefined
+  /** The workspace the objective belongs to: its data class applies. */
+  workspaceId?: string | null
+  /** The conversation or run the proposal came from, so a nested Panel is refused. */
+  scopeId?: string | null
+  featureId: string
+  signal?: AbortSignal
+  /** The Panel runner; injected in tests. */
+  ask?: typeof askPanel
 }
 
 /**
- * Run a verification ensemble: sample the objective N times through the first
- * available routing alias, then synthesize one answer. Returns a markdown report.
+ * Ask a Panel about the proposal's objective: two models answer, a judge
+ * compares them and one answer is written. Router + Fusion off, or a refusal,
+ * comes back as a report that says why, with `ok: false`.
  */
-export async function runEnsembleFromProposal(
+export async function runPanelFromProposal(
   proposal: AutoOrchestrationProposal,
-  deps: RunExecutorDeps,
-  opts?: { n?: number }
+  deps: PanelExecutorDeps
 ): Promise<ExecutorRunResult> {
-  const aliases = await deps.loadAliases()
-  if (aliases.length === 0) {
-    return {
-      markdown: "No models to sample. Configure model-mapping aliases in Settings → Routing first.",
-      ok: false,
-    }
-  }
-  const sampleAlias = aliases[0]
-  const synthAlias = aliases.find((a) => a !== sampleAlias) ?? sampleAlias
-  const n = Math.max(1, opts?.n ?? DEFAULT_ENSEMBLE_N)
-
-  const ensembleDeps: RunEnsembleDeps = {
-    runSample: async ({ signal }) => {
-      const out = await deps.runPrompt({
-        modelAlias: sampleAlias,
-        userPrompt: proposal.objective,
-        signal,
-      })
-      return { text: out.completion }
-    },
-    synthesize: async (samples, instructions, signal) => {
-      const body = formatSamplesForSynthesis(samples)
-      const out = await deps.runPrompt({
-        modelAlias: synthAlias,
-        userPrompt:
-          `Synthesize a single best answer from these ${samples.length} independent samples ` +
-          `for the task below.${instructions ? ` ${instructions}` : ""}\n\n` +
-          `## Task\n${proposal.objective}\n\n## Samples\n${body}`,
-        ...(signal ? { signal } : {}),
-      })
-      return { text: out.completion }
-    },
-    ...(deps.log ? { log: deps.log } : {}),
-  }
-
-  const result = await runEnsemble(
-    { n, aggregation: { kind: "synthesize-by-final-agent" } },
-    ensembleDeps
-  )
-  const answer = typeof result.result === "string" ? result.result : String(result.result ?? "")
-  const footer = `\n\n---\n*Ensemble: ${result.respondedCount}/${result.totalCount} samples responded · synthesized*`
-  return { markdown: `${answer}${footer}`, ok: true }
+  const outcome = await (deps.ask ?? askPanel)({
+    question: proposal.objective,
+    origin: "agent",
+    featureId: deps.featureId,
+    settings: deps.settings,
+    workspaceId: deps.workspaceId ?? null,
+    scopeId: deps.scopeId ?? null,
+    ...(deps.signal ? { signal: deps.signal } : {}),
+  })
+  return { markdown: panelReportMarkdown(outcome), ok: outcome.kind === "answered" }
 }

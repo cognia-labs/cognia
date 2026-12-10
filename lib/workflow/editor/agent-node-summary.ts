@@ -38,8 +38,6 @@ const SUMMARISED = new Set<string>([
   "ai.prompt",
   "ai.classify",
   "ai.extract",
-  "ai.council",
-  "ai.ensemble",
 ])
 
 function shortModel(raw: unknown): string | undefined {

@@ -68,29 +68,33 @@ test.describe("workflow engine — loop iterations", () => {
     await resetCogniaDb(page)
   })
 
-  test("@critical a times:3 loop runs the body exactly 3 times", async ({ page }) => {
-    const id = await seed(page)
-    await page.goto(`/workflows/editor?id=${id}`)
-    await expect(page.getByTestId("workflow-canvas")).toBeVisible()
-    await page.getByTestId("workflow-run").click()
+  test(
+    "@critical a times:3 loop runs the body exactly 3 times",
+    { annotation: { type: "playground-case", description: "workflows.loop-iterations" } },
+    async ({ page }) => {
+      const id = await seed(page)
+      await page.goto(`/workflows/editor?id=${id}`)
+      await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+      await page.getByTestId("workflow-run").click()
 
-    await expect
-      .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
-      .toBe("succeeded")
+      await expect
+        .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
+        .toBe("succeeded")
 
-    const run = await readLatestRun(page, id)
-    const bodyCompletions = (run?.events ?? []).filter(
-      (e) => e.type === "step_completed" && e.stepId === "n_body"
-    )
-    // Exactly one completion per iteration.
-    expect(bodyCompletions).toHaveLength(TIMES)
+      const run = await readLatestRun(page, id)
+      const bodyCompletions = (run?.events ?? []).filter(
+        (e) => e.type === "step_completed" && e.stepId === "n_body"
+      )
+      // Exactly one completion per iteration.
+      expect(bodyCompletions).toHaveLength(TIMES)
 
-    // And the iterations are distinct (0, 1, 2) — not the same index logged 3×.
-    const indices = new Set(
-      bodyCompletions
-        .map((e) => (e.payload as { iterationIndex?: number } | undefined)?.iterationIndex)
-        .filter((i): i is number => typeof i === "number")
-    )
-    expect(indices.size).toBe(TIMES)
-  })
+      // And the iterations are distinct (0, 1, 2) — not the same index logged 3×.
+      const indices = new Set(
+        bodyCompletions
+          .map((e) => (e.payload as { iterationIndex?: number } | undefined)?.iterationIndex)
+          .filter((i): i is number => typeof i === "number")
+      )
+      expect(indices.size).toBe(TIMES)
+    }
+  )
 })

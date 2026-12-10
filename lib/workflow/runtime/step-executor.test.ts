@@ -739,6 +739,18 @@ describe("runStep with no registered executor", () => {
     await expect(runStep(await inputForKind("action.twin.rag"))).rejects.toThrow(
       /action\.twin\.rag was removed in 1\.0\.0 .*Re-author this step with retrieval\.search\./
     )
+    await expect(runStep(await inputForKind("ai.council"))).rejects.toThrow(
+      /ai\.council was removed in 1\.0\.0 .*Re-author this step with ai\.prompt\./
+    )
+  })
+
+  it("does not tell the user to install a compatibility plugin for a retired kind without one", async () => {
+    await expect(runStep(await inputForKind("ai.ensemble"))).rejects.toThrow(
+      /ai\.ensemble was removed in 1\.0\.0 and has no executor\. Re-author this step\.$/
+    )
+    await expect(runStep(await inputForKind("ai.ensemble"))).rejects.not.toThrow(
+      /compatibility plugin|Install the plugin/
+    )
   })
 
   it("tells the user a retired kind was removed instead of naming a plugin to install", async () => {

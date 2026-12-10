@@ -243,7 +243,6 @@
     "lib/ai/agent/recovery/canonical-log.ts -> workflow",
     "lib/ai/agent/recovery/reconcile-crashed-runs.ts -> workflow",
     "lib/ai/agent/recovery/recover-run.ts -> workflow",
-    "lib/ai/council/run-council.ts -> workflow",
     "lib/ai/generation/artifact-detector.ts -> artifact",
     "lib/ai/generation/canvas-review.ts -> artifact",
     "lib/ai/generation/canvas-review.ts -> canvas",

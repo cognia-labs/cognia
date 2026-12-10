@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db/schema"
 import type { TemplateDefinitionRow } from "@/lib/db/template-platform"
 import { verifyTemplateDefinitionHash } from "@cognia/plugin-contract/lib/templates/contracts"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
+import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
 import {
   WORKFLOW_NODE_KINDS,
   type VisualWorkflow,
@@ -106,7 +107,7 @@ function sanitizedWorkflow(workflow: VisualWorkflow): VisualWorkflow {
 function dependencies(workflow: VisualWorkflow): WorkflowPortableDependency[] {
   const result: WorkflowPortableDependency[] = []
   for (const node of workflow.nodes) {
-    if (!BUILT_IN_NODE_KINDS.has(node.type)) {
+    if (!BUILT_IN_NODE_KINDS.has(node.type) && !retiredNodeKind(node.type)) {
       result.push({
         kind: "plugin",
         id: node.type.split(".")[0],

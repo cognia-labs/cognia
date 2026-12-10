@@ -1,9 +1,9 @@
 /**
  * Aggregating several agents' answers into one (ADR-0252 §8).
  *
- * Four surfaces aggregate: the Squad consensus vote, the workflow ensemble,
- * the judge panel and the council. They agree on these rules, which live
- * here once:
+ * Two Squad surfaces aggregate here (workflow ensemble and council folded into
+ * Router + Fusion Panel under ADR-0268 R5): the Squad consensus vote and the
+ * judge panel. They agree on these rules, which live here once:
  *
  *   - An answer is an object, or text that is not blank. Text is compared
  *     without its surrounding whitespace, so `"yes"` and `"yes\n"` are one
@@ -21,16 +21,10 @@
  *
  * Kept differences, decided per surface and not here:
  *
- *   - The Squad vote decides a quorum (`quorumMet`) against its voter pool.
- *     The ensemble's `majority-vote-on-field` reports the most common answer
- *     with its count and total and decides nothing; its `threshold-count`
- *     policy is the one that decides, against an absolute count.
- *   - The judge panel ranks by the mean of several judges' scores; the
- *     ensemble's `best-of-by-score` has one score per sample. Both rank with
- *     `rankByScore`, where one score is a mean of one.
- *   - The council's agreement ("unanimous", "majority", "split") is the
- *     synthesizer's own rating, parsed from its report: councillors answer in
- *     free text, so there is nothing to tally.
+ *   - The Squad consensus vote decides a quorum (`quorumMet`) against its
+ *     voter pool using `tallyVotes`.
+ *   - The judge panel ranks attempts by the mean of several judges' scores
+ *     using `rankByScore`.
  */
 
 /** One vote for `key`, worth `weight` (default 1). */

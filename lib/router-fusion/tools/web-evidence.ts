@@ -100,7 +100,8 @@ export type WebPageResult =
   | { ok: true; finalUrl: string; title: string | null; content: string; truncated: boolean }
   | {
       ok: false
-      code: "SSRF_BLOCKED" | "FETCH_FAILED" | "HTTP_ERROR" | "EMPTY"
+      code: "SSRF_BLOCKED" | "POLICY_BLOCKED" | "FETCH_FAILED" | "HTTP_ERROR" | "EMPTY"
+      reason?: string
       message: string
       audit: SsrfAuditEntry[]
     }
@@ -133,6 +134,8 @@ export interface WebEvidenceDeps {
 interface WebFetchOutcome {
   ok?: boolean
   code?: string
+  reason?: string
+  error?: string
   status?: number
   text?: string
   body?: string
@@ -179,11 +182,25 @@ export function createWebEvidence(deps: WebEvidenceDeps): WebEvidence {
           ...(deps.userAgent ? { userAgent: deps.userAgent } : {}),
         }
       )) as WebFetchOutcome
-      if (audit.length > 0 || raw.code === "blocked") {
+      const isTargetAddressBlock =
+        audit.length > 0 ||
+        (raw.code === "blocked" &&
+          (raw.reason === "blocked-target" || raw.reason === "private-target"))
+      if (isTargetAddressBlock) {
         return {
           ok: false,
           code: "SSRF_BLOCKED",
+          ...(raw.reason ? { reason: raw.reason } : {}),
           message: "the target is not a public address",
+          audit,
+        }
+      }
+      if (raw.code === "blocked") {
+        return {
+          ok: false,
+          code: "POLICY_BLOCKED",
+          ...(raw.reason ? { reason: raw.reason } : {}),
+          message: raw.error ?? "the request was blocked by policy",
           audit,
         }
       }

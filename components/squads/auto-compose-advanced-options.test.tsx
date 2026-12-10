@@ -131,25 +131,12 @@ describe("AutoComposeAdvancedOptions", () => {
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ clarifyEnabled: false }))
   })
 
-  it("consensus and verify toggles are mutually exclusive", async () => {
+  it("asks for a Panel instead of a team", async () => {
     const user = userEvent.setup()
-    const { onChange } = setup({ consensusNeeded: false, verificationNeeded: true })
+    const { onChange } = setup({ panelNeeded: false })
     await user.click(screen.getByTestId("auto-compose-advanced-trigger"))
-
-    // Turning consensus ON also clears verify.
-    await user.click(screen.getByTestId("auto-compose-consensus"))
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ consensusNeeded: true, verificationNeeded: false })
-    )
-  })
-
-  it("turning verify on clears consensus", async () => {
-    const user = userEvent.setup()
-    const { onChange } = setup({ consensusNeeded: true, verificationNeeded: false })
-    await user.click(screen.getByTestId("auto-compose-advanced-trigger"))
-    await user.click(screen.getByTestId("auto-compose-verify"))
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ verificationNeeded: true, consensusNeeded: false })
-    )
+    expect(screen.getByTestId("auto-compose-panel")).toHaveAccessibleName("panelOption")
+    await user.click(screen.getByTestId("auto-compose-panel"))
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ panelNeeded: true }))
   })
 })

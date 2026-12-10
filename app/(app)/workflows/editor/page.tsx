@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { PlaybookWorkflowOpener } from "@/components/workflow/editor/playbook-workflow-opener"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
+import { viewReadiness } from "@/lib/perf/view-readiness"
 import type { WorkflowRow } from "@/types/workflow/visual"
 
 function WorkflowEditorInner() {
@@ -55,25 +56,32 @@ function WorkflowEditorInner() {
   useEffect(() => {
     if (!id) return
     let cancelled = false
+    const readiness = viewReadiness.begin("workflow", "open")
     // A bookmark or library link to a playbook-derived workflow must open the
     // graph its playbook compiles to today, not the copy stored when someone
     // last went through "Open as workflow" (ADR-0254 §2).
     loadFreshWorkflow(id)
       .then((fresh) => {
         if (cancelled) return
-        if (fresh.status === "not-found") return setWorkflow(null)
+        if (fresh.status === "not-found") {
+          readiness.settle("empty", { waitForFrame: false })
+          return setWorkflow(null)
+        }
         if (fresh.status === "source-unavailable") {
           warnSourceUnavailable(fresh.workflow.derivedFrom?.skillId ?? fresh.workflow.id)
         }
         setWorkflow(fresh.workflow)
+        readiness.settle("ready")
       })
       .catch((err) => {
         if (cancelled) return
+        readiness.settle("error", { waitForFrame: false })
         reportLoadFailure(err)
         setWorkflow(null)
       })
     return () => {
       cancelled = true
+      readiness.settle("cancelled", { waitForFrame: false })
     }
   }, [id, warnSourceUnavailable, reportLoadFailure])
 

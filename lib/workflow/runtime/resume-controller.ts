@@ -296,7 +296,9 @@ function followLease(runId: string, expiresAt: number, signal?: AbortSignal): vo
     () => {
       signal?.removeEventListener("abort", stop)
       void (async () => {
+        if (signal?.aborted) return
         const row = await getDb().workflowRuns.get(runId)
+        if (signal?.aborted) return
         if (!row || !RESUMABLE_STATUSES.includes(row.status) || isRunLive(runId)) return
         if (heldElsewhere(row)) {
           followLease(runId, row.lease!.expiresAt, signal)

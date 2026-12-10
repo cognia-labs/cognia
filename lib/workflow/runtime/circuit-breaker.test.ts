@@ -69,12 +69,24 @@ describe("circuit-breaker", () => {
   it("a success closes the breaker and resets the counter", () => {
     recordCircuitFailure(WF, NODE, config, 0)
     recordCircuitFailure(WF, NODE, config, 0)
-    recordCircuitSuccess(WF, NODE)
+    recordCircuitSuccess(WF, NODE, 0)
     expect(isCircuitOpen(WF, NODE, 0)).toBe(false)
     // counter reset → needs a fresh full streak to open again
     recordCircuitFailure(WF, NODE, config, 0)
     recordCircuitFailure(WF, NODE, config, 0)
     expect(isCircuitOpen(WF, NODE, 0)).toBe(false)
+  })
+
+  it("ignores a late success while still inside active open cooldown, then closes on half-open trial success", () => {
+    recordCircuitFailure(WF, NODE, config, 0)
+    recordCircuitFailure(WF, NODE, config, 0)
+    recordCircuitFailure(WF, NODE, config, 0) // openUntil = 1000
+    // Late success during active cooldown must not prematurely close the breaker.
+    recordCircuitSuccess(WF, NODE, 500)
+    expect(isCircuitOpen(WF, NODE, 500)).toBe(true)
+    // Trial success once cooldown elapsed closes the breaker cleanly.
+    recordCircuitSuccess(WF, NODE, 1000)
+    expect(isCircuitOpen(WF, NODE, 1000)).toBe(false)
   })
 
   it("tracks breakers per (workflowId, nodeId) independently", () => {

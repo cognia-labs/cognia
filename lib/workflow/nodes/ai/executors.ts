@@ -91,30 +91,6 @@ registerNodeExecutor({
   },
 })
 
-// ── ai.council ────────────────────────────────────────────────────────────
-// Multi-model consensus: fan the prompt out to several councillor models (by
-// routing alias) in parallel, then a synthesizer model merges them into one
-// answer with a confidence rating. Not retryable (it already runs N provider
-// calls; a blanket retry would multiply cost). Logic in ./ai/ai-council.
-registerNodeExecutor({
-  kind: "ai.council",
-  typeVersion: 1,
-  retryable: false,
-  execute: async (ctx) => (await import("./ai-council")).executeAiCouncil(ctx),
-})
-
-// ── ai.ensemble ────────────────────────────────────────────────────────────
-// Run one target (inline agent.turn OR a sub-workflow) N times with optional
-// per-sample lenses, then apply a bundled aggregation policy (majority-vote /
-// threshold / best-of / synthesize). The signature N-vote / adversarial-verify
-// harness. Not retryable (it already runs N calls). Logic in ./ai/ai-ensemble.
-registerNodeExecutor({
-  kind: "ai.ensemble",
-  typeVersion: 1,
-  retryable: false,
-  execute: async (ctx) => (await import("./ai-ensemble")).executeAiEnsemble(ctx),
-})
-
 // ── ai.classify ───────────────────────────────────────────────────────────
 // Reuses the `ai.prompt` executor under the hood with a constrained system
 // prompt. The output is normalized to the matched label so downstream

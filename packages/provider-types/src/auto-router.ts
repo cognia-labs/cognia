@@ -58,7 +58,7 @@ export const TASK_CATEGORIES: readonly TaskCategory[] = [
   "summarization",
 ]
 
-export type RoutingSurface = "chat" | "gateway" | "workflow" | "council" | "agent"
+export type RoutingSurface = "chat" | "gateway" | "workflow" | "agent"
 
 export type ModelRoutingSelection =
   | {

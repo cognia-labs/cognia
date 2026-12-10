@@ -7,14 +7,18 @@ visual workflow subsystem (`lib/workflow/`, `components/workflow/`,
 `types/workflow/visual.ts`, `src-tauri/src/workflow/`) and its seam with
 `lib/skills/`. Companion ADRs: 0011 / 0017 / 0022 / 0034 / 0077.
 
-> **Status note (2026-07):** the D3 / D5 / D6 build targets below have SHIPPED
-> (structured output on `agent.turn` + `ai.prompt` v1/v2, `ai.ensemble` /
-> `ai.council`, `data.aggregate`, publish + the shared typed runner
+> **Status note (2026-07, updated 2026-12):** the D3 / D5 / D6 build targets
+> below shipped (structured output on `agent.turn` + `ai.prompt` v1/v2,
+> `data.aggregate`, publish + the shared typed runner
 > `wf_run_workflow_typed`, the skills→tools projection, and the
-> `trigger.workflow.completed` chain trigger). The Decision texts are kept for
+> `trigger.workflow.completed` chain trigger). Under ADR-0268 R5 (2026-12),
+> `ai.council` and `ai.ensemble` were later retired and consolidated into
+> Router + Fusion Panel on `ai.prompt` (`action: "panel"`, registered in
+> `lib/workflow/nodes/retired-kinds.ts`). The Decision texts are kept for
 > their rationale; where a "gap" is named, read it as the gap that MOTIVATED
 > the decision, not the current state. See
-> `docs/plans/2026-07-16-workflow-linkage-remediation.md` for what closed when.
+> `docs/plans/2026-07-16-workflow-linkage-remediation.md` and
+> `docs/plans/2026-12-07-router-fusion-in-the-daily-loop.md`.
 
 > **Control-plane update (2026-08):** the taxonomy now contains 153 node kinds.
 > Formal CLI, trigger, history, Dead Letter, MCP, and subworkflow entrypoints
@@ -152,15 +156,16 @@ re-executed — the only iterating construct is the `flow.loop` v2 container).
     `runtime/workflow-completion-fanout.ts`. `flow.subworkflow` remains the
     embedded (parent-owns-child) composition; the trigger is the decoupled one.
 
-- **D6 — Genuine net-new build targets — ALL SHIPPED:** ① structured output
-  (D3, keystone — `structured-turn.ts`) ② first-class ensemble / N-vote /
-  adversarial-verify node (`ai.ensemble` + `ai.council`, `lib/workflow/nodes/ai/`)
+- **D6 — Genuine net-new build targets — ALL SHIPPED (D6② later retired under ADR-0268 R5):** ① structured output
+  (D3, keystone — `structured-turn.ts`) ② multi-model panel/consensus (originally
+  shipped as `ai.ensemble` + `ai.council`, retired in 1.0.0 and folded into
+  `ai.prompt` `action: "panel"` under ADR-0268 R5)
   ③ real reduce/aggregate (`data.aggregate` with collect / concat / merge /
   group-by / dedupe / numeric / custom reducer; `flow.join` can apply it
   inline). `data.transform`'s `reduce` op remains a back-compat numeric sum —
   the inspector points users at `data.aggregate` for general folds.
 
-- **D6② — Ensemble is ONE configurable first-class node.** Wraps a `target` =
+- **D6② (historical — retired under ADR-0268 R5, folded into `ai.prompt` `action: "panel"`) — Ensemble was ONE configurable first-class node.** Wraps a `target` =
   inline `agent.turn` config OR a referenced sub-workflow, runs it ×N (reusing
   `flow.loop`'s parallel map + `iterationConcurrency`), and applies a **bundled**
   aggregation policy (`majority-vote-on-field` / `threshold-count` / `best-of`

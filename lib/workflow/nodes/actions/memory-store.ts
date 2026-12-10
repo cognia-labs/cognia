@@ -68,6 +68,7 @@ export async function runMemoryStore(ctx: StepExecutionContext): Promise<StepExe
     ...workflowCaller(ctx.runId),
     ...(binding?.sessionId ? { sessionId: binding.sessionId } : {}),
     ...(binding?.characterId ? { policyCharacterId: binding.characterId } : {}),
+    ...(ctx.projectId ? { policyProjectId: ctx.projectId } : {}),
   }
   let result
   try {
@@ -99,6 +100,15 @@ export async function runMemoryStore(ctx: StepExecutionContext): Promise<StepExe
     if (result.reason === "temporary") {
       ctx.log("warn", "action.memory.store: temporary mode is on — nothing was saved.")
       return { output: { stored: false, reason: "temporary_mode" } }
+    }
+    if (
+      result.reason === "policy_denied" ||
+      result.reason === "scope_denied" ||
+      result.reason === "unauthorized_namespace"
+    ) {
+      throw nonRetryable(
+        `action.memory.store: memory policy refused writing to scope "${scope}" (${result.reason}).`
+      )
     }
     throw nonRetryable(
       "action.memory.store: the text contains PII (email / phone / id / key …) " +

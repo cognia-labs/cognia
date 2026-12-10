@@ -260,25 +260,6 @@ export function readStringRecordJsonParam(
   return stringifyJsonForTextarea(params[objectKey], {})
 }
 
-/**
- * Raw-first read for a JSON-array textarea (array analogue of
- * {@link readStringRecordJsonParam}). Returns the raw `rawKey` string verbatim
- * when present so partially-typed / invalid intermediate JSON survives editing;
- * binding the textarea to a re-stringification of the parsed array instead would
- * revert every structural keystroke (the field becomes uneditable by hand).
- */
-export function readArrayJsonParam(
-  params: Params,
-  rawKey: string,
-  objectKey: string,
-  fallback: unknown
-): string {
-  const raw = readString(params, rawKey)
-  if (raw) return raw
-  const value = params[objectKey]
-  return stringifyJsonForTextarea(Array.isArray(value) ? value : fallback, fallback)
-}
-
 export function patchJsonStringRecordField(
   params: Params,
   rawKey: string,
@@ -705,20 +686,6 @@ export function SchedulerTaskJsonFields({
       </Field>
     </>
   )
-}
-
-// ── ai.council ────────────────────────────────────────────────────────────
-export const DEFAULT_COUNCILLORS = [
-  { name: "Reviewer", modelAlias: "smart" },
-  { name: "Fast pass", modelAlias: "fast" },
-]
-
-// ── ai.ensemble ───────────────────────────────────────────────────────────
-export const ENSEMBLE_AGG_DEFAULTS: Record<string, Record<string, unknown>> = {
-  "majority-vote-on-field": { kind: "majority-vote-on-field", field: "" },
-  "threshold-count": { kind: "threshold-count", field: "", threshold: 2 },
-  "best-of-by-score": { kind: "best-of-by-score", scoreField: "" },
-  "synthesize-by-final-agent": { kind: "synthesize-by-final-agent" },
 }
 
 /** Structured condition group routing to the true/false handles. */

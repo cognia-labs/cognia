@@ -73,12 +73,11 @@ import {
 import { materializeProposal } from "@/lib/squads/auto/materialize"
 import { materializeBackgroundHandoff, materializeExternalHandoff } from "@/lib/squads/auto/handoff"
 import {
-  runCouncilFromProposal,
-  runEnsembleFromProposal,
+  routedAgentPrompt,
+  runPanelFromProposal,
   runSingleSendFromProposal,
   type RunExecutorDeps,
 } from "@/lib/squads/auto/run-executor"
-import { defaultCouncilRunPrompt } from "@/lib/ai/council/run-council"
 import type { AutoOrchestrationProposal, CapabilityCatalog } from "@/lib/squads/auto/types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import {
@@ -106,8 +105,8 @@ export interface AutoComposeDialogProps {
   onOpenChange: (open: boolean) => void
   /** Called with the new team id after the operator approves (or quick-creates). */
   onComposed: (teamId: string) => void
-  /** Called with the markdown report after a council/ensemble executor runs
-   * in-dialog, so a chat-hosted trigger can forward it into the transcript. */
+  /** Called with the markdown report after a single-send or Panel executor
+   * runs in-dialog, so a chat-hosted trigger can forward it into the transcript. */
   onResult?: (markdown: string) => void
   // ── injectable seams (default to the real impls; faked in tests) ──
   plan?: typeof planAutoOrchestration
@@ -117,8 +116,7 @@ export interface AutoComposeDialogProps {
   buildClient?: () => LlmClient | null
   clarify?: typeof clarifyObjective
   getCatalog?: () => Promise<CapabilityCatalog>
-  runCouncilExec?: typeof runCouncilFromProposal
-  runEnsembleExec?: typeof runEnsembleFromProposal
+  runPanelExec?: typeof runPanelFromProposal
   runSingleSendExec?: typeof runSingleSendFromProposal
   /** Enabled routing aliases (defaults to the settings model-mappings). */
   loadAliases?: () => Promise<string[]>
@@ -140,8 +138,7 @@ export function AutoComposeDialog({
   buildClient,
   clarify = clarifyObjective,
   getCatalog = gatherCapabilityCatalog,
-  runCouncilExec = runCouncilFromProposal,
-  runEnsembleExec = runEnsembleFromProposal,
+  runPanelExec = runPanelFromProposal,
   runSingleSendExec = runSingleSendFromProposal,
   loadAliases,
   makeRunPrompt,
@@ -193,13 +190,10 @@ export function AutoComposeDialog({
 
   const isBusy = phase === "loading"
 
-  /** The consensus/verify signal the operator chose (opts into council/ensemble). */
-  const consensusSignal = {
-    ...(options.consensusNeeded ? { consensusNeeded: true } : {}),
-    ...(options.verificationNeeded ? { verificationNeeded: true } : {}),
-  }
+  /** Whether the operator asked for a Panel instead of a team. */
+  const panelSignal = options.panelNeeded ? { panelNeeded: true } : {}
 
-  /** Alias source for in-dialog council/ensemble runs. */
+  /** Alias source for an in-dialog single-send run. */
   const resolveAliases =
     loadAliases ??
     (async () =>
@@ -246,37 +240,40 @@ export function AutoComposeDialog({
     }
   }
 
-  /** Run a non-team (`single-send` / `council` / `ensemble`) executor in-dialog and show its report. */
+  /** Run a non-team (`single-send` / `panel`) executor in-dialog and show its report. */
   const runAnalysisExecutor = async (
     p: AutoOrchestrationProposal,
-    kind: "single-send" | "council" | "ensemble"
+    kind: "single-send" | "panel"
   ) => {
     setPhase("loading")
     try {
-      const client = resolveClient()
-      const aliases = await resolveAliases()
-      const needsRoutedPrompt = kind !== "single-send" || aliases.length > 0
-      const runPrompt = needsRoutedPrompt
-        ? makeRunPrompt
-          ? await makeRunPrompt()
-          : await defaultCouncilRunPrompt({
-              surface: "agentsWorkflows",
-              origin: "agent",
-              featureId: `agent-team-auto:${kind}`,
-              workspaceId: workspaceId ?? null,
-            })
-        : async () => ({ completion: "", model: "", provider: "" })
-      const deps: RunExecutorDeps = {
-        loadAliases: async () => aliases,
-        runPrompt,
-        client,
-      }
       const res =
-        kind === "single-send"
-          ? await runSingleSendExec(p, deps)
-          : kind === "council"
-            ? await runCouncilExec(p, deps)
-            : await runEnsembleExec(p, deps)
+        kind === "panel"
+          ? await runPanelExec(p, {
+              settings: appSettings,
+              workspaceId: workspaceId ?? null,
+              featureId: "agent-team-auto:panel",
+            })
+          : await (async () => {
+              const aliases = await resolveAliases()
+              const runPrompt =
+                aliases.length === 0
+                  ? async () => ({ completion: "" })
+                  : makeRunPrompt
+                    ? await makeRunPrompt()
+                    : await routedAgentPrompt({
+                        surface: "agentsWorkflows",
+                        origin: "agent",
+                        featureId: "agent-team-auto:single-send",
+                        workspaceId: workspaceId ?? null,
+                      })
+              const deps: RunExecutorDeps = {
+                loadAliases: async () => aliases,
+                runPrompt,
+                client: resolveClient(),
+              }
+              return runSingleSendExec(p, deps)
+            })()
       setResultMarkdown(res.markdown)
       setPhase("result")
       onResult?.(res.markdown)
@@ -298,7 +295,7 @@ export function AutoComposeDialog({
         maxRoster: options.maxRoster,
         preferredPattern:
           options.preferredPattern === "auto" ? undefined : options.preferredPattern,
-        consensusSignal,
+        panelSignal,
       })
       setProposal(next)
       setCatalog(cat)
@@ -408,10 +405,10 @@ export function AutoComposeDialog({
         maxRoster: options.maxRoster,
         preferredPattern:
           options.preferredPattern === "auto" ? undefined : options.preferredPattern,
-        consensusSignal,
+        panelSignal,
       })
       const kind = next.executor?.kind
-      if (kind === "single-send" || kind === "council" || kind === "ensemble") {
+      if (kind === "single-send" || kind === "panel") {
         await runAnalysisExecutor(next, kind)
         return
       }
@@ -432,10 +429,10 @@ export function AutoComposeDialog({
   const handleApprove = async () => {
     if (!proposal) return
     const kind = proposal.executor?.kind
-    // Non-team executors (`single-send`, `council`, `ensemble`) run directly
-    // and surface the report without materializing a Squad. Handoffs materialize
-    // AND queue/mark; team-* patterns materialize for the Squad workspace.
-    if (kind === "single-send" || kind === "council" || kind === "ensemble") {
+    // Non-team executors (`single-send`, `panel`) run directly and surface the
+    // report without materializing a Squad. Handoffs materialize AND
+    // queue/mark; team-* patterns materialize for the Squad workspace.
+    if (kind === "single-send" || kind === "panel") {
       await runAnalysisExecutor(proposal, kind)
       return
     }
@@ -522,11 +519,10 @@ export function AutoComposeDialog({
                       ...proposal.assessment,
                       recommendedPattern: v as TeamExecutionPattern,
                     }
-                    const nextExecutor = chooseExecutor(nextAssessment, consensusSignal)
+                    const nextExecutor = chooseExecutor(nextAssessment, panelSignal)
                     const needsTeamScaffold =
                       nextExecutor.kind !== "single-send" &&
-                      nextExecutor.kind !== "council" &&
-                      nextExecutor.kind !== "ensemble" &&
+                      nextExecutor.kind !== "panel" &&
                       proposal.roster.length === 0
                     updateProposal({
                       assessment: nextAssessment,

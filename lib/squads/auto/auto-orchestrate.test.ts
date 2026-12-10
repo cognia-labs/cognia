@@ -253,24 +253,17 @@ describe("planAutoOrchestration", () => {
     expect(proposal.twinRoster).toEqual([{ twinId: "tw2", name: "Bob", expertise: "docs" }])
   })
 
-  it("routes to council/ensemble when the operator passes a consensus signal", async () => {
-    const council = await planAutoOrchestration({
+  it("routes to a Panel, with no roster or tasks, when the operator asks for one", async () => {
+    const panel = await planAutoOrchestration({
       objective: "decide the architecture",
       catalog: EMPTY_CAPABILITY_CATALOG,
       now: () => NOW,
-      consensusSignal: { consensusNeeded: true },
+      panelSignal: { panelNeeded: true },
       client: stagedClient({ assess: '{"recommendedPattern":"manager_worker"}' }),
     })
-    expect(council.executor?.kind).toBe("council")
-
-    const ensemble = await planAutoOrchestration({
-      objective: "verify this proof",
-      catalog: EMPTY_CAPABILITY_CATALOG,
-      now: () => NOW,
-      consensusSignal: { verificationNeeded: true },
-      client: stagedClient({ assess: '{"recommendedPattern":"manager_worker"}' }),
-    })
-    expect(ensemble.executor?.kind).toBe("ensemble")
+    expect(panel.executor?.kind).toBe("panel")
+    expect(panel.roster).toEqual([])
+    expect(panel.tasks).toEqual([])
   })
 })
 

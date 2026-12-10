@@ -96,6 +96,7 @@ export default defineHostModule({
     "lib/workflow/runtime/model-preference-controller.ts",
     "lib/workflow/runtime/orchestrator.ts",
     "lib/workflow/runtime/resume-controller.ts",
+    "lib/workflow/runtime/run-lease.ts",
     "lib/workflow/runtime/run-resources.ts",
     "lib/workflow/runtime/start-from-im.ts",
     "lib/workflow/runtime/trigger-bridge.ts",

@@ -9,8 +9,8 @@
  *
  *   - renderer utilities: `lib/ai/renderer-llm-client.ts` → `ledgerUtilityCalls`
  *     (`lib/router-fusion/gate/utility-ledger.ts`) → `lib/router-fusion/calls/*`;
- *   - workflow `ai.prompt` (v1 and v2, every routed attempt), `ai.council` and
- *     `ai.ensemble`: the same wrapper, on `agentsWorkflows`;
+ *   - workflow `ai.prompt` (v1 and v2, every routed attempt): the same wrapper,
+ *     on `agentsWorkflows`;
  *   - direct AI SDK generations (the Agent completion rail):
  *     `lib/ai/ledgered-model-call.ts` → `beginLedgeredGeneration`;
  *   - the sidecar: `sidecar/dispatch/call-ledger-gate.mjs`, engaged by the

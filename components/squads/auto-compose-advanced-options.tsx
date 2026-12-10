@@ -50,10 +50,8 @@ export interface AutoComposeOptions {
   requirePlanApproval: boolean
   ultracode: boolean
   clarifyEnabled: boolean
-  /** Opt into a council executor (cross-model consensus on one answer). */
-  consensusNeeded: boolean
-  /** Opt into a verification ensemble (N samples + synthesis). */
-  verificationNeeded: boolean
+  /** Ask a Router + Fusion Panel instead of composing a team (ADR-0268 R5). */
+  panelNeeded: boolean
 }
 
 export const DEFAULT_AUTO_COMPOSE_OPTIONS: AutoComposeOptions = {
@@ -62,8 +60,7 @@ export const DEFAULT_AUTO_COMPOSE_OPTIONS: AutoComposeOptions = {
   requirePlanApproval: false,
   ultracode: false,
   clarifyEnabled: true,
-  consensusNeeded: false,
-  verificationNeeded: false,
+  panelNeeded: false,
 }
 
 export interface AutoComposeAdvancedOptionsProps {
@@ -158,22 +155,11 @@ export function AutoComposeAdvancedOptions({
           onCheckedChange={(v) => patch({ clarifyEnabled: v })}
         />
         <OptionSwitch
-          label={t("consensusOption")}
-          checked={options.consensusNeeded}
+          label={t("panelOption")}
+          checked={options.panelNeeded}
           disabled={disabled}
-          testId="auto-compose-consensus"
-          onCheckedChange={(v) =>
-            patch({ consensusNeeded: v, ...(v ? { verificationNeeded: false } : {}) })
-          }
-        />
-        <OptionSwitch
-          label={t("verifyOption")}
-          checked={options.verificationNeeded}
-          disabled={disabled}
-          testId="auto-compose-verify"
-          onCheckedChange={(v) =>
-            patch({ verificationNeeded: v, ...(v ? { consensusNeeded: false } : {}) })
-          }
+          testId="auto-compose-panel"
+          onCheckedChange={(v) => patch({ panelNeeded: v })}
         />
       </CollapsibleContent>
     </Collapsible>

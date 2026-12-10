@@ -23,6 +23,12 @@ export interface RetiredNodeKind {
    * not a substitution.
    */
   readonly replacedBy?: string
+  /**
+   * True when a third-party compatibility plugin re-registers the same kind
+   * string (e.g. `github-delivery`), so error copy may point users at it.
+   * Absent when no compatibility plugin exists.
+   */
+  readonly hasCompatPlugin?: boolean
 }
 
 /**
@@ -47,6 +53,16 @@ const GITHUB_DELIVERY_REMOVAL = "0.2.0"
  */
 const UNIFIED_RETRIEVAL_REMOVAL = "1.0.0"
 
+/**
+ * `ai.council` and `ai.ensemble` folded into Router + Fusion Panel on
+ * `ai.prompt` (ADR-0268 R5). `ai.council` is superseded by `ai.prompt`
+ * (`action: "panel"`). `ai.ensemble` also supported subworkflow targets,
+ * per-sample `lens[]`, and majority/threshold/score aggregation policies that
+ * `ai.prompt` does not replicate, so it has no `replacedBy` and no
+ * compatibility plugin — steps using it must be re-authored.
+ */
+const PANEL_CONSOLIDATION_REMOVAL = "1.0.0"
+
 // `Object.freeze` is shallow, so each record is frozen on the way in — a
 // caller that reaches an entry must not be able to rewrite its `removedIn`.
 const freezeAll = (
@@ -57,20 +73,20 @@ const freezeAll = (
 }
 
 const RETIRED = freezeAll({
-  "trigger.github.webhook": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.openPr": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.mergePr": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.closePr": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.reviewPr": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.reviewPrInline": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.commentPr": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.commentIssue": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.closeIssue": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.labelIssue": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.runIssueLoop": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.createRelease": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.generateChangelog": { removedIn: GITHUB_DELIVERY_REMOVAL },
-  "action.github.pushTag": { removedIn: GITHUB_DELIVERY_REMOVAL },
+  "trigger.github.webhook": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.openPr": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.mergePr": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.closePr": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.reviewPr": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.reviewPrInline": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.commentPr": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.commentIssue": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.closeIssue": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.labelIssue": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.runIssueLoop": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.createRelease": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.generateChangelog": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
+  "action.github.pushTag": { removedIn: GITHUB_DELIVERY_REMOVAL, hasCompatPlugin: true },
   "knowledge.retrieve": {
     removedIn: UNIFIED_RETRIEVAL_REMOVAL,
     replacedBy: "retrieval.search",
@@ -79,6 +95,13 @@ const RETIRED = freezeAll({
   "action.memory.recall": {
     removedIn: UNIFIED_RETRIEVAL_REMOVAL,
     replacedBy: "retrieval.search",
+  },
+  "ai.council": {
+    removedIn: PANEL_CONSOLIDATION_REMOVAL,
+    replacedBy: "ai.prompt",
+  },
+  "ai.ensemble": {
+    removedIn: PANEL_CONSOLIDATION_REMOVAL,
   },
 })
 

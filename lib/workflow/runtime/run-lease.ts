@@ -216,30 +216,39 @@ export function startLeaseHeartbeat(
   const claimedAt = opts.claimedAt
   const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
   stopLeaseHeartbeat(runId)
+  let inFlight = false
   const handle = setInterval(
     () => {
+      if (inFlight || heartbeats.get(runId) !== handle) return
+      inFlight = true
       void (async () => {
         try {
           const renewed = await renewRunLease(runId, { ownerId, claimedAt, ttlMs })
-          if (!renewed && heartbeats.get(runId) === handle) {
+          if (heartbeats.get(runId) !== handle) return
+          if (!renewed) {
             stopLeaseHeartbeat(runId)
             opts.onLeaseLost?.()
             return
           }
           const row = await getDb().workflowRuns.get(runId)
+          if (heartbeats.get(runId) !== handle) return
           if (row?.cancelRequestedAt !== undefined) {
             opts.onCancelRequested?.()
           }
         } catch {
           // Best-effort — a missed beat (I/O error) just shortens the lease;
           // only a renewal that positively finds another owner is a loss.
+        } finally {
+          inFlight = false
         }
       })()
     },
     Math.max(1_000, Math.floor(ttlMs / 3))
   )
   heartbeats.set(runId, handle)
-  return () => stopLeaseHeartbeat(runId)
+  return () => {
+    if (heartbeats.get(runId) === handle) stopLeaseHeartbeat(runId)
+  }
 }
 
 export function stopLeaseHeartbeat(runId: string): void {

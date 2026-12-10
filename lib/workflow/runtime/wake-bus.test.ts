@@ -62,4 +62,37 @@ describe("wake-bus", () => {
     // Second cancel is a no-op.
     expect(cancelWake("cancel-me")).toBe(false)
   })
+
+  it("does not evict a newer subscriber when a superseded subscriber's signal aborts", async () => {
+    const ac1 = new AbortController()
+    const first = subscribeWake("reuse-superseded", { signal: ac1.signal })
+    const second = subscribeWake("reuse-superseded")
+    await expect(first).rejects.toThrow(/superseded/)
+
+    ac1.abort()
+    expect(emitWake("reuse-superseded", { source: "second" })).toBe(true)
+    await expect(second).resolves.toMatchObject({ source: "second" })
+  })
+
+  it("does not evict a later subscriber when a resolved subscriber's signal aborts", async () => {
+    const ac1 = new AbortController()
+    const first = subscribeWake("reuse-resolved", { signal: ac1.signal })
+    expect(emitWake("reuse-resolved", { source: "first" })).toBe(true)
+    await first
+
+    const second = subscribeWake("reuse-resolved")
+    ac1.abort()
+    expect(emitWake("reuse-resolved", { source: "second" })).toBe(true)
+    await expect(second).resolves.toMatchObject({ source: "second" })
+  })
+
+  it("does not displace a live subscriber when called with an already-aborted signal", async () => {
+    const live = subscribeWake("keep-live")
+    const aborted = new AbortController()
+    aborted.abort()
+
+    await expect(subscribeWake("keep-live", { signal: aborted.signal })).rejects.toThrow(/aborted/)
+    expect(emitWake("keep-live", { source: "still-here" })).toBe(true)
+    await expect(live).resolves.toMatchObject({ source: "still-here" })
+  })
 })

@@ -397,6 +397,6 @@ schema 版本 5 共 21 张表（`lib/router-fusion/db/fusion-db.ts`）。
 | 会话亲和（ROUTE-07）：会话的下一次运行沿用上次成功运行为每个别名使用的部署，除非另一个部署便宜超过切换阈值 | 已实现 |
 | 引擎角色后端：`claude-code::<model>` 与 `cognia:external-agent:<agentId>::<model>` 部署把每次角色调用作为一个只读回合，在运行目录里、经引擎自己的登录运行（Claude Code：计划模式下只给 Read、Grep、Glob、WebSearch、WebFetch；Codex：计划模式，读取单次允许，其余一律拒绝）。数据策略、授权和健康状态按通道背后的提供商判断；套餐额度按零价记账并标为估算。引擎上的评审团用 `text_review` 判定，因为成员无法引用运行产物 | 已实现 |
 | Claude Code 与 Codex 线程上的聊天选择器：显式的级联或评审团在线程的引擎上运行各角色，自动模式在这些线程上是引擎自己的回合，Codex 线程的普通回合由其配置自己完成。每个别名优先提供引擎能运行的同名模型（Claude Code 上为 Anthropic 模型，Codex 上为 OpenAI 模型；Claude Code 线程若启用了 Codex 配置，OpenAI 模型在其上运行，评审团因此可以让 Claude 与 GPT 同组），否则使用 Claude Code 的 Haiku、Sonnet、Opus 档位或 Codex 配置的模型，提供商部署作为后备。融合答案不属于任何通道的记忆，下一个引擎回合会收到交接。设置页列出每个角色别名在密钥、Claude Code 和 Codex 上对应的模型，评审团无法安排两个模型时给出警告，并可一步补全缺少的别名 | 已实现 |
-| Council 与 Ensemble 并入 Panel；删除 `lib/ai/council/` 和 `lib/ai/ensemble/` | 规划中 |
+| Council 与 Ensemble 并入 Panel；删除 `lib/ai/council/` 和 `lib/ai/ensemble/` | 已实现 |
 | Panel 或 Cascade 作为可选的变更审查 | 规划中 |
 | Router + Fusion 默认打开，同时为 Agent、工作流和工具类调用入账；普通的聊天、网关和 companion 路由仍需手动开启。显式的级联、评审团或融合动作只需要总开关，其运行也按同一道门停止和审批。chat 账本只封装按量计费密钥上的 Cognia 自身循环：Claude Code 保留自己的重试和备用模型，套餐额度不入账，envelope 模式及其 sidecar hook、观测调用入账和卡片上的那一行都已删除 | 已实现 |

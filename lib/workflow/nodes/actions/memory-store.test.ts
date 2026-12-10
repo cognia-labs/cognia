@@ -240,6 +240,24 @@ describe("runMemoryStore", () => {
     )
   })
 
+  it("forwards ctx.projectId as policyProjectId and reports scope_denied distinctly from PII (A4)", async () => {
+    const ctx = {
+      ...makeCtx({ text: "workspace fact", scope: "global" }),
+      projectId: "proj-isolated",
+    }
+    mockStoreMemoryCore.mockResolvedValueOnce({ ok: false, reason: "scope_denied" })
+    await expect(runMemoryStore(ctx)).rejects.toThrow(/scope_denied/)
+    expect(mockStoreMemoryCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caller: expect.objectContaining({
+          principalId: "workflow:run1",
+          transport: "workflow",
+          policyProjectId: "proj-isolated",
+        }),
+      })
+    )
+  })
+
   it("marks shared-core failures as non-retryable", async () => {
     mockStoreMemoryCore.mockRejectedValueOnce(new Error("database unavailable"))
     const errorResult = runMemoryStore(makeCtx({ text: "fact" }))

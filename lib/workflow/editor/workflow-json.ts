@@ -152,8 +152,8 @@ function defaultAllocateImportWorkflowId(): string {
 /**
  * Prepare a batch of parsed imported workflows for persistence (ADV-09):
  *   1. Allocate fresh workflow ids for every entry and map `oldId → newId`.
- *   2. Rewrite in-bundle references (`flow.subworkflow`, `ai.ensemble`
- *      subworkflow target, and `trigger.workflow.completed`) to the fresh ids.
+ *   2. Rewrite in-bundle references (`flow.subworkflow` and
+ *      `trigger.workflow.completed`) to the fresh ids.
  *   3. Strip stale `published` envelopes so fresh copies require explicit publish.
  *   4. Order children before parents (cycle-safe) and report unresolved
  *      external workflow references so the caller can warn the user.
@@ -216,25 +216,6 @@ export function prepareImportedWorkflowsForCreation(
             return {
               ...node,
               data: { ...node.data, params: { ...params, workflowId: rewritten.next } },
-            }
-          }
-          return node
-        }
-        if (node.type === "ai.ensemble") {
-          const target =
-            params.target && typeof params.target === "object"
-              ? (params.target as Record<string, unknown>)
-              : undefined
-          if (target?.kind === "subworkflow") {
-            const rewritten = rewriteRef(item.id, target.workflowId)
-            if (rewritten?.changed) {
-              return {
-                ...node,
-                data: {
-                  ...node.data,
-                  params: { ...params, target: { ...target, workflowId: rewritten.next } },
-                },
-              }
             }
           }
         }

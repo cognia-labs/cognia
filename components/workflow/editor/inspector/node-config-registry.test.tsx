@@ -51,7 +51,6 @@ const NEWLY_WIRED: WorkflowNodeKind[] = [
   "trigger.desktop.event",
   "trigger.pet.event",
   "action.pet.interact",
-  "ai.council",
   "ai.browserModel",
   "action.issue.create",
   "action.issue.get",
