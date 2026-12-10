@@ -400,8 +400,8 @@ export async function promoteRunToDelegation(
         ? { sessionId: candidate.sessionId ?? input.sessionId }
         : {}),
       ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-      ...((input.initiator ?? candidate.initiator)
-        ? { initiator: input.initiator ?? candidate.initiator }
+      ...((candidate.initiator ?? input.initiator)
+        ? { initiator: candidate.initiator ?? input.initiator }
         : {}),
       title: input.title,
       status: "running",

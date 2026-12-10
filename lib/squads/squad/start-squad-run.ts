@@ -26,6 +26,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import type { ExecutionRunInitiator } from "@/types/execution/run"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
@@ -85,6 +86,8 @@ export interface StartSquadRunInput {
    * callback is rejected as a mismatch.
    */
   session?: ChatSession
+  /** Initiator who launched this run (persisted on ExecutionRun for control authorization, ADV09). */
+  initiator?: ExecutionRunInitiator
   /** Persona to enter the Squad as, when the surface binds one. */
   characterId?: string
   permissionCeiling?: AgentPermissionCeiling
@@ -487,6 +490,7 @@ export async function startSquadRun(
       objective: input.goal.trim() || squad.task || squadName || squadId,
       ...(projectId ? { projectId } : {}),
       ...(input.session ? { sessionId: input.session.id } : {}),
+      ...(input.initiator ? { initiator: input.initiator } : {}),
       origin: input.origin,
       executionConstraints,
       priority: executionConstraints.teamConfig?.resourcePolicy?.priority ?? 0,

@@ -857,14 +857,33 @@ export interface ConnectorHeartbeatRow {
 export type ConnectorDraftStatus = "pending" | "approved" | "rejected" | "expired"
 
 /**
- * Deferred state change attached to a held draft so routing overrides and
- * auto-started Squad runs only execute AFTER a human approves the draft (D12-03).
+ * Deferred state change attached to a held draft so group creation, routing
+ * overrides, and auto-started Squad runs only execute AFTER a human approves
+ * the draft (D12-03, ADV08, O2).
  */
 export interface ConnectorDraftPostApprovalAction {
   kind: "dispatch_task"
   conversationKey: string
   sessionId: string
   adapterId: string
+  /** Original headline prefix (`【title】\n`) so edited briefs map cleanly to the Squad goal. */
+  briefTitle?: string
+  /** Deferred new-group creation executed ONLY once a human approves the draft (ADV08). */
+  pendingChat?: {
+    platform: import("@/types/connectors/platform-kind").PlatformKind
+    adapterId: string
+    title: string
+    memberIds: string[]
+    chatIdempotencyKey: string
+  }
+  /** Persisted once `pendingChat` has been created during approval so retries never recreate it. */
+  createdChat?: {
+    conversationKey: string
+    sessionId: string
+    chatId: string
+    conversationRef: import("@/types/connectors/event").ConversationReference
+    invalidMemberIds?: string[]
+  }
   overridePatch: {
     squadId?: string
     squadDisabled?: boolean
@@ -877,8 +896,16 @@ export interface ConnectorDraftPostApprovalAction {
   teamRun?: {
     teamId: string
     goal: string
+    /** Stable deterministic Squad run id shared across retries (ADV08, O2). */
+    runId?: string
     initiatorUserId?: string
   }
+  /** Post-approval execution state so failed/refused Squad launches can retry idempotently (O2). */
+  status?: "pending" | "completed" | "failed"
+  launchedRunId?: string
+  lastReason?: string
+  lastError?: string
+  completedAt?: number
 }
 
 /**

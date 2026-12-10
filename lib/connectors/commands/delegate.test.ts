@@ -236,4 +236,111 @@ describe("/delegate", () => {
       expect.objectContaining({ candidateRunId: runA.id, title: "Custom A" })
     )
   })
+
+  it("refuses a stale quoted card instead of delegating an unrelated live run, and matches secondary bindings before dedup (ADV04)", async () => {
+    const runA = run({ id: "execution:agent-turn:t1", title: "Active Task" })
+    const promote = jest.fn(async () => ({
+      runId: "execution:delegation:t1",
+      created: true,
+      adopted: true,
+    }))
+    const reply = jest.fn(async () => undefined)
+
+    // 1. Stale quoted card does NOT fall back to the sole unrelated live run.
+    await handleDelegateCommand({
+      event: { ...event(), replyTo: { messageId: "card-older-task", snippet: "" } },
+      arg: "",
+      reply,
+      deps: {
+        listBindings: async () => [{ runId: runA.id, platformMessageId: "card-active-task" }],
+        getRun: async () => runA,
+        loadSession: async () => ({ id: "s1" }),
+        promote: promote as never,
+      },
+    })
+    expect(promote).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenLastCalledWith(
+      expect.stringContaining("No active run matched the quoted message"),
+      "unknown",
+      { reason: "quoted_run_not_found" }
+    )
+
+    // 2. Multiple bindings for one run match the second binding BEFORE deduplication.
+    await handleDelegateCommand({
+      event: { ...event(), replyTo: { messageId: "card-second-binding", snippet: "" } },
+      arg: "",
+      reply,
+      deps: {
+        listBindings: async () => [
+          { runId: runA.id, platformMessageId: "card-first-binding" },
+          { runId: runA.id, platformMessageId: "card-second-binding" },
+        ],
+        getRun: async () => runA,
+        loadSession: async () => ({ id: "s1" }),
+        promote: promote as never,
+      },
+    })
+    expect(promote).toHaveBeenCalledWith(expect.objectContaining({ candidateRunId: runA.id }))
+  })
+
+  it("enforces run initiator ownership on /delegate and preserves original initiator when promoted by an operator (ADV09)", async () => {
+    const ownedRun = run({
+      id: "execution:agent-turn:owned",
+      initiator: { remoteUserId: "ou-owner", displayName: "Owner" },
+    })
+    const promote = jest.fn(async () => ({
+      runId: "execution:delegation:owned",
+      created: true,
+      adopted: true,
+    }))
+    const reply = jest.fn(async () => undefined)
+
+    // Non-owner, non-operator is denied.
+    await handleDelegateCommand({
+      event: {
+        ...event(),
+        sender: { ...event().sender, id: "id-other", remoteUserId: "ou-other" },
+      },
+      arg: "",
+      reply,
+      deps: {
+        listBindings: async () => [{ runId: ownedRun.id }],
+        getRun: async () => ownedRun,
+        loadSession: async () => ({ id: "s1" }),
+        promote: promote as never,
+        operatorIds: ["ou-operator"],
+      },
+    })
+    expect(promote).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenLastCalledWith(
+      expect.stringContaining("Only the run's initiator"),
+      "denied",
+      {
+        reason: "forbidden",
+      }
+    )
+
+    // Configured operator succeeds while preserving the original initiator.
+    await handleDelegateCommand({
+      event: {
+        ...event(),
+        sender: { ...event().sender, id: "id-op", remoteUserId: "ou-operator" },
+      },
+      arg: "",
+      reply,
+      deps: {
+        listBindings: async () => [{ runId: ownedRun.id }],
+        getRun: async () => ownedRun,
+        loadSession: async () => ({ id: "s1" }),
+        promote: promote as never,
+        operatorIds: ["ou-operator"],
+      },
+    })
+    expect(promote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidateRunId: ownedRun.id,
+        initiator: { remoteUserId: "ou-owner", displayName: "Owner" },
+      })
+    )
+  })
 })

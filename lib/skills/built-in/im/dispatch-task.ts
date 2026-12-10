@@ -127,12 +127,18 @@ interface ResolvedTarget {
 /**
  * Resolve where the task lands: an existing bound conversation
  * (`existingConversationKey`) or a freshly created + bootstrapped group chat.
+ *
+ * ADV08: On the create-new-chat path, when outbound policy will hold the brief
+ * as a draft awaiting human approval, defer `createChat` and member invites
+ * until approval (`pendingChat`) instead of creating a group prematurely.
  */
 async function resolveTarget(
   args: z.infer<typeof schema>,
   ctx: BuiltInSkillContext,
-  chatIdempotencyKey: string
-): Promise<ResolvedTarget> {
+  chatIdempotencyKey: string,
+  briefIdempotencyKey: string,
+  messageText: string
+): Promise<ResolvedTarget & { pendingChat?: ConnectorDraftPostApprovalAction["pendingChat"] }> {
   if (args.existingConversationKey) {
     const { parseConversationKey } = await import("@/types/connectors/event")
     const parsed = parseConversationKey(args.existingConversationKey)
@@ -159,6 +165,58 @@ async function resolveTarget(
 
   const resolved = await resolveChatCapableAdapter(ctx, ["chat.create"], args.adapterId)
   const createChat = requireMethod(resolved, "createChat")
+  const pendingChatId = `pending:${chatIdempotencyKey}`
+  const pendingConversationKey = `${resolved.platform}:${resolved.adapterId}:${pendingChatId}`
+  const runScope = resolveBuiltInSkillRunScope(ctx)
+  const { planDelivery } = await import("@/lib/policy/action-review/plan-delivery")
+  const preplan = await planDelivery({
+    adapterId: resolved.adapterId,
+    conversationKey: pendingConversationKey,
+    source: "skill",
+    personalContext: personalSinkHost.personalSinkContextForRun(
+      {
+        sessionId: runScope.sessionId,
+        executionRunId: runScope.runId,
+      },
+      "skill run unavailable"
+    ),
+    payload: {
+      conversationRef: {
+        platform: resolved.platform,
+        adapterId: resolved.adapterId,
+        channelId: pendingChatId,
+      },
+      segments: [{ type: "text", text: messageText }],
+      metadata: { idempotencyKey: briefIdempotencyKey },
+    },
+    canNarrowPersonal: true,
+    authorization: skillDeliveryAuthorization(ctx, "im.dispatch_task", {
+      createdConversation: true,
+    }),
+  })
+  if (preplan.action !== "send") {
+    // Outbound policy will hold (or deny) the brief: do NOT create the remote
+    // group chat or invite members before human approval (ADV08).
+    return {
+      conversationKey: pendingConversationKey,
+      sessionId: runScope.sessionId ?? "",
+      adapterId: resolved.adapterId,
+      conversationRef: {
+        platform: resolved.platform,
+        adapterId: resolved.adapterId,
+        channelId: pendingChatId,
+      },
+      created: false,
+      pendingChat: {
+        platform: resolved.platform,
+        adapterId: resolved.adapterId,
+        title: args.title,
+        memberIds: args.memberIds ?? [],
+        chatIdempotencyKey,
+      },
+    }
+  }
+
   const result = await withScopeCapture(resolved.adapterId, () =>
     createChat({
       name: args.title,
@@ -246,8 +304,15 @@ const skill: BuiltInSkill<typeof schema> = {
     const opSeed = dispatchOperationSeed(args, ctx)
     const chatIdempotencyKey = `dispatch-chat:${opSeed}`
     const briefIdempotencyKey = `dispatch-brief:${opSeed}`
+    const teamRunId = `dispatch-team:${opSeed}`
     const initiatorUserId = initiatorUserIdOf(ctx)
-    const target = await resolveTarget(args, ctx, chatIdempotencyKey)
+    const target = await resolveTarget(
+      args,
+      ctx,
+      chatIdempotencyKey,
+      briefIdempotencyKey,
+      messageText
+    )
 
     // A05: Binding a responder clears competing higher-priority routes and
     // explicit disable sentinels so the requested responder actually takes effect.
@@ -274,16 +339,20 @@ const skill: BuiltInSkill<typeof schema> = {
       conversationKey: target.conversationKey,
       sessionId: target.sessionId,
       adapterId: target.adapterId,
+      briefTitle: args.title,
+      ...(target.pendingChat ? { pendingChat: target.pendingChat } : {}),
       overridePatch,
       ...(args.respondWithTeamId && args.startRun !== false
         ? {
             teamRun: {
               teamId: args.respondWithTeamId,
               goal: args.brief,
+              runId: teamRunId,
               ...(initiatorUserId ? { initiatorUserId } : {}),
             },
           }
         : {}),
+      status: "pending",
     }
 
     // D12-03: Enqueue/plan the brief BEFORE mutating responder routing. If
@@ -343,6 +412,7 @@ const skill: BuiltInSkill<typeof schema> = {
         const res = await startTeamRunFromIM({
           teamId: args.respondWithTeamId,
           goal: args.brief,
+          runId: teamRunId,
           adapterId: target.adapterId,
           conversationKey: target.conversationKey,
           sessionId: target.sessionId,

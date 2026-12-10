@@ -432,4 +432,24 @@ describe("plan approval channel", () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(runSquadLifecycleMock.mock.calls[0]?.[0]).not.toHaveProperty("requirePlanApprovalFloor")
   })
+
+  it("forwards a caller-supplied deterministic runId and persists IM initiator onto ExecutionRun seed (ADV08, ADV09)", async () => {
+    createSquadRunRecordsMock.mockClear()
+    const res = await startTeamRunFromIM({
+      teamId: "team_real",
+      goal: "Ship release",
+      runId: "dispatch-team:stable-id",
+      adapterId: "a1",
+      conversationKey: "telegram:a1:c1",
+      session: withTarget,
+      initiatorUserId: "ou-alice",
+    })
+    expect(res).toEqual({ started: true, runId: "dispatch-team:stable-id" })
+    expect(createSquadRunRecordsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "dispatch-team:stable-id",
+        initiator: { remoteUserId: "ou-alice" },
+      })
+    )
+  })
 })

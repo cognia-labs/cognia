@@ -25,6 +25,7 @@ import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowled
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { ExecutionRunInitiator } from "@/types/execution/run"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
 import type { SquadDelivery } from "./delivery-run"
@@ -63,6 +64,7 @@ export type SquadStartSurface =
       kind: "im"
       triggeredFrom: WorkflowTriggeredFrom
       session?: ChatSession
+      initiator?: ExecutionRunInitiator
       characterId?: string
       permissionCeiling?: AgentPermissionCeiling
       requirePlanApprovalFloor?: boolean
@@ -72,6 +74,7 @@ export type SquadStartSurface =
   | {
       kind: "bot"
       triggeredFrom: WorkflowTriggeredFrom
+      initiator?: ExecutionRunInitiator
       permissionCeiling: AgentPermissionCeiling
       requirePlanApprovalFloor?: boolean
       characterId?: string
@@ -188,6 +191,7 @@ function surfaceInput(
         origin: "im",
         triggeredFrom: surface.triggeredFrom,
         ...(surface.session ? { session: surface.session, bindConnectorRun: true } : {}),
+        ...(surface.initiator ? { initiator: surface.initiator } : {}),
         ...(surface.characterId ? { characterId: surface.characterId } : {}),
         ...(surface.permissionCeiling ? { permissionCeiling: surface.permissionCeiling } : {}),
         ...(surface.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
@@ -199,6 +203,7 @@ function surfaceInput(
       return {
         origin: "bot",
         triggeredFrom: surface.triggeredFrom,
+        ...(surface.initiator ? { initiator: surface.initiator } : {}),
         permissionCeiling: surface.permissionCeiling,
         ...(surface.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
         ...(surface.characterId ? { characterId: surface.characterId } : {}),

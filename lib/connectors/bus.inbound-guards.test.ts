@@ -42,6 +42,17 @@ jest.mock("./follow-up-control", () => ({
   maybeHandleRunControlFollowUp: async () => false,
   maybeHandleLarkFollowUpControl: async () => false,
 }))
+let mockControlCommandOverride: ((...args: unknown[]) => Promise<boolean>) | undefined
+jest.mock("./commands/dispatch", () => {
+  const actual = jest.requireActual("./commands/dispatch")
+  return {
+    ...actual,
+    maybeHandleControlCommand: (...args: unknown[]) =>
+      mockControlCommandOverride
+        ? mockControlCommandOverride(...args)
+        : actual.maybeHandleControlCommand(...args),
+  }
+})
 jest.mock("./inbound-ocr", () => ({
   ...jest.requireActual("./inbound-ocr"),
   runInboundOcr: async () => undefined,
@@ -802,5 +813,51 @@ describe("inbound voice transcription routing guard (PG6)", () => {
     expect((handler.mock.calls[0][0] as NormalizedInboundEvent).plainText).toContain(
       "Please deploy release v2"
     )
+  })
+})
+
+describe("offline control command transient failure recovery (ADV10)", () => {
+  afterEach(() => {
+    mockControlCommandOverride = undefined
+  })
+
+  it("marks a transiently throwing control command recovery_required, returns failed, and re-executes on backfill retry", async () => {
+    const adapterId = await seedAdapter({ defaultProvider: "openai" })
+    const cmdMock = jest
+      .fn<Promise<boolean>, unknown[]>()
+      .mockRejectedValueOnce(new Error("transient db lock"))
+      .mockResolvedValueOnce(true)
+    mockControlCommandOverride = (...args) => cmdMock(...args)
+
+    const bus = getBus()
+    const handler = jest.fn()
+    bus.routeHandler = handler
+    const cmdEvent: NormalizedInboundEvent = {
+      ...groupEvent(adapterId, "ctrl-offline-1"),
+      channel: { id: "dm-ctrl", kind: "private" },
+      conversationKey: `telegram:${adapterId}:dm-ctrl`,
+      plainText: "/goal stop",
+      segments: [{ type: "text", text: "/goal stop" }],
+      mentions: { selfMentioned: false, users: [] },
+    }
+
+    const firstOutcome = await bus.dispatchBackfilledInbound(cmdEvent)
+    expect(firstOutcome).toBe("failed")
+    expect(handler).not.toHaveBeenCalled()
+    const jobAfterFail = await getDb()
+      .connectorInboundJobs.where("conversationKey")
+      .equals(cmdEvent.conversationKey)
+      .first()
+    expect(jobAfterFail).toMatchObject({
+      status: "recovery_required",
+      recoveryReason: "control_command_failed",
+    })
+
+    // Next catch-up retry re-executes the failed control command and completes it.
+    const secondOutcome = await bus.dispatchBackfilledInbound(cmdEvent)
+    expect(secondOutcome).toBe("executed")
+    expect(cmdMock).toHaveBeenCalledTimes(2)
+    const jobAfterRetry = await getDb().connectorInboundJobs.get(jobAfterFail!.id)
+    expect(jobAfterRetry?.status).toBe("completed")
   })
 })

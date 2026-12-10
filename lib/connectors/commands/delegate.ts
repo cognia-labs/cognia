@@ -33,6 +33,8 @@ export interface DelegateCommandDeps {
   accept?: typeof import("@/lib/execution/delegation").acceptDelegation
   adopt?: typeof import("@/lib/execution/delegation").adoptIntoDelegation
   loadSession?: (conversationKey: string) => Promise<unknown>
+  /** Configured adapter run operator user IDs allowed to promote another user's run (ADV09). */
+  operatorIds?: readonly string[]
 }
 
 export interface DelegateCommandInput {
@@ -84,32 +86,48 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
   const replyMessageId = input.event.replyTo?.messageId?.trim()
 
   const bindings = await listBindings(input.event.conversationKey)
+  const runCache = new Map<string, ExecutionRun | undefined>()
+  const loadRun = async (runId: string): Promise<ExecutionRun | undefined> => {
+    if (runCache.has(runId)) return runCache.get(runId)
+    const loaded = await getRun(runId)
+    runCache.set(runId, loaded)
+    return loaded
+  }
+
+  // ADV04: Match quoted card `replyTo` against ALL bindings BEFORE deduplicating
+  // by `runId`, so a run with multiple bindings never loses an earlier card id.
+  const allBoundEntries: Array<{ binding: DelegateBindingCandidate; run: ExecutionRun }> = []
   const seenRunIds = new Set<string>()
-  const boundEntries: Array<{ binding: DelegateBindingCandidate; run: ExecutionRun }> = []
+  const uniqueBoundEntries: Array<{ binding: DelegateBindingCandidate; run: ExecutionRun }> = []
   for (const binding of bindings) {
-    if (seenRunIds.has(binding.runId)) continue
-    seenRunIds.add(binding.runId)
-    const run = await getRun(binding.runId)
-    if (run) boundEntries.push({ binding, run })
+    const run = await loadRun(binding.runId)
+    if (!run) continue
+    allBoundEntries.push({ binding, run })
+    if (!seenRunIds.has(binding.runId)) {
+      seenRunIds.add(binding.runId)
+      uniqueBoundEntries.push({ binding, run })
+    }
   }
 
   let candidate: ExecutionRun | undefined
   let alreadyDelegated = false
 
   if (explicitRunRef || replyMessageId) {
-    // D12-01: Honour explicit `run:<id>` / `[run:<id>]` or quoted card replyTo
-    // so `/delegate` binds deterministically to the referenced run.
-    const matched = explicitRunRef
-      ? boundEntries.filter(
+    // D12-01 & ADV04: Honour explicit `run:<id>` / `[run:<id>]` or quoted card
+    // replyTo deterministically. When a quoted card does not match any active
+    // binding, refuse instead of silently falling back to another live run.
+    const matchedEntries = explicitRunRef
+      ? uniqueBoundEntries.filter(
           ({ run }) => run.id === explicitRunRef || run.id.endsWith(`:${explicitRunRef}`)
         )
-      : boundEntries.filter(
+      : allBoundEntries.filter(
           ({ binding }) =>
             binding.platformMessageId === replyMessageId ||
             binding.sourceMessageId === replyMessageId
         )
-    if (matched.length === 1) {
-      const target = matched[0].run
+    const matchedRuns = Array.from(new Map(matchedEntries.map(({ run }) => [run.id, run])).values())
+    if (matchedRuns.length === 1) {
+      const target = matchedRuns[0]
       if (!PROMOTABLE.has(target.status)) {
         await input.reply(
           "所引用的任务已结束，无法转为委派 / The referenced run is no longer active and cannot be delegated",
@@ -121,11 +139,25 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
         alreadyDelegated = true
       } else if (PROMOTABLE_KINDS.has(target.kind)) {
         candidate = target
+      } else {
+        await input.reply(
+          "所引用的任务类型不支持转为委派 / The referenced run kind cannot be promoted to a delegation",
+          "unknown",
+          { reason: "unsupported_kind" }
+        )
+        return
       }
     } else if (explicitRunRef) {
       await input.reply(
         `未在此会话找到可委派的运行 ${explicitRunRef} / No active promotable run matching ${explicitRunRef} in this chat`,
         "unknown"
+      )
+      return
+    } else {
+      await input.reply(
+        "未找到所引用消息对应的进行中任务，请回复对应任务卡片或使用 /delegate run:<id> / No active run matched the quoted message — reply to the task card or specify /delegate run:<id>",
+        "unknown",
+        { reason: "quoted_run_not_found" }
       )
       return
     }
@@ -134,7 +166,7 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
   if (!candidate && !alreadyDelegated) {
     const promotableCandidates: ExecutionRun[] = []
     let hasExistingDelegation = false
-    for (const { run } of boundEntries) {
+    for (const { run } of uniqueBoundEntries) {
       if (!PROMOTABLE.has(run.status)) continue
       if (run.kind === "delegation") {
         hasExistingDelegation = true
@@ -179,6 +211,43 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
     return
   }
 
+  const senderInitiator = {
+    platformIdentityId: input.event.sender.id,
+    remoteUserId: input.event.sender.remoteUserId,
+    displayName: input.event.sender.displayName,
+  }
+
+  // ADV09: When the promoted run already records an initiator, only that
+  // initiator or a configured operator may promote it — preventing another
+  // chat member from taking ownership of someone else's live run.
+  if (candidate.initiator) {
+    const senderActorId = senderInitiator.remoteUserId ?? senderInitiator.platformIdentityId
+    const ownerActorId = candidate.initiator.remoteUserId ?? candidate.initiator.platformIdentityId
+    const operatorIds = deps.operatorIds ?? []
+    const isOwner = Boolean(
+      (senderInitiator.remoteUserId &&
+        candidate.initiator.remoteUserId &&
+        senderInitiator.remoteUserId === candidate.initiator.remoteUserId) ||
+      (senderInitiator.platformIdentityId &&
+        candidate.initiator.platformIdentityId &&
+        senderInitiator.platformIdentityId === candidate.initiator.platformIdentityId) ||
+      (senderActorId && ownerActorId && senderActorId === ownerActorId)
+    )
+    const isOperator = Boolean(
+      (senderInitiator.remoteUserId && operatorIds.includes(senderInitiator.remoteUserId)) ||
+      (senderInitiator.platformIdentityId &&
+        operatorIds.includes(senderInitiator.platformIdentityId))
+    )
+    if (!isOwner && !isOperator) {
+      await input.reply(
+        "只有该任务的发起人或管理员可以将其转为委派 / Only the run's initiator or an operator can delegate this task",
+        "denied",
+        { reason: "forbidden" }
+      )
+      return
+    }
+  }
+
   const [
     { acceptDelegation, adoptIntoDelegation, promoteRunToDelegation },
     { findSessionByConversationKey },
@@ -191,11 +260,9 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
     Parameters<typeof acceptDelegation>[0]["session"] | undefined
 
   const title = titleOverride || candidate.title
-  const initiator = {
-    platformIdentityId: input.event.sender.id,
-    remoteUserId: input.event.sender.remoteUserId,
-    displayName: input.event.sender.displayName,
-  }
+  // Preserve the candidate run's existing initiator when present so an operator
+  // promoting another user's run never strips the original initiator's control.
+  const initiator = candidate.initiator ?? senderInitiator
   if (deps.accept || deps.adopt) {
     const accept = deps.accept ?? acceptDelegation
     const adopt = deps.adopt ?? adoptIntoDelegation

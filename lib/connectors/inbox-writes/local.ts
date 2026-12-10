@@ -34,15 +34,20 @@ import {
   getDraft,
   isDraftExpired,
   rejectDraft,
+  updateDraftPostApprovalState,
 } from "@/lib/db/connector-drafts"
-import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
+import type {
+  ConnectorDraftPostApprovalAction,
+  ConnectorDraftRow,
+  OutboundJobRow,
+} from "@/lib/db/connector-types"
 import { deleteOutboundJob } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import type { ConversationReference } from "@/types/connectors/event"
 import { parseConversationKey } from "@/types/connectors/event"
 import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import { segmentsToPlainText, type MessageSegment } from "@/types/connectors/segment"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { readChatTemplateRun, type ChatTemplateRun } from "@/lib/chat/template/run"
@@ -293,6 +298,13 @@ export interface ApproveDraftResult {
   deliveryStatus?: OutboundJobRow["status"]
   /** `true` when the draft was already approved (idempotent replay). */
   alreadyApproved: boolean
+  /** Post-approval dispatch status when the draft carried a deferred `dispatch_task` action (O2). */
+  postApprovalStatus?: "completed" | "failed"
+  postApprovalReason?: string
+  postApprovalError?: string
+  teamRunId?: string
+  blockers?: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[]
+  createdConversationKey?: string
 }
 
 export {
@@ -406,25 +418,298 @@ export async function approveDraftLocally(
   }
 }
 
+interface PostApprovalExecutionOutcome {
+  postApprovalStatus: "completed" | "failed"
+  postApprovalReason?: string
+  postApprovalError?: string
+  teamRunId?: string
+  blockers?: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[]
+  createdConversationKey?: string
+}
+
+function deriveEditedBriefGoal(
+  action: ConnectorDraftPostApprovalAction,
+  editedSegments: readonly MessageSegment[] | undefined
+): string | undefined {
+  if (!editedSegments) return action.teamRun?.goal
+  const editedText = segmentsToPlainText([...editedSegments]).trim()
+  if (!editedText) return action.teamRun?.goal
+  const prefix = action.briefTitle ? `【${action.briefTitle}】` : undefined
+  if (prefix && editedText.startsWith(prefix)) {
+    const stripped = editedText.slice(prefix.length).trim()
+    if (stripped) return stripped
+  }
+  return editedText
+}
+
+/**
+ * Materialize a deferred `pendingChat` right before enqueuing an approved
+ * `im.dispatch_task` draft so group creation and member invites never happen
+ * before human approval (ADV08). Persists the created chat onto the draft row
+ * immediately so retries reuse the same chat idempotently.
+ */
+async function materializePendingDispatchChat(
+  draft: ConnectorDraftRow
+): Promise<ConnectorDraftRow> {
+  const action = draft.postApprovalAction
+  if (action?.kind !== "dispatch_task" || !action.pendingChat || action.createdChat) {
+    return draft
+  }
+  const pending = action.pendingChat
+  const { getBus } = await import("@/lib/connectors/bus")
+  const adapter = getBus().getAdapter(pending.adapterId)
+  if (!adapter?.createChat) {
+    throw new Error(`Adapter ${pending.adapterId} does not support chat creation`)
+  }
+  const result = await adapter.createChat({
+    name: pending.title,
+    memberIds: pending.memberIds,
+    idempotencyKey: pending.chatIdempotencyKey,
+  })
+  const { bootstrapConversation } = await import("@/lib/connectors/conversation-bootstrap")
+  const bootstrap = await bootstrapConversation({
+    platform: pending.platform,
+    adapterId: pending.adapterId,
+    remoteChatId: result.chatId,
+    name: pending.title,
+    source: "im.dispatch_task",
+  })
+  const conversationRef: ConversationReference = {
+    platform: pending.platform,
+    adapterId: pending.adapterId,
+    channelId: result.chatId,
+  }
+  const updated = await updateDraftPostApprovalState(draft.id, (current) => {
+    const currentAction = current.postApprovalAction
+    if (currentAction?.kind !== "dispatch_task") return undefined
+    return {
+      conversationKey: bootstrap.conversationKey,
+      sessionId: bootstrap.sessionId,
+      ...(current.outboundPreview
+        ? {
+            outboundPreview: {
+              ...current.outboundPreview,
+              conversationRef,
+            },
+          }
+        : {}),
+      postApprovalAction: {
+        ...currentAction,
+        conversationKey: bootstrap.conversationKey,
+        sessionId: bootstrap.sessionId,
+        createdChat: {
+          conversationKey: bootstrap.conversationKey,
+          sessionId: bootstrap.sessionId,
+          chatId: result.chatId,
+          conversationRef,
+          ...(result.invalidMemberIds?.length ? { invalidMemberIds: result.invalidMemberIds } : {}),
+        },
+      },
+    }
+  })
+  return updated ?? draft
+}
+
+/**
+ * Execute (or idempotently replay) the deferred responder override + Squad
+ * admission attached to an approved `im.dispatch_task` draft (O2, ADV08).
+ */
+async function executeDispatchPostApprovalAction(
+  draft: ConnectorDraftRow,
+  editedSegments?: readonly MessageSegment[]
+): Promise<PostApprovalExecutionOutcome | undefined> {
+  const action = draft.postApprovalAction
+  if (action?.kind !== "dispatch_task") return undefined
+  if (action.status === "completed") {
+    return {
+      postApprovalStatus: "completed",
+      ...(action.launchedRunId ? { teamRunId: action.launchedRunId } : {}),
+      ...(action.createdChat?.conversationKey
+        ? { createdConversationKey: action.createdChat.conversationKey }
+        : {}),
+    }
+  }
+
+  const effectiveGoal = deriveEditedBriefGoal(action, editedSegments)
+  const stableRunId = action.teamRun?.runId?.trim() || `dispatch-draft:${draft.id}`
+
+  // Persist edited goal + stable runId before launching so a retry after crash
+  // or transient failure launches with the exact edited brief and idempotency key.
+  if (
+    action.teamRun &&
+    (effectiveGoal !== action.teamRun.goal || stableRunId !== action.teamRun.runId)
+  ) {
+    await updateDraftPostApprovalState(draft.id, (current) => {
+      if (
+        current.postApprovalAction?.kind !== "dispatch_task" ||
+        !current.postApprovalAction.teamRun
+      ) {
+        return undefined
+      }
+      return {
+        postApprovalAction: {
+          ...current.postApprovalAction,
+          teamRun: {
+            ...current.postApprovalAction.teamRun,
+            ...(effectiveGoal ? { goal: effectiveGoal } : {}),
+            runId: stableRunId,
+          },
+        },
+      }
+    }).catch(() => undefined)
+  }
+
+  try {
+    const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
+      await import("@/lib/db/conversation-overrides")
+    await upsertByConversationKey({
+      conversationKey: action.conversationKey,
+      sessionId: action.sessionId,
+      ...action.overridePatch,
+      ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
+    })
+
+    let launchedRunId: string | undefined
+    if (action.teamRun) {
+      const [{ startTeamRunFromIM }, { getDb }] = await Promise.all([
+        import("@/lib/connectors/team-dispatch"),
+        import("@/lib/db/schema"),
+      ])
+      const session = await getDb()
+        .sessions.get(action.sessionId)
+        .catch(() => undefined)
+      const res = await startTeamRunFromIM({
+        teamId: action.teamRun.teamId,
+        goal: effectiveGoal ?? action.teamRun.goal,
+        runId: stableRunId,
+        adapterId: action.adapterId,
+        conversationKey: action.conversationKey,
+        sessionId: action.sessionId,
+        ...(session ? { session } : {}),
+        ...(action.teamRun.initiatorUserId
+          ? { initiatorUserId: action.teamRun.initiatorUserId }
+          : {}),
+      })
+      const sameRunAlreadyOpen = res.reason === "already_running" && res.runId === stableRunId
+      if (!res.started && !sameRunAlreadyOpen) {
+        const reason = res.reason ?? "dispatch_error"
+        await updateDraftPostApprovalState(draft.id, (current) => {
+          if (current.postApprovalAction?.kind !== "dispatch_task") return undefined
+          return {
+            postApprovalAction: {
+              ...current.postApprovalAction,
+              status: "failed",
+              lastReason: reason,
+              lastError: undefined,
+            },
+          }
+        }).catch(() => undefined)
+        const { appendAudit } = await import("@/lib/connectors/audit")
+        await appendAudit({
+          adapterId: action.adapterId,
+          kind: "adapter.error",
+          at: Date.now(),
+          conversationKey: action.conversationKey,
+          reason: "draft_post_approval_action_failed",
+          message: `Squad launch refused: ${reason}`,
+          fields: { draftId: draft.id, actionKind: action.kind, launchReason: reason },
+        }).catch(() => undefined)
+        return {
+          postApprovalStatus: "failed",
+          postApprovalReason: reason,
+          ...(res.blockers?.length ? { blockers: res.blockers } : {}),
+          ...(action.createdChat?.conversationKey
+            ? { createdConversationKey: action.createdChat.conversationKey }
+            : {}),
+        }
+      }
+      launchedRunId = res.runId ?? stableRunId
+    }
+
+    const completedAt = Date.now()
+    await updateDraftPostApprovalState(draft.id, (current) => {
+      if (current.postApprovalAction?.kind !== "dispatch_task") return undefined
+      return {
+        postApprovalAction: {
+          ...current.postApprovalAction,
+          status: "completed",
+          ...(launchedRunId ? { launchedRunId } : {}),
+          lastReason: undefined,
+          lastError: undefined,
+          completedAt,
+        },
+      }
+    }).catch(() => undefined)
+
+    return {
+      postApprovalStatus: "completed",
+      ...(launchedRunId ? { teamRunId: launchedRunId } : {}),
+      ...(action.createdChat?.conversationKey
+        ? { createdConversationKey: action.createdChat.conversationKey }
+        : {}),
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    await updateDraftPostApprovalState(draft.id, (current) => {
+      if (current.postApprovalAction?.kind !== "dispatch_task") return undefined
+      return {
+        postApprovalAction: {
+          ...current.postApprovalAction,
+          status: "failed",
+          lastReason: "dispatch_error",
+          lastError: message,
+        },
+      }
+    }).catch(() => undefined)
+    const { appendAudit } = await import("@/lib/connectors/audit")
+    await appendAudit({
+      adapterId: action.adapterId,
+      kind: "adapter.error",
+      at: Date.now(),
+      conversationKey: action.conversationKey,
+      reason: "draft_post_approval_action_failed",
+      message,
+      fields: { draftId: draft.id, actionKind: action.kind },
+    }).catch(() => undefined)
+    return {
+      postApprovalStatus: "failed",
+      postApprovalReason: "dispatch_error",
+      postApprovalError: message,
+      ...(action.createdChat?.conversationKey
+        ? { createdConversationKey: action.createdChat.conversationKey }
+        : {}),
+    }
+  }
+}
+
 async function persistDraftApprovalLocally(
   draftId: string,
   options: ApproveDraftLocallyOptions,
   localAuthorization?: LocalPersonRun
 ): Promise<ApproveDraftResult> {
   const now = Date.now()
-  const draft = await getDraft(draftId)
+  let draft = await getDraft(draftId)
   if (!draft) throw new DraftNotFoundError(draftId)
-  const resolved = await resolveApprovalRequest(draft, options)
-  const previewKey = resolved?.request.metadata.idempotencyKey
-  const existingApprovedJob = await findApprovedDraftJob(draft, previewKey)
 
   if (draft.status === "approved") {
+    const resolvedApproved = await resolveApprovalRequest(draft, options)
+    const previewKey = resolvedApproved?.request.metadata.idempotencyKey
+    const existingApprovedJob = await findApprovedDraftJob(draft, previewKey)
     if (!existingApprovedJob) throw new DraftDeliveryTargetMissingError(draftId)
+    // O2: If the brief was already approved & enqueued, but the deferred
+    // `dispatch_task` Squad launch failed, refused, or was interrupted by a
+    // crash before completing, replay ONLY the missing post-approval admission
+    // idempotently without resending the brief.
+    const postApproval =
+      draft.postApprovalAction?.kind === "dispatch_task"
+        ? await executeDispatchPostApprovalAction(draft, options.segments)
+        : undefined
     return {
       draftId,
       jobId: existingApprovedJob.id,
       deliveryStatus: existingApprovedJob.status,
       alreadyApproved: true,
+      ...(postApproval ?? {}),
     }
   }
 
@@ -437,27 +722,42 @@ async function persistDraftApprovalLocally(
     throw new DraftApprovalConflictError(draftId, draft.status)
   }
 
+  // ADV08: Materialize deferred group chat creation ONLY after the draft is
+  // verified pending & unexpired and a human explicitly clicked Approve.
+  draft = await materializePendingDispatchChat(draft)
+  const resolved = await resolveApprovalRequest(draft, options)
+  const previewKey = resolved?.request.metadata.idempotencyKey
+  const existingApprovedJob = await findApprovedDraftJob(draft, previewKey)
+
   if (existingApprovedJob) {
     const transitioned = await approveDraft(draftId, { approvedJobId: existingApprovedJob.id })
     if (!transitioned) {
       const latest = await getDraft(draftId)
       if (latest?.status === "approved") {
         const winnerJob = (await findApprovedDraftJob(latest, previewKey)) ?? existingApprovedJob
+        const postApproval = await executeDispatchPostApprovalAction(latest, options.segments)
         return {
           draftId,
           jobId: winnerJob.id,
           deliveryStatus: winnerJob.status,
           alreadyApproved: true,
+          ...(postApproval ?? {}),
         }
       }
       if (latest?.status === "expired") throw new DraftExpiredError(draftId)
       throw new DraftApprovalConflictError(draftId, latest?.status ?? "rejected")
     }
+    const latestAfterTransition = (await getDraft(draftId)) ?? draft
+    const postApproval = await executeDispatchPostApprovalAction(
+      latestAfterTransition,
+      options.segments
+    )
     return {
       draftId,
       jobId: existingApprovedJob.id,
       deliveryStatus: existingApprovedJob.status,
       alreadyApproved: false,
+      ...(postApproval ?? {}),
     }
   }
 
@@ -557,54 +857,23 @@ async function persistDraftApprovalLocally(
     throw new DraftApprovalConflictError(draftId, afterEnqueue.status)
   }
 
-  // D12-03: Execute deferred post-approval action (e.g. `im.dispatch_task`
-  // responder bind + team run launch) ONLY once a human approves the draft.
-  if (draft.postApprovalAction?.kind === "dispatch_task") {
-    const action = draft.postApprovalAction
-    try {
-      const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
-        await import("@/lib/db/conversation-overrides")
-      await upsertByConversationKey({
-        conversationKey: action.conversationKey,
-        sessionId: action.sessionId,
-        ...action.overridePatch,
-        ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
-      })
-      if (action.teamRun) {
-        const [{ startTeamRunFromIM }, { getDb }] = await Promise.all([
-          import("@/lib/connectors/team-dispatch"),
-          import("@/lib/db/schema"),
-        ])
-        const session = await getDb()
-          .sessions.get(action.sessionId)
-          .catch(() => undefined)
-        await startTeamRunFromIM({
-          teamId: action.teamRun.teamId,
-          goal: action.teamRun.goal,
-          adapterId: action.adapterId,
-          conversationKey: action.conversationKey,
-          sessionId: action.sessionId,
-          ...(session ? { session } : {}),
-          ...(action.teamRun.initiatorUserId
-            ? { initiatorUserId: action.teamRun.initiatorUserId }
-            : {}),
-        })
-      }
-    } catch (err) {
-      const { appendAudit } = await import("@/lib/connectors/audit")
-      await appendAudit({
-        adapterId: action.adapterId,
-        kind: "adapter.error",
-        at: Date.now(),
-        conversationKey: action.conversationKey,
-        reason: "draft_post_approval_action_failed",
-        message: err instanceof Error ? err.message : String(err),
-        fields: { draftId, actionKind: action.kind },
-      }).catch(() => undefined)
-    }
-  }
+  // D12-03, O2, ADV08: Execute deferred post-approval action (e.g.
+  // `im.dispatch_task` responder bind + Squad launch) ONLY once a human
+  // approves the draft, using any edited brief text and a stable Squad runId,
+  // and persist its status so a failed/refused launch is retryable.
+  const latestApprovedDraft = (await getDraft(draftId)) ?? draft
+  const postApproval = await executeDispatchPostApprovalAction(
+    latestApprovedDraft,
+    options.segments
+  )
 
-  return { draftId, jobId: job.id, deliveryStatus: job.status, alreadyApproved: false }
+  return {
+    draftId,
+    jobId: job.id,
+    deliveryStatus: job.status,
+    alreadyApproved: false,
+    ...(postApproval ?? {}),
+  }
 }
 
 /**

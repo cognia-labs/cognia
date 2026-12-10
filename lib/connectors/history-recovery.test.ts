@@ -272,4 +272,32 @@ describe("active conversation history recovery", () => {
       afterTimestamp: 92_000,
     })
   })
+
+  it("ADV10: still fetches and executes post-expiry safety commands when recoveryCursor already reached expiresAt", async () => {
+    await getDb().connectorConversationStates.update(TARGET.address.conversationKey, {
+      expiresAt: 100_000,
+      recoveryCursor: { afterTimestamp: 100_000 },
+      historyCursor: { afterTimestamp: 100_000 },
+    })
+    const fetchHistoryPage = jest.fn(async () => ({
+      events: [
+        event("post-expiry-normal", 101_000),
+        { ...event("post-expiry-stop", 102_000), plainText: "/goal stop" },
+      ],
+    }))
+    const dispatched: string[] = []
+    const result = await recoverActiveConversationHistory(
+      {
+        listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+        dispatchBackfilledInbound: async (value) => {
+          dispatched.push(value.messageId)
+          return "executed"
+        },
+      },
+      { now: 120_000, catchupMs: 30_000, executionLimit: 10 }
+    )
+    expect(fetchHistoryPage).toHaveBeenCalledTimes(1)
+    expect(dispatched).toEqual(["post-expiry-stop"])
+    expect(result).toEqual({ conversations: 1, executed: 1, historyOnly: 1 })
+  })
 })

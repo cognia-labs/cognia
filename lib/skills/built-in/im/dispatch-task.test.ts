@@ -225,17 +225,20 @@ describe("im.dispatch_task execute — create-new path", () => {
     expect(out).toMatchObject({ brief: "queued", jobId: "job1", run: "started" })
   })
 
-  it("holds the responder bind and team run with a brief the outbound policy held as a draft (D12-03)", async () => {
+  it("holds chat creation, responder bind, and team run until human draft approval (D12-03, ADV08)", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
     mockOutboundSettings = { agentPermissions: { outboundAuthorization: "enforce" } }
     const out = await skill().execute(
       { title: "T", brief: "B", respondWithTeamId: "team_1", memberIds: ["ou_a"] },
       { sessionId: "s" }
     )
+    expect(mCreateChat).not.toHaveBeenCalled()
+    expect(mBootstrap).not.toHaveBeenCalled()
     expect(mEnqueue).not.toHaveBeenCalled()
     expect(mUpsert).not.toHaveBeenCalled()
     expect(mStartRun).not.toHaveBeenCalled()
     expect(out).toMatchObject({
+      created: false,
       brief: "drafted",
       draftId: "cdr_1",
       run: "drafted",
@@ -430,6 +433,8 @@ describe("im.dispatch_task execute — startRun / PII gates", () => {
     expect(mEnqueue.mock.calls[0][0].request.metadata.idempotencyKey).toBe(
       mEnqueue.mock.calls[1][0].request.metadata.idempotencyKey
     )
+    expect(mStartRun.mock.calls[0][0].runId).toEqual(expect.stringMatching(/^dispatch-team:/))
+    expect(mStartRun.mock.calls[0][0].runId).toBe(mStartRun.mock.calls[1][0].runId)
     expect(second).toMatchObject({ run: "not_ready", blockers })
   })
 })

@@ -188,4 +188,16 @@ describe("connector-drafts", () => {
       expect(draft.projectId).toBe("proj-A")
     })
   })
+
+  it("deduplicates repeated draft creation sharing an outboundPreview idempotencyKey (ADV08)", async () => {
+    const preview = {
+      conversationRef: { platform: "lark" as const, adapterId: "a1", channelId: "oc_1" },
+      segments: [{ type: "text" as const, text: "Brief" }],
+      metadata: { idempotencyKey: "dispatch-brief:stable-key" },
+    }
+    const first = await createDraft({ ...baseInput(), outboundPreview: preview })
+    const second = await createDraft({ ...baseInput(), outboundPreview: preview })
+    expect(second.id).toBe(first.id)
+    expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
 })

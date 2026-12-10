@@ -31,7 +31,11 @@ import { getDb } from "@/lib/db/schema"
 import { dexieTeamRunStore } from "@/lib/db/agent-team-runtime"
 import { agentTeamExecutionRunId, teamIdForExecutionRun } from "@/lib/execution/agent-team-bridge"
 import type { AgentTeamRunRecord, AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
-import { isTerminalRunStatus, type ExecutionRun } from "@/types/execution/run"
+import {
+  isTerminalRunStatus,
+  type ExecutionRun,
+  type ExecutionRunInitiator,
+} from "@/types/execution/run"
 
 export interface SquadRunSeed {
   localAuthorization?: LocalPersonRun
@@ -41,6 +45,8 @@ export interface SquadRunSeed {
   projectId?: string
   /** The conversation that asked for the run, when there is one. */
   sessionId?: string
+  /** Person who triggered this Squad run (persisted on ExecutionRun for run control, ADV09). */
+  initiator?: ExecutionRunInitiator
   /** Trigger origin. Recorded on the opening event so a surface can say who started it. */
   origin: string
   priority?: number
@@ -219,6 +225,26 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
           ? await db.executionRuns.get(seed.authorityParentRunId)
           : undefined
         const parentRunId = seed.parentRunId ?? seed.launchedByRunId ?? coordinator?.id
+        const triggeredFrom = seed.executionConstraints?.triggeredFrom
+        const baseRequesters = requestersFromRunOrigin(triggeredFrom)
+        const initiatorRequesters =
+          !baseRequesters?.length &&
+          triggeredFrom?.source === "im" &&
+          seed.initiator?.remoteUserId &&
+          triggeredFrom.conversationKey &&
+          triggeredFrom.adapterId
+            ? [
+                {
+                  kind: "platform" as const,
+                  platform: triggeredFrom.conversationKey.split(":")[0] ?? "im",
+                  adapterId: triggeredFrom.adapterId,
+                  remoteUserId: seed.initiator.remoteUserId,
+                  ...(seed.initiator.principalId
+                    ? { principalId: seed.initiator.principalId }
+                    : {}),
+                },
+              ]
+            : baseRequesters
         executionRun = {
           id: executionRunId,
           ...recordedRunMetadata(
@@ -226,16 +252,14 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
               ? "child"
               : seed.localAuthorization === LOCAL_PERSON_RUN
                 ? "local"
-                : runTriggerFromOrigin(
-                    seed.executionConstraints?.triggeredFrom ?? { source: seed.origin }
-                  ),
+                : runTriggerFromOrigin(triggeredFrom ?? { source: seed.origin }),
             {
               runId: executionRunId,
               ...(seed.localAuthorization === LOCAL_PERSON_RUN
                 ? { authorizingPrincipal: { kind: "local-person" as const } }
                 : {}),
               parent: parentRunId ? await db.executionRuns.get(parentRunId) : undefined,
-              requesters: requestersFromRunOrigin(seed.executionConstraints?.triggeredFrom),
+              requesters: initiatorRequesters,
             }
           ),
           kind: "team",
@@ -243,6 +267,7 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
           ...(parentRunId ? { parentRunId } : {}),
           ...(seed.projectId ? { projectId: seed.projectId } : {}),
           ...(seed.sessionId ? { sessionId: seed.sessionId } : {}),
+          ...(seed.initiator ? { initiator: seed.initiator } : {}),
           title: seed.objective,
           status: "queued",
           currentRevision: 0,

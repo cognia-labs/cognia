@@ -44,11 +44,17 @@ export interface StartTeamRunFromIMInput {
    */
   session?: ChatSession
   /**
-   * remoteUserId of the person whose message started this run. Scopes the plan
-   * card's buttons to them (or a configured operator), the same rule the tool
-   * approval card uses.
+   * remoteUserId of the person whose message started this run. Scopes both the
+   * plan approval card AND the persisted ExecutionRun initiator so the
+   * initiator can operate task controls without needing operator status (ADV09).
    */
   initiatorUserId?: string
+  /**
+   * Stable caller-supplied Squad run id (idempotency key). When provided,
+   * re-entering after launch or settlement dedupes cleanly instead of starting
+   * a second Squad run (ADV08, O2).
+   */
+  runId?: string
   /**
    * Plan approval owed by the conversation's AUTONOMY level, independent of
    * risk. ORed into the team's own flag and the risk-derived gate inside the
@@ -120,8 +126,9 @@ export async function startTeamRunFromIM(
   }
 
   // Minted here rather than inside the primitive because the approval delegate
-  // below closes over it.
-  const runId = mintSquadRunId()
+  // below closes over it. Callers with a durable dispatch intent supply a
+  // deterministic `runId` so retries never launch a second Squad run (ADV08/O2).
+  const runId = input.runId?.trim() || mintSquadRunId()
 
   // Give the lifecycle a way to ASK. `origin: "im"` alone put this run under
   // the headless policy, whose plan gate fails fast on the premise that there
@@ -152,6 +159,7 @@ export async function startTeamRunFromIM(
 
   // An IM surface binds the run to its conversation: the presentation runner
   // keys off a connector binding, chat does not.
+  const initiator = input.initiatorUserId ? { remoteUserId: input.initiatorUserId } : undefined
   const result = await startSquadRun(
     buildSquadStartInput({
       squadId: teamId,
@@ -161,6 +169,7 @@ export async function startTeamRunFromIM(
         kind: "im",
         triggeredFrom,
         ...(session ? { session } : {}),
+        ...(initiator ? { initiator } : {}),
         ...(input.characterId ? { characterId: input.characterId } : {}),
         ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
         ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),

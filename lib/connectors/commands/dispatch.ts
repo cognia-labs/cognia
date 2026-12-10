@@ -1264,7 +1264,18 @@ export async function maybeHandleControlCommand(
 
     case "delegate": {
       const handleDelegate = deps.handleDelegate ?? handleDelegateCommand
-      await handleDelegate({ event, arg, reply: replyFixed })
+      await handleDelegate({
+        event,
+        arg,
+        reply: replyFixed,
+        deps: {
+          operatorIds: Array.isArray(adapterRow.settings.runOperatorUserIds)
+            ? adapterRow.settings.runOperatorUserIds.filter(
+                (value): value is string => typeof value === "string"
+              )
+            : [],
+        },
+      })
       return true
     }
 

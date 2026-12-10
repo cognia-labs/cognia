@@ -758,4 +758,28 @@ describe("squadIdForTeamRun", () => {
       squadIdForTeamRun({ id: "execution:team:nobody", sourceId: "nobody" })
     ).resolves.toBeUndefined()
   })
+
+  it("persists IM initiator on ExecutionRun so the initiator is authorized for run controls without operatorIds (ADV09)", async () => {
+    const { executionRun } = await createSquadRunRecords({
+      ...seed,
+      runId: "im-initiator-run",
+      origin: "im",
+      initiator: { remoteUserId: "ou-im-starter" },
+      executionConstraints: {
+        version: 1,
+        origin: "im",
+        triggeredFrom: {
+          source: "im",
+          adapterId: "lk-1",
+          conversationKey: "lark:lk-1:oc-1",
+        },
+        requirePlanApprovalFloor: false,
+        permissionCeiling: {},
+        teamConfig: {},
+      },
+    })
+    expect(executionRun.initiator).toEqual({ remoteUserId: "ou-im-starter" })
+    const stored = await getDb().executionRuns.get(executionRun.id)
+    expect(stored?.initiator).toEqual({ remoteUserId: "ou-im-starter" })
+  })
 })

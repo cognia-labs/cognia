@@ -117,19 +117,13 @@ export async function recoverActiveConversationHistory(
     if (!adapter?.fetchHistoryPage) continue
     // A06: Prefer the independent `recoveryCursor` (never overwritten by live
     // messages) and fall back to legacy `historyCursor` when absent.
+    // ADV10: Never skip an eligible conversation solely because `expiresAt`
+    // has already been crossed by the cursor — human safety/stop commands
+    // (`/goal stop`, `/mode silent`, `/handoff`, `stop`, ...) must still be
+    // fetched and executed while ordinary post-expiry messages stay
+    // `history_only` inside the loop below.
     const persistedCursor = state.recoveryCursor ?? state.historyCursor
     const initialAfter = persistedCursor?.afterTimestamp ?? cutoff
-    // W04: Only skip an expired topic if the persisted cursor already reached
-    // or passed `expiresAt`. If it expired DURING the outage, still backfill
-    // pre-expiry messages and any human safety/stop commands.
-    if (
-      state.expiresAt !== undefined &&
-      state.expiresAt <= now &&
-      persistedCursor?.afterTimestamp !== undefined &&
-      persistedCursor.afterTimestamp >= state.expiresAt
-    ) {
-      continue
-    }
     conversations++
     try {
       const cursor = {

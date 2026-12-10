@@ -125,6 +125,7 @@ import {
   markConnectorInboundJobHistoryOnly,
   markConnectorInboundJobRecoveryRequired,
   recoverStaleConnectorInboundJobs,
+  retryConnectorInboundJobFromStart,
   stampConnectorInboundJobPrincipal,
   updateConnectorInboundJobPayload,
   recordConnectorInboundRecall,
@@ -897,7 +898,7 @@ export class ConnectorBus {
     event: NormalizedInboundEvent,
     recoveredJob?: ConnectorInboundJobRow,
     context: { admissionNow?: number } = {}
-  ): Promise<"executed" | "deduped" | "skipped"> {
+  ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     const now = Date.now()
 
     // An automated room turn is this host's own (`enqueueAutomatedRoomTurn`):
@@ -986,13 +987,41 @@ export class ConnectorBus {
       // platform ACK budgets (F01).
       notifyAccepted()
       if (!ensured.inserted) {
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "inbound.deduped",
-          at: now,
-          conversationKey: event.conversationKey,
-        })
-        return "deduped"
+        // ADV10: A backfilled control command that previously failed transiently
+        // (`recovery_required` with `control_command_failed` /
+        // `lark_follow_up_control_failed`) must be re-executed on the next
+        // recovery pass instead of being swallowed as `deduped`.
+        const retryableControlFailure =
+          event.channelData?.backfilled === true &&
+          ensured.job.status === "recovery_required" &&
+          (ensured.job.recoveryReason === "control_command_failed" ||
+            ensured.job.recoveryReason === "lark_follow_up_control_failed")
+        if (retryableControlFailure) {
+          const requeued = await retryConnectorInboundJobFromStart(ensured.job.id, {
+            confirmed: true,
+            now,
+          })
+          if (requeued) {
+            inboundJob = {
+              ...ensured.job,
+              status: "queued",
+              dispatchMode: "queue",
+              recoveryReason: "operator_retry_from_start",
+              lastError: undefined,
+              updatedAt: now,
+            }
+          } else {
+            return "failed"
+          }
+        } else {
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "inbound.deduped",
+            at: now,
+            conversationKey: event.conversationKey,
+          })
+          return "deduped"
+        }
       }
       // Canonical history outlives terminal occurrence retention. A provider
       // replay after pruning must not execute commands, turns or fan-out again.
@@ -1069,7 +1098,7 @@ export class ConnectorBus {
       acceptHooks?: { onAccepted?: () => void; afterAccepted?: () => Promise<void> }
       context: { admissionNow?: number }
     }
-  ): Promise<"executed" | "deduped" | "skipped"> {
+  ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     const { now, recoveredJob, acceptHooks, context } = params
     if (
       inboundJob.recalledAt !== undefined ||
@@ -1878,16 +1907,23 @@ export class ConnectorBus {
             resolved
           )
         } catch (controlErr) {
+          const errorMessage = controlErr instanceof Error ? controlErr.message : String(controlErr)
           await appendAudit({
             adapterId: event.adapterId,
             kind: "adapter.error",
             at: Date.now(),
             conversationKey: event.conversationKey,
             reason: "control_command_failed",
-            message: controlErr instanceof Error ? controlErr.message : String(controlErr),
+            message: errorMessage,
           })
-          await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return "executed"
+          // ADV10: Do not mark a transiently failing control command completed
+          // or return `"executed"` — keep it recoverable and freeze catch-up
+          // cursors so offline control commands are retried rather than lost.
+          await markConnectorInboundJobRecoveryRequired(inboundJob.id, "control_command_failed", {
+            error: errorMessage,
+            now: Date.now(),
+          })
+          return "failed"
         }
         if (handledControlCommand) {
           await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
@@ -1899,17 +1935,22 @@ export class ConnectorBus {
         }
       } catch (err) {
         const followUpFailure = err instanceof LarkFollowUpControlDispatchError
+        const errorMessage = err instanceof Error ? err.message : String(err)
         await appendAudit({
           adapterId: event.adapterId,
           kind: "adapter.error",
           at: Date.now(),
           conversationKey: event.conversationKey,
           reason: followUpFailure ? "lark_follow_up_control_failed" : "help_dispatch_failed",
-          message: err instanceof Error ? err.message : String(err),
+          message: errorMessage,
         })
         if (followUpFailure) {
-          await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
-          return "executed"
+          await markConnectorInboundJobRecoveryRequired(
+            inboundJob.id,
+            "lark_follow_up_control_failed",
+            { error: errorMessage, now: Date.now() }
+          )
+          return "failed"
         }
       }
       await maybeSendWelcome(event, adapterRow).catch(() => undefined)

@@ -17,6 +17,21 @@ jest.mock("@/lib/connectors/delivery-gateway", () => ({
 // The host publishes a coalesced invalidate after each write; assert the call,
 // not the Tauri emit behind it.
 jest.mock("@/lib/sync/host-invalidate", () => ({ publishSyncInvalidate: jest.fn() }))
+const mockStartTeamRunFromIM = jest.fn()
+jest.mock("@/lib/connectors/team-dispatch", () => ({
+  ...jest.requireActual("@/lib/connectors/team-dispatch"),
+  startTeamRunFromIM: (...args: unknown[]) => mockStartTeamRunFromIM(...args),
+}))
+const mockBootstrapConversation = jest.fn()
+jest.mock("@/lib/connectors/conversation-bootstrap", () => ({
+  ...jest.requireActual("@/lib/connectors/conversation-bootstrap"),
+  bootstrapConversation: (...args: unknown[]) => mockBootstrapConversation(...args),
+}))
+const mockBusGetAdapter = jest.fn()
+jest.mock("@/lib/connectors/bus", () => ({
+  ...jest.requireActual("@/lib/connectors/bus"),
+  getBus: () => ({ getAdapter: (...args: unknown[]) => mockBusGetAdapter(...args) }),
+}))
 
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
@@ -694,5 +709,206 @@ it("D12-03: approving a dispatch_task draft applies the deferred responder overr
     characterId: "char_deferred",
     squadDisabled: true,
     workflowDisabled: true,
+  })
+})
+
+describe("dispatch_task post-approval reconciliation and edited briefs (O2, ADV08)", () => {
+  beforeEach(() => {
+    mockStartTeamRunFromIM.mockReset()
+    mockBootstrapConversation.mockReset()
+    mockBusGetAdapter.mockReset()
+  })
+
+  it.each(["refused", "threw"] as const)(
+    "records failed Squad admission when launch %s and replays ONLY Squad launch idempotently on retry (O2)",
+    async (failure) => {
+      if (failure === "threw") {
+        mockStartTeamRunFromIM.mockRejectedValueOnce(new Error("transient squad error"))
+      } else {
+        mockStartTeamRunFromIM.mockResolvedValueOnce({ started: false, reason: "not_ready" })
+      }
+      mockStartTeamRunFromIM.mockResolvedValueOnce({
+        started: true,
+        runId: "dispatch-team:stable-o2",
+      })
+
+      const draft = await createDraft({
+        sessionId: SESSION,
+        conversationKey: KEY,
+        segments: [{ type: "text", text: "【Ship】\nOriginal brief" }],
+        postApprovalAction: {
+          kind: "dispatch_task",
+          conversationKey: KEY,
+          sessionId: SESSION,
+          adapterId: ADAPTER,
+          briefTitle: "Ship",
+          overridePatch: { squadId: "team-o2" },
+          teamRun: {
+            teamId: "team-o2",
+            goal: "Original brief",
+            runId: "dispatch-team:stable-o2",
+          },
+          status: "pending",
+        },
+      })
+      const options = {
+        binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+      }
+      const enqueuesBefore = enqueueMock.mock.calls.length
+
+      // 1. First approve enqueues brief once, records Squad launch failure.
+      const first = await approveDraftLocally(draft.id, options)
+      expect(first).toMatchObject({
+        alreadyApproved: false,
+        postApprovalStatus: "failed",
+        postApprovalReason: failure === "threw" ? "dispatch_error" : "not_ready",
+      })
+      expect(enqueueMock.mock.calls.length - enqueuesBefore).toBe(1)
+      expect(mockStartTeamRunFromIM).toHaveBeenCalledTimes(1)
+
+      // 2. Retry approve does NOT re-enqueue the brief, replays Squad launch with same runId and completes.
+      const retry = await approveDraftLocally(draft.id, options)
+      expect(retry).toMatchObject({
+        alreadyApproved: true,
+        jobId: first.jobId,
+        postApprovalStatus: "completed",
+        teamRunId: "dispatch-team:stable-o2",
+      })
+      expect(enqueueMock.mock.calls.length - enqueuesBefore).toBe(1)
+      expect(mockStartTeamRunFromIM).toHaveBeenCalledTimes(2)
+      expect(mockStartTeamRunFromIM.mock.calls[0]?.[0]).toMatchObject({
+        runId: "dispatch-team:stable-o2",
+      })
+      expect(mockStartTeamRunFromIM.mock.calls[1]?.[0]).toMatchObject({
+        runId: "dispatch-team:stable-o2",
+      })
+
+      // 3. Once completed, a third approve never launches Squad again.
+      const third = await approveDraftLocally(draft.id, options)
+      expect(third).toMatchObject({
+        alreadyApproved: true,
+        postApprovalStatus: "completed",
+        teamRunId: "dispatch-team:stable-o2",
+      })
+      expect(mockStartTeamRunFromIM).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it("propagates an operator's edited brief segments into the launched Squad goal (ADV08)", async () => {
+    mockStartTeamRunFromIM.mockResolvedValueOnce({
+      started: true,
+      runId: "dispatch-team:edited-1",
+    })
+
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "【Ship】\nOld brief" }],
+      postApprovalAction: {
+        kind: "dispatch_task",
+        conversationKey: KEY,
+        sessionId: SESSION,
+        adapterId: ADAPTER,
+        briefTitle: "Ship",
+        overridePatch: { squadId: "team-edit" },
+        teamRun: {
+          teamId: "team-edit",
+          goal: "Old brief",
+          runId: "dispatch-team:edited-1",
+        },
+        status: "pending",
+      },
+    })
+
+    const res = await approveDraftLocally(draft.id, {
+      binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+      segments: [{ type: "text", text: "【Ship】\nUpdated narrow scope" }],
+    })
+    expect(res).toMatchObject({
+      postApprovalStatus: "completed",
+      teamRunId: "dispatch-team:edited-1",
+    })
+    expect(mockStartTeamRunFromIM).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: "team-edit",
+        goal: "Updated narrow scope",
+        runId: "dispatch-team:edited-1",
+      })
+    )
+  })
+
+  it("creates a deferred pendingChat ONLY on approval and enqueues the brief into the newly created group (ADV08)", async () => {
+    const createChat = jest.fn(async () => ({ chatId: "oc_created_on_approve" }))
+    mockBusGetAdapter.mockReturnValue({ createChat })
+    mockBootstrapConversation.mockResolvedValue({
+      conversationKey: "lark:lk-1:oc_created_on_approve",
+      sessionId: "sess_created_on_approve",
+      created: true,
+    })
+    mockStartTeamRunFromIM.mockResolvedValueOnce({
+      started: true,
+      runId: "dispatch-team:pending-chat-1",
+    })
+
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: "lark:lk-1:pending:chat-key-1",
+      segments: [{ type: "text", text: "【New Group】\nKickoff work" }],
+      outboundPreview: {
+        conversationRef: {
+          platform: "lark",
+          adapterId: "lk-1",
+          channelId: "pending:chat-key-1",
+        },
+        segments: [{ type: "text", text: "【New Group】\nKickoff work" }],
+        metadata: { idempotencyKey: "dispatch-brief:pending-chat-1" },
+      },
+      postApprovalAction: {
+        kind: "dispatch_task",
+        conversationKey: "lark:lk-1:pending:chat-key-1",
+        sessionId: SESSION,
+        adapterId: "lk-1",
+        briefTitle: "New Group",
+        pendingChat: {
+          platform: "lark",
+          adapterId: "lk-1",
+          title: "New Group",
+          memberIds: ["ou_a", "ou_b"],
+          chatIdempotencyKey: "dispatch-chat:pending-chat-1",
+        },
+        overridePatch: { squadId: "team-new-group" },
+        teamRun: {
+          teamId: "team-new-group",
+          goal: "Kickoff work",
+          runId: "dispatch-team:pending-chat-1",
+        },
+        status: "pending",
+      },
+    })
+
+    const res = await approveDraftLocally(draft.id)
+    expect(createChat).toHaveBeenCalledWith({
+      name: "New Group",
+      memberIds: ["ou_a", "ou_b"],
+      idempotencyKey: "dispatch-chat:pending-chat-1",
+    })
+    expect(res).toMatchObject({
+      alreadyApproved: false,
+      postApprovalStatus: "completed",
+      teamRunId: "dispatch-team:pending-chat-1",
+      createdConversationKey: "lark:lk-1:oc_created_on_approve",
+    })
+    expect(enqueueMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        conversationKey: "lark:lk-1:oc_created_on_approve",
+      }),
+      expect.anything()
+    )
+    expect(mockStartTeamRunFromIM).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationKey: "lark:lk-1:oc_created_on_approve",
+        sessionId: "sess_created_on_approve",
+      })
+    )
   })
 })

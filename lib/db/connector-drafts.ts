@@ -114,9 +114,51 @@ export async function prepareDraftRow(input: CreateDraftInput): Promise<Connecto
 
 export async function createDraft(input: CreateDraftInput): Promise<ConnectorDraftRow> {
   const row = await prepareDraftRow(input)
-  await getDb().connectorDrafts.add(row)
-  invalidate(input.conversationKey)
-  return row
+  const db = getDb()
+  const idempotencyKey = input.outboundPreview?.metadata?.idempotencyKey?.trim()
+  const { persisted, created } = await db.transaction("rw", db.connectorDrafts, async () => {
+    if (idempotencyKey) {
+      // ADV08: Deduplicate retries carrying the same stable outbound preview
+      // idempotency key so retrying a drafted dispatch never mints duplicate drafts.
+      const now = Date.now()
+      const existing = await db.connectorDrafts
+        .filter(
+          (candidate) =>
+            candidate.outboundPreview?.metadata?.idempotencyKey === idempotencyKey &&
+            (candidate.status === "approved" ||
+              (candidate.status === "pending" && !isDraftExpired(candidate, now)))
+        )
+        .first()
+      if (existing) {
+        return { persisted: existing, created: false }
+      }
+    }
+    await db.connectorDrafts.add(row)
+    return { persisted: row, created: true }
+  })
+  if (created) invalidate(persisted.conversationKey)
+  return persisted
+}
+
+/** Update a draft's post-approval execution state/metadata without changing approval status. */
+export async function updateDraftPostApprovalState(
+  id: string,
+  updater: (current: ConnectorDraftRow) => Partial<ConnectorDraftRow> | undefined
+): Promise<ConnectorDraftRow | undefined> {
+  const db = getDb()
+  let conversationKey: string | undefined
+  const updated = await db.transaction("rw", db.connectorDrafts, async () => {
+    const current = await db.connectorDrafts.get(id)
+    if (!current) return undefined
+    const patch = updater(current)
+    if (!patch) return current
+    const next: ConnectorDraftRow = { ...current, ...patch, updatedAt: Date.now() }
+    await db.connectorDrafts.put(next)
+    conversationKey = next.conversationKey
+    return next
+  })
+  if (conversationKey) invalidate(conversationKey)
+  return updated
 }
 
 /**
