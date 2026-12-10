@@ -201,6 +201,12 @@ function useRunInDock(command: string | undefined) {
   const settingsShell = useSettingsStore(
     (s) => (s.settings?.terminal as { defaultShell?: string } | undefined)?.defaultShell
   )
+  const settingsSandboxed = useSettingsStore(
+    (s) => (s.settings?.terminal as { sandboxed?: boolean } | undefined)?.sandboxed ?? false
+  )
+  const settingsForceUtf8 = useSettingsStore(
+    (s) => (s.settings?.terminal as { forceUtf8?: boolean } | undefined)?.forceUtf8 ?? true
+  )
   const [busy, setBusy] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
 
@@ -234,6 +240,8 @@ function useRunInDock(command: string | undefined) {
                 projectId: project?.id,
                 rows: 24,
                 cols: 80,
+                sandboxed: settingsSandboxed,
+                forceUtf8: settingsForceUtf8,
               },
             },
             command,
@@ -244,7 +252,7 @@ function useRunInDock(command: string | undefined) {
         setBusy(false)
       }
     },
-    [command, chatSessionId, project, settingsShell]
+    [command, chatSessionId, project, settingsForceUtf8, settingsSandboxed, settingsShell]
   )
 
   return {

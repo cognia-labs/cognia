@@ -19,10 +19,12 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 
 const sessionRows = new Map<string, Record<string, unknown>>()
 const folderRows = new Map<string, { id: string; projectId?: string }>()
+let projectRows: Map<string, Project> | null = null
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     sessions: { get: async (id: string) => sessionRows.get(id) },
     sessionFolders: { get: async (id: string) => folderRows.get(id) },
+    ...(projectRows ? { projects: { get: async (id: string) => projectRows?.get(id) } } : {}),
   }),
 }))
 
@@ -67,6 +69,7 @@ function rosters(): Record<string, string[]> {
 beforeEach(() => {
   sessionRows.clear()
   folderRows.clear()
+  projectRows = null
   updateSession.mockReset().mockResolvedValue(undefined)
   restamp.mockReset().mockResolvedValue(undefined)
   enqueue.mockReset().mockResolvedValue(null)
@@ -109,6 +112,48 @@ describe("moveSessionWorkspaceRouted", () => {
     } finally {
       release()
     }
+  })
+
+  it("checks Dexie projects as cross-process truth for target lease, source lease, and deleted target (F27 / X11)", async () => {
+    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+    seed()
+    const [projA, projB] = useProjectStore.getState().projects
+    const activeLease = metadataWithRemovalMarker(undefined, {
+      mode: "detach",
+      startedAt: Date.now() - 1_000,
+      done: [],
+      schedules: [],
+      residue: [],
+      lease: { ownerId: "other-process", expiresAt: Date.now() + 60_000 },
+    })
+
+    // 1) Deleted targetRow in Dexie does NOT fall back to stale storeTarget.
+    projectRows = new Map([["project-a", projA]])
+    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-workspace",
+    })
+
+    // 2) Active cross-process lease on target refuses the move.
+    projectRows = new Map([
+      ["project-a", projA],
+      ["project-b", { ...projB, metadata: activeLease }],
+    ])
+    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-workspace",
+    })
+
+    // 3) Active cross-process lease on source workspace refuses moving out mid-removal.
+    projectRows = new Map([
+      ["project-a", { ...projA, metadata: activeLease }],
+      ["project-b", projB],
+    ])
+    await expect(moveSessionWorkspaceRouted(session, "project-b")).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-workspace",
+    })
+    expect(updateSession).not.toHaveBeenCalled()
   })
 
   it("hands the move to the Host and writes nothing on a paired client", async () => {

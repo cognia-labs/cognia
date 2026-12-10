@@ -25,6 +25,7 @@ export function inheritableSessionConfig(
     // The engine and the mode the conversation runs on (ADR-0268 §9).
     runtimeRef: parent.runtimeRef,
     composition: inheritableComposition(parent.composition),
+    engineMode: parent.engineMode,
     sandboxEnabled: parent.sandboxEnabled,
     computerUseTarget: parent.computerUseTarget,
     // The third sandbox column, and the one that kept being missed. Without it

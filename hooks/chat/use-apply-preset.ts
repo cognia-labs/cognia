@@ -15,6 +15,9 @@ import { toast } from "sonner"
 
 import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types"
 import { buildPresetApplicationPlan } from "@/lib/presets/apply-to-session"
+import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
+import { useSettingsStore } from "@/stores/settings"
 import { useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { chooseSessionComposition, compositionFromModeId } from "@/lib/agent/session-runtime-choice"
@@ -40,7 +43,7 @@ export function useApplyPreset(): ApplyPresetFn {
         preset,
         {
           systemPrompt: session.systemPrompt,
-          model: session.model,
+          model: isExternalAgentProviderId(session.providerOverride) ? undefined : session.model,
           permissionMode: session.permissionMode,
           workingDir: session.workingDir,
         },
@@ -51,8 +54,20 @@ export function useApplyPreset(): ApplyPresetFn {
       // mirrored into the chat store and persisted back by the composer's
       // permission-mode effect, so we set it via the store below to avoid the
       // effect reverting a direct row write with the stale store value.
-      const { permissionMode, ...rowPatch } = plan.sessionPatch
-      await updateSession(session.id, { ...rowPatch, activePresetId: preset.id })
+      const { permissionMode, model: presetModel, ...rowPatch } = plan.sessionPatch
+      const coherentModelPatch =
+        presetModel !== undefined
+          ? buildCoherentSessionModelPatch({
+              nextModel: presetModel,
+              session,
+              settings: useSettingsStore.getState().settings,
+            })
+          : {}
+      await updateSession(session.id, {
+        ...rowPatch,
+        ...coherentModelPatch,
+        activePresetId: preset.id,
+      })
 
       if (permissionMode !== undefined) {
         useChatStore.getState().setPermissionMode(permissionMode ?? null)

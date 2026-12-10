@@ -18,6 +18,7 @@ import {
 import Dexie from "dexie"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
+import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { ThreadHandoffConflictError } from "@/lib/db/thread-handoff-tickets"
@@ -54,59 +55,64 @@ export async function offerThreadHandoff(
   assertTicket(proposed)
   if (proposed.role !== "source") throw new Error("thread_handoff_offer requires source role")
   const db = getDb()
-  return db.transaction("rw", db.threadHandoffTickets, db.sessions, db.messages, async () => {
-    const existing = await db.threadHandoffTickets.get([proposed.ticketId, "source"])
-    if (existing) return existing
-    if (proposed.state !== "preparing") {
-      throw new Error("thread_handoff_offer requires a preparing ticket")
-    }
-    const session = await db.sessions.get(proposed.source.sessionId)
-    if (!session) throw new Error("thread_handoff_source_session_not_found")
-    if (session.collaboration)
-      throw new Error("thread_handoff_shared_session_requires_executor_transfer")
-    // A conversation whose workspace is being removed is about to move or go
-    // (F27); freezing it for a handoff now would strand the ticket.
-    if (isWorkspaceBeingRemoved(session.projectId))
-      throw new Error("thread_handoff_source_workspace_removing")
-    if (session.handoffLock && session.handoffLock.ticketId !== proposed.ticketId) {
-      throw new Error("thread_handoff_source_already_locked")
-    }
-    if (
-      guard?.expectedTranscriptRevision !== undefined &&
-      (session.transcriptRevision ?? 0) !== guard.expectedTranscriptRevision
-    ) {
-      throw new Error("thread_handoff_source_transcript_changed")
-    }
-    if (guard?.expectedMessageFingerprint !== undefined) {
-      const currentRows = await db.messages
-        .where("[sessionId+createdAt]")
-        .between([session.id, Dexie.minKey], [session.id, Dexie.maxKey])
-        .toArray()
-      if (computeStoredMessagesFingerprint(currentRows) !== guard.expectedMessageFingerprint) {
+  return db.transaction(
+    "rw",
+    [db.threadHandoffTickets, db.sessions, db.messages, db.projects],
+    async () => {
+      const existing = await db.threadHandoffTickets.get([proposed.ticketId, "source"])
+      if (existing) return existing
+      if (proposed.state !== "preparing") {
+        throw new Error("thread_handoff_offer requires a preparing ticket")
+      }
+      const session = await db.sessions.get(proposed.source.sessionId)
+      if (!session) throw new Error("thread_handoff_source_session_not_found")
+      if (session.collaboration)
+        throw new Error("thread_handoff_shared_session_requires_executor_transfer")
+      // A conversation whose workspace is being removed is about to move or go
+      // (F27); freezing it for a handoff now would strand the ticket.
+      const sourceProject = session.projectId ? await db.projects.get(session.projectId) : undefined
+      if (isWorkspaceBeingRemoved(session.projectId) || hasActiveRemovalLease(sourceProject, at))
+        throw new Error("thread_handoff_source_workspace_removing")
+      if (session.handoffLock && session.handoffLock.ticketId !== proposed.ticketId) {
+        throw new Error("thread_handoff_source_already_locked")
+      }
+      if (
+        guard?.expectedTranscriptRevision !== undefined &&
+        (session.transcriptRevision ?? 0) !== guard.expectedTranscriptRevision
+      ) {
         throw new Error("thread_handoff_source_transcript_changed")
       }
-    }
+      if (guard?.expectedMessageFingerprint !== undefined) {
+        const currentRows = await db.messages
+          .where("[sessionId+createdAt]")
+          .between([session.id, Dexie.minKey], [session.id, Dexie.maxKey])
+          .toArray()
+        if (computeStoredMessagesFingerprint(currentRows) !== guard.expectedMessageFingerprint) {
+          throw new Error("thread_handoff_source_transcript_changed")
+        }
+      }
 
-    const frozen: ThreadHandoffTicket = {
-      ...proposed,
-      state: "frozen",
-      updatedAt: at,
-      history: [...proposed.history, { state: "frozen", at, actor: proposed.source.hostRef }],
-    }
-    assertTicket(frozen)
-    await db.threadHandoffTickets.add(frozen)
-    await db.sessions.update(session.id, {
-      handoffLock: {
-        ticketId: frozen.ticketId,
+      const frozen: ThreadHandoffTicket = {
+        ...proposed,
         state: "frozen",
-        targetHostRef: frozen.target.hostRef,
-        targetSessionId: frozen.target.sessionId,
-        at,
-      },
-      updatedAt: at,
-    })
-    return frozen
-  })
+        updatedAt: at,
+        history: [...proposed.history, { state: "frozen", at, actor: proposed.source.hostRef }],
+      }
+      assertTicket(frozen)
+      await db.threadHandoffTickets.add(frozen)
+      await db.sessions.update(session.id, {
+        handoffLock: {
+          ticketId: frozen.ticketId,
+          state: "frozen",
+          targetHostRef: frozen.target.hostRef,
+          targetSessionId: frozen.target.sessionId,
+          at,
+        },
+        updatedAt: at,
+      })
+      return frozen
+    }
+  )
 }
 
 export interface ThreadHandoffPreflightEnvironment {

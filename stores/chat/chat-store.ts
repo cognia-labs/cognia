@@ -66,6 +66,8 @@ export interface SessionStatusOptions {
 export type SteerEntry = {
   id: string
   text: string
+  /** Monotonic `chatTurnPerformance.now()` captured when queued so replay retains wait time (audit UI25). */
+  queuedAtPerfMs?: number
   blocks?: SendContentBlock[]
   /** Provenance aligned with leading attachment blocks, with source Blobs already persisted. */
   attachmentManifest?: readonly AttachmentManifestEntry[]
@@ -1110,6 +1112,7 @@ export const useChatStore = create<ChatState>((set) => ({
       // or the guild was the more recent navigation intent.
       const activeSessionEpoch = nextNavEpoch()
       if (id == null) {
+        chatSwitchPerformance.cancel?.()
         return { activeSessionId: null, activeSessionEpoch, ...EMPTY_PROJECTION }
       }
       const existed = Boolean(s.sessions[id])

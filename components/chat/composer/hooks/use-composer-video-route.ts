@@ -13,6 +13,8 @@
 import { useMemo } from "react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import {
   nativeVideoRouteVerdict,
   type NativeVideoVerdict,
@@ -29,15 +31,22 @@ export interface ComposerVideoRoute {
 }
 
 export function useComposerVideoRoute(session: ChatSession | null | undefined): ComposerVideoRoute {
+  const character = useOptionalCharacter(session?.characterId)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting?.enabled === true)
+  const autoRoutingSettings = useSettingsStore((s) => s.settings?.autoRouting)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const runtimeRef = useRuntimeRefForSession(session?.id)
 
-  const providerId = session?.providerOverride ?? defaultProvider ?? "anthropic"
-  const modelId = session?.model ?? defaultModel ?? ANTHROPIC_DEFAULT_MODEL
+  const builtIn = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting: autoRoutingSettings },
+  })
+  const autoRouting = builtIn.autoRequested
+  const providerId = builtIn.provider
+  const modelId = builtIn.model ?? ANTHROPIC_DEFAULT_MODEL
   const externalAgent = runtimeRef.kind !== "builtin"
   const platformBound = Boolean(session?.platformBinding)
   const teamRoom = session?.kind === "team"

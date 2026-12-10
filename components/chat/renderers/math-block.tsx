@@ -13,6 +13,7 @@ import {
   RichBlockFullscreen,
 } from "@/components/chat/renderers/rich-block/rich-block-fullscreen"
 import { TooltipIconButton } from "@/components/chat/ui/tooltip-icon-button"
+import "katex/dist/katex.min.css"
 import { renderMathSafe } from "@cognia/latex"
 import { withMathErrorBoundary } from "./math-error-boundary"
 import { useCopy } from "@/hooks/ui/use-copy"

@@ -123,7 +123,9 @@ describe("remote transcript source", () => {
     await expect(
       source.timeline({ sessionId: "s1", direction: "backward" })
     ).resolves.toMatchObject({ revision: 2 })
-    expect(host.call).toHaveBeenCalledWith("session_timeline", expect.anything())
+    expect(host.call).toHaveBeenCalledWith("session_timeline", expect.anything(), {
+      traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/),
+    })
     hostRevision?.({ sessionId: "s1", revision: 2 })
     expect(listener).toHaveBeenCalledWith(2, undefined)
 

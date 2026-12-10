@@ -2,6 +2,7 @@ import {
   resolveWebAccess,
   anthropicNativeWebSearch,
   externalAgentNativeWebSearch,
+  resolveTurnWebAccess,
   configuredSearchProviders,
 } from "./web-access"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -194,5 +195,23 @@ describe("externalAgentNativeWebSearch", () => {
     expect(externalAgentNativeWebSearch(profile("unsupported"))).toBe(false)
     expect(externalAgentNativeWebSearch(null)).toBe(false)
     expect(externalAgentNativeWebSearch({ effective: {} } as never)).toBe(false)
+  })
+})
+
+describe("resolveTurnWebAccess", () => {
+  it("routes Anthropic non-standalone turns to native unless preferCogniaFetch is set", () => {
+    const nativeTurn = resolveTurnWebAccess(
+      { providerId: "anthropic", standalone: false, externalRuntime: false },
+      {}
+    )
+    expect(nativeTurn.search).toBe("native")
+    expect(nativeTurn.fetch).toBe("native")
+
+    const cogniaFetchTurn = resolveTurnWebAccess(
+      { providerId: "anthropic", standalone: false, externalRuntime: false },
+      { webTools: { enabled: true, preferCogniaFetch: true } }
+    )
+    expect(cogniaFetchTurn.search).toBe("native")
+    expect(cogniaFetchTurn.fetch).toBe("cognia")
   })
 })

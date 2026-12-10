@@ -27,8 +27,6 @@ import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { handleTurnComplete } from "@/lib/goal/turn-driver"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
-import { buildGoalJudgeClient } from "@/lib/goal/judge-client"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { runAutoModeForTool } from "@/lib/ai/agent/execution/permissions/auto-mode-runner"
 import { getPluginCommandRulesets } from "@/lib/plugin/registries/command-safety-registry"
 import { parseSuggestedDelay } from "@/lib/goal/prompts"
@@ -55,6 +53,7 @@ import {
   isSessionOpen,
   markPendingSteersFailed,
   maybeDrainSteer,
+  sessionExternalLane,
   steerArmed,
 } from "@/lib/chat/steer-runtime"
 import {
@@ -149,6 +148,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { routeAiRevision } from "@/lib/artifacts/route-ai-revision"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { runtimeFailureSource } from "@/lib/perf/turn-failure-class"
 import { partsHaveText } from "@/lib/chat/message-text"
 import {
   finishDirectChatExecutionRun,
@@ -277,6 +277,7 @@ export function drainSteerVia(sessionId: string, sendRef: React.MutableRefObject
     return send(payload, undefined, {
       sessionId,
       steerDrain: true,
+      ...(references?.submittedAt !== undefined ? { submittedAt: references.submittedAt } : {}),
       ...(references?.localAuthorization
         ? { localAuthorization: references.localAuthorization }
         : {}),
@@ -328,6 +329,7 @@ export async function tryAutoModeDecision(
 ): Promise<boolean> {
   try {
     const settings = useSettingsStore.getState().settings
+    const { buildUtilityLlmClient } = await import("@/lib/ai/generation/utility-client")
     const judgeClient = buildUtilityLlmClient({
       session: null,
       appSettings: settings,
@@ -591,6 +593,16 @@ export async function handleEvent(
       const chat = useChatStore.getState()
       for (const [sid, slice] of Object.entries(chat.sessions)) {
         if (slice.status !== "streaming" && slice.status !== "awaiting_approval") continue
+        const activeRail = chatTurnPerformance.getRail(sid)
+        if (
+          sessionExternalLane(sid) !== null ||
+          activeRail === "external" ||
+          activeRail === "standalone" ||
+          activeRail === "router-fusion" ||
+          activeRail === "squad"
+        ) {
+          continue
+        }
         const terminalWriteOptions = await coalescing.transcriptFence?.capture(
           sid,
           chat.lastSendBySession[sid]?.options.transcriptInvalidationId
@@ -633,7 +645,9 @@ export async function handleEvent(
             errorMessage: SIDECAR_EXITED_TRACE_MESSAGE,
           })
         }
-        chatTurnPerformance.finish(sid, "failed")
+        chatTurnPerformance.finish(sid, "failed", {
+          failure: { from: "cognia", code: "sidecar_exited" },
+        })
         const durationMs = finishBehaviorTurn(sid)
         if (durationMs !== undefined) {
           void trackEvent("chat.turn.failed", {
@@ -844,7 +858,9 @@ export async function handleEvent(
                 errorMessage: evt.error,
               })
             }
-            chatTurnPerformance.finish(evt.sessionId, "failed")
+            chatTurnPerformance.finish(evt.sessionId, "failed", {
+              failure: runtimeFailureSource("turn_error", evt.error),
+            })
             const durationMs = finishBehaviorTurn(evt.sessionId)
             if (durationMs !== undefined) {
               void trackEvent("chat.turn.failed", {
@@ -881,7 +897,10 @@ export async function handleEvent(
           useChatStore.getState().setSessionStatus(evt.sessionId, "idle")
           chatTurnPerformance.finish(
             evt.sessionId,
-            unfinished.outcome === "cancelled" ? "cancelled" : "failed"
+            unfinished.outcome === "cancelled" ? "cancelled" : "failed",
+            unfinished.outcome === "cancelled"
+              ? undefined
+              : { failure: runtimeFailureSource(unfinished.reason) }
           )
           const cached = useChatStore.getState().lastSendBySession[evt.sessionId]
           if (cached?.options.spanId) {
@@ -1593,20 +1612,20 @@ export async function handleEvent(
           | {
               duration_ms?: number
               subtype?: string
-              servedBy?: { providerId?: string; modelId?: string }
             }
           | undefined
-        const finalProviderId = result?.servedBy?.providerId ?? last?.options.provider
-        const finalModelId = result?.servedBy?.modelId ?? last?.options.model
-        const reportedModelId = result?.servedBy?.modelId
+        const servedRoute = servedRouteOfResult(sdkResult)
+        const finalProviderId = servedRoute?.providerId ?? last?.options.provider
+        const finalModelId = servedRoute?.modelId ?? last?.options.model
+        const reportedModelId = servedRoute?.modelId
         const requestedProviderId =
           last?.requestedProviderId ??
-          (result?.servedBy?.providerId && result.servedBy.providerId !== last?.options.provider
+          (servedRoute?.providerId && servedRoute.providerId !== last?.options.provider
             ? last?.options.provider
             : undefined)
         const requestedModelId =
           last?.requestedModelId ??
-          (result?.servedBy?.modelId && result.servedBy.modelId !== last?.options.model
+          (servedRoute?.modelId && servedRoute.modelId !== last?.options.model
             ? last?.options.model
             : undefined)
         const totalSpecialAttempts = Object.values(last?.specialAttempts ?? {}).reduce(
@@ -1659,6 +1678,7 @@ export async function handleEvent(
       if (isOpen) {
         nextMessages = mergeInboundMessagesForStream(nextMessages, sliceMessages(sessionId))
       }
+      let settledTranscriptInEvent = false
       if (nextMessages !== current) {
         const currentAssistant = current.findLast((message) => message.role === "assistant")
         const nextAssistant = nextMessages.findLast((message) => message.role === "assistant")
@@ -1671,7 +1691,7 @@ export async function handleEvent(
           chatTurnPerformance.awaitsFirstText(sessionId) &&
           partsHaveText(nextAssistant.parts)
         ) {
-          chatTurnPerformance.markFirstText(sessionId)
+          chatTurnPerformance.markFirstTextArrived(sessionId)
         }
         const grewWithAssistant =
           nextMessages.length > current.length &&
@@ -1703,6 +1723,9 @@ export async function handleEvent(
           messagesMirrorRef.current.set(sessionId, nextMessages)
           const coalesce = registry.get(sessionId)
           if (turnComplete) {
+            // End the stream phase at the terminal frame BEFORE any durable
+            // write so foreground and background timings share one boundary (audit UI02).
+            chatTurnPerformance.markStreamEnd(sessionId)
             // Seal the turn: drop any coalesced/debounced work from earlier
             // tokens and commit + durably persist the final state now. Use an
             // explicit synchronous commit (not commit.flush()) because the
@@ -1711,10 +1734,14 @@ export async function handleEvent(
             coalesce.commit.cancel()
             coalesce.persist.cancel()
             useChatStore.getState().replaceSessionMessages(sessionId, nextMessages)
+            if (chatTurnPerformance.awaitsFirstVisibleCommit(sessionId)) {
+              chatTurnPerformance.markFirstTextCommitted(sessionId, { paneOpen: true })
+            }
             // An unfinished turn keeps its partial output durably but is not
             // settled: the submission settles once, and its `session_ended`
             // says how it ended.
             if (turnFinished) {
+              chatTurnPerformance.beginFinalPersistence(sessionId)
               await settleChatTranscript(
                 sessionId,
                 nextMessages,
@@ -1722,6 +1749,8 @@ export async function handleEvent(
                 undefined,
                 writeOptions
               )
+              chatTurnPerformance.endFinalPersistence(sessionId)
+              settledTranscriptInEvent = true
             } else {
               await persistMessages(sessionId, nextMessages, writeOptions)
             }
@@ -1741,6 +1770,9 @@ export async function handleEvent(
           // (ADR-0127 §1: one write policy for every rail). The mirror is the
           // base for the next event; the turn seal writes the canonical list
           // synchronously and drops the in-flight state.
+          if (chatTurnPerformance.awaitsFirstVisibleCommit(sessionId)) {
+            chatTurnPerformance.markFirstTextCommitted(sessionId, { paneOpen: false })
+          }
           messagesMirrorRef.current.set(sessionId, nextMessages)
           const coalesce = registry.get(sessionId)
           if (turnComplete && turnFinished) {
@@ -1967,9 +1999,17 @@ export async function handleEvent(
         if (turnFinished) {
           registry.get(sessionId).commit.flush()
           registry.get(sessionId).persist.cancel()
-          chatTurnPerformance.beginFinalPersistence(sessionId)
-          await settleChatTranscript(sessionId, nextMessages, "completed", undefined, writeOptions)
-          chatTurnPerformance.endFinalPersistence(sessionId)
+          if (!settledTranscriptInEvent) {
+            chatTurnPerformance.beginFinalPersistence(sessionId)
+            await settleChatTranscript(
+              sessionId,
+              nextMessages,
+              "completed",
+              undefined,
+              writeOptions
+            )
+            chatTurnPerformance.endFinalPersistence(sessionId)
+          }
           registry.release(sessionId)
           messagesMirrorRef.current.delete(sessionId)
           chatTurnPerformance.finish(sessionId, "completed")
@@ -2307,6 +2347,7 @@ export async function handleEvent(
               const appSettings = useSettingsStore.getState().settings
               const goalSession = await getSession(sessionId).catch(() => undefined)
               if (!isCurrentEvent()) return
+              const { buildGoalJudgeClient } = await import("@/lib/goal/judge-client")
               const judgeClient = buildGoalJudgeClient(goalSession, appSettings, {
                 // Per-goal judge model/provider (ADR-0019 Phase 2); undefined
                 // → falls back to the session/app-default provider.

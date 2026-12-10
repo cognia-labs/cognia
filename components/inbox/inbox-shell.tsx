@@ -33,7 +33,7 @@
  * doubled both.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
@@ -67,6 +67,7 @@ import { TriagePreviewPane } from "./triage/triage-preview-pane"
 import { TriagePreviewDrawer, type TriagePreviewTarget } from "./triage/triage-preview-drawer"
 import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes"
 import { isTauri } from "@/lib/platform/detect"
+import { viewReadiness } from "@/lib/perf/view-readiness"
 
 export type { InboxView }
 
@@ -133,6 +134,29 @@ export function InboxShell({
   // per-pane error boundaries, and a throw here would blank the whole Inbox.
   const rowsState = useConversationRows({ adapterId, platformKind })
   const rows = rowsState.rows
+  // Measure Inbox open → content ready duration (audit UI03).
+  const inboxReadinessRef = useRef<ReturnType<typeof viewReadiness.begin> | null>(null)
+  useEffect(() => {
+    const handle = viewReadiness.begin("inbox", `open:${view}`)
+    inboxReadinessRef.current = handle
+    return () => {
+      handle.settle("cancelled", { waitForFrame: false })
+      if (inboxReadinessRef.current === handle) inboxReadinessRef.current = null
+    }
+  }, [view, adapterId, platformKind])
+  useEffect(() => {
+    const handle = inboxReadinessRef.current
+    if (!handle) return
+    if (rowsState.error) {
+      inboxReadinessRef.current = null
+      handle.settle("error", { waitForFrame: false })
+      return
+    }
+    if (rows !== undefined) {
+      inboxReadinessRef.current = null
+      handle.settle(rows.length > 0 ? "ready" : "empty")
+    }
+  }, [rows, rowsState.error])
   const adaptersState = useInboxAdapters()
   const adapters = adaptersState.adapters
   const summary = useMemo(() => (rows ? summarizeConversationRows(rows) : undefined), [rows])

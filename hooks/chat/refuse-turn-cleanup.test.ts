@@ -15,7 +15,7 @@ const SOURCE = readFileSync(join(process.cwd(), "hooks/chat/agent-chat-send.ts")
 const STEPS = [
   'store.getState().setSessionStatus(sessionId, "idle")',
   "store.getState().setSessionDiagnostic(sessionId, input.diagnostic)",
-  'chatTurnPerformance.finish(sessionId, "failed")',
+  'chatTurnPerformance.finish(sessionId, "failed", { failure: runtimeFailureSource(input.errorCode) })',
   "await settleChatTurnForSession(sessionId, {",
   "stopAssemblyHeartbeat()",
   'await finishDirectChatExecutionRun(sessionId, "failed")',

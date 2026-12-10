@@ -95,7 +95,13 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   >
   getMessage?: (messageId: string) => Promise<{ sessionId: string } | undefined>
   /** Whether the Host's own spending limit is spent; defaults to the cost budget gate. */
-  isCostBudgetExhausted?: (input: { providerId?: string; projectId?: string }) => Promise<boolean>
+  isCostBudgetExhausted?: (input: {
+    providerId?: string
+    modelId?: string
+    accountId?: string
+    usesApiKeyAuth?: boolean
+    projectId?: string
+  }) => Promise<boolean>
   commitUserMessage?: (sessionId: string, message: UIMessage) => Promise<void>
   startHeartbeat?: (submissionId: string) => () => void
   /** Fetch the turn's team file inputs; defaults to `lib/chat/team-file-inputs.ts`. */
@@ -115,23 +121,33 @@ function isSendContent(value: unknown): value is SendContent {
   return typeof value === "string" || Array.isArray(value)
 }
 
-async function ownerSpendingLimitReached(
+async function ownerSpendingLimitReason(
   payload: Record<string, unknown>,
   deps: PairedTurnAdapterDeps
-): Promise<boolean> {
+): Promise<"official_quota_protection" | "cost_budget_exceeded" | null> {
   const sessionId = stringField(payload, "sessionId") as string
   const session = deps.getSession
     ? await deps.getSession(sessionId)
     : await (await import("@/lib/db/sessions")).getSession(sessionId)
   const projectId = session?.projectId
-  const provider = (payload.options as SendOptions | undefined)?.provider
+  const accountId = (session as { accountId?: string } | undefined)?.accountId
+  const options = payload.options as SendOptions | undefined
+  const provider = options?.provider
+  const model = options?.model
+  const gate = await import("@/lib/usage/cost-budget-gate")
+  const usesApiKeyAuth = gate.isAnthropicApiKeyAuth(options)
   const scope = {
     ...(provider ? { providerId: provider } : {}),
+    ...(model ? { modelId: model } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
     ...(projectId ? { projectId } : {}),
   }
-  if (deps.isCostBudgetExhausted) return deps.isCostBudgetExhausted(scope)
-  const gate = await import("@/lib/usage/cost-budget-gate")
-  return gate.isCostBudgetConfigured() && gate.isCostBudgetExhausted(scope)
+  if (deps.isCostBudgetExhausted) {
+    return (await deps.isCostBudgetExhausted(scope)) ? "cost_budget_exceeded" : null
+  }
+  if (!gate.isCostBudgetConfigured()) return null
+  return gate.checkCostBudgetExhaustedReason(scope)
 }
 
 /** The run id the server minted from this turn's remote execution context. */
@@ -176,8 +192,17 @@ export async function admitPairedChatTurn(
   // work submissions. Nobody is at the Host to approve an overrun, so a spent
   // limit (or one that cannot be read) refuses the turn, as it holds back a
   // background wake.
-  if (payload.pairedReader === "owner" && (await ownerSpendingLimitReached(payload, deps))) {
-    return refusal("cost_budget_exceeded", "This Host's spending limit has been reached.")
+  if (payload.pairedReader === "owner") {
+    const limitReason = await ownerSpendingLimitReason(payload, deps)
+    if (limitReason === "official_quota_protection") {
+      return refusal(
+        "official_quota_protection",
+        "This Host's official subscription quota protection has paused sends until the window resets."
+      )
+    }
+    if (limitReason === "cost_budget_exceeded") {
+      return refusal("cost_budget_exceeded", "This Host's spending limit has been reached.")
+    }
   }
 
   const active = getActiveRuntimeTargetContext()

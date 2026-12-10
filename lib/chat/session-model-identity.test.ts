@@ -205,3 +205,68 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
     expect(identity).toEqual({ lane: "builtin", modelId: "gpt-5.6", providerId: "openai" })
   })
 })
+
+describe("persisted runtimeRef, agentDefaultOf, and autoRouting", () => {
+  it("reads persisted session.runtimeRef before falling back to defaultRuntimeRef", () => {
+    const identity = resolveSessionModelIdentity(
+      {
+        id: "s-persisted",
+        title: "t",
+        createdAt: 1,
+        updatedAt: 1,
+        runtimeRef: { kind: "external", agentId: "codex" },
+        externalAgentModels: { codex: { kind: "native", modelId: "o4-mini" } },
+      },
+      {
+        defaultRuntimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+        defaultModel: "claude-sonnet-5",
+        defaultProvider: "anthropic",
+      }
+    )
+    expect(identity).toMatchObject({ lane: "agent", agentId: "codex", modelId: "o4-mini" })
+  })
+
+  it("uses agentDefaultOf for external agents with a configured Cognia binding", () => {
+    const identity = resolveSessionModelIdentity(
+      {
+        id: "s-agent-default",
+        title: "t",
+        createdAt: 1,
+        updatedAt: 1,
+        runtimeRef: { kind: "external", agentId: "pi-1" },
+      },
+      {
+        agentDefaultOf: (id) =>
+          id === "pi-1" ? { providerId: "openai", modelId: "gpt-5.4" } : undefined,
+      }
+    )
+    expect(identity).toMatchObject({
+      lane: "agent",
+      agentId: "pi-1",
+      modelId: "gpt-5.4",
+      providerId: "openai",
+    })
+  })
+
+  it("strips disabled auto and surfaces enabled default auto on built-in lane", () => {
+    const disabled = resolveSessionModelIdentity(
+      { id: "s-auto-off", title: "t", createdAt: 1, updatedAt: 1, model: "auto" },
+      {
+        defaultModel: "gpt-5.4",
+        defaultProvider: "openai",
+        autoRouting: { enabled: false, defaultSelection: "manual" } as never,
+      }
+    )
+    expect(disabled).toEqual({ lane: "builtin", modelId: "gpt-5.4", providerId: "openai" })
+
+    const enabledDefault = resolveSessionModelIdentity(
+      { id: "s-auto-on", title: "t", createdAt: 1, updatedAt: 1 },
+      {
+        defaultModel: "gpt-5.4",
+        defaultProvider: "openai",
+        autoRouting: { enabled: true, defaultSelection: "auto" } as never,
+      }
+    )
+    expect(enabledDefault).toEqual({ lane: "builtin", modelId: "auto" })
+  })
+})

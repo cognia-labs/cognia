@@ -46,6 +46,8 @@
 import { AgentTeamIcon } from "@/components/mobile/mobile-spot-icon"
 import { WebGlobalStatusInline, WebSessionStatus } from "@/components/shell/web-status"
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import { memo, useRef, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { MoreHorizontalIcon } from "lucide-react"
@@ -173,11 +175,19 @@ function GenericBottomToolbar({
   // configuration changes (model, runtime, mode, etc.) can't race the send.
   const isStreaming = status === "streaming" || status === "awaiting_approval"
 
-  // Mirrors `lib/claude/build-options.ts` model resolution: per-session
-  // override > app default. (Character / member overrides aren't loaded
-  // here — the user-facing display is the most-likely-active value.)
-  const modelId = session?.model ?? defaultModel ?? ANTHROPIC_DEFAULT_MODEL
-  const providerId = session?.providerOverride ?? defaultProvider ?? "anthropic"
+  const character = useOptionalCharacter(session?.characterId)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  // Mirrors `lib/claude/build-options.ts` model resolution via the shared
+  // built-in resolver (stripping external-agent markers and disabled Auto).
+  const builtInSelection = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+  })
+  const modelId = builtInSelection.autoRequested
+    ? (builtInSelection.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
+    : (builtInSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
+  const providerId = builtInSelection.provider
 
   // SDK-authoritative context usage for the live session (Anthropic + desktop
   // only; falls back to the message-derived estimate inside the indicator).

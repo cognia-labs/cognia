@@ -1,7 +1,6 @@
 "use client"
 
 import { getGoalRuntime } from "@/lib/goal/runtime"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { runTitleTask, shouldGenerateTitle } from "@/lib/ai/generation/run-title-task"
 import { markTitleFailed, clearTitleRetry } from "@/lib/ai/generation/title-retry"
 import { smartContentPreview } from "@/lib/ai/generation/smart-preview"
@@ -150,6 +149,7 @@ export function runUtilityModelTasks(sessionId: string, messages: UIMessage[]): 
           const userMsgId = userMsg.id
           const meta = (userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}
           if (userMsgId && !meta.minimapLabel && !current.withheldMessageIds.includes(userMsgId)) {
+            const { buildUtilityLlmClient } = await import("@/lib/ai/generation/utility-client")
             const client = buildUtilityLlmClient({
               session: sessionRow,
               appSettings: settings,

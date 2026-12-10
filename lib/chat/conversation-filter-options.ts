@@ -196,12 +196,12 @@ export function buildConversationFilterOptions(
       false
     ),
     models: valueOptions(
-      tally(sessions, (s) => s.model ?? context?.modelOf?.(s)),
+      tally(sessions, (s) => (context?.modelOf ? context.modelOf(s) : s.model)),
       selected?.models,
       labelModel
     ),
     providers: valueOptions(
-      tally(sessions, (s) => s.providerOverride ?? context?.providerOf?.(s)),
+      tally(sessions, (s) => (context?.providerOf ? context.providerOf(s) : s.providerOverride)),
       selected?.providers,
       labelProvider
     ),

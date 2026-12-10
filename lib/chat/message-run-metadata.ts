@@ -276,6 +276,17 @@ export function runMetadataOf(message: UIMessage): MessageRunMetadata | undefine
   return run && typeof run === "object" ? (run as MessageRunMetadata) : undefined
 }
 
+/**
+ * Resolve a message's display model id across both live turns
+ * (`metadata.run.modelId`) and imported transcripts (`metadata.model`).
+ */
+export function messageModelIdOf(message: UIMessage): string | undefined {
+  const runModel = runMetadataOf(message)?.modelId
+  if (typeof runModel === "string" && runModel.trim()) return runModel
+  const importedModel = (message.metadata as { model?: unknown } | undefined)?.model
+  return typeof importedModel === "string" && importedModel.trim() ? importedModel : undefined
+}
+
 export function attachRunMetadataToLastAssistant(
   messages: UIMessage[],
   run: MessageRunMetadata

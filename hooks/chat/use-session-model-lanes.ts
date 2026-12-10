@@ -11,6 +11,7 @@
 
 import { useCallback } from "react"
 
+import type { ExternalAgentCogniaModelBinding } from "@cognia/agent-config-types"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
@@ -22,6 +23,8 @@ export interface SessionModelLanes {
   defaultRuntimeRef: AgentRuntimeRef
   /** A locally configured agent's name. Host-owned agents carry theirs on the ref. */
   agentNameOf: (agentId: string) => string | undefined
+  /** A locally configured agent's default Cognia model binding (`cogniaModel`). */
+  agentDefaultOf: (agentId: string) => ExternalAgentCogniaModelBinding | null | undefined
 }
 
 export function useSessionModelLanes(): SessionModelLanes {
@@ -32,7 +35,12 @@ export function useSessionModelLanes(): SessionModelLanes {
     (agentId: string) => (Object.hasOwn(agents, agentId) ? agents[agentId]?.name : undefined),
     [agents]
   )
-  return { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf }
+  const agentDefaultOf = useCallback(
+    (agentId: string) =>
+      Object.hasOwn(agents, agentId) ? (agents[agentId]?.cogniaModel ?? null) : undefined,
+    [agents]
+  )
+  return { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf }
 }
 
 /** The ref this device recorded for one conversation, or `undefined`. */

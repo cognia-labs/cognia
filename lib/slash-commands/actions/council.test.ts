@@ -1,4 +1,4 @@
-import { councilLedgerFor, executeCouncilCommand, type CouncilCommandDeps } from "./council"
+import { councilWorkspaceIdOf, executeCouncilCommand, type CouncilCommandDeps } from "./council"
 import type { SlashContext } from "../builtin"
 
 function makeCtx(args: string, chatStatus: SlashContext["chatStatus"] = "idle") {
@@ -16,70 +16,88 @@ function makeCtx(args: string, chatStatus: SlashContext["chatStatus"] = "idle") 
   return { ctx, messages }
 }
 
-/** Councillors (no systemPrompt) echo; synthesizer (has systemPrompt) reports. */
-function fakeDeps(aliases: string[]): CouncilCommandDeps {
+const SETTINGS = { routerFusion: { enabled: true } }
+
+function deps(ask: CouncilCommandDeps["ask"]): CouncilCommandDeps {
   return {
-    loadAliases: async () => aliases,
-    runPrompt: async (input) =>
-      input.systemPrompt
-        ? {
-            completion: "## Council Response\nX\n## Council Summary\nConfidence: majority",
-            model: "synth",
-          }
-        : { completion: `from ${input.modelAlias}`, model: input.modelAlias },
+    loadSettings: async () => SETTINGS,
+    workspaceIdOf: async () => "ws-7",
+    ask,
   }
+}
+
+const ANSWER = {
+  kind: "answered" as const,
+  runId: "run-1",
+  mode: "panel" as const,
+  text: "Use an outbox.",
+  qualityStatus: "accepted" as const,
+  usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+  spentMicrousd: 2_000,
+  modelCalls: 4,
+  warnings: [],
 }
 
 describe("executeCouncilCommand", () => {
   it("refuses to run mid-turn", async () => {
+    const ask = jest.fn()
     const { ctx, messages } = makeCtx("q", "streaming")
-    await executeCouncilCommand(ctx, fakeDeps(["a", "b"]))
+    await executeCouncilCommand(ctx, deps(ask))
     expect(messages[0]).toMatch(/turn is in progress/)
+    expect(ask).not.toHaveBeenCalled()
   })
 
-  it("shows usage when no prompt is given", async () => {
-    const { ctx, messages } = makeCtx("--models a,b")
-    await executeCouncilCommand(ctx, fakeDeps(["a", "b"]))
-    expect(messages[0]).toMatch(/Usage: `\/council/)
+  it("shows usage, with how a Panel is set up, when no question is given", async () => {
+    const ask = jest.fn()
+    const { ctx, messages } = makeCtx("   ")
+    await executeCouncilCommand(ctx, deps(ask))
+    expect(messages[0]).toMatch(/Usage: `\/council <question>`/)
+    expect(messages[0]).toMatch(/fast and balanced model aliases/)
+    expect(ask).not.toHaveBeenCalled()
   })
 
-  it("guides the user when no aliases are configured", async () => {
-    const { ctx, messages } = makeCtx("pick a db")
-    await executeCouncilCommand(ctx, fakeDeps([]))
-    expect(messages[0]).toMatch(/No models to convene/)
-  })
-
-  it("convenes a council and posts the synthesized report", async () => {
+  it("asks a Panel scoped to the conversation and posts its report", async () => {
+    const ask = jest.fn(async () => ANSWER)
     const { ctx, messages } = makeCtx("queue or outbox?")
-    await executeCouncilCommand(ctx, fakeDeps(["fast", "smart", "judge"]))
-    expect(messages[0]).toMatch(/Convening a council of 3/)
-    expect(messages[1]).toMatch(/Council Response/)
-    expect(messages[1]).toMatch(/councillors responded/)
+    await executeCouncilCommand(ctx, deps(ask))
+    expect(ask).toHaveBeenCalledWith({
+      question: "queue or outbox?",
+      origin: "agent",
+      featureId: "slash-council",
+      settings: SETTINGS,
+      workspaceId: "ws-7",
+      scopeId: "s1",
+    })
+    expect(messages[0]).toMatch(/Asking a Panel/)
+    expect(messages[1]).toMatch(/^Use an outbox\./)
+    expect(messages[1]).toMatch(/Panel · verified · 4 model calls/)
   })
 
-  it("reports a council failure gracefully", async () => {
-    const deps: CouncilCommandDeps = {
-      loadAliases: async () => ["a", "b"],
-      runPrompt: async (input) => {
-        if (input.systemPrompt) throw new Error("synth down")
-        return { completion: "ok" }
-      },
-    }
+  it("says Router + Fusion is off instead of answering with one model", async () => {
     const { ctx, messages } = makeCtx("q")
-    await executeCouncilCommand(ctx, deps)
-    expect(messages[messages.length - 1]).toMatch(/Council failed: synth down/)
+    await executeCouncilCommand(
+      ctx,
+      deps(async () => ({ kind: "off" }))
+    )
+    expect(messages[1]).toMatch(/Router \+ Fusion is off, so no Panel ran/)
+  })
+
+  it("reports a failure gracefully", async () => {
+    const { ctx, messages } = makeCtx("q")
+    await executeCouncilCommand(
+      ctx,
+      deps(async () => {
+        throw new Error("Router + Fusion is unavailable (import_failed).")
+      })
+    )
+    expect(messages.at(-1)).toBe("Panel failed: Router + Fusion is unavailable (import_failed).")
   })
 })
 
-describe("councilLedgerFor", () => {
-  it("books the command on utilityLedger under the conversation's own workspace", async () => {
+describe("councilWorkspaceIdOf", () => {
+  it("reads the conversation's own workspace", async () => {
     const loadSession = jest.fn(async () => ({ projectId: "ws-7" }))
-    await expect(councilLedgerFor("s1", loadSession)).resolves.toEqual({
-      surface: "utilityLedger",
-      origin: "chat",
-      featureId: "slash-council",
-      workspaceId: "ws-7",
-    })
+    await expect(councilWorkspaceIdOf("s1", loadSession)).resolves.toBe("ws-7")
     expect(loadSession).toHaveBeenCalledWith("s1")
   })
 
@@ -87,8 +105,8 @@ describe("councilLedgerFor", () => {
     const loadSession = jest.fn(async () => {
       throw new Error("db closed")
     })
-    await expect(councilLedgerFor(null, loadSession)).resolves.toMatchObject({ workspaceId: null })
+    await expect(councilWorkspaceIdOf(null, loadSession)).resolves.toBeNull()
     expect(loadSession).not.toHaveBeenCalled()
-    await expect(councilLedgerFor("s1", loadSession)).resolves.toMatchObject({ workspaceId: null })
+    await expect(councilWorkspaceIdOf("s1", loadSession)).resolves.toBeNull()
   })
 })

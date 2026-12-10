@@ -3395,3 +3395,13 @@ it("persists a local-person mark on a user message attaching a staged personal d
     personalMarks: [{ person: { kind: "local-person" }, source: "google-docs", markedAt: 10 }],
   })
 })
+
+it("keeps turnComplete false for intermediate live-steer result frames (audit UI19)", () => {
+  const { turnComplete } = applySdkEvent([], {
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    __cogniaIntermediateSteerResult: true,
+  } as unknown as Parameters<typeof applySdkEvent>[1])
+  expect(turnComplete).toBe(false)
+})

@@ -32,7 +32,11 @@ export function ComposerCapabilityMenu({
       {/* Each capability is a CapabilityRow — a full-width menu row matching
           the menus' own entries, not a toolbar chip. */}
       <div data-testid="composer-capability-menu">
-        <WebSearchToggle disabled={controlsDisabled} onOpenSettings={onOpenSettings} />
+        <WebSearchToggle
+          session={session}
+          disabled={controlsDisabled}
+          onOpenSettings={onOpenSettings}
+        />
         <RoomTargetPicker session={session} disabled={controlsDisabled} />
         <SkillsMenuEntry session={session} disabled={controlsDisabled} />
       </div>

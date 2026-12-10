@@ -579,6 +579,10 @@ function mergeSteerReferences(
   )
     ? LOCAL_PERSON_RUN
     : undefined
+  const queuedTimes = queue
+    .map((entry) => entry.queuedAtPerfMs)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
+  const submittedAt = queuedTimes.length > 0 ? Math.min(...queuedTimes) : undefined
   for (const entry of queue) localPersonSteers.delete(JSON.stringify([sessionId, entry.id]))
   const citations = mergeContextRefs(
     [],
@@ -603,6 +607,7 @@ function mergeSteerReferences(
     : undefined
   if (
     !localAuthorization &&
+    submittedAt === undefined &&
     citations.length === 0 &&
     summaries.length === 0 &&
     !attachmentManifest?.length
@@ -616,6 +621,7 @@ function mergeSteerReferences(
     : undefined
   return {
     ...(localAuthorization ? { localAuthorization } : {}),
+    ...(submittedAt !== undefined ? { submittedAt } : {}),
     ...(attachmentManifest?.length ? { attachmentManifest } : {}),
     ...(citations.length ? { citations } : {}),
     ...(promptPreamble ? { promptPreamble } : {}),

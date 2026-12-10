@@ -15,7 +15,9 @@ import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-active-model"
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { resolveModelMeta } from "@/lib/ai/model-options"
+import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 export { FALLBACK_MODEL, FALLBACK_PROVIDER, resolveEffortSurface } from "@/lib/ai/effort-surface"
@@ -30,40 +32,47 @@ export { effortSurfaceForSession, subscribeEffortSurface } from "@/lib/ai/effort
  * read off the settings object the component already subscribes to.
  */
 export function useEffortSurface(session: ChatSession | null): EffortSurface {
+  const character = useOptionalCharacter(session?.characterId)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
+  const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const hiddenTiers = useSettingsStore((s) => s.settings?.composerBehavior?.hiddenEffortTiers)
   // The lane belongs to THIS session, so a runtime chosen in another
   // conversation must not decide whether this one shows a thinking dial.
   const runtimeRef = useRuntimeRefForSession(session?.id)
-  // The agent's OWN ladder, from the `thought_level` option it publishes. Same
-  // cached round trip the model chip already makes for this conversation, so
-  // asking costs nothing extra, and it is what lets Pi's `max` appear instead
-  // of the generic three tiers every external agent used to be given.
   const agentModels = useExternalAgentModels(session?.id)
   const agentThinking = agentModels.thinking
-  // What the agent's catalog says about the model this conversation runs: a
-  // model it reports as non-reasoning gets no dial, before the first turn too.
   const activeAgentModel = useExternalAgentActiveModel(
     agentModels.agentId,
     session,
     agentModels.surface
   )
-  // The RESOLVED app default, as `effortSurfaceForSession` reads it. The raw
-  // pair can hold an external agent's model plus the reserved marker provider;
-  // handed through as-is, a built-in session behind that default derived its
-  // ladder from a provider that does not exist, found none, and hid the chip,
-  // while the plugin path resolved it and showed the full ladder.
-  const appDefault = resolveAppDefaultModel({ defaultModel, defaultProvider })
+  const builtIn = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+  })
+  const cogniaReasoning = activeAgentModel.cognia
+    ? resolveModelMeta(
+        activeAgentModel.cognia.providerId,
+        activeAgentModel.cognia.modelId,
+        providerSettings,
+        customProviders
+      ).supportsReasoning
+    : undefined
 
   return resolveEffortSurface({
     external: runtimeRef.kind !== "builtin",
-    sessionModel: session?.model,
-    sessionProvider: session?.providerOverride,
-    defaultModel: appDefault.model,
-    defaultProvider: appDefault.provider,
+    sessionModel: builtIn.autoRequested ? "auto" : (builtIn.sessionModel ?? character?.model),
+    sessionProvider: builtIn.sessionProviderOverride ?? character?.providerId,
+    defaultModel: builtIn.appDefault.model,
+    defaultProvider: builtIn.appDefault.provider,
     hiddenTiers,
-    externalLevels: agentThinking.levels,
-    externalModelReasoning: activeAgentModel.model?.capabilities?.reasoning,
+    externalLevels: activeAgentModel.cognia ? [] : agentThinking.levels,
+    externalModelReasoning: activeAgentModel.cognia
+      ? cogniaReasoning
+      : activeAgentModel.model?.capabilities?.reasoning,
   })
 }

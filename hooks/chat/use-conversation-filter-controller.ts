@@ -226,6 +226,7 @@ export function useConversationFilterController({
   const resetConversationFilters = filterState ? filterState.reset : storeResetFilters
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
 
   // Two readings of one blob, and which one a caller wants follows what it is
   // for. `storedFilters` is the persisted truth — every write merges into it,
@@ -296,7 +297,8 @@ export function useConversationFilterController({
   // matches exactly the rows whose metadata line says Claude — and a
   // conversation an external agent runs is filed under the agent's model, not
   // the built-in default.
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf } = useSessionModelLanes()
+  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
+    useSessionModelLanes()
   const filterContext = useMemo<Pick<ConversationFilterContext, "modelOf" | "providerOf">>(() => {
     const identityOf = (session: ChatSession) =>
       resolveSessionModelIdentity(session, {
@@ -306,6 +308,8 @@ export function useConversationFilterController({
         defaultModel,
         defaultProvider,
         agentNameOf,
+        agentDefaultOf,
+        autoRouting,
       })
     return {
       modelOf: (session) => identityOf(session).modelId,
@@ -315,9 +319,11 @@ export function useConversationFilterController({
     characterById,
     defaultModel,
     defaultProvider,
+    autoRouting,
     sessionRuntimeRefs,
     defaultRuntimeRef,
     agentNameOf,
+    agentDefaultOf,
   ])
 
   const agents = useMemo<NamedEntity[]>(

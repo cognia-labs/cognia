@@ -1,5 +1,10 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import { assertWorkspaceNotBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
+import type { Project } from "@/types"
+import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
+import {
+  assertWorkspaceNotBeingRemoved,
+  WorkspaceRemovalInProgressError,
+} from "@/lib/workspace/workspace-removal-fence"
 
 export type SessionWriteOperation =
   "send-message" | "continue-run" | "title" | "metadata" | "workspace-move" | "branch" | "delete"
@@ -43,4 +48,24 @@ export function assertSessionWritable(
 ): void {
   assertSessionNotInHandoff(session, operation)
   if (operation !== "delete") assertWorkspaceNotBeingRemoved(session?.projectId)
+}
+
+/**
+ * Async counterpart of {@link assertSessionWritable} that also consults the
+ * durable cross-process removal lease on `db.projects` (F27 / X11).
+ */
+export async function assertSessionWorkspaceLeaseFree(
+  session:
+    (Pick<ChatSession, "id" | "handoffLock"> & { projectId?: string | null }) | null | undefined,
+  operation: SessionWriteOperation,
+  db?: { projects?: { get(id: string): Promise<Pick<Project, "metadata"> | undefined> } }
+): Promise<void> {
+  assertSessionWritable(session, operation)
+  if (operation === "delete" || !session?.projectId) return
+  const targetDb = db ?? (await import("@/lib/db/schema")).getDb()
+  if (!targetDb?.projects) return
+  const project = await targetDb.projects.get(session.projectId)
+  if (hasActiveRemovalLease(project)) {
+    throw new WorkspaceRemovalInProgressError(session.projectId)
+  }
 }

@@ -1344,10 +1344,14 @@ describe("streaming several members at once", () => {
     w.emit(assistantFrame(SUB_A, "a1", "A"))
     w.emit(resultFrame(SUB_A))
     await flush()
-    // The reply was already in the view when the result came, so no new
-    // assistant row is attributed: usage rides on the message the result
-    // itself introduces, never on a re-count of an earlier frame.
-    expect(w.calls.usage).toEqual([])
+    // Usage rides on the member's assistant message when the result frame closes the turn.
+    expect(w.calls.usage).toEqual([
+      expect.objectContaining({
+        sessionId: ROOM,
+        messageId: "a1",
+        characterId: "a",
+      }),
+    ])
   })
 
   it("bumps unread and skips the store for a room with no open pane", async () => {

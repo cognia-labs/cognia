@@ -23,6 +23,7 @@ import { stripSteerPrefix } from "@/lib/chat/steer"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { runtimeFailureSource } from "@/lib/perf/turn-failure-class"
 import {
   cancelRouterFusionChatRun,
   runRouterFusionChatTurn,
@@ -203,6 +204,7 @@ export async function runFusionChatTurn(
     settledByStop: false,
   }
   turns.set(sessionId, turn)
+  chatTurnPerformance.setRail(sessionId, "router-fusion")
   progress.start(sessionId, {
     runId: stamp.runId,
     mode: stamp.mode,
@@ -220,7 +222,13 @@ export async function runFusionChatTurn(
       chat().setSessionStatus(sessionId, "idle")
       // After the idle flip: a diagnostic moves the session to `error`.
       if (diagnostic && !turn.stopped) chat().setSessionDiagnostic(sessionId, diagnostic)
-      chatTurnPerformance.finish(sessionId, result)
+      chatTurnPerformance.finish(
+        sessionId,
+        result,
+        result === "failed"
+          ? { failure: runtimeFailureSource(diagnostic?.code ?? "turn_error", diagnostic?.message) }
+          : undefined
+      )
     }
     input.onSettled?.(result)
     return result

@@ -24,8 +24,11 @@ import {
   personAgentSeed,
   personAllowance,
   personConversationAgent,
+  personDefaultModel,
   type PersonAgentSeed,
 } from "@/lib/chat/person-agent-choice"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { useSettingsStore } from "@/stores/settings"
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
 import { cn } from "@/lib/utils"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -71,7 +74,20 @@ export function PersonAgentChip({
     void refresh()
   }, [refresh])
 
-  const current = personConversationAgent(session, agents)
+  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
+  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const effectiveSession =
+    !session.model && !session.providerOverride
+      ? {
+          ...session,
+          ...(personDefaultModel(
+            agents,
+            session,
+            resolveAppDefaultModel({ defaultModel, defaultProvider })
+          ) ?? {}),
+        }
+      : session
+  const current = personConversationAgent(effectiveSession, agents)
   const allowance = personAllowance(agents)
   const tokens = (value: number) => format.number(value, { notation: "compact" })
 

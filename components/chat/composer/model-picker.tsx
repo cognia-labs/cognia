@@ -388,15 +388,17 @@ export function ModelPicker({
     setSelectionPersisted(false)
     setHostModelPending(false)
   }
-  // Once the row acknowledges a persisted choice, later preset/settings edits
-  // are authoritative even though the session ID stays the same.
+  // Once the row acknowledges a persisted choice (or any subsequent session row
+  // change lands after persistence), later preset/settings/Host edits are
+  // authoritative even though the session ID stays the same.
   if (
     selectionPersisted &&
     optimisticModel !== null &&
-    session?.model === optimisticModel &&
-    (optimisticProvider === ""
-      ? session.providerOverride == null
-      : session.providerOverride === optimisticProvider)
+    ((session?.model === optimisticModel &&
+      (optimisticProvider === ""
+        ? session.providerOverride == null
+        : session.providerOverride === optimisticProvider)) ||
+      (hostPendingSource !== null && session !== hostPendingSource))
   ) {
     setOptimisticModel(null)
     setOptimisticProvider(null)
@@ -408,7 +410,17 @@ export function ModelPicker({
     setOptimisticModel(null)
     setOptimisticProvider(null)
   }
-  if (externalChoicePersisted && optimisticChoice && session !== externalChoiceSource) {
+  const persistedAgentChoice = agentId ? session?.externalAgentModels?.[agentId] : undefined
+  const sourceAgentChoice = agentId
+    ? externalChoiceSource?.externalAgentModels?.[agentId]
+    : undefined
+  if (
+    externalChoicePersisted &&
+    optimisticChoice &&
+    session !== externalChoiceSource &&
+    (JSON.stringify(persistedAgentChoice) === JSON.stringify(optimisticChoice) ||
+      JSON.stringify(persistedAgentChoice) !== JSON.stringify(sourceAgentChoice))
+  ) {
     setOptimisticChoice(null)
     setExternalChoicePersisted(false)
   }
@@ -420,7 +432,11 @@ export function ModelPicker({
   // pick writes).
   // The seeded-vs-live precedence lives in `resolveActiveAgentModel`, shared
   // with the thinking dial and the context ring so all three name one model.
-  const activeAgentModel = resolveActiveAgentModel({ choice, surface: nativeSurface })
+  const activeAgentModel = resolveActiveAgentModel({
+    choice,
+    surface: nativeSurface,
+    preferChoice: optimisticChoice !== null,
+  })
   const agentActiveModel = activeAgentModel.modelId ?? ""
   // A Cognia model, named compactly on the chip with a Cognia glyph, and in
   // full (agent, provider, model, route) on hover.
@@ -452,10 +468,14 @@ export function ModelPicker({
   const builtInSelection = resolveEffectiveBuiltInModelSelection({
     session,
     character,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
+    appSettings: {
+      defaultModel,
+      defaultProvider,
+      autoRouting: memberLane ? undefined : autoRouting,
+    },
     optimisticModel,
     optimisticProvider,
-    autoEnablePending,
+    autoEnablePending: memberLane ? false : autoEnablePending,
   })
   const appDefault = builtInSelection.appDefault
   // Before a member's conversation exists, name what it will start on: the
@@ -559,13 +579,18 @@ export function ModelPicker({
       return
     }
     const next: ExternalAgentModelChoice = { kind: "native", modelId }
-    // The last-known list stands in for an agent with no native session open,
-    // so there is nothing live to write to: the pick is recorded and the next
-    // native turn applies it.
+    // If a live native session is still open on `agentModels.surface`, push the
+    // model change to it even when `usingLastNative` was displaying cached choices
+    // while switching back from a Cognia gateway model; otherwise the next render
+    // falls back to `agentModels.surface.currentModelId` and appears stuck.
+    const liveNativeOpen =
+      agentModels.surface !== null &&
+      agentModels.surface.write.kind !== "none" &&
+      agentModels.surface.write.kind !== "session-seed"
     saveExternalSelection(
       next,
       "agentModelSwitchFailed",
-      usingLastNative ? undefined : () => agentModels.select(modelId)
+      !usingLastNative || liveNativeOpen ? () => agentModels.select(modelId) : undefined
     )
   }
 
@@ -643,6 +668,7 @@ export function ModelPicker({
           }
         }
         if (selectionSaveRef.current === save) {
+          setHostPendingSource(session)
           setHostModelPending(false)
           setSelectionPersisted(true)
         }
@@ -742,6 +768,32 @@ export function ModelPicker({
         await saveAutoSettings()
         return
       }
+      const routed = await enqueueHostStateIntentIfAvailable({
+        sessionId: session.id,
+        action: { kind: "session.model", provider: null, model: "auto" },
+      })
+      if (routed) {
+        if (typeof awaitHostStateIntentSettlement === "function") {
+          const settlement = await awaitHostStateIntentSettlement(routed.id, {
+            timeoutMs: HOST_MODEL_SETTLEMENT_WAIT_MS,
+          })
+          if (settlement.outcome === "rejected") throw new Error(settlement.code)
+          if (settlement.outcome === "pending") {
+            if (selectionSaveRef.current === save) {
+              setHostPendingSource(session)
+              setHostModelPending(true)
+            }
+            return
+          }
+        }
+        await saveAutoSettings()
+        if (selectionSaveRef.current === save) {
+          setHostPendingSource(session)
+          setHostModelPending(false)
+          setSelectionPersisted(true)
+        }
+        return
+      }
       // A failed session write must not enable inherited Auto globally. If
       // enabling routing then fails, restore only our own model patch.
       const previous = await getSession(session.id)
@@ -788,6 +840,32 @@ export function ModelPicker({
     setOptimisticModel(null)
     setOptimisticProvider(null)
     const save: Promise<void> = saveBuiltInSelection(async () => {
+      const routed = await enqueueHostStateIntentIfAvailable({
+        sessionId: session.id,
+        action: { kind: "session.model", provider: null, model: null },
+      })
+      if (routed) {
+        if (typeof awaitHostStateIntentSettlement === "function") {
+          const settlement = await awaitHostStateIntentSettlement(routed.id, {
+            timeoutMs: HOST_MODEL_SETTLEMENT_WAIT_MS,
+          })
+          if (settlement.outcome === "rejected") throw new Error(settlement.code)
+          if (settlement.outcome === "pending") {
+            if (selectionSaveRef.current === save) {
+              setHostPendingSource(session)
+              setHostModelPending(true)
+            }
+            return
+          }
+        }
+        if (selectionSaveRef.current === save) {
+          setHostPendingSource(session)
+          setHostModelPending(false)
+          setSelectionPersisted(true)
+          toast.success?.(t("resetToInheritedDone"))
+        }
+        return
+      }
       const prevFamily = subscriptionAccountProviderFor(prevProvider)
       const nextFamily = subscriptionAccountProviderFor(targetProvider)
       const clearStaleAccount = Boolean(session.accountId && prevFamily !== nextFamily)

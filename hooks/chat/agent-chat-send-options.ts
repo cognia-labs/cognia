@@ -7,7 +7,6 @@ import {
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import type { AgentPlan } from "@/types/agent/plan"
-import { resolveSendOptions } from "@/lib/claude/build-options"
 import { startDispatchSegment, timeDispatchSegment } from "@/lib/perf/app-timing"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import { useGitStore } from "@/stores/git/git-store"
@@ -78,6 +77,8 @@ import {
   isExternalAgentProviderId,
   isGatewaySessionLink,
 } from "@/lib/ai/agent/external/session/session-models"
+import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
+import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
@@ -685,20 +686,41 @@ export async function buildSendOptions(
   // member with its own model drops the session's model and provider pick, and
   // a one-off retry modelOverride swaps only this turn's model/provider.
   // A copy: the row itself is never touched.
+  const turnModelOverridePatch: Partial<ChatSession> = (() => {
+    const mo = overrides?.modelOverride
+    if (!session || !mo) return {}
+    if (mo.providerId === "external" || isExternalAgentProviderId(mo.providerId)) return {}
+    if (mo.providerId !== undefined) {
+      const cleanSessionProvider = isExternalAgentProviderId(session.providerOverride)
+        ? undefined
+        : session.providerOverride
+      const cleanDefaultProvider = isExternalAgentProviderId(appSettings?.defaultProvider)
+        ? undefined
+        : appSettings?.defaultProvider
+      const prevProvider =
+        cleanSessionProvider ?? turnCharacter?.providerId ?? cleanDefaultProvider ?? "anthropic"
+      const prevFamily = subscriptionAccountProviderFor(prevProvider, appSettings?.customProviders)
+      const nextFamily = subscriptionAccountProviderFor(mo.providerId, appSettings?.customProviders)
+      return {
+        model: mo.modelId,
+        providerOverride: mo.providerId,
+        ...(session.accountId && prevFamily !== nextFamily ? { accountId: undefined } : {}),
+      }
+    }
+    return buildCoherentSessionModelPatch({
+      nextModel: mo.modelId,
+      session,
+      settings: appSettings,
+      characterProviderId: turnCharacter?.providerId,
+    })
+  })()
   const turnSession: ChatSession | null | undefined =
     session && (overrides?.character || overrides?.modelOverride)
       ? {
           ...session,
           ...(overrides.character ? { systemPrompt: undefined } : {}),
           ...(overrides.clearSessionModel ? { model: undefined, providerOverride: undefined } : {}),
-          ...(overrides.modelOverride
-            ? {
-                model: overrides.modelOverride.modelId,
-                ...(overrides.modelOverride.providerId !== undefined
-                  ? { providerOverride: overrides.modelOverride.providerId }
-                  : {}),
-              }
-            : {}),
+          ...turnModelOverridePatch,
         }
       : session
 
@@ -928,6 +950,7 @@ export async function buildSendOptions(
   }
 
   const endResolveTiming = startDispatchSegment("resolve-send-options")
+  const { resolveSendOptions } = await import("@/lib/claude/build-options")
   return resolveSendOptions({
     // Only a turn typed in this chat pane can answer a built-in skill's
     // approval dialog; see `dispatch.interactive`.

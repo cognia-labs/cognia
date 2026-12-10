@@ -47,8 +47,11 @@ export function useSessionContextWindow(input: {
   messages: readonly UIMessage[]
   modelId?: string
   providerId?: string
+  overrideMaxTokens?: number
+  preferOverrideMaxTokens?: boolean
 }): SessionContextWindow {
-  const { sessionId, messages, modelId, providerId } = input
+  const { sessionId, messages, modelId, providerId, overrideMaxTokens, preferOverrideMaxTokens } =
+    input
   const { snapshot, refresh } = useSdkContextUsage(sessionId, providerId)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
@@ -56,10 +59,16 @@ export function useSessionContextWindow(input: {
     () => resolveModelContextLength(modelId, providerId, providerSettings, customProviders),
     [modelId, providerId, providerSettings, customProviders]
   )
+  const effectiveMax = overrideMaxTokens ?? catalogWindow
 
   return useMemo(() => {
     const list = messages as UIMessage[]
-    const win = resolveContextWindowUsage(snapshot, getLatestUsage(list), modelId, catalogWindow)
+    const latestUsage = getLatestUsage(list)
+    const effectiveUsage =
+      preferOverrideMaxTokens && overrideMaxTokens && latestUsage
+        ? { ...latestUsage, contextWindow: overrideMaxTokens }
+        : latestUsage
+    const win = resolveContextWindowUsage(snapshot, effectiveUsage, modelId, effectiveMax)
     const agentOwned = getLatestRunProviderId(list) === "external"
     return {
       win,
@@ -69,5 +78,13 @@ export function useSessionContextWindow(input: {
       assistantTurns: list.reduce((n, m) => n + (m.role === "assistant" ? 1 : 0), 0),
       refresh,
     }
-  }, [messages, snapshot, modelId, catalogWindow, refresh])
+  }, [
+    messages,
+    snapshot,
+    modelId,
+    effectiveMax,
+    overrideMaxTokens,
+    preferOverrideMaxTokens,
+    refresh,
+  ])
 }

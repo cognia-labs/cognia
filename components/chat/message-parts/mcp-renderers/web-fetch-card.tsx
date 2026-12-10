@@ -30,6 +30,8 @@ interface WebFetchOutput {
   result?: string
   body?: string
   note?: string
+  binary?: boolean
+  encoding?: string
 }
 
 const FETCH_PREVIEW_CHARS = 600
@@ -72,10 +74,13 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
       parsed?.text ??
       parsed?.result ??
       parsed?.body ??
-      parsed?.note ??
       (typeof part.output === "string" ? part.output : "")
     return typeof candidate === "string" ? unwrapUntrustedContent(candidate) : ""
   }, [parsed, part.output])
+  const note = useMemo(
+    () => (typeof parsed?.note === "string" ? unwrapUntrustedContent(parsed.note).trim() : ""),
+    [parsed]
+  )
   const isLong = content.length > FETCH_PREVIEW_CHARS
   const preview = expanded || !isLong ? content : content.slice(0, FETCH_PREVIEW_CHARS)
 
@@ -99,10 +104,12 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
   const redirected = Boolean(parsed?.url && input.url && parsed.url !== input.url)
   const contentType = parsed?.contentType
   const jsonPayload = (contentType?.includes("json") ?? false) || looksLikeJsonPayload(content)
+  const isBinary = parsed?.binary === true
   const textual =
-    !contentType ||
-    contentType.startsWith("text/") ||
-    /json|xml|html|markdown|javascript/.test(contentType)
+    !isBinary &&
+    (!contentType ||
+      contentType.startsWith("text/") ||
+      /json|xml|html|markdown|javascript/.test(contentType))
 
   return (
     <div data-testid="mcp-webfetch-card" className="my-1 space-y-0.5 text-xs">
@@ -129,8 +136,30 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
           )}
         </p>
       )}
-      {!content ? (
-        <p className="text-[11px] text-muted-foreground">{t("empty")}</p>
+      {!textual ? (
+        <div className="space-y-0.5">
+          {(contentType || content.length > 0) && (
+            <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-binary">
+              {contentType}
+              {content.length > 0
+                ? `${contentType ? " · " : ""}${t("chars", { count: content.length })}`
+                : ""}
+            </p>
+          )}
+          {note && (
+            <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-note">
+              {note}
+            </p>
+          )}
+        </div>
+      ) : !content ? (
+        note ? (
+          <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-note">
+            {note}
+          </p>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">{t("empty")}</p>
+        )
       ) : jsonPayload ? (
         <CodeBlock
           code={content}
@@ -139,10 +168,6 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
           compact
           headerTitle={t("content")}
         />
-      ) : !textual ? (
-        <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-binary">
-          {contentType} · {t("chars", { count: content.length })}
-        </p>
       ) : (
         <>
           <div className="group/wf relative border-l-2 border-border pl-2.5">
@@ -189,6 +214,11 @@ export function WebFetchCard({ part }: { part: ToolUIPart }) {
               />
             </div>
           </div>
+          {note && (
+            <p className="text-[11px] text-muted-foreground" data-testid="mcp-webfetch-note">
+              {note}
+            </p>
+          )}
           {isLong && !expanded && (
             <p
               className="flex items-center gap-2 pt-0.5 pl-3 text-2xs text-muted-foreground"

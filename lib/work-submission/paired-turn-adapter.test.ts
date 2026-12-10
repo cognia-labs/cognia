@@ -267,6 +267,18 @@ describe("admitPairedChatTurn", () => {
       )
     ).resolves.toMatchObject({ admitted: false, refusal: { code: "cost_budget_exceeded" } })
     expect(exhausted).toHaveBeenCalledWith({ providerId: "openai", projectId: "alpha" })
+    exhausted.mockClear()
+    await expect(
+      admitPairedChatTurn(
+        request({ options: { provider: "codex", model: "codex-auto-review" } }),
+        deps({ isCostBudgetExhausted: exhausted })
+      )
+    ).resolves.toMatchObject({ admitted: false, refusal: { code: "cost_budget_exceeded" } })
+    expect(exhausted).toHaveBeenCalledWith({
+      providerId: "codex",
+      modelId: "codex-auto-review",
+      projectId: "alpha",
+    })
     expect(await getDb().messages.count()).toBe(0)
     expect(await getDb().workSubmissions.count()).toBe(0)
 

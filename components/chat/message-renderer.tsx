@@ -194,7 +194,7 @@ import { cn } from "@/lib/utils"
 import { avatarColor, deterministicColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { resolveMessageSpeaker, type SpeakerSource } from "@/lib/chat/speaker"
 import { A2UIAgentCatalogProvider } from "@/components/a2ui/a2ui-agent-catalog"
-import { runMetadataOf } from "@/lib/chat/message-run-metadata"
+import { messageModelIdOf, runMetadataOf } from "@/lib/chat/message-run-metadata"
 import { useMemberStatus } from "@/stores/ui"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
@@ -1171,8 +1171,8 @@ function MessageRendererInner({
       case "regenerate": {
         if (!onRegenerate) return null
         const runMeta = runMetadataOf(message)
-        const originalModelId = runMeta?.modelId
         const originalProviderId = runMeta?.providerId
+        const originalModelId = originalProviderId === "external" ? undefined : runMeta?.modelId
         const appSettings = useSettingsStore.getState().settings
         const retryModels = collectModelOptions(
           appSettings?.providerSettings,
@@ -2011,7 +2011,7 @@ function MessageRendererInner({
             role={message.role}
             authorName={speakerName}
             text={messageShareContent.plainText}
-            model={(message as { metadata?: { model?: string } }).metadata?.model}
+            model={messageModelIdOf(message)}
             timestamp={((): Date => {
               const createdAt = (message as { metadata?: { createdAt?: number } }).metadata
                 ?.createdAt

@@ -239,3 +239,47 @@ export function resolveWebAccess(input: WebAccessInput): WebAccessResolution {
     ...(byoProviderId ? { searchProviderId: byoProviderId } : {}),
   }
 }
+
+/** Runtime facts that decide whether native web search/fetch can serve a turn. */
+export interface TurnWebAccessRuntime {
+  providerId: string
+  standalone: boolean
+  externalRuntime: boolean
+  externalNativeSearch?: boolean
+  externalNativeFetch?: boolean
+  /** True when an allow-list narrowed the turn's tool surface (SDK natives cannot run). */
+  surfaceNarrowed?: boolean
+}
+
+/**
+ * Single runtime-aware web-access resolution shared by the turn builder
+ * (`lib/claude/build-options.ts`) and the chat composer UI
+ * (`components/chat/composer/web-search-toggle.tsx`), so both derive the exact
+ * same search/fetch routes while `preSearch` keeps its own renderer-only rule.
+ */
+export function resolveTurnWebAccess(
+  runtime: TurnWebAccessRuntime,
+  settings?: Pick<
+    AppSettings,
+    "webTools" | "searchProviders" | "defaultSearchProvider" | "searchEnabled"
+  > | null,
+  turnIntent?: WebTurnIntent
+): WebAccessResolution {
+  const sdkNativeWeb =
+    !runtime.externalRuntime && anthropicNativeWebSearch(runtime.providerId, runtime.standalone)
+  const sdkNativeAvailable = sdkNativeWeb && runtime.surfaceNarrowed !== true
+  const nativeSearch = sdkNativeAvailable || runtime.externalNativeSearch === true
+  const nativeFetch = sdkNativeAvailable || runtime.externalNativeFetch === true
+  return resolveWebAccess({
+    ...(settings?.webTools ? { webTools: settings.webTools } : {}),
+    nativeAvailable: nativeSearch,
+    nativeSearchAvailable: nativeSearch,
+    nativeFetchAvailable: nativeFetch,
+    ...(settings?.searchProviders ? { searchProviders: settings.searchProviders } : {}),
+    ...(settings?.defaultSearchProvider
+      ? { defaultSearchProvider: settings.defaultSearchProvider }
+      : {}),
+    ...(settings?.searchEnabled !== undefined ? { searchEnabled: settings.searchEnabled } : {}),
+    ...(turnIntent ? { turnIntent } : {}),
+  })
+}

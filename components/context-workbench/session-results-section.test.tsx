@@ -347,15 +347,15 @@ it("opens one change's review at its own repository, run and file", async () => 
   ).toBeVisible()
   fireEvent.click(libRow)
   const { workspaceRevealRequest, revealIntent } = useArtifactDockLayoutStore.getState()
-  expect(revealIntent).toMatchObject({ panelId: "workspace" })
+  expect(revealIntent).toMatchObject({ panelId: "conversation-changes" })
   expect(workspaceRevealRequest).toMatchObject({
-    kind: "review",
+    kind: "changes",
     sessionId: "s1",
     rootPath: "/repos/lib/",
     relPath: "src/index.ts",
-    scope: { scope: "lastTurn", runId: "run-t-lib" },
+    source: { kind: "turn", runId: "run-t-lib" },
   })
-  expect(workspaceRevealRequest).not.toHaveProperty("scope.origin")
+  expect(workspaceRevealRequest).not.toHaveProperty("source.origin")
 })
 
 it("carries the active run's Host to the review it opens", async () => {
@@ -372,10 +372,11 @@ it("carries the active run's Host to the review it opens", async () => {
   render(<SessionResultsSection session={session} messages={[]} onNavigate={jest.fn()} />)
   fireEvent.click(await screen.findByRole("button", { name: `reviewFile:path=${row.path}` }))
   expect(useArtifactDockLayoutStore.getState().workspaceRevealRequest).toMatchObject({
+    kind: "changes",
     rootPath: "/srv/repo",
     relPath: row.path,
-    scope: {
-      scope: "lastTurn",
+    source: {
+      kind: "turn",
       runId: "run-remote",
       origin: { kind: "remote", hostId: "host-1" },
     },

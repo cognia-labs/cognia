@@ -32,6 +32,7 @@ import { getDb } from "@/lib/db/schema"
 import { updateSession } from "@/lib/db/sessions"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { useProjectStore } from "@/stores/project/project-store"
+import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 
 export type MovableSession = Pick<
@@ -65,19 +66,45 @@ async function planOnThisDevice(
 ): Promise<{ plan: MoveSessionPlan; store: ProjectStoreState }> {
   await useProjectStore.getState().load()
   const store = useProjectStore.getState()
-  const folder = session.folderId ? await getDb().sessionFolders.get(session.folderId) : undefined
+  const db = getDb()
+  const hasProjectsTable = Boolean(db.projects)
+  const [folder, targetRow, sourceRow] = await Promise.all([
+    session.folderId ? db.sessionFolders.get(session.folderId) : Promise.resolve(undefined),
+    hasProjectsTable ? db.projects.get(targetId) : Promise.resolve(undefined),
+    hasProjectsTable && session.projectId
+      ? db.projects.get(session.projectId)
+      : Promise.resolve(undefined),
+  ])
+  const storeTarget = store.projects.find((project) => project.id === targetId) ?? null
+  const storeSource = session.projectId
+    ? (store.projects.find((project) => project.id === session.projectId) ?? null)
+    : null
+  const now = Date.now()
+  // When Dexie `projects` is present, it is the cross-process source of truth:
+  // a missing `targetRow` means the workspace was already deleted elsewhere, so
+  // never fall back to a stale in-memory `storeTarget` (F27 / X11).
+  const targetCandidate = hasProjectsTable ? (targetRow ?? null) : storeTarget
+  const sourceCandidate = hasProjectsTable ? (sourceRow ?? null) : storeSource
+  const targetRemoving =
+    isWorkspaceBeingRemoved(targetId) || hasActiveRemovalLease(targetCandidate, now)
+  const sourceRemoving = Boolean(
+    session.projectId &&
+    (isWorkspaceBeingRemoved(session.projectId) || hasActiveRemovalLease(sourceCandidate, now))
+  )
   const plan = planSessionMove({
     session,
     folder,
-    // A workspace whose removal is running takes nothing in (F27).
-    target: isWorkspaceBeingRemoved(targetId)
-      ? null
-      : (store.projects.find((project) => project.id === targetId) ?? null),
+    // A workspace whose removal is running (in-process or cross-process lease)
+    // neither accepts incoming sessions nor lets sessions move out mid-removal (F27 / X11).
+    target:
+      targetCandidate && !targetCandidate.isArchived && !targetRemoving && !sourceRemoving
+        ? targetCandidate
+        : null,
     // The broker rather than the store slice: a conversation with no open
     // pane keeps streaming into Dexie, so a store-only check would call a
     // running background turn idle and let the move land underneath it.
     running: getExecutionBroker().hasActiveSession(session.id),
-    now: Date.now(),
+    now,
   })
   return { plan, store }
 }

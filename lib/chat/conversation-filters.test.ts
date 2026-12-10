@@ -344,15 +344,36 @@ describe("list facets", () => {
     expect(matchesConversationFilters(session({}), filters, undefined)).toBe(false)
   })
 
-  it("matches models / providers via the row value first, then the injected fallback chain", () => {
+  it("uses the authoritative lane-aware context resolver when supplied, and falls back to raw row fields otherwise", () => {
     const filters = resolveConversationFilters({ models: ["claude"], providers: ["anthropic"] })
-    const ctx = { modelOf: () => "claude", providerOf: () => "anthropic" }
+    const ctx = {
+      modelOf: (s: ChatSession) => s.model ?? "claude",
+      providerOf: (s: ChatSession) => s.providerOverride ?? "anthropic",
+    }
     expect(matchesConversationFilters(session({}), filters, undefined, ctx)).toBe(true)
     expect(matchesConversationFilters(session({ model: "gpt" }), filters, undefined, ctx)).toBe(
       false
     )
     expect(
       matchesConversationFilters(session({ providerOverride: "openai" }), filters, undefined, ctx)
+    ).toBe(false)
+    // A lane-aware resolver can override stale built-in row columns (e.g. external-agent sessions).
+    const externalCtx = { modelOf: () => "o4-mini", providerOf: () => undefined }
+    expect(
+      matchesConversationFilters(
+        session({ model: "gpt", providerOverride: "openai" }),
+        resolveConversationFilters({ models: ["o4-mini"] }),
+        undefined,
+        externalCtx
+      )
+    ).toBe(true)
+    expect(
+      matchesConversationFilters(
+        session({ model: "gpt", providerOverride: "openai" }),
+        resolveConversationFilters({ models: ["gpt"] }),
+        undefined,
+        externalCtx
+      )
     ).toBe(false)
     // Unknown (no row value, no resolver) never matches a model filter.
     expect(matchesConversationFilters(session({}), filters, undefined)).toBe(false)

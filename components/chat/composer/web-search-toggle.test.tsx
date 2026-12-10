@@ -27,7 +27,8 @@ let chatState: {
 // `undefined` models a settings store that has not hydrated yet.
 let settingsState:
   | {
-      webTools?: { enabled?: boolean }
+      webTools?: { enabled?: boolean; preferCogniaFetch?: boolean; preferCogniaSearch?: boolean }
+      defaultProvider?: string
       searchEnabled?: boolean
       searchProviders?: Record<
         string,
@@ -45,6 +46,10 @@ jest.mock("@/stores/chat", () => ({
 
 const mockIsMobile = { current: false }
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockIsMobile.current }))
+const mockStandalone = { current: true }
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  isStandaloneChatMode: () => mockStandalone.current,
+}))
 
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T,>(selector: (s: { settings: typeof settingsState }) => T) =>
@@ -80,6 +85,7 @@ async function openSetupAndJump() {
 
 beforeEach(() => {
   mockIsMobile.current = false
+  mockStandalone.current = true
   setOnMock.mockReset()
   openSettingsMock.mockReset()
   closeMenuMock.mockReset()
@@ -108,6 +114,33 @@ describe("WebSearchToggle", () => {
     expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
       "aria-description",
       "operationRoutes:route.none/route.none"
+    )
+  })
+
+  it("reflects Anthropic native fetch routing on desktop and honours preferCogniaFetch (#18)", () => {
+    mockStandalone.current = false
+    settingsState = {
+      defaultProvider: "anthropic",
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+    }
+    const { unmount } = renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.native/route.native"
+    )
+    unmount()
+
+    settingsState = {
+      defaultProvider: "anthropic",
+      webTools: { preferCogniaFetch: true },
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+    }
+    renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.native/route.cognia"
     )
   })
 

@@ -3,7 +3,13 @@ import type { SendContent, SendOptions } from "@cognia/agent-config-types"
 import { sendPrompt, TranscriptRuntimeRecoveryError } from "@/lib/ai/agent/execution/sidecar-client"
 import { getWorkSubmissionBundle, type WorkSubmissionRow } from "@/lib/db/work-submissions"
 import { abortRouterFusionSend, prepareRouterFusionSend } from "@/lib/router-fusion/gate/chat-send"
-import { enforceCostBudget, isCostBudgetConfigured } from "@/lib/usage/cost-budget-gate"
+import {
+  budgetRejectionCode,
+  enforceCostBudget,
+  enforceOfficialQuotaProtection,
+  isAnthropicApiKeyAuth,
+  isCostBudgetConfigured,
+} from "@/lib/usage/cost-budget-gate"
 import { useSettingsStore } from "@/stores/settings"
 
 import { openWorkSubmissionPayload, type WorkSubmissionCryptoDeps } from "./crypto"
@@ -23,6 +29,7 @@ interface StoredChatDispatchDeps extends WorkSubmissionCryptoDeps {
   /** Test seams for the legacy cost ceiling a bypassed replay must pass (ADR-0188 D35). */
   isCostBudgetConfigured?: typeof isCostBudgetConfigured
   enforceCostBudget?: typeof enforceCostBudget
+  enforceOfficialQuotaProtection?: typeof enforceOfficialQuotaProtection
 }
 
 function recoveryRequired(errorCode: string): WorkDispatchOutcome {
@@ -123,14 +130,25 @@ export function createStoredChatDispatch(
     // turn that skipped the legacy ceiling because its run held the budget has
     // no run left once Router + Fusion is off or faulted, so the ceiling
     // applies to it too — the same late check the chat controller makes.
-    if (!sendOptions.routerFusion && (deps.isCostBudgetConfigured ?? isCostBudgetConfigured)()) {
-      const budget = await (deps.enforceCostBudget ?? enforceCostBudget)({
+    if ((deps.isCostBudgetConfigured ?? isCostBudgetConfigured)()) {
+      const usesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
+      const gateInput = {
         ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
+        ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
+        ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
         ...(context.projectId ? { projectId: context.projectId } : {}),
         runId: row.runId,
         sessionId: row.sessionId,
-      })
-      if (!budget.allowed) return { status: "failed", errorCode: "cost_budget_exceeded" }
+      }
+      const budget = sendOptions.routerFusion
+        ? await (deps.enforceOfficialQuotaProtection ?? enforceOfficialQuotaProtection)(gateInput)
+        : await (deps.enforceCostBudget ?? enforceCostBudget)(gateInput)
+      if (!budget.allowed) {
+        if (sendOptions.routerFusion) {
+          await abortRouterFusionSend(row.sessionId, sendOptions, "official_quota_protection")
+        }
+        return { status: "failed", errorCode: budgetRejectionCode(budget) }
+      }
     }
 
     try {

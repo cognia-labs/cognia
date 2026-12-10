@@ -14,7 +14,7 @@ import {
   TRANSCRIPT_SUMMARY_MEDIA_LIMIT,
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
-import type { Transport } from "@/lib/tauri/transport-types"
+import { mintW3cTraceparent, type Transport } from "@/lib/tauri/transport-types"
 
 import { TRANSCRIPT_REVISION_TURN_KEYS_MAX } from "./revision-events"
 import {
@@ -89,7 +89,11 @@ export function createRemoteTranscriptSource(
     const target = current()
     const known = capabilityState.get(target)
     if (known) return known
-    const answer = await target.call<TranscriptCapabilitiesV1>("transcript_capabilities", {})
+    const answer = await target.call<TranscriptCapabilitiesV1>(
+      "transcript_capabilities",
+      {},
+      { traceparent: mintW3cTraceparent() }
+    )
     capabilityState.set(target, answer)
     return answer
   }
@@ -143,12 +147,16 @@ export function createRemoteTranscriptSource(
       }
     },
     async timeline(request) {
-      return current().call<SessionTimelinePage>("session_timeline", {
-        session_id: request.sessionId,
-        direction: request.direction,
-        cursor: request.cursor,
-        limit: request.limit,
-      })
+      return current().call<SessionTimelinePage>(
+        "session_timeline",
+        {
+          session_id: request.sessionId,
+          direction: request.direction,
+          cursor: request.cursor,
+          limit: request.limit,
+        },
+        { traceparent: mintW3cTraceparent() }
+      )
     },
     async turnMessages(request) {
       // The wire pages by pageSize/pageToken and answers the page envelope
@@ -160,14 +168,18 @@ export function createRemoteTranscriptSource(
             SessionTurnMessagesPage,
             "revision" | "detailRevision" | "total" | "approximateBytes"
           >
-      >("session_turn_messages", {
-        session_id: request.sessionId,
-        turn_key: request.turnKey,
-        revision: request.revision,
-        detail_revision: request.detailRevision,
-        pageSize: request.limit,
-        pageToken: request.cursor,
-      })
+      >(
+        "session_turn_messages",
+        {
+          session_id: request.sessionId,
+          turn_key: request.turnKey,
+          revision: request.revision,
+          detail_revision: request.detailRevision,
+          pageSize: request.limit,
+          pageToken: request.cursor,
+        },
+        { traceparent: mintW3cTraceparent() }
+      )
       return {
         messages: page.items,
         revision: page.revision,
@@ -179,10 +191,14 @@ export function createRemoteTranscriptSource(
       }
     },
     async locateMessage(request) {
-      return current().call<SessionMessageLocation>("session_message_find", {
-        sessionId: request.sessionId,
-        messageId: request.messageId,
-      })
+      return current().call<SessionMessageLocation>(
+        "session_message_find",
+        {
+          sessionId: request.sessionId,
+          messageId: request.messageId,
+        },
+        { traceparent: mintW3cTraceparent() }
+      )
     },
   }
 }

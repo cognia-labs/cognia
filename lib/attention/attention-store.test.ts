@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
 
+import "fake-indexeddb/auto"
+
 const isTauriMock = jest.fn()
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => isTauriMock(),
@@ -27,9 +29,12 @@ import {
 } from "./attention-store"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
+import { useApprovalJournalStore } from "@/stores/agent/approval-journal-store"
 import { fleetStreamStore } from "@/lib/fleet/fleet-stream-store"
 import { FLEET_UPDATE_EVENT } from "@/lib/fleet/types"
 import type { PendingApproval } from "@cognia/agent-config-types"
+import { waitFor } from "@testing-library/react"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
@@ -49,6 +54,7 @@ beforeEach(() => {
   snapshotMock.mockResolvedValue({ sessions: [], generatedAt: 0 })
   useChatStore.getState().clear()
   usePendingGatesStore.setState({ gates: [] })
+  useApprovalJournalStore.setState({ entries: [] })
   fleetStreamStore.resetForTests()
   resetAttentionForTests()
 })
@@ -131,5 +137,93 @@ describe("attention-store", () => {
     // Snapshot no longer updates after detach.
     useChatStore.getState().pushApproval(approval("r9"))
     expect(getAttentionSnapshot()).toEqual([])
+  })
+
+  it("clears previous account executionRunInterrupts immediately on activateAccountDatabase and loads the next account (A5)", async () => {
+    const now = Date.now()
+    const acctA = "attention-store-switch-a"
+    const acctB = "attention-store-switch-b"
+
+    activateAccountDatabase(acctA)
+    await getDb().executionRunInterrupts.put({
+      id: "int-acct-a",
+      runId: "run-a",
+      type: "tool_approval",
+      status: "pending",
+      title: "Account A pending approval",
+      toolName: "gmail_send",
+      createdAt: now,
+      expiresAt: now + 60_000,
+    })
+
+    const onChange = jest.fn()
+    const unsub = subscribeAttention(onChange)
+    await waitFor(() => {
+      expect(getAttentionSnapshot().map((i) => i.id)).toContain("run:int-acct-a")
+    })
+
+    activateAccountDatabase(acctB)
+    // Synchronously cleared on account switch — zero tick of Account A interrupts.
+    expect(getAttentionSnapshot().map((i) => i.id)).not.toContain("run:int-acct-a")
+
+    await getDb().executionRunInterrupts.put({
+      id: "int-acct-b",
+      runId: "run-b",
+      type: "bot_approval",
+      status: "pending",
+      title: "Account B pending approval",
+      createdAt: now + 1,
+      expiresAt: now + 60_000,
+    })
+    await waitFor(() => {
+      expect(getAttentionSnapshot().map((i) => i.id)).toEqual(["run:int-acct-b"])
+    })
+
+    unsub()
+    await getDb()
+      .delete()
+      .catch(() => undefined)
+    activateAccountDatabase(acctA)
+    await getDb()
+      .delete()
+      .catch(() => undefined)
+    clearAccountDatabaseSelection()
+  })
+
+  it("resets snapshot on detach so account switching while detached never leaks Account A on remount (#6)", async () => {
+    const now = Date.now()
+    const acctA = "attention-detach-a"
+    const acctB = "attention-detach-b"
+
+    activateAccountDatabase(acctA)
+    await getDb().executionRunInterrupts.put({
+      id: "int-detach-a",
+      runId: "run-da",
+      type: "tool_approval",
+      status: "pending",
+      title: "Account A detached secret",
+      createdAt: now,
+      expiresAt: now + 60_000,
+    })
+
+    const unsub = subscribeAttention(() => {})
+    await waitFor(() => {
+      expect(getAttentionSnapshot().map((i) => i.id)).toContain("run:int-detach-a")
+    })
+
+    // Unmount all subscribers (lock/logout), switch accounts while detached, then read snapshot before re-subscribing.
+    unsub()
+    expect(getAttentionSnapshot()).toEqual([])
+    activateAccountDatabase(acctB)
+    expect(getAttentionSnapshot()).toEqual([])
+
+    await getDb()
+      .delete()
+      .catch(() => undefined)
+    activateAccountDatabase(acctA)
+    await getDb()
+      .delete()
+      .catch(() => undefined)
+    clearAccountDatabaseSelection()
   })
 })

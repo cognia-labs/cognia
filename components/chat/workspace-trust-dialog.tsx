@@ -45,17 +45,24 @@ interface Props {
 export function WorkspaceTrustDialog({ workspacePath, pendingActions, onResolved }: Props) {
   const t = useTranslations("chat.workspaceTrust")
   const [busy, setBusy] = useState(false)
+  const [errorState, setErrorState] = useState<{ path: string; message: string } | null>(null)
   const open = !!workspacePath
+  const errorMessage =
+    workspacePath && errorState?.path === workspacePath ? errorState.message : null
 
   async function handleTrust() {
     if (!workspacePath) return
     setBusy(true)
+    setErrorState(null)
     try {
       await trustWorkspaceRoot(workspacePath)
       onResolved(true)
     } catch (err) {
       loggers.chat.error("trustWorkspaceRoot failed", err, { workspacePath })
-      throw err
+      setErrorState({
+        path: workspacePath,
+        message: err instanceof Error && err.message ? err.message : t("saveFailed"),
+      })
     } finally {
       setBusy(false)
     }
@@ -96,6 +103,15 @@ export function WorkspaceTrustDialog({ workspacePath, pendingActions, onResolved
               </div>
             )}
             <p className="text-xs text-muted-foreground">{t("revokeHint")}</p>
+            {errorMessage ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                data-testid="workspace-trust-error"
+              >
+                {errorMessage}
+              </p>
+            ) : null}
           </div>
         )}
 

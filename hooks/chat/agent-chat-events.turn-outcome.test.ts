@@ -441,3 +441,35 @@ it("a late reply from an earlier attempt of the turn does not complete the step"
     registry.clear()
   }
 })
+
+it("stamps snake_case served_by onto assistant metadata.run on fallback turns", async () => {
+  const { handle, registry } = setup()
+  openTracedTurn({ provider: "openai", model: "gpt-5.4" })
+  try {
+    await handle({
+      type: "event",
+      sessionId,
+      turnId,
+      event: {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        duration_ms: 42,
+        served_by: { provider_id: "anthropic", model_id: "claude-sonnet-4-6" },
+      },
+    } as unknown as ClaudeEvent)
+    const assistant = useChatStore
+      .getState()
+      .sessions[sessionId]?.messages.find((m) => m.role === "assistant")
+    const run = (assistant?.metadata as { run?: Record<string, unknown> } | undefined)?.run
+    expect(run).toMatchObject({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      reportedModelId: "claude-sonnet-4-6",
+      requestedProviderId: "openai",
+      requestedModelId: "gpt-5.4",
+    })
+  } finally {
+    registry.clear()
+  }
+})

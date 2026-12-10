@@ -45,7 +45,12 @@ import type { ExecutionLease } from "@/lib/execution/types"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 
 jest.mock("@/lib/perf/chat-switch-performance", () => ({
-  chatSwitchPerformance: { begin: jest.fn(), markTail: jest.fn(), markFull: jest.fn() },
+  chatSwitchPerformance: {
+    begin: jest.fn(),
+    cancel: jest.fn(),
+    markTail: jest.fn(),
+    markFull: jest.fn(),
+  },
 }))
 
 it("barrel re-exports useChatStore", () => {

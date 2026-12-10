@@ -90,10 +90,13 @@ describe("buildConversationFilterOptions", () => {
     expect(options.teamIds).toEqual([{ value: "t1", label: "Squad", count: 1 }])
   })
 
-  it("resolves models / providers through the row value then the fallback chain, sorted by usage then label", () => {
+  it("resolves models / providers through the authoritative context resolver, sorted by usage then label", () => {
     const options = buildConversationFilterOptions({
       sessions,
-      context: { modelOf: () => "claude", providerOf: () => "anthropic" },
+      context: {
+        modelOf: (s) => s.model ?? "claude",
+        providerOf: (s) => s.providerOverride ?? "anthropic",
+      },
       labelModel: (id) => id.toUpperCase(),
       labelProvider: (id) => `P:${id}`,
     })
@@ -105,6 +108,13 @@ describe("buildConversationFilterOptions", () => {
       { value: "anthropic", label: "P:anthropic", count: 4 },
       { value: "openai", label: "P:openai", count: 1 },
     ])
+    // A lane-aware resolver supersedes stale built-in columns on external-agent rows.
+    const externalOptions = buildConversationFilterOptions({
+      sessions: [session("ext", { model: "gpt", providerOverride: "openai" })],
+      context: { modelOf: () => "o4-mini", providerOf: () => undefined },
+    })
+    expect(externalOptions.models).toEqual([{ value: "o4-mini", label: "o4-mini", count: 1 }])
+    expect(externalOptions.providers).toEqual([])
   })
 
   it("leaves models / providers empty when nothing resolves", () => {

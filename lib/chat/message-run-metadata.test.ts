@@ -7,6 +7,7 @@ import {
   buildCompletedRunMetadata,
   buildRouterFusionRunMetadata,
   buildRoutingRunMetadata,
+  messageModelIdOf,
   runMetadataOf,
 } from "./message-run-metadata"
 
@@ -426,5 +427,26 @@ describe("attachUsageToLastAssistant", () => {
     expect(attachUsageToLastAssistant(list, {})).toBe(list)
     const userOnly: UIMessage[] = [{ id: "u1", role: "user", parts: [] }]
     expect(attachUsageToLastAssistant(userOnly, { inputTokens: 1 })).toBe(userOnly)
+  })
+})
+
+describe("messageModelIdOf", () => {
+  it("prefers metadata.run.modelId and falls back to imported metadata.model", () => {
+    expect(
+      messageModelIdOf({
+        id: "m1",
+        role: "assistant",
+        parts: [],
+        metadata: { run: { modelId: "gpt-5.4" }, model: "legacy" },
+      } as UIMessage)
+    ).toBe("gpt-5.4")
+    expect(
+      messageModelIdOf({
+        id: "m2",
+        role: "assistant",
+        parts: [],
+        metadata: { model: "claude-sonnet-4-6" },
+      } as UIMessage)
+    ).toBe("claude-sonnet-4-6")
   })
 })

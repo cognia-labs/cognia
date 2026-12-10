@@ -524,4 +524,32 @@ describe("thread handoff ownership protocol", () => {
     ).resolves.toMatchObject({ state: "aborted" })
     expect((await getDb().sessions.get("session-source"))?.handoffLock).toBeUndefined()
   })
+
+  it("refuses offering a handoff when the source workspace holds an active cross-process removal lease at the logical clock (F27 / X11)", async () => {
+    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+    await getDb().sessions.update("session-source", { projectId: "ws-leased" })
+    await getDb().projects.put({
+      id: "ws-leased",
+      name: "Leased Workspace",
+      roots: [],
+      metadata: metadataWithRemovalMarker(undefined, {
+        mode: "detach",
+        startedAt: 100,
+        done: [],
+        schedules: [],
+        residue: [],
+        lease: { ownerId: "other-process", expiresAt: 500 },
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+
+    await expect(offerThreadHandoff(ticket(), 400)).rejects.toThrow(
+      "thread_handoff_source_workspace_removing"
+    )
+
+    // Once the logical clock passes expiresAt, the stale lease no longer blocks handoff.
+    const offered = await offerThreadHandoff(ticket(), 600)
+    expect(offered.state).toBe("frozen")
+  })
 })

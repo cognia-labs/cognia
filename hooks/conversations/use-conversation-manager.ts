@@ -334,9 +334,11 @@ export function useConversationManager({ query }: { query: string }) {
     onSelect: openConversation,
   })
 
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf } = useSessionModelLanes()
+  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
+    useSessionModelLanes()
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const showCustomIcons = sidebarSettings?.showCustomIcons ?? true
   const characterById = useMemo(
     () => new Map((characters ?? EMPTY_CHARACTERS).map((character) => [character.id, character])),
@@ -361,6 +363,8 @@ export function useConversationManager({ query }: { query: string }) {
               defaultModel,
               defaultProvider,
               agentNameOf,
+              agentDefaultOf,
+              autoRouting,
             })
           ),
       }),
@@ -373,7 +377,9 @@ export function useConversationManager({ query }: { query: string }) {
       defaultRuntimeRef,
       defaultModel,
       defaultProvider,
+      autoRouting,
       agentNameOf,
+      agentDefaultOf,
     ]
   )
 

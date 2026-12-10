@@ -13,7 +13,7 @@ import {
 import type { TurnRoute } from "./types"
 
 const BUILTIN: AgentRuntimeDescriptor = {
-  ref: { kind: "builtin" },
+  ref: { kind: "builtin", engine: "claude-agent-sdk" },
   key: "builtin",
   group: "builtin",
 }
@@ -74,7 +74,7 @@ function teammate(overrides: Partial<AgentTeammate> = {}): AgentTeammate {
 function ctx(overrides: Partial<RouteResolutionContext> = {}): RouteResolutionContext {
   return {
     runtimes: [BUILTIN],
-    currentRef: { kind: "builtin" },
+    currentRef: { kind: "builtin", engine: "claude-agent-sdk" },
     teams: {},
     teammates: {},
     ...overrides,
@@ -98,7 +98,7 @@ describe("resolveRouteLane — @claude", () => {
       CLAUDE,
       ctx({ currentRef: { kind: "external", agentId: "cx" }, runtimes: [BUILTIN] })
     )
-    expect(lane).toEqual({ ok: true, runtimeRef: { kind: "builtin" } })
+    expect(lane).toEqual({ ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } })
   })
 })
 
@@ -238,7 +238,7 @@ describe("resolveRouteLane — Squad member", () => {
     const lane = resolveRouteLane(target, ctx({ teams: { s1: t }, teammates: { "tm-1": m } }))
     expect(lane).toEqual({
       ok: true,
-      runtimeRef: { kind: "builtin" },
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       member: { team: t, teammate: m },
     })
   })
@@ -409,7 +409,7 @@ describe("buildRouteStamp", () => {
     expect(
       buildRouteStamp(
         claude,
-        { ok: true, runtimeRef: { kind: "builtin" } },
+        { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
         {
           runtimes: [BUILTIN],
           providerId: "deepseek",
@@ -419,7 +419,7 @@ describe("buildRouteStamp", () => {
     expect(
       buildRouteStamp(
         claude,
-        { ok: true, runtimeRef: { kind: "builtin" } },
+        { ok: true, runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
         { runtimes: [BUILTIN] }
       ).brandId
     ).toBe("anthropic")
@@ -436,7 +436,11 @@ describe("buildRouteStamp", () => {
     expect(
       buildRouteStamp(
         route,
-        { ok: true, runtimeRef: { kind: "builtin" }, member: { team: t, teammate: m } },
+        {
+          ok: true,
+          runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+          member: { team: t, teammate: m },
+        },
         { runtimes: [BUILTIN], providerId: "anthropic" }
       )
     ).toEqual({

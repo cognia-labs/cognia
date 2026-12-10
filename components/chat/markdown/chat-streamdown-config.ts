@@ -10,6 +10,7 @@
  * `MarkdownRenderer`.
  */
 
+import "katex/dist/katex.min.css"
 import { createMathPlugin } from "@streamdown/math"
 import type { PluginConfig, StreamdownProps } from "streamdown"
 

@@ -112,6 +112,7 @@ import {
   buildCompletedRunMetadata,
   buildRoutingRunMetadata,
 } from "@/lib/chat/message-run-metadata"
+import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
 import type {
   ApprovalDecision,
   ApprovalResponseOptions,
@@ -250,6 +251,10 @@ interface SubResolverCtx {
   senderId: string
   providerId?: string
   model?: string
+  requestedProviderId?: string
+  requestedModelId?: string
+  fallbackReason?: string
+  fallbackAttempts?: number
   startedAt: number
   extraMetadata?: Record<string, unknown>
   postProcessText?: (text: string) => string
@@ -1842,6 +1847,10 @@ export class RoomRunner {
                 }
               : undefined,
           }
+          ctx.requestedProviderId ??= ctx.providerId
+          ctx.requestedModelId ??= ctx.model
+          ctx.fallbackReason = "fallback-transient"
+          ctx.fallbackAttempts = (ctx.fallbackAttempts ?? 0) + 1
           ctx.model = next.modelId
           ctx.providerId = next.providerId
         } finally {
@@ -2009,16 +2018,18 @@ export class RoomRunner {
         }
 
         if (sdkResult) {
-          const newAssistant = [...nextMessages]
-            .reverse()
-            .find((m) => m.role === "assistant" && !existingIds.has(m.id))
-          if (newAssistant) {
+          const servedRoute = servedRouteOfResult(sdkResult)
+          const servedProvider = servedRoute?.providerId ?? ctx?.providerId
+          const servedModel = servedRoute?.modelId ?? ctx?.model
+          const lastAssistant = [...nextMessages].reverse().find((m) => m.role === "assistant")
+          if (lastAssistant) {
             await deps.db
               .recordResultUsage({
                 sessionId: teamSessionId,
-                messageId: newAssistant.id,
+                messageId: lastAssistant.id,
                 characterId: senderId,
-                model: ctx?.model,
+                model: servedModel,
+                ...(servedProvider ? { providerId: servedProvider } : {}),
                 result: sdkResult,
               })
               .catch((err) => {
@@ -2028,7 +2039,10 @@ export class RoomRunner {
         }
 
         bindPersonalMessageChanges(teamMsgs, nextMessages, ctx?.options.turnId)
-        if (nextMessages === teamMsgs) return
+        // Always let `sdkResult` proceed to seal `metadata.run`, fold streams,
+        // and persist — even when `extractUsage(sdkResult)` returned null and
+        // `applySdkEvent` returned `teamMsgs` by reference.
+        if (nextMessages === teamMsgs && !sdkResult) return
 
         if (
           nextMessages.some(
@@ -2143,11 +2157,40 @@ export class RoomRunner {
           tagged = attachInteractiveGrounding(tagged, ctx?.options)
           const completedAt = deps.now()
           const result = sdkResult as unknown as { duration_ms?: number; subtype?: string }
+          const servedRoute = servedRouteOfResult(sdkResult)
+          const finalProviderId = servedRoute?.providerId ?? ctx?.providerId
+          const finalModelId = servedRoute?.modelId ?? ctx?.model
+          const requestedProviderId =
+            ctx?.requestedProviderId ??
+            (servedRoute?.providerId && servedRoute.providerId !== ctx?.providerId
+              ? ctx?.providerId
+              : undefined)
+          const requestedModelId =
+            ctx?.requestedModelId ??
+            (servedRoute?.modelId && servedRoute.modelId !== ctx?.model ? ctx?.model : undefined)
+          const switched = Boolean(
+            ctx?.fallbackReason ||
+            (requestedModelId &&
+              (requestedModelId !== finalModelId || requestedProviderId !== finalProviderId))
+          )
           tagged = attachRunMetadataToLastAssistant(
             tagged,
             buildCompletedRunMetadata({
-              providerId: ctx?.providerId,
-              modelId: ctx?.model,
+              providerId: finalProviderId,
+              modelId: finalModelId,
+              ...(requestedProviderId ? { requestedProviderId } : {}),
+              ...(requestedModelId ? { requestedModelId } : {}),
+              ...(servedRoute?.modelId ? { reportedModelId: servedRoute.modelId } : {}),
+              ...(switched
+                ? {
+                    fallback: {
+                      ...(requestedProviderId ? { fromProviderId: requestedProviderId } : {}),
+                      ...(requestedModelId ? { fromModelId: requestedModelId } : {}),
+                      reason: ctx?.fallbackReason ?? "fallback-transient",
+                      attempts: Math.max(1, ctx?.fallbackAttempts ?? 1),
+                    },
+                  }
+                : {}),
               startedAt: ctx?.startedAt,
               completedAt,
               reportedDurationMs: result.duration_ms,

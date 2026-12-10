@@ -3,6 +3,12 @@ import type { UIMessage } from "ai"
 import type { ClaudeEvent, SDKMessage, SDKResultMessage } from "@cognia/agent-config-types"
 
 import { applySdkEvent } from "@/lib/chat/sdk-message-adapter"
+import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
+import {
+  attachRunMetadataToLastAssistant,
+  buildCompletedRunMetadata,
+} from "@/lib/chat/message-run-metadata"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { listMessages, persistMessages } from "@/lib/db/messages"
 import { resultUsageRow, type recordResultUsage } from "@/lib/db/session-usage"
@@ -129,19 +135,28 @@ export function startWorkSubmissionTerminalEvents(
     sessionId: string,
     messages: UIMessage[],
     result: SDKResultMessage,
-    turnId: string | undefined
+    turnId: string | undefined,
+    preloadedSession?: Awaited<ReturnType<typeof loadSession>>
   ) => {
     if (isTurnUsageClaimed(sessionId, turnId)) return
     const reply = [...messages].reverse().find((message) => message.role === "assistant")
     if (!reply) return
     try {
-      const session = await loadSession(sessionId).catch(() => undefined)
+      const session =
+        preloadedSession !== undefined
+          ? preloadedSession
+          : await loadSession(sessionId).catch(() => undefined)
+      const servedRoute = servedRouteOfResult(result)
+      const sessionMarked = isExternalAgentProviderId(session?.providerOverride)
+      const resolvedModel = servedRoute?.modelId ?? (sessionMarked ? undefined : session?.model)
+      const resolvedProvider =
+        servedRoute?.providerId ?? (sessionMarked ? undefined : session?.providerOverride)
       await recordUsage({
         sessionId,
         messageId: reply.id,
         characterId: session?.characterId,
-        model: session?.model,
-        providerId: session?.providerOverride,
+        model: resolvedModel,
+        providerId: resolvedProvider,
         ...(session?.projectId ? { projectId: session.projectId } : {}),
         ...(turnId ? { turnId } : {}),
         result,
@@ -219,15 +234,44 @@ export function startWorkSubmissionTerminalEvents(
           applied.messages,
           toolCallExecutionRunId(event.sessionId, frame.turnId, frame.attemptId)
         )
-        mirrors.set(event.sessionId, applied.messages)
-        if (applied.result) results.set(event.sessionId, applied.result)
+        let nextMessages = applied.messages
+        let preloadedSession: Awaited<ReturnType<typeof loadSession>> | undefined
+        if (applied.result) {
+          results.set(event.sessionId, applied.result)
+          const hasAssistant = nextMessages.some((message) => message.role === "assistant")
+          if (hasAssistant) {
+            const servedRoute = servedRouteOfResult(applied.result)
+            preloadedSession = await loadSession(event.sessionId).catch(() => undefined)
+            const sessionMarked = isExternalAgentProviderId(preloadedSession?.providerOverride)
+            const resultObj = applied.result as unknown as {
+              duration_ms?: number
+              subtype?: string
+            }
+            nextMessages = attachRunMetadataToLastAssistant(
+              nextMessages,
+              buildCompletedRunMetadata({
+                providerId:
+                  servedRoute?.providerId ??
+                  (sessionMarked ? undefined : preloadedSession?.providerOverride),
+                modelId:
+                  servedRoute?.modelId ?? (sessionMarked ? undefined : preloadedSession?.model),
+                ...(servedRoute?.modelId ? { reportedModelId: servedRoute.modelId } : {}),
+                completedAt: Date.now(),
+                reportedDurationMs: resultObj.duration_ms,
+                finishReason: resultObj.subtype,
+              })
+            )
+          }
+        }
+        mirrors.set(event.sessionId, nextMessages)
         if (applied.result) {
           const turnId = (event as { turnId?: unknown }).turnId
           await recordTurnUsage(
             event.sessionId,
-            applied.messages,
+            nextMessages,
             applied.result,
-            typeof turnId === "string" ? turnId : undefined
+            typeof turnId === "string" ? turnId : undefined,
+            preloadedSession
           )
         }
       })

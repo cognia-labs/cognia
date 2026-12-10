@@ -299,8 +299,8 @@ export function useSessions({
     if (sessions) rememberSessionRuntimeChoices(sessions)
   }, [sessions])
   useEffect(() => {
-    if (livePaneRows) rememberSessionRuntimeChoices(livePaneRows)
-  }, [livePaneRows])
+    if (paneRows) rememberSessionRuntimeChoices(paneRows)
+  }, [paneRows])
 
   // Resolve the active session's ROW, rather than leaving every consumer to
   // search `sessions` for it.
@@ -521,6 +521,7 @@ export function useSessions({
       const finishSupersededHydration = () => {
         setSessionMessagesLoading(sessionId, false)
         clearHistoryPreview(sessionId)
+        chatSwitchPerformance.cancel?.(sessionId, "cancelled")
       }
       // A long conversation opened cold draws its newest messages first
       // (`lib/chat/history-preview.ts`); the full read below replaces them.
@@ -652,6 +653,8 @@ export function useSessions({
               !liveMessagesChanged()
             ) {
               publishMessages(cachedLocal)
+            } else {
+              chatSwitchPerformance.cancel?.(sessionId, "error")
             }
             const message = err instanceof Error ? err.message : String(err)
             if (useChatStore.getState().activeSessionId === sessionId) setMessagesLoadError(message)

@@ -795,3 +795,44 @@ describe("plugin session store freshness", () => {
     expect(useSessionStore.getState().sessions[0]).toMatchObject({ id: "booted" })
   })
 })
+
+describe("hydrateSession cleared column removal", () => {
+  it("clears model and providerOverride when Dexie drops them while preserving in-memory mode/metadata", async () => {
+    const baseRow = {
+      id: "s-clear",
+      title: "Clear me",
+      kind: "direct" as const,
+      model: "gpt-5.4",
+      providerOverride: "openai",
+      createdAt: 1,
+      updatedAt: 10,
+      mode: "agent" as const,
+      metadata: { custom: true },
+      branches: [],
+    }
+    const { listSessions } = await import("@/lib/db/sessions")
+    jest.mocked(listSessions).mockResolvedValueOnce([baseRow as never])
+    chatState = { activeSessionId: "s-clear" }
+    useSessionStore.setState({
+      sessions: [],
+      activeSessionId: null,
+      loaded: false,
+    })
+    getSessionMock.mockResolvedValueOnce({
+      id: "s-clear",
+      title: "Clear me",
+      kind: "direct",
+      createdAt: 1,
+      updatedAt: 20,
+    })
+    await useSessionStore.getState().load()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    const hydrated = useSessionStore.getState().sessions.find((s) => s.id === "s-clear")
+    expect(hydrated?.model).toBeUndefined()
+    expect(hydrated?.providerOverride).toBeUndefined()
+    expect(hydrated?.mode).toBe("agent")
+    expect(hydrated?.metadata).toEqual({ custom: true })
+  })
+})

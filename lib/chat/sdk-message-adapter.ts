@@ -414,10 +414,12 @@ export function applySdkEvent(
         turnComplete: false,
       }
     case "result": {
-      const result = evt as SDKResultMessage
+      const result = evt as SDKResultMessage & { __cogniaIntermediateSteerResult?: boolean }
       return {
         messages: attachSdkUsageToLastAssistant(messages, result),
-        turnComplete: true,
+        // Live-steered intermediate results keep the logical turn open until
+        // the final prompt settles (audit UI19).
+        turnComplete: result.__cogniaIntermediateSteerResult !== true,
         result,
       }
     }

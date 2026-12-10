@@ -37,6 +37,7 @@
  */
 
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
 import { AtSignIcon, CheckCircle2Icon, HelpCircleIcon, LightbulbIcon } from "lucide-react"
@@ -72,15 +73,19 @@ export function WorkflowBottomToolbar({ session }: WorkflowBottomToolbarProps) {
   const composerSessionId = useComposerSessionId()
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const ctx = useWorkflowEditor()
 
   const isStreaming = status === "streaming" || status === "awaiting_approval"
 
-  // Mirrors the generic toolbar's model resolution: per-session override
-  // > app default. Character / member overrides aren't relevant for the
-  // workflow-editor session kind.
-  const modelId = session?.model ?? defaultModel ?? ANTHROPIC_DEFAULT_MODEL
-  const providerId = session?.providerOverride ?? defaultProvider ?? "anthropic"
+  const builtInSelection = resolveEffectiveBuiltInModelSelection({
+    session,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+  })
+  const modelId = builtInSelection.autoRequested
+    ? (builtInSelection.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
+    : (builtInSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
+  const providerId = builtInSelection.provider
 
   // SDK-authoritative context usage (Anthropic + desktop only; estimate fallback).
   const { snapshot: sdkUsage } = useSdkContextUsage(session?.id ?? null, providerId)

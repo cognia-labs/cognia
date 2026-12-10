@@ -102,9 +102,14 @@ jest.mock("@/stores/project/project-store", () => ({
     selector: (s: { projects: MockProject[]; activeProjectId: string | null }) => unknown
   ) => selector({ projects: mockProjects.current, activeProjectId: mockProjects.activeId }),
 }))
+const mockToolTerminalSettings: {
+  sandboxed?: boolean
+  forceUtf8?: boolean
+  defaultShell?: string
+} = {}
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: { settings: { terminal: object } }) => unknown) =>
-    selector({ settings: { terminal: {} } }),
+    selector({ settings: { terminal: mockToolTerminalSettings } }),
 }))
 
 const bashPart = (state: ToolUIPart["state"], extra: Partial<ToolUIPart> = {}): ToolUIPart =>
@@ -416,4 +421,31 @@ it("honors controlled disclosure and keeps its row mounted", () => {
   rerender(<TerminalToolPart part={tool} expanded onToggle={onToggle} />)
   expect(getByTestId("terminal-tool-part-toggle")).toBe(toggle)
   expect(toggle.getAttribute("aria-expanded")).toBe("true")
+})
+
+it("C02: forwards global terminal sandboxed and forceUtf8 settings when Run-in-dock spawns a new tab", async () => {
+  mockRunInDock.mockClear()
+  mockToolTerminalSettings.sandboxed = true
+  mockToolTerminalSettings.forceUtf8 = false
+  pickerChoice.current = { kind: "new" }
+  try {
+    render(
+      <TerminalToolPart part={bashPart("input-available", { input: { command: "echo safe" } })} />
+    )
+    fireEvent.click(screen.getByTestId("terminal-tab-picker-stub"))
+    await Promise.resolve()
+    expect(mockRunInDock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        newTab: expect.objectContaining({
+          req: expect.objectContaining({
+            sandboxed: true,
+            forceUtf8: false,
+          }),
+        }),
+      })
+    )
+  } finally {
+    delete mockToolTerminalSettings.sandboxed
+    delete mockToolTerminalSettings.forceUtf8
+  }
 })

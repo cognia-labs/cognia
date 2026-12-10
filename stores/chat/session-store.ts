@@ -145,16 +145,35 @@ function timeOf(value: number | Date | undefined): number {
  * workspace. Being wrong in that direction costs exactly the `set` this exists
  * to avoid, so it is not allowed to be the common case.
  */
+const IN_MEMORY_ONLY_SESSION_KEYS = new Set<keyof Session>(["mode", "metadata", "branches"])
+
 function columnsMatch(cached: Session, row: Session): boolean {
-  const keys = Object.keys(row) as (keyof Session)[]
-  return keys.every((key) => {
+  const keys = new Set<keyof Session>([
+    ...(Object.keys(row) as (keyof Session)[]),
+    ...(Object.keys(cached) as (keyof Session)[]).filter(
+      (key) => !IN_MEMORY_ONLY_SESSION_KEYS.has(key)
+    ),
+  ])
+  for (const key of keys) {
     const before = cached[key]
     const after = row[key]
-    if (Object.is(before, after)) return true
+    if (Object.is(before, after)) continue
     if (typeof after !== "object" || after === null) return false
     if (typeof before !== "object" || before === null) return false
-    return JSON.stringify(before) === JSON.stringify(after)
-  })
+    if (JSON.stringify(before) !== JSON.stringify(after)) return false
+  }
+  return true
+}
+
+function mergeHydratedSession(cached: Session, row: Session): Session {
+  // Replace persisted columns wholesale so fields cleared in Dexie (model,
+  // providerOverride, effort, thinkingLevel, projectId, squadId) are dropped
+  // from the cache, while preserving the three in-memory-only plugin fields.
+  const merged: Session = { ...row }
+  if (cached.mode !== undefined) merged.mode = cached.mode
+  if (cached.metadata !== undefined) merged.metadata = cached.metadata
+  if (cached.branches !== undefined) merged.branches = cached.branches
+  return merged
 }
 
 /**
@@ -212,7 +231,7 @@ async function hydrateSession(
           // `ChatSession` column, so a wholesale swap would erase what the write
           // path deliberately keeps in memory every time the user rounds back
           // through another conversation.
-          state.sessions.map((s) => (s.id === id ? { ...s, ...row } : s))
+          state.sessions.map((s) => (s.id === id ? mergeHydratedSession(s, row) : s))
         : insertByRecency(state.sessions, row),
     }))
   } catch (err) {

@@ -1631,3 +1631,45 @@ describe("Claude chat send-option seam", () => {
     })
   })
 })
+
+describe("buildSendOptions modelOverride coherence", () => {
+  it("clears stale subscription accountId on cross-family modelOverride and ignores external providerId", async () => {
+    jest.mocked(resolveSendOptions).mockClear()
+    await buildSendOptions(
+      {
+        id: "s-acct",
+        model: "claude-sonnet-4-6",
+        providerOverride: "anthropic",
+        accountId: "acct-anthropic-1",
+      } as never,
+      "retry",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { modelOverride: { providerId: "openai", modelId: "gpt-5.4" } }
+    )
+    const passedSession = jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]?.session
+    expect(passedSession?.model).toBe("gpt-5.4")
+    expect(passedSession?.providerOverride).toBe("openai")
+    expect(passedSession?.accountId).toBeUndefined()
+
+    jest.mocked(resolveSendOptions).mockClear()
+    await buildSendOptions(
+      {
+        id: "s-ext",
+        model: "claude-sonnet-4-6",
+        providerOverride: "anthropic",
+      } as never,
+      "retry",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { modelOverride: { providerId: "external", modelId: "o4-mini" } }
+    )
+    const externalPass = jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]?.session
+    expect(externalPass?.providerOverride).toBe("anthropic")
+    expect(externalPass?.model).toBe("claude-sonnet-4-6")
+  })
+})

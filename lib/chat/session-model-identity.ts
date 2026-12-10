@@ -25,8 +25,16 @@ import { getProviderDisplayName } from "@/lib/ai/icons"
 import { externalLink } from "@/lib/chat/engine-session"
 import { resolveModelDisplayName } from "@/lib/ai/model-options"
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
-import type { Character, ChatSession } from "@cognia/agent-config-types"
+import {
+  resolveAppDefaultModel,
+  resolveEffectiveBuiltInModelSelection,
+} from "@/lib/ai/app-default-model"
+import type {
+  AppSettings,
+  Character,
+  ChatSession,
+  ExternalAgentCogniaModelBinding,
+} from "@cognia/agent-config-types"
 
 export interface SessionModelContext {
   character?: Pick<Character, "model" | "providerId">
@@ -42,6 +50,10 @@ export interface SessionModelContext {
   defaultProvider?: string
   /** An external agent's display name, from this device's agent store. */
   agentNameOf?: (agentId: string) => string | undefined
+  /** A locally configured external agent's default Cognia binding (`cogniaModel`). */
+  agentDefaultOf?: (agentId: string) => ExternalAgentCogniaModelBinding | null | undefined
+  /** Auto-routing settings so disabled `"auto"` and global default Auto match send resolution. */
+  autoRouting?: AppSettings["autoRouting"]
 }
 
 export type SessionModelIdentity =
@@ -79,10 +91,13 @@ function laneOfRef(ref: AgentRuntimeRef): AgentLane | null {
  * Agent the user removed; it does not select the next turn's runtime.
  */
 export function sessionAgentLane(
-  session: Pick<ChatSession, "engineSession" | "providerOverride">,
+  session: Pick<ChatSession, "engineSession" | "providerOverride"> &
+    Partial<Pick<ChatSession, "runtimeRef">>,
   context: Pick<SessionModelContext, "sessionRuntimeRef" | "defaultRuntimeRef">
 ): AgentLane | null {
-  const runtime = context.sessionRuntimeRef ?? context.defaultRuntimeRef
+  // Precedence mirrors `sessionRuntimeRef()`: in-memory cache (which holds
+  // pending writes) > persisted `session.runtimeRef` > device default.
+  const runtime = context.sessionRuntimeRef ?? session.runtimeRef ?? context.defaultRuntimeRef
   if (runtime) return laneOfRef(runtime)
   // A history-only caller with no runtime context can still describe an old
   // transcript. Live lists always supply the device's runtime context.
@@ -90,7 +105,7 @@ export function sessionAgentLane(
     externalLink(session.engineSession)?.agentId ??
     externalAgentIdFromProviderId(session.providerOverride)
   if (linked) return { agentId: linked }
-  return context.defaultRuntimeRef ? laneOfRef(context.defaultRuntimeRef) : null
+  return null
 }
 
 export function resolveSessionModelIdentity(
@@ -99,9 +114,11 @@ export function resolveSessionModelIdentity(
 ): SessionModelIdentity {
   const lane = sessionAgentLane(session, context)
   if (lane) {
+    const agentDefault = context.agentDefaultOf?.(lane.agentId)
     const selection = resolveExternalAgentModelSelection({
       agentId: lane.agentId,
       session,
+      ...(agentDefault !== undefined ? { agentDefault } : {}),
       appDefaults: { defaultModel: context.defaultModel, defaultProvider: context.defaultProvider },
     })
     const agentName = context.agentNameOf?.(lane.agentId) ?? lane.name
@@ -119,9 +136,35 @@ export function resolveSessionModelIdentity(
     return base
   }
 
-  // The built-in lane. A provider marker left on the row by an earlier agent
-  // turn names that agent's model, not one of ours.
+  // The built-in lane. Share precedence with ModelPicker and resolveSendOptions
+  // when `autoRouting` is supplied, while keeping phone-safe absent `providerId`
+  // when `defaultProvider` is omitted.
   const marked = isExternalAgentProviderId(session.providerOverride)
+  if (context.autoRouting !== undefined) {
+    const resolved = resolveEffectiveBuiltInModelSelection({
+      session,
+      character: context.character,
+      appSettings: {
+        defaultModel: context.defaultModel,
+        defaultProvider: context.defaultProvider,
+        autoRouting: context.autoRouting,
+      },
+    })
+    if (resolved.autoRequested) {
+      return { lane: "builtin", modelId: "auto" }
+    }
+    const configured = resolved.model
+    const providerId =
+      resolved.sessionProviderOverride ??
+      context.character?.providerId ??
+      resolved.appDefault.provider ??
+      (configured ? undefined : "anthropic")
+    return {
+      lane: "builtin",
+      modelId: configured ?? ANTHROPIC_DEFAULT_MODEL,
+      ...(providerId ? { providerId } : {}),
+    }
+  }
   const appDefault = resolveAppDefaultModel(context)
   const configured =
     (marked ? undefined : session.model) ?? context.character?.model ?? appDefault.model

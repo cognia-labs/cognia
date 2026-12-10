@@ -19,7 +19,7 @@ import { readPersonalAsideHistory } from "@/lib/chat/personal-history/aside"
 import { prepareAsideContext, type AsideContextDelivery } from "@/lib/chat/session-aside-context"
 import { setSessionExternalLane } from "@/lib/chat/steer-runtime"
 import { type SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
-import { sessionAsideSystemPrompt } from "@/lib/claude/build-options"
+import { sessionAsideSystemPrompt } from "@/lib/claude/session-aside-prompt"
 import { type MemberAttachmentUploadError } from "@/lib/companion/member-turn-attachments"
 import { persistMessages, persistStreamingMessages } from "@/lib/db/messages"
 import { updateAsideParentMessagePins } from "@/lib/db/resource-workbench-sessions"
@@ -702,6 +702,8 @@ export interface AgentChatSendCallOptions {
    *  its own flag rather than reusing `skipUserAppend` precisely so those
    *  three behaviors don't silently disappear. */
   steerDrain?: boolean
+  /** Monotonic submit timestamp preserved across steer-queue replay (audit UI25). */
+  submittedAt?: number
   /**
    * What the person picked for a message sent while this session's turn runs
    * (audit F05): `steer` joins the running turn where its runtime takes live

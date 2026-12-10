@@ -522,10 +522,10 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
   {
     name: "council",
     description:
-      "Ask several models the same question and synthesize a consensus answer with a confidence rating.",
+      "Ask a Panel: two models answer independently, a judge compares them and writes one answer.",
     scope: "builtin",
     category: "chat",
-    argumentHint: "<question> [--models a,b,c] [--synth alias]",
+    argumentHint: "<question>",
     handler: handleCouncil,
   },
   // Chat video generation (ADR-0205). A staged image becomes the start frame

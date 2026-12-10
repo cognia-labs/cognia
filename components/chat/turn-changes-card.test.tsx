@@ -70,9 +70,9 @@ jest.mock("@/lib/task-workspace/client", () => ({
   undoTaskWorkspace: (...args: unknown[]) => undoTaskWorkspace(...args),
 }))
 
-const revealWorkspaceReview = jest.fn()
+const revealConversationChanges = jest.fn()
 jest.mock("@/stores/artifact/artifact-dock-layout-store", () => ({
-  useArtifactDockLayoutStore: { getState: () => ({ revealWorkspaceReview }) },
+  useArtifactDockLayoutStore: { getState: () => ({ revealConversationChanges }) },
 }))
 
 function row(over: Partial<CodeAdoptionTurnRow> = {}): CodeAdoptionTurnRow {
@@ -135,7 +135,7 @@ beforeEach(() => {
   mockRow = row()
   getTaskPatchSet.mockReset().mockImplementation(async (runId: string) => patchForRun(runId))
   undoTaskWorkspace.mockReset()
-  revealWorkspaceReview.mockReset()
+  revealConversationChanges.mockReset()
   toastSuccess.mockReset()
   toastError.mockReset()
 })
@@ -181,16 +181,16 @@ describe("TurnChangesCard", () => {
   it("opens the dock on this turn's diff, and on one file from its row", async () => {
     await renderCard()
     fireEvent.click(screen.getByTestId("turn-changes-view"))
-    expect(revealWorkspaceReview).toHaveBeenCalledWith({
+    expect(revealConversationChanges).toHaveBeenCalledWith({
       sessionId: "s1",
       rootPath: "/repo",
-      scope: { scope: "lastTurn", runId: "run:s1:1", origin: { kind: "local" } },
+      source: { kind: "turn", runId: "run:s1:1", origin: { kind: "local" } },
     })
     fireEvent.click(screen.getByTestId("turn-changes-file-README.md"))
-    expect(revealWorkspaceReview).toHaveBeenLastCalledWith({
+    expect(revealConversationChanges).toHaveBeenLastCalledWith({
       sessionId: "s1",
       rootPath: "/repo",
-      scope: { scope: "lastTurn", runId: "run:s1:1", origin: { kind: "local" } },
+      source: { kind: "turn", runId: "run:s1:1", origin: { kind: "local" } },
       relPath: "README.md",
     })
   })
@@ -203,7 +203,7 @@ describe("TurnChangesCard", () => {
     expect(screen.getByRole("note")).toHaveTextContent("historyUnavailable")
     expect(screen.getByRole("button", { name: "view" })).toBeDisabled()
     fireEvent.click(screen.getByRole("button", { name: "view" }))
-    expect(revealWorkspaceReview).not.toHaveBeenCalled()
+    expect(revealConversationChanges).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -343,17 +343,17 @@ describe("TurnChangesCard", () => {
     expect(screen.getByTestId("turn-changes-title")).toHaveTextContent('changed:{"count":3}')
     expect(screen.getByText("userContribution")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "view" }))
-    expect(revealWorkspaceReview).toHaveBeenLastCalledWith({
+    expect(revealConversationChanges).toHaveBeenLastCalledWith({
       sessionId: "s1",
       rootPath: "/one",
-      scope: { scope: "lastTurn", runId: "r1", origin, runs },
+      source: { kind: "turn", runId: "r1", origin, runs },
     })
     fireEvent.click(screen.getByRole("button", { name: /\/two.*same\.ts/ }))
-    expect(revealWorkspaceReview).toHaveBeenLastCalledWith({
+    expect(revealConversationChanges).toHaveBeenLastCalledWith({
       sessionId: "s1",
       rootPath: "/two",
       relPath: "same.ts",
-      scope: { scope: "lastTurn", runId: "r2", origin },
+      source: { kind: "turn", runId: "r2", origin },
     })
     expect(screen.queryByRole("button", { name: "undo" })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: 'undoRoot:{"root":"/two"}' }))

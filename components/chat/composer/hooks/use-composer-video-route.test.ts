@@ -79,7 +79,15 @@ describe("useComposerVideoRoute", () => {
 
     standalone.value = false
     settingsState.settings = { autoRouting: { enabled: true } }
+    // A concrete pinned Gemini session does not enter Auto routing even while Auto is enabled globally.
     expect(renderHook(() => useComposerVideoRoute(gemini)).result.current.verdict).toMatchObject({
+      available: true,
+    })
+    // A session actually requesting Auto routing closes native video delivery.
+    const autoSession = session({ model: "auto" })
+    expect(
+      renderHook(() => useComposerVideoRoute(autoSession)).result.current.verdict
+    ).toMatchObject({
       reason: "auto-routing",
     })
   })

@@ -27,7 +27,7 @@ import type {
 import { getTaskPatchSet, undoTaskWorkspace } from "@/lib/task-workspace/client"
 import type { PatchSet } from "@/lib/task-workspace/types"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
-import type { ReviewScopeChoice } from "@/types/review"
+import type { ConversationChangesSource } from "@/types/review"
 
 export const TURN_CHANGES_PREVIEW = 6
 export interface TurnChangesCardProps {
@@ -184,16 +184,16 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
   const view = (file?: CodeAdoptionFile) => {
     const run = file ? runs.find((candidate) => owns(file, candidate, runs)) : runs[0]
     if (!run?.origin) return
-    const scope: ReviewScopeChoice = {
-      scope: "lastTurn",
+    const source: ConversationChangesSource = {
+      kind: "turn",
       runId: run.runId,
       ...(run.origin ? { origin: run.origin } : {}),
       ...(!file && runs.length > 1 ? { runs } : {}),
     }
-    useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+    useArtifactDockLayoutStore.getState().revealConversationChanges({
       sessionId,
       rootPath: run.workspaceRoot,
-      scope,
+      source,
       ...(file ? { relPath: file.path } : {}),
     })
   }

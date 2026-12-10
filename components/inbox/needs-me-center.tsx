@@ -11,7 +11,7 @@
  *  - Undecided Attention Radar suggestions (`radarReports`)
  */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -25,15 +25,18 @@ import {
   SparklesIcon,
 } from "lucide-react"
 
+import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Surface } from "@/components/surface/surface"
-import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
+import { mutateConversationOverride, type InboxWriteRoute } from "@/lib/connectors/inbox-writes"
 import { dismissConnectorInboundJobRecovery } from "@/lib/db/connector-inbound-jobs"
-import { respondRunApproval } from "@/lib/execution/run-approvals"
+import { isRunApprovalType } from "@/lib/execution/run-approval-push"
+import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
+import { transport } from "@/lib/tauri/transport-instance"
 import { inboxConversationHref, inboxSessionHref } from "@/lib/inbox/conversation-href"
 import { decideRadarSuggestion } from "@/lib/radar/suggestions"
 import {
@@ -61,20 +64,39 @@ const FILTER_ORDER: readonly FilterKind[] = [
 export function NeedsMeCenter() {
   const t = useTranslations("inbox.needsMe")
   const router = useRouter()
-  const { loading, items, countsByKind } = usePersonalResponsibilities()
+  const {
+    loading,
+    items,
+    countsByKind,
+    route = "local",
+    refreshRemoteApprovals,
+  } = usePersonalResponsibilities()
   const [filter, setFilter] = useState<FilterKind>("all")
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const busyIdsRef = useRef<Set<string>>(new Set())
 
   const filtered = filter === "all" ? items : items.filter((item) => item.kind === filter)
 
   const runAction = async (id: string, fn: () => Promise<void>) => {
-    setBusyId(id)
+    if (busyIdsRef.current.has(id)) return
+    busyIdsRef.current.add(id)
+    setBusyIds((prev) => {
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
     try {
       await fn()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("actionFailed"))
+    } catch {
+      toast.error(t("actionFailed"))
     } finally {
-      setBusyId(null)
+      busyIdsRef.current.delete(id)
+      setBusyIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
     }
   }
 
@@ -136,6 +158,16 @@ export function NeedsMeCenter() {
             )
           })}
         </div>
+
+        {route === "unavailable" && (
+          <p
+            role="status"
+            className="rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+            data-testid="needs-me-host-unavailable"
+          >
+            {t("hostUnavailable")}
+          </p>
+        )}
       </div>
 
       {filtered.length === 0 ? (
@@ -155,7 +187,9 @@ export function NeedsMeCenter() {
               <ResponsibilityCard
                 key={item.id}
                 item={item}
-                busy={busyId === item.id}
+                route={route}
+                refreshRemoteApprovals={refreshRemoteApprovals}
+                busy={busyIds.has(item.id)}
                 onRunAction={(fn) => runAction(item.id, fn)}
                 onOpenConversation={(conversationKey, sessionId) =>
                   router.push(
@@ -185,6 +219,8 @@ function safePlatform(conversationKey: string): PlatformKind | undefined {
 
 function ResponsibilityCard({
   item,
+  route,
+  refreshRemoteApprovals,
   busy,
   onRunAction,
   onOpenConversation,
@@ -192,6 +228,8 @@ function ResponsibilityCard({
   onNavigate,
 }: {
   item: PersonalResponsibilityItem
+  route: InboxWriteRoute
+  refreshRemoteApprovals?: () => Promise<void>
   busy: boolean
   onRunAction: (fn: () => Promise<void>) => Promise<void>
   onOpenConversation: (conversationKey: string, sessionId?: string) => void
@@ -230,6 +268,53 @@ function ResponsibilityCard({
     )
   }
 
+  const canInlineRespond =
+    item.kind === "hitl_approval" &&
+    Boolean(item.attention.interrupt && isRunApprovalType(item.attention.interrupt.type))
+  const hostOnlyTitle =
+    route === "unavailable"
+      ? t("hostUnavailable")
+      : route !== "local"
+        ? t("hostRequiredAction")
+        : undefined
+
+  const handleApprovalDecision = (decision: "approve" | "deny") => {
+    if (
+      item.kind !== "hitl_approval" ||
+      !canInlineRespond ||
+      !item.attention.interrupt ||
+      route === "unavailable"
+    ) {
+      return
+    }
+    const interruptId = item.attention.interrupt.id
+    // Respect item origin so a Desktop driving a remote Host answers local
+    // interrupts locally instead of misrouting them to the remote Host (#6a).
+    const useRemoteRpc = item.origin ? item.origin === "remote" : route === "remote"
+    void onRunAction(async () => {
+      const res = useRemoteRpc
+        ? ((await transport.call("execution_run_approval_respond", {
+            interruptId,
+            decision,
+          })) as RunApprovalRespondOutcome | null)
+        : await respondRunApproval({
+            interruptId,
+            decision,
+            callerDeviceId: "local-inbox-operator",
+          })
+      if (res?.ok) {
+        toast.success(t(decision === "approve" ? "toasts.approved" : "toasts.denied"))
+        if (useRemoteRpc) await refreshRemoteApprovals?.()
+      } else if (res?.reason === "gone") {
+        toast.info(t("toasts.gone"))
+        if (useRemoteRpc) await refreshRemoteApprovals?.()
+      } else {
+        toast.error(t("toasts.refused"))
+        if (useRemoteRpc) await refreshRemoteApprovals?.()
+      }
+    })
+  }
+
   return (
     <Surface radius="panel" className="border p-3" data-testid={`needs-me-item-${item.id}`}>
       <ItemGroup>
@@ -254,6 +339,14 @@ function ResponsibilityCard({
               >
                 {t(`kinds.${item.kind}`)}
               </Badge>
+              {item.kind === "hitl_approval" && item.risk ? (
+                <Badge
+                  variant={item.risk === "high" ? "destructive" : "outline"}
+                  className="text-[10px]"
+                >
+                  {t(`risk.${item.risk}`)}
+                </Badge>
+              ) : null}
               <ItemTitle className="max-w-full truncate text-sm">{item.title}</ItemTitle>
             </div>
             {item.kind === "sla_overdue" ? (
@@ -263,30 +356,41 @@ function ResponsibilityCard({
             ) : item.subtitle ? (
               <p className="truncate text-xs text-muted-foreground">{item.subtitle}</p>
             ) : null}
+            {item.kind === "hitl_approval" && item.detail !== undefined ? (
+              <pre
+                className="max-h-32 overflow-auto rounded bg-muted p-2 text-[11px] leading-snug"
+                data-testid={`needs-me-approval-detail-${item.id}`}
+              >
+                {JSON.stringify(item.detail, null, 2)}
+              </pre>
+            ) : null}
+            {item.kind === "hitl_approval" && item.detailTruncated ? (
+              <p className="text-[11px] text-muted-foreground">{t("detailTruncated")}</p>
+            ) : null}
+            {item.kind === "hitl_approval" &&
+            item.outbound &&
+            item.outbound.recipients.length > 0 ? (
+              <OutboundRecipients
+                targets={item.outbound.recipients}
+                fenceNotice={canInlineRespond}
+                className="pt-1"
+              />
+            ) : null}
           </ItemContent>
 
           <ItemActions className="flex flex-wrap items-center gap-1.5">
             {item.kind === "hitl_approval" && (
               <>
-                {item.attention.interrupt && (
+                {canInlineRespond && (
                   <>
                     <Button
                       type="button"
                       size="sm"
                       className="h-7 px-2.5 text-xs"
-                      disabled={busy}
+                      disabled={busy || route === "unavailable"}
+                      title={route === "unavailable" ? t("hostUnavailable") : undefined}
                       data-testid={`needs-me-approve-${item.id}`}
-                      onClick={() =>
-                        void onRunAction(async () => {
-                          const res = await respondRunApproval({
-                            interruptId: item.attention.interrupt!.id,
-                            decision: "approve",
-                            callerDeviceId: "local-inbox-operator",
-                          })
-                          if (!res.ok) throw new Error(res.reason)
-                          toast.success(t("toasts.approved"))
-                        })
-                      }
+                      onClick={() => handleApprovalDecision("approve")}
                     >
                       {t("actions.approve")}
                     </Button>
@@ -295,19 +399,10 @@ function ResponsibilityCard({
                       size="sm"
                       variant="outline"
                       className="h-7 px-2.5 text-xs"
-                      disabled={busy}
+                      disabled={busy || route === "unavailable"}
+                      title={route === "unavailable" ? t("hostUnavailable") : undefined}
                       data-testid={`needs-me-deny-${item.id}`}
-                      onClick={() =>
-                        void onRunAction(async () => {
-                          const res = await respondRunApproval({
-                            interruptId: item.attention.interrupt!.id,
-                            decision: "deny",
-                            callerDeviceId: "local-inbox-operator",
-                          })
-                          if (!res.ok) throw new Error(res.reason)
-                          toast.success(t("toasts.denied"))
-                        })
-                      }
+                      onClick={() => handleApprovalDecision("deny")}
                     >
                       {t("actions.deny")}
                     </Button>
@@ -351,9 +446,11 @@ function ResponsibilityCard({
                   size="sm"
                   variant="outline"
                   className="h-7 px-2.5 text-xs"
-                  disabled={busy}
+                  disabled={busy || route === "unavailable"}
+                  title={route === "unavailable" ? t("hostUnavailable") : undefined}
                   data-testid={`needs-me-resolve-sla-${item.id}`}
-                  onClick={() =>
+                  onClick={() => {
+                    if (route === "unavailable") return
                     void onRunAction(async () => {
                       await mutateConversationOverride({
                         kind: "upsert",
@@ -365,7 +462,7 @@ function ResponsibilityCard({
                       })
                       toast.success(t("toasts.resolved"))
                     })
-                  }
+                  }}
                 >
                   {t("actions.markResolved")}
                 </Button>
@@ -390,14 +487,16 @@ function ResponsibilityCard({
                       size="sm"
                       variant="ghost"
                       className="h-7 px-2 text-xs"
-                      disabled={busy}
+                      disabled={busy || route !== "local"}
+                      title={hostOnlyTitle}
                       data-testid={`needs-me-dismiss-recovery-${item.id}`}
-                      onClick={() =>
+                      onClick={() => {
+                        if (route !== "local") return
                         void onRunAction(async () => {
                           await dismissConnectorInboundJobRecovery(item.inboundJob!.id)
                           toast.success(t("toasts.dismissed"))
                         })
-                      }
+                      }}
                     >
                       {t("actions.dismiss")}
                     </Button>
@@ -436,9 +535,11 @@ function ResponsibilityCard({
                   type="button"
                   size="sm"
                   className="h-7 px-2.5 text-xs"
-                  disabled={busy}
+                  disabled={busy || route !== "local"}
+                  title={hostOnlyTitle}
                   data-testid={`needs-me-accept-radar-${item.id}`}
-                  onClick={() =>
+                  onClick={() => {
+                    if (route !== "local") return
                     void onRunAction(async () => {
                       await decideRadarSuggestion(
                         item.radar.reportId,
@@ -447,7 +548,7 @@ function ResponsibilityCard({
                       )
                       toast.success(t("toasts.radarAccepted"))
                     })
-                  }
+                  }}
                 >
                   {t("actions.acceptAndRun")}
                 </Button>
@@ -456,9 +557,11 @@ function ResponsibilityCard({
                   size="sm"
                   variant="ghost"
                   className="h-7 px-2 text-xs"
-                  disabled={busy}
+                  disabled={busy || route !== "local"}
+                  title={hostOnlyTitle}
                   data-testid={`needs-me-dismiss-radar-${item.id}`}
-                  onClick={() =>
+                  onClick={() => {
+                    if (route !== "local") return
                     void onRunAction(async () => {
                       await decideRadarSuggestion(
                         item.radar.reportId,
@@ -467,7 +570,7 @@ function ResponsibilityCard({
                       )
                       toast.success(t("toasts.dismissed"))
                     })
-                  }
+                  }}
                 >
                   {t("actions.dismiss")}
                 </Button>

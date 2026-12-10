@@ -220,6 +220,28 @@ describe("WebFetchCard", () => {
     expect(screen.getByTestId("code-block")).toBeInTheDocument()
   })
 
+  it("renders PDF diagnostic guidance separately instead of counting the note as content length (#19)", () => {
+    const note =
+      "PDF content was not extracted to text. Enable an external reader (Jina or a vendor reader) in Settings → Search & Reading."
+    render(
+      <WebFetchCard
+        part={part(
+          { url: "https://example.com/report.pdf" },
+          {
+            ok: true,
+            status: 200,
+            contentType: "application/pdf",
+            binary: true,
+            note,
+          }
+        )}
+      />
+    )
+    expect(screen.getByTestId("mcp-webfetch-binary")).toHaveTextContent("application/pdf")
+    expect(screen.getByTestId("mcp-webfetch-binary")).not.toHaveTextContent(/characters/i)
+    expect(screen.getByTestId("mcp-webfetch-note")).toHaveTextContent(note)
+  })
+
   it("collapses binary payloads to a single meta line", () => {
     render(
       <WebFetchCard

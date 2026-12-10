@@ -61,7 +61,6 @@ import {
   defaultEngineForProvider,
   type AgentRuntimeRef,
 } from "@/lib/ai/agent/runtime-catalog/types"
-import { runStandaloneTurn } from "@/lib/ai/chat/standalone-engine"
 import { markAttachedSessionRunning } from "@/lib/chat/attached-session"
 import { withoutNativeConversation } from "@/lib/chat/engine-session"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
@@ -92,7 +91,7 @@ import {
 } from "@/lib/chat/session-aside-context"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { isEmbeddedSession } from "@/lib/chat/session-exposure"
-import { assertSessionWritable } from "@/lib/chat/session-write-guard"
+import { assertSessionWorkspaceLeaseFree } from "@/lib/chat/session-write-guard"
 import { type SilenceWatchdog } from "@/lib/chat/silence-watchdog"
 import {
   steerBlocksOf,
@@ -149,7 +148,7 @@ import {
   type RouteLane,
   type TurnRoute,
 } from "@/lib/chat/turn-route/types"
-import { resolvedSessionAsideRuntime } from "@/lib/claude/build-options"
+import { resolvedSessionAsideRuntime } from "@/lib/claude/session-aside-prompt"
 import {
   beginCodeAdoptionTurn,
   markCodeAdoptionTrackingUnavailable,
@@ -215,6 +214,7 @@ import { flushProjectEditorEdits } from "@/lib/files/project-editor-bridge"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { runtimeFailureSource } from "@/lib/perf/turn-failure-class"
 import { bindTurnPhaseSpan } from "./turn-phase-span-events"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
@@ -265,7 +265,14 @@ import {
 } from "@/lib/task-workspace/session-execution-context"
 import { isTauri } from "@/lib/tauri"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import { enforceCostBudget, isCostBudgetConfigured } from "@/lib/usage/cost-budget-gate"
+import {
+  budgetRejectionCode,
+  budgetRejectionMeta,
+  enforceCostBudget,
+  enforceOfficialQuotaProtection,
+  isAnthropicApiKeyAuth,
+  isCostBudgetConfigured,
+} from "@/lib/usage/cost-budget-gate"
 import {
   acceptChatTurn,
   bindChatTurnContext,
@@ -506,7 +513,7 @@ export async function runChatSend(
 
   // The turn's latency starts here, at the user's send, not once it is
   // admitted: a wait for the lease or the queue is part of what they saw.
-  const submittedAt = chatTurnPerformance.now()
+  const submittedAt = callOptions?.submittedAt ?? chatTurnPerformance.now()
   const localAuthorization = localChatRunAuthorization(callOptions)
   const sessionId = callOptions?.sessionId ?? useChatStore.getState().activeSessionId
   let inputReachedTranscript = false
@@ -1191,6 +1198,7 @@ export async function runChatSend(
       useChatStore.getState().enqueueSteer(sessionId, {
         id: entryId,
         text,
+        queuedAtPerfMs: submittedAt,
         blocks: blocks.length > 0 ? blocks : undefined,
         ...(derivedProducer ? {} : { intent: followUpIntent }),
         ...(fallback ? { fallback } : {}),
@@ -1222,7 +1230,7 @@ export async function runChatSend(
 
   if (!(await modelSelectionReady())) return false
   let session = await getSession(sessionId)
-  assertSessionWritable(session, "send-message")
+  await assertSessionWorkspaceLeaseFree(session, "send-message")
   // The lane THIS turn runs on, decided once. An addressed turn resolves
   // its route against the stores as they are now — a Codex disabled since
   // the pick refuses here, not mid-dispatch; every other turn runs on the
@@ -2390,6 +2398,11 @@ export async function runChatSend(
         // updates now belong to HostStateService on every attached surface.
         store.getState().replaceSessionMessages(sessionId, next)
         markInputReachedTranscript()
+        store.getState().setLastSend(sessionId, {
+          content: displayContent,
+          options: sendOptions,
+          attemptIndex: 0,
+        })
         store.getState().setSessionError(sessionId, null)
         store.getState().setSessionStatus(sessionId, "streaming")
         lastUserContentRef.current.set(sessionId, {
@@ -2533,7 +2546,10 @@ export async function runChatSend(
       console.warn("attached session start state failed", error)
     )
   }
-  chatTurnPerformance.begin(sessionId, submittedAt)
+  chatTurnPerformance.begin(sessionId, submittedAt, {
+    turnId: executionRunId,
+    rail: turnLane.kind === "builtin" ? "sidecar" : "external",
+  })
   lastUserContentRef.current.set(sessionId, {
     messageId: userMsg.id,
     content: displayContent,
@@ -2631,7 +2647,9 @@ export async function runChatSend(
             }
           )
         )
-        chatTurnPerformance.finish(sessionId, "failed")
+        chatTurnPerformance.finish(sessionId, "failed", {
+          failure: { from: "cognia", code: "chat_turn_failed" },
+        })
         return rejectSend(result.reason || "squad_dispatch_failed")
       }
       callOptions?.backgroundDelivery?.onAccepted()
@@ -2692,12 +2710,19 @@ export async function runChatSend(
       // Release the hold when the run ends, however it ends. Without this
       // the conversation would queue follow-ups forever.
       const { watchSquadRunSettlement } = await import("@/lib/squads/squad/watch-squad-run")
+      chatTurnPerformance.setRail(sessionId, "squad")
       const stopWatching = watchSquadRunSettlement({
         executionRunId: agentTeamExecutionRunId(result.runId),
         onSettled: (status) => {
           squadWatchersRef.current.delete(sessionId)
           store.getState().setSessionStatus(sessionId, "idle")
-          chatTurnPerformance.finish(sessionId, status === "completed" ? "completed" : "failed")
+          chatTurnPerformance.finish(
+            sessionId,
+            status === "completed" ? "completed" : "failed",
+            status === "completed"
+              ? undefined
+              : { failure: { from: "cognia", code: "squad_run_failed" } }
+          )
         },
       })
       // One watcher per session: a previous Squad turn's watcher would
@@ -2713,7 +2738,9 @@ export async function runChatSend(
           meta: { sessionId, extra: { squadId } },
         })
       )
-      chatTurnPerformance.finish(sessionId, "failed")
+      chatTurnPerformance.finish(sessionId, "failed", {
+        failure: { from: "cognia", code: "chat_turn_failed" },
+      })
       return rejectSend(error)
     }
     return true
@@ -3014,36 +3041,51 @@ export async function runChatSend(
   // same budget remainder, and going over asks for a one-run grant instead.
   // Should the run then fault and the turn fall back to the original path,
   // the ceiling is checked just before dispatch.
-  const budgetDecision =
-    isCostBudgetConfigured() && !sendOptions.routerFusion
-      ? await enforceCostBudget({
-          ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
-          ...(session?.projectId ? { projectId: session.projectId } : {}),
-          runId: executionRunId,
-          sessionId,
-        })
-      : null
+  const externalAgentPreset =
+    (typeof captureConfig?.metadata?.preset === "string"
+      ? captureConfig.metadata.preset
+      : undefined) ??
+    (captureConfig?.protocol === "codex-app-server" ? "codex-app-server" : undefined) ??
+    routedExternalAgentId ??
+    undefined
+  const boundAccountId = captureConfig?.subscriptionAccountId ?? session?.accountId ?? undefined
+  const usesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
+  const budgetGateInput = {
+    ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
+    ...(externalAgentPreset ? { externalAgentPreset } : {}),
+    ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
+    ...(boundAccountId ? { accountId: boundAccountId } : {}),
+    ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
+    ...(session?.projectId ? { projectId: session.projectId } : {}),
+    runId: executionRunId,
+    sessionId,
+  }
+  const budgetDecision = isCostBudgetConfigured()
+    ? sendOptions.routerFusion
+      ? await enforceOfficialQuotaProtection(budgetGateInput)
+      : await enforceCostBudget(budgetGateInput)
+    : null
   if (budgetDecision && !budgetDecision.allowed) {
+    const rejectionCode = budgetRejectionCode(budgetDecision)
     store.getState().setSessionStatus(sessionId, "idle")
     store.getState().setSessionDiagnostic(
       sessionId,
-      toDiagnostic(new Error("cost_budget_exceeded"), {
+      toDiagnostic(new Error(rejectionCode), {
         source: "chat",
-        // `extra` is `DiagnosticMeta`'s documented escape hatch for
-        // subsystem-specific ids, and it takes scalars — hence the join
-        // rather than the raw array.
         meta: {
           sessionId,
-          extra: { blockedBy: budgetDecision.blockedBy.map((v) => v.scopeKey).join(",") },
+          extra: budgetRejectionMeta(budgetDecision),
         },
       })
     )
-    chatTurnPerformance.finish(sessionId, "failed")
+    chatTurnPerformance.finish(sessionId, "failed", {
+      failure: { from: "cognia", code: "chat_turn_failed" },
+    })
     await settleChatTurnForSession(sessionId, {
       outcome: "failed",
-      errorCode: "cost_budget_exceeded",
+      errorCode: rejectionCode,
     })
-    return rejectSend("cost_budget_exceeded")
+    return rejectSend(rejectionCode)
   }
   // Durable acceptance (ADR-0123), phase A. `effectiveContent` has been
   // final since the Workbench payload gate — plugin hooks, pipes and
@@ -3162,7 +3204,9 @@ export async function runChatSend(
     if (input.finishRun) await finishDirectChatExecutionRun(sessionId, "failed")
     store.getState().setSessionStatus(sessionId, "idle")
     store.getState().setSessionDiagnostic(sessionId, input.diagnostic)
-    chatTurnPerformance.finish(sessionId, "failed")
+    chatTurnPerformance.finish(sessionId, "failed", {
+      failure: runtimeFailureSource(input.errorCode),
+    })
     await settleChatTurnForSession(sessionId, {
       outcome: "failed",
       errorCode: input.errorCode,
@@ -3222,6 +3266,7 @@ export async function runChatSend(
   if (durableReceipt) {
     dispatchClaim = await claimChatTurnForDispatch(executionRunId)
     if (dispatchClaim === "owned_elsewhere") {
+      chatTurnPerformance.finish(sessionId, "cancelled")
       releasePreparedDirectChatExecutionRun(executionRunId)
       return true
     }
@@ -3255,6 +3300,7 @@ export async function runChatSend(
     forgetCheckoutAbort()
     releaseSkillLoadContext(sessionId)
     stopAssemblyHeartbeat()
+    chatTurnPerformance.finish(sessionId, "cancelled")
     finishBehaviorTurn(sessionId)
   }
   let bundlePrimaryRootId: string | undefined
@@ -3323,6 +3369,7 @@ export async function runChatSend(
       ...callOptions?.sharedRequest,
     })
     if (sharedRun.kind === "queued") {
+      chatTurnPerformance.finish(sessionId, "cancelled")
       store.getState().setSessionStatus(sessionId, "idle")
       await settleChatTurnForSession(sessionId, { outcome: "cancelled" })
       stopAssemblyHeartbeat()
@@ -4067,24 +4114,30 @@ export async function runChatSend(
       // The run faulted and the turn takes the original path — including
       // the cost ceiling it skipped above.
       if (!sendOptions.routerFusion && isCostBudgetConfigured()) {
+        const lateUsesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
         const lateBudget = await enforceCostBudget({
           ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
+          ...(externalAgentPreset ? { externalAgentPreset } : {}),
+          ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
+          ...(boundAccountId ? { accountId: boundAccountId } : {}),
+          ...(lateUsesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
           ...(session?.projectId ? { projectId: session.projectId } : {}),
           runId: executionRunId,
           sessionId,
         })
         if (!lateBudget.allowed) {
+          const rejectionCode = budgetRejectionCode(lateBudget)
           explainedSendFailure = {
-            code: "cost_budget_exceeded",
-            diagnostic: toDiagnostic(new Error("cost_budget_exceeded"), {
+            code: rejectionCode,
+            diagnostic: toDiagnostic(new Error(rejectionCode), {
               source: "chat",
               meta: {
                 sessionId,
-                extra: { blockedBy: lateBudget.blockedBy.map((v) => v.scopeKey).join(",") },
+                extra: budgetRejectionMeta(lateBudget),
               },
             }),
           }
-          throw new Error("cost_budget_exceeded")
+          throw new Error(rejectionCode)
         }
       }
     }
@@ -4223,7 +4276,7 @@ export async function runChatSend(
         const controller = new AbortController()
         abortStaleLocalRuntime = () => controller.abort()
         standaloneAbortRef.current.set(sessionId, controller)
-        chatTurnPerformance.markDispatched(sessionId)
+        chatTurnPerformance.markDispatched(sessionId, "standalone")
         const run = participantBinding
           ? runVscodeChatTurn({
               executionRunId,
@@ -4236,21 +4289,23 @@ export async function runChatSend(
               emit: enqueueClaudeEvent,
               signal: controller.signal,
             })
-          : runStandaloneTurn({
-              executionRunId,
-              sessionId,
-              messages: providerPayload.messages,
-              sendOptions,
-              emit: enqueueClaudeEvent,
-              signal: controller.signal,
-            })
+          : import("@/lib/ai/chat/standalone-engine").then(({ runStandaloneTurn }) =>
+              runStandaloneTurn({
+                executionRunId,
+                sessionId,
+                messages: providerPayload.messages,
+                sendOptions,
+                emit: enqueueClaudeEvent,
+                signal: controller.signal,
+              })
+            )
         void run.finally(() => {
           if (standaloneAbortRef.current.get(sessionId) === controller) {
             standaloneAbortRef.current.delete(sessionId)
           }
         })
       } else {
-        chatTurnPerformance.markDispatched(sessionId)
+        chatTurnPerformance.markDispatched(sessionId, "sidecar")
         // A paired host admits the turn under the id of the user row shown
         // here, so its copy of the transcript keeps the same row.
         const pairedMessage =
@@ -4340,7 +4395,9 @@ export async function runChatSend(
         errorMessage: error.message,
       })
     }
-    chatTurnPerformance.finish(sessionId, "failed")
+    chatTurnPerformance.finish(sessionId, "failed", {
+      failure: { from: "cognia", code: "chat_turn_failed" },
+    })
     await finishDirectChatExecutionRun(sessionId, "failed", Date.now(), error.message)
     await settleChatTurnForSession(sessionId, {
       outcome: "failed",

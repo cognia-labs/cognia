@@ -27,11 +27,11 @@ const LISTED_CHANGES = 5
  * the feedback they hand back from it goes to this conversation.
  */
 function reviewChange(sessionId: string, resource: SessionResourceChange) {
-  useArtifactDockLayoutStore.getState().revealWorkspaceReview({
+  useArtifactDockLayoutStore.getState().revealConversationChanges({
     sessionId,
     rootPath: resource.workspaceRoot,
-    scope: {
-      scope: "lastTurn",
+    source: {
+      kind: "turn",
       runId: resource.runId,
       ...(resource.workspaceOrigin ? { origin: resource.workspaceOrigin } : {}),
     },

@@ -12,6 +12,7 @@ type WebSearchContext = SendOptions["webSearchContext"]
 interface SliceLike {
   status?: string
   steerQueue: Array<{
+    queuedAtPerfMs?: number
     id: string
     text: string
     blocks?: unknown[]
@@ -1040,4 +1041,20 @@ describe("people first (ADR-0252 §5)", () => {
     uninstall()
     state.openSessionIds = []
   })
+})
+
+it("preserves earliest queuedAtPerfMs in SteerDrainReferences.submittedAt on replay (audit UI25)", () => {
+  state.sessions["s-ui25"] = {
+    status: "idle",
+    messages: [],
+    steerQueue: [{ id: "steer-ui25", text: "follow up", queuedAtPerfMs: 1234.5 }],
+  }
+  const replay = jest.fn(() => Promise.resolve(true))
+  maybeDrainSteer("s-ui25", replay)
+  expect(replay).toHaveBeenCalledWith(
+    expect.anything(),
+    undefined,
+    undefined,
+    expect.objectContaining({ submittedAt: 1234.5 })
+  )
 })

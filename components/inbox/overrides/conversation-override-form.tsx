@@ -15,7 +15,7 @@
  * row entirely so the channel falls back to its adapter defaults.
  */
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import type { Character, Team } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -68,6 +68,7 @@ import type {
 } from "@/types/connectors/policy"
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
 import { useInboundRecoveryJobs } from "@/hooks/connectors/use-inbound-recovery-jobs"
@@ -1857,8 +1858,13 @@ function DelegationReadinessStrip({
   skillIds: readonly string[]
 }) {
   const t = useTranslations("inbox.conversationOverride")
-  const [mountNow] = useState(() => Date.now())
-  const adapterHealth = useAdapterHealth(adapterId, { now: () => mountNow })
+  const dbEpoch = useActiveDatabaseEpoch()
+  const [clockNow, setClockNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setClockNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  const adapterHealth = useAdapterHealth(adapterId)
   const recoveryJobs = useInboundRecoveryJobs(conversationKey)
   const agentTeamsRecord = useAgentTeamStore((s) => s.teams)
   const availableTeams = useMemo(
@@ -1869,34 +1875,42 @@ function DelegationReadinessStrip({
   const adapterStatus = deriveAdapterReadinessStatus({
     adapterRow,
     healthState: adapterHealth.current.state,
+    healthAt: adapterHealth.current.at,
+    now: clockNow,
     reauthRequired: Boolean(adapterHealth.reauthRequired),
   })
 
-  const report = useLiveQuery(async () => {
-    if (typeof window === "undefined") return undefined
+  const reportResult = useLiveQuery(async () => {
+    if (typeof window === "undefined") return { epoch: dbEpoch, report: undefined }
     const mcpTables = await loadDelegationMcpTables()
-    return evaluateDelegationReadiness({
-      adapterRow,
-      adapterHealthState: adapterHealth.current.state,
-      reauthRequired: Boolean(adapterHealth.reauthRequired),
-      recoveryJobCount: recoveryJobs.length,
-      targetKind,
-      effectiveTargetKind,
-      teamId,
-      workflowId,
-      providerOverride,
-      modelOverride,
-      availableModelCount,
-      availableTeams,
-      executableWorkflows,
-      skillMode,
-      skillIds,
-      ...mcpTables,
-      now: mountNow,
-    })
+    return {
+      epoch: dbEpoch,
+      report: await evaluateDelegationReadiness({
+        adapterRow,
+        adapterHealthState: adapterHealth.current.state,
+        adapterHealthAt: adapterHealth.current.at,
+        reauthRequired: Boolean(adapterHealth.reauthRequired),
+        recoveryJobCount: recoveryJobs.length,
+        targetKind,
+        effectiveTargetKind,
+        teamId,
+        workflowId,
+        providerOverride,
+        modelOverride,
+        availableModelCount,
+        availableTeams,
+        executableWorkflows,
+        skillMode,
+        skillIds,
+        ...mcpTables,
+        now: clockNow,
+      }),
+    }
   }, [
+    dbEpoch,
     adapterRow,
     adapterHealth.current.state,
+    adapterHealth.current.at,
     adapterHealth.reauthRequired,
     recoveryJobs.length,
     targetKind,
@@ -1910,8 +1924,9 @@ function DelegationReadinessStrip({
     executableWorkflows,
     skillMode,
     skillIds,
-    mountNow,
+    clockNow,
   ])
+  const report = reportResult && reportResult.epoch === dbEpoch ? reportResult.report : undefined
 
   const translateDynamic = t as unknown as (
     key: string,

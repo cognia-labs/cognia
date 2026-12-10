@@ -22,8 +22,16 @@ import { useTranslations } from "next-intl"
 import { GlobeIcon } from "lucide-react"
 import { useChatStore, useComposerWebSearchOn } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
+import type { ChatSession } from "@cognia/agent-config-types"
 import { SEARCH_PROVIDERS, type SearchProviderType } from "@cognia/web-search/types"
-import { resolveWebAccess } from "@/lib/chat/web-access"
+import { externalAgentNativeWebSearch, resolveTurnWebAccess } from "@/lib/chat/web-access"
+import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
+import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
+import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
+import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import type { SettingsTab } from "@/lib/slash-commands/builtin"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -38,6 +46,8 @@ import { useFlyoutPlacement } from "./use-flyout-placement"
 import { cn } from "@/lib/utils"
 
 interface WebSearchToggleProps {
+  /** Active conversation row, used to resolve the real turn's provider and runtime route. */
+  session?: ChatSession | null
   /** Disable the toggle externally (e.g. while a turn is streaming). */
   disabled?: boolean
   /**
@@ -49,6 +59,7 @@ interface WebSearchToggleProps {
 }
 
 export function WebSearchToggle({
+  session,
   disabled: streamingDisabled,
   onOpenSettings,
 }: WebSearchToggleProps = {}) {
@@ -67,29 +78,55 @@ export function WebSearchToggle({
 
   const settings = useSettingsStore((s) => s.settings)
 
-  // One resolution, shared with the turn builder (`lib/claude/build-options.ts`).
-  // This control used to re-derive "is a provider configured" from
-  // `settings.searchProviders` by hand, which is the duplication
-  // `lib/chat/web-access.ts` exists to remove — and it drifted: with
-  // `webTools.enabled === false` every agent-facing web tool was withheld while
-  // this globe stayed lit. `preSearch` is the verdict for exactly this button
-  // (it runs the search itself before sending, so a runtime native does not
-  // help it), and `searchProviderId` names the provider that would actually run.
-  // Not memoized: `resolveWebAccess` is a pure function over plain settings
-  // data and this component only re-renders when that data changes. A manual
-  // `useMemo` here just fights the React Compiler, which infers `settings` as
-  // the dependency where a hand-written list names its four fields.
-  const webAccess = resolveWebAccess({
-    ...(settings?.webTools ? { webTools: settings.webTools } : {}),
-    // This button never routes through a runtime native — it pre-searches in
-    // the renderer — so the native question does not enter here.
-    nativeAvailable: false,
-    ...(settings?.searchProviders ? { searchProviders: settings.searchProviders } : {}),
-    ...(settings?.defaultSearchProvider
-      ? { defaultSearchProvider: settings.defaultSearchProvider }
-      : {}),
-    ...(settings?.searchEnabled !== undefined ? { searchEnabled: settings.searchEnabled } : {}),
-  })
+  const activeSessionId = session?.id ?? composerSessionId ?? undefined
+  const runtimeRef = useRuntimeRefForSession(activeSessionId)
+  const externalAgentId = runtimeRef.kind === "external" ? runtimeRef.agentId : undefined
+  // Subscribe so the routing summary updates when an external agent connects or changes capabilities.
+  const externalConnection = useExternalAgentStore((s) =>
+    externalAgentId ? s.connectionStatus[externalAgentId] : undefined
+  )
+  const externalAgent = useExternalAgentStore((s) =>
+    externalAgentId ? s.agents[externalAgentId] : undefined
+  )
+  void externalConnection
+
+  let externalNativeSearch = false
+  if (externalAgentId) {
+    try {
+      const profile =
+        getExternalAgentManager().getAgentCapabilityProfile(externalAgentId) ??
+        (externalAgent
+          ? buildDeclaredCapabilityProfile({
+              protocol: externalAgent.protocol,
+              userDeclared: externalAgent.declaredCapabilities,
+            })
+          : undefined)
+      externalNativeSearch = externalAgentNativeWebSearch(profile)
+    } catch {
+      externalNativeSearch = false
+    }
+  }
+
+  // One runtime-aware resolution, shared with the turn builder (`lib/claude/build-options.ts`).
+  // `preSearch` stays governed solely by `webTools.enabled`, `searchEnabled` and
+  // configured renderer providers, while `search` and `fetch` reflect the real
+  // turn's native-vs-Cognia routing (including Anthropic native WebFetch).
+  const character = useOptionalCharacter(session?.characterId)
+  const providerId = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: settings,
+  }).provider
+  const webAccess = resolveTurnWebAccess(
+    {
+      providerId,
+      standalone: isStandaloneChatMode(),
+      externalRuntime: runtimeRef.kind !== "builtin",
+      externalNativeSearch,
+      externalNativeFetch: false,
+    },
+    settings
+  )
 
   // Three settings states end at `preSearch === false`, each owned by a
   // different control: the web-tools capability switch (Settings → Tools),

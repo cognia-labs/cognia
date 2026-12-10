@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { updateSession } from "@/lib/db/sessions"
 import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useAccounts, useSubscriptionProviders } from "@/lib/subscription/core/hooks"
 import { useSettingsStore } from "@/stores/settings"
 import type { AccountSummary, ProviderId } from "@/types/subscription"
@@ -48,8 +50,14 @@ export function HeaderAccountSwitcher({
 }: HeaderAccountSwitcherProps) {
   const t = useTranslations("chat.header.accountSwitcher")
   const settings = useSettingsStore((state) => state.settings)
+  const sessionProvider = isExternalAgentProviderId(session?.providerOverride)
+    ? undefined
+    : session?.providerOverride
   const rawProviderId =
-    session?.providerOverride ?? characterProviderId ?? settings?.defaultProvider ?? "anthropic"
+    sessionProvider ??
+    characterProviderId ??
+    resolveAppDefaultModel(settings).provider ??
+    "anthropic"
   const providers = useSubscriptionProviders()
   const definition = providers.find(
     (entry) =>

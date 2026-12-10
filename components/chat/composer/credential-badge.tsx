@@ -31,11 +31,8 @@ import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useCogniaGatewayModels } from "@/hooks/agent/use-cognia-gateway-models"
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
-import {
-  resolveExternalAgentModelSelection,
-  isExternalAgentProviderId,
-} from "@/lib/ai/agent/external/session/session-models"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveExternalAgentModelSelection } from "@/lib/ai/agent/external/session/session-models"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { credentialsRequiredByImport } from "@/lib/ai/agent/external/lifecycle/credentials"
 import { useCharacter } from "@/lib/data-hooks/context"
 import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
@@ -91,14 +88,18 @@ export function ComposerCredentialBadge({
       })
     : null
   const binding = selection?.cogniaModel
+  const builtInSelection = agentId
+    ? null
+    : resolveEffectiveBuiltInModelSelection({
+        session,
+        character,
+        appSettings: settings,
+      })
   const providerId = agentId
     ? (binding?.providerId ?? null)
-    : ((isExternalAgentProviderId(session?.providerOverride)
-        ? undefined
-        : session?.providerOverride) ??
-      character?.providerId ??
-      resolveAppDefaultModel(settings).provider ??
-      "anthropic")
+    : builtInSelection?.autoRequested
+      ? null
+      : (builtInSelection?.provider ?? "anthropic")
   const hostOwned = runtime.kind === "host" || personAgents !== null
   const { keyOk } = useCredentialStatus({
     providerId:

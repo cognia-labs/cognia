@@ -388,11 +388,11 @@ export function matchesConversationFilters(
   if (filters.teamIds.length > 0 && !(session.teamId && filters.teamIds.includes(session.teamId)))
     return false
   if (filters.models.length > 0) {
-    const model = session.model ?? context?.modelOf?.(session)
+    const model = context?.modelOf ? context.modelOf(session) : session.model
     if (!model || !filters.models.includes(model)) return false
   }
   if (filters.providers.length > 0) {
-    const provider = session.providerOverride ?? context?.providerOf?.(session)
+    const provider = context?.providerOf ? context.providerOf(session) : session.providerOverride
     if (!provider || !filters.providers.includes(provider)) return false
   }
   if (filters.activity !== "any") {

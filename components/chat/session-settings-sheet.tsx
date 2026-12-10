@@ -92,12 +92,9 @@ import {
 } from "@/lib/presets/apply-to-session"
 import { groupPresets } from "@/lib/presets/group-presets"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
-import {
-  resolveAccountId,
-  subscriptionAccountProviderFor,
-} from "@/lib/ai/agent/execution/account-environment"
-import { collectModelOptions } from "@/lib/ai/model-options"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
+import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { HeaderAccountSwitcher } from "./header-account-switcher"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
@@ -304,14 +301,19 @@ export function SessionSettingsSheet({
   )
   const runtime = useRuntimeRefForSession(session.id)
   const credentialSettings = useSettingsStore((state) => state.settings)
+  const builtinSessionModel = isExternalAgentProviderId(session.providerOverride)
+    ? ""
+    : (session.model ?? "")
+  const builtInModelSelection = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: credentialSettings,
+  })
   const credentialProvider =
-    runtime.kind === "builtin" && !(session.characterId && character === undefined)
-      ? ((isExternalAgentProviderId(session.providerOverride)
-          ? undefined
-          : session.providerOverride) ??
-        character?.providerId ??
-        resolveAppDefaultModel(credentialSettings).provider ??
-        "anthropic")
+    runtime.kind === "builtin" &&
+    !(session.characterId && character === undefined) &&
+    !builtInModelSelection.autoRequested
+      ? builtInModelSelection.provider
       : null
   const { plan, keyOk } = useCredentialStatus({
     providerId: credentialProvider,
@@ -346,7 +348,7 @@ export function SessionSettingsSheet({
   const activeProjectRoot = activeProject ? primaryRootOf(activeProject) : undefined
 
   const [form, setForm] = useState<FormState>({
-    model: session.model ?? "",
+    model: builtinSessionModel,
     systemPrompt: session.systemPrompt ?? "",
     workingDir: session.workingDir ?? "",
     permissionMode: session.permissionMode,
@@ -403,7 +405,7 @@ export function SessionSettingsSheet({
     if (!open || wasOpen) return
 
     setForm({
-      model: session.model ?? "",
+      model: builtinSessionModel,
       systemPrompt: session.systemPrompt ?? "",
       workingDir: session.workingDir ?? "",
       permissionMode: session.permissionMode,
@@ -439,7 +441,7 @@ export function SessionSettingsSheet({
       resolvedId = matched?.id ?? null
     }
     setPresetId(resolvedId ?? "")
-  }, [open, session, presets, focusSection])
+  }, [open, session, builtinSessionModel, presets, focusSection])
 
   // The session's working directory is typed or picked, never browsed against
   // a paired host: this override sits at the top of the cwd chain and a path
@@ -575,53 +577,14 @@ export function SessionSettingsSheet({
               envBindings: envBindings.length > 0 ? envBindings : undefined,
             }
           : undefined
-      const modelPatch: Partial<ChatSession> = {}
-      if (modelDirty) {
-        const nextModel = form.model.trim() || undefined
-        modelPatch.model = nextModel
-        if (!nextModel || nextModel === "auto") {
-          modelPatch.providerOverride = undefined
-          if (session.accountId) modelPatch.accountId = undefined
-        } else {
-          const modelOptions = collectModelOptions(
-            credentialSettings?.providerSettings,
-            credentialSettings?.customProviders
-          )
-          const matchesCurrentProvider =
-            session.providerOverride !== undefined &&
-            modelOptions.some(
-              (option) =>
-                option.providerId === session.providerOverride && option.modelId === nextModel
-            )
-          if (!matchesCurrentProvider) {
-            const matchingProviders = [
-              ...new Set(
-                modelOptions
-                  .filter((option) => option.modelId === nextModel)
-                  .map((option) => option.providerId)
-              ),
-            ]
-            if (matchingProviders.length === 1) {
-              const nextProvider = matchingProviders[0]
-              modelPatch.providerOverride = nextProvider
-              const prevFamily = subscriptionAccountProviderFor(
-                session.providerOverride ??
-                  character?.providerId ??
-                  credentialSettings?.defaultProvider ??
-                  "anthropic",
-                credentialSettings?.customProviders
-              )
-              const nextFamily = subscriptionAccountProviderFor(
-                nextProvider,
-                credentialSettings?.customProviders
-              )
-              if (session.accountId && prevFamily !== nextFamily) {
-                modelPatch.accountId = undefined
-              }
-            }
-          }
-        }
-      }
+      const modelPatch: Partial<ChatSession> = modelDirty
+        ? buildCoherentSessionModelPatch({
+            nextModel: form.model,
+            session,
+            settings: credentialSettings,
+            characterProviderId: character?.providerId,
+          })
+        : {}
       await updateSession(session.id, {
         ...modelPatch,
         systemPrompt: form.systemPrompt.trim() || undefined,
@@ -653,7 +616,7 @@ export function SessionSettingsSheet({
   }
 
   const applyPresetWithStrategy = (preset: SystemPromptPreset, strategy: ApplyPresetStrategy) => {
-    const currentModel = modelDirty ? form.model : (session.model ?? "")
+    const currentModel = modelDirty ? form.model : builtinSessionModel
     const plan = buildPresetApplicationPlan(
       preset,
       {
@@ -693,7 +656,7 @@ export function SessionSettingsSheet({
     if (!preset) return
     const conflicts = detectPresetConflicts(preset, {
       systemPrompt: form.systemPrompt,
-      model: modelDirty ? form.model : (session.model ?? ""),
+      model: modelDirty ? form.model : builtinSessionModel,
       permissionMode: form.permissionMode,
       workingDir: form.workingDir,
     })
@@ -937,7 +900,7 @@ export function SessionSettingsSheet({
                   <Button asChild size="sm" variant="outline" className="self-start">
                     <Link
                       href={providerSettingsHref({
-                        provider: session.providerOverride ?? character?.providerId ?? undefined,
+                        provider: credentialProvider ?? undefined,
                       })}
                       onClick={() => onOpenChange(false)}
                     >
@@ -947,11 +910,13 @@ export function SessionSettingsSheet({
                   </Button>
                 </div>
               ) : null}
-              <HeaderAccountSwitcher
-                session={session}
-                characterProviderId={character?.providerId}
-                characterAccountIdOverride={character?.accountIdOverride}
-              />
+              {runtime.kind === "builtin" && !builtInModelSelection.autoRequested ? (
+                <HeaderAccountSwitcher
+                  session={session}
+                  characterProviderId={character?.providerId}
+                  characterAccountIdOverride={character?.accountIdOverride}
+                />
+              ) : null}
             </SessionSettingsSection>
 
             {/* Behavior */}

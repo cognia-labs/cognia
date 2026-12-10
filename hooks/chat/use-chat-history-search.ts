@@ -13,6 +13,7 @@ import {
 import { CONTENT_SEARCH_MIN_QUERY } from "@/lib/chat/conversation-search-scope"
 import { onChatSearchTextBackfilled } from "@/lib/db/chat-search-text"
 import { onActiveDatabaseChange } from "@/lib/db/schema"
+import { viewReadiness } from "@/lib/perf/view-readiness"
 
 const EMPTY_OUTCOME: ChatSearchOutcome = {
   results: [],
@@ -117,6 +118,7 @@ export function useChatHistorySearch(
       error: null,
     }))
 
+    const readiness = viewReadiness.begin("search", "query")
     // `{ backfill: false }` — the query only needs the DIRTY sessions flushed
     // (so a just-sent message is findable). A backfill step reads 500 whole
     // message rows with their `parts`, and paying that per keystroke is what
@@ -138,13 +140,21 @@ export function useChatHistorySearch(
         )
       )
       .then((outcome) => {
-        if (requestRef.current !== requestId) return
+        if (requestRef.current !== requestId) {
+          readiness.settle("cancelled", { waitForFrame: false })
+          return
+        }
         setState({ ...outcome, loading: false, error: null })
+        readiness.settle(outcome.results.length > 0 ? "ready" : "empty")
       })
       .catch((cause: unknown) => {
-        if (requestRef.current !== requestId) return
+        if (requestRef.current !== requestId) {
+          readiness.settle("cancelled", { waitForFrame: false })
+          return
+        }
         const error = cause instanceof Error ? cause : new Error(String(cause))
         setState({ ...EMPTY_OUTCOME, loading: false, error })
+        readiness.settle("error", { waitForFrame: false })
       })
   }, [
     query,

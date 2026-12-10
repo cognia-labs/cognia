@@ -1,5 +1,6 @@
 import { cjk } from "@streamdown/cjk"
 import { createCodePlugin } from "@streamdown/code"
+import "katex/dist/katex.min.css"
 import { math } from "@streamdown/math"
 import { mermaid } from "@streamdown/mermaid"
 import type { PluginConfig } from "streamdown"

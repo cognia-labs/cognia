@@ -35,6 +35,7 @@ import { renderLoopIterationMessage } from "@/lib/loop/prompts"
 import {
   installChatSessionSteerLane,
   isSessionOpen,
+  isHeldInBackgroundOnly,
   liveSessionIds,
   markPendingSteersFailed,
   sessionStatusOf,
@@ -88,6 +89,7 @@ import type {
   SendOptions,
 } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat"
+import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
 
@@ -499,6 +501,13 @@ export function useAgentChat() {
           // Stamp per-tool start/end times off the freshly-committed parts so the
           // Run Panel can show per-tool elapsed (no-op when nothing transitioned).
           useChatStore.getState().syncToolTimestamps?.(sid, messages)
+          // Schedule first-visible-text measurement only AFTER the store commit
+          // lands and only when this session actually has an open pane (audit UI01).
+          if (chatTurnPerformance.awaitsFirstVisibleCommit(sid)) {
+            chatTurnPerformance.markFirstTextCommitted(sid, {
+              paneOpen: isSessionOpen(sid) && !isHeldInBackgroundOnly(sid),
+            })
+          }
         },
         onPersist: (sid, msgs, options) =>
           void persistStreamingMessages(sid, msgs, options).catch((err) =>

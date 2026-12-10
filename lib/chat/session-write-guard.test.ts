@@ -1,4 +1,9 @@
-import { assertSessionWritable, SessionHandoffLockedError } from "./session-write-guard"
+import {
+  assertSessionWorkspaceLeaseFree,
+  assertSessionWritable,
+  SessionHandoffLockedError,
+} from "./session-write-guard"
+import { metadataWithRemovalMarker } from "@/lib/workspace/workspace-removal"
 import {
   fenceWorkspaceForRemoval,
   WorkspaceRemovalInProgressError,
@@ -54,5 +59,47 @@ describe("assertSessionWritable", () => {
     expect(() =>
       assertSessionWritable({ id: "session-1", projectId: "project-a" }, "send-message")
     ).not.toThrow()
+  })
+
+  it("refuses writes when another process holds a durable removal lease on db.projects (F27)", async () => {
+    const db = {
+      projects: {
+        get: jest.fn(async (id: string) =>
+          id === "project-leased"
+            ? {
+                metadata: metadataWithRemovalMarker(undefined, {
+                  mode: "detach",
+                  startedAt: 1,
+                  done: [],
+                  schedules: [],
+                  residue: [],
+                  lease: { ownerId: "other-tab", expiresAt: Date.now() + 60_000 },
+                }),
+              }
+            : undefined
+        ),
+      },
+    }
+    await expect(
+      assertSessionWorkspaceLeaseFree(
+        { id: "session-1", projectId: "project-leased" },
+        "send-message",
+        db
+      )
+    ).rejects.toBeInstanceOf(WorkspaceRemovalInProgressError)
+    await expect(
+      assertSessionWorkspaceLeaseFree(
+        { id: "session-1", projectId: "project-leased" },
+        "delete",
+        db
+      )
+    ).resolves.toBeUndefined()
+    await expect(
+      assertSessionWorkspaceLeaseFree(
+        { id: "session-1", projectId: "project-free" },
+        "send-message",
+        db
+      )
+    ).resolves.toBeUndefined()
   })
 })

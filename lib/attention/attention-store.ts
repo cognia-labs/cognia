@@ -19,7 +19,7 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
 import { useApprovalJournalStore } from "@/stores/agent/approval-journal-store"
 import { fleetStreamStore } from "@/lib/fleet/fleet-stream-store"
-import { getDb } from "@/lib/db/schema"
+import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { projectAttention } from "./project"
 import type { AttentionItem } from "./types"
 import type { ExecutionRunInterrupt } from "@/types/execution/run"
@@ -98,25 +98,42 @@ function recompute(force = false): void {
   for (const fn of listeners) fn()
 }
 
+let unsubscribeRunInterrupts: (() => void) | null = null
+
 function subscribeRunInterrupts(): () => void {
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
+  let active = true
+  const db = getDb()
   const subscription = Dexie.liveQuery(() =>
-    getDb().executionRunInterrupts.where("status").equals("pending").toArray()
+    db.executionRunInterrupts.where("status").equals("pending").toArray()
   ).subscribe({
     next(rows) {
+      if (!active) return
       runInterrupts = rows
       recompute()
     },
     // A database that cannot be read must not strand the other three sources.
     // An empty list here is honest: this surface then shows what it does know.
     error() {
+      if (!active) return
       runInterrupts = []
       recompute()
     },
   })
-  return () => subscription.unsubscribe()
+  return () => {
+    active = false
+    subscription.unsubscribe()
+  }
+}
+
+function rebindRunInterrupts(): void {
+  unsubscribeRunInterrupts?.()
+  unsubscribeRunInterrupts = null
+  runInterrupts = []
+  recompute(true)
+  unsubscribeRunInterrupts = subscribeRunInterrupts()
 }
 
 function attach(): void {
@@ -125,14 +142,25 @@ function attach(): void {
     usePendingGatesStore.subscribe(() => recompute()),
     useApprovalJournalStore.subscribe(() => recompute()),
     fleetStreamStore.subscribe(() => recompute()),
-    subscribeRunInterrupts(),
   ]
-  recompute(true)
+  if (typeof onActiveDatabaseChange === "function") {
+    unsubscribers.push(onActiveDatabaseChange(() => rebindRunInterrupts()))
+  }
+  rebindRunInterrupts()
 }
 
 function detach(): void {
+  unsubscribeRunInterrupts?.()
+  unsubscribeRunInterrupts = null
   for (const un of unsubscribers) un()
   unsubscribers = []
+  snapshot = EMPTY_ITEMS
+  lastApprovalRefs = new Map()
+  lastGatesRef = null
+  lastFleetRef = null
+  lastJournalRef = null
+  runInterrupts = []
+  lastInterruptsRef = null
 }
 
 export function subscribeAttention(onChange: () => void): () => void {

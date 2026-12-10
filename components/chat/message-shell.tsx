@@ -14,7 +14,11 @@ import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import type { MessageDisplayMetadataOptions } from "@/types/appearance"
 import { assistantBubbleClass, messageCardClass } from "@/lib/chat/message-bubble"
-import { runMetadataOf, type MessageRunMetadata } from "@/lib/chat/message-run-metadata"
+import {
+  messageModelIdOf,
+  runMetadataOf,
+  type MessageRunMetadata,
+} from "@/lib/chat/message-run-metadata"
 import { formatWorkedDuration } from "@/lib/chat/turn-fold"
 import { RouterFusionRunCard } from "@/components/router-fusion/router-fusion-run-card"
 import { RoutingIndicator } from "@/components/chat/routing-indicator"
@@ -147,7 +151,7 @@ function useMessageMetadata(
     () => ({
       identity,
       timestamp: createdAt === undefined ? undefined : formatTimestamp(createdAt),
-      model: run?.modelId,
+      model: messageModelIdOf(message),
       provider: run?.providerId,
       // The same compact form as the turn's "Worked for" row, so the two agree.
       duration: run?.durationMs === undefined ? undefined : formatWorkedDuration(run.durationMs),
@@ -157,7 +161,7 @@ function useMessageMetadata(
       cost: usage?.totalCostUsd === undefined ? undefined : `$${usage.totalCostUsd.toFixed(4)}`,
       finishState: run?.finishReason,
     }),
-    [createdAt, identity, run, t, usage]
+    [createdAt, identity, message, run, t, usage]
   )
 
   // A field with nothing to say is ABSENT, not an empty chip. `modelId`,

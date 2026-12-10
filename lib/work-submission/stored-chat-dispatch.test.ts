@@ -189,6 +189,7 @@ describe("stored chat dispatch", () => {
         // The frozen workspace carries through, so its own ceiling applies too.
         expect(enforce).toHaveBeenCalledWith({
           providerId: "openai",
+          modelId: "gpt-5",
           projectId: "project-1",
           runId: "run-1",
           sessionId: "session-1",
@@ -262,6 +263,44 @@ describe("stored chat dispatch", () => {
           })(ledgered)
         ).resolves.toEqual({ status: "dispatched" })
         expect(enforce).not.toHaveBeenCalled()
+      }, 30_000)
+
+      it("still enforces official quota soft-brake on a ledgered Router + Fusion replay", async () => {
+        const codexStamped = {
+          ...stamped,
+          provider: "codex",
+          model: "gpt-6.2-sol",
+          routerFusion: { runId: "rf-old", providerId: "codex", modelId: "gpt-6.2-sol" },
+        }
+        const replayed = {
+          ...codexStamped,
+          routerFusion: { ...codexStamped.routerFusion, runId: "rf-new" },
+        }
+        const quotaBlock = jest.fn().mockResolvedValue({
+          allowed: false,
+          verdict: null,
+          blockedBy: [],
+          quotaProtection: {
+            blocked: true,
+            code: "official_quota_protection",
+            windowId: "five_hour",
+          },
+        })
+        const row = await seedReplayableSubmission(codexStamped)
+        await expect(
+          createStoredChatDispatch({
+            loadKey,
+            prepareRouterFusionSend: jest
+              .fn()
+              .mockResolvedValue({ kind: "send", options: replayed }),
+            isCostBudgetConfigured: () => true,
+            enforceOfficialQuotaProtection: quotaBlock as never,
+          })(row)
+        ).resolves.toEqual({ status: "failed", errorCode: "official_quota_protection" })
+        expect(quotaBlock).toHaveBeenCalledWith(
+          expect.objectContaining({ providerId: "codex", modelId: "gpt-6.2-sol" })
+        )
+        expect(mockSendPrompt).not.toHaveBeenCalled()
       }, 30_000)
     })
 

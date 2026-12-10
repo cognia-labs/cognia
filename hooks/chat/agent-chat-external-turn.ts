@@ -94,6 +94,7 @@ import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { runtimeFailureSource } from "@/lib/perf/turn-failure-class"
 import { partsHaveText } from "@/lib/chat/message-text"
 import { dispatchChatError as dispatchPluginChatError } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import { SystemEvents, emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
@@ -519,7 +520,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         durationMs,
       })
     }
-    chatTurnPerformance.finish(sessionId, "failed")
+    chatTurnPerformance.finish(sessionId, "failed", {
+      failure: runtimeFailureSource("external_error", message),
+    })
     // Classified from the error's TYPE first: a Pi process that exited
     // during startup, a handshake that never arrived, an agent process id
     // still held by another process. Each has a code whose localized hint
@@ -1038,7 +1041,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         // Only text is a response the user can read; a tool call or a
         // reasoning part arriving first is not (audit F01).
         if (chatTurnPerformance.awaitsFirstText(sessionId) && partsHaveText(assistantParts)) {
-          chatTurnPerformance.markFirstText(sessionId)
+          chatTurnPerformance.markFirstTextArrived(sessionId)
         }
         writeAssistant()
       }
@@ -1565,7 +1568,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // The turn reaches the agent here, after the history, the session link
     // and the personal-visibility checks above (perf audit UI25: marking it
     // before them counted that preparation as response time).
-    chatTurnPerformance.markDispatched(sessionId)
+    chatTurnPerformance.markDispatched(sessionId, "external")
     // Two executors, one contract. `executeOnRemoteHostAgent` presents
     // the same `(prompt, { onEvent }) => ExternalAgentResult | null`
     // shape over the companion plane, so everything downstream of this
@@ -1710,11 +1713,15 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // only emit a single final response), fall back to the assembled
     // finalResponse to make sure the user always sees something.
     if (!hasVisibleText) {
+      const hasNonEmptyFinal =
+        typeof result.finalResponse === "string" && result.finalResponse.trim().length > 0
       assistantParts = [
         ...(assistantParts as unknown as Array<Record<string, unknown>>),
         { type: "text", text: result.finalResponse, state: "done" },
       ] as unknown as UIMessage["parts"]
-      chatTurnPerformance.markFirstText(sessionId)
+      if (hasNonEmptyFinal) {
+        chatTurnPerformance.markFirstTextArrived(sessionId)
+      }
       writeAssistant()
       sealCoalescer()
     }
@@ -1736,10 +1743,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       },
     }
     const completedAt = Date.now()
+    const externalRunModelId = externalModel ?? cogniaModel?.modelId
     const withRun = attachRunMetadataToLastAssistant(
       store.getState().sessions[sessionId]?.messages ?? [...baseList, finalAssistant],
       buildCompletedRunMetadata({
+        // Keep `providerId: "external"` — load-bearing for `laneMemoryOf` and
+        // `getLatestRunProviderId` (external-agent compaction & handoff gates).
         providerId: "external",
+        ...(externalRunModelId ? { modelId: externalRunModelId } : {}),
         startedAt: externalStartedAt,
         completedAt,
         reportedDurationMs: result.duration,
@@ -1824,7 +1835,11 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     }
     store.getState().setSessionStatus(sessionId, "idle")
     await finishDirectChatExecutionRun(sessionId, incompleteReply ? "failed" : "completed")
-    chatTurnPerformance.finish(sessionId, incompleteReply ? "failed" : "completed")
+    chatTurnPerformance.finish(
+      sessionId,
+      incompleteReply ? "failed" : "completed",
+      incompleteReply ? { failure: { from: "cognia", code: "incomplete_reply" } } : undefined
+    )
     const durationMs = finishBehaviorTurn(sessionId)
     if (durationMs !== undefined) {
       void trackEvent(incompleteReply ? "chat.turn.failed" : "chat.turn.completed", {

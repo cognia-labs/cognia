@@ -33,8 +33,8 @@ import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { hostSupportsAttachmentTurns } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
-import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import { resolveModelMeta } from "@/lib/ai/model-options"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
@@ -96,9 +96,13 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
   const connection = useExternalAgentStore((s) =>
     agentId ? s.connectionStatus[agentId] : undefined
   )
-  const protocol = useExternalAgentStore((s) => (agentId ? s.agents[agentId]?.protocol : undefined))
+  const externalAgent = useExternalAgentStore((s) => (agentId ? s.agents[agentId] : undefined))
+  const protocol = externalAgent?.protocol
+  const userDeclared = externalAgent?.declaredCapabilities
+  const character = useOptionalCharacter(session?.characterId)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
 
@@ -108,7 +112,7 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
       const profile = hostLane
         ? undefined
         : (getExternalAgentManager().getAgentCapabilityProfile(agentId) ??
-          (protocol ? buildDeclaredCapabilityProfile({ protocol }) : undefined))
+          (protocol ? buildDeclaredCapabilityProfile({ protocol, userDeclared }) : undefined))
       const cognia = activeAgentModel.cognia
       const modelVision = cognia
         ? resolveModelMeta(cognia.providerId, cognia.modelId, providerSettings, customProviders)
@@ -126,13 +130,16 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
         modelName,
       })
     }
-    // The built-in lane, resolved the way the model chip labels it: the row's
-    // own pick unless an agent stamped it, then the app default.
-    const rowIsAgentPick = isExternalAgentProviderId(session?.providerOverride)
-    const appDefault = resolveAppDefaultModel({ defaultModel, defaultProvider })
-    const modelId = (rowIsAgentPick ? undefined : session?.model) ?? appDefault.model
-    const providerId =
-      (rowIsAgentPick ? undefined : session?.providerOverride) ?? appDefault.provider
+    // The built-in lane, resolved via the shared precedence resolver (including
+    // character model/provider, Auto routing, and external-agent marker stripping).
+    const builtIn = resolveEffectiveBuiltInModelSelection({
+      session,
+      character,
+      appSettings: { defaultModel, defaultProvider, autoRouting },
+    })
+    if (builtIn.autoRequested) return ACCEPTED
+    const modelId = builtIn.model
+    const providerId = builtIn.provider
     if (!modelId || !providerId) return ACCEPTED
     const meta = resolveModelMeta(providerId, modelId, providerSettings, customProviders)
     if (meta.supportsVision !== false) return ACCEPTED
@@ -152,10 +159,13 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
     runtimeRef?.kind,
     connection,
     protocol,
+    userDeclared,
+    character,
     session?.model,
     session?.providerOverride,
     defaultModel,
     defaultProvider,
+    autoRouting,
     providerSettings,
     customProviders,
   ])
