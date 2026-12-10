@@ -18,6 +18,11 @@ export type DataTabId = "overview" | "backup" | "domain" | "maintenance"
 
 const TAB_IDS: DataTabId[] = ["overview", "backup", "domain", "maintenance"]
 
+/** Controls living inside non-default Data tabs so `?section=data&focus=...` reaches them (audit A06). */
+const FOCUS_TO_DATA_TAB: Readonly<Record<string, DataTabId>> = {
+  telemetry: "maintenance",
+}
+
 function isDataTab(value: string | null): value is DataTabId {
   return !!value && (TAB_IDS as string[]).includes(value)
 }
@@ -27,7 +32,9 @@ export function DataSection() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const requested = searchParams.get(DATA_TAB_PARAM)
-  const activeTab: DataTabId = isDataTab(requested) ? requested : "overview"
+  const focus = searchParams.get("focus")
+  const focusTab = focus ? FOCUS_TO_DATA_TAB[focus] : undefined
+  const activeTab: DataTabId = focusTab ?? (isDataTab(requested) ? requested : "overview")
 
   const onTabChange = (value: string) => {
     if (!isDataTab(value)) return

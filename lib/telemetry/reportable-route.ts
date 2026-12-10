@@ -20,6 +20,145 @@ const DEEP_STATIC_ROUTES: ReadonlySet<string> = new Set([
   "/me/external-agents/new/configure",
 ])
 
+/**
+ * Known static top-level route roots from `app/(app)` and `app/(public)` (audit A08).
+ * Validating the first segment against real application routes prevents unknown
+ * lowercase paths (e.g. typos, arbitrary slugs, or unexpected deep links) from
+ * polluting route cardinality metrics while preserving known static sub-routes.
+ */
+const KNOWN_TOP_LEVEL_ROUTES: ReadonlySet<string> = new Set([
+  "a2ui",
+  "agent-runs",
+  "agent-teams",
+  "agents",
+  "bots",
+  "browser",
+  "canvas",
+  "chat",
+  "chat-copilot",
+  "conversations",
+  "creator",
+  "deep-link",
+  "devices",
+  "discover",
+  "e2e",
+  "eval",
+  "files",
+  "fleet",
+  "goals",
+  "inbox",
+  "integrations",
+  "invite",
+  "island",
+  "issues",
+  "lark",
+  "logs",
+  "logto",
+  "me",
+  "memory",
+  "onboarding",
+  "pair",
+  "performance",
+  "pet-overlay",
+  "pet-popup",
+  "plugin-auth",
+  "plugins",
+  "portal",
+  "projects",
+  "recorder-controller",
+  "remote-sessions",
+  "scheduler",
+  "search",
+  "selection-toolbar",
+  "servers",
+  "settings",
+  "share",
+  "share-target",
+  "sites",
+  "skills",
+  "source-control",
+  "squads",
+  "status",
+  "templates",
+  "tray-panel",
+  "twin",
+  "usage-dock",
+  "workflows",
+  "workspace",
+])
+
+/** Known second segments under top-level routes that own nested static subpages. */
+const KNOWN_SECOND_SEGMENTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "agent-teams": new Set(["workspace"]),
+  agents: new Set(["evolution"]),
+  canvas: new Set(["join"]),
+  devices: new Set(["granted-workspaces", "remote-desktop"]),
+  e2e: new Set(["plugin-ui-surfaces"]),
+  inbox: new Set(["adapter", "all", "c", "drafts", "needs-me", "platform"]),
+  lark: new Set(["entry", "shortcut", "workbench"]),
+  logto: new Set(["callback"]),
+  me: new Set([
+    "a2ui",
+    "about",
+    "agent",
+    "agent-modes",
+    "agent-teams-settings",
+    "appearance",
+    "artifacts",
+    "backup",
+    "canvas",
+    "chat-templates",
+    "cloud-account",
+    "command-history",
+    "computer-use",
+    "connectors",
+    "conversation",
+    "device-info",
+    "diagnostics",
+    "eval",
+    "external-agents",
+    "feedback",
+    "help",
+    "hooks",
+    "instructions",
+    "join",
+    "logs",
+    "maintenance",
+    "mcp",
+    "memory-settings",
+    "model-catalog",
+    "network",
+    "notifications",
+    "ocr",
+    "organization-people",
+    "organization-workspaces",
+    "pet",
+    "plugins",
+    "preferences",
+    "presets",
+    "profile",
+    "providers",
+    "scheduler",
+    "skills",
+    "slash-commands",
+    "speech",
+    "storage",
+    "subagents",
+    "subscription",
+    "sync",
+    "teams",
+    "terminal",
+    "web-search",
+    "workflows-settings",
+  ]),
+  "plugin-auth": new Set(["callback"]),
+  "selection-toolbar": new Set(["region-picker"]),
+  servers: new Set(["detail"]),
+  share: new Set(["import", "view"]),
+  workflows: new Set(["approvals", "editor", "run", "runs"]),
+  workspace: new Set(["shared"]),
+}
+
 export function toReportableRoute(pathname: string | null | undefined): string {
   if (!pathname) return "other"
   const [path] = pathname.split(/[?#]/)
@@ -31,13 +170,21 @@ export function toReportableRoute(pathname: string | null | undefined): string {
     else segments[last] = page
   }
   if (segments.length === 0) return "/"
+  const root = segments[0]
+  if (!ROUTE_SEGMENT.test(root) || !KNOWN_TOP_LEVEL_ROUTES.has(root)) return "other"
   for (let depth = Math.min(4, segments.length); depth >= 3; depth -= 1) {
     const candidate = segments.slice(0, depth)
     if (!candidate.every((segment) => ROUTE_SEGMENT.test(segment))) continue
     const joined = `/${candidate.join("/")}`
     if (DEEP_STATIC_ROUTES.has(joined)) return joined
   }
-  const kept = segments.slice(0, 2)
-  if (!kept.every((segment) => ROUTE_SEGMENT.test(segment))) return "other"
-  return `/${kept.join("/")}`
+  if (segments.length === 1) return `/${root}`
+  const second = segments[1]
+  if (!ROUTE_SEGMENT.test(second)) return "other"
+  // `/settings/<section>` synthetic/section spellings are normalized under the
+  // known `settings` root while other nested routes check their declared subpages.
+  if (root === "settings") return `/settings/${second}`
+  const allowedChildren = KNOWN_SECOND_SEGMENTS[root]
+  if (allowedChildren?.has(second)) return `/${root}/${second}`
+  return "other"
 }

@@ -19,16 +19,21 @@ import { usePathname, useRouter } from "next/navigation"
 import { useMemo } from "react"
 
 import { GlobalSearchDialog } from "@/components/global-search/global-search-dialog"
+import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
 import type { GlobalSearchHost } from "@/hooks/global-search/use-global-search-actions"
+import { SETTINGS_ROUTE, settingsHref } from "@/lib/settings/deep-link"
 
 export function MobileGlobalSearchHost() {
   const pathname = usePathname()
   const router = useRouter()
   const host = useMemo<GlobalSearchHost>(
     () => ({
-      // The mobile settings route reads `?section=` only; a focused control
-      // degrades to its section, which `useSettingFocus` already tolerates.
-      onOpenSettings: (tab) => router.push(tab ? `/settings?section=${tab}` : "/settings"),
+      // Preserve `?focus=` so control-level search results scroll to and
+      // highlight the target setting on mobile as well (audit A06).
+      onOpenSettings: (tab, focus) =>
+        router.push(
+          tab ? settingsHref(tab as SettingsSectionId, { focus }) : SETTINGS_ROUTE
+        ),
     }),
     [router]
   )

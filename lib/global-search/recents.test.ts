@@ -2,10 +2,16 @@
  * @jest-environment jsdom
  */
 import {
+  activateAccountStorageLifecycles,
+  clearAccountStorageLifecycles,
+  purgeAccountStorageLifecycles,
+} from "@/lib/accounts/account-storage-registry"
+import {
   MAX_RECENT_ITEMS,
   MAX_RECENT_QUERIES,
   RECENT_ITEMS_KEY,
   RECENT_QUERIES_KEY,
+  __resetGlobalSearchRecentsScopeForTesting,
   clearAllGlobalSearchRecents,
   clearRecentItems,
   clearRecentQueries,
@@ -32,7 +38,12 @@ const item = (id: string, over: Partial<GlobalSearchItem> = {}): GlobalSearchIte
 
 describe("global-search recents", () => {
   beforeEach(() => {
+    __resetGlobalSearchRecentsScopeForTesting()
     window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    __resetGlobalSearchRecentsScopeForTesting()
   })
 
   it("records queries newest-first, dedupes, trims and caps", () => {
@@ -116,6 +127,49 @@ describe("global-search recents", () => {
     } finally {
       Object.defineProperty(window, "localStorage", original)
     }
+  })
+
+  it("isolates recent queries and items per local account across clear/switch/purge and omits message snippets (audit A07)", () => {
+    activateAccountStorageLifecycles("acct-a")
+    recordRecentQuery("secret account-a query")
+    recordRecentItem(
+      item("msg-1", {
+        kind: "message",
+        title: "Private conversation",
+        subtitle: "sensitive message excerpt that must not persist",
+      })
+    )
+    expect(listRecentQueries()).toEqual(["secret account-a query"])
+    expect(listRecentItems()).toEqual([
+      expect.objectContaining({
+        id: "msg-1",
+        kind: "message",
+        title: "Private conversation",
+      }),
+    ])
+    expect(listRecentItems()[0]?.subtitle).toBeUndefined()
+    expect(JSON.stringify(window.localStorage)).not.toContain("sensitive message excerpt")
+
+    // Clearing account state hides account A's history immediately.
+    clearAccountStorageLifecycles()
+    expect(listRecentQueries()).toEqual([])
+    expect(listRecentItems()).toEqual([])
+
+    // Activating account B sees none of account A's history.
+    activateAccountStorageLifecycles("acct-b")
+    expect(listRecentQueries()).toEqual([])
+    expect(listRecentItems()).toEqual([])
+    recordRecentQuery("account-b query")
+    expect(listRecentQueries()).toEqual(["account-b query"])
+
+    // Switching back to account A restores A's scoped history until purged.
+    activateAccountStorageLifecycles("acct-a")
+    expect(listRecentQueries()).toEqual(["secret account-a query"])
+
+    purgeAccountStorageLifecycles("acct-a")
+    expect(listRecentQueries()).toEqual([])
+    activateAccountStorageLifecycles("acct-a")
+    expect(listRecentQueries()).toEqual([])
   })
 
   it("swallows setItem quota errors", () => {

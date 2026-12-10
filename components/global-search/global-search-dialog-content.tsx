@@ -29,7 +29,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { SearchIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react"
 import { Command as CommandPrimitive } from "cmdk"
 import { loggers } from "@cognia/logging"
@@ -59,6 +59,7 @@ import { SCOPED_GROUP_LIMIT } from "@/lib/global-search/engine"
 import { removeFilterToken, setFilterToken } from "@/lib/global-search/query-parser"
 import { recordRecentQuery, type RecentItem } from "@/lib/global-search/recents"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount } from "@/lib/telemetry/settings-metrics"
 import {
   primaryScopeOf,
   type GlobalSearchGroup,
@@ -214,28 +215,49 @@ export function GlobalSearchDialogContent({
     if (pendingSeed.query !== undefined) setRawQuery(pendingSeed.query)
   }
 
-  // Side effects for a request/shortcut open (logging, telemetry, cache reset).
+  // Side effects for every open transition — both request/shortcut opens (which
+  // carry a `pendingSeed`) and controlled opens such as mobile's app-bar button
+  // (audit A06). Deduped per open cycle and per seed id.
+  const lastTrackedSeedIdRef = useRef(0)
+  const wasOpenRef = useRef(false)
   useEffect(() => {
-    if (!pendingSeed) return
-    log.info("global-search open", {
-      source: pendingSeed.source,
-      seeded: Boolean(pendingSeed.query),
-      scope: pendingSeed.scope,
-    })
-    void trackEvent("app.search.opened", {
-      via: pendingSeed.source,
-      scope: pendingSeed.scope ?? "all",
-      // The flag only records *that* the opener seeded a query; its text
-      // never leaves the renderer.
-      seeded: Boolean(pendingSeed.query),
-    })
-    invalidateGlobalSearchCaches()
-  }, [pendingSeed])
-
-  // Fresh caches for a controlled open (mobile drives `open` from its bar).
-  useEffect(() => {
-    if (isControlled && open) invalidateGlobalSearchCaches()
-  }, [isControlled, open])
+    if (!open) {
+      wasOpenRef.current = false
+      return
+    }
+    if (pendingSeed && pendingSeed.id !== lastTrackedSeedIdRef.current) {
+      lastTrackedSeedIdRef.current = pendingSeed.id
+      wasOpenRef.current = true
+      log.info("global-search open", {
+        source: pendingSeed.source,
+        seeded: Boolean(pendingSeed.query),
+        scope: pendingSeed.scope,
+      })
+      void trackEvent("app.search.opened", {
+        via: pendingSeed.source,
+        scope: pendingSeed.scope ?? "all",
+        // The flag only records *that* the opener seeded a query; its text
+        // never leaves the renderer.
+        seeded: Boolean(pendingSeed.query),
+      })
+      invalidateGlobalSearchCaches()
+      return
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true
+      if (isControlled) invalidateGlobalSearchCaches()
+      log.info("global-search open", {
+        source: "button",
+        seeded: false,
+        scope: "all",
+      })
+      void trackEvent("app.search.opened", {
+        via: "button",
+        scope: "all",
+        seeded: false,
+      })
+    }
+  }, [isControlled, open, pendingSeed])
 
   const { runItem, runStoredAction } = useGlobalSearchActions({
     host,
@@ -245,8 +267,14 @@ export function GlobalSearchDialogContent({
     close,
   })
 
+  const queryStartedAtRef = useRef<number | null>(null)
+  const searchActivatedRef = useRef(false)
+  const lastSettledQueryRef = useRef<string | null>(null)
+  const lastOutcomeCountRef = useRef(0)
+
   const handleSelect = useCallback(
     (item: GlobalSearchItem) => {
+      searchActivatedRef.current = true
       if (parsed.text) recordRecentQuery(parsed.raw)
       runItem(item)
     },
@@ -264,11 +292,52 @@ export function GlobalSearchDialogContent({
     (item: GlobalSearchItem) => {
       const candidate = referenceCandidateFor(item)
       if (!candidate) return
+      searchActivatedRef.current = true
       if (parsed.text) recordRecentQuery(parsed.raw)
       runItem({ ...item, action: { type: "reference-in-composer", candidate } })
     },
     [parsed, runItem]
   )
+
+  // Track global-search settled hit buckets (including zero-results), latency,
+  // and abandonment without ever recording raw query text (audit F07).
+  useEffect(() => {
+    if (!open) {
+      if (queryStartedAtRef.current !== null && !searchActivatedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "global_search",
+          hadHits: lastOutcomeCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - queryStartedAtRef.current),
+        })
+      }
+      queryStartedAtRef.current = null
+      searchActivatedRef.current = false
+      lastSettledQueryRef.current = null
+      lastOutcomeCountRef.current = 0
+      return
+    }
+    const trimmed = parsed.text.trim()
+    if (!trimmed) {
+      queryStartedAtRef.current = null
+      lastSettledQueryRef.current = null
+      lastOutcomeCountRef.current = 0
+      return
+    }
+    if (queryStartedAtRef.current === null) {
+      queryStartedAtRef.current = Date.now()
+      searchActivatedRef.current = false
+    }
+    if (loading || !outcome || outcome.aborted) return
+    lastOutcomeCountRef.current = outcome.totalHits
+    const settledKey = `${scope}:${trimmed}:${outcome.totalHits}`
+    if (lastSettledQueryRef.current === settledKey) return
+    lastSettledQueryRef.current = settledKey
+    void trackEvent("settings.search.completed", {
+      surface: "global_search",
+      hitBucket: bucketTelemetryCount(outcome.totalHits),
+      durationMs: Math.max(0, Math.round(outcome.tookMs)),
+    })
+  }, [loading, open, outcome, parsed.text, scope])
 
   const handleRecent = useCallback(
     (item: RecentItem) => {

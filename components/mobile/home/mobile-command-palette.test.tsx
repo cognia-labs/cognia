@@ -43,9 +43,10 @@ describe("MobileCommandPalette (mobile adapter)", () => {
     expect(onNewChat).toHaveBeenCalled()
     props.host.onSelectSession!("s1")
     expect(onSelectSession).toHaveBeenCalledWith("s1")
-    // A focused control degrades to its section on mobile.
+    // A focused control forwards `{ focus }` so mobile settings lands on the
+    // exact control instead of only the section top (audit A06).
     props.host.onOpenSettings("appearance", "language")
-    expect(onOpenSettings).toHaveBeenCalledWith("appearance")
+    expect(onOpenSettings).toHaveBeenCalledWith("appearance", { focus: "language" })
   })
 
   it("keeps the host identity stable while callbacks are stable", () => {

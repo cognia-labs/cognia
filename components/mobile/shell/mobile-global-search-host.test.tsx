@@ -34,9 +34,10 @@ describe("MobileGlobalSearchHost", () => {
     expect(push).toHaveBeenCalledWith("/settings?section=mcp")
     dialogProps[0]!.host.onOpenSettings()
     expect(push).toHaveBeenLastCalledWith("/settings")
-    // A focused control degrades to its section on mobile.
+    // A focused control preserves `?focus=` on mobile so `useSettingFocus` can
+    // scroll to and highlight the target control (audit A06).
     dialogProps[0]!.host.onOpenSettings("appearance", "language")
-    expect(push).toHaveBeenLastCalledWith("/settings?section=appearance")
+    expect(push).toHaveBeenLastCalledWith("/settings?section=appearance&focus=language")
   })
 
   it("stays out of the way on / where AppShellMobile owns the mount", () => {

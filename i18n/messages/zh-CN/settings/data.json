@@ -769,6 +769,7 @@
   },
   "telemetryHint": "默认关闭。请在「设置 → 日志」中配置行为遥测的分类、写入目标、采样率和保留策略。",
   "telemetryLabel": "启用行为遥测",
+  "telemetrySaveError": "保存遥测偏好失败，请重试。",
   "title": "数据与隐私",
   "typeToConfirm": "输入 DELETE 以确认",
   "webdav": {

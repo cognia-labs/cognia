@@ -769,6 +769,7 @@
   },
   "telemetryHint": "Off by default. Configure behavior telemetry categories, destinations, sampling, and retention under Settings → Logs.",
   "telemetryLabel": "Enable behavior telemetry",
+  "telemetrySaveError": "Could not save your telemetry preference. Please try again.",
   "title": "Data & privacy",
   "typeToConfirm": "Type DELETE to confirm",
   "webdav": {

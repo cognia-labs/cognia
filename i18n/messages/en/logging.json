@@ -605,6 +605,16 @@
       "on": "On",
       "optIn": "Share behavior events",
       "optInDesc": "Off by default. Engineering traces and behavior events use separate switches.",
+      "preview": {
+        "activeDestinations": "Saved active destinations",
+        "description": "Inspect the saved policy currently enforced at runtime and the most recent non-expired local behavior events.",
+        "empty": "No non-expired local behavior events stored.",
+        "none": "None",
+        "refresh": "Refresh preview",
+        "savedPolicy": "Effective saved policy",
+        "title": "Recent local events preview",
+        "unsavedNotice": "Unsaved edits exist; runtime still enforces the saved policy above."
+      },
       "retentionDays": "Local retention (days)",
       "sampleRate": "Sampling rate",
       "title": "Behavior telemetry"
@@ -742,14 +752,33 @@
         "title": "Cognia managed project",
         "unavailable": "This build does not include a managed PostHog host and project token. BYO remains available."
       },
-      "privacyDescription": "Allowed: event names, runtime/version, model/provider, usage, latency, cost, tool names, status, and trace/session identifiers. Prompts, responses, tool arguments/results, files, URLs, and exception text are never sent. Product events and AI traces use the same stable, pseudonymous per-install ID; product events disable person profiles and GeoIP enrichment, while AI uses it to correlate renderer and sidecar spans. Source-IP discard is controlled by each PostHog project's privacy setting, which BYO operators own. Autocapture, replay, surveys, feature flags, and automatic exceptions stay disabled.",
+      "privacyDescription": "Allowed: event names, runtime/version, model/provider, usage, latency, cost, tool names, status, and trace/session identifiers. Prompts, responses, tool arguments/results, files, URLs, and exception text are never sent. Product events and AI traces use separate stable, pseudonymous per-install IDs: product events use a dedicated distinct ID with person profiles and GeoIP enrichment disabled, while AI traces use a separate installation ID to correlate renderer and sidecar spans. Source-IP discard is controlled by each PostHog project's privacy setting, which BYO operators own. Autocapture, replay, surveys, feature flags, and automatic exceptions stay disabled.",
       "privacyTitle": "Remote privacy allowlist",
       "productAnalytics": "Product analytics",
       "productAnalyticsDesc": "Send sampled registered events only when behavior telemetry is also enabled.",
       "sendTest": "Send test event",
+      "testDestinationStatus": {
+        "accepted": "Accepted",
+        "failed": "Rejected",
+        "labels": {
+          "local": "Local store",
+          "otlp": "OTLP",
+          "posthog-byo": "PostHog BYO",
+          "posthog-managed": "PostHog Managed"
+        }
+      },
       "testStatus": {
         "blocked": "Not sent. Enable behavior telemetry, the System category, and a valid product destination, then save.",
-        "sent": "Test event accepted by at least one enabled telemetry destination."
+        "categoryDisabled": "Not sent. The System telemetry category is disabled.",
+        "disabled": "Not sent. Behavior telemetry is turned off.",
+        "failed": "Not sent. The enabled PostHog destination rejected the test event.",
+        "noDestinations": "Not sent. No active destination is configured for the saved settings.",
+        "noProductDestination": "Not sent. Configure and enable a valid PostHog product destination, then save.",
+        "partial": "Not sent to every destination. Some destinations accepted the test event while a PostHog destination rejected it.",
+        "piiBlocked": "Not sent. Blocked by the privacy gate.",
+        "running": "Sending test event…",
+        "sent": "Sent. Every enabled PostHog product destination accepted the test event.",
+        "unsaved": "Not sent. Save your pending changes before sending a test event."
       },
       "title": "PostHog",
       "unavailableBadge": "Not in this build"

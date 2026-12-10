@@ -30,3 +30,15 @@ it.each([
 ])("preserves distinct deep static route %s (audit UI05)", (input, expected) => {
   expect(toReportableRoute(input)).toBe(expected)
 })
+
+it.each([
+  ["/unknown-route", "other"],
+  ["/unknown-tenant/private-slug", "other"],
+  ["/me/not-a-real-subpage", "other"],
+  ["/chat/arbitrary-slug", "other"],
+])(
+  "collapses unknown path %s to other even when lowercase-shaped (audit A08)",
+  (input, expected) => {
+    expect(toReportableRoute(input)).toBe(expected)
+  }
+)

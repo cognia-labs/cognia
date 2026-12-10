@@ -22,8 +22,8 @@ export interface MobileCommandPaletteProps {
   onNewChat: () => void
   /** Resume a session by id. */
   onSelectSession: (id: string) => void
-  /** Open settings (optionally a section). */
-  onOpenSettings: (tab?: string) => void
+  /** Open settings (optionally a section and extra query params like `focus`). */
+  onOpenSettings: (tab?: string, params?: Readonly<Record<string, string>>) => void
 }
 
 export function MobileCommandPalette({
@@ -35,9 +35,9 @@ export function MobileCommandPalette({
 }: MobileCommandPaletteProps) {
   const host = useMemo<GlobalSearchHost>(
     () => ({
-      // The mobile settings route reads `?section=` only; a focused control
-      // degrades to its section, which `useSettingFocus` already tolerates.
-      onOpenSettings: (tab) => onOpenSettings(tab),
+      // Preserve `?focus=` so control-level search results reach the target
+      // control instead of stopping at the section top (audit A06).
+      onOpenSettings: (tab, focus) => onOpenSettings(tab, focus ? { focus } : undefined),
       onNewChat,
       onSelectSession,
     }),

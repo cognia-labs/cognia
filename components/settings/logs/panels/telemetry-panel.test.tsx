@@ -11,9 +11,12 @@ jest.mock("@/stores/settings", () => ({
     selector({ save: saveAppSettings }),
 }))
 
+const listBehaviorEventsMock = jest.fn(async () => [] as unknown[])
 jest.mock("@/lib/db/behavior-events", () => ({
   exportBehaviorEvents: jest.fn(async () => "[]"),
   clearBehaviorEvents: jest.fn(async () => undefined),
+  listBehaviorEvents: (...args: unknown[]) => listBehaviorEventsMock(...(args as [])),
+  pruneBehaviorEvents: jest.fn(async () => 0),
 }))
 
 const trackEvent = jest.fn(async () => true)
@@ -32,6 +35,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { clearBehaviorEvents, exportBehaviorEvents } from "@/lib/db/behavior-events"
+import { bootstrapLogger } from "@/lib/logging"
 import { BEHAVIOR_TELEMETRY_CATEGORIES } from "@/lib/telemetry/events/settings"
 import { isValidPostHogProject } from "@/lib/telemetry/posthog-product"
 import { useLogSettingsDraft } from "@/hooks/logging/use-log-settings-draft"
@@ -50,12 +54,15 @@ function Harness() {
 
 beforeEach(() => {
   window.localStorage.clear()
+  bootstrapLogger()
   // jsdom ships no Blob URL plumbing; the export path is a real browser API.
   URL.createObjectURL = jest.fn(() => "blob:mock")
   URL.revokeObjectURL = jest.fn()
   trackEvent.mockClear()
   trackEventDelivery.mockClear()
   trackEventDelivery.mockResolvedValue({ delivered: ["posthog-byo"], failed: [] })
+  listBehaviorEventsMock.mockClear()
+  listBehaviorEventsMock.mockResolvedValue([])
   ;(exportBehaviorEvents as jest.Mock).mockClear()
   ;(clearBehaviorEvents as jest.Mock).mockClear()
 })
@@ -280,9 +287,104 @@ describe("PostHog", () => {
 
     await user.click(screen.getByRole("button", { name: /Send test event/i }))
 
-    expect(trackEventDelivery).toHaveBeenCalledWith("telemetry.posthog.test", {
-      source: "settings",
+    expect(trackEventDelivery).toHaveBeenCalledWith(
+      "telemetry.posthog.test",
+      { source: "settings" },
+      { flushImmediately: true }
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Not sent")
+    expect(screen.getByTestId("posthog-test-result-local")).toHaveTextContent("Accepted")
+    expect(screen.getByTestId("posthog-test-result-posthog-byo")).toHaveTextContent("Rejected")
+  })
+
+  it("reports success when Managed and BYO resolve to the same physical PostHog project (audit A05a)", async () => {
+    const prevHost = process.env.NEXT_PUBLIC_POSTHOG_HOST
+    const prevToken = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+    process.env.NEXT_PUBLIC_POSTHOG_HOST = "https://us.i.posthog.com"
+    process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = "phc_shared_project"
+    try {
+      const user = userEvent.setup()
+      render(<Harness />)
+
+      await user.click(screen.getByTestId("posthog-managed-product-switch"))
+      await user.type(screen.getByLabelText("BYO PostHog host"), "https://us.i.posthog.com/")
+      await user.type(screen.getByLabelText("BYO project token"), "phc_shared_project")
+      await user.click(screen.getByTestId("posthog-byo-product-switch"))
+      await user.click(screen.getByTestId("behavior-telemetry-switch"))
+      await act(async () => {
+        await draft.save()
+      })
+      trackEventDelivery.mockResolvedValueOnce({
+        delivered: ["posthog-managed"],
+        failed: [],
+      })
+
+      await user.click(screen.getByRole("button", { name: /Send test event/i }))
+
+      expect(screen.getByRole("status")).toHaveTextContent("Sent.")
+      expect(screen.getByTestId("posthog-test-result-posthog-managed")).toHaveTextContent(
+        "Accepted"
+      )
+      expect(screen.queryByTestId("posthog-test-result-posthog-byo")).toBeNull()
+    } finally {
+      process.env.NEXT_PUBLIC_POSTHOG_HOST = prevHost
+      process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = prevToken
+    }
+  })
+
+  it("refuses to test immediately after save if the user edits BYO host again (audit A05b)", async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+
+    await user.type(screen.getByLabelText("BYO PostHog host"), "https://old.posthog.example")
+    await user.type(screen.getByLabelText("BYO project token"), "phc_abc")
+    await user.click(screen.getByTestId("posthog-byo-product-switch"))
+    await user.click(screen.getByTestId("behavior-telemetry-switch"))
+    await act(async () => {
+      await draft.save()
     })
-    expect(screen.getByRole("status")).toHaveTextContent("Not sent.")
+
+    // Edit immediately while the "saved" toast window is still active.
+    await user.clear(screen.getByLabelText("BYO PostHog host"))
+    await user.type(screen.getByLabelText("BYO PostHog host"), "https://new.posthog.example")
+    await user.click(screen.getByRole("button", { name: /Send test event/i }))
+
+    expect(trackEventDelivery).not.toHaveBeenCalled()
+    expect(screen.getByRole("status")).toHaveTextContent("Not sent. Save your pending changes")
+  })
+
+  it("distinguishes disabled category skips and previews recent local behavior events (audit F05)", async () => {
+    listBehaviorEventsMock.mockResolvedValue([
+      {
+        id: "evt-1",
+        eventName: "app.screen.viewed",
+        at: 1_700_000_000_000,
+        attributes: { route: "/settings" },
+      },
+    ])
+    const user = userEvent.setup()
+    render(<Harness />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId("logs-telemetry-preview-row")).toHaveTextContent(
+        "app.screen.viewed"
+      )
+    )
+
+    await user.type(screen.getByLabelText("BYO PostHog host"), "https://us.i.posthog.com")
+    await user.type(screen.getByLabelText("BYO project token"), "phc_abc")
+    await user.click(screen.getByTestId("posthog-byo-product-switch"))
+    await user.click(screen.getByTestId("behavior-telemetry-switch"))
+    await act(async () => {
+      await draft.save()
+    })
+    trackEventDelivery.mockResolvedValueOnce({
+      delivered: [],
+      failed: [],
+      skippedReason: "category-disabled",
+    } as never)
+
+    await user.click(screen.getByRole("button", { name: /Send test event/i }))
+    expect(screen.getByRole("status")).toHaveTextContent("System telemetry category is disabled")
   })
 })

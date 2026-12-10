@@ -11,9 +11,9 @@
  * when the gate above is closed.
  */
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ActivitySquareIcon, ShieldIcon } from "lucide-react"
+import { ActivitySquareIcon, RefreshCwIcon, ShieldIcon } from "lucide-react"
 
 import {
   SettingsBlock,
@@ -27,9 +27,22 @@ import { Input } from "@/components/ui/input"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { clearBehaviorEvents, exportBehaviorEvents } from "@/lib/db/behavior-events"
-import { BEHAVIOR_TELEMETRY_CATEGORIES } from "@/lib/telemetry/events/settings"
-import { trackEventDelivery } from "@/lib/telemetry/events/track-event"
+import {
+  clearBehaviorEvents,
+  exportBehaviorEvents,
+  listBehaviorEvents,
+} from "@/lib/db/behavior-events"
+import type { BehaviorEventRow } from "@/lib/db/behavior-event-types"
+import { resolvePostHogDestinations } from "@/lib/logging"
+import {
+  BEHAVIOR_TELEMETRY_CATEGORIES,
+  getBehaviorTelemetrySettings,
+} from "@/lib/telemetry/events/settings"
+import { TELEMETRY_EVENT_CATALOG, type TelemetryEventName } from "@/lib/telemetry/events/catalog"
+import {
+  trackEventDelivery,
+  type BehaviorEventSkippedReason,
+} from "@/lib/telemetry/events/track-event"
 import { isValidPostHogProject } from "@/lib/telemetry/posthog-product"
 
 import { SliderField } from "../components/slider-field"
@@ -113,23 +126,87 @@ function PostHogScopeControls({
   )
 }
 
+type TestProbeState =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "unsaved" }
+  | { kind: "noProductDestination" }
+  | {
+      kind: "completed"
+      skippedReason?: BehaviorEventSkippedReason
+      delivered: string[]
+      failed: string[]
+      expectedPostHogIds: string[]
+    }
+
+const KNOWN_DESTINATION_IDS = new Set(["local", "otlp", "posthog-managed", "posthog-byo"])
+
+function probeSummaryKey(state: TestProbeState): string | null {
+  if (state.kind === "idle") return null
+  if (state.kind === "running") return "running"
+  if (state.kind === "unsaved") return "unsaved"
+  if (state.kind === "noProductDestination") return "noProductDestination"
+  if (state.skippedReason === "disabled") return "disabled"
+  if (state.skippedReason === "category-disabled") return "categoryDisabled"
+  if (state.skippedReason === "no-destinations") return "noDestinations"
+  if (state.skippedReason === "pii-blocked") return "piiBlocked"
+  if (state.skippedReason) return "blocked"
+  const everyPostHogAccepted =
+    state.expectedPostHogIds.length > 0 &&
+    state.expectedPostHogIds.every((id) => state.delivered.includes(id))
+  if (everyPostHogAccepted) return "sent"
+  if (state.delivered.length > 0) return "partial"
+  return "failed"
+}
+
 export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
   const t = useTranslations("logging")
-  const [testStatus, setTestStatus] = useState<"idle" | "sent" | "blocked">("idle")
+  const [testState, setTestState] = useState<TestProbeState>({ kind: "idle" })
+  const [recentEvents, setRecentEvents] = useState<BehaviorEventRow[]>([])
+  const [loadingPreview, setLoadingPreview] = useState(false)
 
   const behavior = draft.behaviorTelemetry
   const posthog = draft.transports.posthogConfig
+  const savedBehavior = getBehaviorTelemetrySettings()
 
   const managedAvailable = isValidPostHogProject(
     process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "",
     process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN ?? ""
   )
   const byoAvailable = isValidPostHogProject(posthog.byo.host, posthog.byo.projectToken)
-  const productDestinationIds = [
-    ...(managedAvailable && posthog.managed.productAnalytics ? ["posthog-managed"] : []),
-    ...(byoAvailable && posthog.byo.productAnalytics ? ["posthog-byo"] : []),
-  ]
+  // Resolve through the exact same deduplication helper `bootstrap.ts` uses
+  // so Managed + BYO pointing at the same physical project expect the single
+  // merged `posthog-managed` destination instead of falsely failing (audit A05a).
+  const productDestinationIds = resolvePostHogDestinations(posthog)
+    .filter((destination) => destination.productAnalytics)
+    .map((destination) => `posthog-${destination.id}`)
   const hasProductDestination = productDestinationIds.length > 0
+
+  const refreshPreview = useCallback(async () => {
+    setLoadingPreview(true)
+    try {
+      const rows = await listBehaviorEvents(20)
+      setRecentEvents(rows)
+    } catch {
+      setRecentEvents([])
+    } finally {
+      setLoadingPreview(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void listBehaviorEvents(20)
+      .then((rows) => {
+        if (!cancelled) setRecentEvents(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setRecentEvents([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [draft.status])
 
   const exportEvents = async (format: "json" | "csv") => {
     const contents = await exportBehaviorEvents(format)
@@ -141,7 +218,28 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
     anchor.download = `cognia-behavior-events-${new Date().toISOString()}.${format}`
     anchor.click()
     URL.revokeObjectURL(url)
+    void refreshPreview()
   }
+
+  const destinationLabel = (id: string): string =>
+    KNOWN_DESTINATION_IDS.has(id) ? t(`settings.posthog.testDestinationStatus.labels.${id}`) : id
+
+  const savedDestinations: string[] = []
+  if (savedBehavior.enabled && savedBehavior.destinations.local) savedDestinations.push("local")
+  if (savedBehavior.enabled && savedBehavior.destinations.remote) savedDestinations.push("otlp")
+  if (savedBehavior.enabled) {
+    for (const id of productDestinationIds) {
+      if (!savedDestinations.includes(id)) savedDestinations.push(id)
+    }
+  }
+
+  const summaryKey = probeSummaryKey(testState)
+  const probeDestinationIds =
+    testState.kind === "completed"
+      ? Array.from(
+          new Set([...testState.expectedPostHogIds, ...testState.delivered, ...testState.failed])
+        )
+      : []
 
   return (
     <SettingsStack>
@@ -323,10 +421,105 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
             type="button"
             variant="destructive"
             size="sm"
-            onClick={() => void clearBehaviorEvents()}
+            onClick={async () => {
+              await clearBehaviorEvents()
+              await refreshPreview()
+            }}
           >
             {t("settings.behaviorTelemetry.clear")}
           </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={loadingPreview}
+            onClick={() => void refreshPreview()}
+          >
+            <RefreshCwIcon className="mr-1.5 size-3.5" />
+            {t("settings.behaviorTelemetry.preview.refresh")}
+          </Button>
+        </div>
+
+        <div
+          className="space-y-3 border-t border-border/60 pt-4"
+          data-testid="logs-telemetry-local-preview"
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-medium">{t("settings.behaviorTelemetry.preview.title")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.behaviorTelemetry.preview.description")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">
+              {t("settings.behaviorTelemetry.preview.savedPolicy")}:
+            </span>
+            <Badge
+              variant={savedBehavior.enabled ? "secondary" : "outline"}
+              className="text-[10px]"
+            >
+              {t(
+                savedBehavior.enabled
+                  ? "settings.behaviorTelemetry.on"
+                  : "settings.behaviorTelemetry.off"
+              )}
+            </Badge>
+            <span className="text-muted-foreground">
+              {t("settings.behaviorTelemetry.preview.activeDestinations")}:
+            </span>
+            {savedDestinations.length > 0 ? (
+              savedDestinations.map((id) => (
+                <Badge key={id} variant="outline" className="text-[10px]">
+                  {destinationLabel(id)}
+                </Badge>
+              ))
+            ) : (
+              <span className="text-muted-foreground">
+                {t("settings.behaviorTelemetry.preview.none")}
+              </span>
+            )}
+          </div>
+          {draft.changedCount > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {t("settings.behaviorTelemetry.preview.unsavedNotice")}
+            </p>
+          ) : null}
+          {recentEvents.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {t("settings.behaviorTelemetry.preview.empty")}
+            </p>
+          ) : (
+            <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              {recentEvents.map((row) => {
+                const category =
+                  TELEMETRY_EVENT_CATALOG[row.eventName as TelemetryEventName]?.category
+                return (
+                  <li
+                    key={row.id}
+                    className="rounded-md border border-border/60 bg-muted/40 px-2.5 py-2"
+                    data-testid="logs-telemetry-preview-row"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-medium">{row.eventName}</span>
+                      <div className="flex items-center gap-1.5">
+                        {category ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            {t(`settings.behaviorTelemetry.categories.${category}`)}
+                          </Badge>
+                        ) : null}
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {new Date(row.at).toISOString()}
+                        </span>
+                      </div>
+                    </div>
+                    <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-muted-foreground">
+                      {JSON.stringify(row.attributes)}
+                    </pre>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </div>
       </SettingsBlock>
 
@@ -350,11 +543,11 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
           aiTestId="posthog-managed-ai-switch"
           onProductChange={(checked) => {
             draft.setPostHog("managed", "productAnalytics", checked)
-            setTestStatus("idle")
+            setTestState({ kind: "idle" })
           }}
           onAiChange={(checked) => {
             draft.setPostHog("managed", "aiObservability", checked)
-            setTestStatus("idle")
+            setTestState({ kind: "idle" })
           }}
         />
 
@@ -375,7 +568,7 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
                 placeholder="https://us.i.posthog.com"
                 onChange={(event) => {
                   draft.setPostHog("byo", "host", event.target.value)
-                  setTestStatus("idle")
+                  setTestState({ kind: "idle" })
                 }}
               />
             </div>
@@ -391,7 +584,7 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
                 placeholder={t("settings.posthog.byo.tokenPlaceholder")}
                 onChange={(event) => {
                   draft.setPostHog("byo", "projectToken", event.target.value)
-                  setTestStatus("idle")
+                  setTestState({ kind: "idle" })
                 }}
               />
               <p className="text-xs text-muted-foreground">{t("settings.posthog.byo.tokenHint")}</p>
@@ -408,42 +601,83 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
             aiTestId="posthog-byo-ai-switch"
             onProductChange={(checked) => {
               draft.setPostHog("byo", "productAnalytics", checked)
-              setTestStatus("idle")
+              setTestState({ kind: "idle" })
             }}
             onAiChange={(checked) => {
               draft.setPostHog("byo", "aiObservability", checked)
-              setTestStatus("idle")
+              setTestState({ kind: "idle" })
             }}
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 border-t border-border/60 pt-4">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={async () => {
-              // A test that "succeeds" against unsaved edits would prove
-              // nothing: the runtime destinations are whatever was last saved.
-              if (draft.status === "dirty" || !hasProductDestination) {
-                setTestStatus("blocked")
-                return
-              }
-              const delivery = await trackEventDelivery("telemetry.posthog.test", {
-                source: "settings",
-              })
-              const everyPostHogDestinationAccepted = productDestinationIds.every((id) =>
-                delivery.delivered.includes(id)
-              )
-              setTestStatus(everyPostHogDestinationAccepted ? "sent" : "blocked")
-            }}
-          >
-            {t("settings.posthog.sendTest")}
-          </Button>
-          {testStatus !== "idle" ? (
-            <span className="text-xs text-muted-foreground" role="status">
-              {t(`settings.posthog.testStatus.${testStatus}`)}
-            </span>
+        <div className="space-y-2 border-t border-border/60 pt-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={testState.kind === "running"}
+              onClick={async () => {
+                // Guard on `changedCount > 0` and `saving` as well as `dirty` so
+                // edits made immediately after a save can never probe a stale
+                // saved URL (audit A05b).
+                if (
+                  draft.changedCount > 0 ||
+                  draft.status === "dirty" ||
+                  draft.status === "saving"
+                ) {
+                  setTestState({ kind: "unsaved" })
+                  return
+                }
+                if (!hasProductDestination) {
+                  setTestState({ kind: "noProductDestination" })
+                  return
+                }
+                setTestState({ kind: "running" })
+                const delivery = await trackEventDelivery(
+                  "telemetry.posthog.test",
+                  { source: "settings" },
+                  { flushImmediately: true }
+                )
+                setTestState({
+                  kind: "completed",
+                  skippedReason: delivery.skippedReason,
+                  delivered: delivery.delivered,
+                  failed: delivery.failed,
+                  expectedPostHogIds: productDestinationIds,
+                })
+                void refreshPreview()
+              }}
+            >
+              {t("settings.posthog.sendTest")}
+            </Button>
+            {summaryKey ? (
+              <span className="text-xs text-muted-foreground" role="status">
+                {t(`settings.posthog.testStatus.${summaryKey}`)}
+              </span>
+            ) : null}
+          </div>
+          {probeDestinationIds.length > 0 && testState.kind === "completed" ? (
+            <div className="flex flex-wrap gap-1.5" data-testid="posthog-test-destination-results">
+              {probeDestinationIds.map((id) => {
+                const accepted = testState.delivered.includes(id)
+                return (
+                  <Badge
+                    key={id}
+                    variant={accepted ? "secondary" : "destructive"}
+                    className="text-[10px]"
+                    data-testid={`posthog-test-result-${id}`}
+                  >
+                    {destinationLabel(id)}:{" "}
+                    {t(
+                      accepted
+                        ? "settings.posthog.testDestinationStatus.accepted"
+                        : "settings.posthog.testDestinationStatus.failed"
+                    )}
+                  </Badge>
+                )
+              })}
+            </div>
           ) : null}
         </div>
       </SettingsBlock>

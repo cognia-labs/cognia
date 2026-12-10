@@ -357,3 +357,14 @@ describe("isMeEntryOffered", () => {
 it("uses the shared anime artwork for Squads", () => {
   expect(ME_ENTRIES.find((entry) => entry.id === "squads")?.icon).toBe(AgentTeamIcon)
 })
+
+it("surfaces telemetry entries for both English and Chinese queries (audit F04)", () => {
+  const englishHits = ME_ENTRIES.filter((entry) => matchMeEntry(entry, "telemetry", echo)).map(
+    (entry) => entry.id
+  )
+  const chineseHits = ME_ENTRIES.filter((entry) => matchMeEntry(entry, "遥测", echo)).map(
+    (entry) => entry.id
+  )
+  expect(englishHits).toEqual(expect.arrayContaining(["logs", "preferences", "maintenance"]))
+  expect(chineseHits).toEqual(expect.arrayContaining(["logs", "preferences", "maintenance"]))
+})

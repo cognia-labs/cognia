@@ -8,12 +8,49 @@
  * no callbacks — and rehydrated by the dialog with the kind's default icon.
  */
 
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import type { GlobalSearchAction, GlobalSearchItem, GlobalSearchKind } from "./types"
 
 export const RECENT_QUERIES_KEY = "cognia.globalSearch.recentQueries"
 export const RECENT_ITEMS_KEY = "cognia.globalSearch.recentItems"
 export const MAX_RECENT_QUERIES = 8
 export const MAX_RECENT_ITEMS = 12
+
+type AccountScopeState =
+  { kind: "uninitialized" } | { kind: "active"; accountId: string } | { kind: "cleared" }
+
+let accountScope: AccountScopeState = { kind: "uninitialized" }
+
+function accountQueriesKey(accountId: string): string {
+  return `cognia-account-${accountId}:globalSearch.recentQueries`
+}
+
+function accountItemsKey(accountId: string): string {
+  return `cognia-account-${accountId}:globalSearch.recentItems`
+}
+
+function activeQueriesKey(): string | null {
+  if (accountScope.kind === "cleared") return null
+  if (accountScope.kind === "active") return accountQueriesKey(accountScope.accountId)
+  return RECENT_QUERIES_KEY
+}
+
+function activeItemsKey(): string | null {
+  if (accountScope.kind === "cleared") return null
+  if (accountScope.kind === "active") return accountItemsKey(accountScope.accountId)
+  return RECENT_ITEMS_KEY
+}
+
+function removeLegacyUnscopedKeys(): void {
+  const store = storage()
+  if (!store) return
+  try {
+    store.removeItem(RECENT_QUERIES_KEY)
+    store.removeItem(RECENT_ITEMS_KEY)
+  } catch {
+    // Best effort hygiene.
+  }
+}
 
 /** Actions that can round-trip through JSON. `callback` cannot; `quick-action` is stored by id. */
 export type StoredRecentAction =
@@ -84,28 +121,36 @@ export function getGlobalSearchRecentsRevision(): number {
 // ---- queries -------------------------------------------------------------
 
 export function listRecentQueries(): string[] {
-  const rows = readJson<unknown>(RECENT_QUERIES_KEY, [])
+  const key = activeQueriesKey()
+  if (!key) return []
+  const rows = readJson<unknown>(key, [])
   if (!Array.isArray(rows)) return []
   return rows.filter((r): r is string => typeof r === "string" && r.length > 0)
 }
 
 /** Remember a query (trimmed, ≥ 2 chars). Moves an existing entry to the front. */
 export function recordRecentQuery(query: string): void {
+  const key = activeQueriesKey()
+  if (!key) return
   const q = query.trim()
   if (q.length < 2) return
   const next = [q, ...listRecentQueries().filter((r) => r !== q)].slice(0, MAX_RECENT_QUERIES)
-  writeJson(RECENT_QUERIES_KEY, next)
+  writeJson(key, next)
   notify()
 }
 
 export function removeRecentQuery(query: string): void {
+  const key = activeQueriesKey()
+  if (!key) return
   const next = listRecentQueries().filter((r) => r !== query)
-  writeJson(RECENT_QUERIES_KEY, next)
+  writeJson(key, next)
   notify()
 }
 
 export function clearRecentQueries(): void {
-  writeJson(RECENT_QUERIES_KEY, [])
+  const key = activeQueriesKey()
+  if (!key) return
+  writeJson(key, [])
   notify()
 }
 
@@ -124,7 +169,9 @@ export function toStoredAction(action: GlobalSearchAction): StoredRecentAction |
 }
 
 export function listRecentItems(): RecentItem[] {
-  const rows = readJson<unknown>(RECENT_ITEMS_KEY, [])
+  const key = activeItemsKey()
+  if (!key) return []
+  const rows = readJson<unknown>(key, [])
   if (!Array.isArray(rows)) return []
   return rows.filter(
     (r): r is RecentItem =>
@@ -139,13 +186,16 @@ export function listRecentItems(): RecentItem[] {
 
 /** Remember an opened item. Items with non-serialisable actions are skipped. */
 export function recordRecentItem(item: GlobalSearchItem, openedAt: number = Date.now()): void {
+  const key = activeItemsKey()
+  if (!key) return
   const action = toStoredAction(item.action)
   if (!action) return
   const stored: RecentItem = {
     id: item.id,
     kind: item.kind,
     title: item.title,
-    subtitle: item.subtitle,
+    // Do not persist raw message body snippets into localStorage (audit A07).
+    ...(item.kind !== "message" && item.subtitle ? { subtitle: item.subtitle } : {}),
     meta: item.meta,
     action,
     openedAt,
@@ -154,25 +204,74 @@ export function recordRecentItem(item: GlobalSearchItem, openedAt: number = Date
     0,
     MAX_RECENT_ITEMS
   )
-  writeJson(RECENT_ITEMS_KEY, next)
+  writeJson(key, next)
   notify()
 }
 
 export function removeRecentItem(id: string): void {
+  const key = activeItemsKey()
+  if (!key) return
   writeJson(
-    RECENT_ITEMS_KEY,
+    key,
     listRecentItems().filter((r) => r.id !== id)
   )
   notify()
 }
 
 export function clearRecentItems(): void {
-  writeJson(RECENT_ITEMS_KEY, [])
+  const key = activeItemsKey()
+  if (!key) return
+  writeJson(key, [])
   notify()
 }
 
 export function clearAllGlobalSearchRecents(): void {
-  writeJson(RECENT_QUERIES_KEY, [])
-  writeJson(RECENT_ITEMS_KEY, [])
+  const queriesKey = activeQueriesKey()
+  const itemsKey = activeItemsKey()
+  if (queriesKey) writeJson(queriesKey, [])
+  if (itemsKey) writeJson(itemsKey, [])
+  removeLegacyUnscopedKeys()
   notify()
 }
+
+export function activateGlobalSearchRecentsAccount(localAccountId: string): void {
+  accountScope = { kind: "active", accountId: localAccountId }
+  removeLegacyUnscopedKeys()
+  notify()
+}
+
+export function clearGlobalSearchRecentsAccount(): void {
+  accountScope = { kind: "cleared" }
+  removeLegacyUnscopedKeys()
+  notify()
+}
+
+export function purgeGlobalSearchRecentsAccount(localAccountId: string): void {
+  const store = storage()
+  if (store) {
+    try {
+      store.removeItem(accountQueriesKey(localAccountId))
+      store.removeItem(accountItemsKey(localAccountId))
+      store.removeItem(RECENT_QUERIES_KEY)
+      store.removeItem(RECENT_ITEMS_KEY)
+    } catch {
+      // Best effort.
+    }
+  }
+  if (accountScope.kind === "active" && accountScope.accountId === localAccountId) {
+    accountScope = { kind: "cleared" }
+  }
+  notify()
+}
+
+/** Test-only helper to restore pre-account-activation state between tests. */
+export function __resetGlobalSearchRecentsScopeForTesting(): void {
+  accountScope = { kind: "uninitialized" }
+}
+
+registerAccountStorageLifecycle({
+  id: "global-search-recents",
+  activate: activateGlobalSearchRecentsAccount,
+  clear: clearGlobalSearchRecentsAccount,
+  purge: purgeGlobalSearchRecentsAccount,
+})

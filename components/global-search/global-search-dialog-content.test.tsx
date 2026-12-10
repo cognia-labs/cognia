@@ -39,11 +39,19 @@ jest.mock("@/hooks/ui/use-pointer", () => ({
   useCoarsePointer: () => false,
   useShowKeyboardHints: () => true,
 }))
+const mockTrackEvent = jest.fn().mockResolvedValue(true)
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => "desktop" }))
 
 import { GlobalSearchDialogContent } from "./global-search-dialog-content"
 
 describe("GlobalSearchDialogContent", () => {
+  beforeEach(() => {
+    mockTrackEvent.mockClear()
+  })
+
   it("renders the dialog body when open and gates live queries when closed", () => {
     const host = { onOpenSettings: jest.fn() }
     const { rerender } = render(
@@ -59,5 +67,10 @@ describe("GlobalSearchDialogContent", () => {
     expect(useSessionsMock).toHaveBeenCalledWith(
       expect.objectContaining({ crossWorkspace: true, enabled: true })
     )
+    expect(mockTrackEvent).toHaveBeenCalledWith("app.search.opened", {
+      via: "button",
+      scope: "all",
+      seeded: false,
+    })
   })
 })

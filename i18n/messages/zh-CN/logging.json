@@ -605,6 +605,16 @@
       "on": "已开启",
       "optIn": "共享行为事件",
       "optInDesc": "默认关闭。工程链路追踪与行为事件使用相互独立的开关。",
+      "preview": {
+        "activeDestinations": "当前已生效目的地",
+        "description": "查看当前运行时实际生效的已保存策略，以及最近未过期的本地行为事件明细。",
+        "empty": "当前没有未过期的本地行为事件。",
+        "none": "无",
+        "refresh": "刷新预览",
+        "savedPolicy": "当前生效策略",
+        "title": "最近本地事件预览",
+        "unsavedNotice": "表单存在未保存修改；运行时仍按上述已保存策略执行。"
+      },
       "retentionDays": "本地保留天数",
       "sampleRate": "采样率",
       "title": "行为遥测"
@@ -742,14 +752,33 @@
         "title": "Cognia 托管项目",
         "unavailable": "当前构建未提供托管 PostHog 地址与项目 Token；BYO 仍可使用。"
       },
-      "privacyDescription": "允许发送：事件名、运行时/版本、模型/提供商、用量、延迟、成本、工具名、状态以及 trace/session 标识。绝不发送 prompt、回复、工具参数/结果、文件、URL 或异常正文。产品事件和 AI trace 使用同一个稳定、按安装隔离的 pseudonymous installation ID；产品事件关闭用户画像和 GeoIP enrichment，AI 则用它关联 renderer 与 sidecar span。源 IP 是否丢弃由各 PostHog 项目的隐私设置决定，BYO 项目由其 operator 负责。自动采集、会话回放、问卷、功能开关和自动异常采集始终关闭。",
+      "privacyDescription": "允许发送：事件名、运行时/版本、模型/提供商、用量、延迟、成本、工具名、状态以及 trace/session 标识。绝不发送 prompt、回复、工具参数/结果、文件、URL 或异常正文。产品事件和 AI trace 分别使用独立的稳定匿名按安装隔离 ID：产品事件使用专用 distinct ID 并关闭用户画像与 GeoIP enrichment，AI trace 使用单独的 installation ID 关联 renderer 与 sidecar span。源 IP 是否丢弃由各 PostHog 项目的隐私设置决定，BYO 项目由其 operator 负责。自动采集、会话回放、问卷、功能开关和自动异常采集始终关闭。",
       "privacyTitle": "远程隐私白名单",
       "productAnalytics": "产品分析",
       "productAnalyticsDesc": "仅在行为遥测也已开启时发送经过采样的注册事件。",
       "sendTest": "发送测试事件",
+      "testDestinationStatus": {
+        "accepted": "已接收",
+        "failed": "已拒绝",
+        "labels": {
+          "local": "本地存储",
+          "otlp": "OTLP",
+          "posthog-byo": "PostHog BYO",
+          "posthog-managed": "PostHog 托管项目"
+        }
+      },
       "testStatus": {
         "blocked": "未发送。请开启行为遥测、系统分类和有效的产品目的地并保存。",
-        "sent": "至少一个已启用的遥测目的地已接受测试事件。"
+        "categoryDisabled": "未发送。系统（System）遥测分类当前已关闭。",
+        "disabled": "未发送。行为遥测主开关当前已关闭。",
+        "failed": "未发送。已启用的 PostHog 目的地拒绝了测试事件。",
+        "noDestinations": "未发送。当前已保存配置没有可用的活动目的地。",
+        "noProductDestination": "未发送。请配置并开启有效的 PostHog 产品分析目的地后保存。",
+        "partial": "部分未发送。有其他目的地接收了测试事件，但 PostHog 目的地未接收。",
+        "piiBlocked": "未发送。被隐私检查拦截。",
+        "running": "正在发送测试事件…",
+        "sent": "已发送。全部已启用的 PostHog 产品分析目的地均已接收测试事件。",
+        "unsaved": "未发送。请先保存未提交的修改，再发送测试事件。"
       },
       "title": "PostHog",
       "unavailableBadge": "此构建不包含"
