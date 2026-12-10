@@ -1,6 +1,16 @@
 import Dexie from "dexie"
-import { sidecarNativeId } from "@/lib/chat/engine-session"
+import { externalLink, sidecarNativeId } from "@/lib/chat/engine-session"
+import { isContextClearedMessage } from "@/lib/chat/handoff-context"
+import { presetFamilyOf } from "@/lib/ai/agent/external/config/agent-binding"
+import {
+  catalogedPresetIds,
+  findRuntimeById,
+  findRuntimeByPresetId,
+  findRuntimeForConfig,
+} from "@/lib/ai/agent/external/config/install-catalog"
+import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
+import type { ExternalAgentConfig } from "@/types/agent/external-agent"
 import type { UIMessage } from "ai"
 import type {
   CanonicalSession,
@@ -153,10 +163,14 @@ function targetTicketFromFrozen(
   actor: string,
   at: number
 ): ThreadHandoffTicket {
+  // Never transmit machine-local sourceWorkingDir across a host boundary; it is
+  // anchored solely on the source ticket for local result return (L1).
+  const { sourceWorkingDir: _localOnly, ...portableProject } = frozen.project
   return {
     ...frozen,
     role: "target",
     state: "preparing",
+    project: portableProject,
     history: [{ state: "preparing", at, actor }],
   }
 }
@@ -207,6 +221,121 @@ function sourceHostKind(): ThreadHandoffHostRef["kind"] {
   }
 }
 
+interface ResolvedSourceHandoffEngine {
+  sourceRuntime: string
+  runtimeKind?: "builtin" | "external"
+  runtimeFamily?: string
+  nativeSessionId?: string
+  presetId?: string
+}
+
+function inferPortableExternalPreset(agentId: string | undefined): string | undefined {
+  if (!agentId) return undefined
+  const directRuntime = findRuntimeById(agentId) ?? findRuntimeByPresetId(agentId)
+  if (directRuntime) {
+    const preset = directRuntime.presetIds?.[0] ?? directRuntime.id
+    return presetFamilyOf(preset)[0]
+  }
+  const normalized = agentId.trim().toLowerCase()
+  const presets = [...catalogedPresetIds()].sort((a, b) => b.length - a.length)
+  for (const preset of presets) {
+    const lower = preset.toLowerCase()
+    if (
+      normalized === lower ||
+      normalized.startsWith(`${lower}-`) ||
+      normalized.startsWith(`${lower}_`)
+    ) {
+      return presetFamilyOf(preset)[0]
+    }
+  }
+  return undefined
+}
+
+async function resolveSourceHandoffEngine(
+  session: ChatSession,
+  externalAgents?: Readonly<Record<string, ExternalAgentConfig>>
+): Promise<ResolvedSourceHandoffEngine> {
+  const claudeCodeId = sidecarNativeId(session.engineSession, "claude-agent-sdk")
+  const aiSdkId = sidecarNativeId(session.engineSession, "ai-sdk")
+  const extLink = externalLink(session.engineSession)
+
+  if (session.runtimeRef?.kind === "builtin") {
+    const engine = session.runtimeRef.engine
+    return {
+      sourceRuntime: engine === "claude-agent-sdk" ? "claude-code" : "ai-sdk",
+      runtimeKind: "builtin",
+      runtimeFamily: engine,
+      ...(engine === "claude-agent-sdk" && claudeCodeId ? { nativeSessionId: claudeCodeId } : {}),
+    }
+  }
+
+  const externalAgentId =
+    session.runtimeRef?.kind === "external"
+      ? session.runtimeRef.agentId
+      : session.engineSession?.engine === "external"
+        ? (session.engineSession.agentId ?? extLink?.agentId)
+        : undefined
+  if (externalAgentId || session.runtimeRef?.kind === "host") {
+    let config = externalAgentId ? externalAgents?.[externalAgentId] : undefined
+    if (!config && externalAgentId && !externalAgents) {
+      try {
+        const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+        config = useExternalAgentStore.getState().agents?.[externalAgentId]
+      } catch {
+        config = undefined
+      }
+    }
+    const rawPreset = config ? externalAgentPresetIdOf(config) : undefined
+    const presetFromConfig =
+      rawPreset && rawPreset !== "custom"
+        ? presetFamilyOf(rawPreset)[0]
+        : config
+          ? (findRuntimeForConfig(config)?.presetIds?.[0] ??
+            findRuntimeForConfig(config)?.id ??
+            config.protocol)
+          : undefined
+    const presetFromImport = session.importRuntimeBinding?.presetId
+      ? presetFamilyOf(session.importRuntimeBinding.presetId)[0]
+      : undefined
+    const family =
+      presetFromConfig ?? presetFromImport ?? inferPortableExternalPreset(externalAgentId)
+    return {
+      sourceRuntime: family ?? "external",
+      runtimeKind: "external",
+      ...(family ? { runtimeFamily: family, presetId: family } : {}),
+    }
+  }
+
+  if (session.agentRuntimeId) {
+    const family = presetFamilyOf(session.agentRuntimeId)[0]
+    return {
+      sourceRuntime: session.agentRuntimeId,
+      runtimeKind: "external",
+      runtimeFamily: family,
+      presetId: family,
+    }
+  }
+
+  if (claudeCodeId || session.engineSession?.engine === "claude-agent-sdk") {
+    return {
+      sourceRuntime: "claude-code",
+      runtimeKind: "builtin",
+      runtimeFamily: "claude-agent-sdk",
+      ...(claudeCodeId ? { nativeSessionId: claudeCodeId } : {}),
+    }
+  }
+
+  if (aiSdkId || session.engineSession?.engine === "ai-sdk") {
+    return {
+      sourceRuntime: "ai-sdk",
+      runtimeKind: "builtin",
+      runtimeFamily: "ai-sdk",
+    }
+  }
+
+  return { sourceRuntime: "cognia" }
+}
+
 export async function buildThreadHandoffOffer(
   session: ChatSession,
   target: ThreadHandoffTarget,
@@ -216,15 +345,18 @@ export async function buildThreadHandoffOffer(
     deployments?: Awaited<ReturnType<typeof listDeploymentProfiles>>
     goals?: readonly Goal[]
     plans?: readonly AgentPlan[]
+    externalAgents?: Readonly<Record<string, ExternalAgentConfig>>
     ticketId?: string
     /** The checkout the working copy became on the target (ADR-0224 A11b). */
     codeCheckout?: { checkoutId: string }
+    /** Local source directory anchored on the source ticket only for Git return (L1). */
+    sourceWorkingDir?: string
   } = {}
 ): Promise<ThreadHandoffOfferFrame> {
-  const claudeCodeId = sidecarNativeId(session.engineSession, "claude-agent-sdk")
   if (session.collaboration) {
     throw new Error("thread_handoff_shared_session_requires_executor_transfer")
   }
+  const sourceEngine = await resolveSourceHandoffEngine(session, dependencies.externalAgents)
   let snapshotGuard: OfferThreadHandoffGuard | undefined
   let messages: readonly UIMessage[]
   if (dependencies.messages) {
@@ -259,8 +391,9 @@ export async function buildThreadHandoffOffer(
       ? Promise.resolve(dependencies.plans)
       : listPlansBySession(session.id).catch(() => [] as AgentPlan[]),
   ])
+  const activeMessages = messages.filter((message) => !isContextClearedMessage(message))
   const normalized = await Promise.all(
-    messages.map(async (message) => {
+    activeMessages.map(async (message) => {
       const normalized = await normalizeMessageMedia(message)
       const portable = await personalMessageForCopy(
         getDb(),
@@ -289,7 +422,7 @@ export async function buildThreadHandoffOffer(
         metadata: message.metadata as Record<string, unknown> | undefined,
       })),
     },
-    { sourceRuntime: claudeCodeId ? "claude-code" : "cognia", importFidelity: "structured" }
+    { sourceRuntime: sourceEngine.sourceRuntime, importFidelity: "structured" }
   )
   if (conversion.loss.losses.length > 0) {
     throw new Error(
@@ -343,12 +476,21 @@ export async function buildThreadHandoffOffer(
   const mergedGoals = [...mergedGoalsById.values()]
   const mergedPlans = [...mergedPlansById.values()]
 
+  const runtimeBinding =
+    sourceEngine.nativeSessionId || sourceEngine.presetId
+      ? {
+          ...(sourceEngine.nativeSessionId
+            ? { nativeSessionId: sourceEngine.nativeSessionId }
+            : {}),
+          ...(sourceEngine.presetId ? { presetId: sourceEngine.presetId } : {}),
+        }
+      : undefined
   const envelope: CanonicalSession = {
     header: {
       canonicalVersion: 1,
       canonicalSessionId: `thread-handoff:${ticketId}`,
-      sourceRuntime: claudeCodeId ? "claude-code" : "cognia",
-      ...(claudeCodeId ? { runtimeBinding: { nativeSessionId: claudeCodeId } } : {}),
+      sourceRuntime: sourceEngine.sourceRuntime,
+      ...(runtimeBinding ? { runtimeBinding } : {}),
       title: session.title,
       createdAt,
       updatedAt,
@@ -367,6 +509,7 @@ export async function buildThreadHandoffOffer(
       : {}),
   }
   const seedTranscript = turns
+    .filter((turn) => turn.metadata?.contextCleared !== true)
     .map(
       (turn) =>
         `${turn.role === "assistant" ? "Assistant" : turn.role === "user" ? "User" : "System"}: ${turn.text}`
@@ -390,6 +533,9 @@ export async function buildThreadHandoffOffer(
       ...(session.projectId
         ? { sourceProjectId: session.projectId, workspaceRef: session.projectId }
         : {}),
+      ...(dependencies.sourceWorkingDir?.trim()
+        ? { sourceWorkingDir: dependencies.sourceWorkingDir.trim() }
+        : {}),
       ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
     },
     requirements: {
@@ -402,6 +548,9 @@ export async function buildThreadHandoffOffer(
     },
     continuation: {
       sourceRuntime: envelope.header.sourceRuntime,
+      ...(sourceEngine.runtimeKind ? { runtimeKind: sourceEngine.runtimeKind } : {}),
+      ...(sourceEngine.runtimeFamily ? { runtimeFamily: sourceEngine.runtimeFamily } : {}),
+      ...(session.engineMode ? { engineMode: session.engineMode } : {}),
       // A native id is provenance, not proof that the target owns its runtime state.
       fidelity: "contextual",
       sequenceDigest: digest,
@@ -486,6 +635,8 @@ export async function startRemoteThreadHandoff(
     openTarget?: typeof openRemoteHostTarget
     /** Continue in the checkout the working copy became there (ADR-0224 A11b). */
     codeCheckout?: { checkoutId: string }
+    /** Local source directory anchored on the source ticket only for Git return (L1). */
+    sourceWorkingDir?: string
     /**
      * An admin lease the caller already holds that covers
      * `thread_handoff_accept` and `thread_handoff_commit`, so continuing with
@@ -544,6 +695,9 @@ export async function startRemoteThreadHandoff(
         frame = await buildThreadHandoffOffer(session, target, now, {
           ...(source ? { ticketId: source.ticketId } : {}),
           ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
+          ...(dependencies.sourceWorkingDir
+            ? { sourceWorkingDir: dependencies.sourceWorkingDir }
+            : {}),
         })
         if (source && source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
           throw new Error("thread_handoff_source_digest_changed")

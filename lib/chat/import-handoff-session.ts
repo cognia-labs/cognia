@@ -22,7 +22,14 @@ import type { CanonicalSession, CanonicalTurn } from "@cognia/agent-config-types
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
+import type { ThreadHandoffContinuation } from "@cognia/agent-config-types/thread-handoff"
+import {
+  resolveExternalAgentBinding,
+  toExternalAgentCandidate,
+  type ExternalAgentCandidateSource,
+} from "@/lib/ai/agent/external/config/agent-binding"
 import { getDb } from "@/lib/db/schema"
+import { detectPlatform, type AppPlatform } from "@/lib/platform/detect"
 import { invalidatePersistSnapshot, toStoredMessageRow } from "@/lib/db/messages"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { buildHandoffContext } from "@/lib/chat/handoff-context"
@@ -86,11 +93,15 @@ export function canonicalTurnToHandoffMessage(turn: CanonicalTurn): HandoffMessa
     role: turn.role,
     content: turn.text,
     parts,
-    ...(turn.metadata
+    ...(turn.metadata &&
+    (turn.metadata.personalMarks ||
+      turn.metadata.personalMarkVersion === 1 ||
+      turn.metadata.contextCleared === true)
       ? {
           metadata: {
             ...(turn.metadata.personalMarks ? { personalMarks: turn.metadata.personalMarks } : {}),
             ...(turn.metadata.personalMarkVersion === 1 ? { personalMarkVersion: 1 } : {}),
+            ...(turn.metadata.contextCleared === true ? { contextCleared: true } : {}),
           },
         }
       : {}),
@@ -112,6 +123,10 @@ export interface ImportHandoffParams {
     provider?: string
     model?: string
     cwd?: string
+    systemPrompt?: string
+    characterId?: string
+    runtimeRef?: ChatSession["runtimeRef"]
+    engineMode?: ChatSession["engineMode"]
   }
   /**
    * Workspace the imported session belongs to. Defaults to the active
@@ -196,9 +211,14 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
     (meta !== undefined &&
       (!meta ||
         typeof meta !== "object" ||
-        [meta.provider, meta.model, meta.cwd].some(
+        [meta.provider, meta.model, meta.cwd, meta.systemPrompt, meta.characterId].some(
           (v) => v !== undefined && typeof v !== "string"
-        )))
+        ) ||
+        (meta.engineMode !== undefined &&
+          meta.engineMode !== "enhanced" &&
+          meta.engineMode !== "pure") ||
+        (meta.runtimeRef !== undefined &&
+          (typeof meta.runtimeRef !== "object" || meta.runtimeRef === null))))
   ) {
     throw new Error("importHandoffSession: invalid metadata")
   }
@@ -284,6 +304,10 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
       model: meta?.model,
       providerOverride: meta?.provider,
       workingDir: meta?.cwd,
+      ...(meta?.systemPrompt ? { systemPrompt: meta.systemPrompt } : {}),
+      ...(meta?.characterId ? { characterId: meta.characterId } : {}),
+      ...(meta?.runtimeRef ? { runtimeRef: meta.runtimeRef } : {}),
+      ...(meta?.engineMode ? { engineMode: meta.engineMode } : {}),
       ...(historicalState ? { importCanonicalState: historicalState } : {}),
       ...(context.losses.length
         ? {
@@ -342,4 +366,105 @@ export async function importHandoffSession(params: ImportHandoffParams): Promise
 
     return session
   })
+}
+
+export interface ResolvedHandoffTargetContinuation {
+  model?: string
+  provider?: string
+  systemPrompt?: string
+  characterId?: string
+  runtimeRef?: ChatSession["runtimeRef"]
+  engineMode?: ChatSession["engineMode"]
+}
+
+export interface ResolveHandoffTargetContinuationDeps {
+  platform?: AppPlatform
+  resolveCharacterById?: (id: string) => Promise<unknown | undefined>
+  externalAgents?: readonly ExternalAgentCandidateSource[]
+}
+
+/**
+ * Map portable cross-host continuation metadata onto target-owned session fields.
+ *
+ * Shared by mobile standalone import (`standalone-receiver.ts`) and HostState
+ * import (`host-state-store.ts`) so both paths validate target characters,
+ * preserve `systemPrompt`, and match explicit engine choices identically without
+ * turning source-local config IDs or permissions into target authority.
+ */
+export async function resolveHandoffTargetContinuation(
+  continuation: Pick<
+    ThreadHandoffContinuation,
+    | "sourceRuntime"
+    | "runtimeKind"
+    | "runtimeFamily"
+    | "engineMode"
+    | "systemPrompt"
+    | "characterId"
+    | "model"
+    | "providerOverride"
+  >,
+  deps: ResolveHandoffTargetContinuationDeps = {}
+): Promise<ResolvedHandoffTargetContinuation> {
+  const platform = deps.platform ?? detectPlatform()
+  let characterId: string | undefined
+  if (continuation.characterId) {
+    try {
+      const resolver =
+        deps.resolveCharacterById ?? (await import("@/lib/db/characters")).resolveCharacterById
+      if (await resolver(continuation.characterId)) {
+        characterId = continuation.characterId
+      }
+    } catch {
+      characterId = undefined
+    }
+  }
+
+  let runtimeRef: ChatSession["runtimeRef"] | undefined
+  let engineMode: ChatSession["engineMode"] | undefined
+  if (continuation.runtimeKind === "builtin") {
+    if (continuation.runtimeFamily === "claude-agent-sdk") {
+      if (platform === "mobile") {
+        runtimeRef = { kind: "builtin", engine: "ai-sdk" }
+      } else {
+        runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
+        engineMode = continuation.engineMode
+      }
+    } else if (continuation.runtimeFamily === "ai-sdk") {
+      runtimeRef = { kind: "builtin", engine: "ai-sdk" }
+      engineMode = continuation.engineMode
+    }
+  } else if (
+    continuation.runtimeKind === "external" &&
+    continuation.runtimeFamily &&
+    platform !== "mobile"
+  ) {
+    try {
+      const sources: readonly ExternalAgentCandidateSource[] =
+        deps.externalAgents ??
+        Object.values(
+          (await import("@/stores/agent/external-agent-store")).useExternalAgentStore.getState()
+            .agents ?? {}
+        )
+      const candidates = sources.map((config) => toExternalAgentCandidate(config))
+      const resolution = resolveExternalAgentBinding(
+        { presetId: continuation.runtimeFamily },
+        { stored: candidates }
+      )
+      if (resolution.ok) {
+        runtimeRef = { kind: "external", agentId: resolution.agentId }
+        engineMode = continuation.engineMode
+      }
+    } catch {
+      // No matching local external agent config on this host; fall back to host default.
+    }
+  }
+
+  return {
+    ...(continuation.model ? { model: continuation.model } : {}),
+    ...(continuation.providerOverride ? { provider: continuation.providerOverride } : {}),
+    ...(continuation.systemPrompt ? { systemPrompt: continuation.systemPrompt } : {}),
+    ...(characterId ? { characterId } : {}),
+    ...(runtimeRef ? { runtimeRef } : {}),
+    ...(engineMode ? { engineMode } : {}),
+  }
 }

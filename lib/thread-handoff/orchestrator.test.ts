@@ -792,3 +792,116 @@ it("keeps legacy connector provenance when preparing a canonical handoff offer",
   expect(JSON.stringify(frame)).toContain('"personalMarks"')
   expect(JSON.stringify(frame)).toContain('"remoteUserId":"owner"')
 })
+
+it("excludes contextCleared turns from cross-host turns and seedTranscript (ADV01)", async () => {
+  const frame = await buildThreadHandoffOffer(session, { hostRef: "phone", kind: "mobile" }, 1000, {
+    goals: [],
+    plans: [],
+    deployments: [],
+    messages: [
+      {
+        id: "old",
+        role: "user",
+        parts: [{ type: "text", text: "Retired fixture paragraph" }],
+        metadata: { contextCleared: true },
+      },
+      {
+        id: "new",
+        role: "user",
+        parts: [{ type: "text", text: "Current fixture paragraph" }],
+      },
+    ],
+  })
+  expect(frame.envelope.turns.map((turn) => turn.turnId)).toEqual(["new"])
+  expect(frame.ticket.continuation.seedTranscript).toBe("User: Current fixture paragraph")
+  expect(frame.ticket.source.messageCount).toBe(1)
+})
+
+it("preserves portable Codex/external engine selection and engineMode without leaking local IDs (O4)", async () => {
+  const frame = await buildThreadHandoffOffer(
+    {
+      ...session,
+      runtimeRef: { kind: "external", agentId: "codex-config" },
+      engineMode: "pure",
+      engineSession: { engine: "external", agentId: "codex-config", nativeId: "codex-thread" },
+    },
+    { hostRef: "phone", kind: "mobile" },
+    1000,
+    { ticketId: "engine-codex", messages: [], goals: [], plans: [], deployments: [] }
+  )
+  expect(frame.envelope.header.sourceRuntime).toBe("codex-app-server")
+  expect(frame.envelope.header.runtimeBinding).toEqual({ presetId: "codex-app-server" })
+  expect(frame.ticket.continuation).toMatchObject({
+    sourceRuntime: "codex-app-server",
+    runtimeKind: "external",
+    runtimeFamily: "codex-app-server",
+    engineMode: "pure",
+    fidelity: "contextual",
+  })
+  expect(JSON.stringify(frame)).not.toContain("codex-config")
+  expect(JSON.stringify(frame)).not.toContain("codex-thread")
+  expect(validateThreadHandoffRefs(frame.ticket)).toEqual([])
+})
+
+it("keeps sourceWorkingDir on the source ticket while stripping it from wire target offers (L1)", async () => {
+  const frame = await buildThreadHandoffOffer(
+    session,
+    { hostRef: "cloud-1", kind: "cloud" },
+    1000,
+    {
+      ticketId: "anchored-root",
+      messages: [],
+      goals: [],
+      plans: [],
+      deployments: [],
+      codeCheckout: { checkoutId: "0190e0e0-1111-7222-8333-444455556666" },
+      sourceWorkingDir: "/Users/alice/original-repo",
+    }
+  )
+  expect(frame.ticket.project.sourceWorkingDir).toBe("/Users/alice/original-repo")
+  let sentTargetTicket: Record<string, unknown> | undefined
+  await getDb().sessions.put(session)
+  await startRemoteThreadHandoff(session, { hostRef: "cloud-1", kind: "cloud" }, 1000, {
+    codeCheckout: { checkoutId: "0190e0e0-1111-7222-8333-444455556666" },
+    sourceWorkingDir: "/Users/alice/original-repo",
+    adminLease: "lease",
+    openTarget: async () =>
+      ({
+        host: {},
+        transport: {
+          call: async (name: string, args: Record<string, unknown>) => {
+            if (name === "thread_handoff_preflight") {
+              sentTargetTicket = args.ticket as Record<string, unknown>
+              return { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1001 }
+            }
+            if (name === "thread_handoff_accept") {
+              const targetTicket =
+                args.ticket as import("@cognia/agent-config-types/thread-handoff").ThreadHandoffTicket
+              return {
+                ticket: { ...targetTicket, state: "accepted" },
+                proof: {
+                  ticketId: targetTicket.ticketId,
+                  state: "accepted",
+                  targetHostRef: targetTicket.target.hostRef,
+                  targetSessionId: targetTicket.target.sessionId,
+                  sequenceDigest: targetTicket.continuation.sequenceDigest,
+                },
+              }
+            }
+            if (name === "thread_handoff_commit") return { ticket: { state: "committed" } }
+            return null
+          },
+          subscribe: () => () => {},
+        },
+        close: () => {},
+      }) as never,
+  })
+  expect(sentTargetTicket).toBeDefined()
+  expect(JSON.stringify(sentTargetTicket)).not.toContain("/Users/alice/original-repo")
+  const storedSource = await getDb().sessions.get(session.id)
+  const sourceTicket = await getDb().threadHandoffTickets.get([
+    storedSource!.handoffLock!.ticketId,
+    "source",
+  ])
+  expect(sourceTicket?.project.sourceWorkingDir).toBe("/Users/alice/original-repo")
+})

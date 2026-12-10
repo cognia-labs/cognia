@@ -418,4 +418,35 @@ describe("validateThreadHandoffRefs", () => {
     const ticket = makeTicket({ project: { sourceProjectId: "p1" } })
     expect(validateThreadHandoffRefs(ticket)).toEqual([])
   })
+
+  it("validates portable continuation engine fields and rejects local paths in runtimeFamily (O4)", () => {
+    const valid = makeTicket({
+      continuation: {
+        ...makeTicket().continuation,
+        runtimeKind: "external",
+        runtimeFamily: "codex-app-server",
+        engineMode: "pure",
+      },
+    })
+    expect(validateThreadHandoffTicket(valid)).toEqual([])
+    expect(validateThreadHandoffRefs(valid)).toEqual([])
+
+    const invalid = makeTicket({
+      continuation: {
+        ...makeTicket().continuation,
+        runtimeKind: "remote" as never,
+        runtimeFamily: "/usr/local/bin/codex",
+        engineMode: "bare" as never,
+      },
+    })
+    expect(validateThreadHandoffTicket(invalid)).toEqual(
+      expect.arrayContaining([
+        'continuation.runtimeKind must be "builtin" or "external"',
+        'continuation.engineMode must be "enhanced" or "pure"',
+      ])
+    )
+    expect(validateThreadHandoffRefs(invalid)).toContain(
+      "continuation.runtimeFamily: machine-local absolute path is not a stable ref"
+    )
+  })
 })

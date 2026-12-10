@@ -173,11 +173,14 @@ export function conversationToCanonical(
         return resolved ? { model: resolved } : {}
       })(),
       ...(usage ? { usage } : {}),
-      ...(metadata?.personalMarks || metadata?.personalMarkVersion === 1
+      ...(metadata?.personalMarks ||
+      metadata?.personalMarkVersion === 1 ||
+      metadata?.contextCleared === true
         ? {
             metadata: {
               ...(metadata.personalMarks ? { personalMarks: metadata.personalMarks } : {}),
               ...(metadata.personalMarkVersion === 1 ? { personalMarkVersion: 1 } : {}),
+              ...(metadata.contextCleared === true ? { contextCleared: true } : {}),
             },
           }
         : {}),
@@ -256,6 +259,7 @@ export function buildReplayPrompt(session: CanonicalSession): string {
     "",
   ]
   for (const turn of session.turns) {
+    if (turn.metadata?.contextCleared === true) continue
     const tools =
       turn.toolCalls && turn.toolCalls.length > 0
         ? ` [tools: ${turn.toolCalls.map((c) => c.toolName).join(", ")}]`

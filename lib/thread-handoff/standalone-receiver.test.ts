@@ -376,5 +376,104 @@ describe("standalone receiver continuation and recovery", () => {
       expect(importedMsgs.length).toBe(1)
       expect(importedMsgs[0]?.projectId).toBe("proj-target")
     })
+
+    it("preserves systemPrompt, validates characterId locally, and maps builtin engine on mobile import (O4)", async () => {
+      const db = getDb()
+      await db.characters.put({
+        id: "char-local",
+        name: "Local Helper",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const offer = await buildThreadHandoffOffer(
+        {
+          id: "src-o4",
+          title: "Engine & Context",
+          systemPrompt: "Always check invariants",
+          characterId: "char-local",
+          runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
+          engineMode: "pure",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { kind: "mobile", hostRef: "phone-1" },
+        Date.now(),
+        { ticketId: "o4-mobile", deployments: [], messages: [] }
+      )
+      const incoming = { ...offer, ticket: { ...offer.ticket, role: "target" as const } }
+      const prepared = await prepareInboundThreadHandoff(incoming, "phone-1")
+      expect(prepared?.preflight.ok).toBe(true)
+      expect(prepared?.preflight.blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "host-operation-missing",
+            ref: "runtime:claude-agent-sdk",
+            severity: "degraded",
+          }),
+        ])
+      )
+      await completeInboundThreadHandoff(prepared!, {
+        issueLease: async () => ({ token: "lease" }),
+        commitSource: async (_id, proof) => ({
+          proof: {
+            ticketId: proof.ticketId,
+            state: "committed",
+            sourceHostRef: incoming.ticket.source.hostRef,
+            sourceSessionId: "src-o4",
+            sequenceDigest: proof.sequenceDigest,
+          },
+        }),
+      })
+      const imported = await db.sessions.get("handoff-o4-mobile")
+      expect(imported).toMatchObject({
+        systemPrompt: "Always check invariants",
+        characterId: "char-local",
+        runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      })
+
+      // Missing characterId on target is disclosed and omitted instead of leaving a dangling binding.
+      const missingOffer = await buildThreadHandoffOffer(
+        {
+          id: "src-o4-missing",
+          title: "Missing Character",
+          systemPrompt: "Keep system prompt",
+          characterId: "char-absent",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { kind: "mobile", hostRef: "phone-1" },
+        Date.now(),
+        { ticketId: "o4-mobile-missing", deployments: [], messages: [] }
+      )
+      const missingIncoming = {
+        ...missingOffer,
+        ticket: { ...missingOffer.ticket, role: "target" as const },
+      }
+      const missingPrepared = await prepareInboundThreadHandoff(missingIncoming, "phone-1")
+      expect(missingPrepared?.preflight.blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "capability-missing",
+            ref: "character:char-absent",
+            severity: "degraded",
+          }),
+        ])
+      )
+      await completeInboundThreadHandoff(missingPrepared!, {
+        issueLease: async () => ({ token: "lease" }),
+        commitSource: async (_id, proof) => ({
+          proof: {
+            ticketId: proof.ticketId,
+            state: "committed",
+            sourceHostRef: missingIncoming.ticket.source.hostRef,
+            sourceSessionId: "src-o4-missing",
+            sequenceDigest: proof.sequenceDigest,
+          },
+        }),
+      })
+      const importedMissing = await db.sessions.get("handoff-o4-mobile-missing")
+      expect(importedMissing?.systemPrompt).toBe("Keep system prompt")
+      expect(importedMissing?.characterId).toBeUndefined()
+    })
   })
 })

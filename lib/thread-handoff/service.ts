@@ -17,11 +17,15 @@ import {
 
 import Dexie from "dexie"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
+import { presetSatisfiesDeclared } from "@/lib/ai/agent/external/config/agent-binding"
 import { getDb } from "@/lib/db/schema"
 import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 import type { StoredMessage } from "@cognia/agent-config-types"
-import { ThreadHandoffConflictError } from "@/lib/db/thread-handoff-tickets"
+import {
+  deleteUncommittedTargetSession,
+  ThreadHandoffConflictError,
+} from "@/lib/db/thread-handoff-tickets"
 
 function assertTicket(ticket: ThreadHandoffTicket): void {
   const errors = [...validateThreadHandoffTicket(ticket), ...validateThreadHandoffRefs(ticket)]
@@ -125,6 +129,10 @@ export interface ThreadHandoffPreflightEnvironment {
   attachmentRefs: string[]
   protocolVersion: number
   nativeRuntimeAvailable: boolean
+  /** Portable runtimes locally runnable on this target (used for engine match disclosure). */
+  availableRuntimes?: Array<{ kind: "builtin" | "external"; family: string; agentId?: string }>
+  /** Local character ids installed on this target (used for character binding disclosure). */
+  characterIds?: string[]
 }
 
 export function preflightThreadHandoff(
@@ -208,6 +216,38 @@ export function preflightThreadHandoff(
           : "Native runtime handle is unavailable and no seed transcript was provided.",
     })
   }
+  if (
+    ticket.continuation.runtimeFamily &&
+    ticket.continuation.runtimeKind &&
+    environment.availableRuntimes !== undefined
+  ) {
+    const requestedFamily = ticket.continuation.runtimeFamily
+    const requestedKind = ticket.continuation.runtimeKind
+    const matched = environment.availableRuntimes.some((candidate) => {
+      if (candidate.kind !== requestedKind) return false
+      return requestedKind === "builtin"
+        ? candidate.family === requestedFamily
+        : presetSatisfiesDeclared(requestedFamily, candidate.family)
+    })
+    if (!matched) {
+      blockers.push({
+        kind: "host-operation-missing",
+        ref: `runtime:${requestedFamily}`,
+        severity: "degraded",
+        detail: `Requested execution engine (${requestedFamily}) is unavailable on this host; continuation will fall back to this host's available engine.`,
+      })
+    }
+  }
+  if (ticket.continuation.characterId && environment.characterIds !== undefined) {
+    if (!environment.characterIds.includes(ticket.continuation.characterId)) {
+      blockers.push({
+        kind: "capability-missing",
+        ref: `character:${ticket.continuation.characterId}`,
+        severity: "degraded",
+        detail: `Character (${ticket.continuation.characterId}) is not installed on this host; continuation will proceed without that character binding.`,
+      })
+    }
+  }
 
   return {
     ok: blockers.every((blocker) => blocker.severity !== "blocking"),
@@ -277,20 +317,18 @@ export async function acceptThreadHandoff(
   if (input.ticket.role !== "target") throw new Error("thread_handoff_accept requires target role")
   if (!input.ticket.preflight?.ok) throw new Error("thread_handoff_preflight_blocked")
   const at = deps.now ?? Date.now()
-  // The TTL is what lets the expiry sweep retire a stranded source offer and
-  // release its `handoffLock` without asking the peer. That is only sound if an
-  // expired offer can no longer be accepted, so enforce it here rather than
-  // leaving expiry a display-only field.
-  if (input.ticket.expiresAt <= at) throw new Error("thread_handoff_offer_expired")
   const sessionId = input.ticket.target.sessionId ?? `handoff-${input.ticket.ticketId}`
   const db = getDb()
   // Claim the target row in ONE transaction. Reading and then adding across
   // two awaits let a concurrent accept (a retry fired while the first was still
   // inside `importSession`) see no row, and the loser's `add()` then rejected
   // with a raw Dexie ConstraintError instead of taking the idempotent path.
+  // Check an already-accepted/committed target BEFORE enforcing TTL so a
+  // post-TTL retry can recover its existing acceptance proof (ADR-0103 / ADV07).
   const existing = await db.transaction("rw", db.threadHandoffTickets, async () => {
     const current = await db.threadHandoffTickets.get([input.ticket.ticketId, "target"])
     if (current) return current
+    if (input.ticket.expiresAt <= at) throw new Error("thread_handoff_offer_expired")
     const preparing: ThreadHandoffTicket = {
       ...input.ticket,
       role: "target",
@@ -314,6 +352,9 @@ export async function acceptThreadHandoff(
       ticket: existing,
       proof: acceptedProof(existing, existing.target.sessionId ?? sessionId),
     }
+  }
+  if (input.ticket.expiresAt <= at || existing.expiresAt <= at) {
+    throw new Error("thread_handoff_offer_expired")
   }
 
   if (existing.state !== "preparing" && existing.state !== "frozen") {
@@ -513,38 +554,57 @@ export async function abortThreadHandoff(
 ): Promise<ThreadHandoffTicket> {
   const at = input.at ?? Date.now()
   const db = getDb()
-  return db.transaction("rw", db.threadHandoffTickets, db.sessions, db.messages, async () => {
-    const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
-    if (!current) throw new Error("thread_handoff_ticket_not_found")
-    if (current.state === "aborted") return current
-    if (current.state === "committed") throw new ThreadHandoffConflictError(current, "aborted")
-    if (current.state === "frozen" && input.role === "source" && !input.peerDisposition) {
-      throw new Error("thread_handoff_abort requires proof that the target did not accept")
-    }
-    if (current.state === "accepted") {
-      if (input.role !== "target" || input.peerDisposition !== "deleted") {
-        throw new Error("thread_handoff_abort requires proof that the target copy was deleted")
+  let deletedTargetSessionId: string | undefined
+  const ticket = await db.transaction(
+    "rw",
+    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs],
+    async () => {
+      const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
+      if (!current) throw new Error("thread_handoff_ticket_not_found")
+      if (current.state === "aborted") {
+        // Idempotent cleanup: an interrupted import swept or aborted before
+        // `accepted` may still have a frozen target copy in `db.sessions` (ADV02).
+        if (input.role === "target" && (await deleteUncommittedTargetSession(db, current))) {
+          deletedTargetSessionId = current.target.sessionId
+        }
+        return current
       }
-      const sessionId = current.target.sessionId
-      if (sessionId) {
-        await db.messages.where("sessionId").equals(sessionId).delete()
-        await db.sessions.delete(sessionId)
+      if (current.state === "committed") throw new ThreadHandoffConflictError(current, "aborted")
+      if (current.state === "frozen" && input.role === "source" && !input.peerDisposition) {
+        throw new Error("thread_handoff_abort requires proof that the target did not accept")
       }
-    }
+      if (current.state === "accepted") {
+        if (input.role !== "target" || input.peerDisposition !== "deleted") {
+          throw new Error("thread_handoff_abort requires proof that the target copy was deleted")
+        }
+        if (await deleteUncommittedTargetSession(db, current, { force: true })) {
+          deletedTargetSessionId = current.target.sessionId
+        }
+      } else if (input.role === "target") {
+        if (await deleteUncommittedTargetSession(db, current)) {
+          deletedTargetSessionId = current.target.sessionId
+        }
+      }
 
-    const aborted: ThreadHandoffTicket = {
-      ...current,
-      state: "aborted",
-      updatedAt: at,
-      history: [
-        ...current.history,
-        { state: "aborted", at, actor: input.role, note: input.peerDisposition },
-      ],
+      const aborted: ThreadHandoffTicket = {
+        ...current,
+        state: "aborted",
+        updatedAt: at,
+        history: [
+          ...current.history,
+          { state: "aborted", at, actor: input.role, note: input.peerDisposition },
+        ],
+      }
+      if (input.role === "source") {
+        await db.sessions.update(current.source.sessionId, {
+          handoffLock: undefined,
+          updatedAt: at,
+        })
+      }
+      await db.threadHandoffTickets.put(aborted)
+      return aborted
     }
-    if (input.role === "source") {
-      await db.sessions.update(current.source.sessionId, { handoffLock: undefined, updatedAt: at })
-    }
-    await db.threadHandoffTickets.put(aborted)
-    return aborted
-  })
+  )
+  if (deletedTargetSessionId) invalidateSessionHistory(deletedTargetSessionId)
+  return ticket
 }

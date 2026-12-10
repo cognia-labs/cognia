@@ -5,6 +5,9 @@ import type { CredentialReference } from "@cognia/provider-types/provider-profil
 import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import { completeHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { getAllProjects } from "@/lib/db/projects"
+import { resolveCharacterById } from "@/lib/db/characters"
+import { presetFamilyOf } from "@/lib/ai/agent/external/config/agent-binding"
+import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { listDeploymentProfiles, listProviderProfiles } from "@/lib/db/provider-profiles"
 import { verifiedThreadHandoffAttachmentRefs } from "./attachments"
@@ -69,6 +72,36 @@ export async function buildThreadHandoffPreflightEnvironment(
   // stops being pure, and a preflight that reports capabilities inconsistent
   // with its own `nativeRuntimeAvailable` is worse than a slow one.
   const capabilities = [...detectLocalCapabilities(), "thread-handoff-structured-v1"]
+  const availableRuntimes: NonNullable<ThreadHandoffPreflightEnvironment["availableRuntimes"]> =
+    platform === "mobile"
+      ? [{ kind: "builtin", family: "ai-sdk" }]
+      : [
+          { kind: "builtin", family: "ai-sdk" },
+          { kind: "builtin", family: "claude-agent-sdk" },
+        ]
+  if (platform !== "mobile") {
+    try {
+      const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+      for (const config of Object.values(useExternalAgentStore.getState().agents ?? {})) {
+        if (config.enabled === false) continue
+        const preset = externalAgentPresetIdOf(config)
+        const family = preset && preset !== "custom" ? presetFamilyOf(preset)[0] : config.protocol
+        if (family) availableRuntimes.push({ kind: "external", family, agentId: config.id })
+      }
+    } catch {
+      // External agent store unavailable in headless/minimal environments.
+    }
+  }
+  const characterIds: string[] = []
+  if (ticket.continuation.characterId) {
+    try {
+      if (await resolveCharacterById(ticket.continuation.characterId)) {
+        characterIds.push(ticket.continuation.characterId)
+      }
+    } catch {
+      // Missing/unreadable character store leaves characterIds empty so preflight discloses loss.
+    }
+  }
 
   return {
     capabilities,
@@ -98,6 +131,8 @@ export async function buildThreadHandoffPreflightEnvironment(
     protocolVersion: manifest.protocol.max,
     // Shell availability does not establish that this host holds the source native session.
     nativeRuntimeAvailable: false,
+    availableRuntimes,
+    characterIds,
   }
 }
 

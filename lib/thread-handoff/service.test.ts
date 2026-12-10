@@ -552,4 +552,139 @@ describe("thread handoff ownership protocol", () => {
     const offered = await offerThreadHandoff(ticket(), 600)
     expect(offered.state).toBe("frozen")
   })
+
+  it("cleans up a frozen target copy imported before interruption on TTL sweep and abort replay (ADV02)", async () => {
+    const incoming = ticket({
+      ticketId: "adv02-sweep",
+      role: "target",
+      target: { hostRef: "host-target", kind: "cloud", sessionId: "target-adv02" },
+      preflight: { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 },
+    })
+    const { importHandoffSession } = await import("@/lib/chat/import-handoff-session")
+    const { sweepExpiredThreadHandoffTickets } = await import("@/lib/db/thread-handoff-tickets")
+    await expect(
+      acceptThreadHandoff(
+        { ticket: incoming, envelope },
+        {
+          now: 200,
+          importSession: async (_contents, sessionId) => {
+            await importHandoffSession({
+              sessionId,
+              title: "Interrupted",
+              messages: [{ role: "user", content: "hello" }],
+              handoffSource: "thread-handoff",
+              handoffLock: {
+                ticketId: incoming.ticketId,
+                state: "frozen",
+                targetHostRef: "host-target",
+                at: 200,
+              },
+            })
+            throw new Error("interrupted before accepted write")
+          },
+        }
+      )
+    ).rejects.toThrow("interrupted before accepted write")
+    expect(await getDb().sessions.get("target-adv02")).toBeDefined()
+    await expect(sweepExpiredThreadHandoffTickets(10_000)).resolves.toMatchObject({
+      abortedPreparing: 1,
+    })
+    expect(await getDb().sessions.get("target-adv02")).toBeUndefined()
+    expect(await getDb().messages.where("sessionId").equals("target-adv02").count()).toBe(0)
+
+    // Also verify idempotent abort replay cleans up a frozen copy left behind on an already-aborted ticket.
+    const strandedTicket = ticket({
+      ticketId: "adv02-abort-replay",
+      role: "target",
+      state: "aborted",
+      target: { hostRef: "host-target", kind: "cloud", sessionId: "target-stranded" },
+    })
+    await getDb().threadHandoffTickets.put(strandedTicket)
+    await getDb().sessions.put({
+      id: "target-stranded",
+      title: "Stranded",
+      handoffSource: "thread-handoff",
+      handoffLock: {
+        ticketId: strandedTicket.ticketId,
+        state: "frozen",
+        targetHostRef: "host-target",
+        at: 200,
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await abortThreadHandoff({
+      ticketId: strandedTicket.ticketId,
+      role: "target",
+      peerDisposition: "deleted",
+    })
+    expect(await getDb().sessions.get("target-stranded")).toBeUndefined()
+  })
+
+  it("returns the existing acceptance proof on a post-TTL retry after local accept succeeded (ADV07)", async () => {
+    const incoming = ticket({
+      ticketId: "adv07-post-ttl",
+      role: "target",
+      state: "accepted",
+      expiresAt: 500,
+      target: { hostRef: "host-target", kind: "mobile", sessionId: "target-accepted" },
+      preflight: { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 },
+    })
+    await getDb().threadHandoffTickets.put(incoming)
+    const importSession = jest.fn()
+    await expect(
+      acceptThreadHandoff({ ticket: incoming, envelope }, { now: 10_000, importSession })
+    ).resolves.toMatchObject({
+      ticket: { state: "accepted" },
+      proof: { ticketId: "adv07-post-ttl", targetSessionId: "target-accepted" },
+    })
+    expect(importSession).not.toHaveBeenCalled()
+  })
+
+  it("discloses degraded engine and character mismatches in preflight before accept (O4)", () => {
+    const offered = ticket({
+      continuation: {
+        ...ticket().continuation,
+        sdkSessionId: undefined,
+        fidelity: "contextual",
+        sourceRuntime: "codex-app-server",
+        runtimeKind: "external",
+        runtimeFamily: "codex-app-server",
+        engineMode: "pure",
+        characterId: "char-missing",
+      },
+    })
+    const result = preflightThreadHandoff(
+      offered,
+      {
+        capabilities: ["agent-runtime"],
+        hostOperations: [{ feature: "chat", operation: "send" }],
+        providerRefs: ["provider-openai"],
+        models: ["gpt-x"],
+        credentialProfileRefs: ["credential-main"],
+        workspaceRefs: ["workspace-main"],
+        attachmentRefs: [],
+        protocolVersion: 1,
+        nativeRuntimeAvailable: false,
+        availableRuntimes: [{ kind: "builtin", family: "ai-sdk" }],
+        characterIds: ["char-other"],
+      },
+      500
+    )
+    expect(result.ok).toBe(true)
+    expect(result.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "host-operation-missing",
+          ref: "runtime:codex-app-server",
+          severity: "degraded",
+        }),
+        expect.objectContaining({
+          kind: "capability-missing",
+          ref: "character:char-missing",
+          severity: "degraded",
+        }),
+      ])
+    )
+  })
 })

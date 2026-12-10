@@ -7,7 +7,7 @@ type HandoffMessage = Pick<UIMessage, "id" | "role" | "parts"> & {
   metadata?: unknown
 }
 
-function isContextClearedMessage(message: HandoffMessage): boolean {
+export function isContextClearedMessage(message: HandoffMessage): boolean {
   const meta = message.metadata
   return Boolean(
     meta &&

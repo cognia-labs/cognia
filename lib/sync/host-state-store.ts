@@ -5,7 +5,11 @@ import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-wor
 import { deviceLocalDraftFields, rejoinDraftAttachments } from "@/lib/db/chat-draft-projection"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { resolveCanonicalRefs, withLocalFileRefs } from "@/lib/db/message-media-versions"
-import { canonicalTurnToHandoffMessage } from "@/lib/chat/import-handoff-session"
+import {
+  canonicalTurnToHandoffMessage,
+  resolveHandoffTargetContinuation,
+  type ResolvedHandoffTargetContinuation,
+} from "@/lib/chat/import-handoff-session"
 import {
   canonicalHostStateJson,
   createEmptyHostStateSession,
@@ -703,7 +707,11 @@ export async function commitHostStateAction(
   assertActionChannel(input.action)
   const db = getDb()
   const now = input.now ?? Date.now()
-  const handoffMediaRefs = await threadHandoffImportMediaRefs(input.action)
+  const [handoffMediaRefs, handoffContinuation] = await Promise.all([
+    threadHandoffImportMediaRefs(input.action),
+    threadHandoffImportTargetContinuation(input.action),
+  ])
+  const actionPayloadDigest = hostStateActionPayloadDigest(input.action)
   const result = await db.transaction(
     "rw",
     [
@@ -743,7 +751,7 @@ export async function commitHostStateAction(
         // An action id names one intent. A different payload under a known id
         // is a client bug or a replay of something else, and answering it with
         // the original receipt would tell that client its new intent landed.
-        if (existing.payloadDigest !== hostStateDigest(input.action)) {
+        if (existing.payloadDigest !== actionPayloadDigest) {
           throw new HostStateStoreError("host_state_action_conflict")
         }
         const snapshot = await snapshotInTransaction(input.action.channel, meta, db, now)
@@ -840,7 +848,7 @@ export async function commitHostStateAction(
               },
             }
           : {}),
-        payloadDigest: hostStateDigest(input.action),
+        payloadDigest: actionPayloadDigest,
         action: input.action,
         event,
         dispatchState:
@@ -872,7 +880,8 @@ export async function commitHostStateAction(
                 event,
                 now,
                 input.sessionSeed,
-                handoffMediaRefs
+                handoffMediaRefs,
+                handoffContinuation
               ),
             ]),
       ])
@@ -1096,10 +1105,9 @@ export async function ownedSessionSeed(
   options: { partition?: boolean } = {}
 ): Promise<HostStateSessionSeed | undefined> {
   if (!seed) return undefined
-  const projectOwned =
-    !options.partition && seed.projectId
-      ? Boolean(await getDb().projects.get(seed.projectId))
-      : false
+  const project =
+    !options.partition && seed.projectId ? await getDb().projects.get(seed.projectId) : undefined
+  const projectOwned = Boolean(project)
   let characterOwned = false
   if (seed.characterId) {
     if (options.partition) {
@@ -1108,6 +1116,25 @@ export async function ownedSessionSeed(
     } else {
       const { resolveCharacterById } = await import("@/lib/db/characters")
       characterOwned = Boolean(await resolveCharacterById(seed.characterId))
+    }
+  }
+  let execution: HostStateSessionSeed["execution"]
+  if (!options.partition && seed.execution) {
+    const validRootId =
+      project && seed.execution.rootId && project.roots.some((r) => r.id === seed.execution!.rootId)
+        ? seed.execution.rootId
+        : undefined
+    execution = {
+      location: seed.execution.location,
+      ...(seed.execution.mode ? { mode: seed.execution.mode } : {}),
+      ...(validRootId ? { rootId: validRootId } : {}),
+      ...(projectOwned && seed.execution.environmentId
+        ? { environmentId: seed.execution.environmentId }
+        : {}),
+      ...(seed.execution.location === "managedWorktree" && seed.execution.worktreeName
+        ? { worktreeName: seed.execution.worktreeName }
+        : {}),
+      ...(seed.execution.base ? { base: seed.execution.base } : {}),
     }
   }
   const owned: HostStateSessionSeed = {
@@ -1121,6 +1148,7 @@ export async function ownedSessionSeed(
     ...(options.partition && seed.agentRuntimeId && findRuntimeById(seed.agentRuntimeId)
       ? { agentRuntimeId: seed.agentRuntimeId }
       : {}),
+    ...(execution ? { execution } : {}),
   }
   return Object.keys(owned).length > 0 ? owned : undefined
 }
@@ -1137,6 +1165,30 @@ export async function validateHostStateBusinessAction(
   const db = getDb()
   const session = await db.sessions.get(action.sessionId)
   if (action.action.kind === "session.create" || action.action.kind === "session.import") {
+    if (session && action.action.kind === "session.import") {
+      // Cross-generation retry of an in-flight thread handoff (ADV07): if a
+      // previous generation already imported this exact ticket's frozen target
+      // session before `accepted` landed, recognise our own row instead of
+      // failing with `host_state_session_exists`.
+      const handoffTicketId = threadHandoffImportTicketId(action)
+      if (
+        handoffTicketId &&
+        session.handoffSource === "thread-handoff" &&
+        session.handoffLock?.ticketId === handoffTicketId &&
+        session.handoffLock.state === "frozen" &&
+        isCanonicalSession(action.action.envelope)
+      ) {
+        const handoff = await db.threadHandoffTickets.get([handoffTicketId, "target"])
+        if (
+          handoff &&
+          (handoff.state === "preparing" || handoff.state === "frozen") &&
+          handoff.target.sessionId === action.sessionId &&
+          handoff.continuation.sequenceDigest === action.action.envelope.header.sequenceDigest
+        ) {
+          return undefined
+        }
+      }
+    }
     return session
       ? {
           code: "host_state_session_exists",
@@ -1556,13 +1608,35 @@ async function threadHandoffImportMediaRefs(
   return resolveCanonicalRefs(ticket.attachments)
 }
 
+/**
+ * Payload digest used to detect conflicting replays under a known `actionId`.
+ * Thread-handoff imports retry the same `thread-handoff:<ticketId>:import`
+ * actionId with a freshly sampled `createdAt` (ADV07), so normalize the
+ * volatile timestamp out of the digest while keeping the envelope and routing
+ * fields pinned.
+ */
+function hostStateActionPayloadDigest(action: HostStateAction): string {
+  return hostStateDigest(threadHandoffImportTicketId(action) ? { ...action, createdAt: 0 } : action)
+}
+
+async function threadHandoffImportTargetContinuation(
+  action: HostStateAction
+): Promise<ResolvedHandoffTargetContinuation | undefined> {
+  const ticketId = threadHandoffImportTicketId(action)
+  if (!ticketId) return undefined
+  const ticket = await getDb().threadHandoffTickets.get([ticketId, "target"])
+  if (!ticket) return undefined
+  return resolveHandoffTargetContinuation(ticket.continuation)
+}
+
 async function persistBusinessProjection(
   db: ReturnType<typeof getDb>,
   action: HostStateAction,
   event: HostStateAppliedAction,
   now: number,
   sessionSeed?: HostStateSessionSeed,
-  handoffMediaRefs?: ReadonlyMap<string, string> | null
+  handoffMediaRefs?: ReadonlyMap<string, string> | null,
+  handoffContinuation?: ResolvedHandoffTargetContinuation
 ): Promise<void> {
   if (event.outcome !== "applied") return
   if (hostStateIntentTargetsSessionIndex(action.action.kind)) {
@@ -1586,6 +1660,33 @@ async function persistBusinessProjection(
   switch (action.action.kind) {
     case "session.create": {
       const seed = sessionSeed
+      let executionContext: ChatSession["executionContext"]
+      if (seed?.execution) {
+        const [{ createSessionExecutionContext }, { allRootPaths }] = await Promise.all([
+          import("@/lib/task-workspace/session-execution-context"),
+          import("@/lib/workspace/roots"),
+        ])
+        const project = seed.projectId ? await db.projects.get(seed.projectId) : undefined
+        const selectedRoot =
+          seed.execution.rootId && project
+            ? project.roots.find((root) => root.id === seed.execution!.rootId)
+            : undefined
+        const projectRoot =
+          selectedRoot?.path ?? (project ? allRootPaths(project)[0] : undefined) ?? ""
+        executionContext = createSessionExecutionContext({
+          sessionId: action.sessionId,
+          projectId: seed.projectId ?? "",
+          projectRoot,
+          ...(selectedRoot ? { rootId: selectedRoot.id } : {}),
+          ...(seed.execution.environmentId ? { environmentId: seed.execution.environmentId } : {}),
+          requestedLocation: seed.execution.location,
+          isGitRepository: true,
+          ...(seed.execution.base ? { base: seed.execution.base } : {}),
+          ...(seed.execution.worktreeName ? { worktreeName: seed.execution.worktreeName } : {}),
+          ...(seed.execution.mode === "permanent" ? { environmentKind: "permanent" as const } : {}),
+          now,
+        })
+      }
       await db.sessions.add({
         id: action.sessionId,
         programmaticCreator: "host-state",
@@ -1599,6 +1700,7 @@ async function persistBusinessProjection(
         ...(seed?.model ? { model: seed.model } : {}),
         ...(seed?.provider ? { providerOverride: seed.provider } : {}),
         ...(seed?.agentRuntimeId ? { agentRuntimeId: seed.agentRuntimeId } : {}),
+        ...(executionContext ? { executionContext } : {}),
       })
       return
     }
@@ -1622,6 +1724,7 @@ async function persistBusinessProjection(
         }
       })
       const seedTranscript = canonical.turns
+        .filter((turn) => turn.metadata?.contextCleared !== true)
         .map(
           (turn) =>
             `${turn.role === "assistant" ? "Assistant" : turn.role === "user" ? "User" : "System"}: ${turn.text}`
@@ -1635,7 +1738,7 @@ async function persistBusinessProjection(
         handoff &&
         (handoff.target.sessionId !== action.sessionId ||
           handoff.continuation.sequenceDigest !== canonical.header.sequenceDigest ||
-          handoff.state !== "preparing")
+          (handoff.state !== "preparing" && handoff.state !== "frozen"))
       ) {
         throw new HostStateStoreError("host_state_invalid_action")
       }
@@ -1643,6 +1746,20 @@ async function persistBusinessProjection(
       // that appeared after the refs were resolved has none resolved yet.
       if (handoff && handoff.attachments.length > 0 && !handoffMediaRefs) {
         throw new HostStateStoreError("host_state_attachment_unresolvable")
+      }
+      // Cross-generation retry of an already-imported frozen handoff copy
+      // (ADV07): the prior ledger transaction already persisted the session,
+      // messages, and media refs atomically, so keep them intact instead of
+      // colliding on `db.sessions.add`.
+      if (
+        session &&
+        handoff &&
+        session.handoffSource === "thread-handoff" &&
+        session.handoffLock?.ticketId === handoff.ticketId &&
+        session.handoffLock.state === "frozen"
+      ) {
+        await db.sessions.update(action.sessionId, { updatedAt: now })
+        return
       }
       const importCanonicalState = {
         ...(canonical.checkpoints?.length ? { checkpoints: canonical.checkpoints } : {}),
@@ -1655,6 +1772,7 @@ async function persistBusinessProjection(
           : {}),
       }
       const hasHistoricalState = Object.keys(importCanonicalState).length > 0
+      const resolvedContinuation = handoffContinuation
       await db.sessions.add({
         id: action.sessionId,
         programmaticCreator: "host-state",
@@ -1672,15 +1790,21 @@ async function persistBusinessProjection(
         title,
         titleAuto: false,
         kind: "direct",
-        ...(handoff?.continuation.model ? { model: handoff.continuation.model } : {}),
-        ...(handoff?.continuation.providerOverride
-          ? { providerOverride: handoff.continuation.providerOverride }
+        ...(resolvedContinuation?.model ? { model: resolvedContinuation.model } : {}),
+        ...(resolvedContinuation?.provider
+          ? { providerOverride: resolvedContinuation.provider }
           : {}),
-        ...(handoff?.continuation.systemPrompt
-          ? { systemPrompt: handoff.continuation.systemPrompt }
+        ...(resolvedContinuation?.systemPrompt
+          ? { systemPrompt: resolvedContinuation.systemPrompt }
           : {}),
-        ...(handoff?.continuation.characterId
-          ? { characterId: handoff.continuation.characterId }
+        ...(resolvedContinuation?.characterId
+          ? { characterId: resolvedContinuation.characterId }
+          : {}),
+        ...(resolvedContinuation?.runtimeRef
+          ? { runtimeRef: resolvedContinuation.runtimeRef }
+          : {}),
+        ...(resolvedContinuation?.engineMode
+          ? { engineMode: resolvedContinuation.engineMode }
           : {}),
         handoffSource: "thread-handoff",
         ...(hasHistoricalState ? { importCanonicalState } : {}),

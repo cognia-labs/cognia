@@ -10,6 +10,7 @@ import { transport } from "@/lib/tauri/transport-instance"
 import {
   importHandoffSession,
   canonicalTurnToHandoffMessage,
+  resolveHandoffTargetContinuation,
 } from "@/lib/chat/import-handoff-session"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
 
@@ -77,7 +78,10 @@ async function importCanonicalSession(
   const { continuation } = ticket
   // File parts point at the bytes the receive verified, which may sit under a
   // version key rather than the source's key (ADR-0262 S2, audit F03).
-  const attachmentRefs = await localThreadHandoffAttachmentRefs(ticket)
+  const [attachmentRefs, resolvedContinuation] = await Promise.all([
+    localThreadHandoffAttachmentRefs(ticket),
+    resolveHandoffTargetContinuation(continuation),
+  ])
   // The marker is written by the import itself, not patched on afterwards:
   // a retry (the first accept crashed between the import and the ticket
   // transaction) must recognise its own row as a prior handoff, or the
@@ -95,7 +99,7 @@ async function importCanonicalSession(
     historicalState: envelope,
     // Preflight validates these target capabilities. Source machine paths and
     // permission modes must not become target execution authority.
-    meta: { model: continuation.model, provider: continuation.providerOverride },
+    meta: resolvedContinuation,
     handoffSource: "thread-handoff",
     handoffLock,
   })

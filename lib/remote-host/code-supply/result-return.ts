@@ -68,6 +68,8 @@ export interface HandedOverCode {
   hostRef: string
   hostLabel?: string
   checkoutId: string
+  /** Local source directory anchored at handoff time so root rebinding cannot target another repo. */
+  sourceWorkingDir?: string
 }
 
 /** Why the work cannot be brought back. */
@@ -139,6 +141,9 @@ export function handedOverCode(
     hostRef: ticket.target.hostRef,
     ...(ticket.target.label ? { hostLabel: ticket.target.label } : {}),
     checkoutId,
+    ...(ticket.project.sourceWorkingDir?.trim()
+      ? { sourceWorkingDir: ticket.project.sourceWorkingDir.trim() }
+      : {}),
   }
 }
 
@@ -211,7 +216,7 @@ export async function bringChangesBack(
   const refusal = bringBackRefusal({ handed, host, isDesktop: true })
   if (refusal || !handed) throw new BringBackError(refusal ?? "no-code")
   const progress = options.onProgress ?? (() => {})
-  const root = await deps.workingDirectory(session.id)
+  const root = handed.sourceWorkingDir?.trim() || (await deps.workingDirectory(session.id))
   if (!root) throw new BringBackError("no-working-directory")
 
   const remote = await deps.openTarget(handed.hostRef)

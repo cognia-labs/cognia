@@ -1,15 +1,60 @@
 /** @jest-environment jsdom */
 
-import { render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import "fake-indexeddb/auto"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
-jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => [] }))
+let mockLiveRecoveryTickets: import("@cognia/agent-config-types/thread-handoff").ThreadHandoffTicket[] =
+  []
+jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockLiveRecoveryTickets }))
 
-import { ThreadHandoffInboundPrompt } from "./thread-handoff-inbound-prompt"
+const mockCompleteInbound = jest.fn()
+const mockResumeAccepted = jest.fn()
+const mockPrepareInbound = jest.fn()
+const mockAbort = jest.fn()
+let subscribedOfferHandler: ((frame: unknown) => void) | undefined
+
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isCapacitor: () => true,
+}))
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  isStandaloneChatMode: () => true,
+}))
+jest.mock("@/lib/tauri/transport-companion", () => ({
+  ...jest.requireActual("@/lib/tauri/transport-companion"),
+  loadCompanionConfig: () => ({ deviceId: "phone-1" }),
+}))
+jest.mock("@/lib/tauri", () => ({
+  transport: {
+    subscribe: (_channel: string, handler: (frame: unknown) => void) => {
+      subscribedOfferHandler = handler
+      return () => {
+        subscribedOfferHandler = undefined
+      }
+    },
+  },
+}))
+jest.mock("@/lib/thread-handoff/client", () => ({
+  ThreadHandoffClient: jest.fn().mockImplementation(() => ({
+    abort: (...args: unknown[]) => mockAbort(...args),
+  })),
+}))
+jest.mock("@/lib/thread-handoff/standalone-receiver", () => ({
+  completeInboundThreadHandoff: (...args: unknown[]) => mockCompleteInbound(...args),
+  prepareInboundThreadHandoff: (...args: unknown[]) => mockPrepareInbound(...args),
+  resumeAcceptedThreadHandoff: (...args: unknown[]) => mockResumeAccepted(...args),
+}))
+
+import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import {
+  ThreadHandoffInboundPrompt,
+  ThreadHandoffInboundPromptProvider,
+} from "./thread-handoff-inbound-prompt"
 
 const ticket: import("@cognia/agent-config-types/thread-handoff").ThreadHandoffTicket = {
   ticketVersion: 1,
@@ -99,4 +144,51 @@ test("blocks acceptance when preflight has a blocking reason", () => {
     />
   )
   expect(screen.getByRole("button", { name: "accept" })).toBeDisabled()
+})
+
+test("switches to recovery resume and refuses not-accepted decline once target accept landed in DB (ADV07)", async () => {
+  await getDb().delete()
+  __resetDbForTesting()
+  mockLiveRecoveryTickets = []
+  mockCompleteInbound.mockReset()
+  mockResumeAccepted.mockReset()
+  mockPrepareInbound.mockReset().mockResolvedValue(prepared)
+  mockAbort.mockReset()
+
+  const acceptedTicket: import("@cognia/agent-config-types/thread-handoff").ThreadHandoffTicket = {
+    ...ticket,
+    state: "accepted",
+    target: { ...ticket.target, sessionId: "handoff-ticket-1" },
+  }
+  mockCompleteInbound.mockImplementationOnce(async () => {
+    await getDb().threadHandoffTickets.put(acceptedTicket)
+    throw new Error("source commit network error")
+  })
+  mockResumeAccepted.mockResolvedValueOnce({ ...acceptedTicket, state: "committed" })
+
+  render(<ThreadHandoffInboundPromptProvider />)
+  await act(async () => {
+    subscribedOfferHandler?.(prepared.frame)
+  })
+  await waitFor(() => expect(screen.getByRole("button", { name: "accept" })).toBeEnabled())
+
+  // First accept writes accepted target ticket, then commitSource fails.
+  fireEvent.click(screen.getByRole("button", { name: "accept" }))
+  await waitFor(() => expect(screen.getByText("failed")).toBeInTheDocument())
+
+  // Even before useLiveQuery updates, tapping Decline must NEVER tell source "not-accepted".
+  fireEvent.click(screen.getByRole("button", { name: "decline" }))
+  await waitFor(() => expect(mockAbort).not.toHaveBeenCalled())
+
+  // Re-receive the prepared offer while target is already accepted in live query -> resumes instead of re-accepting.
+  mockLiveRecoveryTickets = [acceptedTicket]
+  const { rerender } = render(<ThreadHandoffInboundPromptProvider />)
+  await act(async () => {
+    subscribedOfferHandler?.(prepared.frame)
+  })
+  rerender(<ThreadHandoffInboundPromptProvider />)
+  expect(screen.queryByRole("button", { name: "decline" })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "resume" }))
+  await waitFor(() => expect(mockResumeAccepted).toHaveBeenCalledWith(acceptedTicket))
+  expect(mockCompleteInbound).toHaveBeenCalledTimes(1)
 })

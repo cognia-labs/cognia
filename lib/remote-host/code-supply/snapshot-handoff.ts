@@ -169,7 +169,11 @@ export interface SnapshotHandoffDeps {
   startHandoff(
     session: ChatSession,
     target: { hostRef: string; kind: "desktop"; label?: string },
-    options: { codeCheckout: { checkoutId: string }; adminLease: string }
+    options: {
+      codeCheckout: { checkoutId: string }
+      sourceWorkingDir?: string
+      adminLease: string
+    }
   ): Promise<ThreadHandoffTicket>
 }
 
@@ -242,7 +246,7 @@ export async function continueSessionOnAlwaysOnHost(
     const ticket = await deps.startHandoff(
       session,
       { hostRef: host.id, kind: "desktop", ...(host.label ? { label: host.label } : {}) },
-      { codeCheckout: { checkoutId: checkout.checkoutId }, adminLease }
+      { codeCheckout: { checkoutId: checkout.checkoutId }, sourceWorkingDir: root, adminLease }
     )
     return { ticket, checkout }
   } finally {

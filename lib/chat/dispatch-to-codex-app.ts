@@ -9,7 +9,7 @@ import { hasNoLeakingExternalAgentPromptInput } from "@/lib/ai/agent/external/po
 import { materializeMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { serializeHandoffParts } from "@/lib/chat/export-handoff-to-cli"
 import { getSession, updateSession } from "@/lib/db/sessions"
-import { buildHandoffContext } from "./handoff-context"
+import { buildHandoffContext, isContextClearedMessage } from "./handoff-context"
 import { listMessages } from "@/lib/db/messages"
 import {
   dispatchConversationToCodexApp,
@@ -78,8 +78,11 @@ async function createAndOpenSnapshot(
   if (!cwd?.trim()) throw new CodexAppDispatchError("NO_CWD")
 
   const history = await preparePersonalHistory(session.id, storedMessages, { executionRunId })
+  const activeHistoryMessages = history.messages.filter(
+    (message) => !isContextClearedMessage(message)
+  )
   const messages = await Promise.all(
-    history.messages.map((message) => materializeMessageMedia(message))
+    activeHistoryMessages.map((message) => materializeMessageMedia(message))
   )
   const projection = buildHandoffContext(messages, { maxChars: 64 * 1024 * 1024 })
   if (

@@ -10,6 +10,7 @@ import {
 } from "@cognia/agent-config-types/thread-handoff"
 
 import { getDb } from "./schema"
+import { invalidateSessionHistory } from "@/lib/sync/session-history"
 
 export class ThreadHandoffConflictError extends Error {
   readonly code = "thread_handoff_conflict"
@@ -84,41 +85,80 @@ export interface ThreadHandoffSweepResult {
   stranded: number
 }
 
+/**
+ * Delete a target handoff session copy that never committed.
+ *
+ * Unless `force` is set (used only when aborting an explicitly `accepted`
+ * ticket with `peerDisposition: "deleted"`), deletion requires proving the row
+ * is still the frozen handoff copy owned by `ticket.ticketId`.
+ */
+export async function deleteUncommittedTargetSession(
+  db: ReturnType<typeof getDb>,
+  ticket: ThreadHandoffTicket,
+  options: { force?: boolean } = {}
+): Promise<boolean> {
+  if (ticket.role !== "target") return false
+  const sessionId = ticket.target.sessionId
+  if (!sessionId) return false
+  const existing = await db.sessions.get(sessionId)
+  if (!existing) return false
+  if (
+    !options.force &&
+    (existing.handoffLock?.ticketId !== ticket.ticketId || existing.handoffLock.state !== "frozen")
+  ) {
+    return false
+  }
+  await db.messages.where("sessionId").equals(sessionId).delete()
+  await db.messageMediaRefs.where("sessionId").equals(sessionId).delete()
+  await db.sessions.delete(sessionId)
+  return true
+}
+
 export async function sweepExpiredThreadHandoffTickets(
   now: number
 ): Promise<ThreadHandoffSweepResult> {
   const db = getDb()
-  return db.transaction("rw", db.threadHandoffTickets, db.sessions, async () => {
-    const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
-    let abortedPreparing = 0
-    const abortedFrozenSource = 0
-    let stranded = 0
+  const deletedSessionIds: string[] = []
+  const result = await db.transaction(
+    "rw",
+    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs],
+    async () => {
+      const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
+      let abortedPreparing = 0
+      const abortedFrozenSource = 0
+      let stranded = 0
 
-    const retire = async (ticket: ThreadHandoffTicket, note: string): Promise<void> => {
-      await db.threadHandoffTickets.put({
-        ...ticket,
-        state: "aborted",
-        updatedAt: now,
-        history: [...ticket.history, { state: "aborted", at: now, actor: "sweeper", note }],
-      })
-    }
-
-    for (const ticket of expired) {
-      if (ticket.state === "preparing") {
-        await retire(ticket, "preflight expired")
-        abortedPreparing += 1
-      } else if (ticket.state === "frozen" || ticket.state === "accepted") {
-        // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
-        // ticket on local TTL expiry. The target may have already accepted
-        // before TTL with a lost or delayed ack; unlocking the source would
-        // reject a late valid `AcceptedThreadHandoffProof` and strand the
-        // target permanently frozen (or produce two writable copies). Keep
-        // frozen/accepted tickets locked and surface them as stranded for
-        // peer-verified reconciliation or coordinated abort.
-        stranded += 1
+      const retire = async (ticket: ThreadHandoffTicket, note: string): Promise<void> => {
+        await db.threadHandoffTickets.put({
+          ...ticket,
+          state: "aborted",
+          updatedAt: now,
+          history: [...ticket.history, { state: "aborted", at: now, actor: "sweeper", note }],
+        })
       }
-    }
 
-    return { abortedPreparing, abortedFrozenSource, stranded }
-  })
+      for (const ticket of expired) {
+        if (ticket.state === "preparing") {
+          if (await deleteUncommittedTargetSession(db, ticket)) {
+            deletedSessionIds.push(ticket.target.sessionId!)
+          }
+          await retire(ticket, "preflight expired")
+          abortedPreparing += 1
+        } else if (ticket.state === "frozen" || ticket.state === "accepted") {
+          // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
+          // ticket on local TTL expiry. The target may have already accepted
+          // before TTL with a lost or delayed ack; unlocking the source would
+          // reject a late valid `AcceptedThreadHandoffProof` and strand the
+          // target permanently frozen (or produce two writable copies). Keep
+          // frozen/accepted tickets locked and surface them as stranded for
+          // peer-verified reconciliation or coordinated abort.
+          stranded += 1
+        }
+      }
+
+      return { abortedPreparing, abortedFrozenSource, stranded }
+    }
+  )
+  for (const sessionId of deletedSessionIds) invalidateSessionHistory(sessionId)
+  return result
 }

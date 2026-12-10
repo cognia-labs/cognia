@@ -548,7 +548,19 @@ pub fn apply_git_result(
                     format!("refs/remotes/{name}/{branch}"),
                     Some(format!("{name}/{branch}")),
                 ),
-                None => (url.to_string(), scratch_ref.clone(), None),
+                None => {
+                    if let Some(base) = result.base_commit.as_deref() {
+                        validate_object_id("base_commit", base)
+                            .map_err(|_| "code_result_invalid: bad base commit id")?;
+                        if !git.ok(&["cat-file", "-e", &format!("{base}^{{commit}}")]) {
+                            return Err(format!(
+                                "code_result_mismatch: {} is not the repository this handoff started from (missing base commit {base} and matching remote)",
+                                toplevel.display()
+                            ));
+                        }
+                    }
+                    (url.to_string(), scratch_ref.clone(), None)
+                }
             }
         }
         CodeResultKind::Bundle => {
@@ -1347,5 +1359,34 @@ mod tests {
         assert!(!serde_json::to_string(&input)
             .unwrap()
             .contains("ghp_secret"));
+    }
+
+    #[test]
+    fn a_pushed_branch_is_refused_when_pointed_at_an_unrelated_repository() {
+        let fx = fixture();
+        agent_works(Path::new(&fx.checkout.root));
+        let result = export(&fx).unwrap();
+        assert_eq!(result.kind, CodeResultKind::Branch);
+
+        let unrelated = fx.root.join("unrelated-repo");
+        fs::create_dir_all(&unrelated).unwrap();
+        sh(&unrelated, &["init", "-b", "main"]);
+        sh(&unrelated, &["config", "user.name", "Tester"]);
+        sh(&unrelated, &["config", "user.email", "t@example.com"]);
+        fs::write(unrelated.join("other.txt"), "different repo\n").unwrap();
+        sh(&unrelated, &["add", "other.txt"]);
+        sh(&unrelated, &["commit", "-m", "unrelated initial"]);
+
+        let error = apply_result(
+            &ApplyCodeResult {
+                root: unrelated.to_string_lossy().into_owned(),
+                result,
+                received_id: None,
+            },
+            &inbox(&fx),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("code_result_mismatch"), "{error}");
+        assert!(sh(&unrelated, &["branch", "--list", "cognia/*"]).is_empty());
     }
 }

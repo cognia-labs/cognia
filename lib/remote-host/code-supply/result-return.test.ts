@@ -433,3 +433,31 @@ describe("pull requests for work that came back", () => {
     expect(record).not.toHaveBeenCalled()
   })
 })
+
+describe("source working directory anchoring (L1)", () => {
+  it("preserves sourceWorkingDir from the source ticket and ignores later project root rebinding", async () => {
+    const anchored = handedOverCode(
+      session,
+      ticket({
+        project: {
+          codeCheckout: { checkoutId: CHECKOUT_ID },
+          sourceWorkingDir: "/Users/me/original-repo",
+        },
+      })
+    )
+    expect(anchored).toMatchObject({
+      checkoutId: CHECKOUT_ID,
+      sourceWorkingDir: "/Users/me/original-repo",
+    })
+
+    const { deps } = harness()
+    deps.workingDirectory = jest.fn(async () => "/Users/me/rebound-other-repo")
+    await bringChangesBack(session, anchored, host, {}, deps)
+    expect(deps.apply).toHaveBeenCalledWith({
+      root: "/Users/me/original-repo",
+      result: result(),
+      receivedId: null,
+    })
+    expect(deps.workingDirectory).not.toHaveBeenCalled()
+  })
+})

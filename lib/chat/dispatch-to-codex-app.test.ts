@@ -538,3 +538,34 @@ test("transfers historical task state without carrying authorization", async () 
   expect(historical).toContain("Preserve backwards compatibility")
   expect(historical).not.toContain("approval granted")
 })
+
+test("excludes contextCleared messages (text, attachments, and system turns) from Codex snapshot (ADV01)", async () => {
+  mockListMessages.mockResolvedValue([
+    {
+      ...message("sys-old", "system", [{ type: "text", text: "Retired system instruction" }]),
+      metadata: { contextCleared: true },
+    },
+    {
+      ...message("old", "user", [
+        { type: "text", text: "Retired fixture paragraph" },
+        {
+          type: "file",
+          mediaType: "text/plain",
+          filename: "retired.txt",
+          url: "invalid://cleared-attachment",
+        } as unknown as UIMessage["parts"][number],
+      ]),
+      metadata: { contextCleared: true },
+    },
+    message("new", "user", [{ type: "text", text: "Current fixture paragraph" }]),
+  ])
+  await dispatchSessionToCodexApp(session)
+  expect(mockNativeDispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      messages: [expect.objectContaining({ role: "user", content: "Current fixture paragraph" })],
+    })
+  )
+  const sent = JSON.stringify(mockNativeDispatch.mock.calls[0][0])
+  expect(sent).not.toContain("Retired fixture paragraph")
+  expect(sent).not.toContain("Retired system instruction")
+})

@@ -240,3 +240,32 @@ it("sanitizes provenance in citation-bearing CLI handoff rows", async () => {
   expect(line.parts[1].remoteDocument).toEqual(cloudProvenance)
   expect(d.writes[0].content).not.toMatch(/private-account|authorizationEpoch|accountBinding/)
 })
+
+it("omits contextCleared messages from the CLI handoff drop (ADV01 sibling)", async () => {
+  const d = deps()
+  await exportHandoffToCli(
+    {
+      sessionId: "s-cleared",
+      messages: [
+        {
+          id: "old",
+          role: "user",
+          parts: [{ type: "text", text: "Retired before clear" }],
+          metadata: { contextCleared: true },
+        } as never,
+        {
+          id: "new",
+          role: "user",
+          parts: [{ type: "text", text: "Active after clear" }],
+        } as never,
+      ],
+    },
+    d
+  )
+  const lines = d.writes[0].content
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toMatchObject({ id: "new", content: "Active after clear" })
+})

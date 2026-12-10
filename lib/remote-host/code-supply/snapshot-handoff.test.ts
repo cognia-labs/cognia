@@ -244,7 +244,11 @@ describe("continueSessionOnAlwaysOnHost", () => {
     expect(deps.startHandoff).toHaveBeenCalledWith(
       session,
       { hostRef: "host-1", kind: "desktop", label: "Studio Mac" },
-      { codeCheckout: { checkoutId: checkout.checkoutId }, adminLease: "lease-1" }
+      {
+        codeCheckout: { checkoutId: checkout.checkoutId },
+        sourceWorkingDir: "/Users/me/app",
+        adminLease: "lease-1",
+      }
     )
     expect(deps.discardSnapshot).toHaveBeenCalledWith(created.snapshotId)
     expect(close).toHaveBeenCalledTimes(1)

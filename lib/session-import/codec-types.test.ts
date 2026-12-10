@@ -472,3 +472,40 @@ it("preserves metadata.run.modelId on live Cognia messages during canonical hand
   })
   expect(converted.session.turns[0]?.model).toBe("gpt-5.4")
 })
+
+it("preserves metadata.contextCleared in canonical turns and omits cleared turns from replay prompts (ADV01)", () => {
+  const source: ImportedConversation = {
+    session: {
+      id: "cleared-1",
+      title: "Cleared",
+      createdAt: 1,
+      updatedAt: 2,
+    },
+    messages: [
+      {
+        id: "old",
+        sessionId: "cleared-1",
+        role: "user",
+        parts: [{ type: "text", text: "Before clear" }],
+        metadata: { contextCleared: true },
+        createdAt: 1,
+      },
+      {
+        id: "cur",
+        sessionId: "cleared-1",
+        role: "user",
+        parts: [{ type: "text", text: "After clear" }],
+        createdAt: 2,
+      },
+    ],
+  }
+  const converted = conversationToCanonical(source, {
+    sourceRuntime: "cognia",
+    importFidelity: "structured",
+  })
+  expect(converted.session.turns[0]?.metadata).toEqual({ contextCleared: true })
+  expect(converted.session.turns[1]?.metadata).toBeUndefined()
+  const replay = buildReplayPrompt(converted.session)
+  expect(replay).not.toContain("Before clear")
+  expect(replay).toContain("After clear")
+})

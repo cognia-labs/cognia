@@ -970,6 +970,80 @@ describe("HostState durable store", () => {
       expect(row).not.toHaveProperty("model")
     })
 
+    it("persists executionContext from a validated execution seed on session.create (F2)", async () => {
+      await getDb().projects.put({
+        id: "project-exec",
+        name: "Exec Project",
+        roots: [
+          { id: "r-primary", path: "/host/primary", isPrimary: true },
+          { id: "r-secondary", path: "/host/secondary", isPrimary: false },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      const seed = await ownedSessionSeed({
+        projectId: "project-exec",
+        execution: {
+          location: "managedWorktree",
+          mode: "managed",
+          rootId: "r-secondary",
+          environmentId: "env-py",
+          worktreeName: "feat/ref-check",
+          base: { kind: "gitRef", gitRef: "origin/release" },
+        },
+      })
+      expect(seed).toEqual({
+        projectId: "project-exec",
+        execution: {
+          location: "managedWorktree",
+          mode: "managed",
+          rootId: "r-secondary",
+          environmentId: "env-py",
+          worktreeName: "feat/ref-check",
+          base: { kind: "gitRef", gitRef: "origin/release" },
+        },
+      })
+
+      // Unknown rootId is dropped rather than trusted.
+      await expect(
+        ownedSessionSeed({
+          projectId: "project-exec",
+          execution: { location: "local", rootId: "r-unknown", environmentId: "env-py" },
+        })
+      ).resolves.toEqual({
+        projectId: "project-exec",
+        execution: { location: "local", environmentId: "env-py" },
+      })
+
+      await acquireWritableLease()
+      await commitHostStateAction({
+        action: createAction({
+          kind: "session.create",
+          title: "Branch task",
+          seed,
+        }),
+        sessionSeed: seed,
+        mutation: { kind: "session.renamed", title: "Branch task", revision: 1 },
+        now: 30,
+      })
+
+      const row = await getDb().sessions.get("session-new")
+      expect(row?.executionContext).toMatchObject({
+        location: "managedWorktree",
+        projectId: "project-exec",
+        projectRoot: "/host/secondary",
+        rootId: "r-secondary",
+        environmentId: "env-py",
+        requestedWorktreeName: "feat/ref-check",
+        execution: {
+          mode: "managed",
+          environmentId: "env-py",
+          base: { kind: "gitRef", gitRef: "origin/release" },
+        },
+      })
+    })
+
     it("keeps a title-only create to the bare row it always wrote", async () => {
       await acquireWritableLease()
       await commitHostStateAction({
@@ -2252,5 +2326,148 @@ describe("session.model reset/auto and session.import continuation model persist
     row = await db.sessions.get("session-1")
     expect(row?.model).toBe("auto")
     expect(row?.providerOverride).toBeUndefined()
+  })
+
+  it("handles same-generation timestamp retries, cross-generation retries, and validates target continuation on thread-handoff session.import (ADV07, O4)", async () => {
+    await acquireWritableLease()
+    const db = getDb()
+    const turns = [{ turnId: "t1", role: "user" as const, text: "Continue work" }]
+    const sequenceDigest = computeSequenceDigest(turns)
+    const envelope = {
+      header: {
+        canonicalVersion: 1 as const,
+        canonicalSessionId: "thread-handoff:adv07-ticket",
+        sourceRuntime: "ai-sdk",
+        importFidelity: "structured" as const,
+        title: "Remote Handoff",
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+        turnCount: 1,
+        sequenceDigest,
+      },
+      turns,
+    }
+    await db.threadHandoffTickets.put({
+      ticketVersion: 1,
+      ticketId: "adv07-ticket",
+      role: "target",
+      state: "preparing",
+      source: {
+        hostRef: "src",
+        kind: "desktop",
+        sessionId: "src-1",
+        title: "Remote Handoff",
+        messageCount: 1,
+      },
+      target: { hostRef: "dst", kind: "cloud", sessionId: "handoff-adv07-ticket" },
+      transport: "remote-host",
+      project: {},
+      requirements: {
+        capabilities: [],
+        hostOperations: [],
+        providerRefs: [],
+        models: [],
+        credentialProfileRefs: [],
+      },
+      continuation: {
+        sourceRuntime: "ai-sdk",
+        runtimeKind: "builtin",
+        runtimeFamily: "ai-sdk",
+        engineMode: "enhanced",
+        fidelity: "contextual",
+        sequenceDigest,
+        systemPrompt: "Preserve strict mode",
+        characterId: "char-not-on-host",
+        model: "gpt-5.4",
+        providerOverride: "openai",
+      },
+      attachments: [],
+      pendingApprovals: [],
+      history: [{ state: "preparing", at: 100 }],
+      createdAt: 100,
+      updatedAt: 100,
+      expiresAt: 100_000,
+    })
+
+    const importAction = (overrides: Record<string, unknown> = {}) =>
+      draftAction({
+        channel: sessionStateChannel(scope.targetId, "handoff-adv07-ticket"),
+        sessionId: "handoff-adv07-ticket",
+        actionId: "thread-handoff:adv07-ticket:import",
+        baseRevision: undefined,
+        createdAt: 1000,
+        action: { kind: "session.import", envelope },
+        ...overrides,
+      })
+
+    const first = await commitHostStateAction({
+      action: importAction({ createdAt: 1000 }),
+      mutation: {
+        kind: "session.imported",
+        title: "Remote Handoff",
+        transcriptRevision: 1,
+        revision: 1,
+      },
+      now: 1000,
+    })
+    expect(first.duplicate).toBe(false)
+    const importedSession = await db.sessions.get("handoff-adv07-ticket")
+    expect(importedSession).toMatchObject({
+      systemPrompt: "Preserve strict mode",
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      engineMode: "enhanced",
+      model: "gpt-5.4",
+      providerOverride: "openai",
+    })
+    // Missing character on target host is NOT persisted blindly.
+    expect(importedSession?.characterId).toBeUndefined()
+
+    // Same-generation retry with a fresh createdAt succeeds as duplicate (ADV07).
+    const retrySameGen = await commitHostStateAction({
+      action: importAction({ createdAt: 2500 }),
+      mutation: {
+        kind: "session.imported",
+        title: "Remote Handoff",
+        transcriptRevision: 1,
+        revision: 1,
+      },
+      now: 2500,
+    })
+    expect(retrySameGen.duplicate).toBe(true)
+
+    // Tampered envelope under the same actionId still conflicts.
+    await expect(
+      commitHostStateAction({
+        action: importAction({
+          createdAt: 2600,
+          action: {
+            kind: "session.import",
+            envelope: { ...envelope, header: { ...envelope.header, title: "Tampered" } },
+          },
+        }),
+        now: 2600,
+      })
+    ).rejects.toMatchObject({ code: "host_state_action_conflict" })
+
+    // Cross-generation retry after Host restart passes validation and commits without session_exists (ADV07).
+    const nextLease = await acquireHostStateLease({
+      hostId: scope.hostId,
+      ownerId: "brain-b",
+      now: 40_000,
+    })
+    expect(nextLease.hostGeneration).toBe(2)
+    const crossGenAction = importAction({ hostGeneration: 2, createdAt: 41_000 })
+    await expect(validateHostStateBusinessAction(crossGenAction)).resolves.toBeUndefined()
+    const retryCrossGen = await commitHostStateAction({
+      action: crossGenAction,
+      mutation: {
+        kind: "session.imported",
+        title: "Remote Handoff",
+        transcriptRevision: 1,
+        revision: 2,
+      },
+      now: 41_000,
+    })
+    expect(retryCrossGen.event.outcome).toBe("applied")
   })
 })

@@ -15,6 +15,7 @@
  */
 
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
+import { isContextClearedMessage } from "@/lib/chat/handoff-context"
 import type { UIMessage } from "ai"
 
 import { resolveCliHome } from "@/lib/cli-bridge/home"
@@ -245,7 +246,8 @@ export async function exportHandoffToCli(
 
   const baseTs = now()
   const { materializeMessageMedia } = await import("@/lib/chat/media/normalize-message-media")
-  const portableMessages = await Promise.all(params.messages.map(materializeMessageMedia))
+  const activeMessages = params.messages.filter((m) => !isContextClearedMessage(m))
+  const portableMessages = await Promise.all(activeMessages.map(materializeMessageMedia))
   const lines = portableMessages
     .map((m, i) => toLine(m, baseTs + i))
     .filter((l): l is string => l !== null)

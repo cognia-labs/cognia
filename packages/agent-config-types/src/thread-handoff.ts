@@ -144,6 +144,12 @@ export interface ThreadHandoffRequirements {
 
 export interface ThreadHandoffContinuation {
   sourceRuntime: string
+  /** Portable execution engine kind; never carries a machine-local config id. */
+  runtimeKind?: "builtin" | "external"
+  /** Portable engine/preset family matched against the target host's own configuration. */
+  runtimeFamily?: string
+  /** Portable engine mode (e.g. enhanced vs pure) carried as requested continuation intent. */
+  engineMode?: import("./agent-modes").EngineMode
   /** Native resume handle where one exists. A BINDING, never an authority. */
   sdkSessionId?: string
   fidelity: SessionFidelity
@@ -304,6 +310,23 @@ function validateContinuation(cont: unknown, errors: string[]): void {
     return
   }
   if (!isNonEmptyString(cont.sourceRuntime)) errors.push("continuation.sourceRuntime is required")
+  if (
+    cont.runtimeKind !== undefined &&
+    cont.runtimeKind !== "builtin" &&
+    cont.runtimeKind !== "external"
+  ) {
+    errors.push('continuation.runtimeKind must be "builtin" or "external"')
+  }
+  if (cont.runtimeFamily !== undefined && !isNonEmptyString(cont.runtimeFamily)) {
+    errors.push("continuation.runtimeFamily must be a non-empty string")
+  }
+  if (
+    cont.engineMode !== undefined &&
+    cont.engineMode !== "enhanced" &&
+    cont.engineMode !== "pure"
+  ) {
+    errors.push('continuation.engineMode must be "enhanced" or "pure"')
+  }
   if (!isNonEmptyString(cont.fidelity)) errors.push("continuation.fidelity is required")
   if (!isNonEmptyString(cont.sequenceDigest)) {
     errors.push("continuation.sequenceDigest is required")
@@ -439,6 +462,7 @@ export function validateThreadHandoffRefs(ticket: ThreadHandoffTicket): string[]
   checkRef(ticket.target.hostRef, "target.hostRef", false)
   // A workspace ref must survive a host boundary; an absolute path does not.
   checkRef(ticket.project.workspaceRef, "project.workspaceRef", true)
+  checkRef(ticket.continuation.runtimeFamily, "continuation.runtimeFamily", true)
 
   for (const [i, ref] of ticket.requirements.credentialProfileRefs.entries()) {
     checkRef(ref, `requirements.credentialProfileRefs[${i}]`, false)
