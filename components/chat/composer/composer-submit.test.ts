@@ -2,6 +2,7 @@
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
 import { parseSegments } from "@/lib/slash-commands/parse-segments"
 import {
+  selectComposerContextSelections,
   selectComposerPendingCommandOverrides,
   selectComposerReplyTo,
   useChatStore,
@@ -322,4 +323,53 @@ it("gives back only what is still unsent after a command ran, so a retry does no
     expect.any(Object),
     null
   )
+})
+
+it("sends an isolated prompt without sweeping staged selection chips, attachments, or draft text (#03)", async () => {
+  useChatStore.getState().addContextSelection(
+    {
+      kind: "external",
+      candidateId: "sel-1",
+      title: "Safari",
+      snapshot: "confidential selection draft",
+      comment: "",
+      sourceApp: "Safari",
+      capturedAt: 1,
+      origin: "accessibility",
+      truncated: false,
+    },
+    "s1"
+  )
+  const stagedFile = {
+    id: "f1",
+    filename: "secret.pdf",
+    mediaType: "application/pdf",
+    url: "blob:x",
+  }
+  const remove = jest.fn()
+  const { ctx, value } = context("unsent draft text", {
+    attachments: { files: [stagedFile], remove } as never,
+    attachmentPrepareCountRef: { current: 1 },
+  })
+
+  await expect(runComposerSubmit(ctx, { isolatedPrompt: "Check build status" })).resolves.toBe(true)
+  expect(ctx.props.onSubmit).toHaveBeenCalledWith(
+    "Check build status",
+    [],
+    expect.any(Map),
+    undefined,
+    expect.objectContaining({
+      replyTo: null,
+      contextSelections: [],
+      citedRefs: [],
+      carriedPreambles: [],
+      teamFileInputs: [],
+      referencedPaths: [],
+      webSearchOn: false,
+    }),
+    null
+  )
+  expect(value()).toBe("unsent draft text")
+  expect(remove).not.toHaveBeenCalled()
+  expect(selectComposerContextSelections(useChatStore.getState(), "s1")).toHaveLength(1)
 })

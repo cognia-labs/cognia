@@ -22,6 +22,8 @@
 
 import { loggers } from "@cognia/logging"
 
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { useAccountStore } from "@/stores/account/account-store"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import {
@@ -72,6 +74,12 @@ export interface RegionDeliveryDeps {
   navigateToChat: () => void
   /** The clock for the confirm-to-draft figure; `Date.now` by default. */
   now?: () => number
+  /**
+   * Authoritative account-owner predicate supplied by the caller. Checked
+   * across every async boundary so a result taken from the host can never land
+   * in a different account after an account switch or lock.
+   */
+  isOwnerActive?: () => boolean
   /**
    * Development builds only: told what the hand-test fixture's calibration
    * card says about the image (`pnpm smoke:region-picker:fixture`). Without
@@ -155,10 +163,31 @@ export async function deliverRegionPickResult(
   resultId: string,
   deps: RegionDeliveryDeps
 ): Promise<RegionDeliveryOutcome> {
+  const initialAccount = useAccountStore.getState()
+  const dbScope = captureDatabaseScope()
+  const isCurrentOwner = () => {
+    const current = useAccountStore.getState()
+    return (
+      dbScope.isActive() &&
+      !current.locked &&
+      current.unlockedAccountId === initialAccount.unlockedAccountId &&
+      current.accountRevision === initialAccount.accountRevision &&
+      (deps.isOwnerActive ? deps.isOwnerActive() : true)
+    )
+  }
+  if (!isCurrentOwner()) {
+    loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+    return { kind: "gone" }
+  }
+
   let meta: RegionPickerResultMeta
   let bytes: ArrayBuffer
   try {
     meta = await getRegionPickerResult(resultId)
+    if (!isCurrentOwner()) {
+      loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+      return { kind: "gone" }
+    }
     bytes = await takeRegionPickerResult(resultId)
   } catch (error) {
     if (isGone(error)) {
@@ -167,8 +196,12 @@ export async function deliverRegionPickResult(
     }
     throw error
   }
+  if (!isCurrentOwner()) {
+    loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+    return { kind: "gone" }
+  }
   if (deps.onFixtureReport) readFixtureCard(bytes, meta.mime, deps.onFixtureReport)
-  const outcome = await stage(meta, bytes, deps)
+  const outcome = await stage(meta, bytes, deps, isCurrentOwner)
   const now = deps.now ?? Date.now
   loggers.chat.info("region picker: result delivered", {
     outcome: outcome.kind,
@@ -179,28 +212,18 @@ export async function deliverRegionPickResult(
   return outcome
 }
 
-async function stage(
+async function queueForSession(
+  targetSessionId: string | null,
   meta: RegionPickerResultMeta,
   bytes: ArrayBuffer,
-  deps: RegionDeliveryDeps
+  reference: ReturnType<typeof desktopElementSelection> | null,
+  deps: RegionDeliveryDeps,
+  isCurrentOwner: () => boolean
 ): Promise<RegionDeliveryOutcome> {
-  const file = new File([bytes], regionCaptureFileName(meta), {
-    type: meta.mime,
-    lastModified: meta.capturedAt,
-  })
-  const reference = meta.element ? desktopElementSelection(meta.resultId, meta.element) : null
-
-  const destination = resolveComposerDestination()
-  if (destination) {
-    const sessionId = composerDestinationSession(destination)
-    // The reference is staged whatever the gate decides about the image: it
-    // is what the user asked for, and the image only illustrates it.
-    if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
-    const accepted = await destination.acceptFiles([file])
-    return accepted.length > 0 ? { kind: "staged", sessionId } : { kind: "refused", sessionId }
-  }
-
-  const sessionId = useChatStore.getState().activeSessionId ?? (await startNewSession()).id
+  if (!isCurrentOwner()) return { kind: "gone" }
+  const sessionId =
+    targetSessionId ?? useChatStore.getState().activeSessionId ?? (await startNewSession()).id
+  if (!isCurrentOwner()) return { kind: "gone" }
   if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
   useComposerIntentStore.getState().stage(sessionId, {
     candidateId: `region-picker:${meta.resultId}`,
@@ -210,4 +233,48 @@ async function stage(
   })
   if (useChatStore.getState().activeSessionId === sessionId) deps.navigateToChat()
   return { kind: "queued", sessionId }
+}
+
+async function stage(
+  meta: RegionPickerResultMeta,
+  bytes: ArrayBuffer,
+  deps: RegionDeliveryDeps,
+  isCurrentOwner: () => boolean
+): Promise<RegionDeliveryOutcome> {
+  if (!isCurrentOwner()) return { kind: "gone" }
+  const file = new File([bytes], regionCaptureFileName(meta), {
+    type: meta.mime,
+    lastModified: meta.capturedAt,
+  })
+  const reference = meta.element ? desktopElementSelection(meta.resultId, meta.element) : null
+
+  const destination = resolveComposerDestination()
+  if (destination) {
+    const sessionId = composerDestinationSession(destination)
+    let destinationStale = false
+    const accepted = await destination.acceptFiles([file], {
+      beforeCommit: async () => isCurrentOwner(),
+      onStale: () => {
+        destinationStale = true
+      },
+    })
+    if (!isCurrentOwner()) return { kind: "gone" }
+    if (accepted.length > 0) {
+      if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
+      return { kind: "staged", sessionId }
+    }
+    if (destinationStale) {
+      // The image was already taken one-shot from the host, and the composer
+      // moved to another conversation while attachment prep was running. Queue
+      // the image alongside its control reference on the original session so
+      // neither is lost or split apart.
+      return queueForSession(sessionId, meta, bytes, reference, deps, isCurrentOwner)
+    }
+    // Genuine gate refusal (size/count/type): its toast already said why.
+    // Still stage the requested control reference in the same draft.
+    if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
+    return { kind: "refused", sessionId }
+  }
+
+  return queueForSession(null, meta, bytes, reference, deps, isCurrentOwner)
 }

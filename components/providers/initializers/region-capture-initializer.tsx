@@ -48,6 +48,7 @@ import {
   type RegionPickerEndedNotice,
 } from "@/lib/tauri/region-picker"
 import { repairSelectionToolbarPermission } from "@/lib/tauri/selection-toolbar"
+import { useAccountStore } from "@/stores/account/account-store"
 
 type Translate = (key: string, values?: Record<string, string | number>) => string
 
@@ -156,6 +157,8 @@ function reportEnded(
 export function RegionCaptureInitializer() {
   const t = useTranslations("regionPicker")
   const router = useRouter()
+  const accountRevision = useAccountStore((state) => state.accountRevision)
+  const unlockedAccountId = useAccountStore((state) => state.unlockedAccountId)
   // The listeners outlive renders; read the latest translator and router.
   const tRef = useRef(t)
   const routerRef = useRef(router)
@@ -166,6 +169,16 @@ export function RegionCaptureInitializer() {
 
   useEffect(() => {
     let alive = true
+    const owner = useAccountStore.getState()
+    const isOwnerActive = () => {
+      const current = useAccountStore.getState()
+      return (
+        alive &&
+        !current.locked &&
+        current.unlockedAccountId === owner.unlockedAccountId &&
+        current.accountRevision === owner.accountRevision
+      )
+    }
     const unlisteners: Array<() => void> = []
     const keep = (unlisten: () => void) => {
       if (alive) unlisteners.push(unlisten)
@@ -176,18 +189,19 @@ export function RegionCaptureInitializer() {
     const inFlight = new Set<string>()
 
     const deliver = async (resultId: string) => {
-      if (inFlight.has(resultId)) return
+      if (!isOwnerActive() || inFlight.has(resultId)) return
       inFlight.add(resultId)
       try {
         const outcome = await deliverRegionPickResult(resultId, {
           navigateToChat: () => routerRef.current.push("/"),
+          isOwnerActive,
           onFixtureReport: FIXTURE_CHECKS
             ? (report) => {
-                if (alive) reportFixture(report, tRef.current)
+                if (isOwnerActive()) reportFixture(report, tRef.current)
               }
             : undefined,
         })
-        if (!alive || outcome.kind === "gone") return
+        if (!isOwnerActive() || outcome.kind === "gone") return
         void showMainWindow()
         if (outcome.kind === "refused") {
           // The composer's gate already said why (full, too large).
@@ -200,7 +214,7 @@ export function RegionCaptureInitializer() {
         }
       } catch (error) {
         console.warn("region picker: the result could not be delivered", error)
-        if (alive) toast.error(tRef.current("delivery.failed"))
+        if (isOwnerActive()) toast.error(tRef.current("delivery.failed"))
       } finally {
         inFlight.delete(resultId)
       }
@@ -208,7 +222,7 @@ export function RegionCaptureInitializer() {
 
     void listenRegionPickerResult((notice) => void deliver(notice.resultId)).then(keep)
     void listenRegionPickerEnded((notice) => {
-      if (!alive) return
+      if (!isOwnerActive()) return
       reportEnded(notice, tRef.current, () => {
         void showMainWindow()
         routerRef.current.push(REGION_PICKER_SETTINGS_HREF)
@@ -216,6 +230,7 @@ export function RegionCaptureInitializer() {
     }).then(keep)
     void pendingRegionPickerResults()
       .then((pending) => {
+        if (!isOwnerActive()) return
         for (const meta of pending) void deliver(meta.resultId)
       })
       .catch(() => {})
@@ -224,7 +239,7 @@ export function RegionCaptureInitializer() {
       alive = false
       for (const unlisten of unlisteners) unlisten()
     }
-  }, [])
+  }, [accountRevision, unlockedAccountId])
 
   // The command exists only while the picker does: it follows the Settings
   // switch, which the hook hears as it changes.

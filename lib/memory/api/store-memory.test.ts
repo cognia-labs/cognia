@@ -185,7 +185,8 @@ describe("storeMemoryCore", () => {
         expected: expect.objectContaining({ scope: "workspace", projectId: "p1" }),
       },
       "update",
-      expect.any(Function)
+      expect.any(Function),
+      expect.objectContaining({ assertActive: expect.any(Function) })
     )
   })
 
@@ -955,4 +956,32 @@ it("recovers a committed store operation from durable audit metadata when the re
   } finally {
     await fixture.dispose()
   }
+})
+
+it("aborts storeExternalMemory when the originating database scope expires before settings resolve", async () => {
+  let active = true
+  const scope = {
+    databaseName: "account-a",
+    databaseEpoch: 1,
+    isActive: () => active,
+    assertActive: () => {
+      if (!active) throw new Error("database scope changed from account-a to account-b")
+    },
+  }
+  mockGetSettings.mockImplementationOnce(async () => {
+    active = false
+    return { memory: { enabled: true } }
+  })
+  await expect(
+    storeExternalMemory(
+      { text: "fact from account A", operationId: "op-cross-account" },
+      ATTRIBUTION,
+      undefined,
+      { databaseScope: scope }
+    )
+  ).rejects.toThrow("database scope changed")
+  expect(mockReserve).not.toHaveBeenCalled()
+  expect(mockConsolidate).not.toHaveBeenCalled()
+  expect(mockCreateMemory).not.toHaveBeenCalled()
+  expect(mockRecordOp).not.toHaveBeenCalled()
 })

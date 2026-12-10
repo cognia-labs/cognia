@@ -54,6 +54,7 @@ import {
   executeCommand,
   getCommand,
 } from "@/lib/plugin/commands/registry"
+import { useAccountStore } from "@/stores/account/account-store"
 
 import {
   FIXTURE_CHECKS,
@@ -88,6 +89,7 @@ const switchedOff = {
 beforeEach(() => {
   jest.clearAllMocks()
   listeners.clear()
+  useAccountStore.setState({ unlockedAccountId: "acct-1", accountRevision: 1, locked: false })
   repairMock.mockResolvedValue(undefined)
   __resetCommandRegistryForTesting()
   capabilitiesMock.mockResolvedValue(supported)
@@ -227,6 +229,33 @@ describe("RegionCaptureInitializer", () => {
     await act(async () => listeners.get("result")!({ resultId: "r1", source: "composer" }))
     expect(toast.error).toHaveBeenCalledWith("delivery.failed")
     warn.mockRestore()
+  })
+
+  it("ignores stale delivery completion after an account switch (#02)", async () => {
+    let release!: (outcome: unknown) => void
+    deliverMock.mockImplementationOnce(
+      (_id: string, deps: { isOwnerActive?: () => boolean }) =>
+        new Promise((resolve) => {
+          release = (outcome) => {
+            expect(deps.isOwnerActive?.()).toBe(false)
+            resolve(outcome)
+          }
+        })
+    )
+    await mounted()
+    act(() => {
+      listeners.get("result")!({ resultId: "r-cross", source: "shortcut" })
+    })
+    await waitFor(() => expect(deliverMock).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      useAccountStore.setState({ unlockedAccountId: "acct-2", accountRevision: 2, locked: false })
+    })
+    await act(async () => {
+      release({ kind: "refused", sessionId: "chat-2" })
+      await Promise.resolve()
+    })
+    expect(showMainWindowMock).not.toHaveBeenCalled()
+    expect(toast.warning).not.toHaveBeenCalled()
   })
 
   describe("end notices", () => {

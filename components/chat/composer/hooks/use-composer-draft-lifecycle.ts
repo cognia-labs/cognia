@@ -1,6 +1,7 @@
 "use client"
 
 import type { ComposerInnerProps } from "../../composer"
+import type { ComposerSubmitRequest } from "../composer-submit"
 import type React from "react"
 import { type StagedAttachmentsValue } from "../staged-attachment-store"
 import { type AcceptFilesOptions } from "./use-attachment-intake"
@@ -91,7 +92,7 @@ export interface ComposerDraftLifecycleInput {
     recoverHandoff?: boolean
     citations?: readonly ContextRef[]
   } | null>
-  submit: () => Promise<boolean>
+  submit: (request?: ComposerSubmitRequest) => Promise<boolean>
   props: Pick<ComposerInnerProps, "externalSessionLink">
 }
 
@@ -370,14 +371,21 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
         intent.externalSession.sessionId !== props.externalSessionLink?.sessionId)
     )
       return
+    if (intent.autoSend && intent.prompt !== null && !intent.images?.length) {
+      // Immediate-send intents (e.g. tray quick-panel delegation into the
+      // current conversation) send ONLY their own authorized payload without
+      // sweeping staged selection chips, attachments, or draft text.
+      void submit({
+        isolatedPrompt: intent.prompt,
+        isolatedCitations: intent.citations,
+      })
+      return
+    }
     if (intent.prompt !== null) {
       const merged = mergeComposerIntentPrompt(textInput.value, intent.prompt, intent.mode)
       textInput.setInput(merged)
-      // Auto-send (tray quick panel) is armed here but fired by the effect
-      // below, once the input state has actually flushed: `submit` builds the
-      // turn from the committed input and its derived state (segments, param
-      // tokens, folded pastes), none of which has caught up with this write
-      // until the next commit.
+      // Auto-send (with attached images) is armed here and fired once the
+      // committed input catches up.
       if (intent.autoSend) pendingAutoSendRef.current = { text: merged, sessionId }
     }
     for (const ref of intent.citations ?? []) useChatStore.getState().addCitedRef(ref, sessionId)
@@ -426,6 +434,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     turnInFlight,
     followUpInFlight,
     pendingAutoSendRef,
+    submit,
     textareaRef,
     attachmentToFiles,
   ])

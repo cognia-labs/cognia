@@ -2,7 +2,7 @@ import { useComposerIntentStore } from "./composer-intent-store"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 
 beforeEach(() => {
-  useComposerIntentStore.setState({ pendingBySession: {} })
+  useComposerIntentStore.setState({ pendingBySession: {}, queuedBySession: {} })
 })
 
 it("stages and consumes one intent per session", () => {
@@ -124,4 +124,37 @@ it("merges and deduplicates source citations with returned quotes", () => {
     waitForEmpty: true,
     autoSend: false,
   })
+})
+
+it("merges consecutive selection prompts before consumption even without explicit append mode (#10)", () => {
+  const store = useComposerIntentStore.getState()
+  store.stage("main", { candidateId: "sel-1", prompt: "Please explain this." })
+  store.stage("main", { candidateId: "sel-2", prompt: "Please translate into Japanese." })
+  expect(store.consume("main", "sel-2")).toMatchObject({
+    prompt: "Please explain this.\n\nPlease translate into Japanese.",
+    mode: "append",
+  })
+})
+
+it("queues auto-send intents separately from pending draft intents instead of merging them (#03)", () => {
+  const store = useComposerIntentStore.getState()
+  store.stage("main", { candidateId: "sel-1", prompt: "Please explain this.", mode: "append" })
+  store.stage("main", { candidateId: "tray-1", prompt: "Check CI", autoSend: true })
+
+  expect(store.consume("main", "sel-1")).toEqual({
+    candidateId: "sel-1",
+    prompt: "Please explain this.",
+    mode: "append",
+  })
+  expect(useComposerIntentStore.getState().pendingBySession.main).toEqual({
+    candidateId: "tray-1",
+    prompt: "Check CI",
+    autoSend: true,
+  })
+  expect(store.consume("main", "tray-1")).toEqual({
+    candidateId: "tray-1",
+    prompt: "Check CI",
+    autoSend: true,
+  })
+  expect(useComposerIntentStore.getState().pendingBySession.main).toBeUndefined()
 })

@@ -51,9 +51,19 @@ jest.mock("@/stores/chat", () => ({
   selectComposerContextSelections: (_state: unknown, sessionId: string | null) =>
     mockStaged[sessionId ?? ""] ?? [],
 }))
+let mockPendingBySession: Record<string, unknown> = {}
+const mockConsumeIntent = jest.fn((sessionId: string, candidateId: string) => {
+  const item = mockPendingBySession[sessionId] as { candidateId?: string } | undefined
+  if (!item || item.candidateId !== candidateId) return null
+  delete mockPendingBySession[sessionId]
+  return item
+})
 jest.mock("@/stores/chat/composer-intent-store", () => ({
-  useComposerIntentStore: (select: (s: unknown) => unknown) =>
-    select({ pendingBySession: {}, consume: jest.fn() }),
+  useComposerIntentStore: Object.assign(
+    (select: (s: unknown) => unknown) =>
+      select({ pendingBySession: mockPendingBySession, consume: mockConsumeIntent }),
+    { getState: () => ({ stage: jest.fn(), consume: mockConsumeIntent }) }
+  ),
 }))
 
 function textInputWith(initial: string) {
@@ -145,6 +155,7 @@ function savesFor(key: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockPendingBySession = {}
   for (const key of Object.keys(mockStaged)) delete mockStaged[key]
   mockGetDraft.mockResolvedValue(null)
   mockRefreshFreshness.mockResolvedValue({ selections: [] })
@@ -328,4 +339,24 @@ it("keeps the welcome composer's first question under a key of its own, and says
   const options = call?.[4] as { onError: (error: unknown) => void }
   options.onError(new Error("QuotaExceededError"))
   expect(mockToast.error).toHaveBeenCalledWith("saveFailed", { id: "composer-draft-save-failed" })
+})
+
+it("dispatches auto-send intents through isolated submit without altering the existing draft (#03)", async () => {
+  mockGetDraft.mockResolvedValue({ text: "existing selection draft" })
+  mockPendingBySession = {
+    s1: { candidateId: "tray-req-1", prompt: "Run CI check", autoSend: true },
+  }
+  const submit = jest.fn(async () => true)
+  const deps = fixed({ submit })
+  const { result } = renderLifecycle(deps)
+
+  await waitFor(() => expect(result.current.draftHydratedFor).toBe("s1"))
+  await waitFor(() =>
+    expect(submit).toHaveBeenCalledWith({
+      isolatedPrompt: "Run CI check",
+      isolatedCitations: undefined,
+    })
+  )
+  expect(deps.textInput.value).toBe("existing selection draft")
+  expect(deps.pendingAutoSendRef.current).toBeNull()
 })

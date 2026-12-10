@@ -62,7 +62,10 @@ import { loggers } from "@cognia/logging"
 import { type useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { captureComposerSubmission } from "@/components/chat/composer/composer-submission"
+import {
+  captureComposerSubmission,
+  type ComposerSubmission,
+} from "@/components/chat/composer/composer-submission"
 import type { UseInputHistory } from "@/components/chat/composer/hooks/use-input-history"
 import type { StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
@@ -91,6 +94,13 @@ const blobUrlToDataUrl = async (url: string): Promise<string | null> => {
 export interface ComposerSubmitRequest {
   followUpIntent?: FollowUpIntent
   alternate?: boolean
+  /**
+   * Send only this authorized prompt without reading, sweeping, or clearing
+   * the composer's live draft text, staged selection chips, attachments, or
+   * reply target. Used by immediate-send intents such as tray delegation.
+   */
+  isolatedPrompt?: string
+  isolatedCitations?: readonly ContextRef[]
 }
 
 /** What the composer's submit reads from `ComposerInner`. */
@@ -254,13 +264,16 @@ export async function runComposerSubmit(
     pendingAutoSendRef,
   } = ctx
 
-  const text = textInput.value
+  const isIsolated = request?.isolatedPrompt !== undefined
+  const text = isIsolated ? request.isolatedPrompt! : textInput.value
   const pendingHandoff = pendingAutoSendRef.current
   const recoverHandoff =
+    !isIsolated &&
     pendingHandoff?.recoverHandoff &&
     pendingHandoff.sessionId === sessionId &&
     pendingHandoff.text === text
   const literalPrediction =
+    !isIsolated &&
     acceptedPredictionRef.current?.sessionId === sessionId &&
     acceptedPredictionRef.current?.text === text
   if (localActionInFlightRef.current) return false
@@ -276,6 +289,7 @@ export async function runComposerSubmit(
     try {
       const handled = await props.onCommand(command, asideCommand[2] ?? "")
       if (
+        !isIsolated &&
         handled &&
         currentDraftRef.current === owningDraft &&
         owningDraft.sessionId === sessionId &&
@@ -288,7 +302,7 @@ export async function runComposerSubmit(
     }
   }
   if (props.disabled || outboundBlocked) return false
-  if (attachmentPrepareCountRef.current > 0) return false
+  if (!isIsolated && attachmentPrepareCountRef.current > 0) return false
   // Re-entrancy guard (send protection): reject a second dispatch while one is
   // already in flight — covers the window between the click and the store
   // flipping to "streaming", where a fast Enter could otherwise double-send.
@@ -301,8 +315,8 @@ export async function runComposerSubmit(
   // Emptiness is decided from the synchronous attachment count (blob→data-url
   // conversion below preserves count) so the guard can be armed BEFORE the
   // first await, leaving no race for a concurrent submit to slip through.
-  const empty = text.trim().length === 0 && attachments.files.length === 0
-  if (empty && props.canResume && props.onResume) {
+  const empty = text.trim().length === 0 && (isIsolated || attachments.files.length === 0)
+  if (empty && !isIsolated && props.canResume && props.onResume) {
     turnInFlightRef.current = true
     setTurnInFlight(true)
     try {
@@ -320,30 +334,32 @@ export async function runComposerSubmit(
 
   // Validate before arming send protection: this return never enters the
   // dispatch's try/finally, and the user must be able to fill a chip and retry.
-  const missingParams = unfilledRequiredParams(paramIds, effectiveBinding, paramDeclarations)
-  if (!literalPrediction && missingParams.length > 0) {
-    toast.error(tTemplateParams("unfilled", { count: missingParams.length }))
-    const first = paramTokens.find((seg) => seg.paramId === missingParams[0])
-    const ta = textareaRef.current
-    if (first && ta) {
-      ta.focus()
-      ta.setSelectionRange(first.start, first.start)
-      setCaret(first.start)
-      setActiveParamId(first.paramId)
+  if (!isIsolated) {
+    const missingParams = unfilledRequiredParams(paramIds, effectiveBinding, paramDeclarations)
+    if (!literalPrediction && missingParams.length > 0) {
+      toast.error(tTemplateParams("unfilled", { count: missingParams.length }))
+      const first = paramTokens.find((seg) => seg.paramId === missingParams[0])
+      const ta = textareaRef.current
+      if (first && ta) {
+        ta.focus()
+        ta.setSelectionRange(first.start, first.start)
+        setCaret(first.start)
+        setActiveParamId(first.paramId)
+      }
+      return false
     }
-    return false
-  }
 
-  // A `[Pasted N lines #k]` placeholder whose body is not held here — a draft
-  // saved before bodies were kept, or one written on another device — would
-  // go out as the literal placeholder. Refuse like an unfilled parameter: the
-  // reminder above the box already says to paste it again or delete it.
-  const orphanPastes = findPastePlaceholders(text).filter(
-    (placeholder) => !(placeholder in pastedBlocks)
-  )
-  if (!literalPrediction && orphanPastes.length > 0) {
-    toast.error(tSendRecovery("pasteMissing", { count: orphanPastes.length }))
-    return false
+    // A `[Pasted N lines #k]` placeholder whose body is not held here — a draft
+    // saved before bodies were kept, or one written on another device — would
+    // go out as the literal placeholder. Refuse like an unfilled parameter: the
+    // reminder above the box already says to paste it again or delete it.
+    const orphanPastes = findPastePlaceholders(text).filter(
+      (placeholder) => !(placeholder in pastedBlocks)
+    )
+    if (!literalPrediction && orphanPastes.length > 0) {
+      toast.error(tSendRecovery("pasteMissing", { count: orphanPastes.length }))
+      return false
+    }
   }
 
   const lane = liveTurn ? "followUp" : "turn"
@@ -377,12 +393,23 @@ export async function runComposerSubmit(
   // still has them (and so a failed send can restore the composer). The chip
   // order is the user's (drag-reordered) order, and the model must receive
   // them in exactly that order — see `buildAttachmentBlocks`.
-  const snapshotFiles = applyOrder([...attachments.files], staged.order)
+  const snapshotFiles = isIsolated ? [] : applyOrder([...attachments.files], staged.order)
   // Everything staged beside the text, as it stands now: the turn sends this
   // and success unstages exactly this (`composer-submission.ts`), however
   // long preparation takes and whatever is picked for the next message
-  // meanwhile.
-  const submission = captureComposerSubmission(sessionId)
+  // meanwhile. An isolated auto-send carries only its own explicit payload and
+  // never sweeps staged selection chips, attachments, or draft metadata.
+  const submission: ComposerSubmission = isIsolated
+    ? {
+        replyTo: null,
+        contextSelections: [],
+        citedRefs: [...(request.isolatedCitations ?? [])],
+        carriedPreambles: [],
+        teamFileInputs: [],
+        referencedPaths: [],
+        webSearchOn: false,
+      }
+    : captureComposerSubmission(sessionId)
   // A message sent while the turn runs carries what the person picked for it:
   // join that turn, or wait as its own next one. Steering a turn known to take
   // no live input is not offered, so the send queues instead.
@@ -408,10 +435,10 @@ export async function runComposerSubmit(
   })
   // Snapshot the folded-paste bodies too: the optimistic clear wipes them, so
   // the send (and a restore-on-failure) reads from this stable map.
-  const pasteMap = pastedBlocks
+  const pasteMap = isIsolated ? {} : pastedBlocks
   // Same for the folded links: the text carries short labels, and this is the
   // map that turns them back into the URLs the user actually wrote.
-  const linkMap = foldedLinks
+  const linkMap = isIsolated ? {} : foldedLinks
   const restoreText = (text: string) => expandFoldedLinks(expandPastes(text, pasteMap), linkMap)
 
   // ── Optimistic clear ───────────────────────────────────────────────────
@@ -422,7 +449,7 @@ export async function runComposerSubmit(
   // off keeps everything in place (the user resends/tweaks), so skip then.
   let cleared = false
   const clearInputOptimistically = () => {
-    if (!clearAfterSendEnabled || cleared) return
+    if (isIsolated || !clearAfterSendEnabled || cleared) return
     // Optimistically clear ONLY the text + folded-paste chips. Attachments are
     // deliberately held back until the send is confirmed (`finalizeSend`):
     // `attachments.clear()` revokes every staged blob URL, so clearing here
@@ -436,6 +463,7 @@ export async function runComposerSubmit(
   // Run only once a send is CONFIRMED successful: now it is safe to drop (and
   // revoke) the staged attachments, the reminder chips, and the saved draft.
   const finalizeSend = () => {
+    if (isIsolated) return
     // Remember what this template's parameters were set to, so the next
     // insert pre-fills them — in practice most values repeat. Fire-and-forget
     // and only after a CONFIRMED send: losing a usage counter must never
@@ -488,6 +516,10 @@ export async function runComposerSubmit(
    * an action command) already ran — a retry must not run that again.
    */
   const restoreInputAfterFailure = (residual: string = text) => {
+    if (isIsolated) {
+      deferRestore(restoreText(residual))
+      return
+    }
     if (!cleared) return
     const currentDraft = currentDraftRef.current
     // A failed request cannot replace follow-up typing or another session's
@@ -515,7 +547,11 @@ export async function runComposerSubmit(
    */
   const deferRestore = (restored: string) => {
     if (!restored.trim()) return
-    const citations = recoverHandoff ? pendingHandoff?.citations : undefined
+    const citations = isIsolated
+      ? request?.isolatedCitations
+      : recoverHandoff
+        ? pendingHandoff?.citations
+        : undefined
     const insertNow = (prompt: string) => {
       textInput.setInput(mergeComposerIntentPrompt(textInput.value, prompt, "append"))
     }
@@ -544,7 +580,9 @@ export async function runComposerSubmit(
     })
     // These sources belong to the deferred text, not newer follow-up
     // typing. The intent consumer restores them with that text.
-    for (const ref of citations ?? []) useChatStore.getState().removeCitedRef(ref.id, sessionId)
+    if (!isIsolated) {
+      for (const ref of citations ?? []) useChatStore.getState().removeCitedRef(ref.id, sessionId)
+    }
     toast.info(tSendRecovery("deferred"), {
       duration: Infinity,
       action: {
@@ -563,12 +601,14 @@ export async function runComposerSubmit(
   // Substitute on the CHIP RANGES, before the command pipeline: code stays
   // code because the chip pass already excluded it, and a `/command`'s
   // arguments stay untouched for `applyTemplate`'s own `$1` pass.
-  const paramRendered = renderParamTokens(text, paramTokens, effectiveBinding)
+  const paramRendered = isIsolated
+    ? { changed: false, text }
+    : renderParamTokens(text, paramTokens, effectiveBinding)
   // Captured from the text as it reads RIGHT HERE — before substitution and
   // before the command pipeline rewrites anything — because that is the only
   // form in which the parameters are still visible as parameters. What goes
   // out has the values baked in and nothing marking which words they were.
-  const templateRun = templateRunFromBinding(effectiveBinding, text)
+  const templateRun = isIsolated ? undefined : templateRunFromBinding(effectiveBinding, text)
 
   clearInputOptimistically()
 
@@ -581,7 +621,7 @@ export async function runComposerSubmit(
     // nothing is pending, which is the overwhelmingly common case.
     // The cache as it stands once settled — never the `staged` snapshot this
     // submit started with, which predates the extractions it just waited for.
-    const precomputed = await staged.whenSettled()
+    const precomputed = isIsolated ? new Map() : await staged.whenSettled()
     const filesToSend: SubmittedFile[] = await Promise.all(
       snapshotAttachmentInputs.map(async (item) => {
         // A file whose extraction is cached never needs its bytes again —
@@ -697,7 +737,7 @@ export async function runComposerSubmit(
     // moment a parameter was replaced — re-parse then too, not just after a
     // first-line mode consumed a line.
     const pipelineSegments =
-      modeRan || paramRendered.changed
+      isIsolated || modeRan || paramRendered.changed
         ? parseSegments(pipelineText, (name) => commandMap.has(name))
         : segments
     const hasCommand = pipelineSegments.some((s) => s.kind === "command")

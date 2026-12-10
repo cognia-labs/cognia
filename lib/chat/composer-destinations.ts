@@ -15,6 +15,12 @@
 
 import { useChatStore } from "@/stores/chat"
 
+export interface ComposerDestinationAcceptOptions {
+  isCurrent?: () => boolean
+  beforeCommit?: () => Promise<boolean>
+  onStale?: () => void
+}
+
 export interface ComposerDestination {
   textarea: () => HTMLTextAreaElement | null
   /**
@@ -22,7 +28,7 @@ export interface ComposerDestination {
    * staged: one it refused (type, size, count) is absent, and its toast has
    * already said why.
    */
-  acceptFiles: (files: File[]) => Promise<File[]>
+  acceptFiles: (files: File[], options?: ComposerDestinationAcceptOptions) => Promise<File[]>
   /** Capture the focused window into this composer (the smart snapshot). */
   captureSmartSnapshot: () => Promise<void>
 }

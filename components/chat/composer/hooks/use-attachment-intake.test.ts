@@ -983,3 +983,31 @@ describe("onPlusAttach — album multi-pick", () => {
     expect(toast.error).toHaveBeenCalledWith("photosUnreadable")
   })
 })
+
+it("notifies onStale when the composer destination switches during async attachment preparation (#15)", async () => {
+  let release!: (value: unknown) => void
+  prepared.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+  )
+  const { view, add, root } = mount({ destinationKey: "s1" })
+  root.setAttribute("data-composer-session", "s1")
+  const onStale = jest.fn()
+  const img = file("shot.png", "image/png")
+  const pending = view.result.current.acceptFiles([img], { onStale })
+  root.setAttribute("data-composer-session", "s2")
+  await act(async () => {
+    release({
+      files: [img],
+      unsupportedCount: 0,
+      tooLargeCount: 0,
+      optimizedCount: 0,
+      motionTooLargeCount: 0,
+    })
+    expect(await pending).toEqual([])
+  })
+  expect(onStale).toHaveBeenCalledTimes(1)
+  expect(add).not.toHaveBeenCalled()
+})

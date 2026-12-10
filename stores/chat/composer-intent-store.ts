@@ -30,6 +30,7 @@ export interface PendingComposerIntent {
 
 interface ComposerIntentState {
   pendingBySession: Record<string, PendingComposerIntent>
+  queuedBySession: Record<string, PendingComposerIntent[]>
   claimedEffects: Record<string, string[]>
   claimEffect: (scope: string, id: string) => boolean
   stage: (sessionId: string, intent: PendingComposerIntent) => void
@@ -38,6 +39,7 @@ interface ComposerIntentState {
 
 export const useComposerIntentStore = create<ComposerIntentState>((set, get) => ({
   pendingBySession: {},
+  queuedBySession: {},
   claimedEffects: {},
   claimEffect: (scope, id) => {
     if (get().claimedEffects[scope]?.includes(id)) return false
@@ -54,16 +56,40 @@ export const useComposerIntentStore = create<ComposerIntentState>((set, get) => 
       const pending = state.pendingBySession[sessionId]
       if (pending && intent.prompt === null && !intent.images?.length && !intent.citations?.length)
         return state
+      // Never merge an auto-sending intent with a normal draft intent (or with
+      // another auto-send) unless one of them is a deferred failed-handoff
+      // recovery (`waitForEmpty`). Queue it separately so an immediate send
+      // cannot absorb staged selection text/chips or overwrite a pending draft.
+      if (
+        pending &&
+        !pending.waitForEmpty &&
+        !intent.waitForEmpty &&
+        (Boolean(pending.autoSend) !== Boolean(intent.autoSend) ||
+          (pending.autoSend && intent.autoSend))
+      ) {
+        return {
+          queuedBySession: {
+            ...state.queuedBySession,
+            [sessionId]: [...(state.queuedBySession[sessionId] ?? []), intent],
+          },
+        }
+      }
       const sameRuntime =
         (!pending?.externalSession && !intent.externalSession) ||
         (pending?.externalSession &&
           intent.externalSession &&
           pending.externalSession.agentId === intent.externalSession.agentId &&
           pending.externalSession.sessionId === intent.externalSession.sessionId)
-      // Preserve returned quotes and cancelled queue text when another intent
-      // arrives before the composer mounts or consumes the pending draft.
+      // Preserve returned quotes, cancelled queue text, and sequential
+      // selection-toolbar prompts when another intent arrives before the
+      // composer mounts or consumes the pending draft.
+      const shouldMerge =
+        Boolean(pending && sameRuntime) &&
+        (pending.mode === "append" ||
+          intent.mode === "append" ||
+          (pending.mode !== "replace" && intent.mode !== "replace"))
       const combined =
-        pending && sameRuntime && (pending.mode === "append" || intent.mode === "append")
+        shouldMerge && pending
           ? {
               ...intent,
               mode:
@@ -88,6 +114,15 @@ export const useComposerIntentStore = create<ComposerIntentState>((set, get) => 
     if (!intent || intent.candidateId !== candidateId) return null
     set((state) => {
       const pendingBySession = { ...state.pendingBySession }
+      const queued = state.queuedBySession[sessionId]
+      if (queued && queued.length > 0) {
+        const [next, ...rest] = queued
+        pendingBySession[sessionId] = next!
+        const queuedBySession = { ...state.queuedBySession }
+        if (rest.length > 0) queuedBySession[sessionId] = rest
+        else delete queuedBySession[sessionId]
+        return { pendingBySession, queuedBySession }
+      }
       delete pendingBySession[sessionId]
       return { pendingBySession }
     })

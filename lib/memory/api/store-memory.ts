@@ -244,7 +244,9 @@ async function applyStoreMemory(
   // Content-free by construction: only the provenance and the reason, never the
   // text that tripped the gate. Fires only on a block, so this is not a hot path.
   const auditPiiBlock = async () => {
+    if (!dbScope.isActive()) return
     const { appendMemoryAuditEvent } = await import("@/lib/db/memory-governance")
+    if (!dbScope.isActive()) return
     await appendMemoryAuditEvent({
       action: "learn-denied",
       sessionId: input.source?.sessionId,
@@ -299,7 +301,14 @@ async function applyStoreMemory(
 
   // Preferred path: the shared consolidator (dedupe / ADD / UPDATE / DELETE).
   const { buildAutoExtractionDeps } = await import("@/lib/memory/write/run-memory-extraction")
-  const runCommit = input.withCanonicalCommit ?? (<T>(apply: () => Promise<T>) => apply())
+  const runCommit = <T>(apply: () => Promise<T>): Promise<T> => {
+    dbScope.assertActive()
+    const base = input.withCanonicalCommit ?? (<U>(fn: () => Promise<U>) => fn())
+    return base(async () => {
+      dbScope.assertActive()
+      return apply()
+    })
+  }
   const auditMetadata = {
     ...(input.operationKey ? { operationKey: input.operationKey, consolidated: true } : {}),
     ...(piiRedacted ? { piiRedacted: true } : {}),
@@ -309,13 +318,16 @@ async function applyStoreMemory(
     {
       session: null,
       appSettings: settings,
+      databaseScope: dbScope,
       ...(input.withCanonicalCommit
         ? {
             withCanonicalWrite: (write) => runCommit(write),
             recordCanonicalOperation: async (op) => {
+              dbScope.assertActive()
               const id = consolidationOpMemoryId(op)
               if (!id) return
               const governance = await import("@/lib/db/memory-governance")
+              dbScope.assertActive()
               if (Object.keys(postAddPatch).length > 0 && op.op === "ADD") {
                 await memDb.updateMemory(id, postAddPatch)
               }
@@ -388,7 +400,7 @@ async function applyStoreMemory(
       source: input.source,
       attribution: input.attribution,
     })
-    if (!canonicalReceiptWritten && Object.keys(postAddPatch).length > 0) {
+    if (!canonicalReceiptWritten && Object.keys(postAddPatch).length > 0 && dbScope.isActive()) {
       for (const op of applied) {
         if (op.op === "ADD" && op.memory?.id) {
           try {
@@ -396,7 +408,8 @@ async function applyStoreMemory(
               op.memory.id,
               { expected: expectedNamespace },
               "update",
-              () => memDb.updateMemory(op.memory.id, postAddPatch)
+              () => memDb.updateMemory(op.memory.id, postAddPatch),
+              dbScope
             )
           } catch {
             // Best-effort, the memory row itself already landed.
@@ -474,7 +487,8 @@ async function applyStoreMemory(
                   )?.reason ?? input.provenance,
                 ...(Object.keys(auditMetadata).length > 0 ? { metadata: auditMetadata } : {}),
               })
-            }
+            },
+            dbScope
           )
         }
       } catch {
@@ -594,8 +608,8 @@ async function applyStoreMemory(
   if (!degradedCommitted) {
     await runCommit(() => applyDegradedGovernance(row))
   }
-  const sink = await tryBuildMemoryVectorSink(config)
-  if (sink) {
+  const sink = dbScope.isActive() ? await tryBuildMemoryVectorSink(config) : null
+  if (sink && dbScope.isActive()) {
     try {
       await sink.upsert(row.id, row.text)
       if (dbScope.isActive()) {
@@ -630,11 +644,19 @@ async function applyStoreMemory(
  * request can never write a memory into a namespace the caller was not
  * authorized for.
  */
+export interface StoreExternalMemoryOptions {
+  /** Originating account database scope captured before the first await. */
+  databaseScope?: DatabaseScopeSnapshot
+}
+
 export async function storeExternalMemory(
   input: StoreExternalMemoryInput,
   attribution: MemoryAttribution,
-  caller?: TrustedMemoryCaller
+  caller?: TrustedMemoryCaller,
+  options?: StoreExternalMemoryOptions
 ): Promise<StoreMemoryCoreResult> {
+  const dbScope = options?.databaseScope ?? captureDatabaseScope()
+  dbScope.assertActive()
   if ((input.type as MemoryType | undefined) === "procedural") {
     throw new Error("memory store: external surfaces may not create procedural memories.")
   }
@@ -642,10 +664,10 @@ export async function storeExternalMemory(
     import("@/lib/db/settings"),
     import("@/types/memory/memory"),
   ])
-  caller = resolveMemoryCaller(
-    caller ?? localUserCaller(),
-    resolveMemoryConfig((await getSettings())?.memory)
-  )
+  dbScope.assertActive()
+  const settings = await getSettings()
+  dbScope.assertActive()
+  caller = resolveMemoryCaller(caller ?? localUserCaller(), resolveMemoryConfig(settings?.memory))
   if (
     caller?.namespaces &&
     !memoryRowWithinNamespaces(
@@ -705,12 +727,15 @@ export async function storeExternalMemory(
       kind: "store" as const,
     }
     let reservation = await ledger.reserveMemoryOperation(binding)
+    dbScope.assertActive()
     if (reservation.state === "in_flight") {
       const settled = await ledger.awaitMemoryOperation(principalId, operationId)
+      dbScope.assertActive()
       if (settled) {
         reservation = { state: "replay", receipt: settled }
       } else {
         const reconciled = await ledger.reconcilePendingMemoryOperation(binding)
+        dbScope.assertActive()
         if (reconciled.state === "conflict") {
           return { ok: false, reason: "idempotency_key_reused" }
         }
@@ -720,6 +745,7 @@ export async function storeExternalMemory(
         reservation = await ledger.reserveMemoryOperation(binding, {
           allowReclaim: reconciled.state === "unapplied",
         })
+        dbScope.assertActive()
       }
     }
     if (reservation.state === "conflict") {
@@ -740,6 +766,7 @@ export async function storeExternalMemory(
   let atomicEnvelopeUsed = false
   let result: StoreMemoryCoreResult
   try {
+    dbScope.assertActive()
     result = await storeMemoryCore({
       text: input.text,
       type: input.type ?? "semantic",
@@ -760,14 +787,20 @@ export async function storeExternalMemory(
       // `source.sessionId` provenance can never substitute for it.
       caller,
       attribution,
+      databaseScope: dbScope,
       ...(operationKey && operationId && requestHash && ledger
         ? {
             operationKey,
             withCanonicalCommit: async <T>(apply: () => Promise<T>) => {
+              dbScope.assertActive()
               atomicEnvelopeUsed = true
-              return ledger.withMemoryStoreTransaction(apply)
+              return ledger.withMemoryStoreTransaction(async () => {
+                dbScope.assertActive()
+                return apply()
+              })
             },
             onCanonicalApplied: async (appliedOutcome) => {
+              dbScope.assertActive()
               await ledger.recordMemoryOperation({
                 id: operationKey,
                 principalId,
@@ -793,7 +826,8 @@ export async function storeExternalMemory(
       (atomicEnvelopeUsed || error instanceof MemoryPreWriteError) &&
       operationId &&
       requestHash &&
-      ledger
+      ledger &&
+      dbScope.isActive()
     ) {
       await ledger
         .releaseMemoryOperation(principalId, operationId, requestHash)
@@ -810,6 +844,7 @@ export async function storeExternalMemory(
         ledger.clearStagedMemoryOperation(operationKey!)
         return result
       }
+      dbScope.assertActive()
       const receipt = {
         id: operationKey!,
         principalId,
@@ -826,17 +861,19 @@ export async function storeExternalMemory(
       let receiptError: unknown
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
+          dbScope.assertActive()
           await ledger.recordMemoryOperation(receipt)
           ledger.clearStagedMemoryOperation(operationKey!)
           return result
         } catch (error) {
           receiptError = error
+          if (!dbScope.isActive()) throw error
         }
       }
       ledger.stageAppliedMemoryOperation(receipt)
       const { MemoryReceiptCommitError } = await import("./manage-for-caller")
       throw new MemoryReceiptCommitError(receiptError, "memory_store")
-    } else {
+    } else if (dbScope.isActive()) {
       await ledger
         .releaseMemoryOperation(principalId, operationId, requestHash)
         .catch(() => undefined)

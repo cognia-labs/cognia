@@ -46,6 +46,12 @@ jest.mock("@/lib/db/memories", () => ({
   getMemory: (...a: unknown[]) => mockGetMemory(...a),
 }))
 jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => ({
+    databaseName: "test-db",
+    databaseEpoch: 1,
+    isActive: () => true,
+    assertActive: () => undefined,
+  }),
   getDb: () => ({
     memories: {},
     transaction: (_mode: string, _table: unknown, write: () => Promise<unknown>) => write(),
@@ -344,4 +350,36 @@ it("passes the resolved operation ceiling into consolidation", async () => {
   expect(permissions).toMatchObject({ canUpdate: false, canForget: false })
   expect(permissions.scopeAllowed("update", "global")).toBe(false)
   expect(permissions.scopeAllowed("forget", "global")).toBe(false)
+})
+
+it("blocks canonical persist and update writes if the originating database scope retired mid-consolidation", async () => {
+  let active = true
+  const scope = {
+    databaseName: "account-a",
+    databaseEpoch: 1,
+    isActive: () => active,
+    assertActive: () => {
+      if (!active) throw new Error("database scope changed from account-a to account-b")
+    },
+  }
+  const deps = await buildAutoExtractionDeps({ ...params, databaseScope: scope }, cfg())
+  mockConsolidate.mockImplementationOnce(async (_input, cDeps: ConsolidateDeps) => {
+    active = false
+    await expect(
+      cDeps.persist({
+        scope: "global",
+        type: "semantic",
+        text: "from account A",
+        importance: 7,
+        provenance: "external",
+      })
+    ).rejects.toThrow("database scope changed")
+    await expect(
+      cDeps.update("mem-1", "updated from A", { expected: { scope: "global" } })
+    ).rejects.toThrow("database scope changed")
+    return { applied: [] }
+  })
+  await deps!.consolidate({ candidates: [], scope: "global", provenance: "external" })
+  expect(mockCreateMemory).not.toHaveBeenCalled()
+  expect(mockUpdateMemory).not.toHaveBeenCalled()
 })

@@ -36,6 +36,7 @@ import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
 
 /**
@@ -209,6 +210,8 @@ export function sessionProvenance(session: ChatSession | null | undefined): Memo
 export interface BuildAutoExtractionDepsParams {
   session: ChatSession | null | undefined
   appSettings: AppSettings | null | undefined
+  /** Originating account database scope; every canonical write asserts it is still active. */
+  databaseScope?: DatabaseScopeSnapshot
   /** Durable workers fence each canonical mutation in a source/claim transaction. */
   withCanonicalWrite?: <T>(write: () => Promise<T>) => Promise<T>
   /** Runs inside that same transaction, before any vector I/O or next candidate. */
@@ -224,7 +227,10 @@ export async function buildAutoExtractionDeps(
   params: BuildAutoExtractionDepsParams,
   config: MemoryConfig
 ): Promise<RunMemoryExtractionDeps | null> {
+  const dbScope = params.databaseScope ?? captureDatabaseScope()
+  dbScope.assertActive()
   const { buildUtilityLlmClient } = await import("@/lib/ai/generation/utility-client")
+  dbScope.assertActive()
   const client = buildUtilityLlmClient({
     session: params.session ?? null,
     appSettings: params.appSettings ?? null,
@@ -241,10 +247,12 @@ export async function buildAutoExtractionDeps(
     import("@/lib/memory/retrieve/retriever"),
     import("@/lib/db/memories"),
   ])
+  dbScope.assertActive()
   const [memDeps, vectorSink] = await Promise.all([
     tryBuildMemoryDeps(config),
     tryBuildMemoryVectorSink(config),
   ])
+  dbScope.assertActive()
 
   const { resolvePersistedAgentMemoryPolicy, consolidationPermissionsForAgent } =
     await import("@/lib/memory/agent-policy")
@@ -255,7 +263,18 @@ export async function buildAutoExtractionDeps(
       sessionId: params.session?.id,
     })
   )
-  const write = params.withCanonicalWrite ?? (<T>(operation: () => Promise<T>) => operation())
+  dbScope.assertActive()
+  const baseWrite = params.withCanonicalWrite ?? (<T>(operation: () => Promise<T>) => operation())
+  // Every canonical mutation (even after an async consolidation LLM decision)
+  // must prove the originating account database is still active before opening
+  // Dexie or writing rows.
+  const write = <T>(operation: () => Promise<T>): Promise<T> => {
+    dbScope.assertActive()
+    return baseWrite(async () => {
+      dbScope.assertActive()
+      return operation()
+    })
+  }
 
   const consolidateDeps: ConsolidateDeps = {
     client,
@@ -266,6 +285,7 @@ export async function buildAutoExtractionDeps(
       )
     },
     findSimilar: async (candidate, namespace) => {
+      dbScope.assertActive()
       if (!memDeps) return []
       const hits = await retrieveMemories(
         {
@@ -288,6 +308,7 @@ export async function buildAutoExtractionDeps(
         },
         withPersonalMemoryVisibility(memDeps)
       ).catch(() => [])
+      dbScope.assertActive()
       return hits.map((h) => h.memory).filter((memory) => sameMemoryNamespace(memory, namespace))
     },
     persist: async (pInput) => {
@@ -304,17 +325,24 @@ export async function buildAutoExtractionDeps(
       })
       // Make the new memory semantically searchable when embeddings are
       // configured. Best-effort: a vector failure must not lose the memory.
-      if (vectorSink && hasNoLeakingPii(row.text)) {
+      if (vectorSink && hasNoLeakingPii(row.text) && dbScope.isActive()) {
         try {
           await vectorSink.upsert(row.id, row.text)
-          await write(() =>
-            withConsolidationTarget(row.id, { expected: row }, "update", () =>
-              memDb.updateMemory(row.id, {
-                vectorDocId: row.id,
-                vectorTextHash: hashContent(row.text),
-              })
+          if (dbScope.isActive()) {
+            await write(() =>
+              withConsolidationTarget(
+                row.id,
+                { expected: row },
+                "update",
+                () =>
+                  memDb.updateMemory(row.id, {
+                    vectorDocId: row.id,
+                    vectorTextHash: hashContent(row.text),
+                  }),
+                dbScope
+              )
             )
-          )
+          }
         } catch {
           // BM25 recall still works without the vector.
         }
@@ -324,20 +352,37 @@ export async function buildAutoExtractionDeps(
     update: async (id, text, guard) => {
       if (!hasNoLeakingPii(text)) return { ok: false, reason: "update_denied" }
       const result = await write(() =>
-        withConsolidationTarget(id, guard, "update", async () => {
-          await memDb.updateMemory(id, { text, bumpVersion: true, revisionReason: "consolidation" })
-          await params.recordCanonicalOperation?.({ op: "UPDATE", targetId: id })
-        })
+        withConsolidationTarget(
+          id,
+          guard,
+          "update",
+          async () => {
+            await memDb.updateMemory(id, {
+              text,
+              bumpVersion: true,
+              revisionReason: "consolidation",
+            })
+            await params.recordCanonicalOperation?.({ op: "UPDATE", targetId: id })
+          },
+          dbScope
+        )
       )
       if (!result.ok) return result
-      if (vectorSink) {
+      if (vectorSink && dbScope.isActive()) {
         try {
           await vectorSink.upsert(id, text)
-          await write(() =>
-            withConsolidationTarget(id, guard, "update", () =>
-              memDb.updateMemory(id, { vectorDocId: id, vectorTextHash: hashContent(text) })
+          if (dbScope.isActive()) {
+            await write(() =>
+              withConsolidationTarget(
+                id,
+                guard,
+                "update",
+                () =>
+                  memDb.updateMemory(id, { vectorDocId: id, vectorTextHash: hashContent(text) }),
+                dbScope
+              )
             )
-          )
+          }
         } catch {
           // ignore — keep the Dexie update
         }
@@ -346,33 +391,54 @@ export async function buildAutoExtractionDeps(
     },
     invalidate: (id, replacement, guard) =>
       write(() =>
-        withConsolidationTarget(id, guard, "forget", () =>
-          // Promotion completes a create, so require namespace stability without
-          // adding a separate update-permission requirement to DELETE.
-          withConsolidationTarget(replacement.id, { expected: replacement }, "update", async () => {
-            await memDb.invalidateMemory(id, replacement.id)
-            await memDb.updateMemory(replacement.id, {
-              reviewStatus: "unreviewed",
-              conflictWithIds: [],
-            })
-            const memory = await memDb.getMemory(replacement.id)
-            if (memory)
-              await params.recordCanonicalOperation?.({
-                op: "ADD",
-                memory,
-                candidate: { type: memory.type, text: memory.text, importance: memory.importance },
-              })
-          })
+        withConsolidationTarget(
+          id,
+          guard,
+          "forget",
+          () =>
+            // Promotion completes a create, so require namespace stability without
+            // adding a separate update-permission requirement to DELETE.
+            withConsolidationTarget(
+              replacement.id,
+              { expected: replacement },
+              "update",
+              async () => {
+                await memDb.invalidateMemory(id, replacement.id)
+                await memDb.updateMemory(replacement.id, {
+                  reviewStatus: "unreviewed",
+                  conflictWithIds: [],
+                })
+                const memory = await memDb.getMemory(replacement.id)
+                if (memory)
+                  await params.recordCanonicalOperation?.({
+                    op: "ADD",
+                    memory,
+                    candidate: {
+                      type: memory.type,
+                      text: memory.text,
+                      importance: memory.importance,
+                    },
+                  })
+              },
+              dbScope
+            ),
+          dbScope
         )
       ),
     markConflict: (targetId, conflictId, guard) =>
       write(() =>
-        withConsolidationTarget(targetId, guard, "update", async (target) => {
-          await memDb.updateMemory(targetId, {
-            reviewStatus: "conflict",
-            conflictWithIds: [...new Set([...(target.conflictWithIds ?? []), conflictId])],
-          })
-        })
+        withConsolidationTarget(
+          targetId,
+          guard,
+          "update",
+          async (target) => {
+            await memDb.updateMemory(targetId, {
+              reviewStatus: "conflict",
+              conflictWithIds: [...new Set([...(target.conflictWithIds ?? []), conflictId])],
+            })
+          },
+          dbScope
+        )
       ),
   }
 

@@ -42,6 +42,7 @@ jest.mock("./region-capture-fixture-check", () => ({
 import { loggers } from "@cognia/logging"
 
 import type { RegionPickerResultMeta } from "@/lib/tauri/region-picker"
+import { useAccountStore } from "@/stores/account/account-store"
 
 import {
   deliverRegionPickResult,
@@ -87,6 +88,7 @@ beforeEach(() => {
   info = jest.spyOn(loggers.chat, "info").mockImplementation(() => undefined)
   warn = jest.spyOn(loggers.chat, "warn").mockImplementation(() => undefined)
   activeSessionId = null
+  useAccountStore.setState({ unlockedAccountId: "acct-1", accountRevision: 1, locked: false })
   getResultMock.mockResolvedValue(meta())
   takeResultMock.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer)
   resolveMock.mockReturnValue(undefined)
@@ -275,6 +277,78 @@ describe("deliverRegionPickResult", () => {
     expect(warn).toHaveBeenCalledWith("region picker: the fixture card could not be read", {
       error: "TypeError",
     })
+  })
+
+  it("drops the delivery without staging image or control chip if the account changes after retrieval (#02)", async () => {
+    getResultMock.mockResolvedValue(meta({ element: element as never }))
+    takeResultMock.mockImplementationOnce(async () => {
+      useAccountStore.setState({ unlockedAccountId: "acct-2", accountRevision: 2, locked: false })
+      return new Uint8Array([1, 2, 3]).buffer
+    })
+    const acceptFiles = jest.fn(async (files: File[]) => files)
+    resolveMock.mockReturnValue({ acceptFiles })
+    sessionOfMock.mockReturnValue("chat-acct-2")
+
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "gone",
+    })
+    expect(acceptFiles).not.toHaveBeenCalled()
+    expect(addContextSelection).not.toHaveBeenCalled()
+    expect(stageIntent).not.toHaveBeenCalled()
+  })
+
+  it("aborts staging through beforeCommit if the account locks while attachments prepare (#02)", async () => {
+    getResultMock.mockResolvedValue(meta({ element: element as never }))
+    const acceptFiles = jest.fn(
+      async (
+        files: File[],
+        options?: { beforeCommit?: () => Promise<boolean>; onStale?: () => void }
+      ) => {
+        useAccountStore.setState({ locked: true })
+        if (options?.beforeCommit && !(await options.beforeCommit())) return []
+        return files
+      }
+    )
+    resolveMock.mockReturnValue({ acceptFiles })
+    sessionOfMock.mockReturnValue("chat-1")
+
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "gone",
+    })
+    expect(addContextSelection).not.toHaveBeenCalled()
+    expect(stageIntent).not.toHaveBeenCalled()
+  })
+
+  it("re-queues the one-shot image alongside its control reference when the composer switches mid-preparation (#15)", async () => {
+    getResultMock.mockResolvedValue(meta({ element: element as never }))
+    const acceptFiles = jest.fn(
+      async (
+        _files: File[],
+        options?: { beforeCommit?: () => Promise<boolean>; onStale?: () => void }
+      ) => {
+        options?.onStale?.()
+        return []
+      }
+    )
+    resolveMock.mockReturnValue({ acceptFiles })
+    sessionOfMock.mockReturnValue("chat-original")
+    activeSessionId = "chat-other"
+
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "queued",
+      sessionId: "chat-original",
+    })
+    expect(addContextSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "desktopElement", referenceId: "r1" }),
+      "chat-original"
+    )
+    expect(stageIntent).toHaveBeenCalledWith("chat-original", {
+      candidateId: "region-picker:r1",
+      prompt: null,
+      mode: "append",
+      images: [{ data: btoa(String.fromCharCode(1, 2, 3)), mimeType: "image/png" }],
+    })
+    expect(navigateToChat).not.toHaveBeenCalled()
   })
 })
 

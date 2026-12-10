@@ -454,3 +454,38 @@ it("skips vector receipts and store governance patches after a post-update reloc
   expect((await getMemory(target.id))?.text).toBe(candidate.text)
   expect(await getDb().memoryEvidence.count()).toBe(0)
 })
+
+it("refuses canonical consolidation writes when the originating database scope retires during async model decision", async () => {
+  const target = await createMemory({
+    ...namespace,
+    type: "semantic",
+    text: "Uses npm",
+    importance: 5,
+    provenance: "user",
+  })
+  jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+  let active = true
+  const scope = {
+    databaseName: "account-a",
+    databaseEpoch: 1,
+    isActive: () => active,
+    assertActive: () => {
+      if (!active) throw new Error("database scope changed from account-a to account-b")
+    },
+  }
+  jest.mocked(buildUtilityLlmClient).mockReturnValue({
+    complete: async () => {
+      active = false
+      return JSON.stringify({ op: "UPDATE", targetId: target.id, mergedText: "Uses pnpm" })
+    },
+  })
+  await expect(
+    storeMemoryCore({
+      ...namespace,
+      text: "Uses pnpm",
+      provenance: "external",
+      databaseScope: scope,
+    })
+  ).rejects.toThrow("database scope changed")
+  expect((await getMemory(target.id))?.text).toBe("Uses npm")
+})

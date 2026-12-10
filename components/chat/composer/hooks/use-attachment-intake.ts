@@ -73,6 +73,8 @@ export interface AcceptFilesOptions {
   isCurrent?: () => boolean
   /** Last authoritative identity check; no await follows it before add(). */
   beforeCommit?: () => Promise<boolean>
+  /** Called when intake aborted because the destination switched or unmounted mid-flight. */
+  onStale?: () => void
   /**
    * Citations carried by particular files: a picked remote document cites the
    * document it was fetched from. Keyed by the `File` handed in, so only a file
@@ -181,7 +183,11 @@ export function useAttachmentIntake({
       // is async (image downscale, video probe), and a file that finished
       // after the user switched used to be staged in the next conversation.
       const isCurrent = options.isCurrent ?? captureDestination()
-      if (!isCurrent()) return []
+      const abortStale = (): File[] => {
+        options.onStale?.()
+        return []
+      }
+      if (!isCurrent()) return abortStale()
       const list = [...files]
       const imageCount = list.filter((f) => (f.type ?? "").startsWith("image/")).length
       attachmentPrepareCountRef.current += 1
@@ -194,9 +200,9 @@ export function useAttachmentIntake({
           originalFiles,
           ...(acceptMotion ? { motion: { maxSourceBytes: COMPOSER_VIDEO_SOURCE_MAX_BYTES } } : {}),
         })
-        if (!isCurrent()) return []
+        if (!isCurrent()) return abortStale()
         if (options.beforeCommit && !(await options.beforeCommit())) return []
-        if (!isCurrent()) return []
+        if (!isCurrent()) return abortStale()
         if (prepared.unsupportedCount > 0) {
           toast.warning(tAttach("unsupported", { count: prepared.unsupportedCount }))
         }
@@ -325,9 +331,12 @@ export function useAttachmentIntake({
     if (!isDesktop) return
     const disposeDestination = registerComposerDestination({
       textarea: () => textareaRef.current,
-      acceptFiles: (files) => {
+      acceptFiles: (files, options) => {
         const isCurrent = captureDestination()
-        return acceptFilesRef.current(files, { isCurrent })
+        return acceptFilesRef.current(files, {
+          ...options,
+          isCurrent: () => isCurrent() && (options?.isCurrent ? options.isCurrent() : true),
+        })
       },
       captureSmartSnapshot: () => captureSmartSnapshotRef.current(),
     })
