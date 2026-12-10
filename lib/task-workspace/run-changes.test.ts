@@ -1,7 +1,13 @@
 import {
   CHANGE_DIFF_AVAILABILITIES,
   RUN_CHANGE_KINDS,
+  appliedFilesOfPatch,
+  buildUndoSelectionArgs,
+  defaultUndoSelectionPaths,
+  hasAppliedPatchChanges,
+  hasUnappliedPatchChanges,
   isSensitiveResourcePath,
+  patchFileAppliedCoverage,
   projectPatchSetChanges,
   type ChangeDiffAvailability,
 } from "./run-changes"
@@ -205,5 +211,64 @@ describe("projectPatchSetChanges", () => {
     expect(kindsCovered).toBe(true)
     expect(CHANGE_DIFF_AVAILABILITIES).toHaveLength(5)
     expect(RUN_CHANGE_KINDS).toHaveLength(4)
+  })
+
+  it("computes per-file and per-hunk applied coverage for sequential apply and revert (F02, A06)", () => {
+    const f1 = file({
+      path: "src/a.ts",
+      hunks: [hunk({ id: "h1" }), hunk({ id: "h2" })],
+    })
+    const f2 = file({ path: "src/b.ts", hunks: [hunk({ id: "h3" })] })
+    const partial = {
+      ...patchSet([f1, f2]),
+      state: "applied" as const,
+      appliedFiles: [
+        {
+          path: "src/a.ts",
+          beforeApplyHash: "b",
+          afterApplyHash: "a",
+          beforeKind: "file" as const,
+          afterKind: "file" as const,
+          beforeMode: null,
+          afterMode: null,
+          binary: false,
+        },
+      ],
+      appliedSelection: [{ path: "src/a.ts", hunkIds: ["h1"] }],
+      appliedSelectionKnown: true,
+    }
+    expect(patchFileAppliedCoverage(partial, f1).status).toBe("partial")
+    expect([...patchFileAppliedCoverage(partial, f1).appliedHunkIds]).toEqual(["h1"])
+    expect(patchFileAppliedCoverage(partial, f2).status).toBe("none")
+    expect(appliedFilesOfPatch(partial).map((f) => f.path)).toEqual(["src/a.ts"])
+    expect(hasUnappliedPatchChanges(partial)).toBe(true)
+    expect(hasAppliedPatchChanges(partial)).toBe(true)
+
+    const reverted = { ...patchSet([f1, f2]), state: "reverted" as const, appliedFiles: [] }
+    expect(hasUnappliedPatchChanges(reverted)).toBe(true)
+    expect(hasAppliedPatchChanges(reverted)).toBe(false)
+  })
+
+  it("defaults undo selection to agent files on mixed runs and excludes user uploads (A03)", () => {
+    const mixed = [
+      { path: "agent.ts", origin: "agent" as const },
+      { path: "editor.ts", origin: "unknown" as const },
+      { path: "upload.md", origin: "user" as const },
+    ]
+    expect(defaultUndoSelectionPaths(mixed)).toEqual(["agent.ts"])
+    expect(buildUndoSelectionArgs(mixed, ["agent.ts"])).toEqual([{ path: "agent.ts", hunkIds: [] }])
+    expect(buildUndoSelectionArgs(mixed, ["agent.ts", "editor.ts", "upload.md"])).toEqual([
+      { path: "agent.ts", hunkIds: [] },
+      { path: "editor.ts", hunkIds: [] },
+      { path: "upload.md", hunkIds: [] },
+    ])
+
+    const pureUnknown = [
+      { path: "a.ts", origin: "unknown" as const },
+      { path: "b.ts", origin: "unknown" as const },
+    ]
+    expect(defaultUndoSelectionPaths(pureUnknown)).toEqual(["a.ts", "b.ts"])
+    expect(buildUndoSelectionArgs(pureUnknown, ["a.ts", "b.ts"])).toBeUndefined()
+    expect(buildUndoSelectionArgs(pureUnknown, ["a.ts"])).toEqual([{ path: "a.ts", hunkIds: [] }])
   })
 })

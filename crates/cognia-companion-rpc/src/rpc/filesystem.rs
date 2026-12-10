@@ -2156,8 +2156,13 @@ pub(super) async fn dispatch(
         }
         "task_workspace_undo" => {
             let run_id: String = required(&args, "runId")?;
+            let selection: Option<Vec<cognia_task_workspace::PatchSelection>> =
+                optional(&args, "selection")?;
             tokio::task::spawn_blocking(move || {
-                cognia_task_workspace_host::host_surface::service()?.undo_patch_set(&run_id)
+                cognia_task_workspace_host::host_surface::service()?.undo_patch_set_with_selection(
+                    &run_id,
+                    &selection.unwrap_or_default(),
+                )
             })
             .await
             .map_err(|error| RpcError::internal(error.to_string()))?

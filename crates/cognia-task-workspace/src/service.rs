@@ -363,8 +363,19 @@ impl crate::BundleApplier for ServiceBundleApplier<'_> {
             .map_err(|error| bundle_operation_conflict(step, error))?
             .ok_or_else(|| bundle_operation_conflict(step, "task workspace is missing"))?;
         let revision = task.revision.saturating_add(1);
-        let outcome = ledger::undo(&target, &scratch, &mut store, &mut patch, revision, now)
-            .map_err(|error| bundle_operation_conflict(step, error))?;
+        let outcome = ledger::undo_with_options(
+            &target,
+            &scratch,
+            &mut store,
+            &mut patch,
+            &[],
+            ledger::UndoOptions {
+                revision,
+                now,
+                atomic_preflight: true,
+            },
+        )
+        .map_err(|error| bundle_operation_conflict(step, error))?;
         if outcome.state == crate::PatchState::Reverted {
             store
                 .mark_overlapping_runs(&target, None)
@@ -5257,7 +5268,7 @@ impl TaskWorkspaceService {
         let mut events = vec![event];
         self.store.lock().append_resource_events(&mut events)?;
         if let Some(receipt) = receipt {
-            if let Err(error) = self.record_tool_mutation_receipt(
+            match self.record_tool_mutation_receipt(
                 run_id,
                 &receipt.tool_call_id,
                 receipt.ordinal,
@@ -5265,9 +5276,19 @@ impl TaskWorkspaceService {
                 receipt.before_hash.as_deref(),
                 receipt.after_hash.as_deref(),
             ) {
-                // Receipt storage is an optional provenance channel. Keep the
-                // existing event observable even if this channel is unavailable.
-                eprintln!("provenance tool receipt capture failed: {error}");
+                Ok(()) => {
+                    // Per ADR-0255 §5, only a hashed write receipt (never a
+                    // path-only hint) proves Agent attribution on an Observed run.
+                    self.origin_hints
+                        .lock()
+                        .entry((run_id.to_string(), path.to_string()))
+                        .or_insert(ContributionOrigin::Agent);
+                }
+                Err(error) => {
+                    // Receipt storage is an optional provenance channel. Keep the
+                    // existing event observable even if this channel is unavailable.
+                    eprintln!("provenance tool receipt capture failed: {error}");
+                }
             }
         }
         Ok(events.remove(0))
@@ -5803,6 +5824,7 @@ impl TaskWorkspaceService {
             .unwrap_or(&self.execution_dir)
             .join("scratch");
         let mut files = Vec::new();
+        let mut missing_baseline_paths = Vec::new();
         for ((workspace_root, path, touched, current), baseline) in
             pending.into_iter().zip(baselines)
         {
@@ -5811,9 +5833,12 @@ impl TaskWorkspaceService {
                 NetBaseline::Present(entry) => Some(entry),
                 // A path whose pre-conversation baseline blob was never stored
                 // (e.g. irreversible apply under ledger capacity limits) or was
-                // evicted cannot be diffed truthfully; omit it rather than
-                // fabricating a `Created` entry or aborting the session listing.
-                NetBaseline::MissingBlob(_) => continue,
+                // evicted cannot be diffed truthfully; record its path so the
+                // UI can disclose that the net diff is incomplete (F03).
+                NetBaseline::MissingBlob(_) => {
+                    missing_baseline_paths.push(path);
+                    continue;
+                }
             };
             let Some(computed) = compute_net_change(before, current) else {
                 continue;
@@ -5847,6 +5872,7 @@ impl TaskWorkspaceService {
             applied_run_ids: collected.applied_run_ids,
             excluded_run_ids: collected.excluded_run_ids,
             unavailable_roots: unavailable_roots.into_iter().collect(),
+            missing_baseline_paths,
         })
     }
 
@@ -6081,6 +6107,14 @@ impl TaskWorkspaceService {
     }
 
     pub fn undo_patch_set(&self, run_id: &str) -> Result<crate::ApplyOutcome, String> {
+        self.undo_patch_set_with_selection(run_id, &[])
+    }
+
+    pub fn undo_patch_set_with_selection(
+        &self,
+        run_id: &str,
+        selection: &[crate::PatchSelection],
+    ) -> Result<crate::ApplyOutcome, String> {
         let now = now_ms();
         // An Apply or Undo writing into a directory marks the runs active
         // there overlapped. Hold the admission lock across the write and the
@@ -6099,21 +6133,30 @@ impl TaskWorkspaceService {
             .parent()
             .unwrap_or(&self.execution_dir)
             .join("scratch");
-        let outcome = ledger::undo(
+        let applied_before = patch.applied_files.clone();
+        let outcome = ledger::undo_with_options(
             Path::new(&task.workspace_root),
             &scratch,
             &mut store,
             &mut patch,
-            next_revision,
-            now,
+            selection,
+            ledger::UndoOptions {
+                revision: next_revision,
+                now,
+                atomic_preflight: false,
+            },
         )?;
-        if outcome.state == crate::PatchState::Reverted {
+        let wrote_disk =
+            outcome.state != crate::PatchState::Conflict || patch.applied_files != applied_before;
+        if wrote_disk {
             store.mark_overlapping_runs(Path::new(&task.workspace_root), None)?;
             task.revision = next_revision;
-            task.state = TaskWorkspaceState::Ready;
-        } else if outcome.state == crate::PatchState::Conflict {
-            task.state = TaskWorkspaceState::Conflict;
         }
+        task.state = match outcome.state {
+            crate::PatchState::Applied => TaskWorkspaceState::Applied,
+            crate::PatchState::Conflict => TaskWorkspaceState::Conflict,
+            crate::PatchState::Reverted | crate::PatchState::Ready => TaskWorkspaceState::Ready,
+        };
         task.expires_at = now + self.retention.as_millis() as i64;
         store.put_patch_set(&patch)?;
         store.put_task(&task)?;
@@ -6136,9 +6179,6 @@ impl TaskWorkspaceService {
         resolution: crate::ConflictResolution,
         allow_irreversible: bool,
     ) -> Result<crate::ApplyOutcome, String> {
-        if resolution == crate::ConflictResolution::RetryMerge {
-            return self.apply_patch_set_with_options(run_id, selection, allow_irreversible);
-        }
         let now = now_ms();
         // An Apply or Undo writing into a directory marks the runs active
         // there overlapped. Hold the admission lock across the write and the
@@ -6157,48 +6197,104 @@ impl TaskWorkspaceService {
             .parent()
             .unwrap_or(&self.execution_dir)
             .join("scratch");
+        let is_undo_conflict = patch.conflict_operation == Some(crate::ConflictOperation::Undo);
+        let applied_before = patch.applied_files.clone();
         let outcome = match resolution {
-            crate::ConflictResolution::ApplyTask => ledger::force_apply(
-                Path::new(&task.workspace_root),
-                &scratch,
-                &mut store,
-                &mut patch,
-                selection,
-                ledger::ApplyOptions {
-                    revision: next_revision,
-                    now,
-                    allow_irreversible,
-                },
-            )?,
+            crate::ConflictResolution::RetryMerge => {
+                if is_undo_conflict {
+                    ledger::undo_with_options(
+                        Path::new(&task.workspace_root),
+                        &scratch,
+                        &mut store,
+                        &mut patch,
+                        selection,
+                        ledger::UndoOptions {
+                            revision: next_revision,
+                            now,
+                            atomic_preflight: false,
+                        },
+                    )?
+                } else {
+                    ledger::apply(
+                        Path::new(&task.workspace_root),
+                        &scratch,
+                        &mut store,
+                        &mut patch,
+                        selection,
+                        ledger::ApplyOptions {
+                            revision: next_revision,
+                            now,
+                            allow_irreversible,
+                        },
+                    )?
+                }
+            }
+            crate::ConflictResolution::ApplyTask => {
+                if is_undo_conflict {
+                    ledger::force_undo(
+                        Path::new(&task.workspace_root),
+                        &scratch,
+                        &mut store,
+                        &mut patch,
+                        selection,
+                        next_revision,
+                        now,
+                    )?
+                } else {
+                    ledger::force_apply(
+                        Path::new(&task.workspace_root),
+                        &scratch,
+                        &mut store,
+                        &mut patch,
+                        selection,
+                        ledger::ApplyOptions {
+                            revision: next_revision,
+                            now,
+                            allow_irreversible,
+                        },
+                    )?
+                }
+            }
             crate::ConflictResolution::KeepCurrent => {
                 let outcome = ledger::keep_current(&mut patch, next_revision)?;
-                if let Err(error) = crate::provenance::capture::discard(
-                    &mut store,
-                    &patch,
-                    Path::new(&task.workspace_root),
-                    next_revision,
-                    now,
-                ) {
-                    crate::provenance::capture::warn_gap(
+                if patch.applied_files.is_empty() {
+                    if let Err(error) = crate::provenance::capture::discard(
                         &mut store,
-                        &format!("discard:{}:{}:{next_revision}", patch.run_id, patch.created_at),
-                        &error,
-                    );
+                        &patch,
+                        Path::new(&task.workspace_root),
+                        next_revision,
+                        now,
+                    ) {
+                        crate::provenance::capture::warn_gap(
+                            &mut store,
+                            &format!(
+                                "discard:{}:{}:{next_revision}",
+                                patch.run_id, patch.created_at
+                            ),
+                            &error,
+                        );
+                    }
                 }
                 outcome
             }
-            crate::ConflictResolution::RetryMerge => unreachable!(),
         };
-        if resolution == crate::ConflictResolution::ApplyTask
-            && outcome.state == crate::PatchState::Applied
-        {
+        let wrote_disk = match resolution {
+            crate::ConflictResolution::KeepCurrent => false,
+            crate::ConflictResolution::ApplyTask => true,
+            crate::ConflictResolution::RetryMerge => {
+                outcome.state != crate::PatchState::Conflict || patch.applied_files != applied_before
+            }
+        };
+        if wrote_disk {
             store.mark_overlapping_runs(Path::new(&task.workspace_root), None)?;
         }
-        task.revision = next_revision;
-        task.state = if outcome.state == crate::PatchState::Applied {
-            TaskWorkspaceState::Applied
-        } else {
-            TaskWorkspaceState::Ready
+        if wrote_disk || resolution == crate::ConflictResolution::KeepCurrent {
+            task.revision = next_revision;
+        }
+        task.state = match outcome.state {
+            crate::PatchState::Applied => TaskWorkspaceState::Applied,
+            crate::PatchState::Conflict => TaskWorkspaceState::Conflict,
+            crate::PatchState::Reverted | crate::PatchState::Ready => TaskWorkspaceState::Ready,
         };
         task.expires_at = now + self.retention.as_millis() as i64;
         store.put_patch_set(&patch)?;
@@ -9277,6 +9373,10 @@ fn resolve_session_net_root(
     None
 }
 
+fn mode_differs(before: Option<u32>, current: Option<u32>) -> bool {
+    before.zip(current).is_some_and(|(a, b)| a != b)
+}
+
 fn net_entry_matches_baseline(
     touched: &NetTouchedPath,
     current: Option<&ledger::EntryPayload>,
@@ -9287,6 +9387,9 @@ fn net_entry_matches_baseline(
         (Some(before_hash), Some(current)) => {
             let before_kind = touched.before_kind.unwrap_or(ResourceKind::File);
             if before_kind != current.kind {
+                return false;
+            }
+            if mode_differs(touched.before_mode, current.mode) {
                 return false;
             }
             let current_hash = hex::encode(Sha256::digest(&current.bytes));
@@ -9368,7 +9471,9 @@ fn compute_net_change(
     let kind = match (&before, &current) {
         (None, None) => return None,
         (Some(before), Some(current))
-            if before.kind == current.kind && before.bytes == current.bytes =>
+            if before.kind == current.kind
+                && before.bytes == current.bytes
+                && !mode_differs(before.mode, current.mode) =>
         {
             return None
         }
@@ -20560,6 +20665,10 @@ gamma
         let paths: Vec<&str> = net.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["corrupt.txt", "kept.txt"]);
         assert_eq!(net.files[1].kind, crate::SessionNetFileKind::Modified);
+        assert_eq!(
+            net.missing_baseline_paths,
+            vec!["evicted.txt".to_string(), "unlinked.txt".to_string()]
+        );
 
         let kept_diff = service
             .read_session_net_diff("sess-blob-loss", &canonical_str, "kept.txt", false)
@@ -20601,5 +20710,488 @@ gamma
             .unwrap();
         let db_err = service.session_net_changes("sess-blob-loss").unwrap_err();
         assert!(db_err.contains("query blob"), "{db_err}");
+    }
+
+    #[test]
+    fn wave1_a01_a08_undo_conflict_reverts_clean_files_and_retries_undo_preserving_inverse() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        fs::write(workspace.path().join("clean.txt"), "base-clean\n").unwrap();
+        fs::write(workspace.path().join("busy.txt"), "baseline\n").unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let run = service
+            .begin_run(input(&workspace, "task-a01", "run-a01"))
+            .unwrap();
+        fs::write(
+            Path::new(&run.execution_root).join("clean.txt"),
+            "agent-clean\n",
+        )
+        .unwrap();
+        fs::write(Path::new(&run.execution_root).join("busy.txt"), "agent\n").unwrap();
+        service.settle_run("run-a01").unwrap();
+        assert_eq!(
+            service.apply_patch_set("run-a01", &[]).unwrap().state,
+            crate::PatchState::Applied
+        );
+
+        // User edits busy.txt to create an undo conflict while clean.txt stays clean.
+        fs::write(workspace.path().join("busy.txt"), "editor\n").unwrap();
+
+        let undo_outcome = service.undo_patch_set("run-a01").unwrap();
+        assert_eq!(undo_outcome.state, crate::PatchState::Conflict);
+        assert_eq!(undo_outcome.conflicts.len(), 1);
+        assert_eq!(undo_outcome.conflicts[0].path, "busy.txt");
+        // Per-file undo (ADR-0267 §3): clean.txt already reverted; busy.txt stayed untouched.
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("clean.txt")).unwrap(),
+            "base-clean\n"
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("busy.txt")).unwrap(),
+            "editor\n"
+        );
+        let patch = service.get_patch_set("run-a01").unwrap().unwrap();
+        assert_eq!(patch.conflict_operation, Some(crate::ConflictOperation::Undo));
+        assert_eq!(patch.conflict_selection.len(), 1);
+        assert_eq!(patch.conflict_selection[0].path, "busy.txt");
+        assert_eq!(patch.applied_files.len(), 1);
+        assert_eq!(patch.applied_files[0].path, "busy.txt");
+
+        // A01: user manually restores busy.txt to baseline and clicks RetryMerge -> must NOT
+        // forward-apply back to "agent\n", must finish Undo as Reverted.
+        fs::write(workspace.path().join("busy.txt"), "baseline\n").unwrap();
+        let retried = service
+            .resolve_conflict("run-a01", &[], crate::ConflictResolution::RetryMerge)
+            .unwrap();
+        assert_eq!(retried.state, crate::PatchState::Reverted);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("busy.txt")).unwrap(),
+            "baseline\n"
+        );
+
+        // A06 + A08: Reapply from Reverted, induce Undo conflict, manually restore busy.txt
+        // to the agent version, and RetryMerge -> must revert to baseline (original inverse
+        // must never be overwritten by a no-op).
+        assert_eq!(
+            service.apply_patch_set("run-a01", &[]).unwrap().state,
+            crate::PatchState::Applied
+        );
+        fs::write(workspace.path().join("busy.txt"), "editor-2\n").unwrap();
+        assert_eq!(
+            service.undo_patch_set("run-a01").unwrap().state,
+            crate::PatchState::Conflict
+        );
+        fs::write(workspace.path().join("busy.txt"), "agent\n").unwrap();
+        let retried_a08 = service
+            .resolve_conflict("run-a01", &[], crate::ConflictResolution::RetryMerge)
+            .unwrap();
+        assert_eq!(retried_a08.state, crate::PatchState::Reverted);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("busy.txt")).unwrap(),
+            "baseline\n"
+        );
+
+        // Also verify KeepCurrent and ApplyTask (force-undo) on Undo conflicts.
+        assert_eq!(
+            service.apply_patch_set("run-a01", &[]).unwrap().state,
+            crate::PatchState::Applied
+        );
+        fs::write(workspace.path().join("busy.txt"), "keep-me\n").unwrap();
+        assert_eq!(
+            service.undo_patch_set("run-a01").unwrap().state,
+            crate::PatchState::Conflict
+        );
+        let kept = service
+            .resolve_conflict("run-a01", &[], crate::ConflictResolution::KeepCurrent)
+            .unwrap();
+        assert_eq!(kept.state, crate::PatchState::Applied);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("busy.txt")).unwrap(),
+            "keep-me\n"
+        );
+        // Undo again -> Conflict -> ApplyTask force-reverts to baseline.
+        assert_eq!(
+            service.undo_patch_set("run-a01").unwrap().state,
+            crate::PatchState::Conflict
+        );
+        let forced = service
+            .resolve_conflict("run-a01", &[], crate::ConflictResolution::ApplyTask)
+            .unwrap();
+        assert_eq!(forced.state, crate::PatchState::Reverted);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("busy.txt")).unwrap(),
+            "baseline\n"
+        );
+    }
+
+    #[test]
+    fn wave1_a02_partial_apply_conflict_retry_keeps_original_selection_scope() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        fs::write(workspace.path().join("a.txt"), "base-a\n").unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let run = service
+            .begin_run(input(&workspace, "task-a02", "run-a02"))
+            .unwrap();
+        fs::write(Path::new(&run.execution_root).join("a.txt"), "agent-a\n").unwrap();
+        fs::write(Path::new(&run.execution_root).join("b.txt"), "agent-b\n").unwrap();
+        service.settle_run("run-a02").unwrap();
+
+        // Conflicting user edit on a.txt.
+        fs::write(workspace.path().join("a.txt"), "user-a\n").unwrap();
+
+        let only_a = vec![crate::PatchSelection {
+            path: "a.txt".into(),
+            hunk_ids: Vec::new(),
+        }];
+        let first = service.apply_patch_set("run-a02", &only_a).unwrap();
+        assert_eq!(first.state, crate::PatchState::Conflict);
+        assert!(!workspace.path().join("b.txt").exists());
+
+        // User restores a.txt and UI retries with empty selection `[]`.
+        fs::write(workspace.path().join("a.txt"), "base-a\n").unwrap();
+        let retried = service
+            .resolve_conflict("run-a02", &[], crate::ConflictResolution::RetryMerge)
+            .unwrap();
+        assert_eq!(retried.state, crate::PatchState::Applied);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("a.txt")).unwrap(),
+            "agent-a\n"
+        );
+        // Critical A02 assertion: unselected b.txt must NOT be created.
+        assert!(
+            !workspace.path().join("b.txt").exists(),
+            "unselected b.txt was created on retry"
+        );
+    }
+
+    #[test]
+    fn wave1_a03_observed_undo_protects_unknown_and_user_files() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // Mixed-origin observed run: agent.txt carries a verified hashed write
+        // receipt (Agent), editor.txt is created by a human editor (Unknown).
+        let r1 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-a03",
+                "task-a03-mixed",
+                "run-a03-mixed",
+                true,
+            ))
+            .unwrap();
+        let agent_bytes = b"from agent\n";
+        fs::write(workspace.path().join("agent.txt"), agent_bytes).unwrap();
+        let agent_receipt = crate::provenance::ToolMutationReceipt {
+            run_id: r1.run_id.clone(),
+            tool_call_id: "tc-1".into(),
+            ordinal: 1,
+            path: "agent.txt".into(),
+            before_hash: None,
+            after_hash: Some(crate::provenance::content_hash(agent_bytes)),
+        };
+        service
+            .record_tool_event_with_receipt(
+                &r1.run_id,
+                "agent.txt",
+                None,
+                ResourceEventKind::Created,
+                Some("tc-1"),
+                Some(&agent_receipt),
+            )
+            .unwrap();
+        fs::write(workspace.path().join("editor.txt"), "human draft\n").unwrap();
+        service.settle_run(&r1.run_id).unwrap();
+
+        let outcome = service.undo_patch_set(&r1.run_id).unwrap();
+        // agent.txt is reverted, editor.txt is preserved untouched on disk.
+        assert!(!workspace.path().join("agent.txt").exists());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("editor.txt")).unwrap(),
+            "human draft\n"
+        );
+        assert_eq!(outcome.state, crate::PatchState::Applied);
+
+        // Pure-unknown observed run with explicit selection: user checks only agent2.txt.
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-a03",
+                "task-a03-sel",
+                "run-a03-sel",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("agent2.txt"), "from shell\n").unwrap();
+        fs::write(workspace.path().join("editor2.txt"), "human draft 2\n").unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        let sel_outcome = service
+            .undo_patch_set_with_selection(
+                &r2.run_id,
+                &[crate::PatchSelection {
+                    path: "agent2.txt".into(),
+                    hunk_ids: Vec::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(sel_outcome.state, crate::PatchState::Applied);
+        assert!(!workspace.path().join("agent2.txt").exists());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("editor2.txt")).unwrap(),
+            "human draft 2\n"
+        );
+    }
+
+    #[test]
+    fn wave1_a07_a09_merge_rejects_midline_byte_corruption_preserves_mode_and_handles_multi_conflicts()
+    {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        // A07 case 1: no-trailing-newline single line where user appends "0" on the same line.
+        fs::write(workspace.path().join("flag.ini"), "enabled=1").unwrap();
+        // A09: file with two separate conflict regions.
+        fs::write(
+            workspace.path().join("multi.txt"),
+            "h1\nbase-1\nc1\nc2\nc3\nc4\nh2\nbase-2\nend\n",
+        )
+        .unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        let r1 = service
+            .begin_run(input(&workspace, "task-a07", "run-a07"))
+            .unwrap();
+        fs::write(Path::new(&r1.execution_root).join("flag.ini"), "enabled=0").unwrap();
+        service.settle_run("run-a07").unwrap();
+        assert_eq!(
+            service.apply_patch_set("run-a07", &[]).unwrap().state,
+            crate::PatchState::Applied
+        );
+        // Simulate observed/post-apply user edit: enabled=0 -> enabled=01 (starts_with("enabled=0")!)
+        fs::write(workspace.path().join("flag.ini"), "enabled=01").unwrap();
+        let undo_a07 = service.undo_patch_set("run-a07").unwrap();
+        assert_eq!(undo_a07.state, crate::PatchState::Conflict);
+        // Must NEVER corrupt into "enabled=11".
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("flag.ini")).unwrap(),
+            "enabled=01"
+        );
+
+        // A09: two separate conflict regions -> git merge-file exits 2 -> must return Conflict, not Err.
+        let r2 = service
+            .begin_run(input(&workspace, "task-a09", "run-a09"))
+            .unwrap();
+        fs::write(
+            Path::new(&r2.execution_root).join("multi.txt"),
+            "h1\nagent-1\nc1\nc2\nc3\nc4\nh2\nagent-2\nend\n",
+        )
+        .unwrap();
+        fs::write(
+            workspace.path().join("multi.txt"),
+            "h1\nuser-1\nc1\nc2\nc3\nc4\nh2\nuser-2\nend\n",
+        )
+        .unwrap();
+        service.settle_run("run-a09").unwrap();
+        let multi = service.apply_patch_set("run-a09", &[]).unwrap();
+        assert_eq!(multi.state, crate::PatchState::Conflict);
+        assert_eq!(multi.conflicts.len(), 1);
+        assert_eq!(multi.conflicts[0].path, "multi.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wave1_a07_a16_mode_merge_preserves_chmod_and_session_net_includes_chmod_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let script = workspace.path().join("run.sh");
+        fs::write(&script, "#!/bin/sh\necho old\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // A07 mode preservation: agent edits text keeping 0644, user later chmods to 0755,
+        // then Undo reverts text and must keep 0755.
+        let r1 = service
+            .begin_run(input(&workspace, "task-mode", "run-mode"))
+            .unwrap();
+        fs::write(
+            Path::new(&r1.execution_root).join("run.sh"),
+            "#!/bin/sh\necho new\n",
+        )
+        .unwrap();
+        service.settle_run("run-mode").unwrap();
+        assert_eq!(
+            service.apply_patch_set("run-mode", &[]).unwrap().state,
+            crate::PatchState::Applied
+        );
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            service.undo_patch_set("run-mode").unwrap().state,
+            crate::PatchState::Reverted
+        );
+        assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/sh\necho old\n");
+        let mode = fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "user chmod 0755 must survive undo");
+
+        // A16 chmod-only file in cumulative session net diff.
+        let chmod_file = workspace.path().join("tool.sh");
+        fs::write(&chmod_file, "#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(&chmod_file, fs::Permissions::from_mode(0o644)).unwrap();
+        let r2 = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-chmod",
+                "task-chmod",
+                "run-chmod",
+                true,
+            ))
+            .unwrap();
+        fs::set_permissions(&chmod_file, fs::Permissions::from_mode(0o755)).unwrap();
+        service.settle_run(&r2.run_id).unwrap();
+
+        let net = service.session_net_changes("sess-chmod").unwrap();
+        assert_eq!(net.files.len(), 1, "chmod-only file must appear in session net");
+        assert_eq!(net.files[0].path, "tool.sh");
+        let canonical_str = workspace
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let diff = service
+            .read_session_net_diff("sess-chmod", &canonical_str, "tool.sh", false)
+            .unwrap();
+        assert!(diff.contains("old mode 100644"), "{diff}");
+        assert!(diff.contains("new mode 100755"), "{diff}");
+    }
+
+    #[test]
+    fn wave1_f02_a06_sequential_file_and_hunk_apply_revert_and_reapply() {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let initial = (1..=16)
+            .map(|n| format!("line-{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(workspace.path().join("doc.txt"), &initial).unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        let run = service
+            .begin_run(input(&workspace, "task-f02", "run-f02"))
+            .unwrap();
+        let edited = initial
+            .replacen("line-02", "line-02-agent", 1)
+            .replacen("line-15", "line-15-agent", 1);
+        fs::write(Path::new(&run.execution_root).join("doc.txt"), &edited).unwrap();
+        fs::write(Path::new(&run.execution_root).join("extra.txt"), "extra\n").unwrap();
+        service.settle_run("run-f02").unwrap();
+
+        let patch = service.get_patch_set("run-f02").unwrap().unwrap();
+        let doc = patch.files.iter().find(|f| f.path == "doc.txt").unwrap();
+        assert_eq!(doc.hunks.len(), 2);
+        let h1 = doc.hunks[0].id.clone();
+        let h2 = doc.hunks[1].id.clone();
+
+        // F02 step 1: apply only hunk 1 of doc.txt.
+        let s1 = service
+            .apply_patch_set(
+                "run-f02",
+                &[crate::PatchSelection {
+                    path: "doc.txt".into(),
+                    hunk_ids: vec![h1.clone()],
+                }],
+            )
+            .unwrap();
+        assert_eq!(s1.state, crate::PatchState::Applied);
+        let after_h1 = fs::read_to_string(workspace.path().join("doc.txt")).unwrap();
+        assert!(after_h1.contains("line-02-agent"));
+        assert!(!after_h1.contains("line-15-agent"));
+        assert!(!workspace.path().join("extra.txt").exists());
+
+        // F02 step 2: apply hunk 2 of doc.txt sequentially.
+        let s2 = service
+            .apply_patch_set(
+                "run-f02",
+                &[crate::PatchSelection {
+                    path: "doc.txt".into(),
+                    hunk_ids: vec![h2.clone()],
+                }],
+            )
+            .unwrap();
+        assert_eq!(s2.state, crate::PatchState::Applied);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("doc.txt")).unwrap(),
+            edited
+        );
+
+        // F02 step 3: apply extra.txt sequentially.
+        let s3 = service
+            .apply_patch_set(
+                "run-f02",
+                &[crate::PatchSelection {
+                    path: "extra.txt".into(),
+                    hunk_ids: Vec::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(s3.state, crate::PatchState::Applied);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("extra.txt")).unwrap(),
+            "extra\n"
+        );
+
+        // A06 step 1: revert ONLY hunk 1 of doc.txt while keeping hunk 2 and extra.txt.
+        let u1 = service
+            .undo_patch_set_with_selection(
+                "run-f02",
+                &[crate::PatchSelection {
+                    path: "doc.txt".into(),
+                    hunk_ids: vec![h1.clone()],
+                }],
+            )
+            .unwrap();
+        assert_eq!(u1.state, crate::PatchState::Applied);
+        let after_u1 = fs::read_to_string(workspace.path().join("doc.txt")).unwrap();
+        assert!(!after_u1.contains("line-02-agent"));
+        assert!(after_u1.contains("line-15-agent"));
+        assert!(workspace.path().join("extra.txt").exists());
+
+        // A06 step 2: revert extra.txt individually.
+        let u2 = service
+            .undo_patch_set_with_selection(
+                "run-f02",
+                &[crate::PatchSelection {
+                    path: "extra.txt".into(),
+                    hunk_ids: Vec::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(u2.state, crate::PatchState::Applied);
+        assert!(!workspace.path().join("extra.txt").exists());
+
+        // A06 step 3: undo remaining applied change (hunk 2 of doc.txt) -> Reverted.
+        let u3 = service.undo_patch_set("run-f02").unwrap();
+        assert_eq!(u3.state, crate::PatchState::Reverted);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("doc.txt")).unwrap(),
+            initial
+        );
+
+        // A06 step 4: reapply whole patch from Reverted.
+        let reapplied = service.apply_patch_set("run-f02", &[]).unwrap();
+        assert_eq!(reapplied.state, crate::PatchState::Applied);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("doc.txt")).unwrap(),
+            edited
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("extra.txt")).unwrap(),
+            "extra\n"
+        );
     }
 }

@@ -147,7 +147,7 @@ pub use transfer::{
 pub use types::{
     AcquireWorkspaceBundle, AppliedFile, ApplyOutcome, BeginTaskRun, BeginWorkspaceBundleTurn,
     BundleHandoffOutcome, BundleHandoffRequest, BundleHandoffRootSelection,
-    BundleHandoffUndoOutcome, ChangeKind, ConflictResolution, ContributionOrigin,
+    BundleHandoffUndoOutcome, ChangeKind, ConflictOperation, ConflictResolution, ContributionOrigin,
     EnsureSessionScratchWorkspace, FlatBundleLayout, IrreversibleReason, IsolationKind,
     PatchConflict, PatchFile,
     PatchHunk, PatchSelection, PatchSet, PatchState, PruneOutcome, ResourceCaptureClass,

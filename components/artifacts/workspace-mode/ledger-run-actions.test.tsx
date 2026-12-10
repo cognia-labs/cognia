@@ -115,26 +115,47 @@ describe("ledgerRunOperations, undoUnavailableKey, and applyLedgerSelection", ()
   })
 
   it("maps patch state to available whole-run operations", () => {
-    expect(ledgerRunOperations(null)).toEqual({ undo: false, apply: false, resolve: false })
+    expect(ledgerRunOperations(null)).toEqual({
+      undo: false,
+      apply: false,
+      reapply: false,
+      applyRemaining: false,
+      resolve: false,
+      conflictOperation: "apply",
+    })
     expect(ledgerRunOperations(makePatch({ state: "applied" }))).toEqual({
       undo: true,
       apply: false,
+      reapply: false,
+      applyRemaining: false,
       resolve: false,
+      conflictOperation: "apply",
     })
     expect(ledgerRunOperations(makePatch({ state: "ready" }))).toEqual({
       undo: false,
       apply: true,
+      reapply: false,
+      applyRemaining: false,
       resolve: false,
+      conflictOperation: "apply",
     })
-    expect(ledgerRunOperations(makePatch({ state: "conflict" }))).toEqual({
+    expect(
+      ledgerRunOperations(makePatch({ state: "conflict", conflictOperation: "undo" }))
+    ).toEqual({
       undo: false,
       apply: false,
+      reapply: false,
+      applyRemaining: false,
       resolve: true,
+      conflictOperation: "undo",
     })
     expect(ledgerRunOperations(makePatch({ state: "reverted" }))).toEqual({
       undo: false,
-      apply: false,
+      apply: true,
+      reapply: true,
+      applyRemaining: false,
       resolve: false,
+      conflictOperation: "apply",
     })
   })
 
@@ -356,14 +377,87 @@ describe("LedgerRunActions", () => {
     expect(undoMock).not.toHaveBeenCalled()
     expect(onChanged).not.toHaveBeenCalled()
 
-    // Confirm second time -> calls undoTaskWorkspace with run origin.
+    // Confirm second time -> defaults to attributed agent file only (A03), excluding user/unknown.
     await user.click(screen.getByRole("button", { name: "undoRun" }))
     const secondDialog = await screen.findByRole("alertdialog")
+    expect(within(secondDialog).getByTestId("ledger-undo-file-src/agent.ts")).toHaveAttribute(
+      "data-state",
+      "checked"
+    )
+    expect(within(secondDialog).getByTestId("ledger-undo-file-notes/user.md")).toHaveAttribute(
+      "data-state",
+      "unchecked"
+    )
+    expect(within(secondDialog).getByTestId("ledger-undo-file-mystery.txt")).toHaveAttribute(
+      "data-state",
+      "unchecked"
+    )
     await user.click(within(secondDialog).getByRole("button", { name: "undoConfirmAction" }))
 
-    await waitFor(() => expect(undoMock).toHaveBeenCalledWith("run-1", runRef.origin))
-    expect(toastSuccessMock).toHaveBeenCalledWith('undone:{"count":3}')
+    await waitFor(() =>
+      expect(undoMock).toHaveBeenCalledWith("run-1", runRef.origin, [
+        { path: "src/agent.ts", hunkIds: [] },
+      ])
+    )
+    expect(toastSuccessMock).toHaveBeenCalledWith('undone:{"count":1}')
     expect(onChanged).toHaveBeenCalledTimes(1)
+
+    // User can explicitly opt into an unattributed file via its checkbox.
+    undoMock.mockClear()
+    await user.click(screen.getByRole("button", { name: "undoRun" }))
+    const thirdDialog = await screen.findByRole("alertdialog")
+    await user.click(within(thirdDialog).getByTestId("ledger-undo-file-mystery.txt"))
+    await user.click(within(thirdDialog).getByRole("button", { name: "undoConfirmAction" }))
+    await waitFor(() =>
+      expect(undoMock).toHaveBeenCalledWith("run-1", runRef.origin, [
+        { path: "src/agent.ts", hunkIds: [] },
+        { path: "mystery.txt", hunkIds: [] },
+      ])
+    )
+  })
+
+  it("preserves conflict selection (A02) and shows forceRevert for undo conflicts (A01)", async () => {
+    const user = userEvent.setup()
+    const onChanged = jest.fn()
+    const conflictSelection = [{ path: "src/a.ts", hunkIds: [] }]
+    render(
+      <LedgerRunActions
+        run={runRef}
+        patch={makePatch({
+          state: "conflict",
+          conflictOperation: "undo",
+          conflictSelection,
+        })}
+        onChanged={onChanged}
+      />
+    )
+
+    const forceRevertBtn = screen.getByRole("button", { name: "forceRevert" })
+    await user.click(forceRevertBtn)
+    await waitFor(() =>
+      expect(resolveMock).toHaveBeenCalledWith(
+        "run-1",
+        "applyTask",
+        conflictSelection,
+        false,
+        runRef.origin
+      )
+    )
+  })
+
+  it("offers reapplyAll on a reverted patch (A06)", async () => {
+    const user = userEvent.setup()
+    const onChanged = jest.fn()
+    render(
+      <LedgerRunActions
+        run={runRef}
+        patch={makePatch({ state: "reverted", appliedFiles: [] })}
+        onChanged={onChanged}
+      />
+    )
+
+    await user.click(screen.getByRole("button", { name: "reapplyAll" }))
+    await waitFor(() => expect(applyMock).toHaveBeenCalledWith("run-1", [], false, runRef.origin))
   })
 
   it("disables Undo and shows the reason when an applied run is not reversible", async () => {

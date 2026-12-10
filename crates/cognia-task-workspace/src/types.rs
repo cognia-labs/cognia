@@ -359,6 +359,14 @@ pub struct AppliedFile {
     pub binary: bool,
 }
 
+/// Which direction put a `PatchSet` into `PatchState::Conflict`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictOperation {
+    Apply,
+    Undo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -378,6 +386,12 @@ pub struct PatchSet {
     pub applied_selection: Vec<PatchSelection>,
     #[serde(default)]
     pub applied_selection_known: bool,
+    /// Direction of the operation that put `state` into `Conflict`, if any.
+    #[serde(default)]
+    pub conflict_operation: Option<ConflictOperation>,
+    /// Exact file/hunk selection that conflicted (empty means the whole run).
+    #[serde(default)]
+    pub conflict_selection: Vec<PatchSelection>,
     #[serde(default = "default_true")]
     pub reversible: bool,
     /// Why `reversible` is false. `None` beside `reversible == false` is a
@@ -526,6 +540,10 @@ pub struct SessionNetChanges {
     pub applied_run_ids: Vec<String>,
     pub excluded_run_ids: Vec<String>,
     pub unavailable_roots: Vec<String>,
+    /// Paths touched by applied runs whose pre-conversation baseline blob was
+    /// missing or evicted, so they could not be diffed truthfully.
+    #[serde(default)]
+    pub missing_baseline_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

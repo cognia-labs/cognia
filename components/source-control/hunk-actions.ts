@@ -20,6 +20,8 @@ export interface HunkAction {
   label: string
   icon: "stage" | "unstage" | "discard" | "send" | "apply" | "revert"
   onClick: (hunk: GitHunk) => void
+  /** Optional per-hunk visibility filter (e.g. Apply vs Revert per hunk state). */
+  when?: (hunk: GitHunk) => boolean
 }
 
 /** One glyph per hunk action, wherever the action is offered. */

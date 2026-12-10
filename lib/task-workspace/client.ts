@@ -571,7 +571,8 @@ export function getWorkspaceBundleTurn(
 export async function settleTaskWorkspaceTurn(
   sessionId: string,
   chatRunId: number,
-  finalState: "ready" | "failed" | "cancelled" = "ready"
+  finalState: "ready" | "failed" | "cancelled" = "ready",
+  executorStopUnproven?: boolean
 ): Promise<ResourceChange[] | null> {
   void chatRunId
   const state = useTaskWorkspaceStore.getState()
@@ -587,7 +588,7 @@ export async function settleTaskWorkspaceTurn(
     let outcome: WorkspaceBundleTurnOutcome
     try {
       outcome = await withSettleRetry(() =>
-        settleWorkspaceBundleTurn(bundleTurnId, finalState, active.origin)
+        settleWorkspaceBundleTurn(bundleTurnId, finalState, active.origin, executorStopUnproven)
       )
     } catch (error) {
       // A settle that will not land used to end here, silently: `.catch(() =>
@@ -767,8 +768,13 @@ export function getTaskWorkspace(
     : transport.call("task_workspace_get", { taskId })
 }
 
-export function listTaskWorkspaces(sessionId?: string): Promise<TaskWorkspace[]> {
-  return transport.call("task_workspace_list", { sessionId })
+export function listTaskWorkspaces(
+  sessionId?: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<TaskWorkspace[]> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_list", { sessionId })
+    : transport.call("task_workspace_list", { sessionId })
 }
 
 export function getManagedWorkspace(workspaceId: string): Promise<ManagedWorkspaceRecord | null> {
@@ -1208,19 +1214,29 @@ export function deleteManagedWorkspace(workspaceId: string): Promise<void> {
   return transport.call("task_workspace_managed_delete", { workspaceId })
 }
 
-export function listTaskRuns(taskId: string): Promise<TaskRun[]> {
-  return transport.call("task_workspace_list_runs", { taskId })
+export function listTaskRuns(taskId: string, origin?: TaskWorkspaceOrigin): Promise<TaskRun[]> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_list_runs", { taskId })
+    : transport.call("task_workspace_list_runs", { taskId })
 }
 
-export function listTaskResources(taskId: string): Promise<ResourceChange[]> {
-  return transport.call("task_workspace_list_resources", { taskId })
+export function listTaskResources(
+  taskId: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<ResourceChange[]> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_list_resources", { taskId })
+    : transport.call("task_workspace_list_resources", { taskId })
 }
 
 export function listTaskResourceEvents(
   runId: string,
-  page: PageRequest = { pageSize: 200 }
+  page: PageRequest = { pageSize: 200 },
+  origin?: TaskWorkspaceOrigin
 ): Promise<Page<ResourceEvent>> {
-  return transport.call("task_workspace_list_resource_events", { runId, ...page })
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_list_resource_events", { runId, ...page })
+    : transport.call("task_workspace_list_resource_events", { runId, ...page })
 }
 
 /**
@@ -1276,8 +1292,13 @@ export function readTaskResourceCapture(
   })
 }
 
-export function getTaskResourceSummary(runId: string): Promise<TaskResourceSummary> {
-  return transport.call("task_workspace_get_resource_summary", { runId })
+export function getTaskResourceSummary(
+  runId: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<TaskResourceSummary> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_get_resource_summary", { runId })
+    : transport.call("task_workspace_get_resource_summary", { runId })
 }
 
 export function recordTaskResourceToolEvent(input: {
@@ -1331,9 +1352,17 @@ export function pruneTaskWorkspaces(): Promise<{
 export function readTaskResource(
   runId: string,
   relPath: string,
-  options: { offset?: number; maxBytes?: number; allowSensitive?: boolean } = {}
+  options: {
+    offset?: number
+    maxBytes?: number
+    allowSensitive?: boolean
+    origin?: TaskWorkspaceOrigin
+  } = {}
 ): Promise<ResourceRead> {
-  return transport.call("task_resource_read_text", { runId, relPath, ...options })
+  const { origin, ...rest } = options
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_resource_read_text", { runId, relPath, ...rest })
+    : transport.call("task_resource_read_text", { runId, relPath, ...rest })
 }
 
 export function getTaskPatchSet(
@@ -1351,8 +1380,13 @@ export function getTaskPatchSet(
  * runs touched it to what is on disk now. Undone and never-applied runs do not
  * count.
  */
-export function getSessionNetChanges(sessionId: string): Promise<SessionNetChanges> {
-  return transport.call("task_workspace_session_net_changes", { sessionId })
+export function getSessionNetChanges(
+  sessionId: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<SessionNetChanges> {
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_workspace_session_net_changes", { sessionId })
+    : transport.call("task_workspace_session_net_changes", { sessionId })
 }
 
 /**
@@ -1364,14 +1398,13 @@ export function readSessionNetDiff(
   sessionId: string,
   workspaceRoot: string,
   path: string,
-  allowSensitive = false
+  allowSensitive = false,
+  origin?: TaskWorkspaceOrigin
 ): Promise<string> {
-  return transport.call("task_resource_read_session_net_diff", {
-    sessionId,
-    workspaceRoot,
-    path,
-    allowSensitive,
-  })
+  const args = { sessionId, workspaceRoot, path, allowSensitive }
+  return origin
+    ? callTaskWorkspaceOrigin(origin, "task_resource_read_session_net_diff", args)
+    : transport.call("task_resource_read_session_net_diff", args)
 }
 
 export function restoreTaskWorkspaceSnapshot(runId: string): Promise<TaskRun> {
@@ -1442,13 +1475,15 @@ export async function applyTaskWorkspace(
 
 export async function undoTaskWorkspace(
   runId: string,
-  origin?: TaskWorkspaceOrigin
+  origin?: TaskWorkspaceOrigin,
+  selection?: PatchSelection[]
 ): Promise<ApplyOutcome> {
   const databaseScope = captureOutcomeDatabaseScope()
+  const args = selection && selection.length > 0 ? { runId, selection } : { runId }
   const outcome = await changesLedger(
     origin
-      ? callTaskWorkspaceOrigin<ApplyOutcome>(origin, "task_workspace_undo", { runId }, true)
-      : transport.call<ApplyOutcome>("task_workspace_undo", { runId })
+      ? callTaskWorkspaceOrigin<ApplyOutcome>(origin, "task_workspace_undo", args, true)
+      : transport.call<ApplyOutcome>("task_workspace_undo", args)
   )
   if (outcome.state === "reverted")
     await projectAdoptionOutcome(runId, "undo", databaseScope, origin)
@@ -1472,7 +1507,11 @@ export async function resolveTaskWorkspaceConflict(
   if (outcome.state === "applied" || outcome.state === "reverted") {
     await projectAdoptionOutcome(
       runId,
-      resolution === "keepCurrent" ? "keepCurrent" : "apply",
+      resolution === "keepCurrent"
+        ? "keepCurrent"
+        : outcome.state === "reverted"
+          ? "undo"
+          : "apply",
       databaseScope,
       origin
     )
@@ -1499,10 +1538,13 @@ export async function downloadTaskResource(
   runId: string,
   relPath: string,
   allowSensitive = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  origin?: TaskWorkspaceOrigin
 ): Promise<Blob> {
   signal?.throwIfAborted()
-  const handle = await transport.call<DownloadHandle>("task_resource_download_open", {
+  const callHost = <T>(command: string, args: Record<string, unknown>): Promise<T> =>
+    origin ? callTaskWorkspaceOrigin<T>(origin, command, args) : transport.call<T>(command, args)
+  const handle = await callHost<DownloadHandle>("task_resource_download_open", {
     runId,
     relPath,
     allowSensitive,
@@ -1530,7 +1572,7 @@ export async function downloadTaskResource(
           const offset = nextOffset
           const length = Math.min(chunkBytes, handle.size - offset)
           nextOffset += length
-          const chunk = await transport.call<TransferChunk>("task_resource_download_read_chunk", {
+          const chunk = await callHost<TransferChunk>("task_resource_download_read_chunk", {
             handleId: handle.handleId,
             offset,
             length,
@@ -1564,9 +1606,9 @@ export async function downloadTaskResource(
     signal?.throwIfAborted()
     return new Blob([body], { type: handle.mediaType })
   } finally {
-    await transport
-      .call("task_resource_download_close", { handleId: handle.handleId })
-      .catch(() => undefined)
+    await callHost("task_resource_download_close", { handleId: handle.handleId }).catch(
+      () => undefined
+    )
   }
 }
 

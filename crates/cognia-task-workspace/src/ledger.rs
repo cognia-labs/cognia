@@ -1,11 +1,11 @@
 use crate::{
     snapshot::detect_binary, store::WorkspaceStore, AppliedFile, ApplyOutcome, ChangeKind,
-    ContributionOrigin, PatchConflict, PatchFile, PatchHunk, PatchSelection, PatchSet, PatchState,
-    ResourceChange, ResourceKind, SessionNetFileKind,
+    ConflictOperation, ContributionOrigin, PatchConflict, PatchFile, PatchHunk, PatchSelection,
+    PatchSet, PatchState, ResourceChange, ResourceKind, SessionNetFileKind,
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     process::Command,
@@ -19,6 +19,7 @@ pub(crate) struct EntryPayload {
     pub(crate) mode: Option<u32>,
 }
 
+#[derive(Clone)]
 struct PlannedWrite {
     path: String,
     before: Option<EntryPayload>,
@@ -36,6 +37,29 @@ pub struct ApplyOptions {
     pub revision: u64,
     pub now: i64,
     pub allow_irreversible: bool,
+}
+
+pub struct UndoOptions {
+    pub revision: u64,
+    pub now: i64,
+    /// When true, any conflict aborts the entire undo without writing clean
+    /// files (used by multi-root bundle compensation). Interactive undo leaves
+    /// conflicts per file per ADR-0267 §3.
+    pub atomic_preflight: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppliedFileCoverage {
+    None,
+    Partial(Vec<String>),
+    Full,
+}
+
+struct UndoUnit {
+    selection: PatchSelection,
+    plans: Vec<PlannedWrite>,
+    full_file_revert: bool,
+    remaining_hunks: Vec<String>,
 }
 
 pub fn build_patch_set(
@@ -79,6 +103,8 @@ pub fn build_patch_set(
         applied_files: Vec::new(),
         applied_selection: Vec::new(),
         applied_selection_known: false,
+        conflict_operation: None,
+        conflict_selection: Vec::new(),
         reversible: true,
         irreversible_reason: None,
         created_at: now,
@@ -93,19 +119,33 @@ pub fn apply(
     selection: &[PatchSelection],
     options: ApplyOptions,
 ) -> Result<ApplyOutcome, String> {
-    if patch.state != PatchState::Ready && patch.state != PatchState::Conflict {
+    if patch.state == PatchState::Conflict
+        && patch.conflict_operation == Some(ConflictOperation::Undo)
+    {
+        return Err(
+            "patch set has an unresolved undo conflict; resolve the conflict before applying"
+                .into(),
+        );
+    }
+    if !matches!(
+        patch.state,
+        PatchState::Ready | PatchState::Applied | PatchState::Reverted | PatchState::Conflict
+    ) {
         return Err(format!("patch set is not ready: {:?}", patch.state));
     }
+    let effective_selection = effective_apply_selection(patch, selection)?;
     let (plans, conflicts) = plan_apply(
         workspace_root,
         scratch_root,
         store,
         patch,
-        selection,
+        &effective_selection,
         options.now,
     )?;
     if !conflicts.is_empty() {
         patch.state = PatchState::Conflict;
+        patch.conflict_operation = Some(ConflictOperation::Apply);
+        patch.conflict_selection = effective_selection;
         return Ok(ApplyOutcome {
             state: PatchState::Conflict,
             revision: options.revision,
@@ -116,8 +156,20 @@ pub fn apply(
     let retained = persist_plan_blobs(store, &plans, options.now, options.allow_irreversible)?;
     patch.record_inverse_retention(retained);
     let mut captured_patch = patch.clone();
-    fill_applied_patch(&mut captured_patch, &plans, selection, options.revision);
-    let capture = prepare_capture(PreflightContext { workspace_root, scratch_root, store, now: options.now }, &captured_patch, &plans, selection, options.revision, "apply");
+    fill_applied_patch(&mut captured_patch, &plans, &effective_selection, options.revision);
+    let capture = prepare_capture(
+        PreflightContext {
+            workspace_root,
+            scratch_root,
+            store,
+            now: options.now,
+        },
+        &captured_patch,
+        &plans,
+        &effective_selection,
+        options.revision,
+        "apply",
+    );
     if let Err(failure) = commit_plans(workspace_root, &plans) {
         finish_failed_capture(store, capture.as_deref(), &failure);
         return Err(failure.to_string());
@@ -142,11 +194,165 @@ pub(crate) fn precheck(
     selection: &[PatchSelection],
     now: i64,
 ) -> Result<Vec<PatchConflict>, String> {
-    if patch.state != PatchState::Ready && patch.state != PatchState::Conflict {
+    if patch.state == PatchState::Conflict
+        && patch.conflict_operation == Some(ConflictOperation::Undo)
+    {
+        return Err(
+            "patch set has an unresolved undo conflict; resolve the conflict before applying"
+                .into(),
+        );
+    }
+    if !matches!(
+        patch.state,
+        PatchState::Ready | PatchState::Applied | PatchState::Reverted | PatchState::Conflict
+    ) {
         return Err(format!("patch set is not ready: {:?}", patch.state));
     }
-    plan_apply(workspace_root, scratch_root, store, patch, selection, now)
-        .map(|(_, conflicts)| conflicts)
+    let effective_selection = effective_apply_selection(patch, selection)?;
+    plan_apply(
+        workspace_root,
+        scratch_root,
+        store,
+        patch,
+        &effective_selection,
+        now,
+    )
+    .map(|(_, conflicts)| conflicts)
+}
+
+fn patch_file_is_in_applied(patch: &PatchSet, file: &PatchFile) -> bool {
+    patch.applied_files.iter().any(|applied| {
+        applied.path == file.path
+            || (file.kind == ChangeKind::Renamed
+                && file.old_path.as_deref() == Some(applied.path.as_str()))
+    })
+}
+
+fn applied_hunks_for_file(patch: &PatchSet, file: &PatchFile) -> AppliedFileCoverage {
+    if !patch_file_is_in_applied(patch, file) {
+        return AppliedFileCoverage::None;
+    }
+    if patch.applied_selection.is_empty() {
+        return AppliedFileCoverage::Full;
+    }
+    let Some(selected) = patch
+        .applied_selection
+        .iter()
+        .find(|item| item.path == file.path)
+    else {
+        return AppliedFileCoverage::Full;
+    };
+    if selected.hunk_ids.is_empty() || file.hunks.is_empty() {
+        return AppliedFileCoverage::Full;
+    }
+    let applied_set: HashSet<&str> = selected.hunk_ids.iter().map(String::as_str).collect();
+    let ordered: Vec<String> = file
+        .hunks
+        .iter()
+        .filter(|hunk| applied_set.contains(hunk.id.as_str()))
+        .map(|hunk| hunk.id.clone())
+        .collect();
+    if ordered.is_empty() {
+        AppliedFileCoverage::None
+    } else if ordered.len() == file.hunks.len() {
+        AppliedFileCoverage::Full
+    } else {
+        AppliedFileCoverage::Partial(ordered)
+    }
+}
+
+fn effective_apply_selection(
+    patch: &PatchSet,
+    selection: &[PatchSelection],
+) -> Result<Vec<PatchSelection>, String> {
+    let raw_selection: &[PatchSelection] = if selection.is_empty()
+        && patch.state == PatchState::Conflict
+        && patch.conflict_operation != Some(ConflictOperation::Undo)
+        && !patch.conflict_selection.is_empty()
+    {
+        &patch.conflict_selection
+    } else {
+        selection
+    };
+
+    if raw_selection.is_empty() {
+        if patch.files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut remaining = Vec::new();
+        for file in &patch.files {
+            match applied_hunks_for_file(patch, file) {
+                AppliedFileCoverage::None => remaining.push(PatchSelection {
+                    path: file.path.clone(),
+                    hunk_ids: Vec::new(),
+                }),
+                AppliedFileCoverage::Partial(applied_ids) => {
+                    let applied_set: HashSet<&str> =
+                        applied_ids.iter().map(String::as_str).collect();
+                    let missing: Vec<String> = file
+                        .hunks
+                        .iter()
+                        .filter(|hunk| !applied_set.contains(hunk.id.as_str()))
+                        .map(|hunk| hunk.id.clone())
+                        .collect();
+                    if !missing.is_empty() {
+                        remaining.push(PatchSelection {
+                            path: file.path.clone(),
+                            hunk_ids: missing,
+                        });
+                    }
+                }
+                AppliedFileCoverage::Full => {}
+            }
+        }
+        if remaining.is_empty() {
+            return Err("patch set is already fully applied".into());
+        }
+        return Ok(remaining);
+    }
+
+    let _ = selected_paths(raw_selection)?;
+    let mut effective = Vec::new();
+    let mut matched_any = false;
+    for item in raw_selection {
+        let Some(file) = patch.files.iter().find(|candidate| candidate.path == item.path) else {
+            continue;
+        };
+        matched_any = true;
+        match applied_hunks_for_file(patch, file) {
+            AppliedFileCoverage::None => effective.push(item.clone()),
+            AppliedFileCoverage::Full => {
+                return Err(format!("resource is already applied: {}", file.path));
+            }
+            AppliedFileCoverage::Partial(applied_ids) => {
+                let applied_set: HashSet<&str> = applied_ids.iter().map(String::as_str).collect();
+                let requested: Vec<String> = if item.hunk_ids.is_empty() {
+                    file.hunks
+                        .iter()
+                        .filter(|hunk| !applied_set.contains(hunk.id.as_str()))
+                        .map(|hunk| hunk.id.clone())
+                        .collect()
+                } else {
+                    item.hunk_ids
+                        .iter()
+                        .filter(|id| !applied_set.contains(id.as_str()))
+                        .cloned()
+                        .collect()
+                };
+                if requested.is_empty() {
+                    return Err(format!("selected change is already applied: {}", file.path));
+                }
+                effective.push(PatchSelection {
+                    path: file.path.clone(),
+                    hunk_ids: requested,
+                });
+            }
+        }
+    }
+    if !matched_any && !patch.files.is_empty() {
+        return Err("patch selection did not match any resource".into());
+    }
+    Ok(effective)
 }
 
 fn plan_apply(
@@ -190,23 +396,416 @@ fn plan_apply(
     Ok((plans, conflicts))
 }
 
-pub fn undo(
+pub fn undo_with_options(
     workspace_root: &Path,
     scratch_root: &Path,
     store: &mut WorkspaceStore,
     patch: &mut PatchSet,
-    revision: u64,
-    now: i64,
+    selection: &[PatchSelection],
+    options: UndoOptions,
 ) -> Result<ApplyOutcome, String> {
+    if patch.state == PatchState::Conflict
+        && patch.conflict_operation == Some(ConflictOperation::Apply)
+    {
+        return Err(
+            "patch set has an unresolved apply conflict; resolve the conflict before undoing"
+                .into(),
+        );
+    }
     if patch.state != PatchState::Applied && patch.state != PatchState::Conflict {
         return Err(format!("patch set is not applied: {:?}", patch.state));
     }
     if !patch.reversible {
         return Err(crate::IrreversibleReason::undo_refusal(patch.irreversible_reason).into());
     }
-    let mut plans = Vec::new();
+
+    let targets = effective_undo_selection(patch, selection)?;
+    let mut ready_units = Vec::new();
     let mut conflicts = Vec::new();
-    for file in &patch.applied_files {
+    let mut conflicted_selections = Vec::new();
+
+    for target in &targets {
+        match plan_undo_unit(workspace_root, scratch_root, store, patch, target, options.now)? {
+            UndoUnitPlan::Ready(unit) => ready_units.push(unit),
+            UndoUnitPlan::Conflict(unit_conflicts) => {
+                conflicts.extend(unit_conflicts);
+                conflicted_selections.push(target.clone());
+            }
+        }
+    }
+
+    if !conflicts.is_empty() && options.atomic_preflight {
+        patch.state = PatchState::Conflict;
+        patch.conflict_operation = Some(ConflictOperation::Undo);
+        patch.conflict_selection = targets;
+        return Ok(ApplyOutcome {
+            state: PatchState::Conflict,
+            revision: options.revision,
+            conflicts,
+        });
+    }
+
+    let ready_plans: Vec<PlannedWrite> = ready_units
+        .iter()
+        .flat_map(|unit| unit.plans.iter().cloned())
+        .collect();
+    if !ready_plans.is_empty() {
+        // Partial hunk reverts leave remaining applied hunks on disk; retain the
+        // intermediate post-undo blob so a subsequent whole-file undo merges cleanly.
+        let partial_plans: Vec<PlannedWrite> = ready_units
+            .iter()
+            .filter(|unit| !unit.full_file_revert)
+            .flat_map(|unit| unit.plans.iter().cloned())
+            .collect();
+        if !partial_plans.is_empty() {
+            let retained = persist_plan_blobs(store, &partial_plans, options.now, true)?;
+            patch.record_inverse_retention(retained);
+        }
+    }
+
+    let mut captured_patch = patch.clone();
+    apply_reverted_units(&mut captured_patch, &ready_units);
+    if !conflicts.is_empty() {
+        captured_patch.state = PatchState::Conflict;
+        captured_patch.conflict_operation = Some(ConflictOperation::Undo);
+        captured_patch.conflict_selection = conflicted_selections;
+    } else if captured_patch.applied_files.is_empty() {
+        captured_patch.state = PatchState::Reverted;
+        captured_patch.conflict_operation = None;
+        captured_patch.conflict_selection.clear();
+    } else {
+        captured_patch.state = PatchState::Applied;
+        captured_patch.conflict_operation = None;
+        captured_patch.conflict_selection.clear();
+    }
+
+    if !ready_plans.is_empty() {
+        let reverted_selection: Vec<PatchSelection> = ready_units
+            .iter()
+            .map(|unit| unit.selection.clone())
+            .collect();
+        let capture = prepare_capture(
+            PreflightContext {
+                workspace_root,
+                scratch_root,
+                store,
+                now: options.now,
+            },
+            &captured_patch,
+            &ready_plans,
+            &reverted_selection,
+            options.revision,
+            "undo",
+        );
+        if let Err(failure) = commit_plans(workspace_root, &ready_plans) {
+            finish_failed_capture(store, capture.as_deref(), &failure);
+            return Err(failure.to_string());
+        }
+        finish_capture(store, capture.as_deref());
+    }
+
+    *patch = captured_patch;
+    Ok(ApplyOutcome {
+        state: patch.state,
+        revision: options.revision,
+        conflicts,
+    })
+}
+
+pub fn force_undo(
+    workspace_root: &Path,
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
+    patch: &mut PatchSet,
+    selection: &[PatchSelection],
+    revision: u64,
+    now: i64,
+) -> Result<ApplyOutcome, String> {
+    if patch.state != PatchState::Conflict
+        || patch.conflict_operation != Some(ConflictOperation::Undo)
+    {
+        return Err(format!("patch set is not in undo conflict: {:?}", patch.state));
+    }
+    if !patch.reversible {
+        return Err(crate::IrreversibleReason::undo_refusal(patch.irreversible_reason).into());
+    }
+
+    let targets = effective_undo_selection(patch, selection)?;
+    let mut ready_units = Vec::new();
+    for target in &targets {
+        ready_units.push(plan_force_undo_unit(
+            workspace_root,
+            scratch_root,
+            store,
+            patch,
+            target,
+            now,
+        )?);
+    }
+
+    let ready_plans: Vec<PlannedWrite> = ready_units
+        .iter()
+        .flat_map(|unit| unit.plans.iter().cloned())
+        .collect();
+    let partial_plans: Vec<PlannedWrite> = ready_units
+        .iter()
+        .filter(|unit| !unit.full_file_revert)
+        .flat_map(|unit| unit.plans.iter().cloned())
+        .collect();
+    if !partial_plans.is_empty() {
+        let retained = persist_plan_blobs(store, &partial_plans, now, true)?;
+        patch.record_inverse_retention(retained);
+    }
+
+    let mut captured_patch = patch.clone();
+    apply_reverted_units(&mut captured_patch, &ready_units);
+    captured_patch.conflict_operation = None;
+    captured_patch.conflict_selection.clear();
+    captured_patch.state = if captured_patch.applied_files.is_empty() {
+        PatchState::Reverted
+    } else {
+        PatchState::Applied
+    };
+
+    if !ready_plans.is_empty() {
+        let reverted_selection: Vec<PatchSelection> = ready_units
+            .iter()
+            .map(|unit| unit.selection.clone())
+            .collect();
+        let capture = prepare_capture(
+            PreflightContext {
+                workspace_root,
+                scratch_root,
+                store,
+                now,
+            },
+            &captured_patch,
+            &ready_plans,
+            &reverted_selection,
+            revision,
+            "undo",
+        );
+        if let Err(failure) = commit_plans(workspace_root, &ready_plans) {
+            finish_failed_capture(store, capture.as_deref(), &failure);
+            return Err(failure.to_string());
+        }
+        finish_capture(store, capture.as_deref());
+    }
+
+    *patch = captured_patch;
+    Ok(ApplyOutcome {
+        state: patch.state,
+        revision,
+        conflicts: Vec::new(),
+    })
+}
+
+enum UndoUnitPlan {
+    Ready(UndoUnit),
+    Conflict(Vec<PatchConflict>),
+}
+
+fn effective_undo_selection(
+    patch: &PatchSet,
+    selection: &[PatchSelection],
+) -> Result<Vec<PatchSelection>, String> {
+    let raw_selection: &[PatchSelection] = if selection.is_empty()
+        && patch.state == PatchState::Conflict
+        && patch.conflict_operation == Some(ConflictOperation::Undo)
+        && !patch.conflict_selection.is_empty()
+    {
+        &patch.conflict_selection
+    } else {
+        selection
+    };
+
+    if !raw_selection.is_empty() {
+        let _ = selected_paths(raw_selection)?;
+        let mut matched = Vec::new();
+        for item in raw_selection {
+            if let Some(file) = patch.files.iter().find(|candidate| candidate.path == item.path) {
+                if !patch_file_is_in_applied(patch, file) {
+                    continue;
+                }
+                matched.push(item.clone());
+            } else if patch.applied_files.iter().any(|af| af.path == item.path) {
+                matched.push(item.clone());
+            }
+        }
+        if matched.is_empty() && !patch.applied_files.is_empty() {
+            return Err("patch selection did not match any applied resource".into());
+        }
+        return Ok(matched);
+    }
+
+    // Empty selection (whole-run undo).
+    if patch.files.is_empty() {
+        return Ok(patch
+            .applied_files
+            .iter()
+            .map(|file| PatchSelection {
+                path: file.path.clone(),
+                hunk_ids: Vec::new(),
+            })
+            .collect());
+    }
+
+    let applied_patch_files: Vec<&PatchFile> = patch
+        .files
+        .iter()
+        .filter(|file| patch_file_is_in_applied(patch, file))
+        .collect();
+    if applied_patch_files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // A03 safety guard: never implicitly undo explicit User uploads, and when
+    // a run has mixed attribution (both Agent and Unknown/User files), default
+    // empty-selection undo to attributed Agent files only.
+    let has_agent = applied_patch_files
+        .iter()
+        .any(|file| file.origin == ContributionOrigin::Agent);
+    let non_user: Vec<&PatchFile> = applied_patch_files
+        .iter()
+        .copied()
+        .filter(|file| file.origin != ContributionOrigin::User)
+        .collect();
+    if non_user.is_empty() {
+        return Err("explicit file selection required to undo user-origin files".into());
+    }
+    let chosen: Vec<&PatchFile> = if has_agent {
+        applied_patch_files
+            .into_iter()
+            .filter(|file| file.origin == ContributionOrigin::Agent)
+            .collect()
+    } else {
+        non_user
+    };
+    Ok(chosen
+        .into_iter()
+        .map(|file| PatchSelection {
+            path: file.path.clone(),
+            hunk_ids: Vec::new(),
+        })
+        .collect())
+}
+
+fn applied_entries_for_target<'a>(patch: &'a PatchSet, path: &str) -> Vec<&'a AppliedFile> {
+    if let Some(file) = patch.files.iter().find(|candidate| candidate.path == path) {
+        if file.kind == ChangeKind::Renamed {
+            let old_path = file.old_path.as_deref();
+            return patch
+                .applied_files
+                .iter()
+                .filter(|af| af.path == file.path || old_path == Some(af.path.as_str()))
+                .collect();
+        }
+    }
+    patch
+        .applied_files
+        .iter()
+        .filter(|af| af.path == path)
+        .collect()
+}
+
+fn plan_undo_unit(
+    workspace_root: &Path,
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
+    patch: &PatchSet,
+    target: &PatchSelection,
+    now: i64,
+) -> Result<UndoUnitPlan, String> {
+    let patch_file = patch.files.iter().find(|file| file.path == target.path);
+    if !target.hunk_ids.is_empty() {
+        let file = patch_file.ok_or_else(|| {
+            format!("resource does not support hunk selection: {}", target.path)
+        })?;
+        if file.kind != ChangeKind::Modified
+            || file.binary
+            || file.resource_kind != ResourceKind::File
+        {
+            return Err(format!(
+                "resource does not support hunk selection: {}",
+                file.path
+            ));
+        }
+        let applied_hunks: Vec<String> = match applied_hunks_for_file(patch, file) {
+            AppliedFileCoverage::None => {
+                return Err(format!("resource is not applied: {}", file.path));
+            }
+            AppliedFileCoverage::Full => file.hunks.iter().map(|h| h.id.clone()).collect(),
+            AppliedFileCoverage::Partial(ids) => ids,
+        };
+        let applied_set: HashSet<&str> = applied_hunks.iter().map(String::as_str).collect();
+        let requested: Vec<String> = target
+            .hunk_ids
+            .iter()
+            .filter(|id| applied_set.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if requested.is_empty() {
+            return Err(format!("selected hunks are not applied: {}", file.path));
+        }
+        let requested_set: HashSet<&str> = requested.iter().map(String::as_str).collect();
+        let remaining_hunks: Vec<String> = applied_hunks
+            .iter()
+            .filter(|id| !requested_set.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if !remaining_hunks.is_empty() {
+            let before_payload = payload_from_store(
+                store,
+                file.before_hash.as_deref(),
+                Some(ResourceKind::File),
+                file.before_mode,
+                now,
+            )?
+            .ok_or_else(|| format!("hunk selection missing baseline: {}", file.path))?;
+            verify_stored_hunks_integrity(scratch_root, file, &before_payload.bytes, store, now)?;
+            let hunk_bytes = apply_selected_hunks(
+                scratch_root,
+                file,
+                &requested,
+                &before_payload.bytes,
+                store,
+                now,
+            )?;
+            let current = read_entry(workspace_root, &file.path)?;
+            let base = Some(EntryPayload {
+                bytes: hunk_bytes,
+                kind: ResourceKind::File,
+                mode: before_payload.mode,
+            });
+            let desired = Some(before_payload);
+            return match merge_entry(scratch_root, &file.path, current.clone(), base, desired, false)?
+            {
+                MergeResult::Ready(after) => Ok(UndoUnitPlan::Ready(UndoUnit {
+                    selection: PatchSelection {
+                        path: file.path.clone(),
+                        hunk_ids: requested,
+                    },
+                    plans: vec![PlannedWrite {
+                        path: file.path.clone(),
+                        before: current,
+                        after,
+                    }],
+                    full_file_revert: false,
+                    remaining_hunks,
+                })),
+                MergeResult::Conflict(reason) => Ok(UndoUnitPlan::Conflict(vec![PatchConflict {
+                    path: file.path.clone(),
+                    reason,
+                }])),
+            };
+        }
+        // All currently applied hunks were selected: fall through to whole-file revert.
+    }
+
+    let entries = applied_entries_for_target(patch, &target.path);
+    let mut plans = Vec::with_capacity(entries.len());
+    let mut unit_conflicts = Vec::new();
+    for file in entries {
         let current = read_entry(workspace_root, &file.path)?;
         let base = payload_from_store(
             store,
@@ -235,34 +834,195 @@ pub fn undo(
                 before: current,
                 after,
             }),
-            MergeResult::Conflict(reason) => conflicts.push(PatchConflict {
+            MergeResult::Conflict(reason) => unit_conflicts.push(PatchConflict {
                 path: file.path.clone(),
                 reason,
             }),
         }
     }
-    if !conflicts.is_empty() {
-        patch.state = PatchState::Conflict;
-        return Ok(ApplyOutcome {
-            state: PatchState::Conflict,
-            revision,
-            conflicts,
+    if !unit_conflicts.is_empty() {
+        return Ok(UndoUnitPlan::Conflict(unit_conflicts));
+    }
+    Ok(UndoUnitPlan::Ready(UndoUnit {
+        selection: PatchSelection {
+            path: target.path.clone(),
+            hunk_ids: Vec::new(),
+        },
+        plans,
+        full_file_revert: true,
+        remaining_hunks: Vec::new(),
+    }))
+}
+
+fn plan_force_undo_unit(
+    workspace_root: &Path,
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
+    patch: &PatchSet,
+    target: &PatchSelection,
+    now: i64,
+) -> Result<UndoUnit, String> {
+    let patch_file = patch.files.iter().find(|file| file.path == target.path);
+    if !target.hunk_ids.is_empty() {
+        let file = patch_file.ok_or_else(|| {
+            format!("resource does not support hunk selection: {}", target.path)
+        })?;
+        let applied_hunks: Vec<String> = match applied_hunks_for_file(patch, file) {
+            AppliedFileCoverage::None => {
+                return Err(format!("resource is not applied: {}", file.path));
+            }
+            AppliedFileCoverage::Full => file.hunks.iter().map(|h| h.id.clone()).collect(),
+            AppliedFileCoverage::Partial(ids) => ids,
+        };
+        let requested_set: HashSet<&str> = target.hunk_ids.iter().map(String::as_str).collect();
+        let remaining_hunks: Vec<String> = applied_hunks
+            .iter()
+            .filter(|id| !requested_set.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if !remaining_hunks.is_empty() {
+            let before_payload = payload_from_store(
+                store,
+                file.before_hash.as_deref(),
+                Some(ResourceKind::File),
+                file.before_mode,
+                now,
+            )?
+            .ok_or_else(|| format!("hunk selection missing baseline: {}", file.path))?;
+            let remaining_bytes = apply_selected_hunks(
+                scratch_root,
+                file,
+                &remaining_hunks,
+                &before_payload.bytes,
+                store,
+                now,
+            )?;
+            let current = read_entry(workspace_root, &file.path)?;
+            let mode = current.as_ref().and_then(|e| e.mode).or(before_payload.mode);
+            return Ok(UndoUnit {
+                selection: target.clone(),
+                plans: vec![PlannedWrite {
+                    path: file.path.clone(),
+                    before: current,
+                    after: Some(EntryPayload {
+                        bytes: remaining_bytes,
+                        kind: ResourceKind::File,
+                        mode,
+                    }),
+                }],
+                full_file_revert: false,
+                remaining_hunks,
+            });
+        }
+    }
+
+    let entries = applied_entries_for_target(patch, &target.path);
+    let mut plans = Vec::with_capacity(entries.len());
+    for file in entries {
+        let current = read_entry(workspace_root, &file.path)?;
+        let desired = payload_from_store(
+            store,
+            file.before_apply_hash.as_deref(),
+            file.before_kind,
+            file.before_mode,
+            now,
+        )?;
+        plans.push(PlannedWrite {
+            path: file.path.clone(),
+            before: current,
+            after: desired,
         });
     }
-    let mut captured_patch = patch.clone();
-    captured_patch.state = PatchState::Reverted;
-    let capture = prepare_capture(PreflightContext { workspace_root, scratch_root, store, now }, &captured_patch, &plans, &patch.applied_selection, revision, "undo");
-    if let Err(failure) = commit_plans(workspace_root, &plans) {
-        finish_failed_capture(store, capture.as_deref(), &failure);
-        return Err(failure.to_string());
-    }
-    patch.state = PatchState::Reverted;
-    finish_capture(store, capture.as_deref());
-    Ok(ApplyOutcome {
-        state: PatchState::Reverted,
-        revision,
-        conflicts: Vec::new(),
+    Ok(UndoUnit {
+        selection: PatchSelection {
+            path: target.path.clone(),
+            hunk_ids: Vec::new(),
+        },
+        plans,
+        full_file_revert: true,
+        remaining_hunks: Vec::new(),
     })
+}
+
+fn apply_reverted_units(patch: &mut PatchSet, units: &[UndoUnit]) {
+    let mut coverage_by_path: HashMap<String, AppliedFileCoverage> = patch
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), applied_hunks_for_file(patch, file)))
+        .collect();
+
+    for unit in units {
+        if unit.full_file_revert {
+            let reverted_paths: HashSet<&str> =
+                unit.plans.iter().map(|plan| plan.path.as_str()).collect();
+            patch
+                .applied_files
+                .retain(|af| !reverted_paths.contains(af.path.as_str()));
+            coverage_by_path.insert(unit.selection.path.clone(), AppliedFileCoverage::None);
+        } else {
+            for plan in &unit.plans {
+                if let Some(af) = patch
+                    .applied_files
+                    .iter_mut()
+                    .find(|candidate| candidate.path == plan.path)
+                {
+                    af.after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+                    af.after_kind = plan.after.as_ref().map(|v| v.kind);
+                    af.after_mode = plan.after.as_ref().and_then(|v| v.mode);
+                    af.binary = plan
+                        .after
+                        .as_ref()
+                        .or(plan.before.as_ref())
+                        .is_some_and(|v| detect_binary(&v.bytes));
+                }
+            }
+            coverage_by_path.insert(
+                unit.selection.path.clone(),
+                AppliedFileCoverage::Partial(unit.remaining_hunks.clone()),
+            );
+        }
+    }
+
+    normalize_applied_selection(patch, &coverage_by_path);
+}
+
+fn normalize_applied_selection(
+    patch: &mut PatchSet,
+    coverage_by_path: &HashMap<String, AppliedFileCoverage>,
+) {
+    if patch.files.is_empty() {
+        patch.applied_selection.clear();
+        patch.applied_selection_known = true;
+        return;
+    }
+    let all_full = patch.files.iter().all(|file| {
+        matches!(
+            coverage_by_path.get(&file.path),
+            Some(AppliedFileCoverage::Full)
+        )
+    });
+    if all_full || patch.applied_files.is_empty() {
+        patch.applied_selection.clear();
+    } else {
+        patch.applied_selection = patch
+            .files
+            .iter()
+            .filter_map(|file| match coverage_by_path.get(&file.path) {
+                Some(AppliedFileCoverage::Full) => Some(PatchSelection {
+                    path: file.path.clone(),
+                    hunk_ids: Vec::new(),
+                }),
+                Some(AppliedFileCoverage::Partial(ids)) if !ids.is_empty() => {
+                    Some(PatchSelection {
+                        path: file.path.clone(),
+                        hunk_ids: ids.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    patch.applied_selection_known = true;
 }
 
 pub fn force_apply(
@@ -276,7 +1036,11 @@ pub fn force_apply(
     if patch.state != PatchState::Conflict {
         return Err(format!("patch set is not conflicted: {:?}", patch.state));
     }
-    let selected_paths = selected_paths(selection)?;
+    if patch.conflict_operation == Some(ConflictOperation::Undo) {
+        return Err("cannot force-apply a patch set in undo conflict".into());
+    }
+    let effective_selection = effective_apply_selection(patch, selection)?;
+    let selected_paths = selected_paths(&effective_selection)?;
     let files = patch
         .files
         .iter()
@@ -291,7 +1055,7 @@ pub fn force_apply(
     }
     let mut plans = Vec::new();
     for file in files {
-        let hunk_ids = selection
+        let hunk_ids = effective_selection
             .iter()
             .find(|item| item.path == file.path)
             .map(|item| item.hunk_ids.as_slice())
@@ -312,11 +1076,24 @@ pub fn force_apply(
                 options.now,
             )?
             .ok_or_else(|| format!("hunk selection missing baseline: {}", file.path))?;
+            let existing_hunks: Vec<String> = match applied_hunks_for_file(patch, file) {
+                AppliedFileCoverage::Partial(ids) => ids,
+                _ => Vec::new(),
+            };
+            let mut combined_set: HashSet<&str> =
+                existing_hunks.iter().map(String::as_str).collect();
+            combined_set.extend(hunk_ids.iter().map(String::as_str));
+            let combined: Vec<String> = file
+                .hunks
+                .iter()
+                .filter(|h| combined_set.contains(h.id.as_str()))
+                .map(|h| h.id.clone())
+                .collect();
             desired = Some(EntryPayload {
                 bytes: apply_selected_hunks(
                     scratch_root,
                     file,
-                    hunk_ids,
+                    &combined,
                     &base.bytes,
                     store,
                     options.now,
@@ -345,8 +1122,20 @@ pub fn force_apply(
     let retained = persist_plan_blobs(store, &plans, options.now, options.allow_irreversible)?;
     patch.record_inverse_retention(retained);
     let mut captured_patch = patch.clone();
-    fill_applied_patch(&mut captured_patch, &plans, selection, options.revision);
-    let capture = prepare_capture(PreflightContext { workspace_root, scratch_root, store, now: options.now }, &captured_patch, &plans, selection, options.revision, "force");
+    fill_applied_patch(&mut captured_patch, &plans, &effective_selection, options.revision);
+    let capture = prepare_capture(
+        PreflightContext {
+            workspace_root,
+            scratch_root,
+            store,
+            now: options.now,
+        },
+        &captured_patch,
+        &plans,
+        &effective_selection,
+        options.revision,
+        "force",
+    );
     if let Err(failure) = commit_plans(workspace_root, &plans) {
         finish_failed_capture(store, capture.as_deref(), &failure);
         return Err(failure.to_string());
@@ -383,17 +1172,87 @@ fn persist_plan_blobs(
     Ok(reversible)
 }
 
-fn fill_applied_patch(patch: &mut PatchSet, plans: &[PlannedWrite], selection: &[PatchSelection], revision: u64) {
-    patch.applied_files = plans.iter().map(|plan| AppliedFile {
-        path: plan.path.clone(), before_apply_hash: plan.before.as_ref().map(|v| hash(&v.bytes)),
-        after_apply_hash: plan.after.as_ref().map(|v| hash(&v.bytes)), before_kind: plan.before.as_ref().map(|v| v.kind),
-        after_kind: plan.after.as_ref().map(|v| v.kind), before_mode: plan.before.as_ref().and_then(|v| v.mode),
-        after_mode: plan.after.as_ref().and_then(|v| v.mode), binary: plan.after.as_ref().or(plan.before.as_ref()).is_some_and(|v| detect_binary(&v.bytes)),
-    }).collect();
-    patch.applied_selection = selection.to_vec();
-    patch.applied_selection_known = true;
+fn fill_applied_patch(
+    patch: &mut PatchSet,
+    plans: &[PlannedWrite],
+    selection: &[PatchSelection],
+    revision: u64,
+) {
+    let mut coverage_by_path: HashMap<String, AppliedFileCoverage> = patch
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), applied_hunks_for_file(patch, file)))
+        .collect();
+
+    // Preserve earlier applied files and their original `before_apply_*`
+    // inverse records (F02, A08).
+    for plan in plans {
+        let after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+        let after_kind = plan.after.as_ref().map(|v| v.kind);
+        let after_mode = plan.after.as_ref().and_then(|v| v.mode);
+        let binary = plan
+            .after
+            .as_ref()
+            .or(plan.before.as_ref())
+            .is_some_and(|v| detect_binary(&v.bytes));
+        if let Some(existing) = patch
+            .applied_files
+            .iter_mut()
+            .find(|candidate| candidate.path == plan.path)
+        {
+            existing.after_apply_hash = after_apply_hash;
+            existing.after_kind = after_kind;
+            existing.after_mode = after_mode;
+            existing.binary = binary;
+        } else {
+            patch.applied_files.push(AppliedFile {
+                path: plan.path.clone(),
+                before_apply_hash: plan.before.as_ref().map(|v| hash(&v.bytes)),
+                after_apply_hash,
+                before_kind: plan.before.as_ref().map(|v| v.kind),
+                after_kind,
+                before_mode: plan.before.as_ref().and_then(|v| v.mode),
+                after_mode,
+                binary,
+            });
+        }
+    }
+
+    for item in selection {
+        let Some(file) = patch.files.iter().find(|f| f.path == item.path) else {
+            continue;
+        };
+        if item.hunk_ids.is_empty() || file.hunks.is_empty() {
+            coverage_by_path.insert(file.path.clone(), AppliedFileCoverage::Full);
+        } else {
+            let mut merged_set: HashSet<String> = match coverage_by_path.get(&file.path) {
+                Some(AppliedFileCoverage::Full) => {
+                    file.hunks.iter().map(|h| h.id.clone()).collect()
+                }
+                Some(AppliedFileCoverage::Partial(ids)) => ids.iter().cloned().collect(),
+                _ => HashSet::new(),
+            };
+            merged_set.extend(item.hunk_ids.iter().cloned());
+            let ordered: Vec<String> = file
+                .hunks
+                .iter()
+                .filter(|h| merged_set.contains(&h.id))
+                .map(|h| h.id.clone())
+                .collect();
+            let next = if ordered.len() == file.hunks.len() {
+                AppliedFileCoverage::Full
+            } else {
+                AppliedFileCoverage::Partial(ordered)
+            };
+            coverage_by_path.insert(file.path.clone(), next);
+        }
+    }
+
+    normalize_applied_selection(patch, &coverage_by_path);
     patch.state = PatchState::Applied;
     patch.applied_revision = Some(revision);
+    patch.conflict_operation = None;
+    patch.conflict_selection.clear();
 }
 
 fn finish_capture(store: &mut WorkspaceStore, key: Option<&str>) {
@@ -489,12 +1348,24 @@ pub fn keep_current(patch: &mut PatchSet, revision: u64) -> Result<ApplyOutcome,
     if patch.state != PatchState::Conflict {
         return Err(format!("patch set is not conflicted: {:?}", patch.state));
     }
-    patch.state = PatchState::Reverted;
-    patch.applied_files.clear();
-    patch.applied_selection.clear();
-    patch.applied_selection_known = true;
+    let was_undo = patch.conflict_operation == Some(ConflictOperation::Undo);
+    patch.conflict_operation = None;
+    patch.conflict_selection.clear();
+    if was_undo {
+        patch.state = if patch.applied_files.is_empty() {
+            PatchState::Reverted
+        } else {
+            PatchState::Applied
+        };
+    } else if patch.applied_files.is_empty() {
+        patch.state = PatchState::Reverted;
+        patch.applied_selection.clear();
+        patch.applied_selection_known = true;
+    } else {
+        patch.state = PatchState::Applied;
+    }
     Ok(ApplyOutcome {
-        state: PatchState::Reverted,
+        state: patch.state,
         revision,
         conflicts: Vec::new(),
     })
@@ -598,24 +1469,25 @@ fn preflight_patch_file(
         let base_payload = base
             .as_ref()
             .ok_or_else(|| format!("hunk selection missing baseline: {}", file.path))?;
-        // Old releases normalized scratch paths throughout stored patch text.
-        // Before applying any subset, prove that the complete retained hunk
-        // set reconstructs the authoritative captured bytes. A corrupt legacy
-        // hunk must not become a successful but incorrect partial write.
-        let all_ids = file.hunks.iter().map(|hunk| hunk.id.clone()).collect::<Vec<_>>();
-        let complete = apply_selected_hunks(
+        let complete = verify_stored_hunks_integrity(
             context.scratch_root,
             file,
-            &all_ids,
             &base_payload.bytes,
             context.store,
             context.now,
-        ).map_err(|error| format!("stored text patch integrity failure for {}: {error}", file.path))?;
-        if desired.as_ref().is_none_or(|desired| desired.bytes != complete) {
-            return Err(format!("stored text patch does not match retained content: {}", file.path));
-        }
-        let bytes = if hunk_ids == all_ids { complete } else {
-            apply_selected_hunks(context.scratch_root, file, hunk_ids, &base_payload.bytes, context.store, context.now)?
+        )?;
+        let all_ids = file.hunks.iter().map(|hunk| hunk.id.clone()).collect::<Vec<_>>();
+        let bytes = if hunk_ids == all_ids {
+            complete
+        } else {
+            apply_selected_hunks(
+                context.scratch_root,
+                file,
+                hunk_ids,
+                &base_payload.bytes,
+                context.store,
+                context.now,
+            )?
         };
         desired = Some(EntryPayload {
             bytes,
@@ -642,6 +1514,36 @@ fn preflight_patch_file(
         }),
     }
     Ok(())
+}
+
+fn verify_stored_hunks_integrity(
+    scratch_root: &Path,
+    file: &PatchFile,
+    base_bytes: &[u8],
+    store: &mut WorkspaceStore,
+    now: i64,
+) -> Result<Vec<u8>, String> {
+    let all_ids = file
+        .hunks
+        .iter()
+        .map(|hunk| hunk.id.clone())
+        .collect::<Vec<_>>();
+    let complete = apply_selected_hunks(scratch_root, file, &all_ids, base_bytes, store, now)
+        .map_err(|error| format!("stored text patch integrity failure for {}: {error}", file.path))?;
+    let expected = payload_from_store(
+        store,
+        file.after_hash.as_deref(),
+        Some(file.resource_kind),
+        file.after_mode,
+        now,
+    )?;
+    if expected.as_ref().is_none_or(|desired| desired.bytes != complete) {
+        return Err(format!(
+            "stored text patch does not match retained content: {}",
+            file.path
+        ));
+    }
+    Ok(complete)
 }
 
 /// Observe an already-written Local directory without applying bytes again.
@@ -1129,6 +2031,22 @@ enum MergeResult {
     Conflict(String),
 }
 
+fn merge_mode(
+    current: Option<u32>,
+    base: Option<u32>,
+    desired: Option<u32>,
+) -> Result<Option<u32>, String> {
+    if current == desired {
+        Ok(current)
+    } else if current == base {
+        Ok(desired)
+    } else if desired == base {
+        Ok(current)
+    } else {
+        Err("file permissions changed on both sides".into())
+    }
+}
+
 fn merge_entry(
     scratch_root: &Path,
     rel_path: &str,
@@ -1161,45 +2079,85 @@ fn merge_entry(
         (Some(current), Some(_), Some(desired)) if same_payload(&current, &desired) => {
             Ok(MergeResult::Ready(Some(current)))
         }
-        (Some(_), Some(_), Some(_)) if binary => Ok(MergeResult::Conflict(
-            "binary or symbolic-link resource changed on both sides".into(),
-        )),
-        (Some(current), Some(base), Some(desired)) if current.bytes.starts_with(&base.bytes) => {
-            let mut bytes = desired.bytes.clone();
-            bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
-            Ok(MergeResult::Ready(Some(EntryPayload {
-                bytes,
-                kind: desired.kind,
-                mode: desired.mode,
-            })))
-        }
-        (Some(current), Some(base), Some(desired)) if current.bytes.ends_with(&base.bytes) => {
-            let mut bytes = current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
-            bytes.extend_from_slice(&desired.bytes);
-            Ok(MergeResult::Ready(Some(EntryPayload {
-                bytes,
-                kind: desired.kind,
-                mode: desired.mode,
-            })))
-        }
         (Some(current), Some(base), Some(desired)) => {
-            let merged = merge_text(
-                scratch_root,
-                rel_path,
-                &current.bytes,
-                &base.bytes,
-                &desired.bytes,
-            )?;
-            match merged {
-                Some(bytes) => Ok(MergeResult::Ready(Some(EntryPayload {
-                    bytes,
-                    kind: desired.kind,
-                    mode: desired.mode,
-                }))),
-                None => Ok(MergeResult::Conflict(
-                    "text changed in overlapping hunks".into(),
-                )),
+            if current.kind != base.kind && desired.kind != base.kind && current.kind != desired.kind
+            {
+                return Ok(MergeResult::Conflict(
+                    "resource kind changed on both sides".into(),
+                ));
             }
+            if current.kind != base.kind
+                && (desired.bytes != base.bytes || desired.mode != base.mode)
+            {
+                return Ok(MergeResult::Conflict(
+                    "resource kind changed in the main workspace".into(),
+                ));
+            }
+            if desired.kind != base.kind
+                && (current.bytes != base.bytes || current.mode != base.mode)
+            {
+                return Ok(MergeResult::Conflict(
+                    "resource kind changed in the task workspace".into(),
+                ));
+            }
+            let merged_kind = if current.kind != base.kind {
+                current.kind
+            } else {
+                desired.kind
+            };
+            let merged_mode = match merge_mode(current.mode, base.mode, desired.mode) {
+                Ok(mode) => mode,
+                Err(reason) => return Ok(MergeResult::Conflict(reason)),
+            };
+            let merged_bytes = if current.bytes == desired.bytes {
+                current.bytes
+            } else if current.bytes == base.bytes {
+                desired.bytes
+            } else if desired.bytes == base.bytes {
+                current.bytes
+            } else if binary
+                || current.kind == ResourceKind::Symlink
+                || desired.kind == ResourceKind::Symlink
+            {
+                return Ok(MergeResult::Conflict(
+                    "binary or symbolic-link resource changed on both sides".into(),
+                ));
+            } else if !base.bytes.is_empty()
+                && base.bytes.ends_with(b"\n")
+                && desired.bytes.ends_with(b"\n")
+                && current.bytes.starts_with(&base.bytes)
+            {
+                let mut bytes = desired.bytes;
+                bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
+                bytes
+            } else if !base.bytes.is_empty()
+                && current.bytes.ends_with(&base.bytes)
+                && current.bytes[..current.bytes.len() - base.bytes.len()].ends_with(b"\n")
+            {
+                let mut bytes = current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
+                bytes.extend_from_slice(&desired.bytes);
+                bytes
+            } else {
+                match merge_text(
+                    scratch_root,
+                    rel_path,
+                    &current.bytes,
+                    &base.bytes,
+                    &desired.bytes,
+                )? {
+                    Some(bytes) => bytes,
+                    None => {
+                        return Ok(MergeResult::Conflict(
+                            "text changed in overlapping hunks".into(),
+                        ));
+                    }
+                }
+            };
+            Ok(MergeResult::Ready(Some(EntryPayload {
+                bytes: merged_bytes,
+                kind: merged_kind,
+                mode: merged_mode,
+            })))
         }
         (Some(_), None, None) => Ok(MergeResult::Conflict(
             "resource exists but neither task baseline nor result contains it".into(),
@@ -1234,7 +2192,9 @@ fn merge_text(
     let output = output?;
     match output.status.code() {
         Some(0) => Ok(Some(output.stdout)),
-        Some(1) => Ok(None),
+        // `git merge-file` exits with the conflict count (1..=127) when
+        // regions conflict, and negative (255 / >= 128 on POSIX) on failure.
+        Some(1..=127) => Ok(None),
         _ => Err(format!(
             "git merge-file failed for {rel_path}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -1938,6 +2898,8 @@ mod tests {
             applied_files: Vec::new(),
             applied_selection: Vec::new(),
             applied_selection_known: true,
+            conflict_operation: None,
+            conflict_selection: Vec::new(),
             reversible: false,
             irreversible_reason: reason,
             created_at: 1,
@@ -1951,13 +2913,17 @@ mod tests {
             (Some(Reason::FidelityUnknown), "original bytes are unknown"),
         ] {
             let mut patch = applied(reason);
-            let error = undo(
+            let error = undo_with_options(
                 workspace.path(),
                 scratch.path(),
                 &mut store,
                 &mut patch,
-                2,
-                2,
+                &[],
+                UndoOptions {
+                    revision: 2,
+                    now: 2,
+                    atomic_preflight: false,
+                },
             )
             .unwrap_err();
             assert!(error.contains(expected), "{reason:?}: {error}");

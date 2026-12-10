@@ -2179,8 +2179,14 @@ pub async fn task_workspace_apply(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn task_workspace_undo(run_id: String) -> Result<ApplyOutcome, String> {
-    blocking(move |service| service.undo_patch_set(&run_id)).await
+pub async fn task_workspace_undo(
+    run_id: String,
+    selection: Option<Vec<PatchSelection>>,
+) -> Result<ApplyOutcome, String> {
+    blocking(move |service| {
+        service.undo_patch_set_with_selection(&run_id, &selection.unwrap_or_default())
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]

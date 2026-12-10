@@ -686,6 +686,20 @@ export interface PatchSelection {
 export type IrreversibleReason =
   "capacity" | "stopUnproven" | "overlap" | "pathUnsupported" | "fidelityUnknown"
 
+/** Which direction put a `PatchSet` into `conflict`. Mirrors `ConflictOperation`. */
+export type ConflictOperation = "apply" | "undo"
+
+export interface AppliedPatchFile {
+  path: string
+  beforeApplyHash: string | null
+  afterApplyHash: string | null
+  beforeKind: "file" | "symlink" | null
+  afterKind: "file" | "symlink" | null
+  beforeMode: number | null
+  afterMode: number | null
+  binary: boolean
+}
+
 export interface PatchSet {
   patchId: string
   taskId: string
@@ -719,10 +733,16 @@ export interface PatchSet {
       deletions?: number
     }>
   }>
+  /** Applied file entries currently on disk with their inverse hashes. */
+  appliedFiles?: AppliedPatchFile[]
   /** Missing/false on patch rows written before durable selection tracking. */
   appliedSelectionKnown?: boolean
   /** Empty means the successful apply selected every file. */
   appliedSelection?: PatchSelection[]
+  /** Direction of the operation that put `state` into `conflict`, if any. */
+  conflictOperation?: ConflictOperation | null
+  /** Exact file/hunk selection that conflicted (empty means the whole run). */
+  conflictSelection?: PatchSelection[]
   createdAt: number
 }
 
@@ -760,6 +780,8 @@ export interface SessionNetChanges {
   excludedRunIds: string[]
   /** Workspace roots that no longer exist, so their paths could not be compared. */
   unavailableRoots: string[]
+  /** Paths whose pre-conversation baseline blob was missing/evicted and omitted from `files`. */
+  missingBaselinePaths?: string[]
 }
 
 /**

@@ -700,25 +700,27 @@ export function DiffViewer({
           aria-label={t("diff.nav.actionsLabel")}
           className="ml-1 flex items-center gap-0.5 border-l pl-1"
         >
-          {hunkActions.map((action) => {
-            const Icon = HUNK_ACTION_ICON[action.icon]
-            return (
-              <Button
-                key={action.icon}
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={iconButton}
-                aria-label={action.label}
-                title={action.label}
-                disabled={!currentHunk}
-                onClick={() => currentHunk && action.onClick(currentHunk)}
-                data-testid={`hunk-${action.icon}`}
-              >
-                <Icon className="size-3.5" />
-              </Button>
-            )
-          })}
+          {hunkActions
+            .filter((action) => !action.when || !currentHunk || action.when(currentHunk))
+            .map((action) => {
+              const Icon = HUNK_ACTION_ICON[action.icon]
+              return (
+                <Button
+                  key={action.icon}
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={iconButton}
+                  aria-label={action.label}
+                  title={action.label}
+                  disabled={!currentHunk}
+                  onClick={() => currentHunk && action.onClick(currentHunk)}
+                  data-testid={`hunk-${action.icon}`}
+                >
+                  <Icon className="size-3.5" />
+                </Button>
+              )
+            })}
           {onOpenLine ? (
             <Button
               type="button"

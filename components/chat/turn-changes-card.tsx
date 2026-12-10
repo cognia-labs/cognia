@@ -6,6 +6,7 @@ import { FileDiffIcon, Undo2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,6 +26,7 @@ import type {
   CodeAdoptionTurnRow,
 } from "@/lib/code-adoption/types"
 import { getTaskPatchSet, undoTaskWorkspace } from "@/lib/task-workspace/client"
+import { buildUndoSelectionArgs, defaultUndoSelectionPaths } from "@/lib/task-workspace/run-changes"
 import type { PatchSet } from "@/lib/task-workspace/types"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import type { ConversationChangesSource } from "@/types/review"
@@ -121,6 +123,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
   const t = useTranslations("chat.turnChanges")
   const [showAll, setShowAll] = useState(false)
   const [undoTarget, setUndoTarget] = useState<CodeAdoptionRun | null>(null)
+  const [undoSelected, setUndoSelected] = useState<string[]>([])
   const [undoing, setUndoing] = useState(false)
   const [patchRead, setPatchRead] = useState<PatchRead | null>(null)
   const [patchEpoch, setPatchEpoch] = useState(0)
@@ -201,26 +204,55 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
   const targetPatch = undoTarget
     ? patches.find(({ run }) => run.runId === undoTarget.runId)?.patch
     : null
-  const targetFiles = undoTarget
-    ? allFiles.filter(
-        (file) =>
-          owns(file, undoTarget, runs) &&
-          (!targetPatch?.appliedSelection?.length ||
-            targetPatch.appliedSelection.some((selection) => selection.path === file.path))
-      )
-    : []
+  const targetFiles = useMemo(
+    () =>
+      undoTarget
+        ? allFiles.filter(
+            (file) =>
+              owns(file, undoTarget, runs) &&
+              (!targetPatch?.appliedSelection?.length ||
+                targetPatch.appliedSelection.some((selection) => selection.path === file.path))
+          )
+        : [],
+    [undoTarget, allFiles, runs, targetPatch]
+  )
+  const openUndo = (run: CodeAdoptionRun) => {
+    const patch = patches.find((entry) => entry.run.runId === run.runId)?.patch
+    const candidates = allFiles.filter(
+      (file) =>
+        owns(file, run, runs) &&
+        (!patch?.appliedSelection?.length ||
+          patch.appliedSelection.some((selection) => selection.path === file.path))
+    )
+    setUndoSelected(defaultUndoSelectionPaths(candidates))
+    setUndoTarget(run)
+  }
+  const toggleUndoPath = (path: string, checked: boolean) => {
+    setUndoSelected((prev) => {
+      if (checked) return prev.includes(path) ? prev : [...prev, path]
+      return prev.filter((item) => item !== path)
+    })
+  }
   const userFiles = targetFiles.filter((file) => file.origin === "user").length
   const unattributedFiles = targetFiles.filter((file) => file.origin === "unknown").length
   const runUndo = async () => {
     const target = undoTarget
     if (!target || !canUndo(target)) return
-    const count = targetFiles.length
+    const selectedPaths = targetFiles
+      .filter((file) => undoSelected.includes(file.path))
+      .map((file) => file.path)
+    if (selectedPaths.length === 0) return
+    const selection = buildUndoSelectionArgs(targetFiles, selectedPaths)
+    const count = selectedPaths.length
     setUndoTarget(null)
     setUndoing(true)
     try {
       if (!target.origin) return
-      const outcome = await undoTaskWorkspace(target.runId, target.origin)
-      if (outcome.state === "reverted") toast.success(t("undoSuccess", { count }))
+      const outcome = selection
+        ? await undoTaskWorkspace(target.runId, target.origin, selection)
+        : await undoTaskWorkspace(target.runId, target.origin)
+      if (outcome.state === "reverted" || (selection && outcome.state === "applied"))
+        toast.success(t("undoSuccess", { count }))
       else if (outcome.state === "conflict")
         toast.error(t("undoConflict", { count: outcome.conflicts.length }))
       else toast.error(t("undoNotApplied"))
@@ -268,7 +300,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
               size="sm"
               className="h-8 gap-1 text-xs"
               disabled={undoing}
-              onClick={() => setUndoTarget(runs[0])}
+              onClick={() => openUndo(runs[0])}
               data-testid="turn-changes-undo"
             >
               {t("undo")}
@@ -309,7 +341,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
                   variant="ghost"
                   size="sm"
                   disabled={undoing}
-                  onClick={() => setUndoTarget(run)}
+                  onClick={() => openUndo(run)}
                   aria-label={t("undoRoot", { root: run.workspaceRoot })}
                 >
                   {t("undoRootAction")}
@@ -409,17 +441,30 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
                 ? ` ${t("undoUnattributedContributions", { count: unattributedFiles })}`
                 : ""}
             </AlertDialogDescription>
-            <ul className="max-h-48 overflow-y-auto text-xs" aria-label={t("undoAppliedFiles")}>
+            <ul
+              className="max-h-48 space-y-1.5 overflow-y-auto py-1 text-xs"
+              aria-label={t("undoAppliedFiles")}
+            >
               {targetFiles.map((file) => {
                 const selectedHunks =
                   targetPatch?.appliedSelection?.find((selection) => selection.path === file.path)
                     ?.hunkIds.length ?? 0
+                const checked = undoSelected.includes(file.path)
                 return (
-                  <li key={file.path} className="break-all">
-                    {file.path}
-                    {selectedHunks > 0
-                      ? ` · ${t("undoAppliedHunks", { count: selectedHunks })}`
-                      : ""}
+                  <li key={file.path} className="flex items-start gap-2">
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={(value) => toggleUndoPath(file.path, value === true)}
+                      aria-label={file.path}
+                      data-testid={`turn-undo-file-${file.path}`}
+                      className="mt-0.5"
+                    />
+                    <span className="min-w-0 flex-1 break-all">
+                      {file.path}
+                      {selectedHunks > 0
+                        ? ` · ${t("undoAppliedHunks", { count: selectedHunks })}`
+                        : ""}
+                    </span>
                   </li>
                 )
               })}
@@ -429,6 +474,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
             <AlertDialogAction
               data-testid="turn-changes-undo-confirm"
+              disabled={undoSelected.length === 0}
               onClick={() => void runUndo()}
             >
               {t("undoConfirm")}

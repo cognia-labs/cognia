@@ -867,6 +867,15 @@ describe("task workspace client", () => {
     })
   })
 
+  it("forwards explicit selection on undoTaskWorkspace when provided (A03, A06)", async () => {
+    call.mockResolvedValueOnce({ state: "applied", revision: 3, conflicts: [] })
+    await undoTaskWorkspace("run:session:1", undefined, [{ path: "src/a.ts", hunkIds: ["hunk-1"] }])
+    expect(call).toHaveBeenCalledWith("task_workspace_undo", {
+      runId: "run:session:1",
+      selection: [{ path: "src/a.ts", hunkIds: ["hunk-1"] }],
+    })
+  })
+
   it("exposes Registry inventory and lifecycle policy through the shared transport", async () => {
     const policy = {
       activeDirectoryCap: 15,

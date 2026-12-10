@@ -364,8 +364,9 @@ describe("TurnChangesCard", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "undoConfirm" }))
     })
-    expect(undoTaskWorkspace).toHaveBeenCalledWith("r2", origin)
-    expect(toastSuccess).toHaveBeenCalledWith('undoSuccess:{"count":2}')
+    // A03: r2 contains a user upload alongside same.ts, so default Undo excludes the user upload.
+    expect(undoTaskWorkspace).toHaveBeenCalledWith("r2", origin, [{ path: "same.ts", hunkIds: [] }])
+    expect(toastSuccess).toHaveBeenCalledWith('undoSuccess:{"count":1}')
   })
 
   it("includes an old record's omitted upload before offering whole-patch Undo", async () => {

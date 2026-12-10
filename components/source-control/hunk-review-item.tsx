@@ -154,25 +154,27 @@ export const HunkReviewItem = memo(function HunkReviewItem({
           </Button>
           {actions.length > 0 ? (
             <div className="ml-0.5 flex items-center gap-0.5 border-l pl-1">
-              {actions.map((action) => {
-                const Icon = HUNK_ACTION_ICON[action.icon]
-                return (
-                  <Button
-                    key={action.icon}
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-label={action.label}
-                    title={action.label}
-                    disabled={disabled}
-                    className={cn(touchTarget)}
-                    onClick={() => action.onClick(hunk)}
-                    data-testid={`hunk-review-${action.icon}`}
-                  >
-                    <Icon className="size-3.5" />
-                  </Button>
-                )
-              })}
+              {actions
+                .filter((action) => !action.when || action.when(hunk))
+                .map((action) => {
+                  const Icon = HUNK_ACTION_ICON[action.icon]
+                  return (
+                    <Button
+                      key={action.icon}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={action.label}
+                      title={action.label}
+                      disabled={disabled}
+                      className={cn(touchTarget)}
+                      onClick={() => action.onClick(hunk)}
+                      data-testid={`hunk-review-${action.icon}`}
+                    >
+                      <Icon className="size-3.5" />
+                    </Button>
+                  )
+                })}
             </div>
           ) : null}
         </div>

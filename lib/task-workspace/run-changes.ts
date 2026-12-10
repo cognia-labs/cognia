@@ -21,7 +21,7 @@
  * a diff. Nothing asks the host for a body it already knows is not there.
  */
 
-import type { ChangeKind, PatchSet } from "./types"
+import type { ChangeKind, ContributionOrigin, PatchSelection, PatchSet } from "./types"
 
 /** Why a file's diff body is, or is not, showable. */
 export type ChangeDiffAvailability =
@@ -177,4 +177,111 @@ export function projectPatchSetChanges(patch: PatchSet): RunChangeSet {
     files,
     totals: { files: files.length, additions, deletions, withheld },
   }
+}
+
+export interface PatchFileAppliedCoverage {
+  status: "none" | "partial" | "full"
+  appliedHunkIds: Set<string>
+}
+
+/**
+ * How much of `file` is currently applied in `patch`. Mirrors the Rust
+ * ledger's `applied_hunks_for_file` so sequential file/hunk Apply (F02) and
+ * per-file/hunk Revert (A06) stay in lockstep with Host state.
+ */
+export function patchFileAppliedCoverage(
+  patch: PatchSet,
+  file: PatchSet["files"][number]
+): PatchFileAppliedCoverage {
+  if (patch.state === "ready" || patch.state === "reverted") {
+    return { status: "none", appliedHunkIds: new Set() }
+  }
+  if (patch.appliedFiles !== undefined) {
+    const inApplied = patch.appliedFiles.some(
+      (entry) =>
+        entry.path === file.path || (file.kind === "renamed" && file.oldPath === entry.path)
+    )
+    if (!inApplied) return { status: "none", appliedHunkIds: new Set() }
+  } else {
+    if (patch.state !== "applied") return { status: "none", appliedHunkIds: new Set() }
+    if (
+      patch.appliedSelection &&
+      patch.appliedSelection.length > 0 &&
+      !patch.appliedSelection.some((sel) => sel.path === file.path)
+    ) {
+      return { status: "none", appliedHunkIds: new Set() }
+    }
+  }
+
+  const allHunks = new Set(file.hunks.map((hunk) => hunk.id))
+  if (!patch.appliedSelection || patch.appliedSelection.length === 0) {
+    return { status: "full", appliedHunkIds: allHunks }
+  }
+  const entry = patch.appliedSelection.find((sel) => sel.path === file.path)
+  if (!entry || entry.hunkIds.length === 0 || file.hunks.length === 0) {
+    return { status: "full", appliedHunkIds: allHunks }
+  }
+  const applied = new Set(entry.hunkIds.filter((id) => allHunks.has(id)))
+  if (applied.size === 0) return { status: "none", appliedHunkIds: applied }
+  if (applied.size === file.hunks.length) return { status: "full", appliedHunkIds: applied }
+  return { status: "partial", appliedHunkIds: applied }
+}
+
+/** Files in `patch` that currently have applied changes on disk. */
+export function appliedFilesOfPatch(patch: PatchSet): PatchSet["files"] {
+  return patch.files.filter((file) => patchFileAppliedCoverage(patch, file).status !== "none")
+}
+
+/** Whether `patch` still has at least one unapplied file or hunk (F02, A06). */
+export function hasUnappliedPatchChanges(patch: PatchSet): boolean {
+  if (patch.state === "conflict") return false
+  if (patch.state === "ready" || patch.state === "reverted") return true
+  return patch.files.some((file) => patchFileAppliedCoverage(patch, file).status !== "full")
+}
+
+/** Whether `patch` currently has applied changes that can be undone. */
+export function hasAppliedPatchChanges(patch: PatchSet): boolean {
+  if (patch.state !== "applied") return false
+  if (patch.appliedFiles !== undefined) return patch.appliedFiles.length > 0
+  return true
+}
+
+/**
+ * Default-checked paths in an Undo confirmation dialog (A03):
+ * - When a run has mixed attribution (at least one `agent` file alongside
+ *   `unknown`/`user` files), pre-check ONLY `agent` files so human drafts
+ *   created during an observed run are never deleted by accident.
+ * - Explicit `user` files are never pre-checked.
+ * - Pure `unknown` runs pre-check the non-user files while displaying
+ *   individual checkboxes so the user can uncheck any concurrent manual draft.
+ */
+export function defaultUndoSelectionPaths(
+  files: ReadonlyArray<{ path: string; origin?: ContributionOrigin }>
+): string[] {
+  const hasAgent = files.some((file) => file.origin === "agent")
+  if (hasAgent) {
+    return files.filter((file) => file.origin === "agent").map((file) => file.path)
+  }
+  return files.filter((file) => file.origin !== "user").map((file) => file.path)
+}
+
+/**
+ * Convert checked file paths into the `selection` argument for
+ * `undoTaskWorkspace`. Returns `undefined` only when the selection matches the
+ * backend's implicit whole-run undo exactly; returns an explicit
+ * `PatchSelection[]` whenever the user narrowed scope, opted into
+ * user/unattributed files on a mixed run, or chose user files (A03).
+ */
+export function buildUndoSelectionArgs(
+  allAppliedFiles: ReadonlyArray<{ path: string; origin?: ContributionOrigin }>,
+  selectedPaths: readonly string[]
+): PatchSelection[] | undefined {
+  const hasUser = allAppliedFiles.some((file) => file.origin === "user")
+  const hasAgent = allAppliedFiles.some((file) => file.origin === "agent")
+  const hasNonAgent = allAppliedFiles.some((file) => (file.origin ?? "unknown") !== "agent")
+  const isMixed = hasAgent && hasNonAgent
+  if (selectedPaths.length === allAppliedFiles.length && !hasUser && !isMixed) {
+    return undefined
+  }
+  return selectedPaths.map((path) => ({ path, hunkIds: [] }))
 }

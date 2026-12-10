@@ -3539,6 +3539,8 @@ mod tests {
             applied_files: Vec::new(),
             applied_selection: Vec::new(),
             applied_selection_known: true,
+            conflict_operation: None,
+            conflict_selection: Vec::new(),
             reversible: true,
             irreversible_reason: None,
             created_at: 1,
