@@ -127,14 +127,11 @@ export function normalizePostHogOrigin(host: string): string | null {
   }
 }
 
+const POSTHOG_PUBLIC_PROJECT_TOKEN_RE = /^phc_[A-Za-z0-9_-]+$/
+
 export function isValidPostHogProject(host: string, projectToken: string): boolean {
   const token = projectToken.trim()
-  return (
-    normalizePostHogOrigin(host) !== null &&
-    token.length > "phc_".length &&
-    token.startsWith("phc_") &&
-    !/\s/.test(token)
-  )
+  return normalizePostHogOrigin(host) !== null && POSTHOG_PUBLIC_PROJECT_TOKEN_RE.test(token)
 }
 
 function isValidPostHogDistinctId(value: string): boolean {
@@ -608,8 +605,12 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     if (!globalRevoked) {
       this.inFlightCount = Math.max(0, this.inFlightCount - batch.length)
       this.recordDropped(categoryRevoked ? "shutdown-discarded" : "ship-failed", batch.length)
-      this.lastFailureAt = new Date().toISOString()
-      this.lastError = reason.message
+      // Intentional category opt-out is not a transport failure; keep health
+      // clean instead of flipping the destination to `"degraded"`.
+      if (!categoryRevoked) {
+        this.lastFailureAt = new Date().toISOString()
+        this.lastError = reason.message
+      }
     }
     for (const item of batch) item.reject(reason)
   }
@@ -689,8 +690,6 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     }
     if (dropped.length > 0) {
       this.recordDropped("shutdown-discarded", dropped.length)
-      this.lastFailureAt = new Date().toISOString()
-      this.lastError = reason.message
       for (const item of dropped) item.reject(reason)
     }
     for (const [controller, controllerCategory] of this.activeControllers) {

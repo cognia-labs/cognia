@@ -153,4 +153,21 @@ describe("app-session events", () => {
     ).resolves.toBe(true)
     expect(exported[1]?.attributes).toMatchObject({ firstLaunch: false })
   })
+
+  it("consumes firstLaunch when an authorized launch is sampled out so cohort counts stay unbiased (WTA-10)", async () => {
+    localStorage.setItem(
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      JSON.stringify({ enabled: true, sampleRate: 0 })
+    )
+    await expect(
+      trackAppLaunched({
+        runtime: "tauri",
+        appVersion: "1.2.3",
+        locale: "en",
+        storage: localStorage,
+        now: () => 1_700_000_020_000,
+      })
+    ).resolves.toBe(false)
+    expect(localStorage.getItem(APP_LAUNCH_STORAGE_KEY)).toBe("1700000020000")
+  })
 })

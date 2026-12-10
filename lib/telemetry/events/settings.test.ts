@@ -192,3 +192,41 @@ it("propagates peer-window storage opt-out into hydrated runtime settings and no
     unsubscribe()
   }
 })
+
+it("delivers pre-mutation previous settings on cross-tab storage opt-out when runtimeSettings is null (WTA-02)", () => {
+  const prevRaw = JSON.stringify({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: true, remote: true },
+    categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, workflow: true },
+  })
+  const nextRaw = JSON.stringify({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: true, remote: true },
+    categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, workflow: false },
+  })
+  localStorage.setItem(BEHAVIOR_TELEMETRY_STORAGE_KEY, prevRaw)
+  expect(getBehaviorTelemetrySettings().categories.workflow).toBe(true)
+
+  const listener = jest.fn()
+  const unsubscribe = subscribeBehaviorTelemetrySettings(listener)
+  try {
+    // Peer tab writes `nextRaw` into localStorage BEFORE this tab receives StorageEvent.
+    localStorage.setItem(BEHAVIOR_TELEMETRY_STORAGE_KEY, nextRaw)
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: BEHAVIOR_TELEMETRY_STORAGE_KEY,
+        oldValue: prevRaw,
+        newValue: nextRaw,
+      })
+    )
+
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({ categories: expect.objectContaining({ workflow: true }) }),
+      expect.objectContaining({ categories: expect.objectContaining({ workflow: false }) })
+    )
+  } finally {
+    unsubscribe()
+  }
+})

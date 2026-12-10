@@ -6,7 +6,7 @@
  * reuse the same route sanitiser if it ever reports navigation.
  */
 
-import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { trackEvent, trackEventDelivery } from "@/lib/telemetry/events/track-event"
 
 export const APP_LAUNCH_STORAGE_KEY = "cognia-telemetry-first-launch-at"
 
@@ -63,17 +63,24 @@ export interface AppLaunchContext {
 export async function trackAppLaunched(context: AppLaunchContext): Promise<boolean> {
   const now = (context.now ?? Date.now)()
   // Do not consume the first-launch marker while telemetry is opted out or
-  // blocked (WTA-10): the first launch that is actually authorized and
-  // delivered carries `firstLaunch: true` so the installation can enter the
-  // first-observed activation cohort.
+  // blocked (WTA-10): the first launch that is actually authorized carries
+  // `firstLaunch: true` so the installation can enter the first-observed
+  // activation cohort. Flush immediately to minimize the reload/multi-tab race
+  // window, and stamp on `sampled-out` too so fractional sampling does not
+  // repeatedly re-roll `firstLaunch: true` and bias cohort counts.
   const firstLaunch = readFirstLaunchSeen(context.storage) === false
-  const delivered = await trackEvent("app.launched", {
-    runtime: context.runtime,
-    appVersion: context.appVersion,
-    locale: context.locale,
-    firstLaunch,
-  })
-  if (delivered && firstLaunch) {
+  const delivery = await trackEventDelivery(
+    "app.launched",
+    {
+      runtime: context.runtime,
+      appVersion: context.appVersion,
+      locale: context.locale,
+      firstLaunch,
+    },
+    { flushImmediately: true }
+  )
+  const delivered = delivery.delivered.length > 0
+  if (firstLaunch && (delivered || delivery.skippedReason === "sampled-out")) {
     recordFirstLaunch(context.storage, now)
   }
   return delivered

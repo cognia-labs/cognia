@@ -372,17 +372,30 @@ describe("behavior telemetry headless runtime", () => {
       expect(log).not.toHaveBeenCalled()
     })
 
-    it("rejects a Personal API Key the same way as an absent configuration", async () => {
+    it("rejects a Personal API Key and reports invalid-config with a warning when remote telemetry is enabled", async () => {
       process.env.COGNIA_POSTHOG_HOST = "https://posthog.example"
       process.env.COGNIA_POSTHOG_PROJECT_TOKEN = "phx_personal_api_key"
       process.env.COGNIA_OBSERVABILITY_INSTALLATION_ID = "install-1"
-      mockGetSettings.mockResolvedValue({} as never)
-      mockGetPersisted.mockResolvedValue(undefined)
+      expect(behaviorTelemetryModule.resolveHeadlessPostHogExporters(process.env)).toEqual({
+        exporters: [],
+        skipped: "invalid-config",
+      })
+      const policy = {
+        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+        enabled: true,
+        destinations: { local: false, remote: true },
+      }
+      mockGetSettings.mockResolvedValue({ behaviorTelemetry: policy } as never)
+      mockGetPersisted.mockResolvedValue({ behaviorTelemetry: policy } as never)
+      const log = jest.fn()
       const runtime = listHeadlessRuntimes().find(({ name }) => name === "behavior-telemetry")
 
-      await runtime!.start({ log: jest.fn() } as never)
+      await runtime!.start({ log } as never)
 
       expect(installedIds()).toEqual([])
+      expect(log.mock.calls.some(([, message]) => String(message).includes("public phc_"))).toBe(
+        true
+      )
     })
 
     it("refuses mixed or partial host/token pairs instead of cross-combining brain and default env vars (WTA-03)", async () => {

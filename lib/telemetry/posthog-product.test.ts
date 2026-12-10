@@ -452,6 +452,7 @@ it("rejects credential-bearing hosts consistently", () => {
   expect(isValidPostHogProject("https://us.i.posthog.com", "phc_project")).toBe(true)
   expect(isValidPostHogProject("https://us.i.posthog.com", "phc_")).toBe(false)
   expect(isValidPostHogProject("https://us.i.posthog.com", "phc_bad token")).toBe(false)
+  expect(isValidPostHogProject("https://us.i.posthog.com", "phc_alice@example.com")).toBe(false)
 })
 
 it("does not create a destination with an invalid PostHog distinct id", () => {
@@ -968,6 +969,7 @@ it("drops queued and backing-off events for a revoked category while delivering 
   expect(postJson).toHaveBeenCalledTimes(2)
   expect(postedBatches[0].batch.map((item) => item.event)).toEqual(["workflow.run.started"])
   expect(postedBatches[1].batch.map((item) => item.event)).toEqual(["chat.message.sent"])
+  expect(exporter.getHealth?.()).toMatchObject({ status: "healthy", lastError: undefined })
 })
 
 it("stops retrying a 503-backed-off workflow batch as soon as workflow category consent turns off via settings (WTA-02)", async () => {

@@ -94,7 +94,8 @@ function buildOtlpExporter(environment: Env): BehaviorEventExporter | null {
 }
 
 /** Why the PostHog destination could not be installed, for a one-shot warning. */
-type PostHogSkipReason = "unconfigured" | "partial-config" | "missing-installation-id"
+type PostHogSkipReason =
+  "unconfigured" | "partial-config" | "invalid-config" | "missing-installation-id"
 
 export interface HeadlessPostHogResolution {
   exporters: BehaviorEventExporter[]
@@ -162,8 +163,8 @@ export function resolveHeadlessPostHogExporters(environment: Env): HeadlessPostH
     byo: { enabled: true, host, projectToken },
   })
   // A host or token the shared validator rejects (wrong scheme, a Personal API
-  // Key) yields no exporter; report it the same way as an absent one.
-  return { exporters, skipped: exporters.length > 0 ? null : "unconfigured" }
+  // Key) yields no exporter; surface `invalid-config` so operators see why.
+  return { exporters, skipped: exporters.length > 0 ? null : "invalid-config" }
 }
 
 interface HeadlessExporters {
@@ -214,6 +215,13 @@ registerHeadlessRuntime({
         ctx.log(
           "warn",
           "PostHog behavior export is partially configured and disabled: set both COGNIA_POSTHOG_HOST and COGNIA_POSTHOG_PROJECT_TOKEN (or both NEXT_PUBLIC_POSTHOG_* variables) as a complete pair"
+        )
+      }
+      if (wantsRemote && posthogSkipped === "invalid-config" && !warnedPostHogSkipped) {
+        warnedPostHogSkipped = true
+        ctx.log(
+          "warn",
+          "PostHog behavior export is disabled: host must be an http(s) URL without credentials and token must be a public phc_ project token"
         )
       }
       if (wantsRemote && posthogSkipped === "missing-installation-id" && !warnedPostHogSkipped) {

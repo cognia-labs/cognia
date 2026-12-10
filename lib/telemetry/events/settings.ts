@@ -55,6 +55,8 @@ let runtimeSettings: BehaviorTelemetrySettings | null = null
  * `localStorage` (audit UI12).
  */
 let storageFallbackSettings: BehaviorTelemetrySettings | null = null
+/** Last settings snapshot observed in this tab, used when `StorageEvent` fires after `localStorage` already mutated. */
+let lastObservedSettings: BehaviorTelemetrySettings | null = null
 
 function readRawBehaviorTelemetryStorage(): string | null {
   if (typeof localStorage === "undefined") return null
@@ -92,7 +94,18 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   host[BEHAVIOR_STORAGE_SYNC_SYMBOL]?.()
   const onStorage = (event: StorageEvent) => {
     if (event.key !== null && event.key !== BEHAVIOR_TELEMETRY_STORAGE_KEY) return
-    const previous = getBehaviorTelemetrySettings()
+    // Browser `storage` events fire AFTER `localStorage` already holds
+    // `newValue`, so reading storage via `getBehaviorTelemetrySettings()` when
+    // `runtimeSettings` is null would return `next` instead of `previous` and
+    // silently skip cross-tab opt-out revocation (WTA-02).
+    const previous =
+      runtimeSettings !== null
+        ? sanitizeBehaviorTelemetrySettings(runtimeSettings)
+        : storageFallbackSettings !== null
+          ? sanitizeBehaviorTelemetrySettings(storageFallbackSettings)
+          : event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY && event.oldValue !== null
+            ? parseStoredBehaviorTelemetrySettings(event.oldValue)
+            : (lastObservedSettings ?? getBehaviorTelemetrySettings())
     storageFallbackSettings = null
     const raw =
       event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY &&
@@ -103,6 +116,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     if (runtimeSettings) {
       runtimeSettings = next
     }
+    lastObservedSettings = next
     notifySettingsListeners(previous, next)
   }
   window.addEventListener("storage", onStorage)
@@ -181,11 +195,18 @@ function sanitizeBehaviorTelemetrySettings(value: unknown): BehaviorTelemetrySet
 }
 
 export function getBehaviorTelemetrySettings(): BehaviorTelemetrySettings {
-  if (runtimeSettings) return sanitizeBehaviorTelemetrySettings(runtimeSettings)
-  if (storageFallbackSettings) return sanitizeBehaviorTelemetrySettings(storageFallbackSettings)
+  if (runtimeSettings) {
+    lastObservedSettings = sanitizeBehaviorTelemetrySettings(runtimeSettings)
+    return lastObservedSettings
+  }
+  if (storageFallbackSettings) {
+    lastObservedSettings = sanitizeBehaviorTelemetrySettings(storageFallbackSettings)
+    return lastObservedSettings
+  }
   if (typeof localStorage === "undefined") return sanitizeBehaviorTelemetrySettings(undefined)
 
-  return parseStoredBehaviorTelemetrySettings(readRawBehaviorTelemetryStorage())
+  lastObservedSettings = parseStoredBehaviorTelemetrySettings(readRawBehaviorTelemetryStorage())
+  return lastObservedSettings
 }
 
 export function saveBehaviorTelemetrySettings(settings: BehaviorTelemetrySettings): void {
@@ -213,6 +234,7 @@ export function saveBehaviorTelemetrySettings(settings: BehaviorTelemetrySetting
     }
   }
   storageFallbackSettings = persisted || typeof localStorage === "undefined" ? null : next
+  lastObservedSettings = next
   notifySettingsListeners(previous, next)
 }
 
@@ -233,6 +255,7 @@ export function configureBehaviorTelemetrySettings(
   const previous = getBehaviorTelemetrySettings()
   runtimeSettings = settings ? sanitizeBehaviorTelemetrySettings(settings) : null
   storageFallbackSettings = null
+  lastObservedSettings = null
   const next = getBehaviorTelemetrySettings()
   notifySettingsListeners(previous, next)
 }
