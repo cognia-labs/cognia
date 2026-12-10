@@ -5,6 +5,7 @@
 // `?dataTab=` param (separate from `?section=` which the outer settings shell
 // owns) so deep-linking lands on the right pane.
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useRouter, useSearchParams } from "next/navigation"
 import { DatabaseIcon } from "lucide-react"
@@ -34,10 +35,19 @@ export function DataSection() {
   const requested = searchParams.get(DATA_TAB_PARAM)
   const focus = searchParams.get("focus")
   const focusTab = focus ? FOCUS_TO_DATA_TAB[focus] : undefined
-  const activeTab: DataTabId = focusTab ?? (isDataTab(requested) ? requested : "overview")
+  // Latch the tab resolved from `?focus=` so that once `useSettingFocus` strips
+  // `?focus=` from the URL after highlighting, the view stays on the target tab
+  // instead of snapping back to `overview` (audit A06).
+  const [latchedFocusTab, setLatchedFocusTab] = useState<DataTabId | null>(focusTab ?? null)
+  if (focusTab && latchedFocusTab !== focusTab) {
+    setLatchedFocusTab(focusTab)
+  }
+  const activeTab: DataTabId =
+    focusTab ?? (isDataTab(requested) ? requested : (latchedFocusTab ?? "overview"))
 
   const onTabChange = (value: string) => {
     if (!isDataTab(value)) return
+    setLatchedFocusTab(null)
     const next = new URLSearchParams(searchParams.toString())
     next.set(DATA_TAB_PARAM, value)
     router.replace(`?${next.toString()}`, { scroll: false })

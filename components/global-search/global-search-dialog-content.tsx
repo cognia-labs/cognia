@@ -318,7 +318,15 @@ export function GlobalSearchDialogContent({
     }
     const trimmed = parsed.text.trim()
     if (!trimmed) {
+      if (queryStartedAtRef.current !== null && !searchActivatedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "global_search",
+          hadHits: lastOutcomeCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - queryStartedAtRef.current),
+        })
+      }
       queryStartedAtRef.current = null
+      searchActivatedRef.current = false
       lastSettledQueryRef.current = null
       lastOutcomeCountRef.current = 0
       return
@@ -338,6 +346,19 @@ export function GlobalSearchDialogContent({
       durationMs: Math.max(0, Math.round(outcome.tookMs)),
     })
   }, [loading, open, outcome, parsed.text, scope])
+
+  useEffect(
+    () => () => {
+      if (queryStartedAtRef.current !== null && !searchActivatedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "global_search",
+          hadHits: lastOutcomeCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - queryStartedAtRef.current),
+        })
+      }
+    },
+    []
+  )
 
   const handleRecent = useCallback(
     (item: RecentItem) => {

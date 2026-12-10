@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-12-01
-- Updated: 2026-12-01
+- Updated: 2026-12-10
 - Related: [工作台用户指南](../content/docs/zh/ui/context-workbench.mdx)、[ADR-0083](../content/docs/en/adr/0083-context-workbench.md)、[ADR-0123](../content/docs/en/adr/0123-context-workbench-vertical-split.md)、[ADR-0214](../content/docs/en/adr/0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task.md)
 
 ## Original request
@@ -30,6 +30,14 @@
 | O9  | 延迟创建的 Chromium 页面可留在旧任务并停在空白，等待关闭确认的 Live 文档可失去确认入口。                                                               | Verified | 2026-12-01，三个生命周期探针，合成运行时事件与 RPC。                               | -          |
 | O10 | 成果聚合会抹掉部分成功，摘要计数按记录数，待处理入口从最新助手消息猜测目标。                                                                           | Verified | 2026-12-01，四项资源和待处理 Hook 探针。                                           | -          |
 | Q1  | 用户在真实任务中最常因恢复、导航还是审阅入口中断，原生端与移动端影响有多大？                                                                           | Open     | 当前有组件和状态证据。真实设备、Host 转换及用户旅程尚待验证。                      | -          |
+| O11 | 右侧工作台已有调试性能与错误信号，产品事件目录没有从入口关联到真实目标可用、价值动作或恢复结果的链路。 | Verified | 2026-12-10，`fb987c5115` 事件目录、Dock/Workbench、浏览器与预览路径核对，见 RP-P1/P2。 | - |
+| O12 | 当前采样在同一个键上按事件名分别决定保留，无法直接充当多事件漏斗的尝试级抽样。 | Verified | 2026-12-10，执行源码采样函数与键表达式，固定种子下 10,000 个合成尝试，见 RP-P3。 | - |
+| O13 | 窄屏读取任务的当前或最后网页，但不提供整组标签管理。脚本产物就绪后的 runtime error 在父页面只记日志。 | Observed | 2026-12-10，`NarrowDockBrowser`、Sheet 头部、浏览器投影与 iframe 处理，见 RP-U1/U2。 | - |
+| G2 | 用用户任务与产品数据两种视角复查聊天右侧面板，并给出有直接出处的行业对照。 | Agreed | 用户复查请求，2026-12-10。 | - |
+
+| O14 | Dock 空闲时，A→B→A 能让迟到的旧文件定位重新打开文件或 Git 审阅。 | Verified | 2026-12-10，`fb987c5115`，TLC 四步反例和两条真实 store、导航守卫与桥接路径的 Jest 探针。 | - |
+| O15 | Pro IDE 首选和备用打开都失败时，请求已被消费，文件视图保留且 Dock 无错误反馈。 | Verified | 2026-12-10，真实 DockWorkspace 与注入两次拒绝的 code-server 边界，见状态机复查。 | - |
+
 
 ## Complexity profile
 
@@ -54,6 +62,10 @@
 | R6  | 审阅显示错误对象，或者工作区操作让评论草稿丢失。             | high     | ADR-0083、ADR-0214、反例评审                    | 明示目标在读取和界面恢复间一致，同文件操作保留草稿。                 | 打开次要 root 或 a.ts，却显示主 root/b.ts，或换选区丢草稿。 |
 | R7  | 用户遇到无法完成的关闭确认、空白页、二级面板或无返回的详情。 | medium   | ADR-0123、ADR-0214、异常和并发反例              | 视图切换与运行时状态协同，加载失败有可用入口。                       | 隐藏待处理确认，异步时序留下无导航页，或状态切换丢导航。    |
 | R8  | 主动导航和状态提示发生误导。                                 | medium   | 工作台用户指南、结果与目录状态反例              | 进行中请求、工具可用性与结果范围如实显示并可操作。                   | 导航返回成功但没切换，或读取一个失败结果使已知成果不可见。  |
+| R9 | 把自动打开、选中标签或空壳计成已主动使用，误判采用和可用性。 | high | ADR-0074、PostHog 上线指南、Amplitude Feature Engagement | 入口、真实可用、价值动作与恢复可按同一尝试识别。 | 有好几种真实结果落到同一个信号，或完全没有对应事件。 |
+| R10 | 同次尝试的样本留存不一致或属性带入私有任务上下文。 | high | ADR-0074、通用采样与 PII 门控、PostHog 事件字段指南 | 同次尝试完整抽样，属性满足固定的字段集合。 | 一个采样键只保留多步中的一部分，或 payload 接受已排除字段。 |
+| R11 | 窄屏丢失工具的可操作性，运行错误只出现在日志。 | medium | ADR-0214、W3C Tabs、当前浏览器及产物渲染分支 | 用户可在当前面板继续工作或获得明确的恢复动作。 | 其他保存网页无法选择，或按钮报错后无任何用户可见反馈。 |
+
 
 ## Verification obligations
 
@@ -68,6 +80,17 @@
 | V7  | R6, R7, R8     | 运行合成事件、状态与 UI 反例，重跑关联回归。                                      | tool           | 七套隔离 Jest 的 20 条探针通过。另有 11 套现有测试共 328 项通过。                                                                                                                        | A01–A13 的组件、Hook、模拟运行时与状态边界。                       | passed  |
 | V8  | R7, R8         | 追踪宽窄投影、跨任务地址与布局回调。                                              | fresh-reviewer | 审查者与主会话分别核对 A14、A15 的生效路径和阈值。                                                                                                                                       | 源码及尺寸上界。真实设备和原生布局效果未测。                       | passed  |
 | V9  | R7             | 在前端备用启动的 Chrome 用合成 Task overview 将 Sidechat 放到下方。               | real-env       | Wide 分隔条可见，Sidechat 显示 Preparing the resource conversation…。                                                                                                                    | Web 当前工作树，单个本地合成会话。等待分支的持续性由组件探针确认。 | passed  |
+| V10 | R9, R10 | 核对事件注册、投递门控、诊断与产品层，执行取样反例。 | tool | 事件目录及调用路径核对，50% 采样下只保留单步共 5,072/10,000，见 RP-P1–P3。 | 当前默认和非默认采样的源码行为，合成 key，未查生产数据。 | passed |
+| V11 | R9, R11 | 执行现有 Dock、Workbench、Telemetry、宿主与预览相关 Jest。 | tool | 两批 493/493 和 281/282，失败断言 `mock-chat-tab`。筛选重跑 2/2，Workflow 全套单独重跑 22/22。 | 组件、状态与模拟运行时，未执行真实设备。 | passed |
+| V12 | R11 | 用当前工作树执行 Chromium 宽窄窗及标签 E2E。 | real-env | 启动间有 `ENOSPC: no space left on device` 和 `Timed out waiting 90000ms from config.webServer.`，退出码 1。 | Next 监听端口，但当前测试未进入页面断言。 | blocked |
+| V13 | R9, R11 | 取真实端样本核对面板恢复、错误可见性和主路径频率。 | real-env | 本轮无原生、配对设备或生产数据轨迹。 | Tauri、Capacitor、真实 Host、生产行为及辅助技术。 | planned |
+
+| V14 | R9, R10, R11 | 独立反例审查、组件探针与投递及生命周期模拟。 | tool | 两名独立审查者，主会话 Jest 186/186，两个组件反例 2/2，源函数探针覆盖采样之外的结束信号、取消和字段投影。 | 合成输入、jsdom、内存接收器；无真实业务投递。 | passed |
+| V15 | R11 | 本轮用 180 秒启动预算复跑 Chromium 右栏套件。 | real-env | `Timed out waiting 180000ms from config.webServer.`，退出码 1。 | 未进入应用断言。 | blocked |
+
+| V16 | R9, R10, R11 | 建立五个有限 TLA+ 模型，检查不变量、最短反例和无死锁；用导航代次作对照。 | tool | 五个当前模型共 58 个状态，12 条业务规则有反例，均通过 NoDeadlock。代次模型 11 个状态和 16 步，无反例。重跑脚本成功。 | 浏览器地址、视图投影、任务导航、动作结果与遥测。 | passed |
+| V17 | R9, R10, R11 | 复走模型中的最短序列。 | tool | 6 套 Jest 中 7 条反例探针通过。Node 源函数验证采样单边丢失、并发取消、后台就绪丢弃、取消跳过和下载日志。 | jsdom、真实状态与合成原生/Host/保存/投递边界。 | passed |
+
 
 ## Decisions
 
@@ -76,6 +99,12 @@
 | D1  | 2026-12-01 | 以工作台可发现性、恢复和任务审阅为审计主线。                             | diagnose | G1, O1          | 用户指定了另一个命名为工作台的业务入口。                         |
 | D2  | 2026-12-01 | 优先修复丢状态、空分屏和标签语义，再利用既有逐轮快照打通概览审阅。       | diagnose | O2, O3, O4, O5  | 可运行构建的工作流证据显示状态已保留，或审阅入口已绑定具体对象。 |
 | D3  | 2026-12-01 | 优先处理审阅目标和评论草稿，再处理异步确认与导航。用户选择继续仓内复核。 | diagnose | O7, O8, O9, O10 | 可运行快照的回归反例证明目标与草稿已稳定保留。                   |
+| D4 | 2026-12-10 | 当前首先建立可用、核心动作、受阻与恢复的事件口径，优先调查 RP-U1 与 RP-U2。 | diagnose | G2, O11, O12, O13 | 找到已部署的等效链路，或端到端复测证实已有相应结果与恢复交互。 |
+
+| D5 | 2026-12-10 | 优先处理切引擎目标退回和标签指向隐藏面板；报表采用两种分母、真实动作回执、尝试级采样和字段运行时校验。 | diagnose | G2, O11, O12, O13 | 真实运行分支与隔离探针对相同条件给出不同结果，或当前应用已增加相应事件和投影校验。 |
+
+| D6 | 2026-12-10 | 将迟到文件跳转和 Pro IDE 双失败纳入已在组件或桥接层复现的问题。导航代次、目标地址一致性和实际动作回执是后续修复验收边界。 | diagnose | O11, O12, O13, O14, O15 | 复验实际入口时发现额外守卫或运行器状态阻止已录得的路径。 |
+
 
 ## Residual risks
 
@@ -85,6 +114,11 @@
 | X2  | Tauri/Capacitor 的能力回归、原生 Chromium 和真实配对差异未知。 | V6         | 本轮未执行真实 shell 验收。                     | 在两个真实环境走 Host 断开/重连、切回原任务和审阅目标恢复。       | open   |
 | X3  | 各缺口的使用频率与主流程的实际步骤成本未知。                   | M2         | 当前检查主要依赖源码、组件及隔离状态探针。      | 用同一真实任务测返回后重开的标签数、找回目标的步骤数、打断次数。  | open   |
 | X4  | Live 文档确认、Chromium 慢启动与窄屏投影仍需原生验收。         | R7, V6, V8 | 当前探针使用合成 RPC 和事件，布局上界来自源码。 | 在原生受控临时账号中用合成文档及两个任务重走 A04、A05、A14、A15。 | open   |
+| X5 | 当前 Chromium 与原生端的真实结果和辅助技术体验待验证。 | V12, V13 | Web 启动受本地磁盘空间阻断，未运行原生端。 | 有可运行构建时验证宽窄切换、交互故障、端差异和焦点。 | open |
+| X6 | 采用、受阻、恢复和后续使用的发生频率未知。 | V13 | 本轮未读取匿名生产数据，右侧面板也缺少必要的事件链。 | 在明确同意且有覆盖数据后验证入口及价值指标。 | open |
+
+| X7 | 对抗性复查的原生导航、用户可感知的读屏表现及当前 Chromium 流程待测。 | V15 | Web 启动超时，两个新反例以组件和模拟运行时收证。 | 运行真实 Tauri 的引擎切换、Chromium 标签路径和辅助技术路径。 | open |
+
 
 ## Outcome
 
@@ -93,6 +127,9 @@
 | M1  | 每条优先问题可以追到代码或实验，每项建议有可辨别的验收条件。           | 本轮核对代码、探针和外部第一方出处。                            | 得到三个独立可复查的缺陷以及按任务审阅、恢复与发现性排序的建议。 | met     |
 | M2  | 用户能从任务概览继续审阅指定变更，切换任务或 Host 恢复后能回到原视图。 | 后续用同一带多仓同名文件的任务，在 Web、Tauri、配对移动端走查。 | 待可运行版本和真实任务。                                         | pending |
 | M3  | 对抗轮为目标一致性、草稿和故障时序补充独立可复查的反例。               | 分工只读审查、组件探针、现有回归与可运行的 Web 核对。           | 15 项发现，13 项有隔离复现，2 项源码确认。                       | met     |
+| M4 | 给出可定位的当前用户缺口、测量口径、抽样实证和来源。 | 2026-12-10，源码、Jest、确定性采样探针与官方文档。 | 拆出 RP-U1–U3 和 RP-P1–P4，留出三端和生产验收。 | met |
+| M5 | 用真实任务确认可用、恢复和价值动作的关键路径。 | 后续端到端与合意采样。 | 当前受 V12/V13 限制。 | pending |
+
 
 ## 当前能力
 
@@ -172,3 +209,86 @@
 - 七套运行在 `.cache/workbench-audit/jest.config.ts` 下，共 **20 项**探针记录当前缺陷。`dock-review-target`、`snapshot-review-target` 和 `workspace-review-target` 共 6 项，`dock-lifecycle` 3 项，`layout-interactions` 7 项，`needs-you-adversarial` 和 `resource-results-adversarial` 各 2 项。探针使用合成任务、Git 状态、资源列表与 Chromium 事件。
 - `pnpm test --runInBand --silent --runTestsByPath` 运行 11 套现有专项回归，共 **328 项通过**。范围覆盖 Workbench、Project、Workflow、Dock 标签、工作区和快照审阅、文档浏览器、任务成果及待处理摘要。
 - 常规 Playwright 仍在 Host authoring-kit ABI pin 处退出。前端备用服务已能通过 HTTP 200 打开界面。11 个既有 Web 用例的备用批次在首项经 reload 落回本地账户创建页，未进入相应断言。另用隔离 Chrome 页面和合成任务直接打开宽工作台，将 Sidechat 放到 Task overview 下方，观察到下方仍停在「Preparing the resource conversation…」。该 Web 结果和组件探针共同支持 A07。脚本在再次打开布局菜单时超时，A08 的 Escape 行为按组件证据记录。真实桌面、配对 Host、移动设备与文档服务仍待验收。
+
+## 2026-12-10 右侧面板埋点与体验复查
+
+> 帮我复查现在的右侧面板区域埋点的缺口，从用户视角和产品视角，看看差什么功能，或者存在什么问题，并且对照业内的优秀实践
+
+按 Standard lane，基线 `fb987c5115`。以聊天右侧 Chat Dock 为主，纳入 Project、Canvas、Workflow 的共享 Context Workbench 投影。优先级依据任务中断和产品数据误读的后果评定，真实发生频率待验证。
+
+### 当前能力与上轮结论变化
+
+- 已有按任务恢复、重开关闭标签、键盘及菜单改序、固定视图、命名布局、逐文件快照审阅，以及不可用原因和恢复入口。相关提交 `bdce8309f6`、`07581cba58`、`2414671ac0`、`052bfb79a7`。选中的单窗标签已关联面板，分屏使用区域语义。见[标签条](../../components/artifacts/dock-tab-strip.tsx#L888)、[面板渲染](../../components/context-workbench/context-workbench.tsx#L2866)。
+- 上轮 A07 的副窗会话初始化现检查全部可见面板，A13 的 Last Run 会打开宿主并由 Runs 接收请求，A15 的 Canvas 和 Workflow 已接上宿主宽度回调。A14 的当前网页可跨宽窄布局恢复。见[副窗初始化](../../components/context-workbench/context-workbench.tsx#L1277)、[Workflow Last Run](../../components/workflow/editor/right-sidebar/index.tsx#L351)、[Canvas 宽度回调](../../components/canvas/canvas-side-panels.tsx#L526)和[Workflow 宿主宽度](../../components/workflow/editor/canvas.tsx#L1366)。
+- 工程诊断已有 React Profiler、User Timing、JSX 转换、Dexie 计时及 iframe 错误日志。React Profiler 在生产省略，`artifact:preview-ready` 是运行壳就绪至预览就绪的局部计时。中央 `app.view.ready` 只有 Chat、Search、Inbox、Workflow 视图，事件目录无右侧面板生命周期，通用会话和引用事件也没有面板入口维度。见 [Profiler](../../lib/perf/profiler-boundary.tsx#L34)、[User Timing](../../lib/perf/perf-marker.ts#L59)、[预览就绪](../../components/artifacts/artifact-preview.tsx#L986)、[事件目录](../../lib/telemetry/events/catalog.ts#L260)。
+
+### 用户视角
+
+| ID | 优先级 | 当前发现 | 证据与验收 |
+| --- | --- | --- | --- |
+| RP-U1 | P1 | 脚本产物首次显示后，点击或异步逻辑抛错时，外层面板在对应分支只写日志，交互失败后仍可能看起来可用。 | [运行时上报](../../lib/artifacts/runtime/artifact-shell-entry.ts#L344) · [父页面处理](../../components/artifacts/artifact-preview.tsx#L901)。用合成产物验证首次显示后的异常，区分局部故障与交互中断，保留可用视图并提供适当恢复入口。 |
+| RP-U2 | P2 | 窄窗和移动 Sheet 能恢复当前网页，其他已保存网页缺少同一视图内的切换与关闭入口。 | [紧凑投影](../../components/artifacts/dock-narrow-browser.tsx#L45) · [Sheet 头部](../../components/artifacts/artifact-dock.tsx#L670) · [浏览器隐藏内部标签行](../../components/browser/browser-preview-pane.tsx#L739)。宽屏同一任务打开 A、B，缩窄后切 A、关 B，再放宽核对标签顺序和选中态。 |
+| RP-U3 | P2 | 桌面单窗只有选中标签获得 `aria-controls`，其他标签激活后才关联。 | [标签 DOM](../../components/artifacts/dock-tab-strip.tsx#L888) · [W3C Tabs Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)。用键盘及辅助技术覆盖标签与面板关联、关闭后的焦点接续、重型预览以及分屏区域。实际辅助技术影响待测。 |
+
+### 产品视角
+
+| ID | 优先级 | 现有数据答不了的问题 | 建议口径 |
+| --- | --- | --- | --- |
+| RP-P1 | P1 | 谁能看到入口、谁真正看到了、从哪个入口进入、点完是否看到目标内容？ | 用符合条件且实际可见的入口曝光作分母。区分标题栏、快捷键、消息、新标签、自动揭示、任务恢复。以请求至目标内容可见或可操作为一次尝试，记录可用、有效空态、被阻断、失败、超时、取消或降级，以及耗时。按宿主、端、布局、面板类别和冷暖路径看可用率、p50/p95 及样本量。 |
+| RP-P2 | P1 | 打开后是否完成任务？配对、权限、离线等问题出现后，恢复入口有无带回原任务？ | 首批做预览产物后成功复制或导出、打开指定文件后提交评论或应用改动、从云文档不可用恢复原预览。记录业务成功及固定枚举错误原因。恢复率以发起恢复为分母，以原目标重新可用为成功。用重复完成核心动作衡量回访。 |
+| RP-P3 | P1 | 低采样率下，入口和结果能否关联到同一次尝试？ | 现有发送器把事件名拼进采样键。执行现有采样函数，固定种子和 10,000 个合成 key，在 50% 采样时两步都保留 2,411，仅第一步 2,521，仅第二步 2,551，两步都丢弃 2,517。首版可用一条终态事件携带阶段及结果，或在验证共用采样后再建多事件漏斗。见[采样语义](../../lib/telemetry/events/track-event.ts#L297)。 |
+| RP-P4 | P2 | 回到任务、切宽度或 Host 后是否能接续，还是需要反复重开？ | 区分手动关闭、最后一标签关闭、自动折叠与切会话。统计原目标恢复率、降级、显式重开，停留和关闭作为诊断维度。见[按任务恢复](../../components/providers/initializers/session-focus-initializer.tsx#L63)。 |
+
+建议沿用 [ADR-0074](../content/docs/en/adr/0074-otel-native-telemetry.md) 的显式同意、`trackEvent`、Dexie 和已授权导出，字段只保留面板类别、入口、端、布局、结果和固定原因。插件归并到类别，URL、名称、路径、错误文本和真实任务及文件 ID 留在产品状态里。需要关联时使用短期随机尝试 ID 或同条终态事件。总开关默认关闭，PostHog 当前按安装 ID 区分实例。报表应给出样本数和端覆盖，当前口径可衡量同意采集的安装实例。见[默认设置](../../lib/telemetry/events/settings.ts#L34)、[投递门控](../../lib/telemetry/events/track-event.ts#L304)、[安装标识](../../lib/telemetry/posthog-product.ts#L300)。
+
+### 行业对照
+
+- VS Code 将辅助侧栏入口放在布局控件、命令和菜单，记住布局并支持重置。Cognia 已有快捷入口和恢复，可用同样的可发现、可操作标准验收窄屏网页集合。[VS Code Custom Layout](https://code.visualstudio.com/docs/configure/custom-layout#_secondary-side-bar)
+- Claude Artifacts 将预览与复制、下载以及按类型导出接成一条任务路径。Cognia 已有产物工具栏与逐文件审阅，产品指标可以追到复制、导出或审阅完成。[Claude Artifacts](https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them)
+- PostHog 的上线手册要求覆盖从入口到结果及失败事件，Amplitude 的 Feature Engagement 要求定义价值实际发生的动作。用可用率、价值动作率和恢复率观察入口、端、版本的变化。[PostHog Instrumenting](https://posthog.com/handbook/customer-success/shareable-guides/instrumenting-posthog-in-the-development-process) · [Amplitude Product Analytics](https://www.amplitude.com/docs/analytics/product-analytics)
+- web.dev 建议用业务自定义指标度量界面交互以及数据呈现。从一次用户意图计到真实目标可用，现有的内部阶段计时用于定位慢在哪里。[web.dev Custom metrics](https://web.dev/articles/custom-metrics)
+
+## 2026-12-10 右侧面板埋点对抗性复查
+
+按 `doubt-driven` 完成一轮。两名独立审查者分别检查用户路径与测量口径，复核基线仍为 `fb987c5115`。用户选择汇总本轮独立审查。以下证据细化先前的用户问题，并修订终态事件和目的地口径。
+
+### 用户路径反例
+
+| ID | 优先级 | 裁决及可复核证据 |
+| --- | --- | --- |
+| RP-AU1 | P1 | **同一网页标签更换引擎会回退地址。** 用真实 `BrowserPreviewPane`、模拟原生 WebView 与父层存储变更，标签在 Chromium 从 A 变成 B 后点轻量预览，WebView 接收 A，`onNavigated` 也把 A 写回。相同 tab ID 保持组件，`committedUrl` 仍为初始化值。验收应覆盖地址栏和标签菜单两种切换，核对实际 URL 和保存 URL。Tauri 真实运行待测。[预览状态](../../components/browser/browser-preview-pane.tsx#L176) · [加载地址](../../components/browser/browser-preview-pane.tsx#L394) · [回写](../../components/browser/browser-preview-pane.tsx#L457) · [Chromium 同步](../../lib/artifacts/dock-pages.ts#L320) |
+| RP-AU2 | P1 | **选中标签可能关联到隐藏面板。** 会话与产物都可以激活 `metadata`，切到产物时会话面板仍挂载，面板 ID 只含 `panel.id`。验收要求可见标签的 IDREF 解析到唯一且可见的目标。额外检查分屏外部仍为 tabs 而内容为 region 的呈现，以及关闭分屏后的键盘焦点。[保留会话宿主](../../components/artifacts/artifact-dock.tsx#L110) · [关联生成](../../components/context-workbench/context-workbench.tsx#L1824) · [面板 ID 与角色](../../components/context-workbench/context-workbench.tsx#L2866) · [W3C Tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) |
+| RP-AU3 | P2 | **收窄 RP-U1 和 RP-U2 的覆盖范围。** 只记日志的是已就绪且能归属到当前脚本的全局 ErrorEvent 或 Promise rejection。React 渲染错误由另一条有可见错误状态的边界处理。缺少任务网页标签列表的布局是进入紧凑 Sheet 的小窗口与移动壳，桌面断点内浮层保留标签条，User Chrome 自带运行时标签。分清这些入口后再验证发生频率。[脚本错误](../../lib/artifacts/runtime/artifact-shell-entry.ts#L339) · [React 错误](../../lib/artifacts/runtime/artifact-shell-entry.ts#L433) · [布局门控](../../components/artifacts/artifact-workspace-dock.tsx#L518) · [运行时标签](../../components/browser/local-chromium-preview.tsx#L669) |
+
+### 测量口径反例
+
+| ID | 优先级 | 裁决及可复核证据 |
+| --- | --- | --- |
+| RP-AP1 | P1 | **入口点击率与目标可用率需要两个分母。** 可见入口曝光适用于可见入口点击率。快捷键、指令、自动揭示和恢复可能没有可见曝光。⌘K 已发 `app.search.activated` 的 workbench-panel/reveal-panel 选择信号，发生在执行前，历史重放走另一分支。以明确打开尝试为可用率分母，单独看被动恢复。移动测试明确允许恢复布局时 Sheet 保持关闭。[全局搜索事件](../../hooks/global-search/use-global-search-actions.ts#L511) · [移动恢复合同](../../components/providers/initializers/session-focus-initializer.test.tsx#L206) |
+| RP-AP2 | P1 | **完成信号需要由真实动作所有者给出。** Web iframe `load` 在页拒绝嵌入时也会触发，应标记为已结束但无法确认内容。取消 Tauri 保存仍可发现有 `artifacts.action.download` 日志，源码探针用 `cancelled` 重现了它。Web 交给浏览器即返回 `saved`，与 native 完成写盘的承诺不同。分别记录下载交接、实际保存、取消与失败。[Web iframe](../../components/browser/browser-web-fallback.tsx#L92) · [下载日志](../../hooks/artifacts/use-artifact-panel.ts#L445) · [Web 保存](../../lib/files/save-export.ts#L448) |
+| RP-AP3 | P1 | **只发终态会漏掉永远未完成的尝试，复用现有 recorder 也有竞争。** 源码探针给两个并行面板同一 kind/action，得到第一路 `cancelled`、第二路 `ready`。一次隐藏后再返回的 ready 被丢弃；业务 AbortSignal 已取消时投递直接跳过。建议统一抽样的尝试 ID 和独立追踪生命周期，保留已开始未结算的计数，区分超时、显式取消及未知结局。未采集不得推导成业务失败。按尝试冻结抽样决策及同意状态，测试停用后恢复、重载和去重。[就绪 recorder](../../lib/perf/view-readiness.ts#L108) · [取消及采样](../../lib/telemetry/events/track-event.ts#L304) |
+| RP-AP4 | P1 | **类型目录和 PII 检查不足以实施字段白名单，目的地口径不同。** 使用现有发送与投影函数及内存接收器，未定义的合成标题、文件标识通过三路，路径进入 Dexie/OTLP；PostHog 剥掉 `result` 但保留 `outcome`。拟写事件要在 fan-out 前做运行时字段及枚举校验，且每个分析目的地分别验收。后续回访以同意采集的产品安装标识及不同访问时间段定义。探针未使用真实内容或远程发送。[运行时规范化](../../lib/telemetry/events/track-event.ts#L237) · [各目的地投递](../../lib/telemetry/events/track-event.ts#L317) · [PostHog 属性](../../lib/telemetry/posthog-product.ts#L167) |
+
+优先修复网页切换目标和面板关联，建立显式操作及运行时真实结果边界，再接入价值与恢复报表。RP-AP1–AP4 是实现前必须明确的口径。验收时加入配对手机的后台恢复、拒绝 iframe 嵌入、取消保存、并行双窗、切任务后旧完成信号、同意开关变化和三种目的地字段断言。
+
+### 复查验证
+
+- 主会话 6 套现有 Jest 共 186 项通过。用户路径审查者另跑 6 套共 462 项，套件有重叠。存在既有测试警告。
+- 隔离组件探针 2/2 通过，记录两个当前反例。真实 ArtifactDock 通过布局 store 选中任务和产物的 Metadata，然后验证得到两个同名 ID，且实际 ID 查找返回隐藏的会话面板。真实 BrowserPreviewPane 使用模拟 WebView、标签地址更新及引擎选择，验证 A 被重新写回。探针在 `.cache/right-panel-adversarial/probes/`。测量探针执行当前函数，传入合成数据和内存写入边界。
+- Chromium 复跑在 180 秒内未通过 `config.webServer` 启动，退出码 1，应用未进入测试断言。真实 Tauri、Capacitor 与读屏待验收，生产使用频率未知。
+
+## 2026-12-10 状态机复查
+
+基线 `fb987c5115`。用 `statechart` 和 TLC 核对有限的实现投影。图和最短反例见会话附件 `right-panel-statechart.U6atVW/README.md`；模型、配置、Mermaid、TLC 输出和重跑脚本均保存在同一目录。本次只修改审计记录。
+
+| 模型 | 状态数 | 最短反例 |
+| --- | ---: | --- |
+| DockBrowser | 5 | 网页内 A→B 后切到轻量预览，2 步回到 A；3 步将 A 写回已保存标签。两条规则对应一次故障的显示和存储阶段。 |
+| DockProjection | 10 | 桌面已打开 A/B 后转紧凑抽屉，2 步丢失 A 的直接选择。任务概览→产物→产物属性，3 步使可见标签解析到隐藏面板。 |
+| FileReveal | 11 | 点击文件→切到 B→切回 A→定位返回，4 步让旧请求打开文件。真实 store、守卫和桥接函数在 Dock 空闲条件下复现了文件与 Git 审阅两条路径。 |
+| PanelMeasurement | 22 | 2 步复现并行面板共键误取消、开始/结果单边采样、取消后使用同一信号投递被跳过。3 步复现在后台切换后返回，完成信号被抑制。 |
+| PanelOutcomes | 10 | 3 步复现 Pro IDE 两条打开途径都失败且 Dock 已清除请求。2 步复现取消保存仍记下载日志、云文档刷新失败但缓存仍表现为 `ready`。 |
+
+复跑 6 套 Jest 里的 7 个反例均通过，另直接执行当前本地发送、就绪和保存处理函数。模拟原生 WebView、Host、文件定位和保存器边界，不使用真实数据或远端投递。既有就绪记录规则的统计语义、云文档显示旧缓存的能力均按现有设计保留在模型中，它们揭示的是采用这些信号直接计算任务结果时的误判。
+
+导航代次对照模型检查 11 个状态和 16 步，`LateLookupCannotReopenAfterLeaving` 通过。该验证只说明所建模型的约束能封住这条路径，产品代码尚未采用它。焦点或读屏输出、外部浏览器页面、生产埋点频率、真正中断后的回访和不同授权状态均在模型边界之外。

@@ -408,7 +408,7 @@ describe("RightSidebar", () => {
 
       // `retention: "stateful"` keeps the panel behind `<Activity mode="hidden">`
       // so an in-flight conversation survives the switch …
-      const chatPanel = document.getElementById("context-workbench-panel-chat")
+      const chatPanel = document.querySelector<HTMLElement>('[data-panel-id="chat"]')
       expect(chatPanel).not.toBeNull()
       // … but it must not be reachable by pointer, focus or a11y while hidden,
       // or the retained panel would keep answering clicks aimed at the one in

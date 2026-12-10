@@ -132,7 +132,7 @@ export interface LocalChromiumPreviewProps {
   /** Drawn first among the toolbar's page actions (the dock's engine chip). */
   toolbarExtras?: ReactNode
   /** Fires when the active page lands on a rememberable address (e.g. User Chrome writeback). */
-  onNavigated?: (url: string) => void
+  onNavigated?: (url: string, title?: string) => void
 }
 
 /** What the pane body needs from whichever session is behind it. */
@@ -350,12 +350,16 @@ function LocalPreviewBody({
 
   // Every page the active tab lands on goes into the visit history and notifies
   // callers (such as dock page tabs on `user-chrome`, which do not ride the
-  // shared Chromium store) so the remembered task-tab URL stays current.
+  // shared Chromium store) once the runtime session is ready so pre-attach
+  // snapshots never overwrite the remembered task-tab URL or leave stale titles.
   const activeUrl = activePage?.url
+  const activeTitle = activePage?.title
   useEffect(() => {
     if (activeUrl && /^https?:/i.test(activeUrl)) pushHistory(activeUrl)
-    if (activeUrl && /^(https?|file):/i.test(activeUrl)) onNavigated?.(activeUrl)
-  }, [activeUrl, onNavigated, pushHistory])
+    if (ready && activeUrl && /^(https?|file):/i.test(activeUrl)) {
+      onNavigated?.(activeUrl, activeTitle ?? "")
+    }
+  }, [activeTitle, activeUrl, onNavigated, pushHistory, ready])
 
   const fail = useCallback(
     (error: unknown) => {

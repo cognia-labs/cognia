@@ -129,8 +129,8 @@ export interface BrowserDockPage {
   tabId: string
   engine: DockPageEngine
   onEngineChange: (engine: DockPageEngine) => void
-  /** Where the lightweight preview went, so the tab can remember it. */
-  onNavigated?: (url: string) => void
+  /** Where the preview went, so the tab can remember its URL (and title when available). */
+  onNavigated?: (url: string, title?: string) => void
 }
 
 /**
@@ -321,10 +321,11 @@ export function BrowserPreviewPane({
     if (normalizedInitialUrl) webLocationRef.current = normalizedInitialUrl
   }, [normalizedInitialUrl])
   const onSurfaceNavigated = useCallback(
-    (url: string) => {
+    (url: string, title?: string) => {
       webLocationRef.current = url
       setCommittedUrl(url)
-      dockNavigated?.(url)
+      if (title !== undefined) dockNavigated?.(url, title)
+      else dockNavigated?.(url)
     },
     [dockNavigated]
   )
@@ -347,8 +348,9 @@ export function BrowserPreviewPane({
     local.userChrome.find((candidate) => candidate.available) ??
     null
   // No address yet: an empty pane stays on the lightweight webview instead of
-  // spawning Chromium for nothing.
-  const targetUrl = surfaceRequest?.url ?? committedUrl
+  // spawning Chromium for nothing. Follow the live committed URL before any
+  // older seed in `surfaceRequest` so trust-tier checks track navigations.
+  const targetUrl = effectiveCommittedUrl ?? surfaceRequest?.url ?? null
   // Subscribed rather than read once: a desktop can attach to or detach from a
   // remote host while the pane is open, and that decides whether the remote
   // engine is reachable at all. A one-shot read kept the previous answer (and
@@ -496,7 +498,7 @@ export function BrowserPreviewPane({
         : ((navigated && navigated !== staleNavigated ? navigated.url : null) ??
           effectiveCommittedUrl ??
           normalizedInitialUrl)
-      : (normalizedInitialUrl ?? effectiveCommittedUrl)
+      : (effectiveCommittedUrl ?? normalizedInitialUrl)
     setSyncedBackend(backend.backend)
     if (carryUrl) {
       setCommittedUrl(carryUrl)
@@ -778,14 +780,17 @@ export function BrowserPreviewPane({
       backend.backend === "user-chrome"
         ? ((userChromeCandidate?.browser ?? null) as UserChromeBrowser | null)
         : null
+    const liveInitialUrl = effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined
+    const effectiveRequestedUrl =
+      surfaceRequest && surfaceRequest.nonce > 0 ? surfaceRequest.url : liveInitialUrl
     return (
       <LocalChromiumPreview
         key={`${backend.backend}:${attached ?? ""}`}
         backend={backend.backend}
         userChromeBrowser={attached}
         chatSessionId={effectiveSessionId}
-        initialUrl={effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined}
-        requestedUrl={surfaceRequest?.url}
+        initialUrl={liveInitialUrl}
+        requestedUrl={effectiveRequestedUrl}
         requestNonce={surfaceRequest?.nonce}
         backendSwitcher={backendSwitcher}
         onNavigated={
@@ -808,7 +813,7 @@ export function BrowserPreviewPane({
         key={runtimeSnapshot.target?.id ?? "local"}
         chatSessionId={effectiveSessionId ?? "browser-preview"}
         workspaceId={activeProjectId ?? "default"}
-        initialUrl={normalizedInitialUrl ?? undefined}
+        initialUrl={effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined}
         requestedUrl={surfaceRequest?.url}
         requestNonce={surfaceRequest?.nonce}
         onBackendChange={setBackendPreference}
@@ -820,7 +825,7 @@ export function BrowserPreviewPane({
   if (!isTauri()) {
     return (
       <BrowserWebFallback
-        initialUrl={normalizedInitialUrl ?? undefined}
+        initialUrl={effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined}
         requestedUrl={surfaceRequest?.url}
         requestNonce={surfaceRequest?.nonce}
         backendSwitcher={backendSwitcher}

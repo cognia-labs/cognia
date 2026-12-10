@@ -503,18 +503,34 @@ function WorkspaceEditorBody({
     column?: number
   } | null>(null)
   const proIdeOpenSeqRef = useRef(0)
+  const activeProIdeAttemptRef = useRef<ReturnType<typeof beginRightPanelAttempt> | null>(null)
+  const proIdeContextKey = `${engine}:${rootPath}:${visibleScope}`
+  const [lastProIdeContextKey, setLastProIdeContextKey] = useState(proIdeContextKey)
+  if (proIdeContextKey !== lastProIdeContextKey) {
+    setLastProIdeContextKey(proIdeContextKey)
+    if (proIdeOpenError !== null) setProIdeOpenError(null)
+  }
+  useEffect(() => {
+    return () => {
+      proIdeOpenSeqRef.current += 1
+      activeProIdeAttemptRef.current?.abandon()
+      activeProIdeAttemptRef.current = null
+    }
+  }, [engine, rootPath, visibleScope])
   const openFileInProIde = useCallback(
-    (relPath: string, line?: number, column?: number) => {
+    (relPath: string, line?: number, column?: number, entry: "message" | "header" = "message") => {
       const seq = ++proIdeOpenSeqRef.current
       const targetRoot = rootPath
       let settled = false
+      activeProIdeAttemptRef.current?.settle("cancelled", { reasonCode: "superseded" })
       const attempt = beginRightPanelAttempt({
         surface: "chat-dock",
-        entry: "message",
+        entry,
         panelCategory: "workspace",
         layout: resolveRightPanelLayout("wide", layout),
         warmth: "warm",
       })
+      activeProIdeAttemptRef.current = attempt
       queueMicrotask(() => {
         if (!settled && proIdeOpenSeqRef.current === seq) setProIdeOpenError(null)
       })
@@ -524,6 +540,7 @@ function WorkspaceEditorBody({
         .then(
           () => {
             settled = true
+            if (activeProIdeAttemptRef.current === attempt) activeProIdeAttemptRef.current = null
             if (proIdeOpenSeqRef.current === seq) {
               setProIdeOpenError(null)
               void attempt.settle("ready")
@@ -533,6 +550,7 @@ function WorkspaceEditorBody({
           },
           () => {
             settled = true
+            if (activeProIdeAttemptRef.current === attempt) activeProIdeAttemptRef.current = null
             if (proIdeOpenSeqRef.current !== seq) {
               void attempt.settle("cancelled", { reasonCode: "superseded" })
               return
@@ -669,7 +687,7 @@ function WorkspaceEditorBody({
     (path: string, line?: number) => {
       if (engine === "codeserver") {
         showFileSurface()
-        openFileInProIde(path, line, 1)
+        openFileInProIde(path, line, 1, "header")
         return
       }
       // gotoLine runs the workbench's beforeOpen, which is showFileSurface.
@@ -905,7 +923,8 @@ function WorkspaceEditorBody({
                         openFileInProIde(
                           activeProIdeOpenError.relPath,
                           activeProIdeOpenError.line,
-                          activeProIdeOpenError.column
+                          activeProIdeOpenError.column,
+                          "header"
                         )
                       }
                     >
@@ -932,7 +951,10 @@ function WorkspaceEditorBody({
                       variant="ghost"
                       className="size-6"
                       aria-label={t("proIdeOpenDismiss")}
-                      onClick={() => setProIdeOpenError(null)}
+                      onClick={() => {
+                        proIdeOpenSeqRef.current += 1
+                        setProIdeOpenError(null)
+                      }}
                     >
                       <XIcon className="size-3.5" />
                     </Button>

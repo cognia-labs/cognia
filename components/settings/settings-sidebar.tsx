@@ -112,8 +112,9 @@ export function SettingsSidebar({ activeSection, onSelect, searchQuery, onSearch
     }
     if (searchStartedAtRef.current === null) {
       searchStartedAtRef.current = Date.now()
-      searchSelectedRef.current = false
     }
+    // Editing the query starts a fresh search intent even after an earlier pick.
+    searchSelectedRef.current = false
     lastFilteredCountRef.current = filtered.length
     const timer = setTimeout(() => {
       const startedAt = searchStartedAtRef.current ?? Date.now()

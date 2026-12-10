@@ -254,9 +254,11 @@ function DockPageBrowserPanel<T extends DockPanelInputs>({
     [activeSessionId, tabId]
   )
   const onNavigated = useCallback(
-    (url: string) => {
+    (url: string, title?: string) => {
       if (activeSessionId && tabId) {
-        useDockTabsStore.getState().updatePageTab(activeSessionId, tabId, { url })
+        useDockTabsStore
+          .getState()
+          .updatePageTab(activeSessionId, tabId, title !== undefined ? { url, title } : { url })
       }
     },
     [activeSessionId, tabId]

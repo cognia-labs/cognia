@@ -1033,7 +1033,7 @@ it("reports rememberable page navigations via onNavigated for user-chrome tabs",
     pages: [{ id: "p1", url: "https://example.com/start", title: "Start", active: true }],
   })
   const { rerender } = renderPreview(session, { backend: "user-chrome", onNavigated })
-  expect(onNavigated).toHaveBeenCalledWith("https://example.com/start")
+  expect(onNavigated).toHaveBeenCalledWith("https://example.com/start", "Start")
 
   onNavigated.mockClear()
   userChromeMock.mockReturnValue(
@@ -1042,7 +1042,7 @@ it("reports rememberable page navigations via onNavigated for user-chrome tabs",
     })
   )
   rerender(<LocalChromiumPreview backend="user-chrome" onNavigated={onNavigated} />)
-  expect(onNavigated).toHaveBeenCalledWith("https://example.com/next")
+  expect(onNavigated).toHaveBeenCalledWith("https://example.com/next", "Next")
 
   onNavigated.mockClear()
   userChromeMock.mockReturnValue(

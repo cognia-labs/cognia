@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-11-19
-- Updated: 2026-11-23
+- Updated: 2026-12-10
 - Related: ADR-0037, ADR-0158, ADR-0241, ADR-0243
 
 ## Original request
@@ -26,6 +26,15 @@
 | O5  | 真实分享发送端将预览后新增的合成消息写入上传包。                       | Verified | 2026-11-19 复审，以真实 Dexie 接口、导出构建、加解密及模拟接收端验证。                   | H2         |
 | O6  | AI 提案建立前的人工编辑与建立后的编辑触发不同的审阅行为。              | Verified | 2026-11-19 复审，实际面板与审阅按钮的反例及正向对照。                                    | H2         |
 | O7  | Canvas 侧栏隐藏会关闭已连会话，重连可漏掉未确认的编辑。                | Verified | 2026-11-19 复审，真实 React、Hook 和 CRDT，以模拟传输观察。                              | H1         |
+| G2 | 核对分享对不同 Agent、执行环境和接收端的覆盖，列出当前问题、产品缺口和业内做法。 | Agreed | 2026-12-10 用户请求，见当天复审。 | G1 |
+| O8 | 公共快照、成员协作、配对设备接管各有读取、权限和执行边界。 | Verified | 2026-12-10，dev fb987c5115，客户端入口和服务契约，见环境与 Agent 矩阵。 | O1,G2 |
+| O9 | 发布会重建已预览内容，预览内失败不可见。引用卡链接拒绝，远端成功后本机索引失败会丢失创建结果。 | Verified | 2026-12-10，真实弹窗和发布客户端，合成内容及模拟上传和存储错误。 | H2,O3,G2 |
+| O10 | 配对 Host 的完整保护历史与截断的本机历史可能造成发布凭证误拒。 | Verified | 2026-12-10，真实构建和凭证校验，模拟 Host 完整历史及本机缓存分叉，并用完整缓存作正向对照。 | O8 |
+| O11 | 公开聊天继承本地导出的工具内容。文本发布与文件外发策略分开，交互页也是独立发布路径。 | Observed | 2026-12-10，公开快照、导出渲染、应用页 builder 与 Collab 授权处理器。 | O8 |
+| Q2 | 真实部署、真机、异构 Agent 双身份执行及切换的完整组合是否可用。 | Open | 本轮使用源码、合同检查和合成用例，生产部署与真机组合待验。 | G2,O8 |
+| O12 | 对抗性探针证实 A2UI 保留受保护文本、匿名 JSON 保留部分身份、文件检查随编码变化、成员历史导入保留完整工具内容。 | Verified | 2026-12-10，真实投影器、弹窗和文件发布包装，合成数据和模拟网络。 | O11 |
+| O13 | 集成探针命中配对缓存空时历史转换仍激活，以及独立移动端冷会话误读 Host。 | Verified | 2026-12-10，真实转换与导出历史选择，模拟 Host、未配对响应和接收服务。 | O8,O10 |
+| O14 | 最后一次计数阅读后显式撤回仍保留最后读者的附件票据，续期也未复核文件策略。 | Verified | 2026-12-10，前者由锁定 Worker 的本地模拟与 Rust 源码确认，后者由两个服务和前端调用确认。 | O8 |
 
 ## Problem frame
 
@@ -52,6 +61,10 @@
 | R4  | 链接难以撤回或管理，交付状态与真实状态不一致。 | medium   | ADR-0037、公开链接管理流程             | 来源能被查询，管理动作反馈反映发布结果。         | 批量分享无法从来源定位，或成功上传后创建错误缺少链接结果。       |
 | R5  | 作者无法区分已保存、已确认提交和离线待同步。   | high     | ADR-0158、故障注入检查表               | 断线或重启后可恢复待提交编辑，并能辨认同步状态。 | 刷新后未发送的编辑不再排队。                                     |
 | R6  | 用户跨系统交付时损失格式和审阅语义。           | medium   | 文档解析导出审计、Google Docs 建议模式 | 按内容类型明确格式能力和保真边界。               | DOCX/PDF 悄悄将可编辑结构或字符降级。                            |
+| R7 | 发布 Agent 结果时披露超出预览或读者范围的数据。 | high | 普通快照、导出、派生 A2UI、组织授权。 | 内容面和公开受众在发布前一致校验。 | 工具或交互数据能绕过受众所应适用的内容规则，或预览与发送不一致。 |
+| R8 | 配对设备审查完整历史时无法发布，或 Agent 任务交接在另一端无法执行。 | high | 伴侣缓存、Host intent、成员执行租约。 | 完整历史使用同一来源验证，能执行的端和执行人明确。 | 同一快照在 Host 与本机缓存上判定不一，或成员只能排队却无执行人。 |
+| R9 | 分享入口承诺与实际部署或接收面不符。 | medium | Web 静态页、Tauri、Capacitor、CLI、自托管。 | 支持由可达入口和真实运行证据界定。 | 路由存在却无法启动，或模拟成功而实际壳层未验。 |
+| R10 | 管理界面显示撤回成功或策略已收紧，附件仍可继续下载或链接被续期。 | high | ADR-0222、客户端和两种分享服务。 | 显式撤回停止新的附件下载，续期重查作用域和期限。 | 撤回后最后读者仍能请求附件，或比原范围更宽的续期获准。 |
 
 ## Verification obligations
 
@@ -62,6 +75,12 @@
 | V3  | R3,R5             | 在本地推迟 AI 返回并改变文档，检查审阅基线、正文、保存与快照保留。     | tool           | W02–W05 命中反例，详见验证记录。                                                     | 实际面板和 Store，模拟模型与编辑器，均使用合成文稿。    | failed  |
 | V4  | R1,R2,R3,R4,R5,R6 | 对照官方产品文档和独立证据审查。                                       | fresh-reviewer | 写作和共享两条独立调查，已用后端接口、近期开关与已修复用例校正结论。官方实践见下表。 | 功能合同、来源及缓解条件。                              | passed  |
 | V5  | R2,R5             | Web/Tauri/Capacitor 使用合成文档，独立身份首次打开、改角色、断网刷新。 | real-env       | 当前无本轮验证的多身份协作部署与更新后的三端构建。                                   | 已启用 Canvas 协作部署的端到端行为。                    | blocked |
+| V6 | R1,R4,R7,R8 | 模拟正文变化、客户端权限凭证、Host 与本地分叉、远端成功后本地落库失败。 | tool | 3 套件中 4 个合成观察断言命中，含正向对照。 | 使用真实 React 弹窗、发送函数和证明校验，模拟远端与故障。 | failed |
+| V7 | R7,R8,R9 | 核对入口到后端授权、运行路径与外部基准。运行专项回归和服务 pin 校验。 | tool | Jest 46 套件通过，562 个测试通过。共享聊天转换套件在 CURRENT_SCHEMA 初始化时报错，测试体未执行。服务 pin 一致。补查 9 套件、110 项和 Node 合同 7 项均通过。 | 路由单测和合同测试使用本地、模拟边界。 | failed |
+| V8 | R8,R9 | 在 Tauri、Android、iOS 和独立身份环境打开、邀请、继续、撤回与断线恢复。 | real-env | 本轮没有设备及测试租户记录。 | 原生壳层、实际签名、真实部署与异构 Agent。 | blocked |
+| V9 | R8,R9 | 运行 Web 和移动浏览器 Playwright 分享与共享聊天用例。 | real-env | 枚举到 13 项。Next dev 在写入 manifest 时遇到 ENOSPC，webServer 等待超时，测试体未执行。 | 本地 dev 网页和手机尺寸浏览器，无原生壳层。 | blocked |
+| V10 | R7,R8,R9 | 复核 F01–F10，以恶意假设审查产物、Agent 和权限合同，并用合成反例验证。 | fresh-reviewer | 当前 dev e5c68f16dd。三位内置独立审查者。六个 Jest 观察断言命中。 | 无真实文件或账号外发。Host 及设备边界模拟。 | failed |
+| V11 | R4,R9,R10 | 验证耗尽次数后撤回与普通撤回，对照 pinned Rust、Worker 和自托管约束。 | tool | Workerd 两项通过，观测到前者仍能读附件及后者停止读取。续期和 Rust HEAD 为逐层源码证据。 | Cloudflare 本地模拟，精确 pin 的分享目录与本地副本一致。 | failed |
 
 ## Decisions
 
@@ -70,6 +89,8 @@
 | D1  | 2026-11-19 | 深度发现，先验证对象、权限、文档基线和生命周期。                     | diagnose | O1,O2,G1,C1 | 新证据显示存在不同的生产入口或当前行为来自其他版本。             |
 | D2  | 2026-11-19 | 将优先级放在确认快照、保存最新正文、稳定 AI 基线和接收者首次打开。   | diagnose | H1,H2,O3,O4 | 更近的运行证据显示路径已有保护，或真实使用数据支持不同的优先级。 |
 | D3  | 2026-11-19 | 将协作会话和确认重放纳入首次打开的同批验收，文稿级发布作为后续能力。 | diagnose | O5,O6,O7    | 实际双端测试发现独立的更早阻塞，或功能已接入真正的端到端恢复。   |
+| D4 | 2026-12-10 | 优先分析发布确认、数据授权和跨 Host 失败，再投入定向审阅与异构交接能力。 | diagnose | G2,O8,O9,O10,O11 | 真实 E2E 推翻当前故障条件，或需求数据明确另一首要人群。 |
+| D5 | 2026-12-10 | 将匿名派生内容、完整历史、附件撤回和续期纳入最先修复的验收，定向交付和运行包继续作为产品增量。 | diagnose | O12,O13,O14,G2 | 各路径回归测试消除反例，或真实部署提供已纳管的不同策略。 |
 
 ## Residual risks
 
@@ -79,6 +100,11 @@
 | X2  | 首次接收和断线队列、评论与历史的跨端行为。 | V2,V5 | 无本地副本的接收路径缺少远端加载。中断、重启后行为缺少三端实测。 | 接通授权加载后，进行双账号与设备验证。                 | open   |
 | X3  | AI 修订归因、替换范围与文稿保存。          | V3    | 探针重现错误，真实 Monaco、Provider、移动端行为待验证。          | 用相同输入补行为回归，覆盖后端响应和真实编辑器。       | open   |
 | X4  | 文档级审阅与格式优先级。                   | Q1,R6 | 缺少实际写作场景和频率，本轮借用文档专项的格式证据。             | 选择高频文稿样本做 DOCX/PDF 往返，确认评论和版本需求。 | open   |
+| X5 | 共享预览、引用卡和本地写入故障仍会影响发布。 | V6 | 本轮观察断言复现，生产代码未实施修复。 | 固定确认快照并校验来源，补上传与本地记录的故障处理。 | open |
+| X6 | 公开发布策略和配对 Host 的授权、数据源边界仍分裂。 | V6,V7 | A2UI、组织治理和协作缺口基于源码，Host 误拒基于合成分叉。 | 建立公开发布规则，增加同数据源和双身份端到端验收。 | open |
+| X7 | 真实环境多端验收及启动回归。 | V7,V8,V9,Q2 | Jest 转换初始化失败，Playwright dev server 因磁盘满无法启动，尚无原生端或生产部署验收。 | 释放足够的开发缓存空间、单独定位测试初始化，补浏览器、Android 和 iOS 真机、Tauri 及真实测试租户矩阵。 | open |
+| X8 | 派生发布、身份元数据与文件发布检查分流，配对与独立移动端的历史路径均有反例。 | V10 | 这些行为使用合成投影和本地测试，修复和真实跨端验收待做。 | 每种受众和来源走统一发布合同，完整历史要求权威来源或明确失败。 | open |
+| X9 | 阅后附件撤回、文件续期和两类服务的交付边界。 | V11 | Worker 已本地复现，Rust 和真实部署仍待后续运行覆盖。 | 保留可查验的撤回记录，重查续期策略，做跨实现生命周期验收。 | open |
 
 ## Outcome
 
@@ -86,6 +112,8 @@
 | --- | -------------------------------------- | -------------------------------------- | -------------------------------------------------------------------- | ------ |
 | M1  | 给出当前实现、问题、行业参照及优先级。 | 完成时核对源码、测试、参照和建议验收。 | 已记录 13 项发现，8 项合成观察断言命中，包含可重跑命令和分阶段验收。 | met    |
 | M2  | 逐条尝试证伪，确认重点现场并重新排序。 | 工具探针、正向对照、三条独立源码复核。 | 13 项均有裁定，追加复现、设计边界和待验证事项，见复审节。            | met    |
+| M3 | 给出复核后的分享现状、Agent 和环境矩阵、同业参照与优先级。 | 当前客户端和 pinned 服务源码、反例、官方资料。 | 交付下方复审，实际功能验收单独记录。 | met |
+| M4 | 独立反证复查 F01–F10，校正优先级并记录新增缺陷。 | 三位内置审查者、合成探针、pinned 服务及当前客户端逐项交叉证据。 | 定位新增授权、数据和生命周期问题，见当天对抗性复审。 | met |
 
 ## 结论
 
@@ -211,3 +239,108 @@ Cognia 已有可用的聊天快照、文件交付和本地 AI 写作。它的差
 近几天有相邻改动。Canvas 导出统一格式与结果反馈，Word/PDF 改为输出原生富内容，W04 的保存路径与导出前读取编辑缓冲的问题仍在。文件库增加已分享元数据，S04 的批量会话来源登记与 S05 的分享所有权记录写入仍有缺口。AI 附件改按不可信参考资料处理，W02、A07、A08 的提案基线、写回与审阅状态仍未解决。
 
 验证重跑了 8 套件、21 个历史观察断言，全部命中原预期，128 个不相关断言被名称筛选跳过。Canvas 协作运行时脚本退出 0，重现 4 组原观察。另跑 9 套件、219 个现有测试全部通过，覆盖导出、文件分享、Canvas AI 和 Artifact 草稿等相邻路径。当前服务 pin `e3a457ac64f5f94263cab6af97685a0241799113` 与 4 份合同副本一致。验证使用本机、合成数据和模拟边界，真实账号、跨端和已部署服务的运行行为仍待验。
+
+## 2026-12-10 分享、Agent 和环境复审
+
+> 帮我分析一下现在的分享功能的缺口，看看对各种agent和环境支持情况，看看差什么功能，或者存在什么问题，并且对照业内的优秀实践
+
+本轮使用 dev `fb987c5115` 的共享工作树。公开服务以 [Cognia Services 版本锁](../../integrations/cognia-services.json) `8dccf4d8415ac3d1ed416e136fed605e46dd2c4c` 为准，未用邻近 checkout 的 HEAD 替代发布合同。范围包括公开分享、成员共享以及与它们容易混淆的配对设备、CLI 交接和活体环境权限。没有复测前一轮的 Canvas 编辑问题。
+
+### 现有能力和接收端
+
+| 场景 | 能力 | 边界 |
+| --- | --- | --- |
+| Web 浏览器与 Tauri | 单会话导出后发加密链接，桌面布局有批量会话入口。访客可用浏览器打开公开阅读页。成员共享有历史导入、从现在开始、邀请、角色、队列、工具审批和实时回复。 | 浏览器无本地外部 Agent 进程表。成员能力依赖配置的 Collab 服务、账号、组织及健康探针，实时帧另需服务能力。实际 Tauri WebView 未验。 [聊天入口](../../components/chat/conversation-export-dialog.tsx) · [批量操作](../../components/desktop/channel-list-bulk-actions.tsx) · [协作前置](../content/docs/en/subsystems/shared-chat/index.mdx#rollout) |
+| Android Capacitor | 移动壳挂载单会话导出和成员面板，支持系统向外分享。源码支持从系统接收文字、链接、图片和文件至草稿，官方分享域的 HTTPS App Links 跳到应用内阅读副本。 | 自托管域名优先走浏览器。App Links 取决于 Worker 声明、发布证书与系统校验。配对 Host 完整历史在特殊情况下发布误拒，见 F04。 [移动入口](../../components/app-shell-mobile.tsx#L1125) · [Android manifest](../../mobile/android/app/src/main/AndroidManifest.xml#L52) · [移动实现与验收](../plans/2026-12-03-mobile-share-links-snapshot-protection.md#8-进度) |
+| iOS Capacitor | 共用移动 UI，支持系统向外分享。浏览器接收公开链接。 | 未找到同等接线的 iOS Share Extension 或分享域 Universal Links。真机接收和 Safari 到 App 的回跳未验。 [系统分享桥](../../lib/capacitor/share.ts) · [iOS 配置](../../mobile/ios/App/App.xcodeproj/project.pbxproj) |
+| CLI、TUI、Headless | TUI 有本地 `/export`。GUI 与 CLI 有同用户交接。配对 Host 提供文件服务与沙箱预览的 RPC 能力。 | 在一方命令表未找到公开会话发布、撤回或成员房间的同等入口。Host 文件服务或 sandbox preview 能力不能证明具备共享会话。 [TUI 命令](../../cli/src/tui/commands/parity-commands.ts#L63) · [交接文档](../content/docs/en/subsystems/cli-app-bridge/sync-and-handoff.mdx) · [Host 公开合同](../../protocol/companion-commands.json) |
+| 官方服务与自托管 | 客户端加密，解密密钥在 URL fragment，可选独立口令、TTL、浏览次数或阅后即焚。支持撤回、查看统计、附件和手动续期。文档支持 Workers/R2/KV 与 Rust axum。 | 自托管还需在同源提供适配的静态 viewer，读取与附件票据要配套。正式环境部署版本、CORS、设备验签和反代行为本轮未验。 [部署与使用](../content/docs/en/companion/share-links-setup.mdx) · [协议上限](../../protocol/cognia-services/share-constants.json) |
+
+公开内容已有单条引用卡（链接当前失败）、对话、批量 HTML、文件包、A2UI 只读页面、Workflow 图和部分运行结果、发现页及聊天模板、用量卡与经过检查的备份。部分模板能在应用内副本安装。成员文件、WebDAV/SFTP、远程终端、Canvas 协作和沙箱预览各有自己的授权面。远程终端为配对设备的设备级授权，聊天成员资格与终端授权各有查验入口。 [公共内容类型](../../packages/plugin-contract/src/lib/share/types.ts) · [公开阅读与导入](../content/docs/en/adr/0037-public-share-links.md#adr-0037--public-share-links-zero-knowledge) · [终端授权](../../components/terminal/terminal-share-dialog.tsx#L3) · [FileSpace](../content/docs/en/adr/0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant.md)
+
+### Agent 支持矩阵
+
+| Agent 或入口 | 看历史和结果 | 成员实时运行与接手 |
+| --- | --- | --- |
+| Cognia AI SDK、内置 Claude Agent SDK、使用同一聊天管线的角色 Agent | 普通对话按已保存的消息投影，公开格式会改变工具详情与附件保真程度。 | 正常发送路径取得共享运行租约后派发。当前 Web 协作用例基于 mock Anthropic，尚缺两个内置引擎各自跑过双身份证据。 |
+| 外部 Codex、Claude Code ACP、Pi、OpenCode、其他 ACP 或 Plugin Agent（如 Gemini/Goose/Kimi） | 跑进 Cognia 且已投影成 StoredMessage 的内容走相同快照。工具卡、原生子代理、外部继续状态以及运行产物依赖各适配器实际投影。 | 外部聊天派发也经过共享租约。运行仍要求执行端拥有适用的进程 Host、配置和权限。共享镜像同步消息及受限的 continuation metadata，缺少随链接迁移 native session、仓库、凭据或模型配置的交付合同。 |
+| 配对桌面、Headless、SSH、云工作区上的 Agent | 单会话和批量快照已走完整 Host 历史读取，请求失败会显式拒绝。F04 的隐私重新验证仍读本机。 | 共享聊天的设备租约和 Host 自己在运行是两层。成员 person partition 只能走 HostState intent，后者拒绝已绑定协作的会话。执行端崩溃后可收尾恢复，未找到另一位成员自动续跑原生 Agent 的路径。 |
+| Character Team 多 Agent 房间 | 公开导出仍可读取已保存的普通消息。团队路由、子 Run 和文件没有一体化发布合同。 | 工作流是另一条路径。Character Team 明确拒绝将当前房间转为成员共享会话。 |
+| Squad 与委派子 Agent、后台 Run、定时和 Connector | 父对话中已投影的输出能随父对话发布。Workflow 结果已有专门快照。独立 Run、轨迹、产物与权限缺少跨入口统一的发布契约。 | 子会话、工作树及已授权工具分属各运行环境。接收者执行仍需要独立的运行配置、文件和权限。 |
+
+[运行入口与引擎合同](../../lib/ai/agent/runtime-catalog/types.ts#L13) · [通用发送取得共享租约](../../hooks/chat/agent-chat-send.ts#L3366) · [外部派发](../../hooks/chat/agent-chat-send.ts#L3938) · [共享镜像](../../lib/collab/shared-chat-sync.ts#L139) · [HostState eligibility](../../hooks/chat/host-state-send-eligibility.ts#L67) · [Team 拒绝](../../lib/collab/shared-chat-conversion.ts#L120) · [执行租约与恢复](../../lib/collab/shared-run-coordinator.ts#L237)
+
+### 缺口与优先级
+
+| ID | 级别与证据 | 影响与验收 |
+| --- | --- | --- |
+| F01 | P1，重现 S01/S03。真弹窗预览 A，生成链接调用重新构建并把 B 交给发布端。生成错误藏在原表单。附件清单在客户端发布时才组装。批量有缓存和逐会话授权复核，选中来源改动会使缓存失效。 | 将正文、附件与受众绑定到一次确认。任何变化都需显式更新预览。发布失败在当前面板给出反馈。 [预览和创建](../../components/share/share-link-dialog.tsx#L241) · [发送前文件清单](../../lib/share/client.ts#L269) · [批量缓存](../../components/share/multi-conversation-share-dialog.tsx#L37) |
+| F02 | P1，源码。公开 HTML、Markdown 继承通用导出的 reasoning 和工具输入、输出。JSON 默认保留丰富元数据并排除 Host binding 等已过滤字段。个人标记会屏蔽整个受限消息。成员协作另有默认 summary、显式 full 和 PII 投影。 | 公共交付需要独立的默认最小内容和分项选择。用合成工具日志、输入、路径、引用、diff 和提供者元数据验收。折叠详情仍随快照传输。 [公开构建](../../lib/share/chat-export.ts#L189) · [工具详情](../../lib/chat/parts/descriptors.ts#L326) · [JSON](../../lib/export/text/rich-markdown.ts#L165) · [成员投影](../../lib/collab/shared-assistant-projection.ts) |
+| F03 | P1，防御性源码。组织的文件策略能阻止 `scope=files`，正文公开仍使用 `session.export`。内嵌到正文的小图同样不进入独立文件授权分支。聊天转 A2UI 的入口读取原始可见线程并序列化派生 `dataModel`，与普通公开聊天的投影链分开。 | 为公开文本、文件、派生产物使用清晰的组织级出站授权和一致的受众投影。保留本地导出这种独立场景。用合成内容和只读角色验证每个发布入口。 [服务授权](../../crates/cognia-collab-server/src/chat_api.rs#L708) · [文件策略调用](../../lib/filespace/share-files.ts#L88) · [小图内嵌](../../lib/share/chat-media.ts#L112) · [交互页来源](../../components/data/export/single-export-dialog.tsx#L295) · [序列化](../../components/a2ui/from-execution/interactive-page-dialog.tsx#L172) |
+| F04 | P1，合成正反例。配对端分享用完整 Host 历史构建脱敏快照。发送时用本机截断缓存重新算隐私标记，旧受保护消息已不在缓存时仍报快照变化。补齐同一批本地行后校验通过。 | 可观察的影响是合法快照被拒绝。发布校验与生成用同一权威来源或可检验的版本凭证。Host 不可用时维持显式拒绝。 [权威历史加载](../../lib/export/resolve-session-messages.ts#L1) · [证明校验](../../lib/share/chat-export.ts#L162) |
+| F05 | P1，重现 S02。桌面和移动共用的引用卡 builder 产出裸 `chat-quote`，真客户端在网络前以 `Personal chat share snapshot has no Host projection proof` 拒绝。PNG 与系统分享是独立入口。 | 通过授权后的单消息投影生成引用卡，同时验证正文、标题、图片和来源。保留发送端的证明要求。 [引用卡](../../components/share/quote-card-dialog.tsx#L166) · [证明入口](../../lib/share/personal-snapshot.ts#L16) |
+| F06 | P2，故障注入与源码。模拟远端 POST 成功、本地镜像写入失败，调用抛错，无返回链接、无撤回请求。批量分享没有来源会话集合，按会话删除时的显式撤回会漏。我的分享依赖本机密钥和索引，换设备的管理能力有限。 | 为远端成功、本地失败提供可恢复状态或补偿，并固定发起账户。批量链路按每个来源可查可撤。审批浏览权限与跨设备管理凭证独立设计。 [发布后写入](../../lib/share/client.ts#L293) · [批量入口](../../components/share/multi-conversation-share-dialog.tsx#L101) · [来源查询](../../lib/share/session-links.ts#L16) · [本机列表](../../lib/db/shared-links.ts#L26) |
+| F07 | P1/P2，明确能力边界。Character Team 禁止转换，成员 person partition 的 HostState intent 拒绝协作回合。租约恢复只做收尾。协作原生视频退化为抽样等可用形态。 | 先让运行前显示 Agent、Host、权限与接收端能力。分别验证只读观战、成员请求、两人争用、执行端离线、替代执行者和停止。 [共享管线范围](../content/docs/en/adr/0241-a-shared-run-streams-to-its-members.md) · [HostState intent](../../hooks/chat/host-state-send-eligibility.ts#L67) · [视频判定](../../lib/chat/attachments/video/delivery-gate.ts#L75) |
+| F08 | P2，产品缺口。公开快照缺少指定收件人的只读交付，成员房间已有 viewer、member、maintainer 和 guest 边界。公开阅读可安装特定模板，未找到从普通聊天快照直接派生一个接收方私有会话的入口。 | 优先做可撤回的定向审阅。可复制继续应有明确身份和依赖检查，使用接收方自己的 Agent、文件权限与凭据。已有成员角色可复用。 [角色矩阵](../../lib/collab/session-permissions.ts#L30) · [可导入对象](../../components/share/payload-view.tsx#L270) |
+| F09 | P2，产品缺口。缺少运行级交付物，将选择的对话范围、Git 基线、diff/PR、测试结果、产物、完成状态和接手前置条件放在一个包里。现有文件、Workflow 结果、终端和 sandbox preview 分开。 | 开发类 Agent 先交付可审阅结果，再按权限增加成员实时观看，运行环境的只读及控制权限单独授权。 [文件分享合同](../content/docs/en/adr/0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant.md) · [结果分享](../../lib/workflow/apps/result-sharing-service.ts) |
+| F10 | P2，入口与验收差距。会话分享、整段导出、单消息系统分享、引用卡、成员邀请和配对分散。浏览器、原生 App、CLI 与自托管的差异缺少一致能力提示。 | UI 聚合为公开快照、定向审阅或协作、个人设备接续三种意图，当前入口按环境报告限制。补原生端、CLI 和冷设备验收。 [移动聊天操作](../../components/mobile/chat/message-action-sheet.tsx#L420) · [协作面板](../../components/chat/shared-session-panel.tsx#L111) |
+
+### 行业做法
+
+| 参照 | 官方合同 | 可借鉴处 |
+| --- | --- | --- |
+| ChatGPT | 个人链接可以是更新前的固定会话快照或单条回复。组织链接受工作区身份约束，可能包含后续内容。个人链接无指定到人的权限或定时失效。 | 首屏展示内容范围和受众，保留 Cognia 已有的口令、有效期和浏览限制。 [OpenAI 帮助中心](https://help.openai.com/en/articles/7925741-sharing-conversations-and-scheduled-tasks-in-chatgpt) |
+| Claude 与 Claude Code | Claude 支持定向只读快照，并限制原始 MCP 和连接器数据。Claude Code 的云或 Remote Control 会话有独立分享政策，部分组织场景还检查仓库权限，可停止分享。 | 为 Agent 运行分享单独定义可读字段、组织规则和仓库依赖。 [Claude 定向分享](https://support.claude.com/en/articles/16762496-share-a-chat-with-specific-people) · [Claude Code 会话分享](https://code.claude.com/docs/en/share-sessions) |
+| Gemini | 附件与生成的 Canvas、图片和视频可随快照交付。符合条件的接收者可在自己账户续聊。 | 让产物能按项确认并保留版本，接收方继续是其独立会话。 [Gemini 官方帮助](https://support.google.com/gemini/answer/13743730?co=GENIE.Platform%3DDesktop&hl=en) |
+| GitHub Copilot Cloud Agent 与 VS Live Share | Copilot 将会话和日志连到 PR。Live Share 提供只读加入、文件可见性和中止的受权协作。 | 开发类分享围绕代码变更、测试和审阅，环境控制另授予明确的权限。 [Copilot 会话管理](https://docs.github.com/en/enterprise-cloud@latest/copilot/how-tos/copilot-on-github/use-copilot-agents/manage-and-track-agents) · [GitHub Codespaces](https://docs.github.com/en/enterprise-cloud@latest/codespaces/developing-in-a-codespace/working-collaboratively-in-a-codespace) |
+| OpenCode | 官方 v1.19.1 记录原 Session sharing、旧链接和分享命令停止服务。 | 历史 `/share` 指南不宜作为当前功能基线。可预测的生命周期、长期可导出的副本和独立管理通道比追平某个命令更重要。 [OpenCode 发布记录](https://opencode.ai/changelog/v1.19.1) |
+
+### 验证与建议顺序
+
+1. 先修 F01–F05。用一个包含合成的个人可见性标记、工具输入输出、附件和运行时元数据的会话，校验确认预览、加密前内容及收件人实际可见内容一致。把组织策略和 Host 隐私验证放在同一验收批次。
+2. 再修 F06、F07 和 F10。模拟断网、数据库失败、切账号、双身份读写、原执行机离线及撤回。产品明确展示本回合由谁在何处执行，以及未支持的路径。
+3. 按用户场景决定 F08、F09。优先做定向只读结果和具备版本、权限说明的 Agent 结果包。是否开放跨账号接管实时环境仍待单独决定。
+
+专项 Jest 运行 `pnpm test --runInBand lib/share/ components/share/ components/data/export/single-export-dialog.test.tsx lib/collab/shared-chat-conversion.test.ts lib/collab/shared-chat-availability.test.ts lib/collab/shared-run-coordinator.test.ts lib/collab/shared-assistant-projection.test.ts lib/capacitor/share-view-link.test.ts lib/capacitor/share-intake.test.ts`。46 套件、562 项通过。唯一未运行的转换测试套件因 `Cannot access 'CURRENT_SCHEMA' before initialization` 失败，不能将它当成共享业务回归通过或生产故障。临时 Jest 探针在真实弹窗、发布客户端和权威构建器上命中 4 个观察断言，探针文件运行后已清理。 `pnpm cognia-services:check` 通过。
+
+补查 9 套件、110 项通过，覆盖 public view、app import、分享接收页、深链、权威历史、HostState eligibility、成员授权、首次加入及文件公开包装。Android App Links 与 Pages Worker 的 7 项本地合同测试通过。Playwright 枚举到 13 个用例。Next dev 写入 `_buildManifest.js` 和 `build-manifest.json` 时返回 `ENOSPC: no space left on device`，随后 `webServer` 等待超时，测试体未开始。旧的静态 export 时间早于本轮基线，无法据此验收当前版本。现有 Android 合同测试验证源码接线，真机、发布验签、自托管实例和双身份异构 Agent 仍待验。
+
+## 2026-12-10 分享对抗性复审
+
+> 做一次对抗性审查，不需要外部CLI
+
+客户端基线 dev `e5c68f16dd`。前一轮之后的两次提交未改分享、导出、协作或发布服务主要代码。服务按 `8dccf4d8415ac3d1ed416e136fed605e46dd2c4c` 复核。三位内置审查者分别检查公开发布、跨环境 Agent、服务生命周期。交叉验证使用合成内容和本地测试，未调用外部 Agent CLI。
+
+### 原结论裁决
+
+| 原项 | 对抗后结论 |
+| --- | --- |
+| F01 | 确认 P1，单会话的确认正文可在创建时变化。批量的反例要带上选择集合变化，稳定集合有缓存和 transcript 权限复核。附件清单及错误在当前画面可见性需有独立验收。 |
+| F02 | 确认并细化 P1。普通工具详情、系统提示和目录从导出选项进入公开快照。个人标记保护正文时，结构化输出仍可能带身份标识，见 AR02。 |
+| F03 | 拆分。现有组织文件策略与纯文本导出是有意分开的合同。公开正文的组织级开关是产品缺口。A2UI 没走协作导出或个人投影、同一图片因编码选择而走不同授权、批量缺少文件策略版本，这些有具体缺陷，见 AR01、AR03。前一轮把聊天派生内容定位到 `dataModel` 不准确。实际内容位于 A2UI `components`，示例生成器的 `dataModel` 为空。 |
+| F04 | 确认原有 paired Host 隐私复核误拒。原观察要求特定保护记录刚好落在缓存窗之外，建议 P2。另有两类覆盖面更大的 P1 历史问题，见 AR04。 |
+| F05 | 确认引用卡公开链接创建失败。建议 P2，范围限卡片链接入口，整段快照、系统分享和 PNG 有独立路径。若单回复链接是主要使用场景，可提升验收优先级。 |
+| F06 | 确认本地记录失败窗口、批量来源关联和跨端管理限制。补充组织归属接线、撤回和续期问题。远端残留密文与已有外部读者是两种后果。旧审计 A06 的账户切换风险仍有源码依据，发布结果写入应固定创建时账户。 |
+| F07 | 原来对恢复的表述过宽。成员已有手动接管队列，接手方用共享上下文启动新运行。协作日志可以恢复收尾。同一账户 Host 的重放机制另有入口。冷设备的共享镜像没有 `runtimeRef`，新运行可选该设备默认引擎。原生状态迁移、始终在线的共享执行者及 Character Team 转换仍属能力边界。 |
+| F08 | 组织成员已有具名邀请、viewer 和成员撤销。缺的是面向指定收件人的**固定版本只读快照**和接收方私有续聊，已有 live room 入口应计入矩阵。 |
+| F09 | Run Detail、Task Workspace 清单、受权 PR 交接已有可用部件。缺的是统一、可供收件人打开的交付包，包含审阅所需的材料和独立访问校验。 |
+| F10 | 入口和能力提示确有产品差距。端能力需要再分独立 BYOK、配对 Host、组织成员分区与共享会话。已支持基本可用性、离线和队列持有者提示。下一回合还需检查 shared-chat-execution-v2、可选 live-v1 和实际 Agent 可达性。 |
+
+### 新增与升级的问题
+
+| ID | 裁决 | 反例、适用条件和防回归 |
+| --- | --- | --- |
+| AR01 | **P1 · A2UI 派生发布缺少原数据的授权和隐私投影** | 在可读会话上，生成页源码直接取 visible thread；公开 JSON 将标题和含正文、推理的 components 写入，未走普通会话的 `session.export` 和公开内容证明链。合成个人标记正文在普通投影被替换，在真实生成页进入公开载荷并通过公共证明边界。Workflow Run 的 A2UI 也直接写入 step 输出和错误，源码确认。明确存在独立的专用 Workflow 结果分享入口，后者检查 run 所有人和执行 Host，需保留其保护。 [聊天原始入口](../../components/data/export/single-export-dialog.tsx#L295) · [组件内容](../../lib/a2ui/from-execution/conversation.ts#L154) · [序列化](../../components/a2ui/from-execution/interactive-page-dialog.tsx#L172) · [Workflow 专用检查](../../lib/workflow/apps/result-sharing-service.ts#L116) |
+| AR02 | **P1 · JSON 的匿名投影对身份覆盖不完整** | 个人消息正文被替换，JSON 默认仍保留占位消息中完整的 connector principal 和 senderId。关闭元数据可以移除测试中的 principal，senderId 仍在。每消息 JSONL 也保留 senderId。Markdown 元数据可带 system prompt 及工作目录。应为公开格式独立白名单，覆盖标题、正文、参与者标识、运行上下文和可选技术详情。 [占位投影](../../packages/plugin-contract/src/types/execution/personal-visibility.ts#L162) · [JSON](../../lib/export/text/rich-markdown.ts#L126) · [JSONL](../../lib/export/jsonl/index.ts#L55) |
+| AR03 | **P1 · 文件外发检查由编码和入口决定** | 合成小图内嵌到正文时创建继续，变为独立附件后同一策略拒绝。批量大附件仍会检查当前组织策略，但来源未传入，缺少每个会话的文件授权与最小策略版本。另一设备收紧策略后，旧的允许缓存仍可能被使用，属源码反例。需按来源和内容判断策略，并保持拒绝时无外发。 [媒体编码](../../lib/share/chat-media.ts#L112) · [批量调用](../../components/share/multi-conversation-share-dialog.tsx#L100) · [文件授权](../../lib/filespace/share-files.ts#L94) · [版本缓存](../../lib/collab/file-sharing-policy.ts#L27) |
+| AR04 | **P1 · 完整历史导入和独立移动端历史识别各有失败** | 「完整历史」转换只取 Dexie 缓存。探针在权威 Host 有两条、本机空时仍激活 0 条消息的成员房间。独立 BYOK 移动会话则在历史模式未初始化时被通用 HostProfile 判作 companion；探针验证收到 `not_paired` 后本地已有记录仍无法导出，明确标记 local 的正向对照成功。与原 F04 的配对端重新校验失配独立。 [转换读取](../../lib/collab/shared-chat-conversion.ts#L274) · [激活](../../lib/collab/shared-chat-conversion.ts#L466) · [移动运行模式](../../lib/runtime/runtime-target.ts#L43) · [导出选源](../../lib/export/resolve-session-messages.ts#L37) |
+| AR05 | **P1 · 最后一读后，显式撤回仍可读取新的附件块** | Worker Workerd 中最后一次阅读耗尽链接，作者显式撤回返回 204，最后读者的现有票据仍可下载新块。普通未耗尽链接的撤回对照返回 404。Rust 同一状态转移经源码确认。保留最后读者完成下载的同期票据是原设计。显式撤回后仍有权限并显示成功违反文档合同，最长一小时且受原始过期时间约束。 [ADR](../content/docs/en/adr/0222-a-conversations-files-are-a-view-and-sharing-them-is-a-grant.md#p1--snapshot-shares) · [Worker](../../../cognia-services/services/share-server/worker/src/index.ts#L638) · [Rust](../../../cognia-services/services/share-server/src/handlers.rs#L584) · [本地状态](../../lib/share/client.ts#L374) |
+| AR06 | **P1 · 续期未重查文件策略和组织归属** | 创建读文件策略。我的分享直接请求至少再保留七天，两个服务只按部署上限裁剪。初始策略较短或之后关闭公开文件时，仍有效的文件链接可续期。常规客户端以静态上传 bearer 发布，服务已有 org 管理接口但这些记录不进入组织索引。须区分策略作用于创建、续期、存量撤回各自的合同。 [创建规则](../../lib/filespace/share-files.ts#L88) · [管理入口](../../components/share/my-shares-panel.tsx#L85) · [续期](../../lib/share/renew.ts#L24) · [发布凭据](../../lib/share/client.ts#L150) |
+| AR07 | **P1 条件性 · Rust 自托管 HEAD 计数；P2 · 部署入口差异** | Axum 0.8.9 的 GET 路由也处理 HEAD。当前 Rust 正文 API 没有单独 HEAD 处理器，所以直接落到该 API 的检查会消耗阅读次数。Worker 拒绝该方法，公开页探测走自己的非计数 metadata。另有构建时 viewer 地址与运行时上传地址错配、旧服务缺少 metadata、附件票据密钥缺失及反向代理配置差异。自托管需要同域静态页和正确构建地址，两者都验。 [Rust 路由](../../../cognia-services/services/share-server/src/server.rs#L332) · [Worker 路由](../../../cognia-services/services/share-server/worker/src/index.ts#L1098) · [匿名 viewer](../../components/share/share-view.tsx#L73) · [兼容行为](../../lib/share/load.ts#L159) |
+| AR08 | **P2 · Worker 最后一次读取与外部清理有失败窗口** | 最后一次响应前先提交停用状态，再等待外部存储清理。清理故障时首次读可得到 503，重试 404。Rust 在事务里完成计数。此项为源码风险，需故障注入验证和可恢复的状态机。 [Worker 状态提交](../../../cognia-services/services/share-server/worker/src/index.ts#L353) · [最后一次读取](../../../cognia-services/services/share-server/worker/src/index.ts#L533) |
+| AR09 | **P1 · 成员历史导入沿用原消息工具与推理内容** | 协作实时 Run 的工具 summary/full 和 PII 投影只在运行发布路径。完整历史导入先处理个人标记，然后把原 reasoning 和工具输入输出写到导入事件。合成工具资料命中此区别。导入确认应明确将给成员哪些原始详情，按房间策略投影并避免未经确认上传。 [历史构造](../../lib/collab/shared-chat-conversion.ts#L426) · [实时投影](../../lib/collab/shared-assistant-projection.ts) · [服务接受导入](../../crates/cognia-collab-server/src/chat_api.rs#L2104) |
+| AR10 | **P2 · 阅后链接在浏览器和应用切换时可能再消耗一次** | 公共页显示「在 Cognia 打开」的条件是该 origin 还有 app 路由。打开后应用副本发起独立读取；同服务的最后一次已经在原页面消耗时，即使模板可导入也会显示不可用。普通受保护链接的原页面错误口令重试已有内存保护。应验证受控转入流程，明确何时发生新读取。 [公开页入口](../../components/share/share-view.tsx#L195) · [应用端地址](../../app/(app)/share/import/page.tsx#L18) · [计数读取](../../lib/share/load.ts#L184) |
+
+第一批验收覆盖公开投影和协作权限、客户承诺的完整历史、撤回停止新的附件下载、续期重检组织策略。保留带口令或次数限制时先读非计数 metadata、显式开箱、同页错误口令本地重试等现有保护。第二批完善真实的端能力提示和自托管发布检查，再做固定版本定向交付及可审阅 Agent 运行包。
+
+本轮六个临时 Jest 探针通过，分别命中 A2UI、图片检查分支、完整历史导入、导入工具详情、匿名 JSON 和独立移动端选源。Worker 本地模拟两项通过，一项命中耗尽后撤回反例，另一项验证普通撤回终止后续附件下载。临时测试均已清理。Rust 服务、真实账户和 Android/iOS 设备的执行仍待验，上一轮 Playwright 启动阻塞与原转换测试初始化错误保留在账本。转换反例使用去掉会触发初始化循环的测试 mock 的临时载具，生产转换函数保持原样。

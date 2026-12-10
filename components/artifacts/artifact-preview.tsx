@@ -324,12 +324,6 @@ export function ArtifactPreview({
     setErrorState(next)
   }, [])
   const [key, setKey] = useState(0)
-  const runtimeErrorScope = `${artifact.id}:${artifact.content.length}:${artifact.content}:${key}`
-  const [runtimeErrorScopeKey, setRuntimeErrorScopeKey] = useState(runtimeErrorScope)
-  if (runtimeErrorScope !== runtimeErrorScopeKey) {
-    setRuntimeErrorScopeKey(runtimeErrorScope)
-    if (runtimeError !== null) setRuntimeError(null)
-  }
   /** Which `key` generation `lastRenderedRef` describes. */
   const lastRenderedKeyRef = useRef(0)
   const adapter = getArtifactRuntimeAdapter(artifact.type)
@@ -373,6 +367,12 @@ export function ArtifactPreview({
           ? "svg"
           : "text"
   const needsRuntime = frameMode === "react" || frameMode === "interactive"
+  const runtimeErrorScope = `${artifact.id}:${artifact.type}:${frameMode}:${artifact.content.length}:${artifact.content}:${key}`
+  const [runtimeErrorScopeKey, setRuntimeErrorScopeKey] = useState(runtimeErrorScope)
+  if (runtimeErrorScope !== runtimeErrorScopeKey) {
+    setRuntimeErrorScopeKey(runtimeErrorScope)
+    if (runtimeError !== null) setRuntimeError(null)
+  }
 
   // ---- element picking ----------------------------------------------------
   // This component is the ONLY place that knows how to reach what it drew, so
@@ -902,8 +902,10 @@ export function ArtifactPreview({
         (event.data?.type === "artifact-preview-error" ||
           event.data?.type === "artifact-preview-runtime-error" ||
           event.data?.type === "artifact-preview-ready") &&
-        event.data.revision !== undefined &&
-        event.data.revision !== scriptedRevisionRef.current
+        (needsRuntime
+          ? event.data.revision !== scriptedRevisionRef.current
+          : event.data.revision !== undefined &&
+            event.data.revision !== scriptedRevisionRef.current)
       )
         return
       if (event.data?.type === "artifact-preview-runtime-error") {
@@ -1198,90 +1200,89 @@ export function ArtifactPreview({
             })}
           </div>
         )}
-        {isLoading && (
-          <div className="absolute inset-0 z-20 bg-background/80 backdrop-blur-sm">
-            <PreviewLoading message={t("loadingPreview")} />
-          </div>
-        )}
-        {error && (
-          <div
-            className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-destructive text-sm"
-            role="alert"
-            aria-live="assertive"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="flex-1">{error}</span>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={t("reloadPreview")}
-              onClick={handleRefresh}
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
-          </div>
-        )}
-        {!error && runtimeError && (
-          <div
-            data-testid="artifact-runtime-error"
-            className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md border border-destructive/30 bg-background/95 p-2.5 text-destructive text-xs shadow-sm backdrop-blur-sm"
-            role="alert"
-            aria-live="assertive"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 flex-1 break-words">
-              {t("runtimeError", { message: runtimeError })}
-            </span>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              className="size-6 shrink-0"
-              aria-label={t("reloadPreview")}
-              onClick={handleRefresh}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              className="size-6 shrink-0"
-              aria-label={t("dismissRuntimeError")}
-              onClick={() => setRuntimeError(null)}
-            >
-              <XIcon className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        )}
-        <iframe
-          ref={iframeRef}
-          key={key}
-          // `bg-white` here made the frame itself a light rectangle in a dark
-          // app, before its document even painted.
-          className={cn(
-            "w-full border-0 bg-background",
-            !effectiveIframeHeight && (offersInteractive ? "min-h-0 flex-1" : "h-full")
+        <div className={cn("relative", offersInteractive ? "min-h-0 flex-1" : "h-full w-full")}>
+          {isLoading && (
+            <div className="absolute inset-0 z-20 bg-background/80 backdrop-blur-sm">
+              <PreviewLoading message={t("loadingPreview")} />
+            </div>
           )}
-          // An interactive HTML frame drops `allow-same-origin` — an opaque
-          // origin is what keeps a scripted artifact away from the host, its
-          // cookies and its storage. The static render keeps same-origin because
-          // it is written in through `contentDocument`.
-          sandbox={needsRuntime ? "allow-scripts" : adapter.sandbox}
-          title={t("previewTitle", { title: artifact.title })}
-          style={effectiveIframeHeight ? { height: effectiveIframeHeight } : undefined}
-          onLoad={() => {
-            // A scripted frame is NOT ready on `load` — its bootstrap says so
-            // itself, and pushing code before that races the script tags.
-            if (needsRuntime) return
-            syncParentContext()
-            setIsLoading(false)
-          }}
-          onError={() => {
-            setIsLoading(false)
-            setError(t("iframeLoadError"))
-          }}
-        />
+          {error && (
+            <div
+              className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-destructive text-sm"
+              role="alert"
+              aria-live="assertive"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="flex-1">{error}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={t("reloadPreview")}
+                onClick={handleRefresh}
+              >
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
+          {!error && runtimeError && (
+            <div
+              data-testid="artifact-runtime-error"
+              className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md border border-destructive/30 bg-background/95 p-2.5 text-destructive text-xs shadow-sm backdrop-blur-sm"
+              role="alert"
+              aria-live="assertive"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">
+                {t("runtimeError", { message: runtimeError })}
+              </span>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="size-6 shrink-0"
+                aria-label={t("reloadPreview")}
+                onClick={handleRefresh}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="size-6 shrink-0"
+                aria-label={t("dismissRuntimeError")}
+                onClick={() => setRuntimeError(null)}
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+          <iframe
+            ref={iframeRef}
+            key={key}
+            // `bg-white` here made the frame itself a light rectangle in a dark
+            // app, before its document even painted.
+            className={cn("w-full border-0 bg-background", !effectiveIframeHeight && "h-full")}
+            // An interactive HTML frame drops `allow-same-origin` — an opaque
+            // origin is what keeps a scripted artifact away from the host, its
+            // cookies and its storage. The static render keeps same-origin because
+            // it is written in through `contentDocument`.
+            sandbox={needsRuntime ? "allow-scripts" : adapter.sandbox}
+            title={t("previewTitle", { title: artifact.title })}
+            style={effectiveIframeHeight ? { height: effectiveIframeHeight } : undefined}
+            onLoad={() => {
+              // A scripted frame is NOT ready on `load` — its bootstrap says so
+              // itself, and pushing code before that races the script tags.
+              if (needsRuntime) return
+              syncParentContext()
+              setIsLoading(false)
+            }}
+            onError={() => {
+              setIsLoading(false)
+              setError(t("iframeLoadError"))
+            }}
+          />
+        </div>
       </div>
     </PerfBoundary>
   )

@@ -29,6 +29,7 @@ export function TelemetrySessionInitializer() {
   const locale = useLocale()
   const pathname = usePathname()
   const launched = useRef(false)
+  const lastTrackedPathnameRef = useRef<string | null>(null)
 
   useEffect(() => {
     // React 19 StrictMode double-invokes effects in development; the launch
@@ -48,6 +49,9 @@ export function TelemetrySessionInitializer() {
   }, [locale])
 
   useEffect(() => {
+    const normalizedPath = pathname ?? ""
+    if (lastTrackedPathnameRef.current === normalizedPath) return
+    lastTrackedPathnameRef.current = normalizedPath
     void trackScreenViewed(pathname)
     const compactSection = canonicalSettingsSectionForCompactRoute(pathname)
     if (compactSection) {

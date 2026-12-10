@@ -19,6 +19,7 @@
  * file of the one they left.
  */
 
+import { captureChatNavigation } from "@/components/chat/message-parts/chat-navigation-guard"
 import { revealArtifactInWorkspace, revealSessionPanel } from "@/lib/artifacts/reveal"
 import { statWorkspaceFile } from "@/lib/files/workspace-fs"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
@@ -39,6 +40,8 @@ export interface OpenFileSpacePathArgs {
   path?: FileSpacePath
   line?: number
   column?: number
+  /** False once the conversation navigation that initiated this open has moved on. */
+  isCurrent?: () => boolean
 }
 
 export interface OpenFileSpaceDeps {
@@ -75,7 +78,11 @@ export async function openFileSpacePath(
   deps: OpenFileSpaceDeps = defaultOpenFileSpaceDeps
 ): Promise<OpenFileSpacePathResult> {
   const { sessionId, path } = args
-  const stillActive = () => deps.activeSessionId() === sessionId
+  const navigationCurrent =
+    args.isCurrent ??
+    (deps === defaultOpenFileSpaceDeps ? captureChatNavigation(sessionId) : undefined)
+  const stillActive = () =>
+    deps.activeSessionId() === sessionId && (navigationCurrent ? navigationCurrent() : true)
   if (!stillActive()) return "session-changed"
 
   if (!path || path === "/") {

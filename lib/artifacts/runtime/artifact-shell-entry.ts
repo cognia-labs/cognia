@@ -356,7 +356,13 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     }
   }
   const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-    if (!ownsError("", event.reason)) return
+    const stack =
+      event.reason && typeof event.reason === "object" && "stack" in event.reason
+        ? String((event.reason as { stack?: unknown }).stack ?? "")
+        : ""
+    const hasActiveRunScripts = Array.from(scriptRuns.values()).some((run) => run === activeRun)
+    const stacklessFromActiveRun = !stack && activeRun.ready && hasActiveRunScripts
+    if (!ownsError("", event.reason) && !stacklessFromActiveRun) return
     const msg = errorText(event.reason)
     if (!activeRun.ready) {
       fail(msg)

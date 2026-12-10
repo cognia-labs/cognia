@@ -204,17 +204,17 @@ export const SETTING_CONTROLS: SettingControl[] = [
     settingKey: "webTools",
     keywords: ["web fetch", "web search tool", "网页工具"],
   },
-  // agent-runtime
+  // subagents
   {
     id: "subagent-nesting",
-    sectionId: "agent-runtime",
+    sectionId: "subagents",
     labelKey: "subagentNesting",
     settingKey: "subagentNesting",
     keywords: ["nesting", "depth", "子代理", "嵌套"],
   },
   {
     id: "subagent-background-tasks",
-    sectionId: "agent-runtime",
+    sectionId: "subagents",
     labelKey: "backgroundTasks",
     settingKey: "backgroundTasks",
     keywords: [

@@ -18,6 +18,7 @@ import { trackEvent } from "@/lib/telemetry/events/track-event"
 import {
   KNOWN_SETTING_CONTROL_IDS,
   normalizeKnownSettingControlId,
+  normalizeKnownSettingsSectionId,
 } from "@/lib/telemetry/settings-metrics"
 
 const HIGHLIGHT_CLASSES = ["ring-2", "ring-ring", "ring-offset-2", "rounded-md"]
@@ -25,11 +26,13 @@ const HIGHLIGHT_MS = 1800
 const RETRY_MS = 60
 const MAX_ATTEMPTS = 20
 
-export function useSettingFocus(): void {
+export function useSettingFocus(activeSection?: string): void {
   const router = useRouter()
   const searchParams = useSearchParams()
   const focus = searchParams.get("focus")
-  const sectionId = searchParams.get("section") ?? "default"
+  // Never pass an arbitrary `?section=` query value into telemetry unvalidated
+  // (audit F07); clamp to the canonical SettingsSectionId allowlist.
+  const sectionId = normalizeKnownSettingsSectionId(activeSection ?? searchParams.get("section"))
 
   useEffect(() => {
     // Guard the selector against anything that isn't a plain control id.

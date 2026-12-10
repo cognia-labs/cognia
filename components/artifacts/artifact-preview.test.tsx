@@ -955,11 +955,15 @@ describe("ArtifactPreview post-ready runtime errors", () => {
 
     dispatchFrame(iframe, { type: "artifact-preview-ready", revision })
 
-    // Stale revision runtime error must be ignored.
+    // Stale revision or missing revision runtime error must be ignored.
     dispatchFrame(iframe, {
       type: "artifact-preview-runtime-error",
       revision: revision - 1,
       message: "stale boom",
+    })
+    dispatchFrame(iframe, {
+      type: "artifact-preview-runtime-error",
+      message: "missing revision boom",
     })
     expect(screen.queryByTestId("artifact-runtime-error")).not.toBeInTheDocument()
 

@@ -81,6 +81,7 @@ async function revealInSessionRoot(
     if (
       state.workspaceContext !== previous.workspaceContext ||
       state.workspaceSurfaceActive !== previous.workspaceSurfaceActive ||
+      state.dockCollapsed !== previous.dockCollapsed ||
       (state.revealIntent !== null && state.revealIntent !== previous.revealIntent)
     )
       navigationChanged = true

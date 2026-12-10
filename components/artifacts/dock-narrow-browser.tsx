@@ -19,7 +19,7 @@
  * address opens a page tab, which this view then shows.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslations } from "next-intl"
 import { GlobeIcon, PlusIcon, XIcon } from "lucide-react"
 
@@ -63,9 +63,20 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
   const tabId = tab?.id ?? null
   const [creatingNewTab, setCreatingNewTab] = useState(false)
   const [prevSessionId, setPrevSessionId] = useState(sessionId)
+  const [prevActiveTabId, setPrevActiveTabId] = useState(activeTab?.id ?? null)
+  const [prevPageCount, setPrevPageCount] = useState(pages.length)
+  const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
+  const newTabButtonRef = useRef<HTMLButtonElement | null>(null)
   if (sessionId !== prevSessionId) {
     setPrevSessionId(sessionId)
+    setPrevActiveTabId(activeTab?.id ?? null)
+    setPrevPageCount(pages.length)
     if (creatingNewTab) setCreatingNewTab(false)
+  } else if ((activeTab?.id ?? null) !== prevActiveTabId || pages.length !== prevPageCount) {
+    const externalOpen = pages.length > prevPageCount || (activeTab?.id ?? null) !== prevActiveTabId
+    setPrevActiveTabId(activeTab?.id ?? null)
+    setPrevPageCount(pages.length)
+    if (creatingNewTab && (externalOpen || pages.length === 0)) setCreatingNewTab(false)
   }
 
   // Shown, so it is the tab in front: the strip highlights it once the window
@@ -83,8 +94,12 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
     [sessionId, tabId]
   )
   const onNavigated = useCallback(
-    (url: string) => {
-      if (sessionId && tabId) useDockTabsStore.getState().updatePageTab(sessionId, tabId, { url })
+    (url: string, title?: string) => {
+      if (sessionId && tabId) {
+        useDockTabsStore
+          .getState()
+          .updatePageTab(sessionId, tabId, title !== undefined ? { url, title } : { url })
+      }
     },
     [sessionId, tabId]
   )
@@ -99,6 +114,7 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
   const handleClosePage = useCallback(
     (page: DockPageTab, index: number) => {
       if (!sessionId) return
+      const remaining = pages.filter((candidate) => candidate.id !== page.id)
       if (page.url) {
         useDockTabsStore.getState().rememberClosedTab(sessionId, {
           kind: "page",
@@ -109,8 +125,41 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
         })
       }
       closeDockPageTab(sessionId, page.id)
+      const next = remaining[Math.min(index, remaining.length - 1)]
+      queueMicrotask(() => {
+        if (next) tabButtonRefs.current.get(next.id)?.focus()
+        else newTabButtonRef.current?.focus()
+      })
     },
-    [sessionId]
+    [pages, sessionId]
+  )
+  const handleTabListKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (pages.length === 0) return
+      const focusedIndex = pages.findIndex(
+        (candidate) => tabButtonRefs.current.get(candidate.id) === document.activeElement
+      )
+      if (focusedIndex < 0) return
+      let nextIndex: number | null = null
+      if (event.key === "ArrowRight") nextIndex = (focusedIndex + 1) % pages.length
+      else if (event.key === "ArrowLeft")
+        nextIndex = (focusedIndex - 1 + pages.length) % pages.length
+      else if (event.key === "Home") nextIndex = 0
+      else if (event.key === "End") nextIndex = pages.length - 1
+      else if (event.key === "Delete") {
+        event.preventDefault()
+        const target = pages[focusedIndex]
+        if (target) handleClosePage(target, focusedIndex)
+        return
+      }
+      if (nextIndex === null) return
+      event.preventDefault()
+      const target = pages[nextIndex]
+      if (!target) return
+      handleSelectPage(target.id)
+      tabButtonRefs.current.get(target.id)?.focus()
+    },
+    [handleClosePage, handleSelectPage, pages]
   )
 
   if (!sessionId) return null
@@ -123,10 +172,12 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
           role="tablist"
           aria-label={tTabs("label")}
           data-testid="narrow-dock-page-tabs"
+          onKeyDown={handleTabListKeyDown}
         >
           {pages.map((page, index) => {
             const label = pageTabLabel(page)
             const selected = !creatingNewTab && page.id === tab.id
+            const tabStop = selected || (creatingNewTab && index === 0)
             return (
               <div
                 key={page.id}
@@ -140,10 +191,14 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
                 )}
               >
                 <button
+                  ref={(el) => {
+                    if (el) tabButtonRefs.current.set(page.id, el)
+                    else tabButtonRefs.current.delete(page.id)
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
+                  tabIndex={tabStop ? 0 : -1}
                   title={page.url}
                   className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2 text-left text-xs"
                   onClick={() => handleSelectPage(page.id)}
@@ -165,6 +220,7 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
             )
           })}
           <Button
+            ref={newTabButtonRef}
             type="button"
             variant={creatingNewTab ? "secondary" : "ghost"}
             size="icon"

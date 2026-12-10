@@ -142,8 +142,9 @@ export default function MePage() {
     }
     if (meSearchStartedAtRef.current === null) {
       meSearchStartedAtRef.current = Date.now()
-      meSearchSelectedRef.current = false
     }
+    // Editing the query starts a fresh search intent even after an earlier pick.
+    meSearchSelectedRef.current = false
     meSearchLastCountRef.current = filtered.length
     const timer = setTimeout(() => {
       const startedAt = meSearchStartedAtRef.current ?? Date.now()

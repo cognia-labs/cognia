@@ -418,9 +418,12 @@ export function DockTabStrip({
   // While split is active, the workbench switches its panes from `tabpanel` to
   // two `region`s, so this strip degrades from `tablist`/`tab` to a `group` of
   // toggle buttons matching the workbench's own internal strip.
-  const tabAssociation = useOptionalContextWorkbench()?.tabAssociation ?? null
+  const workbenchContext = useOptionalContextWorkbench()
+  const tabAssociation = workbenchContext?.tabAssociation ?? null
+  const isSessionSurface = workbenchContext?.scopeKey === sessionScopeKey
   const splitActive = tabAssociation?.splitActive === true
-  const secondaryPanelId = splitActive ? (tabAssociation?.secondaryPanelId ?? null) : null
+  const secondaryPanelId =
+    splitActive && isSessionSurface ? (tabAssociation?.secondaryPanelId ?? null) : null
   // A close that has to wait for a live document page to agree (it may be
   // showing an unsaved-changes prompt). The strip leaves the tab in front until
   // the page is really gone, then finishes the close as if it were immediate.
@@ -882,13 +885,15 @@ export function DockTabStrip({
               !splitActive && tabAssociation
                 ? active
                   ? (tabAssociation.panelId ?? undefined)
-                  : tab.kind === "panel"
-                    ? (tabAssociation.panelIdFor(tab.panelId) ?? undefined)
-                    : tab.kind === "page"
-                      ? (tabAssociation.panelIdFor(DOCK_BROWSER_PANEL_ID) ?? undefined)
-                      : tab.kind === "doc"
-                        ? (tabAssociation.panelIdFor(DOCK_DOCUMENT_PANEL_ID) ?? undefined)
-                        : undefined
+                  : !isSessionSurface
+                    ? undefined
+                    : tab.kind === "panel"
+                      ? (tabAssociation.panelIdFor(tab.panelId) ?? undefined)
+                      : tab.kind === "page"
+                        ? (tabAssociation.panelIdFor(DOCK_BROWSER_PANEL_ID) ?? undefined)
+                        : tab.kind === "doc"
+                          ? (tabAssociation.panelIdFor(DOCK_DOCUMENT_PANEL_ID) ?? undefined)
+                          : undefined
                 : undefined
             return (
               <ContextMenu key={key}>

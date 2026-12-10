@@ -135,17 +135,27 @@ function SubagentsSectionInner() {
 
   const runningCount = useMemo(() => Object.values(subAgents).filter(isRunning).length, [subAgents])
 
+  const focusPanel = panelForFocusId(searchParams?.get("focus") ?? null)
+  // Retain the focus-resolved panel after `useSettingFocus` strips `?focus=`
+  // from the URL so the pane does not snap back to `"nesting"` (audit A06).
+  const [latchedFocusPanel, setLatchedFocusPanel] = useState<SubagentPanelId | null>(focusPanel)
+  if (focusPanel && latchedFocusPanel !== focusPanel) {
+    setLatchedFocusPanel(focusPanel)
+  }
+
   const activePanel = useMemo(() => {
-    const focusPanel = panelForFocusId(searchParams?.get("focus") ?? null)
     if (focusPanel) return focusPanel
-    return resolveSubagentPanel(searchParams?.get(SUBAGENT_TAB_PARAM) ?? null, {
+    const tabParam = searchParams?.get(SUBAGENT_TAB_PARAM) ?? null
+    if (!tabParam && latchedFocusPanel) return latchedFocusPanel
+    return resolveSubagentPanel(tabParam, {
       templateIds: sortedTemplates.map((tpl) => tpl.id),
       pluginIds: pluginEntries.map((e) => (e.pluginId ? `${e.pluginId}:${e.id}` : e.id)),
     })
-  }, [searchParams, sortedTemplates, pluginEntries])
+  }, [focusPanel, latchedFocusPanel, searchParams, sortedTemplates, pluginEntries])
 
   const navigate = useCallback(
     (panel: SubagentPanelId) => {
+      setLatchedFocusPanel(null)
       const next = new URLSearchParams(searchParams?.toString() ?? "")
       next.set(SUBAGENT_TAB_PARAM, panel)
       router.replace(`?${next.toString()}`, { scroll: false })

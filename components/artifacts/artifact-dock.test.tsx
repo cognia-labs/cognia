@@ -1638,3 +1638,25 @@ it("switches the external Chat Dock strip from tablist to group with aria-presse
   expect(document.querySelector('[data-panel-id="metadata"]')).toHaveAttribute("role", "region")
   expect(document.querySelector('[data-panel-id="workspace"]')).toHaveAttribute("role", "region")
 })
+
+it("does not bind unselected session tabs to artifact-surface panels when an artifact is in front", () => {
+  render(<ArtifactDock />)
+  act(() => {
+    const store = useContextWorkbenchStore.getState()
+    store.navigatePanel("test:artifact::session:sess-1", "metadata")
+  })
+  activateArtifact()
+  openArtifactTabs("artifact-1")
+  act(() => {
+    useContextWorkbenchStore
+      .getState()
+      .navigatePanel("test:artifact::artifact:artifact-1", "metadata")
+  })
+
+  const visibleMetadataTabWrapper = screen
+    .getAllByTestId("dock-tab-panel:metadata")
+    .find((node) => !node.closest("[hidden]"))
+  expect(visibleMetadataTabWrapper).toBeDefined()
+  const sessionMetadataTab = within(visibleMetadataTabWrapper!).getByRole("tab")
+  expect(sessionMetadataTab).not.toHaveAttribute("aria-controls")
+})

@@ -1524,12 +1524,14 @@ function ContextWorkbenchView({
   }
 
   const restoreFocusAfterSplitCloseRef = useRef(false)
+  const prevSplitActiveRef = useRef(splitActive)
   const splitBarRef = useRef<HTMLDivElement | null>(null)
   const handleCloseSplit = () => {
     const activeEl = typeof document !== "undefined" ? document.activeElement : null
     const secondaryNode = secondaryPanelId
-      ? (bodyRef.current?.querySelector<HTMLElement>(`[data-panel-id="${secondaryPanelId}"]`) ??
-        null)
+      ? (Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-panel-id]") ?? []).find(
+          (node) => node.getAttribute("data-panel-id") === secondaryPanelId
+        ) ?? null)
       : null
     const focusLeavingSplit =
       activeEl instanceof HTMLElement &&
@@ -1923,8 +1925,19 @@ function ContextWorkbenchView({
     splitActive,
   ])
   useEffect(() => {
-    if (splitActive || !restoreFocusAfterSplitCloseRef.current) return
+    const wasSplit = prevSplitActiveRef.current
+    prevSplitActiveRef.current = splitActive
+    if (splitActive || (!wasSplit && !restoreFocusAfterSplitCloseRef.current)) return
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null
+    const focusLostOrInert =
+      restoreFocusAfterSplitCloseRef.current ||
+      activeEl === null ||
+      activeEl === document.body ||
+      (activeEl instanceof HTMLElement &&
+        sectionRef.current?.contains(activeEl) &&
+        activeEl.closest('[inert], [aria-hidden="true"]') !== null)
     restoreFocusAfterSplitCloseRef.current = false
+    if (!focusLostOrInert) return
     const candidates: Array<HTMLElement | null> = [
       externalTabs ? document.getElementById(externalSelectedTabId) : null,
       layout.activePanelId
@@ -2153,7 +2166,11 @@ function ContextWorkbenchView({
                       splitActive ? selected || secondaryPanelId === panel.id : undefined
                     }
                     id={internalTabId(panel.id)}
-                    aria-controls={panelDomId(panel.id)}
+                    aria-controls={
+                      !splitActive && mountedPanelIds.has(panel.id)
+                        ? panelDomId(panel.id)
+                        : undefined
+                    }
                     data-workbench-group-tab
                     className="flex min-w-0 items-center gap-1.5 py-2 pl-2 text-xs outline-offset-[-2px]"
                     onClick={() => handleActivate(panel)}
@@ -2338,7 +2355,9 @@ function ContextWorkbenchView({
                   : undefined
               }
               id={internalTabId(panel.id)}
-              aria-controls={panelDomId(panel.id)}
+              aria-controls={
+                !splitActive && mountedPanelIds.has(panel.id) ? panelDomId(panel.id) : undefined
+              }
               className={cn(
                 "min-w-0 overflow-hidden",
                 layout.activePanelId === panel.id ? "shrink-0" : "shrink"

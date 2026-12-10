@@ -1,5 +1,7 @@
 // Shared by early performance collection and app-session telemetry. Keep this
 // leaf free of logging/database imports so diagnostics do not delay app boot.
+import { KNOWN_SETTINGS_SECTION_IDS } from "./settings-metrics"
+
 const ROUTE_SEGMENT = /^[a-z][a-z0-9-]{0,31}$/
 
 /**
@@ -181,9 +183,14 @@ export function toReportableRoute(pathname: string | null | undefined): string {
   if (segments.length === 1) return `/${root}`
   const second = segments[1]
   if (!ROUTE_SEGMENT.test(second)) return "other"
-  // `/settings/<section>` synthetic/section spellings are normalized under the
-  // known `settings` root while other nested routes check their declared subpages.
-  if (root === "settings") return `/settings/${second}`
+  // Restrict `/settings/<section>` spellings to allowlisted canonical sections
+  // (plus the legacy `"observability"` test alias) so unknown lowercase slugs
+  // collapse to `"other"` instead of inflating route cardinality (audit A08).
+  if (root === "settings") {
+    return KNOWN_SETTINGS_SECTION_IDS.has(second) || second === "observability"
+      ? `/settings/${second}`
+      : "other"
+  }
   const allowedChildren = KNOWN_SECOND_SEGMENTS[root]
   if (allowedChildren?.has(second)) return `/${root}/${second}`
   return "other"

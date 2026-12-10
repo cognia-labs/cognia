@@ -201,8 +201,17 @@ describe("NarrowDockBrowser (A14)", () => {
     // Open a new page via the `+` control.
     fireEvent.click(screen.getByTestId("narrow-dock-new-page"))
     expect(screen.getByTestId("start-page")).toBeInTheDocument()
+    // Tablist stays keyboard-reachable while on the start page.
+    expect(screen.getByRole("tab", { name: "a.test" })).toHaveAttribute("tabindex", "0")
     fireEvent.click(screen.getByRole("button", { name: "open page" }))
     expect(useDockTabsStore.getState().bySession["task-a"]?.pages).toHaveLength(2)
     expect(pane()).toHaveAttribute("data-url", "https://typed.test/")
+
+    // Arrow-key navigation switches between saved pages via roving tabindex.
+    const tabList = screen.getByTestId("narrow-dock-page-tabs")
+    const secondTab = screen.getByRole("tab", { name: "typed.test" })
+    secondTab.focus()
+    fireEvent.keyDown(tabList, { key: "ArrowLeft" })
+    expect(pane()).toHaveAttribute("data-tab", "ta")
   })
 })
