@@ -210,7 +210,15 @@ describe("productionAdapters", () => {
       catalog: null,
     })
     expect(await adapter.apply(candidate, { consented: true })).toMatchObject({ state: "verified" })
-    expect(installMarketplaceItem).toHaveBeenCalledWith(item, { expectedHash: remoteHash })
+    expect(installMarketplaceItem).toHaveBeenCalledWith(
+      item,
+      expect.objectContaining({
+        expectedHash: remoteHash,
+        updateOnlySkillId: "s1",
+        preserveExistingStatus: true,
+        scope: expect.objectContaining({ assertActive: expect.any(Function) }),
+      })
+    )
   })
 
   it("covers every asset kind the vocabulary declares", () => {

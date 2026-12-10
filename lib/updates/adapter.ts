@@ -14,6 +14,7 @@ import type {
   UpdateChannel,
   UpdateExecutor,
   UpdateFailure,
+  UpdateSnapshot,
   UpdateState,
 } from "@cognia/agent-config-types"
 
@@ -76,6 +77,13 @@ export interface UpdateApplyContext {
   /** Report download progress in bytes. */
   onProgress?: (downloaded: number, total?: number) => void
   signal?: AbortSignal
+  /** Explicit user confirmation to interrupt live chats, terminals, or unsaved drafts (HU-05). */
+  allowInterruptActiveWork?: boolean
+  /**
+   * Explicit user confirmation to fall back to legacy `host_update_install`
+   * when an older paired host predates `host_update_install_checked` (HU-04).
+   */
+  allowUnverifiedHostVersion?: boolean
 }
 
 export interface UpdateApplyResult {
@@ -85,6 +93,19 @@ export interface UpdateApplyResult {
   externalUrl?: string
   /** Exact command the user should run, for the package-manager executor. */
   command?: string
+}
+
+/** Per-asset failure observed during a multi-asset check (e.g. an offline paired host). */
+export interface AssetCheckFailure {
+  assetId: string
+  displayName?: string
+  failure: UpdateFailure
+}
+
+/** Rich check outcome separating confirmed candidates from per-asset failures (HU-23). */
+export interface UpdateCheckResult {
+  candidates: UpdateCandidate[]
+  failedAssets?: AssetCheckFailure[]
 }
 
 export interface UpdateAdapter {
@@ -100,6 +121,18 @@ export interface UpdateAdapter {
   /** Discover candidates. An empty array means everything is current. */
   check(context: UpdateCheckContext): Promise<UpdateCandidate[]>
   /**
+   * Optional multi-asset check that preserves per-asset failures instead of
+   * collapsing offline/unreachable assets into "current" (HU-23).
+   */
+  checkDetailed?(context: UpdateCheckContext): Promise<UpdateCheckResult>
+  /**
+   * Optional boot-time recovery for an attempt interrupted while in `installing`
+   * or `downloading` (HU-17). Return null to fall back to `install_interrupted`.
+   */
+  reconcileInterrupted?(
+    snapshot: UpdateSnapshot
+  ): Promise<{ state: UpdateState; failure?: UpdateFailure } | null>
+  /**
    * Act on a candidate. Adapters whose executor is not in-app still implement
    * this: they open the store, or hand back the package-manager command, and
    * report `awaiting-store` / `awaiting-reload` rather than pretending to
@@ -107,7 +140,7 @@ export interface UpdateAdapter {
    */
   apply(candidate: UpdateCandidate, context: UpdateApplyContext): Promise<UpdateApplyResult>
   /** Desktop host restart, also used by assets whose runtime requires it. */
-  restart?: () => Promise<void>
+  restart?: (options?: { allowInterruptActiveWork?: boolean }) => Promise<void>
 }
 
 /** Per-asset row the Update Center renders. */

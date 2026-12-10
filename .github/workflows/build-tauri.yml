@@ -186,10 +186,24 @@ jobs:
       # Developer ID signing + notarization on tagged macOS builds, and — when
       # a tagName is supplied — creates the release with installers, `.sig`
       # files, and the `latest.json` updater manifest (uploadUpdaterJson).
+      - name: Require signed update catalog trust root on tagged releases
+        if: inputs.tagName != ''
+        shell: bash
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
+        run: |
+          node scripts/ci/require-update-trust-root.mjs validate --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
+          if [ -n "$COGNIA_UPDATE_TRUST_ROOT" ]; then
+            node scripts/ci/require-update-trust-root.mjs validate --env COGNIA_UPDATE_TRUST_ROOT
+          fi
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ inputs.tagName != '' && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
@@ -208,6 +222,12 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(inputs.tagName, '-') }}
           uploadUpdaterJson: true
+
+      - name: Verify tagged desktop export embeds update trust root
+        if: inputs.tagName != ''
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
 
   publish-release:
     name: Publish complete release

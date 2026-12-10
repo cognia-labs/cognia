@@ -204,4 +204,24 @@ describe("SafeBootBanner", () => {
     )
     expect(screen.queryByTestId("safe-boot-banner")).not.toBeInTheDocument()
   })
+
+  it("applies destructive tone for untrusted policy and amber tone for normal safe boot", async () => {
+    const minimal: StartupDecision = {
+      ...NORMAL,
+      bootId: "",
+      mode: "minimal",
+      skipUserPlugins: true,
+      skipUserPluginsReason: "minimal",
+      replaysHeld: true,
+    }
+    mockGetStartupStatus.mockResolvedValue({
+      decision: minimal,
+      unreadable: { kind: "parse", message: "bad" },
+      path: "/p",
+    })
+    recordClaimedStartupDecision(minimal)
+    renderBanner()
+    const banner = await screen.findByTestId("safe-boot-banner")
+    expect(banner.className).toContain("bg-destructive/10")
+  })
 })

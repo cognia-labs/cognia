@@ -1,6 +1,9 @@
 import { RECOVERY_ORDER, type RecoverySubsystem } from "@cognia/logging"
 
 import {
+  formatRecoverySummary,
+  KNOWN_RECOVERY_REASON_CODES,
+  parseRecoveryReasonCode,
   PROBE_FALLBACK_REASON,
   createRecoveryProbes,
   runProbe,
@@ -149,6 +152,57 @@ describe("recovery probes", () => {
         })
         // The built-in registry is only loaded when a built-in row needs it.
         expect(loadShippedBuiltinManifests).not.toHaveBeenCalled()
+      })
+
+      it("skips invalid user plugin manifests when skipUserPlugins is active", async () => {
+        const probes = createRecoveryProbes(
+          healthyDeps({
+            listPluginManifests: async () => [
+              { id: "broken-user", manifest: { stale: true }, path: "/plugins/broken-user" },
+            ],
+            validateManifest: validUnlessStale,
+            getPluginStartupHolds: async () => ({
+              skipUserPlugins: true,
+              heldPluginIds: new Set(),
+            }),
+          })
+        )
+        await expect(probes.plugins()).resolves.toEqual({ ok: true })
+      })
+
+      it("skips invalid manifests for held plugin ids while still failing unheld ones", async () => {
+        const probes = createRecoveryProbes(
+          healthyDeps({
+            listPluginManifests: async () => [
+              { id: "quarantined-plugin", manifest: { stale: true }, path: "/plugins/q" },
+              { id: "healthy-plugin", manifest: { stale: false }, path: "/plugins/h" },
+            ],
+            validateManifest: validUnlessStale,
+            getPluginStartupHolds: async () => ({
+              skipUserPlugins: false,
+              heldPluginIds: new Set(["quarantined-plugin"]),
+            }),
+          })
+        )
+        await expect(probes.plugins()).resolves.toEqual({ ok: true })
+
+        const withOtherBroken = createRecoveryProbes(
+          healthyDeps({
+            listPluginManifests: async () => [
+              { id: "quarantined-plugin", manifest: { stale: true }, path: "/plugins/q" },
+              { id: "other-broken", manifest: { stale: true }, path: "/plugins/o" },
+            ],
+            validateManifest: validUnlessStale,
+            getPluginStartupHolds: async () => ({
+              skipUserPlugins: false,
+              heldPluginIds: new Set(["quarantined-plugin"]),
+            }),
+          })
+        )
+        await expect(withOtherBroken.plugins()).resolves.toEqual({
+          ok: false,
+          reasonCode: "plugins.manifest_invalid",
+        })
       })
     })
   })
@@ -321,5 +375,83 @@ describe("recovery probes", () => {
     const codes = RECOVERY_ORDER.map((subsystem) => PROBE_FALLBACK_REASON[subsystem])
     expect(new Set(codes).size).toBe(RECOVERY_ORDER.length)
     expect(codes.every((code) => code.endsWith(".probe_threw"))).toBe(true)
+  })
+
+  describe("parseRecoveryReasonCode", () => {
+    it("maps every probe fallback reason code to a known i18n key", () => {
+      for (const subsystem of RECOVERY_ORDER) {
+        const code = PROBE_FALLBACK_REASON[subsystem]
+        const parsed = parseRecoveryReasonCode(code)
+        expect(parsed).toEqual({
+          kind: "known",
+          key: KNOWN_RECOVERY_REASON_CODES[code],
+          code,
+        })
+      }
+    })
+
+    it("parses blocked_by.<subsystem> codes into typed subsystem references", () => {
+      expect(parseRecoveryReasonCode("blocked_by.plugins")).toEqual({
+        kind: "blocked",
+        blockedBy: "plugins",
+        code: "blocked_by.plugins",
+      })
+      expect(parseRecoveryReasonCode("blocked_by.external-agent")).toEqual({
+        kind: "blocked",
+        blockedBy: "external-agent",
+        code: "blocked_by.external-agent",
+      })
+      expect(parseRecoveryReasonCode("blocked_by.external_agent")).toEqual({
+        kind: "blocked",
+        blockedBy: "external-agent",
+        code: "blocked_by.external_agent",
+      })
+    })
+
+    it("falls back cleanly for missing or unrecognized codes", () => {
+      expect(parseRecoveryReasonCode(undefined)).toBeNull()
+      expect(parseRecoveryReasonCode("")).toBeNull()
+      expect(parseRecoveryReasonCode("blocked_by.not_a_subsystem")).toEqual({
+        kind: "unknown",
+        code: "blocked_by.not_a_subsystem",
+      })
+      expect(parseRecoveryReasonCode("custom.future_code")).toEqual({
+        kind: "unknown",
+        code: "custom.future_code",
+      })
+    })
+  })
+
+  describe("formatRecoverySummary", () => {
+    it("formats a compact PII-free summary from recovery state", () => {
+      const summary = formatRecoverySummary({
+        schemaVersion: 1,
+        buildId: "0.14.2-dev",
+        mode: "safe",
+        unhealthyStarts: [100, 200],
+        suspectSubsystem: "plugins",
+        suspectReasonCode: "plugins.probe_threw",
+        checkpoints: [
+          { subsystem: "database", status: "passed" },
+          { subsystem: "plugins", status: "failed", reasonCode: "plugins.probe_threw" },
+        ],
+        rendererReload: {},
+        childRestarts: {},
+        disabledSubsystems: ["plugins"],
+        rendererAlive: true,
+        audit: [],
+      })
+      expect(summary).toContain("build: 0.14.2-dev")
+      expect(summary).toContain("mode: safe")
+      expect(summary).toContain("unhealthy_starts: 2")
+      expect(summary).toContain("suspect: plugins / plugins.probe_threw")
+      expect(summary).toContain("disabled: plugins")
+      expect(summary).toContain("  - database: passed")
+      expect(summary).toContain("  - plugins: failed (plugins.probe_threw)")
+    })
+
+    it("handles null state gracefully", () => {
+      expect(formatRecoverySummary(null)).toContain("status: unavailable")
+    })
   })
 })

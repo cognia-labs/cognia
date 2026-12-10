@@ -33,10 +33,15 @@ export interface SkillUpdateRow {
 }
 
 export interface SkillAdapterDeps {
+  /** Read the locally stored content hash for one skill (offline boot recovery, HU-17). */
+  installedHash?: (skillId: string) => Promise<string | undefined>
   /** Re-check every remotely installed skill. */
   checkAll?: () => Promise<SkillUpdateRow[]>
   /** Re-install one skill from its source. */
-  updateOne?: (skillId: string, options: { expectedHash: string }) => Promise<void>
+  updateOne?: (
+    skillId: string,
+    options: { expectedHash: string; signal?: AbortSignal }
+  ) => Promise<void>
   isSupported?: () => boolean
 }
 
@@ -91,6 +96,24 @@ export function createSkillAdapter(deps: SkillAdapterDeps = {}): UpdateAdapter {
       return candidates
     },
 
+    async reconcileInterrupted(snapshot) {
+      if (!snapshot.targetVersion) return null
+      if (deps.installedHash) {
+        const localHash = await deps.installedHash(snapshot.assetId)
+        if (localHash && skillVersionLabel(localHash) === snapshot.targetVersion) {
+          return { state: "verified" }
+        }
+        return null
+      }
+      if (!deps.checkAll) return null
+      const rows = await deps.checkAll()
+      const row = rows.find((entry) => entry.skillId === snapshot.assetId)
+      if (row?.currentHash && skillVersionLabel(row.currentHash) === snapshot.targetVersion) {
+        return { state: "verified" }
+      }
+      return null
+    },
+
     async apply(
       candidate: UpdateCandidate,
       context: UpdateApplyContext
@@ -106,9 +129,31 @@ export function createSkillAdapter(deps: SkillAdapterDeps = {}): UpdateAdapter {
           failure: { kind: "unknown", code: "skill_check_required", recoveryActionKey: "retry" },
         }
       }
+      if (context.signal?.aborted) return { state: "cancelled" }
       try {
-        await deps.updateOne(candidate.assetId, { expectedHash })
+        await deps.updateOne(candidate.assetId, { expectedHash, signal: context.signal })
       } catch (error) {
+        if (
+          context.signal?.aborted ||
+          (error &&
+            typeof error === "object" &&
+            (("name" in error && error.name === "AbortError") ||
+              ("code" in error &&
+                (error.code === "cancelled" ||
+                  error.code === "database_scope_changed" ||
+                  error.code === "skill_deleted"))))
+        ) {
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "skill_deleted"
+          ) {
+            checkedHashes.delete(hashKey(candidate.assetId, candidate.targetVersion))
+            return { state: "current" }
+          }
+          return { state: "cancelled" }
+        }
         if (
           error &&
           typeof error === "object" &&
@@ -122,6 +167,7 @@ export function createSkillAdapter(deps: SkillAdapterDeps = {}): UpdateAdapter {
         }
         throw error
       }
+      if (context.signal?.aborted) return { state: "cancelled" }
       return { state: "verified" }
     },
   }

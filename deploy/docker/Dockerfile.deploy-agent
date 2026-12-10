@@ -11,9 +11,15 @@ FROM docker:29-cli AS docker-cli
 # shared root Cargo.lock, whose floor is the workspace channel, not this
 # crate's own `rust-version`.
 FROM rust:1.99.0-bookworm AS builder
+ARG COGNIA_UPDATE_TRUST_ROOT=""
+ENV COGNIA_UPDATE_TRUST_ROOT=${COGNIA_UPDATE_TRUST_ROOT}
 WORKDIR /src
 COPY . .
-RUN cargo build --locked --release -p cognia-deploy-agent
+RUN cargo build --locked --release -p cognia-deploy-agent \
+    && if [ -n "${COGNIA_UPDATE_TRUST_ROOT}" ]; then \
+         grep -Fqa -- "${COGNIA_UPDATE_TRUST_ROOT}" /src/target/release/cognia-deploy-agent \
+           || { echo "cognia-deploy-agent binary missing embedded COGNIA_UPDATE_TRUST_ROOT" >&2; exit 1; }; \
+       fi
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \

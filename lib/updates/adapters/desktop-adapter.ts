@@ -26,7 +26,12 @@ import type {
   UpdateApplyResult,
   UpdateCheckContext,
 } from "../adapter"
-import { bestCandidate, isCatalogReleaseExcluded, type LookupOptions } from "../catalog-lookup"
+import {
+  bestCandidate,
+  bestCatalogEntry,
+  isCatalogReleaseExcluded,
+  type LookupOptions,
+} from "../catalog-lookup"
 
 export const DESKTOP_ASSET_ID = "app"
 
@@ -68,6 +73,20 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
   const os = () => deps.osFamily?.() ?? detectOsFamily()
   const appVersion = deps.appVersion ?? APP_VERSION
 
+  // Bind each checked target version to the reviewed policy & artifact identity (HU-06).
+  const checkedBindings = new Map<
+    string,
+    {
+      expectedPolicy: {
+        channel: UpdateCheckContext["channel"]
+        rolloutBucket: number
+        manual: boolean
+      }
+      expectedSignature?: string
+      expectedUrl?: string
+    }
+  >()
+
   return {
     kind: "desktop",
     executor: "tauri",
@@ -84,8 +103,18 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         target: deps.target ?? desktopTarget(family),
         appVersion,
       }
+      const catalogEntry = bestCatalogEntry(context.catalog, options)
       const fromCatalog = bestCandidate(context.catalog, options)
       if (fromCatalog) {
+        checkedBindings.set(fromCatalog.targetVersion, {
+          expectedPolicy: {
+            channel: fromCatalog.channel,
+            rolloutBucket: context.rolloutBucket,
+            manual: context.manual,
+          },
+          ...(catalogEntry?.signature ? { expectedSignature: catalogEntry.signature } : {}),
+          ...(catalogEntry?.url ? { expectedUrl: catalogEntry.url } : {}),
+        })
         return [withMacHandoff(fromCatalog, family)]
       }
 
@@ -104,6 +133,15 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         isCatalogReleaseExcluded(context.catalog, options, update.version)
       )
         return []
+      checkedBindings.set(update.version, {
+        expectedPolicy: {
+          channel: context.channel,
+          rolloutBucket: context.rolloutBucket,
+          manual: context.manual,
+        },
+        ...(update.signature ? { expectedSignature: update.signature } : {}),
+        ...(update.downloadUrl ? { expectedUrl: update.downloadUrl } : {}),
+      })
       const candidate: UpdateCandidate = {
         assetId: DESKTOP_ASSET_ID,
         kind: "desktop",
@@ -149,16 +187,41 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         return { state: "awaiting-store", externalUrl: url }
       }
 
+      if (!context.downloadOnly) {
+        await import("../desktop-readiness")
+          .then((m) => m.ensureDesktopReadinessGuard())
+          .catch(() => undefined)
+      }
       const mod = await import("@/lib/tauri/updater")
       const downloadAndInstall = deps.downloadAndInstallUpdate ?? mod.downloadAndInstallUpdate
       const download = deps.downloadUpdate ?? mod.downloadUpdate
-      const options = { expectedVersion: candidate.targetVersion }
+      const binding = checkedBindings.get(candidate.targetVersion)
+      const options = {
+        expectedVersion: candidate.targetVersion,
+        ...(binding ?? {}),
+        ...(context.allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
+      }
       let result
       try {
         result = context.downloadOnly
           ? await download((p) => context.onProgress?.(p.downloaded, p.total), options)
           : await downloadAndInstall((p) => context.onProgress?.(p.downloaded, p.total), options)
       } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "active_work_in_progress"
+        ) {
+          return {
+            state: "failed",
+            failure: {
+              kind: "unknown",
+              code: "active_work_in_progress",
+              recoveryActionKey: "retry",
+            },
+          }
+        }
         if (!mod.isUpdateErrorPhase(error, "relaunch")) throw error
         return {
           state: "awaiting-restart",
@@ -178,9 +241,12 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
       return { state: context.downloadOnly ? "awaiting-consent" : "awaiting-restart" }
     },
 
-    async restart(): Promise<void> {
+    async restart(options?: { allowInterruptActiveWork?: boolean }): Promise<void> {
+      await import("../desktop-readiness")
+        .then((m) => m.ensureDesktopReadinessGuard())
+        .catch(() => undefined)
       const relaunch = deps.relaunchApp ?? (await import("@/lib/tauri/updater")).relaunchApp
-      await relaunch()
+      await relaunch(options)
     },
   }
 }

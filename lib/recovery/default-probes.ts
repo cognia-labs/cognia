@@ -43,6 +43,16 @@ export function createDefaultRecoveryProbeDeps(): RecoveryProbeDeps {
       return manifestValidator?.(manifest) ?? { valid: true }
     },
 
+    getPluginStartupHolds: async () => {
+      const { getStartupStatus } = await import("@/lib/tauri/recovery")
+      const status = await getStartupStatus()
+      if (!status) return { skipUserPlugins: false, heldPluginIds: new Set<string>() }
+      return {
+        skipUserPlugins: status.decision.skipUserPlugins,
+        heldPluginIds: new Set(status.decision.plugins.map((entry) => entry.pluginId)),
+      }
+    },
+
     getSidecarStatus: async () => {
       const { getSidecarStatus } = await import("@/lib/native/local-runtime")
       return getSidecarStatus()

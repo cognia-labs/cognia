@@ -1,4 +1,4 @@
-import type { RecoverySubsystem } from "@cognia/logging"
+import type { RecoveryStateV1, RecoverySubsystem } from "@cognia/logging"
 import { RECOVERY_ORDER } from "@cognia/logging"
 import { APP_TIMING_MEASURES, measureSpan, perfNow } from "@/lib/perf/app-timing"
 
@@ -51,6 +51,14 @@ export async function runProbe(
 }
 
 /** Dependencies each default probe needs, injected so tests need no app graph. */
+/** Startup-policy holds that keep user plugins from loading on this boot. */
+export interface PluginStartupHoldFilter {
+  /** True when every non-built-in plugin is skipped (safe boot, one-shot skip, minimal). */
+  skipUserPlugins: boolean
+  /** Specific plugin ids skipped or quarantined by the startup policy. */
+  heldPluginIds: ReadonlySet<string>
+}
+
 export interface RecoveryProbeDeps {
   /** Opens the Dexie database and returns a row count from a core table. */
   countPluginRows: () => Promise<number>
@@ -63,6 +71,11 @@ export interface RecoveryProbeDeps {
    */
   loadShippedBuiltinManifests: () => Promise<ReadonlyMap<string, unknown>>
   validateManifest: (manifest: unknown) => { valid: boolean }
+  /**
+   * Optional startup-policy holds for this boot (ADR-0260 §4). Held user
+   * plugins will not load, so their manifests should not fail the check.
+   */
+  getPluginStartupHolds?: () => Promise<PluginStartupHoldFilter>
   /** Sidecar readiness query — a status read, never a spawn. */
   getSidecarStatus: () => Promise<{ ready: boolean }>
   /** Connector adapter ids the build knows about. */
@@ -92,10 +105,16 @@ export function createRecoveryProbes(deps: RecoveryProbeDeps): RecoveryProbeSet 
     },
 
     plugins: async () => {
-      const rows = await deps.listPluginManifests()
+      const [rows, holds] = await Promise.all([
+        deps.listPluginManifests(),
+        deps.getPluginStartupHolds?.().catch(() => null) ?? Promise.resolve(null),
+      ])
       const shipped = rows.some(isBuiltinRow) ? await deps.loadShippedBuiltinManifests() : null
       const broken = rows.find((row) => {
-        if (!isBuiltinRow(row)) return !deps.validateManifest(row.manifest).valid
+        if (!isBuiltinRow(row)) {
+          if (holds?.skipUserPlugins || holds?.heldPluginIds.has(row.id)) return false
+          return !deps.validateManifest(row.manifest).valid
+        }
         // Judge a built-in by the manifest this build ships, never by its
         // stored copy: that copy was written by an older build and is only
         // refreshed by discovery, which runs after this gate. Validating it
@@ -193,4 +212,103 @@ export async function runRecoverySequence(
   }
 
   return steps
+}
+
+/** Stable message keys under `safeMode.reasons` for every known probe reason code. */
+export type RecoveryReasonKey =
+  | "databaseUnreadable"
+  | "databaseProbeThrew"
+  | "pluginsManifestInvalid"
+  | "pluginsProbeThrew"
+  | "sidecarNotReady"
+  | "sidecarStartFailed"
+  | "sidecarProbeThrew"
+  | "proxyCredentialUnavailable"
+  | "proxyApplyFailed"
+  | "connectorsAdapterMissing"
+  | "connectorsProbeThrew"
+  | "workflowDefinitionUnreadable"
+  | "workflowProbeThrew"
+  | "externalAgentRegistryUnreadable"
+  | "externalAgentProbeThrew"
+  | "rendererReloadBudgetExhausted"
+
+export const KNOWN_RECOVERY_REASON_CODES: Readonly<Record<string, RecoveryReasonKey>> = {
+  "database.unreadable": "databaseUnreadable",
+  "database.probe_threw": "databaseProbeThrew",
+  "plugins.manifest_invalid": "pluginsManifestInvalid",
+  "plugins.probe_threw": "pluginsProbeThrew",
+  "sidecar.not_ready": "sidecarNotReady",
+  "sidecar.start_failed": "sidecarStartFailed",
+  "sidecar.probe_threw": "sidecarProbeThrew",
+  "proxy.credential_unavailable": "proxyCredentialUnavailable",
+  "proxy.apply_failed": "proxyApplyFailed",
+  "connectors.adapter_missing": "connectorsAdapterMissing",
+  "connectors.probe_threw": "connectorsProbeThrew",
+  "workflow.definition_unreadable": "workflowDefinitionUnreadable",
+  "workflow.probe_threw": "workflowProbeThrew",
+  "external_agent.registry_unreadable": "externalAgentRegistryUnreadable",
+  "external_agent.probe_threw": "externalAgentProbeThrew",
+  "renderer.reload_budget_exhausted": "rendererReloadBudgetExhausted",
+}
+
+export type ParsedRecoveryReason =
+  | { kind: "known"; key: RecoveryReasonKey; code: string }
+  | { kind: "blocked"; blockedBy: RecoverySubsystem; code: string }
+  | { kind: "unknown"; code: string }
+
+const RECOVERY_SUBSYSTEM_SET = new Set<string>(RECOVERY_ORDER)
+
+/**
+ * Resolve a stable `reasonCode` emitted by the recovery probes or native
+ * controller into a structured i18n descriptor so the diagnostics shell renders
+ * readable copy instead of raw snake_case identifiers.
+ */
+export function parseRecoveryReasonCode(
+  reasonCode: string | undefined
+): ParsedRecoveryReason | null {
+  if (!reasonCode) return null
+  const known = KNOWN_RECOVERY_REASON_CODES[reasonCode]
+  if (known) return { kind: "known", key: known, code: reasonCode }
+  if (reasonCode.startsWith("blocked_by.")) {
+    const rawTarget = reasonCode.slice("blocked_by.".length)
+    const normalized = rawTarget === "external_agent" ? "external-agent" : rawTarget
+    if (RECOVERY_SUBSYSTEM_SET.has(normalized)) {
+      return { kind: "blocked", blockedBy: normalized as RecoverySubsystem, code: reasonCode }
+    }
+  }
+  return { kind: "unknown", code: reasonCode }
+}
+
+/**
+ * Build a concise, PII-free plain-text summary of the current recovery state
+ * suitable for copying into a bug report. Includes only structural identifiers
+ * (build id, mode, failure count, suspect codes, and checkpoint statuses) —
+ * never file paths, account names, or raw exception messages.
+ */
+export function formatRecoverySummary(state: RecoveryStateV1 | null): string {
+  if (!state) {
+    return "Cognia diagnostics summary\nstatus: unavailable"
+  }
+  const lines = [
+    "Cognia diagnostics summary",
+    `build: ${state.buildId}`,
+    `mode: ${state.mode}`,
+    `unhealthy_starts: ${state.unhealthyStarts.length}`,
+  ]
+  if (state.suspectSubsystem || state.suspectReasonCode) {
+    const parts = [state.suspectSubsystem, state.suspectReasonCode].filter(Boolean)
+    lines.push(`suspect: ${parts.join(" / ")}`)
+  }
+  if (state.disabledSubsystems.length > 0) {
+    lines.push(`disabled: ${state.disabledSubsystems.join(", ")}`)
+  }
+  if (state.checkpoints.length > 0) {
+    lines.push("checkpoints:")
+    for (const cp of state.checkpoints) {
+      const code = cp.reasonCode ? ` (${cp.reasonCode})` : ""
+      lines.push(`  - ${cp.subsystem}: ${cp.status}${code}`)
+    }
+  }
+  return lines.join("\n")
 }

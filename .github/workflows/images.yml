@@ -235,7 +235,9 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           build-contexts: plugin-artifacts=${{ steps.plugins.outputs.path }}
-          build-args: NEXT_PUBLIC_GIT_COMMIT=${{ github.sha }}
+          build-args: |
+            NEXT_PUBLIC_GIT_COMMIT=${{ github.sha }}
+            NEXT_PUBLIC_UPDATE_TRUST_ROOT=${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
           load: true
           push: false
           tags: cognia-web:edge-contract
@@ -259,6 +261,29 @@ jobs:
             sleep 1
           done
           node scripts/smoke/web-edge-contract.mjs http://127.0.0.1:18080
+          rm -rf "$RUNNER_TEMP/web-image-export"
+          docker cp cognia-web-edge:/srv "$RUNNER_TEMP/web-image-export"
+          node scripts/ci/report/bundle.mjs "$RUNNER_TEMP/web-image-export" "$RUNNER_TEMP/bundle-size-web-image.json"
+
+      - name: Upload web image bundle measurement
+        if: steps.ctx.outputs.present == 'true' && matrix.name == 'cognia-web'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-size-web-image
+          path: ${{ runner.temp }}/bundle-size-web-image.json
+          retention-days: 30
+
+      - name: Require signed update catalog trust root for tagged web image
+        if: steps.ctx.outputs.present == 'true' && matrix.name == 'cognia-web' && startsWith(github.ref, 'refs/tags/')
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
+
+      - name: Require signed update catalog trust root for tagged deploy-agent image
+        if: steps.ctx.outputs.present == 'true' && matrix.name == 'cognia-deploy-agent' && startsWith(github.ref, 'refs/tags/')
+        env:
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env COGNIA_UPDATE_TRUST_ROOT
 
       - uses: docker/build-push-action@v7
         if: steps.ctx.outputs.present == 'true'
@@ -269,7 +294,10 @@ jobs:
           # The export carries the commit it was built from (About page, the
           # startup recovery report): .dockerignore keeps .git out of the
           # context, so next.config.ts cannot read it inside the image.
-          build-args: ${{ matrix.name == 'cognia-web' && format('NEXT_PUBLIC_GIT_COMMIT={0}', github.sha) || '' }}
+          build-args: |
+            ${{ matrix.name == 'cognia-web' && format('NEXT_PUBLIC_GIT_COMMIT={0}', github.sha) || '' }}
+            ${{ matrix.name == 'cognia-web' && secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT != '' && format('NEXT_PUBLIC_UPDATE_TRUST_ROOT={0}', secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT) || '' }}
+            ${{ matrix.name == 'cognia-deploy-agent' && secrets.COGNIA_UPDATE_TRUST_ROOT != '' && format('COGNIA_UPDATE_TRUST_ROOT={0}', secrets.COGNIA_UPDATE_TRUST_ROOT) || '' }}
           push: ${{ needs.vars.outputs.should_push == 'true' }}
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}
@@ -707,6 +735,12 @@ jobs:
             echo "COGNIA_LABELS"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Require signed update catalog trust root for tagged server image
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env COGNIA_UPDATE_TRUST_ROOT
+
       # Full is the superset, so its mode=max export holds every stage slim
       # needs too; slim exports nothing, or it would overwrite the ref with a
       # subset. `ignore-error` keeps a registry hiccup from failing a good build.
@@ -718,6 +752,7 @@ jobs:
           file: deploy/docker/Dockerfile.cognia-server
           target: runtime-full
           build-contexts: plugin-artifacts=${{ steps.plugins.outputs.path }}
+          build-args: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT != '' && format('COGNIA_UPDATE_TRUST_ROOT={0}', secrets.COGNIA_UPDATE_TRUST_ROOT) || '' }}
           push: ${{ needs.vars.outputs.should_push == 'true' }}
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}
@@ -736,6 +771,7 @@ jobs:
           file: deploy/docker/Dockerfile.cognia-server
           target: runtime-slim
           build-contexts: plugin-artifacts=${{ steps.plugins.outputs.path }}
+          build-args: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT != '' && format('COGNIA_UPDATE_TRUST_ROOT={0}', secrets.COGNIA_UPDATE_TRUST_ROOT) || '' }}
           push: ${{ needs.vars.outputs.should_push == 'true' }}
           sbom: ${{ needs.vars.outputs.should_push == 'true' }}
           provenance: ${{ needs.vars.outputs.should_push == 'true' && 'mode=max' || 'false' }}

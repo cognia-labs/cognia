@@ -107,8 +107,18 @@ jobs:
         run: node mobile/scripts/android-release.mjs app-links
         env:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+      - name: Require signed update catalog trust root for Android release
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
       - name: Build offline release APK
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
         run: pnpm mobile:build:android --release
+      - name: Verify Android export embeds update trust root
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
       - name: Sign and verify Android artifact
         run: node mobile/scripts/android-release.mjs package
         env:
@@ -171,10 +181,17 @@ jobs:
           APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
         run: |
           node -e 'for (const key of ["APPSTORE_ISSUER_ID", "APPSTORE_API_KEY_ID", "APPSTORE_API_PRIVATE_KEY"]) { if (!process.env[key]?.trim()) throw new Error("Missing " + key) }'
+      - name: Require signed update catalog trust root for iOS release
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
       - name: Build offline iOS assets
+        env:
+          NEXT_PUBLIC_UPDATE_TRUST_ROOT: ${{ secrets.NEXT_PUBLIC_UPDATE_TRUST_ROOT }}
         run: |
           pnpm mobile:prepare
           node scripts/build/with-plugin-artifacts.mjs -- next build --webpack
+          node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
           pnpm --filter mobile run sync:ios
       - name: Validate iOS distribution signing
         id: ios-signing
@@ -456,10 +473,15 @@ jobs:
       # webclone, the code-graph grammars, the VS Code extension host and the
       # native helpers the brain layout copies in.
       - run: pnpm cli:release:prepare
+      - name: Require signed update catalog trust root for host archive
+        env:
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
+        run: node scripts/ci/require-update-trust-root.mjs validate --env COGNIA_UPDATE_TRUST_ROOT
       - name: Build and package the host archive
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
         run: |
           args=(--target "${{ matrix.target }}")
           if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
@@ -470,6 +492,8 @@ jobs:
       # Node, and wait until /readyz reports the brain and sidecar ready.
       - name: Smoke the unpacked archive
         shell: bash
+        env:
+          COGNIA_UPDATE_TRUST_ROOT: ${{ secrets.COGNIA_UPDATE_TRUST_ROOT }}
         run: |
           version=$(node -p "require('./package.json').version")
           name="cognia-host-$version-${{ matrix.target }}"
@@ -482,6 +506,7 @@ jobs:
           export COGNIA_SIDECAR_SCRIPT="$root/brain/sidecar/claude-host.mjs"
           export NODE_ENV=production
           export PATH="$root/node/bin:$PATH"
+          node scripts/ci/require-update-trust-root.mjs verify-binary "$root/bin/cognia-server" --env COGNIA_UPDATE_TRUST_ROOT
           "$root/bin/cognia-server" init
           "$root/bin/cognia-server" serve --bind-loopback --no-mdns --port 28777 > "$smoke/serve.log" 2>&1 &
           pid=$!

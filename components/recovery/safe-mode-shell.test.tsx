@@ -5,6 +5,8 @@ import { NextIntlClientProvider } from "next-intl"
 
 import { RECOVERY_ORDER, type RecoveryStateV1 } from "@cognia/logging"
 import messages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
+import { KNOWN_RECOVERY_REASON_CODES } from "@/lib/recovery/probes"
 
 import { SAFE_MODE_SUBSYSTEMS, SafeModeShell } from "./safe-mode-shell"
 
@@ -329,5 +331,136 @@ describe("SafeModeShell", () => {
     expect(
       notice.compareDocumentPosition(checkpoints) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
+  })
+
+  it("localizes known failure reason codes and replaces blocked_by codes with readable text", async () => {
+    const user = userEvent.setup()
+    renderShell({
+      state: state({
+        suspectSubsystem: "plugins",
+        suspectReasonCode: "plugins.probe_threw",
+        checkpoints: [
+          { subsystem: "database", status: "passed" },
+          { subsystem: "plugins", status: "failed", reasonCode: "plugins.probe_threw" },
+          { subsystem: "sidecar", status: "skipped", reasonCode: "blocked_by.plugins" },
+          { subsystem: "connectors", status: "skipped", reasonCode: "blocked_by.plugins" },
+        ],
+      }),
+    })
+
+    // Human-readable localized fault title appears in both suspect banner and failed row.
+    expect(
+      screen.getAllByText(messages.safeMode.reasons.pluginsProbeThrew.title).length
+    ).toBeGreaterThanOrEqual(2)
+    // Downstream skipped rows show plain language instead of raw blocked_by badges.
+    expect(screen.getAllByText("Waiting for Plugins to pass")).toHaveLength(2)
+    expect(screen.queryByText("blocked_by.plugins")).not.toBeInTheDocument()
+
+    // Expanding the failed row reveals downstream impact and toggles cleanly.
+    const detailsBtn = screen.getByRole("button", { name: messages.safeMode.checkpoints.details })
+    expect(detailsBtn).toHaveAttribute("aria-expanded", "false")
+    await user.click(detailsBtn)
+    expect(
+      screen.getByText("2 downstream checks are paused until Plugins passes.")
+    ).toBeInTheDocument()
+    const hideBtn = screen.getByRole("button", { name: messages.safeMode.checkpoints.hideDetails })
+    expect(hideBtn).toHaveAttribute("aria-expanded", "true")
+    await user.click(hideBtn)
+    expect(
+      screen.queryByText("2 downstream checks are paused until Plugins passes.")
+    ).not.toBeInTheDocument()
+  })
+
+  it("renders unknown future reason codes safely without crashing", () => {
+    renderShell({
+      state: state({
+        suspectSubsystem: "workflow",
+        suspectReasonCode: "workflow.future_reason",
+        checkpoints: [
+          { subsystem: "workflow", status: "failed", reasonCode: "workflow.future_reason" },
+        ],
+      }),
+    })
+    expect(screen.getAllByText("workflow.future_reason")).toHaveLength(2)
+  })
+
+  it("ships both English and Simplified Chinese copy for every known recovery reason code", () => {
+    const keys = new Set(Object.values(KNOWN_RECOVERY_REASON_CODES))
+    for (const key of keys) {
+      const enEntry = messages.safeMode.reasons[key as keyof typeof messages.safeMode.reasons] as
+        { title: string; hint: string } | undefined
+      const zhEntry = zhMessages.safeMode.reasons[
+        key as keyof typeof zhMessages.safeMode.reasons
+      ] as { title: string; hint: string } | undefined
+      expect(enEntry?.title).toBeTruthy()
+      expect(enEntry?.hint).toBeTruthy()
+      expect(zhEntry?.title).toBeTruthy()
+      expect(zhEntry?.hint).toBeTruthy()
+      expect(zhEntry?.title).not.toBe(enEntry?.title)
+    }
+  })
+
+  it("copies a PII-free diagnostic summary and announces failure when clipboard is unavailable", async () => {
+    const user = userEvent.setup()
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+
+    renderShell({
+      state: state({
+        suspectSubsystem: "plugins",
+        suspectReasonCode: "plugins.probe_threw",
+      }),
+    })
+
+    await user.click(screen.getByRole("button", { name: messages.safeMode.available.copySummary }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0][0]).toContain("build: build-2026-08-01-01")
+    expect(writeText.mock.calls[0][0]).toContain("suspect: plugins / plugins.probe_threw")
+    expect(
+      screen.getByRole("button", { name: messages.safeMode.available.copiedSummary })
+    ).toBeInTheDocument()
+
+    writeText.mockRejectedValueOnce(new Error("denied"))
+    await user.click(
+      screen.getByRole("button", { name: messages.safeMode.available.copiedSummary })
+    )
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      messages.safeMode.available.copyFailed
+    )
+  })
+
+  it("shows live checking status on the active pending checkpoint while probing", () => {
+    renderShell({
+      probing: true,
+      state: state({
+        checkpoints: [
+          { subsystem: "database", status: "passed" },
+          { subsystem: "plugins", status: "pending" },
+          { subsystem: "sidecar", status: "pending" },
+        ],
+      }),
+    })
+    expect(screen.getAllByText(messages.safeMode.checkpoints.checking)).toHaveLength(1)
+  })
+
+  it("explains the difference between retry and keep-off inside expanded failure details", async () => {
+    const user = userEvent.setup()
+    renderShell({
+      state: state({
+        suspectSubsystem: "plugins",
+        suspectReasonCode: "plugins.probe_threw",
+        checkpoints: [
+          { subsystem: "database", status: "passed" },
+          { subsystem: "plugins", status: "failed", reasonCode: "plugins.probe_threw" },
+        ],
+      }),
+    })
+    await user.click(screen.getByRole("button", { name: messages.safeMode.checkpoints.details }))
+    expect(screen.getByText(messages.safeMode.checkpoints.actionGuideHeld)).toBeInTheDocument()
+    // Hint is already visible in the suspect banner above; expanded details should not duplicate it.
+    expect(screen.getAllByText(messages.safeMode.reasons.pluginsProbeThrew.hint)).toHaveLength(1)
   })
 })

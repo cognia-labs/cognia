@@ -55,6 +55,7 @@ ARG NEXT_PUBLIC_COGNIA_LARK_API_BASE
 ARG NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST=1
 ARG NEXT_PUBLIC_COGNIA_OFFICIAL_ACCOUNT=0
 ARG NEXT_PUBLIC_GIT_COMMIT
+ARG NEXT_PUBLIC_UPDATE_TRUST_ROOT
 ENV HUSKY=0 \
     CI=true \
     NEXT_PUBLIC_E2E=${NEXT_PUBLIC_E2E} \
@@ -63,7 +64,8 @@ ENV HUSKY=0 \
     NEXT_PUBLIC_COGNIA_LARK_API_BASE=${NEXT_PUBLIC_COGNIA_LARK_API_BASE} \
     NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST=${NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST} \
     NEXT_PUBLIC_COGNIA_OFFICIAL_ACCOUNT=${NEXT_PUBLIC_COGNIA_OFFICIAL_ACCOUNT} \
-    NEXT_PUBLIC_GIT_COMMIT=${NEXT_PUBLIC_GIT_COMMIT}
+    NEXT_PUBLIC_GIT_COMMIT=${NEXT_PUBLIC_GIT_COMMIT} \
+    NEXT_PUBLIC_UPDATE_TRUST_ROOT=${NEXT_PUBLIC_UPDATE_TRUST_ROOT}
 # Node 25+ no longer bundles Corepack. Pin both explicitly so the image keeps
 # using the repository's pinned pnpm even when the Node base moves.
 # Fetch runs before package.json exists. Pin Corepack's global fallback too,
@@ -122,7 +124,10 @@ ARG COGNIA_PLUGIN_ARTIFACTS_REQUIRE_RELEASE=1
 # The `build` script sets its own 16 GB V8 heap (cross-env), so an outer
 # NODE_OPTIONS would be overridden. Peak RSS is ~17 GB: on a 16 GB host the
 # build needs swap (images.yml grows the runner's before this job builds).
-RUN pnpm build
+RUN pnpm build \
+    && if [ -n "${NEXT_PUBLIC_UPDATE_TRUST_ROOT}" ]; then \
+         node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT; \
+       fi
 
 FROM caddy:2.10
 COPY deploy/compose/Caddyfile /etc/caddy/Caddyfile

@@ -43,6 +43,8 @@ function stubAdapter(
     executor: overrides.executor ?? "tauri",
     isSupported: overrides.isSupported ?? (() => true),
     check: overrides.check ?? (async () => overrides.candidates ?? []),
+    checkDetailed: overrides.checkDetailed,
+    reconcileInterrupted: overrides.reconcileInterrupted,
     restart: overrides.restart,
     apply:
       overrides.apply ??
@@ -699,10 +701,16 @@ describe("desktop download and restart policy (U01, U06)", () => {
         action: "install-in-app",
         candidate: { targetVersion: "2.0.0" },
       })
-      expect(download).toHaveBeenCalledWith(expect.any(Function), { expectedVersion: "2.0.0" })
+      expect(download).toHaveBeenCalledWith(expect.any(Function), {
+        expectedVersion: "2.0.0",
+        expectedPolicy: { channel: "stable", manual: false, rolloutBucket: 0 },
+      })
       expect(install).not.toHaveBeenCalled()
       await coordinator.apply("desktop:app", { consented: true })
-      expect(install).toHaveBeenCalledWith(expect.any(Function), { expectedVersion: "2.0.0" })
+      expect(install).toHaveBeenCalledWith(expect.any(Function), {
+        expectedVersion: "2.0.0",
+        expectedPolicy: { channel: "stable", manual: false, rolloutBucket: 0 },
+      })
     }
   )
 
@@ -1013,5 +1021,365 @@ describe("disposed account scope (U10)", () => {
     expect(applyContext?.signal?.aborted).toBe(true)
     expect(JSON.stringify(settings)).toBe(saved)
     expect(onProgress).not.toHaveBeenCalled()
+  })
+
+  it("settles non-desktop rows interrupted in installing so check and retry work again (HU-17)", async () => {
+    const skillCandidate = candidate({
+      assetId: "skill-1",
+      kind: "skill",
+      executor: "skill-runtime",
+      targetVersion: "abcdef123456",
+    })
+    const adapter = stubAdapter({
+      kind: "skill",
+      executor: "skill-runtime",
+      candidates: [skillCandidate],
+      result: { state: "verified" },
+    })
+    const { coordinator, settings } = makeCoordinator([adapter])
+    settings.snapshots = {
+      "skill:skill-1": {
+        assetId: "skill-1",
+        kind: "skill",
+        state: "installing",
+        targetVersion: "abcdef123456",
+        attemptId: "att-old",
+      },
+    }
+
+    await coordinator.restore()
+    expect(coordinator.getItem("skill:skill-1")).toMatchObject({
+      state: "failed",
+      failure: { code: "install_interrupted" },
+    })
+
+    // A regular check no longer skips the row, and apply can now run the executor.
+    await coordinator.check({ manual: true })
+    expect(coordinator.getItem("skill:skill-1")).toMatchObject({
+      state: "available",
+      candidate: skillCandidate,
+    })
+    const applied = await coordinator.apply("skill:skill-1", { consented: true })
+    expect(applied.state).toBe("verified")
+    expect(adapter.applyCalls).toHaveLength(1)
+  })
+
+  it("refuses to invoke adapter.apply when persisting the installing attempt fails (HU-18)", async () => {
+    const adapter = stubAdapter({ candidates: [candidate()] })
+    let failNextWrite = false
+    const settings: UpdateCenterSettings = {
+      ...DEFAULT_UPDATE_CENTER_SETTINGS,
+      rolloutBucket: 0,
+      snapshots: {},
+    }
+    const { coordinator } = makeCoordinator([adapter], {
+      persistence: {
+        read: () => settings,
+        write: async (patch) => {
+          Object.assign(settings, patch)
+        },
+        writeSnapshots: async (patches) => {
+          if (failNextWrite) {
+            failNextWrite = false
+            throw new Error("disk full")
+          }
+          settings.snapshots = { ...settings.snapshots, ...patches }
+        },
+      },
+    })
+
+    await coordinator.check({ manual: true })
+    failNextWrite = true
+    const result = await coordinator.apply("desktop:app", { consented: true })
+    expect(result.state).toBe("failed")
+    expect(result.failure?.code).toBe("persist_attempt_failed")
+    expect(adapter.applyCalls).toHaveLength(0)
+  })
+
+  it("marks a disconnected paired host as failed instead of current while keeping its known candidate (HU-23)", async () => {
+    const hostCandidate = candidate({
+      assetId: "mini",
+      displayName: "Mac mini",
+      kind: "host-server",
+      executor: "cognia-host",
+      targetVersion: "2.0.0",
+    })
+    let offline = false
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      checkDetailed: async () =>
+        offline
+          ? {
+              candidates: [],
+              failedAssets: [
+                {
+                  assetId: "mini",
+                  displayName: "Mac mini",
+                  failure: {
+                    kind: "network",
+                    code: "host_unreachable",
+                    recoveryActionKey: "retry",
+                  },
+                },
+              ],
+            }
+          : { candidates: [hostCandidate] },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+    expect(coordinator.getItem("host-server:mini")?.state).toBe("available")
+
+    offline = true
+    await coordinator.check({ manual: true })
+    const item = coordinator.getItem("host-server:mini")
+    expect(item?.state).toBe("failed")
+    expect(item?.failure?.code).toBe("host_unreachable")
+    expect(item?.candidate?.targetVersion).toBe("2.0.0")
+  })
+
+  it("retries a restored failed non-desktop row directly via apply() without requiring manual check first (HU-17 P1)", async () => {
+    const skillCandidate = candidate({
+      assetId: "skill-direct",
+      kind: "skill",
+      executor: "skill-runtime",
+      targetVersion: "abcdef123456",
+    })
+    const adapter = stubAdapter({
+      kind: "skill",
+      executor: "skill-runtime",
+      candidates: [skillCandidate],
+      result: { state: "verified" },
+    })
+    const { coordinator, settings } = makeCoordinator([adapter])
+    settings.snapshots = {
+      "skill:skill-direct": {
+        assetId: "skill-direct",
+        kind: "skill",
+        state: "installing",
+        targetVersion: "abcdef123456",
+        attemptId: "att-old",
+      },
+    }
+
+    await coordinator.restore()
+    expect(coordinator.getItem("skill:skill-direct")?.candidate).toBeNull()
+
+    // Direct apply() must not self-block its own pre-check refresh via isApplying().
+    const applied = await coordinator.apply("skill:skill-direct", { consented: true })
+    expect(applied.state).toBe("verified")
+    expect(adapter.applyCalls).toHaveLength(1)
+  })
+
+  it("allows transitioning a failed row with a retained candidate into awaiting-consent (HU-18 / HU-23 P1)", async () => {
+    const hostCandidate = candidate({
+      assetId: "mini-consent",
+      kind: "host-server",
+      executor: "cognia-host",
+      targetVersion: "2.0.0",
+    })
+    let offline = false
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      checkDetailed: async () =>
+        offline
+          ? {
+              candidates: [],
+              failedAssets: [
+                {
+                  assetId: "mini-consent",
+                  failure: {
+                    kind: "network",
+                    code: "host_unreachable",
+                    recoveryActionKey: "retry",
+                  },
+                },
+              ],
+            }
+          : { candidates: [hostCandidate] },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+    offline = true
+    await coordinator.check({ manual: true })
+    expect(coordinator.getItem("host-server:mini-consent")?.state).toBe("failed")
+
+    const next = await coordinator.apply("host-server:mini-consent", { consented: false })
+    expect(next.state).toBe("awaiting-consent")
+  })
+
+  it("clears a drifted candidate on candidate_changed and re-presents the refreshed offer on retry without auto-installing (HU-04, HU-06)", async () => {
+    let offered = "2.0.0"
+    const applyCalls: string[] = []
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      check: async () => [
+        candidate({
+          assetId: "mini-drift",
+          kind: "host-server",
+          executor: "cognia-host",
+          targetVersion: offered,
+        }),
+      ],
+      apply: async (c) => {
+        applyCalls.push(c.targetVersion)
+        if (c.targetVersion !== offered) {
+          return {
+            state: "failed",
+            failure: { kind: "unknown", code: "candidate_changed", recoveryActionKey: "retry" },
+          }
+        }
+        return { state: "awaiting-host" }
+      },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+
+    // Remote drifts 2.0.0 -> 3.0.0 before user installs.
+    offered = "3.0.0"
+    const drifted = await coordinator.apply("host-server:mini-drift", { consented: true })
+    expect(drifted.state).toBe("failed")
+    expect(drifted.failure?.code).toBe("candidate_changed")
+    expect(drifted.candidate).toBeNull()
+
+    // Clicking retry refreshes the offer to 3.0.0 and stops for explicit user confirmation.
+    const refreshed = await coordinator.apply("host-server:mini-drift", { consented: true })
+    expect(refreshed.state).toBe("available")
+    expect(refreshed.candidate?.targetVersion).toBe("3.0.0")
+    expect(applyCalls).toEqual(["2.0.0"])
+
+    // Confirming the newly presented 3.0.0 succeeds.
+    const installed = await coordinator.apply("host-server:mini-drift", { consented: true })
+    expect(installed.state).toBe("awaiting-host")
+    expect(applyCalls).toEqual(["2.0.0", "3.0.0"])
+  })
+
+  it("re-checks a host_unreachable row on consented retry and stops to confirm if the host drifted (HU-23, HU-04)", async () => {
+    let offline = false
+    let version = "2.0.0"
+    const applyCalls: string[] = []
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      checkDetailed: async () =>
+        offline
+          ? {
+              candidates: [],
+              failedAssets: [
+                {
+                  assetId: "mini-net",
+                  failure: {
+                    kind: "network",
+                    code: "host_unreachable",
+                    recoveryActionKey: "retry",
+                  },
+                },
+              ],
+            }
+          : {
+              candidates: [
+                candidate({
+                  assetId: "mini-net",
+                  kind: "host-server",
+                  executor: "cognia-host",
+                  targetVersion: version,
+                }),
+              ],
+            },
+      apply: async (c) => {
+        applyCalls.push(c.targetVersion)
+        return { state: "awaiting-host" }
+      },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+    offline = true
+    await coordinator.check({ manual: true })
+
+    // Host comes back online with 3.0.0 instead of 2.0.0.
+    offline = false
+    version = "3.0.0"
+    const afterReconnect = await coordinator.apply("host-server:mini-net", { consented: true })
+    expect(afterReconnect.state).toBe("available")
+    expect(afterReconnect.candidate?.targetVersion).toBe("3.0.0")
+    expect(applyCalls).toEqual([])
+  })
+
+  it("forwards explicit allowUnverifiedHostVersion to the host adapter (HU-04)", async () => {
+    let receivedFlag: boolean | undefined
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      check: async () => [
+        candidate({
+          assetId: "mini-old",
+          kind: "host-server",
+          executor: "cognia-host",
+          targetVersion: "2.0.0",
+        }),
+      ],
+      apply: async (_c, ctx) => {
+        receivedFlag = ctx.allowUnverifiedHostVersion
+        return { state: "awaiting-host" }
+      },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+    const res = await coordinator.apply("host-server:mini-old", {
+      consented: true,
+      allowUnverifiedHostVersion: true,
+    })
+    expect(res.state).toBe("awaiting-host")
+    expect(receivedFlag).toBe(true)
+  })
+
+  it("stops in available instead of auto-installing when retrying an initial failed check with no prior targetVersion", async () => {
+    let offline = true
+    const applyCalls: string[] = []
+    const adapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      checkDetailed: async () =>
+        offline
+          ? {
+              candidates: [],
+              failedAssets: [
+                {
+                  assetId: "mini-first-fail",
+                  failure: {
+                    kind: "network",
+                    code: "host_unreachable",
+                    recoveryActionKey: "retry",
+                  },
+                },
+              ],
+            }
+          : {
+              candidates: [
+                candidate({
+                  assetId: "mini-first-fail",
+                  kind: "host-server",
+                  executor: "cognia-host",
+                  targetVersion: "2.0.0",
+                }),
+              ],
+            },
+      apply: async (c) => {
+        applyCalls.push(c.targetVersion)
+        return { state: "awaiting-host" }
+      },
+    })
+    const { coordinator } = makeCoordinator([adapter])
+    await coordinator.check({ manual: true })
+    expect(coordinator.getItem("host-server:mini-first-fail")?.state).toBe("failed")
+    expect(coordinator.getItem("host-server:mini-first-fail")?.candidate).toBeNull()
+
+    offline = false
+    const retried = await coordinator.apply("host-server:mini-first-fail", { consented: true })
+    expect(retried.state).toBe("available")
+    expect(retried.candidate?.targetVersion).toBe("2.0.0")
+    expect(applyCalls).toEqual([])
   })
 })

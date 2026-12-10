@@ -438,4 +438,83 @@ describe("current Play capability and download readiness", () => {
     })
     expect(completeFlexibleUpdate).not.toHaveBeenCalled()
   })
+
+  it("keeps discovering an in-progress immediate update so a fresh check can resume it (HU-08)", async () => {
+    const { adapter, performImmediateUpdate } = setup({
+      availability: "in-progress",
+      downloaded: false,
+      immediateAllowed: true,
+      availableVersionName: "2.0.0",
+    })
+    const found = await adapter.check({
+      ...CONTEXT,
+      catalog: [
+        {
+          assetId: "app",
+          kind: "mobile-android",
+          executor: "google-play",
+          version: "2.0.0",
+          channel: "stable",
+          criticality: "critical",
+          releasedAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+    })
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({ targetVersion: "2.0.0", criticality: "critical" })
+    const applied = await adapter.apply(found[0]!, { consented: true })
+    expect(applied.state).toBe("awaiting-store")
+    expect(performImmediateUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it("resumes an in-progress immediate update even when the remote catalog is unreachable (HU-08 P1)", async () => {
+    const { adapter, performImmediateUpdate } = setup({
+      availability: "in-progress",
+      downloaded: false,
+      immediateAllowed: true,
+      availableVersionName: "2.0.0",
+    })
+    const found = await adapter.check({ ...CONTEXT, catalog: null })
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({
+      targetVersion: "2.0.0",
+      action: "install-in-app",
+    })
+    const applied = await adapter.apply(found[0]!, { consented: true })
+    expect(applied.state).toBe("awaiting-store")
+    expect(performImmediateUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it("reconciles interrupted Android updates against live Play status (HU-17)", async () => {
+    const verifiedSetup = setup({
+      availability: "not-available",
+      currentVersionName: "2.0.0",
+    })
+    await expect(
+      verifiedSetup.adapter.reconcileInterrupted?.({
+        assetId: "app",
+        kind: "mobile-android",
+        state: "installing",
+        targetVersion: "2.0.0",
+      })
+    ).resolves.toEqual({ state: "verified" })
+
+    const inProgressSetup = setup({
+      availability: "in-progress",
+      currentVersionName: "1.0.0",
+      downloaded: false,
+      immediateAllowed: true,
+    })
+    await expect(
+      inProgressSetup.adapter.reconcileInterrupted?.({
+        assetId: "app",
+        kind: "mobile-android",
+        state: "installing",
+        targetVersion: "2.0.0",
+      })
+    ).resolves.toEqual({
+      state: "failed",
+      failure: { kind: "store", code: "install_interrupted", recoveryActionKey: "retryInstall" },
+    })
+  })
 })

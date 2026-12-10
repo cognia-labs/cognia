@@ -18,7 +18,7 @@ import { loggers } from "@cognia/logging"
 import { isNativeMobile } from "@/lib/platform/detect"
 import { detectOsFamily } from "@/lib/platform/os"
 import { isTauri } from "@/lib/tauri"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import {
   getRuntimeTargetScopeKey,
@@ -112,7 +112,28 @@ function settingsPersistence(
 }
 
 /** Adapters that exist on this host, already bound to their real backends. */
-export function productionAdapters(): UpdateAdapter[] {
+export function productionAdapters(scope?: {
+  db: ReturnType<typeof getDb>
+  assertActive: () => void
+}): UpdateAdapter[] {
+  const resolveSkillScope = () => {
+    if (scope) return scope
+    const db = getDb()
+    if (typeof captureDatabaseScope === "function") {
+      const captured = captureDatabaseScope()
+      return { db, assertActive: captured.assertActive }
+    }
+    return {
+      db,
+      assertActive: () => {
+        if (getDb() !== db) {
+          throw Object.assign(new Error("Update coordinator account scope changed"), {
+            code: "database_scope_changed",
+          })
+        }
+      },
+    }
+  }
   return [
     createDesktopAdapter(),
     createMobileAdapter("mobile-ios", { playCore: undefined }),
@@ -175,18 +196,38 @@ export function productionAdapters(): UpdateAdapter[] {
           .map((host) => ({ id: host.id, label: host.label })),
       readStatus: (hostId) =>
         import("@/lib/remote-host/host-update").then((m) => m.readHostUpdateStatus(hostId)),
-      install: (hostId) =>
-        import("@/lib/remote-host/host-update").then((m) => m.installHostUpdate(hostId)),
+      install: (hostId, options) =>
+        import("@/lib/remote-host/host-update").then((m) =>
+          options?.allowUnverifiedFallback
+            ? m.installHostUpdate(hostId)
+            : options?.expectedVersion
+              ? m.installHostUpdateVersion(hostId, options.expectedVersion, {
+                  expectedArtifact: options.expectedArtifact,
+                })
+              : m.installHostUpdate(hostId)
+        ),
     }),
     createSkillAdapter({
       isSupported: () => true,
+      installedHash: async (skillId) => {
+        const pinned = resolveSkillScope()
+        pinned.assertActive()
+        const { getSkill } = await import("@/lib/db/skills")
+        const skill = await getSkill(skillId, { db: pinned.db })
+        pinned.assertActive()
+        return skill?.marketplaceHash
+      },
       checkAll: async () => {
+        const pinned = resolveSkillScope()
+        pinned.assertActive()
         const [{ listSkills }, { checkSkillsShUpdates }] = await Promise.all([
           import("@/lib/db/skills"),
           import("@/lib/skills/skillssh-updates"),
         ])
-        const skills = await listSkills()
+        const skills = await listSkills({ db: pinned.db })
+        pinned.assertActive()
         const statuses = await checkSkillsShUpdates(skills)
+        pinned.assertActive()
         const byId = new Map(skills.map((s) => [s.id, s]))
         return statuses.map((status) => ({
           skillId: status.skillId,
@@ -199,16 +240,31 @@ export function productionAdapters(): UpdateAdapter[] {
         }))
       },
       updateOne: async (skillId, options) => {
+        const pinned = resolveSkillScope()
+        pinned.assertActive()
+        if (options.signal?.aborted) {
+          throw Object.assign(new Error("Skill update cancelled"), {
+            name: "AbortError",
+            code: "cancelled",
+          })
+        }
         const [{ listSkills }, { marketplaceItemFromSkill }, { installMarketplaceItem }] =
           await Promise.all([
             import("@/lib/db/skills"),
             import("@/lib/skills/skillssh-updates"),
             import("@/lib/skills/marketplace-install"),
           ])
-        const skill = (await listSkills()).find((s) => s.id === skillId)
+        pinned.assertActive()
+        const skill = (await listSkills({ db: pinned.db })).find((s) => s.id === skillId)
         const item = skill ? marketplaceItemFromSkill(skill) : null
         if (!item) throw new Error("skill was not installed from a remote source")
-        await installMarketplaceItem(item, options)
+        await installMarketplaceItem(item, {
+          expectedHash: options.expectedHash,
+          signal: options.signal,
+          scope: pinned,
+          updateOnlySkillId: skillId,
+          preserveExistingStatus: true,
+        })
       },
     }),
     createCharacterPackAdapter({
@@ -251,15 +307,20 @@ export function getUpdateCoordinator(): UpdateCoordinator {
   const db = getDb()
   if (singleton && (singletonScope !== scope || singletonDb !== db)) resetUpdateCoordinator()
   if (singleton) return singleton
+  void import("./desktop-readiness")
+    .then((m) => m.ensureDesktopReadinessGuard())
+    .catch(() => undefined)
   const assertActive = (): void => {
     if (singleton !== coordinator || getRuntimeTargetScopeKey() !== scope || getDb() !== db) {
       // Database activation precedes the runtime scope event on account switch.
       if (singleton === coordinator) resetUpdateCoordinator()
-      throw new Error("Update coordinator account scope changed")
+      throw Object.assign(new Error("Update coordinator account scope changed"), {
+        code: "database_scope_changed",
+      })
     }
   }
   const coordinator = new UpdateCoordinator({
-    adapters: productionAdapters(),
+    adapters: productionAdapters({ db, assertActive }),
     persistence: settingsPersistence(db, assertActive),
     appVersion: APP_VERSION,
     fetchCatalog: async ({ channel, signal }) => {

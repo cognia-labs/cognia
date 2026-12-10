@@ -31,6 +31,7 @@ import {
 
 import {
   UpdateCheckError,
+  type AssetCheckFailure,
   type CatalogFetchResult,
   type UpdateAdapter,
   type UpdateApplyContext,
@@ -147,6 +148,8 @@ export class UpdateCoordinator {
   private readonly rows = new Map<string, InternalRow>()
   private readonly listeners = new Set<() => void>()
   private readonly applyInFlight = new Map<string, Promise<UpdateItem>>()
+  /** Keys actively executing an adapter apply (distinct from pre-check retry dedupe, HU-17). */
+  private readonly executingKeys = new Set<string>()
   private sweepInFlight: Promise<UpdateItem[]> | null = null
   private cachedView: UpdateItem[] = []
   private viewDirty = true
@@ -195,12 +198,14 @@ export class UpdateCoordinator {
     }
   }
 
-  private async persistSnapshot(row: InternalRow): Promise<void> {
-    if (this.disposed) return
+  private async persistSnapshot(row: InternalRow): Promise<boolean> {
+    if (this.disposed) return false
     try {
       await this.deps.persistence.writeSnapshots({ [row.key]: row.snapshot })
+      return true
     } catch (error) {
       this.deps.onError?.("persist", error)
+      return false
     }
   }
 
@@ -292,9 +297,7 @@ export class UpdateCoordinator {
   }
 
   private isApplying(row: InternalRow): boolean {
-    return (
-      this.applyInFlight.has(row.key) || row.state === "installing" || row.state === "downloading"
-    )
+    return this.executingKeys.has(row.key)
   }
 
   private isAwaitingRestart(row: InternalRow): boolean {
@@ -339,7 +342,57 @@ export class UpdateCoordinator {
         snapshot.state === "installing" ||
         snapshot.state === "downloading" ||
         snapshot.state === "awaiting-restart"
-      if (!unfinished || snapshot.kind !== "desktop") continue
+      if (!unfinished) continue
+
+      if (snapshot.kind !== "desktop") {
+        // Non-desktop `awaiting-restart` (e.g. mobile flexible complete) waits for
+        // the OS restart; interrupted `installing`/`downloading` attempts cannot
+        // survive a renderer restart and must be reconciled or marked retryable (HU-17).
+        if (snapshot.state === "awaiting-restart") continue
+        let settled: { state: UpdateState; failure?: UpdateFailure } | null = null
+        if (adapter?.reconcileInterrupted) {
+          try {
+            settled = await adapter.reconcileInterrupted(snapshot)
+          } catch (error) {
+            this.deps.onError?.(`restore:${snapshot.kind}`, error)
+          }
+          if (this.disposed) return
+        }
+        const nextState: UpdateState = settled?.state ?? "failed"
+        const failure: UpdateFailure | undefined =
+          settled !== null
+            ? settled.failure
+            : {
+                kind: "unknown",
+                code: "install_interrupted",
+                recoveryActionKey: "retryInstall",
+              }
+        row.state = nextState
+        row.failure = failure
+        if (nextState === "verified" && snapshot.targetVersion) {
+          row.currentVersion = snapshot.targetVersion
+        }
+        row.snapshot = {
+          ...snapshot,
+          state: nextState,
+          attemptId: nextState === "awaiting-host" ? snapshot.attemptId : undefined,
+          failure,
+        }
+        this.track({
+          attemptId: snapshot.attemptId ?? newAttemptId(),
+          kind: snapshot.kind,
+          executor: row.executor,
+          channel: settings.channel,
+          fromVersion: snapshot.fromVersion ?? null,
+          toVersion: snapshot.targetVersion ?? null,
+          phase: nextState,
+          outcome: nextState === "failed" ? "failed" : "succeeded",
+          errorKind: failure?.kind,
+          errorCode: failure?.code,
+        })
+        patched[key] = row.snapshot
+        continue
+      }
 
       const running = this.deps.appVersion
       if (running && snapshot.targetVersion && running === snapshot.targetVersion) {
@@ -446,7 +499,7 @@ export class UpdateCoordinator {
     await Promise.all(
       adapters.map(async (adapter) => {
         try {
-          const candidates = await adapter.check({
+          const checkContext = {
             channel: settings.channel,
             rolloutBucket: bucket,
             manual,
@@ -454,9 +507,19 @@ export class UpdateCoordinator {
             catalogStatus: outcome.status,
             catalogError: outcome.status === "unavailable" ? outcome.error : undefined,
             signal,
-          })
+          }
+          const result = adapter.checkDetailed
+            ? await adapter.checkDetailed(checkContext)
+            : { candidates: await adapter.check(checkContext) }
           if (this.disposed) return
-          this.absorb(adapter, candidates, { manual, bucket, now: this.now(), settings })
+          this.absorb(adapter, result.candidates, {
+            manual,
+            bucket,
+            now: this.now(),
+            settings,
+            failedAssets: result.failedAssets,
+            retryAfterMs,
+          })
         } catch (error) {
           if (this.disposed) return
           this.recordCheckFailure(adapter, error, { now: this.now(), retryAfterMs })
@@ -472,10 +535,17 @@ export class UpdateCoordinator {
   private absorb(
     adapter: UpdateAdapter,
     candidates: readonly UpdateCandidate[],
-    context: { manual: boolean; bucket: number; now: number; settings: UpdateCenterSettings }
+    context: {
+      manual: boolean
+      bucket: number
+      now: number
+      settings: UpdateCenterSettings
+      failedAssets?: readonly AssetCheckFailure[]
+      retryAfterMs?: number
+    }
   ): void {
     if (this.disposed) return
-    const { manual, bucket, now, settings } = context
+    const { manual, bucket, now, settings, failedAssets, retryAfterMs } = context
     const seen = new Set<string>()
 
     for (const candidate of candidates) {
@@ -546,6 +616,36 @@ export class UpdateCoordinator {
           this.deps.onError?.("background-download", error)
         )
       }
+    }
+
+    // Preserve per-asset failures (e.g. offline paired hosts) instead of
+    // clearing their candidate/failure and marking them `current` (HU-23).
+    for (const assetFailure of failedAssets ?? []) {
+      const key = updateSnapshotKey(adapter.kind, assetFailure.assetId)
+      const existing = this.rows.get(key)
+      const row = existing ?? this.ensureRow(adapter.kind, assetFailure.assetId, adapter.executor)
+      seen.add(row.key)
+      if (this.isApplying(row) || this.isAwaitingRestart(row)) continue
+      if (assetFailure.displayName) row.displayName = assetFailure.displayName
+      const consecutiveFailures = (row.snapshot.consecutiveFailures ?? 0) + 1
+      const delay = backoffDelayMs({
+        consecutiveFailures,
+        intervalMs: this.intervalMs(),
+        retryAfterMs,
+        random: () => this.random(),
+      })
+      row.lastCheckedAt = now
+      row.failure = assetFailure.failure
+      row.snapshot = {
+        ...row.snapshot,
+        consecutiveFailures,
+        lastCheckedAt: now,
+        nextCheckAt: now + delay,
+        failure: assetFailure.failure,
+      }
+      // Keep any previously known candidate so a brief disconnect does not wipe
+      // the pending update details, while making the failure state explicit.
+      this.setState(row, "failed")
     }
 
     // An asset the adapter no longer reports is current again.
@@ -640,7 +740,7 @@ export class UpdateCoordinator {
       const desktop = this.supportedAdapters().find((adapter) => adapter.kind === "desktop")
       try {
         if (!desktop?.restart) throw new Error("desktop restart unavailable")
-        await desktop.restart()
+        await desktop.restart({ allowInterruptActiveWork: options.allowInterruptActiveWork })
         if (this.disposed) return row
         row.failure = undefined
       } catch (error) {
@@ -653,7 +753,36 @@ export class UpdateCoordinator {
       await this.persistSnapshot(row)
       return row
     }
-    const candidate = row.candidate
+    const priorFailureCode = row.state === "failed" ? row.failure?.code : undefined
+    const priorTargetVersion = row.candidate?.targetVersion ?? row.snapshot.targetVersion
+    const isDriftFailure =
+      priorFailureCode === "candidate_changed" ||
+      priorFailureCode === "skill_content_changed" ||
+      priorFailureCode === "skill_check_required"
+    const needsFreshCheck =
+      row.state === "failed" &&
+      (!row.candidate ||
+        isDriftFailure ||
+        (priorFailureCode === "host_unreachable" && options.consented))
+    let candidate = row.candidate
+    if (needsFreshCheck) {
+      await this.runCheck({ manual: true, kind: row.kind, signal: options.signal })
+      if (this.disposed) return row
+      const refreshed = this.rows.get(key)
+      if (!refreshed || refreshed.state === "failed") return refreshed ?? row
+      candidate = refreshed.candidate ?? null
+      if (!candidate) return refreshed
+      // Candidate drift (or a version change discovered while retrying an offline
+      // or interrupted row) must be re-presented for explicit user confirmation
+      // instead of silently installing the newly discovered version (HU-04, HU-06).
+      if (
+        isDriftFailure ||
+        priorTargetVersion === undefined ||
+        candidate.targetVersion !== priorTargetVersion
+      ) {
+        return refreshed
+      }
+    }
     if (!candidate) return row
 
     const settings = this.settings()
@@ -686,118 +815,150 @@ export class UpdateCoordinator {
 
     const nextState: UpdateState = options.downloadOnly ? "downloading" : "installing"
     if (!this.setState(row, nextState, { progress: undefined })) return row
-    const attemptId = row.snapshot.attemptId ?? newAttemptId()
-    const startedAt = this.now()
-    row.snapshot = {
-      ...row.snapshot,
-      attemptId,
-      fromVersion: candidate.currentVersion ?? undefined,
-      targetVersion: candidate.targetVersion,
-      startedAt,
-    }
-    // Written before any bytes move so a crash mid-install is recognisable.
-    await this.persistSnapshot(row)
-    if (this.disposed) return row
-
-    this.track({
-      attemptId,
-      kind: candidate.kind,
-      executor: candidate.executor,
-      channel: settings.channel,
-      fromVersion: candidate.currentVersion,
-      toVersion: candidate.targetVersion,
-      phase: nextState,
-      outcome: "started",
-    })
-
+    this.executingKeys.add(row.key)
     try {
-      let downloadedBytes: number | undefined
-      const result = await adapter.apply(candidate, {
-        consented: options.consented || !requiresConsent,
-        downloadOnly: options.downloadOnly,
-        signal: this.signal(options.signal),
-        onProgress: (downloaded, total) => {
-          if (this.disposed) return
-          downloadedBytes = downloaded
-          row.progress = { downloaded, total }
-          options.onProgress?.(downloaded, total)
-          this.emit()
-        },
-      })
+      const attemptId = row.snapshot.attemptId ?? newAttemptId()
+      const startedAt = this.now()
+      row.snapshot = {
+        ...row.snapshot,
+        attemptId,
+        fromVersion: candidate.currentVersion ?? undefined,
+        targetVersion: candidate.targetVersion,
+        startedAt,
+      }
+      // Written before any bytes move so a crash mid-install is recognisable.
+      // Refuse to invoke the executor when the recovery record cannot be saved (HU-18).
+      const persisted = await this.persistSnapshot(row)
       if (this.disposed) return row
-      row.progress = undefined
-      if (!this.setState(row, result.state)) {
-        throw new UpdateCheckError({
+      if (!persisted) {
+        const failure: UpdateFailure = {
           kind: "unknown",
-          code: "illegal_result_state",
+          code: "persist_attempt_failed",
           recoveryActionKey: "retry",
+        }
+        row.progress = undefined
+        row.failure = failure
+        row.snapshot = { ...row.snapshot, attemptId: undefined, failure }
+        this.setState(row, "failed")
+        return row
+      }
+
+      this.track({
+        attemptId,
+        kind: candidate.kind,
+        executor: candidate.executor,
+        channel: settings.channel,
+        fromVersion: candidate.currentVersion,
+        toVersion: candidate.targetVersion,
+        phase: nextState,
+        outcome: "started",
+      })
+
+      try {
+        let downloadedBytes: number | undefined
+        const result = await adapter.apply(candidate, {
+          consented: options.consented || !requiresConsent,
+          downloadOnly: options.downloadOnly,
+          signal: this.signal(options.signal),
+          allowInterruptActiveWork: options.allowInterruptActiveWork,
+          allowUnverifiedHostVersion: options.allowUnverifiedHostVersion,
+          onProgress: (downloaded, total) => {
+            if (this.disposed) return
+            downloadedBytes = downloaded
+            row.progress = { downloaded, total }
+            options.onProgress?.(downloaded, total)
+            this.emit()
+          },
         })
+        if (this.disposed) return row
+        row.progress = undefined
+        if (!this.setState(row, result.state)) {
+          throw new UpdateCheckError({
+            kind: "unknown",
+            code: "illegal_result_state",
+            recoveryActionKey: "retry",
+          })
+        }
+        row.command = result.command
+        row.externalUrl = result.externalUrl ?? row.externalUrl
+        row.failure = result.failure
+        row.snapshot = { ...row.snapshot, failure: result.failure }
+        if (result.state === "verified") {
+          row.candidate = null
+          row.action = null
+          row.currentVersion = candidate.targetVersion
+          row.snapshot = { ...row.snapshot, attemptId: undefined }
+        }
+        if (result.state === "current") {
+          row.candidate = null
+          row.action = null
+          row.snapshot = { ...row.snapshot, attemptId: undefined }
+        }
+        if (
+          result.state === "failed" &&
+          (result.failure?.code === "candidate_changed" ||
+            result.failure?.code === "skill_content_changed" ||
+            result.failure?.code === "skill_check_required")
+        ) {
+          // Drop the stale candidate so the user must re-check and confirm the
+          // current offer rather than looping on the rejected version/hash.
+          row.candidate = null
+          row.action = null
+          row.snapshot = { ...row.snapshot, attemptId: undefined }
+        }
+        if (result.state === "awaiting-restart") {
+          row.action = this.supportedAdapters().some((adapter) => adapter.kind === "desktop")
+            ? "restart-desktop"
+            : null
+        }
+        this.emit()
+        await this.persistSnapshot(row)
+        this.track({
+          attemptId,
+          kind: candidate.kind,
+          executor: candidate.executor,
+          channel: settings.channel,
+          fromVersion: candidate.currentVersion,
+          toVersion: candidate.targetVersion,
+          phase: result.state,
+          durationMs: this.now() - startedAt,
+          // Read from the local tally: `row.progress` is cleared above, so
+          // reading it here would always report nothing transferred.
+          bytes: downloadedBytes,
+          outcome: result.failure
+            ? "failed"
+            : isInAppExecutor(candidate.executor)
+              ? "succeeded"
+              : "handed-off",
+          errorKind: result.failure?.kind,
+          errorCode: result.failure?.code,
+        })
+        return row
+      } catch (error) {
+        if (this.disposed) return row
+        const failure = classify(error)
+        row.progress = undefined
+        row.failure = failure
+        row.snapshot = { ...row.snapshot, failure }
+        this.setState(row, failure.kind === "cancelled" ? "cancelled" : "failed")
+        await this.persistSnapshot(row)
+        this.track({
+          attemptId,
+          kind: candidate.kind,
+          executor: candidate.executor,
+          channel: settings.channel,
+          fromVersion: candidate.currentVersion,
+          toVersion: candidate.targetVersion,
+          phase: "failed",
+          durationMs: this.now() - startedAt,
+          outcome: failure.kind === "cancelled" ? "cancelled" : "failed",
+          errorKind: failure.kind,
+          errorCode: failure.code,
+        })
+        return row
       }
-      row.command = result.command
-      row.externalUrl = result.externalUrl ?? row.externalUrl
-      row.failure = result.failure
-      row.snapshot = { ...row.snapshot, failure: result.failure }
-      if (result.state === "verified") {
-        row.candidate = null
-        row.action = null
-        row.currentVersion = candidate.targetVersion
-        row.snapshot = { ...row.snapshot, attemptId: undefined }
-      }
-      if (result.state === "current") {
-        row.candidate = null
-        row.action = null
-        row.snapshot = { ...row.snapshot, attemptId: undefined }
-      }
-      if (result.state === "awaiting-restart") {
-        row.action = this.supportedAdapters().some((adapter) => adapter.kind === "desktop")
-          ? "restart-desktop"
-          : null
-      }
-      this.emit()
-      await this.persistSnapshot(row)
-      this.track({
-        attemptId,
-        kind: candidate.kind,
-        executor: candidate.executor,
-        channel: settings.channel,
-        fromVersion: candidate.currentVersion,
-        toVersion: candidate.targetVersion,
-        phase: result.state,
-        durationMs: this.now() - startedAt,
-        // Read from the local tally: `row.progress` is cleared above, so
-        // reading it here would always report nothing transferred.
-        bytes: downloadedBytes,
-        outcome: result.failure
-          ? "failed"
-          : isInAppExecutor(candidate.executor)
-            ? "succeeded"
-            : "handed-off",
-        errorKind: result.failure?.kind,
-        errorCode: result.failure?.code,
-      })
-      return row
-    } catch (error) {
-      if (this.disposed) return row
-      const failure = classify(error)
-      row.progress = undefined
-      row.failure = failure
-      row.snapshot = { ...row.snapshot, failure }
-      this.setState(row, failure.kind === "cancelled" ? "cancelled" : "failed")
-      await this.persistSnapshot(row)
-      this.track({
-        attemptId,
-        kind: candidate.kind,
-        executor: candidate.executor,
-        channel: settings.channel,
-        fromVersion: candidate.currentVersion,
-        toVersion: candidate.targetVersion,
-        phase: "failed",
-        durationMs: this.now() - startedAt,
-        outcome: failure.kind === "cancelled" ? "cancelled" : "failed",
-        errorKind: failure.kind,
-        errorCode: failure.code,
-      })
-      return row
+    } finally {
+      this.executingKeys.delete(row.key)
     }
   }
 
@@ -880,6 +1041,7 @@ export class UpdateCoordinator {
   __reset(): void {
     this.rows.clear()
     this.applyInFlight.clear()
+    this.executingKeys.clear()
     this.sweepInFlight = null
     this.restored = false
     this.emit()

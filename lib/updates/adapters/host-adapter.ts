@@ -13,13 +13,20 @@
 
 import type { UpdateCandidate, UpdateChannel, UpdateCriticality } from "@cognia/agent-config-types"
 
-import { HostUpdateUnsupportedError, type HostUpdateStatus } from "@/lib/remote-host/host-update"
+import {
+  HostUpdateUnsupportedError,
+  HostUpdateVersionCheckUnsupportedError,
+  isHostUpdateInFlight,
+  type HostUpdateStatus,
+} from "@/lib/remote-host/host-update"
 
 import type {
+  AssetCheckFailure,
   UpdateAdapter,
   UpdateApplyContext,
   UpdateApplyResult,
   UpdateCheckContext,
+  UpdateCheckResult,
 } from "../adapter"
 
 export interface PairedHostRef {
@@ -31,7 +38,14 @@ export interface HostAdapterDeps {
   /** Paired always-on hosts. */
   listHosts: () => PairedHostRef[]
   readStatus: (hostId: string) => Promise<HostUpdateStatus>
-  install: (hostId: string) => Promise<HostUpdateStatus>
+  install: (
+    hostId: string,
+    options?: {
+      expectedVersion?: string
+      expectedArtifact?: string
+      allowUnverifiedFallback?: boolean
+    }
+  ) => Promise<HostUpdateStatus>
 }
 
 const CRITICALITIES: readonly UpdateCriticality[] = ["routine", "recommended", "critical"]
@@ -70,37 +84,126 @@ export function hostCandidate(
 }
 
 export function createHostAdapter(deps: HostAdapterDeps): UpdateAdapter {
+  // Remember the artifact identity seen during check so apply pins both version and artifact (HU-04).
+  const checkedArtifacts = new Map<string, string>()
+  const artifactKey = (hostId: string, version: string) => JSON.stringify([hostId, version])
   return {
     kind: "host-server",
     executor: "cognia-host",
     isSupported: () => deps.listHosts().length > 0,
 
-    async check(context: UpdateCheckContext): Promise<UpdateCandidate[]> {
+    async checkDetailed(context: UpdateCheckContext): Promise<UpdateCheckResult> {
       const hosts = deps.listHosts()
       const answers = await Promise.allSettled(
         hosts.map(async (host) => ({ host, status: await deps.readStatus(host.id) }))
       )
-      // An offline host, or one from before self-update, has nothing to
-      // offer here; its panel says which.
-      return answers.flatMap((answer) => {
-        if (answer.status !== "fulfilled") return []
-        const candidate = hostCandidate(answer.value.host, answer.value.status, context.channel)
-        return candidate ? [candidate] : []
-      })
+      const candidates: UpdateCandidate[] = []
+      const failedAssets: AssetCheckFailure[] = []
+      for (const [index, answer] of answers.entries()) {
+        const host = hosts[index]!
+        if (answer.status === "fulfilled") {
+          const candidate = hostCandidate(answer.value.host, answer.value.status, context.channel)
+          if (candidate) {
+            const artifactId = answer.value.status.available?.artifactId
+            if (artifactId) {
+              checkedArtifacts.set(
+                artifactKey(candidate.assetId, candidate.targetVersion),
+                artifactId
+              )
+            }
+            candidates.push(candidate)
+          }
+          continue
+        }
+        const failure =
+          answer.reason instanceof HostUpdateUnsupportedError
+            ? { kind: "unsupported" as const, code: "host_update_unsupported" }
+            : {
+                kind: "network" as const,
+                code: "host_unreachable",
+                recoveryActionKey: "retry" as const,
+              }
+        failedAssets.push({ assetId: host.id, displayName: host.label, failure })
+      }
+      return { candidates, failedAssets }
+    },
+
+    async check(context: UpdateCheckContext): Promise<UpdateCandidate[]> {
+      return (await this.checkDetailed!(context)).candidates
+    },
+
+    async reconcileInterrupted(snapshot) {
+      try {
+        const status = await deps.readStatus(snapshot.assetId)
+        if (
+          snapshot.targetVersion &&
+          status.currentVersion === snapshot.targetVersion &&
+          status.phase !== "trial" &&
+          status.phase !== "rolling-back"
+        ) {
+          return { state: "verified" }
+        }
+        if (status.installRequested || isHostUpdateInFlight(status)) {
+          return { state: "awaiting-host" }
+        }
+        return {
+          state: "failed",
+          failure: {
+            kind: "unknown",
+            code: "install_interrupted",
+            recoveryActionKey: "retryInstall",
+          },
+        }
+      } catch (error) {
+        if (error instanceof HostUpdateUnsupportedError) {
+          return {
+            state: "failed",
+            failure: { kind: "unsupported", code: "host_update_unsupported" },
+          }
+        }
+        return {
+          state: "failed",
+          failure: { kind: "network", code: "host_unreachable", recoveryActionKey: "retry" },
+        }
+      }
     },
 
     async apply(
       candidate: UpdateCandidate,
-      _context: UpdateApplyContext
+      context: UpdateApplyContext
     ): Promise<UpdateApplyResult> {
       try {
-        await deps.install(candidate.assetId)
+        const expectedArtifact = checkedArtifacts.get(
+          artifactKey(candidate.assetId, candidate.targetVersion)
+        )
+        await deps.install(candidate.assetId, {
+          expectedVersion: candidate.targetVersion,
+          ...(expectedArtifact ? { expectedArtifact } : {}),
+          ...(context.allowUnverifiedHostVersion ? { allowUnverifiedFallback: true } : {}),
+        })
         return { state: "awaiting-host" }
       } catch (error) {
         if (error instanceof HostUpdateUnsupportedError) {
           return {
             state: "failed",
             failure: { kind: "unsupported", code: "host_update_unsupported" },
+          }
+        }
+        if (error instanceof HostUpdateVersionCheckUnsupportedError) {
+          return {
+            state: "failed",
+            failure: {
+              kind: "unsupported",
+              code: "host_update_version_check_unsupported",
+              recoveryActionKey: "retry",
+            },
+          }
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes("candidate_changed")) {
+          return {
+            state: "failed",
+            failure: { kind: "unknown", code: "candidate_changed", recoveryActionKey: "retry" },
           }
         }
         return {

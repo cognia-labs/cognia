@@ -99,10 +99,11 @@ export function isCatalogReleaseExcluded(
  * device may install. Revoked entries are dropped before any comparison so a
  * pulled release cannot win on version number alone.
  */
-export function bestCandidate(
+/** Best eligible, non-revoked catalog entry for one asset, retaining artifact metadata. */
+export function bestCatalogEntry(
   entries: readonly CatalogEntry[] | null,
   options: LookupOptions
-): UpdateCandidate | null {
+): CatalogEntry | null {
   if (!entries || entries.length === 0) return null
   const matches = entries.filter(
     (entry) =>
@@ -110,9 +111,16 @@ export function bestCandidate(
       isEligibleRelease(entry, options) &&
       !isRevokedRelease(entries, options.kind, options.assetId, entry.version)
   )
-
   if (matches.length === 0) return null
-  const best = matches.reduce((a, b) => (compareVersions(b.version, a.version) > 0 ? b : a))
+  return matches.reduce((a, b) => (compareVersions(b.version, a.version) > 0 ? b : a))
+}
+
+export function bestCandidate(
+  entries: readonly CatalogEntry[] | null,
+  options: LookupOptions
+): UpdateCandidate | null {
+  const best = bestCatalogEntry(entries, options)
+  if (!best) return null
 
   return {
     assetId: options.assetId,

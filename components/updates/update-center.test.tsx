@@ -258,4 +258,35 @@ describe("UpdateCenter", () => {
       expect(screen.getByTestId("update-row-desktop:app").className).toContain("ring-2")
     )
   })
+
+  it("requires explicit confirmation before falling back to legacy host update (HU-04)", async () => {
+    const legacyHost = item({
+      key: "host-server:mini",
+      assetId: "mini",
+      kind: "host-server",
+      executor: "cognia-host",
+      displayName: "Mac Mini",
+      state: "failed",
+      action: "install-in-app",
+      failure: {
+        kind: "unsupported",
+        code: "host_update_version_check_unsupported",
+        recoveryActionKey: "retry",
+      },
+    })
+    hookState.items = [legacyHost]
+    hookState.groups = [{ group: "apps-and-runtimes", items: [legacyHost] }]
+    render(<UpdateCenter />)
+
+    fireEvent.click(screen.getByTestId("update-apply-host-server:mini"))
+    expect(hookState.apply).not.toHaveBeenCalled()
+    expect(await screen.findByTestId("legacy-host-update-dialog")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("legacy-host-update-confirm"))
+    await waitFor(() =>
+      expect(hookState.apply).toHaveBeenCalledWith("host-server:mini", true, {
+        allowUnverifiedHostVersion: true,
+      })
+    )
+  })
 })

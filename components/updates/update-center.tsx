@@ -13,6 +13,16 @@ import { useTranslations } from "next-intl"
 import { RefreshCwIcon } from "lucide-react"
 
 import { CharacterPackUpdateDialog } from "@/components/settings/character-pack-update-dialog"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useUpdateCenter } from "@/hooks/updates/use-update-center"
@@ -22,6 +32,11 @@ import {
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 
+import {
+  inspectDesktopActiveWork,
+  type DesktopActiveWorkSummary,
+} from "@/lib/updates/desktop-readiness"
+import { DesktopActiveWorkDialog } from "./active-work-dialog"
 import { UpdateRow } from "./update-row"
 
 export interface UpdateCenterProps {
@@ -39,6 +54,15 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
   // A character pack is not installed by the coordinator: its action opens the
   // existing three-way diff, which is the only place user edits survive.
   const [packDiff, setPackDiff] = useState<{ id: string; name: string } | null>(null)
+  const [pendingActiveWork, setPendingActiveWork] = useState<{
+    key: string
+    summary: DesktopActiveWorkSummary
+  } | null>(null)
+  const [pendingLegacyHost, setPendingLegacyHost] = useState<{
+    key: string
+    label: string
+    version: string
+  } | null>(null)
 
   useEffect(
     () =>
@@ -64,13 +88,49 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
   }, [])
 
   const applyRow = useCallback(
-    async (key: string) => {
+    async (
+      key: string,
+      options: { allowInterruptActiveWork?: boolean; allowUnverifiedHostVersion?: boolean } = {}
+    ) => {
       const row = items.find((item) => item.key === key)
       if (row?.kind === "character-pack" && row.action !== "restart-desktop") {
         setPackDiff({ id: row.assetId, name: row.displayName ?? row.assetId })
         return
       }
-      await run(key, (k) => apply(k, true))
+      if (
+        row?.kind === "host-server" &&
+        row.state === "failed" &&
+        row.failure?.code === "host_update_version_check_unsupported" &&
+        !options.allowUnverifiedHostVersion
+      ) {
+        setPendingLegacyHost({
+          key,
+          label: row.displayName ?? row.assetId,
+          version: row.candidate?.targetVersion ?? "",
+        })
+        return
+      }
+      const isIrreversibleDesktopAction =
+        row?.action === "restart-desktop" ||
+        (row?.kind === "desktop" &&
+          row.action === "install-in-app" &&
+          row.candidate !== null &&
+          !(row.state === "failed" && row.failure?.code === "candidate_changed"))
+      if (isIrreversibleDesktopAction && !options.allowInterruptActiveWork) {
+        const summary = inspectDesktopActiveWork()
+        if (summary.hasActiveWork) {
+          setPendingActiveWork({ key, summary })
+          return
+        }
+      }
+      const applyOpts =
+        options.allowInterruptActiveWork || options.allowUnverifiedHostVersion
+          ? {
+              ...(options.allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
+              ...(options.allowUnverifiedHostVersion ? { allowUnverifiedHostVersion: true } : {}),
+            }
+          : undefined
+      await run(key, (k) => (applyOpts ? apply(k, true, applyOpts) : apply(k, true)))
     },
     [apply, items, run]
   )
@@ -139,6 +199,48 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
           await check(false)
         }}
       />
+
+      <DesktopActiveWorkDialog
+        summary={pendingActiveWork?.summary ?? null}
+        onWait={() => setPendingActiveWork(null)}
+        onProceed={() => {
+          const target = pendingActiveWork
+          setPendingActiveWork(null)
+          if (target) void applyRow(target.key, { allowInterruptActiveWork: true })
+        }}
+      />
+
+      <AlertDialog
+        open={pendingLegacyHost !== null}
+        onOpenChange={(open) => !open && setPendingLegacyHost(null)}
+      >
+        <AlertDialogContent data-testid="legacy-host-update-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("legacyHostDialog.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("legacyHostDialog.description", {
+                host: pendingLegacyHost?.label ?? "",
+                version: pendingLegacyHost?.version ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="legacy-host-update-cancel">
+              {t("legacyHostDialog.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="legacy-host-update-confirm"
+              onClick={() => {
+                const target = pendingLegacyHost
+                setPendingLegacyHost(null)
+                if (target) void applyRow(target.key, { allowUnverifiedHostVersion: true })
+              }}
+            >
+              {t("legacyHostDialog.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

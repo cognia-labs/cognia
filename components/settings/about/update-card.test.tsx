@@ -9,6 +9,13 @@ jest.mock("@/lib/tauri/opener", () => ({ openExternal: jest.fn(async () => {}) }
 const isTauriMock = jest.fn<boolean, []>(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
 
+const fetchCatalogMock = jest.fn<Promise<unknown>, unknown[]>(async () => ({
+  status: "unconfigured",
+}))
+jest.mock("@/lib/updates/catalog-client", () => ({
+  fetchVerifiedCatalog: (...args: unknown[]) => fetchCatalogMock(...args),
+}))
+
 const checkMock = jest.fn()
 const invokeMock = jest.fn((command: string, args: unknown) => checkMock(command, args))
 jest.mock("@tauri-apps/api/core", () => ({
@@ -505,5 +512,47 @@ describe("<UpdateCard />", () => {
     settingsState.settings = {}
     render(<UpdateCard />)
     expect(screen.getByTestId("auto-check-updates-toggle")).toBeChecked()
+  })
+
+  it("shows explicit notices when falling back after catalog failure or mismatch (HU-10)", async () => {
+    fetchCatalogMock.mockResolvedValueOnce({
+      status: "unavailable",
+      error: new Error("catalog offline"),
+    })
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.0",
+      download: jest.fn(async () => {}),
+      install: jest.fn(async () => {}),
+    })
+    render(<UpdateCard />)
+    fireEvent.click(screen.getByTestId("check-updates"))
+    expect(await screen.findByTestId("update-catalog-degraded")).toBeInTheDocument()
+
+    fetchCatalogMock.mockResolvedValueOnce({
+      status: "ok",
+      entries: [
+        {
+          assetId: "app",
+          kind: "desktop",
+          executor: "tauri",
+          version: "2.1.0",
+          channel: "stable",
+          criticality: "routine",
+          target: "windows",
+          releasedAt: "2026-12-01T00:00:00Z",
+          url: "https://downloads.example/cognia-2.1.0.exe",
+          signature: "sig-2.1.0",
+        },
+      ],
+    })
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.5",
+      download: jest.fn(async () => {}),
+      install: jest.fn(async () => {}),
+    })
+    fireEvent.click(screen.getByTestId("check-updates"))
+    expect(await screen.findByTestId("update-catalog-mismatch")).toBeInTheDocument()
+    expect(screen.getByTestId("download-update")).toBeDisabled()
+    expect(screen.getByTestId("install-update")).toBeDisabled()
   })
 })

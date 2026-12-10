@@ -138,4 +138,26 @@ describe("apply", () => {
     expect(result.state).toBe("failed")
     expect(result.failure?.recoveryActionKey).toBe("openPluginSettings")
   })
+
+  it("reconciles an interrupted plugin install as verified when the installed version already matches (HU-17)", async () => {
+    const adapter = createPluginAdapter({
+      installedVersion: async (id) => (id === "acme.tool" ? "1.1.0" : undefined),
+    })
+    await expect(
+      adapter.reconcileInterrupted?.({
+        assetId: "acme.tool",
+        kind: "plugin",
+        state: "installing",
+        targetVersion: "1.1.0",
+      })
+    ).resolves.toEqual({ state: "verified" })
+    await expect(
+      adapter.reconcileInterrupted?.({
+        assetId: "acme.tool",
+        kind: "plugin",
+        state: "installing",
+        targetVersion: "2.0.0",
+      })
+    ).resolves.toBeNull()
+  })
 })

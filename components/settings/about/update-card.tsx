@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -30,8 +30,8 @@ import { isTauri } from "@/lib/tauri"
 import { detectOsFamily } from "@/lib/platform/os"
 import { openExternal } from "@/lib/tauri/opener"
 import {
-  checkForUpdate,
   getUpdateCheckOptions,
+  DesktopActiveWorkError,
   downloadAndInstallUpdate,
   downloadUpdate,
   getInstalledVersionAwaitingRestart,
@@ -43,6 +43,13 @@ import {
   type AvailableUpdate,
   type UpdateProgress,
 } from "@/lib/tauri/updater"
+import { DesktopActiveWorkDialog } from "@/components/updates/active-work-dialog"
+import { checkDesktopUpdateCandidate } from "@/lib/updates/desktop-check"
+import {
+  ensureDesktopReadinessGuard,
+  inspectDesktopActiveWork,
+  type DesktopActiveWorkSummary,
+} from "@/lib/updates/desktop-readiness"
 import { openUpdateCenter } from "@/lib/updates/open-update-center"
 import { desktopInstallsInPlace, macReleaseUrl } from "@/lib/updates/adapters/desktop-adapter"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -93,6 +100,13 @@ export function UpdateCard() {
   )
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
+  const [checkedPolicy, setCheckedPolicy] = useState<ReturnType<
+    typeof getUpdateCheckOptions
+  > | null>(null)
+  const [pendingActiveWork, setPendingActiveWork] = useState<{
+    kind: "install" | "restart"
+    summary: DesktopActiveWorkSummary
+  } | null>(null)
   const [installing, setInstalling] = useState(false)
   const restartRequired = useSyncExternalStore(
     subscribeInstalledVersionAwaitingRestart,
@@ -102,6 +116,9 @@ export function UpdateCard() {
   const [progress, setProgress] = useState<UpdateProgress | null>(null)
 
   const desktop = isTauri()
+  useEffect(() => {
+    if (desktop) ensureDesktopReadinessGuard()
+  }, [desktop])
   const installsInPlace = desktopInstallsInPlace(detectOsFamily())
 
   const persistUpdateSettings = async (patch: Partial<typeof updateSettings>) => {
@@ -124,12 +141,20 @@ export function UpdateCard() {
     }
   }
 
-  const runDownload = async (version: string) => {
+  const runDownload = async (
+    target: AvailableUpdate,
+    policy: ReturnType<typeof getUpdateCheckOptions> | null = checkedPolicy
+  ) => {
     if (!installsInPlace) return false
     setDownloading(true)
     setProgress(null)
     try {
-      const result = await downloadUpdate(setProgress, { expectedVersion: version })
+      const result = await downloadUpdate(setProgress, {
+        expectedVersion: target.version,
+        ...(policy ? { expectedPolicy: policy } : {}),
+        ...(target.signature ? { expectedSignature: target.signature } : {}),
+        ...(target.downloadUrl ? { expectedUrl: target.downloadUrl } : {}),
+      })
       if (result === "noLongerAvailable" || result === "versionMismatch") {
         setAvailable(null)
         setDownloaded(false)
@@ -156,18 +181,23 @@ export function UpdateCard() {
     setChecking(true)
     setDownloaded(false)
     try {
-      const update = await checkForUpdate({ ...getUpdateCheckOptions(), manual: true })
+      const policy = { ...getUpdateCheckOptions(), manual: true }
+      const update = await checkDesktopUpdateCandidate(policy)
       await recordSuccessfulCheck()
       if (!update) {
         loggers.app.info("about.updateCheck", { status: "latest" })
         toast.success(t("updates.alreadyLatest"))
         setAvailable(null)
+        setCheckedPolicy(null)
         return
       }
       loggers.app.info("about.updateCheck", { status: "available", version: update.version })
       setAvailable(update)
+      setCheckedPolicy(policy)
       toast.success(t("updates.updateAvailableToast", { version: update.version }))
-      if (updateSettings.autoDownload && installsInPlace) await runDownload(update.version)
+      if (updateSettings.autoDownload && installsInPlace && !update.catalogMismatch) {
+        await runDownload(update, policy)
+      }
     } catch (error) {
       const errorText = error instanceof Error ? error.message : String(error)
       loggers.app.error("about.updateCheckFailed", error)
@@ -177,8 +207,17 @@ export function UpdateCard() {
     }
   }
 
-  const handleInstall = async () => {
+  const handleInstall = async (allowInterruptActiveWork = false) => {
     if (!desktop || !available || installing || downloading) return
+    if (installsInPlace && available.catalogMismatch) return
+    ensureDesktopReadinessGuard()
+    if (installsInPlace && !allowInterruptActiveWork) {
+      const summary = inspectDesktopActiveWork()
+      if (summary.hasActiveWork) {
+        setPendingActiveWork({ kind: "install", summary })
+        return
+      }
+    }
     setInstalling(true)
     setProgress(null)
     try {
@@ -191,6 +230,10 @@ export function UpdateCard() {
       const options = {
         relaunch: updateSettings.relaunchAfterInstall,
         expectedVersion: available.version,
+        ...(checkedPolicy ? { expectedPolicy: checkedPolicy } : {}),
+        ...(available.signature ? { expectedSignature: available.signature } : {}),
+        ...(available.downloadUrl ? { expectedUrl: available.downloadUrl } : {}),
+        ...(allowInterruptActiveWork ? { allowInterruptActiveWork: true } : {}),
       }
       const result = downloaded
         ? await installUpdate(options)
@@ -210,6 +253,15 @@ export function UpdateCard() {
       }
       loggers.app.info("about.updateInstall", { status: result, version: available.version })
     } catch (error) {
+      if (error instanceof DesktopActiveWorkError) {
+        setInstalling(false)
+        setProgress(null)
+        setPendingActiveWork({
+          kind: getInstalledVersionAwaitingRestart() ? "restart" : "install",
+          summary: error.summary,
+        })
+        return
+      }
       const errorText = error instanceof Error ? error.message : String(error)
       if (isUpdateErrorPhase(error, "relaunch")) {
         loggers.app.error("about.updateRelaunchFailed", error)
@@ -225,10 +277,22 @@ export function UpdateCard() {
     }
   }
 
-  const handleRestart = async () => {
+  const handleRestart = async (allowInterruptActiveWork = false) => {
+    ensureDesktopReadinessGuard()
+    if (!allowInterruptActiveWork) {
+      const summary = inspectDesktopActiveWork()
+      if (summary.hasActiveWork) {
+        setPendingActiveWork({ kind: "restart", summary })
+        return
+      }
+    }
     try {
-      await relaunchAfterUpdate()
+      await relaunchAfterUpdate({ allowInterruptActiveWork })
     } catch (error) {
+      if (error instanceof DesktopActiveWorkError) {
+        setPendingActiveWork({ kind: "restart", summary: error.summary })
+        return
+      }
       const errorText = error instanceof Error ? error.message : String(error)
       loggers.app.error("about.updateRelaunchFailed", error)
       toast.error(t("updates.updateRelaunchFailed", { error: errorText }))
@@ -283,8 +347,8 @@ export function UpdateCard() {
         {available && installsInPlace && !downloaded && (
           <Button
             variant="outline"
-            onClick={() => void runDownload(available.version)}
-            disabled={busy}
+            onClick={() => void runDownload(available)}
+            disabled={busy || Boolean(available.catalogMismatch)}
             data-testid="download-update"
           >
             <DownloadIcon className={`mr-2 size-4 ${downloading ? "animate-pulse" : ""}`} />
@@ -293,8 +357,8 @@ export function UpdateCard() {
         )}
         {available && (
           <Button
-            onClick={handleInstall}
-            disabled={busy}
+            onClick={() => void handleInstall()}
+            disabled={busy || (installsInPlace && Boolean(available.catalogMismatch))}
             data-testid={installsInPlace ? "install-update" : "open-release-page"}
           >
             <DownloadIcon className={`mr-2 size-4 ${installing ? "animate-pulse" : ""}`} />
@@ -306,7 +370,7 @@ export function UpdateCard() {
           </Button>
         )}
         {restartRequired && (
-          <Button onClick={handleRestart} data-testid="restart-update">
+          <Button onClick={() => void handleRestart()} data-testid="restart-update">
             <RotateCcwIcon className="mr-2 size-4" />
             {t("updates.restartNow")}
           </Button>
@@ -329,6 +393,22 @@ export function UpdateCard() {
         </div>
       )}
 
+      {available?.catalogDegraded && (
+        <p
+          className="mt-3 text-xs text-amber-600 dark:text-amber-500"
+          data-testid="update-catalog-degraded"
+        >
+          {t("updates.catalogDegraded")}
+        </p>
+      )}
+      {available?.catalogMismatch && (
+        <p
+          className="mt-3 text-xs text-amber-600 dark:text-amber-500"
+          data-testid="update-catalog-mismatch"
+        >
+          {t("updates.catalogMismatch")}
+        </p>
+      )}
       {downloaded && (
         <p className="mt-3 text-xs text-muted-foreground" data-testid="update-downloaded">
           {t("updates.downloadedReady")}
@@ -472,6 +552,16 @@ export function UpdateCard() {
           </div>
         </>
       )}
+      <DesktopActiveWorkDialog
+        summary={pendingActiveWork?.summary ?? null}
+        onWait={() => setPendingActiveWork(null)}
+        onProceed={() => {
+          const target = pendingActiveWork
+          setPendingActiveWork(null)
+          if (target?.kind === "install") void handleInstall(true)
+          else if (target?.kind === "restart") void handleRestart(true)
+        }}
+      />
     </AboutCard>
   )
 }

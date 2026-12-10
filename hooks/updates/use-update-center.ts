@@ -30,7 +30,11 @@ export interface UseUpdateCenter {
   critical: UpdateItem[]
   checking: boolean
   check: (manual?: boolean) => Promise<void>
-  apply: (key: string, consented?: boolean) => Promise<void>
+  apply: (
+    key: string,
+    consented?: boolean,
+    options?: { allowInterruptActiveWork?: boolean; allowUnverifiedHostVersion?: boolean }
+  ) => Promise<void>
   skip: (key: string) => Promise<void>
   defer: (key: string) => Promise<void>
   clearHold: (key: string) => Promise<void>
@@ -89,8 +93,12 @@ export function useUpdateCenter(
       [coordinator]
     ),
     apply: useCallback(
-      async (key, consented = true) => {
-        await coordinator.apply(key, { consented })
+      async (key, consented = true, options) => {
+        await coordinator.apply(key, {
+          consented,
+          allowInterruptActiveWork: options?.allowInterruptActiveWork,
+          allowUnverifiedHostVersion: options?.allowUnverifiedHostVersion,
+        })
       },
       [coordinator]
     ),

@@ -247,4 +247,48 @@ describe("SafeModeStartupCard", () => {
     expect(await screen.findByRole("button", { name: m.actions.skipUserPlugins })).toBeDisabled()
     expect(screen.getByRole("button", { name: m.actions.startNormally })).toBeDisabled()
   })
+
+  it("toggles non-empty recent changes open and closed", async () => {
+    const user = userEvent.setup()
+    mockGetStartupStatus.mockResolvedValue(
+      status({
+        audit: [
+          {
+            at: Date.UTC(2026, 10, 21, 9, 30),
+            entry: "shell",
+            change: { kind: "skipUserPluginsOnce" },
+            revisionAfter: 6,
+          },
+        ],
+      })
+    )
+    renderCard()
+    expect(await screen.findByText(m.audit.change.skipUserPluginsOnce)).toBeInTheDocument()
+    const collapseBtn = screen.getByRole("button", { name: m.audit.toggleHide })
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true")
+    await user.click(collapseBtn)
+    expect(screen.queryByText(m.audit.change.skipUserPluginsOnce)).not.toBeInTheDocument()
+    const expandBtn = screen.getByRole("button", { name: m.audit.toggleShow })
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false")
+    await user.click(expandBtn)
+    expect(screen.getByText(m.audit.change.skipUserPluginsOnce)).toBeInTheDocument()
+  })
+
+  it("marks the active start button aria-busy while applying skip and starting", async () => {
+    const user = userEvent.setup()
+    let releaseStart!: () => void
+    const onStart = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStart = resolve
+        })
+    )
+    renderCard({ choiceRequired: true, onStart })
+    const skipBtn = await screen.findByRole("button", { name: m.actions.skipUserPlugins })
+    const clickPromise = user.click(skipBtn)
+    await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1))
+    releaseStart()
+    await clickPromise
+    expect(skipBtn).toHaveAttribute("aria-busy", "false")
+  })
 })

@@ -52,11 +52,19 @@ export function SafeBootBanner({
     }
   }
 
+  const isUntrusted = model.reason === "minimal"
+
   return (
     <Alert
       data-testid="safe-boot-banner"
       data-reason={model.reason}
-      className={cn("pe-10", className)}
+      className={cn(
+        "rounded-stage pe-10 shadow-(--card-shadow)",
+        isUntrusted
+          ? "bg-destructive/10 dark:bg-destructive/15 [&>svg]:text-destructive"
+          : "bg-amber-500/10 dark:bg-amber-500/12 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400",
+        className
+      )}
     >
       <ShieldAlert aria-hidden />
       <AlertTitle>{t(`title.${model.reason}`)}</AlertTitle>
@@ -70,7 +78,9 @@ export function SafeBootBanner({
               size="sm"
               variant="outline"
               disabled={policy.pending}
+              aria-busy={policy.pending}
               onClick={() => void run(action)}
+              className="border-foreground/15"
             >
               {t(`actions.${action}`)}
             </Button>

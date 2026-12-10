@@ -31,6 +31,7 @@ describe("BUILD_IDENTITY", () => {
     "NEXT_PUBLIC_BUILD_TIME",
     "NEXT_PUBLIC_PLATFORM",
     "NEXT_PUBLIC_E2E",
+    "NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST",
   ] as const
 
   function identityWith(env: Partial<Record<(typeof ENV_KEYS)[number], string>>) {
@@ -59,16 +60,18 @@ describe("BUILD_IDENTITY", () => {
       builtAt: null,
       variant: "web",
       e2e: false,
+      sameOriginHost: false,
     })
   })
 
-  it("names the Capacitor variant, an E2E export and the commit it was built from", () => {
+  it("names the Capacitor variant, an E2E export, same-origin host and commit", () => {
     expect(
       identityWith({
         NEXT_PUBLIC_GIT_COMMIT: "a2ee28e43d",
         NEXT_PUBLIC_BUILD_TIME: "2026-12-03T00:00:00.000Z",
         NEXT_PUBLIC_PLATFORM: "mobile",
         NEXT_PUBLIC_E2E: "1",
+        NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST: "1",
       })
     ).toEqual({
       version: pkg.version,
@@ -76,6 +79,7 @@ describe("BUILD_IDENTITY", () => {
       builtAt: "2026-12-03T00:00:00.000Z",
       variant: "mobile",
       e2e: true,
+      sameOriginHost: true,
     })
   })
 

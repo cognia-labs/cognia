@@ -350,6 +350,7 @@ services:
         # Caddy serves the app and proxies /api/* on one origin, so the page's
         # own origin is the deployment the sign-in gate discovers.
         NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST: ${NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST:-1}
+        NEXT_PUBLIC_GIT_COMMIT: ${NEXT_PUBLIC_GIT_COMMIT:-}
     depends_on:
       cognia-server:
         condition: service_healthy
@@ -371,8 +372,13 @@ services:
   prometheus:
     profiles: [observability]
     image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --enable-feature=exemplar-storage
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prom_data:/prometheus
     # The same token cognia-server checks; run ./metrics-operator-token.sh
     # once first. A `:?` marker cannot make it required here: compose

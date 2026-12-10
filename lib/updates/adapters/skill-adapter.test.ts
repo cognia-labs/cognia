@@ -160,4 +160,54 @@ describe("apply", () => {
     expect(result.state).toBe("failed")
     expect(result.failure?.code).toBe("no_skill_installer")
   })
+
+  it("forwards abort signals and cancels without verifying when aborted or deleted mid-update (HU-14, HU-19)", async () => {
+    const controller = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    const adapter = createSkillAdapter({
+      checkAll: async () => [row()],
+      updateOne: async (_id, options) => {
+        seenSignal = options.signal
+        controller.abort()
+        throw Object.assign(new Error("aborted"), { name: "AbortError", code: "cancelled" })
+      },
+    })
+    const [candidate] = await adapter.check(CONTEXT)
+    const result = await adapter.apply(candidate, { consented: true, signal: controller.signal })
+    expect(seenSignal).toBe(controller.signal)
+    expect(result).toEqual({ state: "cancelled" })
+  })
+
+  it("reconciles an interrupted skill install as verified when the stored hash matches targetVersion (HU-17)", async () => {
+    const adapter = createSkillAdapter({
+      checkAll: async () => [row({ hasUpdate: false, currentHash: "bbbbbbbbbbbb2222" })],
+    })
+    await expect(
+      adapter.reconcileInterrupted?.({
+        assetId: "s1",
+        kind: "skill",
+        state: "installing",
+        targetVersion: "bbbbbbbbbbbb",
+      })
+    ).resolves.toEqual({ state: "verified" })
+  })
+
+  it("reconciles offline using installedHash without calling remote checkAll (HU-17)", async () => {
+    const checkAll = jest.fn(async () => {
+      throw new Error("offline")
+    })
+    const adapter = createSkillAdapter({
+      installedHash: async (id) => (id === "s1" ? "bbbbbbbbbbbb2222" : undefined),
+      checkAll,
+    })
+    await expect(
+      adapter.reconcileInterrupted?.({
+        assetId: "s1",
+        kind: "skill",
+        state: "installing",
+        targetVersion: "bbbbbbbbbbbb",
+      })
+    ).resolves.toEqual({ state: "verified" })
+    expect(checkAll).not.toHaveBeenCalled()
+  })
 })

@@ -31,6 +31,8 @@ export interface BuildIdentity {
   variant: "web" | "mobile"
   /** An E2E export carries test bridges and must never ship. */
   e2e: boolean
+  /** True for the Compose web image (`NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST=1`). */
+  sameOriginHost: boolean
 }
 
 export const BUILD_IDENTITY: BuildIdentity = {
@@ -39,4 +41,5 @@ export const BUILD_IDENTITY: BuildIdentity = {
   builtAt: process.env.NEXT_PUBLIC_BUILD_TIME || null,
   variant: process.env.NEXT_PUBLIC_PLATFORM === "mobile" ? "mobile" : "web",
   e2e: process.env.NEXT_PUBLIC_E2E === "1",
+  sameOriginHost: process.env.NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST === "1",
 }

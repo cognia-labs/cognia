@@ -119,6 +119,8 @@ RUN /usr/bin/time -v cargo chef cook --release --locked --timings --recipe-path 
 # desktop's `tauri-host` features into the server's graph.
 FROM deps AS builder
 ARG COGNIA_SERVER_CARGO_FLAGS=""
+ARG COGNIA_UPDATE_TRUST_ROOT=""
+ENV COGNIA_UPDATE_TRUST_ROOT=${COGNIA_UPDATE_TRUST_ROOT}
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src-tauri ./src-tauri
 COPY crates ./crates
@@ -159,7 +161,11 @@ COPY sidecar/native-agents/pins.json ./sidecar/native-agents/pins.json
 # (Docker socket proxy) and =kubernetes at T3 (runner Pods, in-cluster).
 RUN /usr/bin/time -v cargo build --release --locked --timings -p cognia-server --bin cognia-server \
     --features container-exec,k8s-exec,workspace-runtime-exec,otel-export \
-    ${COGNIA_SERVER_CARGO_FLAGS}
+    ${COGNIA_SERVER_CARGO_FLAGS} \
+    && if [ -n "${COGNIA_UPDATE_TRUST_ROOT}" ]; then \
+         grep -Fqa -- "${COGNIA_UPDATE_TRUST_ROOT}" /work/target/release/cognia-server \
+           || { echo "cognia-server binary missing embedded COGNIA_UPDATE_TRUST_ROOT" >&2; exit 1; }; \
+       fi
 # Agent-first loopback operator CLI. It is intentionally shipped in the same
 # image so service-token issuance and the network peer both stay in-container.
 RUN /usr/bin/time -v cargo build --release --locked --timings -p cognia-cli --bin cognia

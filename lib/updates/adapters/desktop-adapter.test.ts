@@ -307,4 +307,57 @@ describe("apply", () => {
       failure: { code: "relaunch" },
     })
   })
+
+  it("forwards catalog policy, signature, and download url to the native updater (HU-06)", async () => {
+    const downloadAndInstallUpdate = jest.fn(async () => "relaunching" as const)
+    const adapter = createDesktopAdapter({
+      isTauri: () => true,
+      osFamily: () => "windows",
+      appVersion: "1.0.0",
+      downloadAndInstallUpdate,
+    })
+    const [found] = await adapter.check({
+      ...CONTEXT,
+      channel: "beta",
+      rolloutBucket: 42,
+      manual: false,
+      catalog: [
+        entry({
+          version: "2.1.0",
+          channel: "beta",
+          signature: "sig-2.1.0",
+          url: "https://update.cognia.cn/2.1.0.exe",
+        }),
+      ],
+    })
+    await adapter.apply(found!, { consented: true })
+    expect(downloadAndInstallUpdate).toHaveBeenCalledWith(expect.any(Function), {
+      expectedVersion: "2.1.0",
+      expectedPolicy: { channel: "beta", rolloutBucket: 42, manual: false },
+      expectedSignature: "sig-2.1.0",
+      expectedUrl: "https://update.cognia.cn/2.1.0.exe",
+    })
+  })
+
+  it("maps DesktopActiveWorkError into a structured retryable failure (HU-05)", async () => {
+    const { DesktopActiveWorkError } = await import("@/lib/tauri/updater")
+    const adapter = createDesktopAdapter({
+      downloadAndInstallUpdate: async () => {
+        throw new DesktopActiveWorkError({
+          activeChats: 1,
+          runningTerminals: 0,
+          unsavedSkillFiles: 0,
+          hasActiveWork: true,
+        })
+      },
+    })
+    await expect(adapter.apply(candidate, { consented: true })).resolves.toEqual({
+      state: "failed",
+      failure: {
+        kind: "unknown",
+        code: "active_work_in_progress",
+        recoveryActionKey: "retry",
+      },
+    })
+  })
 })

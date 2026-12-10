@@ -127,7 +127,15 @@ export function UpdateRow({
       )}
       {item.failure && (
         <p className="text-xs text-destructive" data-testid={`update-error-${item.key}`}>
-          {t(`error.${item.failure.kind}`)}
+          {item.failure.code === "candidate_changed" ||
+          item.failure.code === "skill_content_changed" ||
+          item.failure.code === "skill_check_required" ||
+          item.failure.code === "active_work_in_progress" ||
+          item.failure.code === "host_update_version_check_unsupported" ||
+          item.failure.code === "host_unreachable" ||
+          item.failure.code === "persist_attempt_failed"
+            ? t(`errorCode.${item.failure.code}`)
+            : t(`error.${item.failure.kind}`)}
         </p>
       )}
       {item.state === "failed" && item.failure?.code === "install_interrupted" && (
@@ -165,6 +173,24 @@ export function UpdateRow({
       )}
 
       <div className="flex flex-wrap gap-2">
+        {!candidate &&
+          item.state === "failed" &&
+          (item.failure?.recoveryActionKey === "retry" ||
+            item.failure?.recoveryActionKey === "retryInstall") && (
+            <Button
+              size="sm"
+              disabled={working}
+              onClick={() => onApply(item.key)}
+              data-testid={`update-retry-${item.key}`}
+            >
+              {working ? <LoaderCircleIcon className="me-1.5 size-4 animate-spin" /> : null}
+              {item.failure.code === "candidate_changed" ||
+              item.failure.code === "skill_content_changed" ||
+              item.failure.code === "skill_check_required"
+                ? t("recheckAction")
+                : t(`recovery.${item.failure.recoveryActionKey}`)}
+            </Button>
+          )}
         {item.action && (candidate || item.action === "restart-desktop") && (
           <Button
             size="sm"
@@ -177,7 +203,10 @@ export function UpdateRow({
             ) : item.externallyInstalled ? (
               <ExternalLinkIcon className="me-1.5 size-4" />
             ) : null}
-            {t(`action.${item.action}`)}
+            {item.state === "failed" &&
+            item.failure?.code === "host_update_version_check_unsupported"
+              ? t("legacyHostInstallAction")
+              : t(`action.${item.action}`)}
           </Button>
         )}
         {candidate && item.state !== "deferred" && item.state !== "awaiting-restart" && (

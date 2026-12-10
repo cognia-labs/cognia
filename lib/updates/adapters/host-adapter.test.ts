@@ -1,4 +1,8 @@
-import { HostUpdateUnsupportedError, type HostUpdateStatus } from "@/lib/remote-host/host-update"
+import {
+  HostUpdateUnsupportedError,
+  HostUpdateVersionCheckUnsupportedError,
+  type HostUpdateStatus,
+} from "@/lib/remote-host/host-update"
 
 import { createHostAdapter, hostCandidate, type HostAdapterDeps } from "./host-adapter"
 
@@ -75,7 +79,7 @@ describe("host adapter", () => {
     await expect(adapter.apply(candidate, { consented: true })).resolves.toEqual({
       state: "awaiting-host",
     })
-    expect(install).toHaveBeenCalledWith("mini")
+    expect(install).toHaveBeenCalledWith("mini", { expectedVersion: "1.5.0" })
   })
 
   it("names why an update could not be asked for", async () => {
@@ -102,5 +106,146 @@ describe("host adapter", () => {
       state: "failed",
       failure: { code: "host_update_refused" },
     })
+  })
+
+  it("reports offline and unsupported hosts separately in checkDetailed (HU-23)", async () => {
+    const adapter = createHostAdapter(
+      deps({
+        listHosts: () => [
+          { id: "mini", label: "Mac mini" },
+          { id: "down", label: "Offline host" },
+          { id: "old", label: "Old host" },
+        ],
+        readStatus: async (id) => {
+          if (id === "down") throw new Error("ECONNREFUSED")
+          if (id === "old") throw new HostUpdateUnsupportedError()
+          return status()
+        },
+      })
+    )
+    const detailed = await adapter.checkDetailed!(context)
+    expect(detailed.candidates.map((c) => c.assetId)).toEqual(["mini"])
+    expect(detailed.failedAssets).toEqual([
+      {
+        assetId: "down",
+        displayName: "Offline host",
+        failure: { kind: "network", code: "host_unreachable", recoveryActionKey: "retry" },
+      },
+      {
+        assetId: "old",
+        displayName: "Old host",
+        failure: { kind: "unsupported", code: "host_update_unsupported" },
+      },
+    ])
+  })
+
+  it("reconciles an interrupted host install against live host status (HU-17)", async () => {
+    const adapter = createHostAdapter(
+      deps({
+        readStatus: async () => status({ installRequested: true, phase: "installing" }),
+      })
+    )
+    await expect(
+      adapter.reconcileInterrupted!({
+        assetId: "mini",
+        kind: "host-server",
+        state: "installing",
+        targetVersion: "1.5.0",
+      })
+    ).resolves.toEqual({ state: "awaiting-host" })
+  })
+
+  it("pins artifact identity and surfaces candidate_changed drift on install (HU-04)", async () => {
+    const install = jest.fn(async () => {
+      throw new Error("candidate_changed: available release is 2.0.0, not 1.5.0")
+    })
+    const adapter = createHostAdapter(
+      deps({
+        readStatus: async (id) =>
+          id === "mini"
+            ? status({
+                available: {
+                  version: "1.5.0",
+                  criticality: "critical",
+                  artifactId: "sha256:abc",
+                },
+              })
+            : status({ phase: "idle", available: undefined }),
+        install,
+      })
+    )
+    const [candidate] = await adapter.check(context)
+    const result = await adapter.apply(candidate, { consented: true })
+    expect(install).toHaveBeenCalledWith("mini", {
+      expectedVersion: "1.5.0",
+      expectedArtifact: "sha256:abc",
+    })
+    expect(result).toEqual({
+      state: "failed",
+      failure: { kind: "unknown", code: "candidate_changed", recoveryActionKey: "retry" },
+    })
+  })
+
+  it("surfaces host_update_version_check_unsupported with retry and forwards explicit legacy fallback (HU-04)", async () => {
+    const install = jest
+      .fn()
+      .mockRejectedValueOnce(new HostUpdateVersionCheckUnsupportedError())
+      .mockResolvedValueOnce(status({ installRequested: true }))
+    const adapter = createHostAdapter(deps({ install }))
+    const [candidate] = await adapter.check(context)
+
+    const refused = await adapter.apply(candidate, { consented: true })
+    expect(refused).toEqual({
+      state: "failed",
+      failure: {
+        kind: "unsupported",
+        code: "host_update_version_check_unsupported",
+        recoveryActionKey: "retry",
+      },
+    })
+
+    const confirmed = await adapter.apply(candidate, {
+      consented: true,
+      allowUnverifiedHostVersion: true,
+    })
+    expect(confirmed).toEqual({ state: "awaiting-host" })
+    expect(install).toHaveBeenLastCalledWith("mini", {
+      expectedVersion: "1.5.0",
+      allowUnverifiedFallback: true,
+    })
+  })
+
+  it("reports verified on reconcileInterrupted when targetVersion is already running even during a new check (HU-17)", async () => {
+    const adapter = createHostAdapter(
+      deps({
+        readStatus: async () => status({ currentVersion: "1.5.0", phase: "checking" }),
+      })
+    )
+    await expect(
+      adapter.reconcileInterrupted?.({
+        assetId: "mini",
+        kind: "host-server",
+        state: "installing",
+        targetVersion: "1.5.0",
+      })
+    ).resolves.toEqual({ state: "verified" })
+  })
+
+  it("keeps awaiting-host during trial or rolling-back even when currentVersion matches targetVersion (HU-15, HU-17)", async () => {
+    for (const phase of ["trial", "rolling-back"] as const) {
+      const adapter = createHostAdapter(
+        deps({
+          readStatus: async () => status({ currentVersion: "1.5.0", phase }),
+        })
+      )
+      await expect(
+        adapter.reconcileInterrupted?.({
+          assetId: "mini",
+          kind: "host-server",
+          state: "installing",
+          targetVersion: "1.5.0",
+        })
+      ).resolves.toEqual({ state: "awaiting-host" })
+    }
   })
 })

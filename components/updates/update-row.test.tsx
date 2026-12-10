@@ -228,4 +228,82 @@ describe("UpdateRow", () => {
     expect(screen.queryByRole("button", { name: "Install" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Skip this version" })).not.toBeInTheDocument()
   })
+
+  it("renders a clickable retry button for a restored failed row without a candidate (HU-17)", () => {
+    const onApply = jest.fn()
+    renderRow(
+      {
+        key: "skill:s1",
+        assetId: "s1",
+        kind: "skill",
+        executor: "skill-runtime",
+        state: "failed",
+        candidate: null,
+        action: null,
+        failure: {
+          kind: "unknown",
+          code: "install_interrupted",
+          recoveryActionKey: "retryInstall",
+        },
+      },
+      { onApply }
+    )
+    fireEvent.click(screen.getByTestId("update-retry-skill:s1"))
+    expect(onApply).toHaveBeenCalledWith("skill:s1")
+  })
+
+  it("renders dedicated copy and re-check action for candidate_changed failures (HU-04, HU-06)", () => {
+    const onApply = jest.fn()
+    renderRow(
+      {
+        key: "host-server:h1",
+        assetId: "h1",
+        kind: "host-server",
+        executor: "cognia-host",
+        state: "failed",
+        candidate: null,
+        action: null,
+        failure: {
+          kind: "unknown",
+          code: "candidate_changed",
+          recoveryActionKey: "retry",
+        },
+      },
+      { onApply }
+    )
+    expect(screen.getByTestId("update-error-host-server:h1")).toHaveTextContent(
+      /different version or build/i
+    )
+    const btn = screen.getByTestId("update-retry-host-server:h1")
+    expect(btn).toHaveTextContent("Check again")
+    fireEvent.click(btn)
+    expect(onApply).toHaveBeenCalledWith("host-server:h1")
+  })
+
+  it("renders dedicated legacy-host copy and action when host_update_version_check_unsupported occurs (HU-04)", () => {
+    const onApply = jest.fn()
+    renderRow(
+      {
+        key: "host-server:h1",
+        assetId: "h1",
+        kind: "host-server",
+        executor: "cognia-host",
+        state: "failed",
+        action: "install-in-app",
+        failure: {
+          kind: "unsupported",
+          code: "host_update_version_check_unsupported",
+          recoveryActionKey: "retry",
+        },
+      },
+      { onApply }
+    )
+    expect(screen.getByTestId("update-error-host-server:h1")).toHaveTextContent(
+      /predates version-checked updates/i
+    )
+    const btn = screen.getByTestId("update-apply-host-server:h1")
+    expect(btn).toHaveTextContent("Update older host")
+    fireEvent.click(btn)
+    expect(onApply).toHaveBeenCalledWith("host-server:h1")
+  })
 })

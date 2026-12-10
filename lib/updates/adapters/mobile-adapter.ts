@@ -73,7 +73,9 @@ export function createMobileAdapter(
         const info = await deps.playCore.getAppUpdateInfo()
         if (
           info.kind === "ok" &&
-          (info.value.availability === "available" || info.value.downloaded)
+          (info.value.availability === "available" ||
+            info.value.availability === "in-progress" ||
+            info.value.downloaded)
         ) {
           const catalogEntry = bestCandidate(context.catalog, {
             kind,
@@ -93,7 +95,10 @@ export function createMobileAdapter(
                 catalogEntry?.targetVersion ??
                 info.value.availableVersionCode ??
                 "",
-              ...(info.value.downloaded ? { action: "install-in-app" as const } : {}),
+              ...(info.value.downloaded ||
+              (info.value.availability === "in-progress" && info.value.immediateAllowed)
+                ? { action: "install-in-app" as const }
+                : {}),
               channel: context.channel,
               criticality: catalogEntry?.criticality ?? "routine",
               compatibility: catalogEntry?.compatibility,
@@ -120,6 +125,27 @@ export function createMobileAdapter(
       })
       if (!candidate) return []
       return [{ ...candidate, source: "catalog", externalUrl: candidate.externalUrl ?? storeUrl() }]
+    },
+
+    async reconcileInterrupted(snapshot) {
+      if (kind !== "mobile-android" || !deps.playCore) return null
+      if (!((await deps.playAvailable?.()) ?? true)) return null
+      const info = await deps.playCore.getAppUpdateInfo()
+      if (info.kind !== "ok") return null
+      if (snapshot.targetVersion && info.value.currentVersionName === snapshot.targetVersion) {
+        return { state: "verified" }
+      }
+      if (info.value.downloaded || info.value.availability === "in-progress") {
+        return {
+          state: "failed",
+          failure: {
+            kind: "store",
+            code: "install_interrupted",
+            recoveryActionKey: "retryInstall",
+          },
+        }
+      }
+      return null
     },
 
     async apply(
@@ -158,9 +184,15 @@ export function createMobileAdapter(
             info.value.immediateAllowed &&
             (candidate.criticality === "critical" || candidate.compatibility?.breaking === true)
           const available = info.value.availability === "available"
-          const resumeImmediate = info.value.availability === "in-progress" && blocking
+          // An immediate update already in progress was previously accepted;
+          // resume it whenever consented and Play allows immediate flow even if
+          // the remote catalog is unreachable (HU-08).
+          const resumeImmediate =
+            info.value.availability === "in-progress" &&
+            context.consented &&
+            info.value.immediateAllowed
           const flow =
-            blocking && (available || resumeImmediate)
+            (blocking && available) || resumeImmediate
               ? deps.playCore.performImmediateUpdate
               : available && info.value.flexibleAllowed
                 ? deps.playCore.startFlexibleUpdate

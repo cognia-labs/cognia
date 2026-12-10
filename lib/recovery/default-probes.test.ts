@@ -22,6 +22,9 @@ jest.mock("@/lib/connectors/adapter-metadata", () => ({ listConnectorMetadata: j
 jest.mock("@/lib/plugin/core/browser-builtin-registry", () => ({
   getBrowserBuiltinRegistry: jest.fn(),
 }))
+jest.mock("@/lib/tauri/recovery", () => ({
+  getStartupStatus: jest.fn(),
+}))
 
 const { getSidecarStatus } = jest.requireMock("@/lib/native/local-runtime")
 const { listAdapterInstances } = jest.requireMock("@/lib/db/adapter-instances")
@@ -30,6 +33,7 @@ const { listExternalAgents } = jest.requireMock("@/lib/native/external-agent")
 const { validatePluginManifest } = jest.requireMock("@/lib/plugin/core/validation")
 const { listConnectorMetadata } = jest.requireMock("@/lib/connectors/adapter-metadata")
 const { getBrowserBuiltinRegistry } = jest.requireMock("@/lib/plugin/core/browser-builtin-registry")
+const { getStartupStatus } = jest.requireMock("@/lib/tauri/recovery")
 
 describe("default recovery probe wiring", () => {
   beforeEach(() => {
@@ -48,6 +52,7 @@ describe("default recovery probe wiring", () => {
     listExternalAgents.mockResolvedValue(["claude-code"])
     validatePluginManifest.mockReturnValue({ valid: true })
     listConnectorMetadata.mockReturnValue([{ type: "lark" }, { type: "slack" }])
+    getStartupStatus.mockResolvedValue(null)
   })
 
   it("reads the database through a count, not a write", async () => {
@@ -144,5 +149,26 @@ describe("default recovery probe wiring", () => {
       ok: false,
       reasonCode: "connectors.adapter_missing",
     })
+  })
+
+  it("skips held user plugins in the plugins probe when startup policy skips them", async () => {
+    pluginsTable.toArray.mockResolvedValue([
+      { id: "broken-user", manifest: { bad: true }, path: "/plugins/broken-user" },
+    ])
+    validatePluginManifest.mockReturnValue({ valid: false })
+    getStartupStatus.mockResolvedValue({
+      decision: {
+        bootId: "b1",
+        revision: 2,
+        mode: "normal",
+        skipUserPlugins: true,
+        skipUserPluginsReason: "oneShot",
+        plugins: [],
+        replaysHeld: false,
+      },
+      path: "/p",
+    })
+    const probes = await createDefaultRecoveryProbes()
+    await expect(probes.plugins()).resolves.toEqual({ ok: true })
   })
 })

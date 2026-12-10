@@ -44,6 +44,8 @@ export interface PluginAdapterDeps {
   update?: (pluginId: string, options: { version: string }) => Promise<PluginUpdateResultLike>
   /** True when applying this version widens the plugin's granted permissions. */
   permissionsExpanded?: (pluginId: string, version: string) => Promise<boolean | undefined>
+  /** Currently installed version of one plugin, for boot-time recovery (HU-17). */
+  installedVersion?: (pluginId: string) => Promise<string | undefined> | string | undefined
   isSupported?: () => boolean
 }
 
@@ -91,6 +93,19 @@ export function createPluginAdapter(deps: PluginAdapterDeps = {}): UpdateAdapter
         })
       }
       return candidates
+    },
+
+    async reconcileInterrupted(snapshot) {
+      if (!snapshot.targetVersion) return null
+      let current: string | undefined
+      if (deps.installedVersion) {
+        current = await deps.installedVersion(snapshot.assetId)
+      } else {
+        const { usePluginStore } = await import("@/stores/plugin-runtime")
+        current = usePluginStore.getState().plugins[snapshot.assetId]?.manifest?.version
+      }
+      if (current === snapshot.targetVersion) return { state: "verified" }
+      return null
     },
 
     async apply(
