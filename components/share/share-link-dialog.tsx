@@ -122,6 +122,8 @@ interface Props {
   sourceKey?: string
   /** Optional product-owned summary shown before publishing (for example, selected chats). */
   artifactSummary?: React.ReactNode
+  /** Optional content-scope controls shown before publishing (for example, public chat detail toggles). */
+  contentOptions?: React.ReactNode
   /** Offer the conversation's files (ADR-0222). */
   files?: ShareLinkFilesSource
   /**
@@ -191,6 +193,7 @@ export function ShareLinkDialog({
   buildPayload,
   sourceKey,
   artifactSummary,
+  contentOptions,
   files,
   picked,
   onCreated,
@@ -577,6 +580,7 @@ export function ShareLinkDialog({
         ) : (
           <div className="space-y-4 py-2">
             {artifactSummary}
+            {contentOptions}
             {picked ? (
               <SharePickedFilesField
                 picked={picked}

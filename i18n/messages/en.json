@@ -63563,6 +63563,14 @@
       "saved": "File sharing policy saved",
       "title": "File sharing policy"
     },
+    "publicScope": {
+      "description": "Minimal conversation text is shared by default. Opt in to any technical details you want recipients to see.",
+      "includeMetadata": "Conversation metadata (model, timestamps)",
+      "includeReasoning": "Reasoning and thinking blocks",
+      "includeSessionConfig": "System prompt and working directory",
+      "includeToolDetails": "Tool inputs, outputs, and attached context",
+      "title": "Public content scope"
+    },
     "quoteCard": {
       "cardTitle": "Cognia message card",
       "description": "Turn this message into a shareable card — download it as an image or publish an encrypted link.",

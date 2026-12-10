@@ -27,8 +27,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { ShareLinkDialog } from "@/components/share/share-link-dialog"
+import {
+  INITIAL_PUBLIC_CHAT_SHARE_SCOPE,
+  PublicChatScopeFields,
+} from "@/components/share/public-chat-scope-fields"
 import { ThemeGallery } from "@/components/share/theme-gallery"
-import { buildChatShare } from "@/lib/share/chat-export"
+import { buildChatShare, type PublicChatShareScope } from "@/lib/share/chat-export"
 import { InteractivePageDialog } from "@/components/a2ui/from-execution/interactive-page-dialog"
 import { saveExport } from "@/lib/files/save-export"
 import { getDb } from "@/lib/db/schema"
@@ -78,6 +82,9 @@ export function SingleExportDialog({
   const [includeTokens, setIncludeTokens] = useState(false)
   const [includeAllBranches, setIncludeAllBranches] = useState(false)
   const [withWallpaper, setWithWallpaper] = useState(false)
+  const [publicScope, setPublicScope] = useState<Required<PublicChatShareScope>>(
+    INITIAL_PUBLIC_CHAT_SHARE_SCOPE
+  )
   const [downloadingPng, setDownloadingPng] = useState(false)
   const [pngError, setPngError] = useState<string | null>(null)
   const customTheme = useCustomThemeStore((s) =>
@@ -319,9 +326,12 @@ export function SingleExportDialog({
                 session,
                 theme,
                 customTheme,
-                includeMetadata,
-                includeTimestamps,
-                includeTokens,
+                includeMetadata: publicScope.includeMetadata,
+                includeSessionConfig: publicScope.includeSessionConfig,
+                includeReasoning: publicScope.includeReasoning,
+                includeToolDetails: publicScope.includeToolDetails,
+                includeTimestamps: publicScope.includeMetadata,
+                includeTokens: false,
                 includeAllBranches,
                 withWallpaper,
               })
@@ -331,12 +341,18 @@ export function SingleExportDialog({
               format,
               theme,
               customThemeId,
-              includeMetadata,
-              includeTimestamps,
-              includeTokens,
+              publicScope,
               includeAllBranches,
               withWallpaper,
             ])}
+            contentOptions={
+              <PublicChatScopeFields
+                value={publicScope}
+                onChange={setPublicScope}
+                showMetadataOptions={supportsMetadata}
+                showDetailOptions={format !== "jsonl-chat"}
+              />
+            }
             files={{ session }}
             trigger={
               <Button variant="outline">

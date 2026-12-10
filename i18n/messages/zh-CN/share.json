@@ -397,5 +397,13 @@
     "revoked": "已撤销 {count} 个分享链接。",
     "failed": "有 {count} 个分享链接无法撤销，请到“我的分享”中完成。",
     "failedAll": "无法撤销这些分享链接，请到“我的分享”中完成。"
+  },
+  "publicScope": {
+    "title": "公开内容范围",
+    "description": "默认只分享最小对话正文。按需勾选你希望接收方看到的技术细节。",
+    "includeReasoning": "推理与思考过程",
+    "includeToolDetails": "工具输入输出与附加上下文",
+    "includeMetadata": "会话元数据（模型、时间戳）",
+    "includeSessionConfig": "系统提示与工作目录"
   }
 }

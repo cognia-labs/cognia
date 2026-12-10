@@ -397,3 +397,148 @@ describe("buildMultiChatShare", () => {
     expect(payload.data).toContain("&lt;/script&gt;&lt;img src=x&gt;")
   })
 })
+
+describe("public chat share scope & anonymization (#2 / #3)", () => {
+  it("strips reasoning, tool details, systemPrompt, workingDir, senderId, personalMarks, and providerMetadata by default", async () => {
+    const richSession = {
+      id: "s-pub",
+      title: "Public chat",
+      model: "claude-opus-4-6",
+      kind: "direct",
+      systemPrompt: "SECRET_SYSTEM_PROMPT",
+      workingDir: "/Users/alice/secret-repo",
+      collaboration: { sharedSessionId: "room-1", orgId: "org-1" },
+    } as unknown as ChatSession
+
+    sortBy.mockResolvedValueOnce([
+      {
+        id: "m-user",
+        sessionId: "s-pub",
+        role: "user",
+        senderId: "lark:ou_secret_sender",
+        senderKind: "human",
+        collaboration: { authorUserId: "u-secret" },
+        parts: [
+          {
+            type: "text",
+            text: "<cognia_context_abcdef123456>\nContext the app attached to the user's message. The user's own message follows after the closing tag.\n\nPRIVATE_ATTACHED_FILE_REF\n</cognia_context_abcdef123456>\n\nHello public world",
+            providerMetadata: { secret: "provider-token" },
+          },
+        ],
+        createdAt: 100,
+      },
+      {
+        id: "m-assistant",
+        sessionId: "s-pub",
+        role: "assistant",
+        senderId: "agent-secret",
+        parts: [
+          { type: "reasoning", text: "HIDDEN_CHAIN_OF_THOUGHT" },
+          {
+            type: "tool-bash",
+            toolCallId: "tc-1",
+            state: "output-available",
+            input: { command: "cat ~/.ssh/id_rsa" },
+            output: "RAW_TOOL_OUTPUT_SECRET",
+            callProviderMetadata: { trace: "internal" },
+          },
+          {
+            type: "sources",
+            sources: [
+              { origin: "memory", title: "Private memory", url: "" },
+              { origin: "cognia-web", title: "Public docs", url: "https://example.com" },
+            ],
+          },
+          { type: "text", text: "Final public answer" },
+        ],
+        createdAt: 200,
+      },
+    ])
+
+    await buildChatShare({ format: "json", session: richSession })
+
+    const passed = renderSingleExport.mock.calls[0][0] as {
+      session: Record<string, unknown>
+      messages: Array<Record<string, unknown>>
+      includeMetadata?: boolean
+      anonymous?: boolean
+    }
+    expect(passed.includeMetadata).toBe(false)
+    expect(passed.anonymous).toBe(true)
+    expect(passed.session).not.toHaveProperty("systemPrompt")
+    expect(passed.session).not.toHaveProperty("workingDir")
+    expect(passed.session).not.toHaveProperty("model")
+    expect(passed.session).not.toHaveProperty("collaboration")
+
+    const serialized = JSON.stringify(passed.messages)
+    expect(serialized).toContain("Hello public world")
+    expect(serialized).toContain("Final public answer")
+    expect(serialized).toContain("Public docs")
+    expect(serialized).not.toContain("HIDDEN_CHAIN_OF_THOUGHT")
+    expect(serialized).not.toContain("RAW_TOOL_OUTPUT_SECRET")
+    expect(serialized).not.toContain("cat ~/.ssh/id_rsa")
+    expect(serialized).not.toContain("PRIVATE_ATTACHED_FILE_REF")
+    expect(serialized).not.toContain("Private memory")
+    expect(serialized).not.toContain("lark:ou_secret_sender")
+    expect(serialized).not.toContain("agent-secret")
+    expect(serialized).not.toContain("u-secret")
+    expect(serialized).not.toContain("provider-token")
+  })
+
+  it("allows explicit opt-in to reasoning, tool details, metadata, and session config while still hiding sender identity", async () => {
+    const richSession = {
+      id: "s-pub",
+      title: "Public chat",
+      model: "claude-opus-4-6",
+      systemPrompt: "OPTED_IN_PROMPT",
+      workingDir: "/workspace/app",
+      collaboration: { sharedSessionId: "room-1" },
+    } as unknown as ChatSession
+
+    sortBy.mockResolvedValueOnce([
+      {
+        id: "m-assistant",
+        sessionId: "s-pub",
+        role: "assistant",
+        senderId: "lark:ou_must_never_leak",
+        parts: [
+          { type: "reasoning", text: "VISIBLE_REASONING" },
+          {
+            type: "tool-read",
+            toolCallId: "tc-2",
+            state: "output-available",
+            input: { path: "README.md" },
+            output: "VISIBLE_TOOL_OUT",
+          },
+          { type: "text", text: "Answer" },
+        ],
+        createdAt: 200,
+      },
+    ])
+
+    await buildChatShare({
+      format: "markdown",
+      session: richSession,
+      includeReasoning: true,
+      includeToolDetails: true,
+      includeMetadata: true,
+      includeSessionConfig: true,
+    })
+
+    const passed = renderSingleExport.mock.calls[0][0] as {
+      session: Record<string, unknown>
+      messages: Array<Record<string, unknown>>
+      includeMetadata?: boolean
+    }
+    expect(passed.includeMetadata).toBe(true)
+    expect(passed.session.model).toBe("claude-opus-4-6")
+    expect(passed.session.systemPrompt).toBe("OPTED_IN_PROMPT")
+    expect(passed.session.workingDir).toBe("/workspace/app")
+    expect(passed.session).not.toHaveProperty("collaboration")
+
+    const serialized = JSON.stringify(passed.messages)
+    expect(serialized).toContain("VISIBLE_REASONING")
+    expect(serialized).toContain("VISIBLE_TOOL_OUT")
+    expect(serialized).not.toContain("lark:ou_must_never_leak")
+  })
+})

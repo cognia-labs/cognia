@@ -1,13 +1,21 @@
 "use client"
 
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { MessageSquareIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { useLocale, useTranslations } from "next-intl"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { ShareLinkDialog } from "@/components/share/share-link-dialog"
-import { assertChatShareAccess, buildMultiChatShare } from "@/lib/share/chat-export"
+import {
+  INITIAL_PUBLIC_CHAT_SHARE_SCOPE,
+  PublicChatScopeFields,
+} from "@/components/share/public-chat-scope-fields"
+import {
+  assertChatShareAccess,
+  buildMultiChatShare,
+  type PublicChatShareScope,
+} from "@/lib/share/chat-export"
 import type { ShareBuild } from "@/lib/share/client"
 import { useReducedMotionVariants } from "@/lib/ui/motion"
 
@@ -34,12 +42,15 @@ const SUMMARY_VARIANTS = {
 export function MultiConversationShareDialog({ sessions, open, onOpenChange }: Props) {
   const t = useTranslations("share.multiConversation")
   const locale = useLocale()
+  const [publicScope, setPublicScope] = useState<Required<PublicChatShareScope>>(
+    INITIAL_PUBLIC_CHAT_SHARE_SCOPE
+  )
   const payloadPromiseRef = useRef<Promise<ShareBuild> | null>(null)
   const summaryVariants = useReducedMotionVariants(SUMMARY_VARIANTS)
 
   useEffect(() => {
     payloadPromiseRef.current = null
-  }, [open, sessions])
+  }, [open, sessions, publicScope])
 
   const buildPayload = useCallback(() => {
     if (payloadPromiseRef.current) {
@@ -51,6 +62,11 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
       sessions,
       title: t("title", { count: sessions.length }),
       lang: locale,
+      includeMetadata: publicScope.includeMetadata,
+      includeSessionConfig: publicScope.includeSessionConfig,
+      includeReasoning: publicScope.includeReasoning,
+      includeToolDetails: publicScope.includeToolDetails,
+      includeTimestamps: publicScope.includeMetadata,
       copy: {
         count: t("count", { count: sessions.length }),
         navigationLabel: t("navigationLabel"),
@@ -64,7 +80,7 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
       if (payloadPromiseRef.current === promise) payloadPromiseRef.current = null
     })
     return promise
-  }, [locale, sessions, t])
+  }, [locale, publicScope, sessions, t])
 
   const summary = (
     <motion.section
@@ -97,9 +113,10 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
     </motion.section>
   )
 
-  const sourceKey = sessions
-    .map((session) => `${session.id}:${session.updatedAt ?? ""}:${session.title ?? ""}`)
-    .join("\0")
+  const sourceKey = JSON.stringify([
+    sessions.map((session) => `${session.id}:${session.updatedAt ?? ""}:${session.title ?? ""}`),
+    publicScope,
+  ])
 
   return (
     <ShareLinkDialog
@@ -108,6 +125,7 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
       buildPayload={buildPayload}
       sourceKey={sourceKey}
       artifactSummary={summary}
+      contentOptions={<PublicChatScopeFields value={publicScope} onChange={setPublicScope} />}
     />
   )
 }

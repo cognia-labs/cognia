@@ -203,4 +203,26 @@ describe("branch fidelity and options (F3 / F11)", () => {
     const res = exportToJsonlChatWithMeta(manyBranches, true)
     expect(res.truncatedPaths).toEqual({ emitted: 200, limit: 200 })
   })
+
+  it("strips senderId from withheld rows and in anonymous JSONL mode (#3)", () => {
+    const withheld = msg("1", "user", "[Withheld: personal content]", {
+      senderId: "lark:ou_secret",
+      metadata: {
+        personalMarks: [{ person: { kind: "connector", ref: "ou_secret" }, source: "withheld" }],
+      },
+    })
+    const normal = msg("2", "assistant", "hello", { senderId: "agent-internal" })
+
+    const nonAnon = exportToJsonlPerMessage([withheld, normal], true)
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    expect(nonAnon[0]).not.toHaveProperty("senderId")
+    expect(nonAnon[1].senderId).toBe("agent-internal")
+
+    const anon = exportToJsonlPerMessage([withheld, normal], true, { anonymous: true })
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    expect(anon[0]).not.toHaveProperty("senderId")
+    expect(anon[1]).not.toHaveProperty("senderId")
+  })
 })

@@ -46,6 +46,8 @@ export interface SingleExportOptions {
   includeAllBranches?: boolean
   /** Host-owned provenance used to force visible/structured disclosure. */
   provenance?: ShareProvenance[]
+  /** Public/anonymous audience mode for structured JSON/JSONL outputs. */
+  anonymous?: boolean
 }
 
 export interface SingleExportResult {
@@ -88,6 +90,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
         includeMetadata: opts.includeMetadata,
         includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
+        anonymous: opts.anonymous,
       })
       return finalize({ content, filename: `${slug}.json`, mimeType: "application/json" })
     }
@@ -139,6 +142,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
       const content = exportToJsonlPerMessage(opts.messages, opts.includeAllBranches ?? false, {
         activeBranchByGroup,
         includeTimestamps: opts.includeTimestamps,
+        anonymous: opts.anonymous,
       })
       return finalize({ content, filename: `${slug}.jsonl`, mimeType: "application/x-ndjson" })
     }

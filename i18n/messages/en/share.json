@@ -397,5 +397,13 @@
     "revoked": "Revoked {count, plural, one {# share link} other {# share links}}.",
     "failed": "{count, plural, one {# share link} other {# share links}} could not be revoked. Finish in My shares.",
     "failedAll": "The share links could not be revoked. Finish in My shares."
+  },
+  "publicScope": {
+    "title": "Public content scope",
+    "description": "Minimal conversation text is shared by default. Opt in to any technical details you want recipients to see.",
+    "includeReasoning": "Reasoning and thinking blocks",
+    "includeToolDetails": "Tool inputs, outputs, and attached context",
+    "includeMetadata": "Conversation metadata (model, timestamps)",
+    "includeSessionConfig": "System prompt and working directory"
   }
 }

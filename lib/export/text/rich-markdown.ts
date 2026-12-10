@@ -121,26 +121,77 @@ export interface RichJsonExportData extends Pick<
   includeMetadata?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
+  /**
+   * Public/anonymous audience mode: strictly whitelists session fields and
+   * strips sender/actor identity and private metadata from every message.
+   */
+  anonymous?: boolean
+}
+
+function isWithheldMessage(message: StoredMessage): boolean {
+  const marks = (message.metadata as { personalMarks?: unknown } | undefined)?.personalMarks
+  return (
+    Array.isArray(marks) &&
+    marks.some(
+      (mark) =>
+        typeof mark === "object" &&
+        mark !== null &&
+        (mark as { source?: unknown }).source === "withheld"
+    )
+  )
+}
+
+function stripPartPrivateFields(parts: StoredMessage["parts"]): StoredMessage["parts"] {
+  if (!Array.isArray(parts)) return parts
+  return parts.map((part) => {
+    if (!part || typeof part !== "object") return part
+    const record = part as Record<string, unknown>
+    if (
+      !("providerMetadata" in record) &&
+      !("callProviderMetadata" in record) &&
+      !("rawInput" in record) &&
+      !("rawOutput" in record)
+    ) {
+      return part
+    }
+    const {
+      providerMetadata: _pm,
+      callProviderMetadata: _cpm,
+      rawInput: _ri,
+      rawOutput: _ro,
+      ...rest
+    } = record
+    return rest as StoredMessage["parts"][number]
+  })
 }
 
 function sanitizeJsonMessage(
   message: StoredMessage,
-  opts: { includeMetadata: boolean; includeTimestamps: boolean; includeTokens: boolean }
+  opts: {
+    includeMetadata: boolean
+    includeTimestamps: boolean
+    includeTokens: boolean
+    anonymous: boolean
+  }
 ): Record<string, unknown> {
+  const withheld = isWithheldMessage(message)
+  const stripIdentity = opts.anonymous || withheld
   const base: Record<string, unknown> = {
     id: message.id,
     sessionId: message.sessionId,
     role: message.role,
-    parts: message.parts,
+    parts: opts.anonymous ? stripPartPrivateFields(message.parts) : message.parts,
   }
   if (opts.includeTimestamps) {
     base.createdAt = message.createdAt
   }
-  if (message.senderId !== undefined) base.senderId = message.senderId
-  if (message.senderKind !== undefined) base.senderKind = message.senderKind
-  if (message.turnKey !== undefined && opts.includeMetadata) base.turnKey = message.turnKey
-  if (message.collaboration !== undefined && opts.includeMetadata) {
-    base.collaboration = message.collaboration
+  if (!stripIdentity) {
+    if (message.senderId !== undefined) base.senderId = message.senderId
+    if (message.senderKind !== undefined) base.senderKind = message.senderKind
+    if (message.turnKey !== undefined && opts.includeMetadata) base.turnKey = message.turnKey
+    if (message.collaboration !== undefined && opts.includeMetadata) {
+      base.collaboration = message.collaboration
+    }
   }
   if (message.metadata && typeof message.metadata === "object") {
     const rawMeta = { ...(message.metadata as Record<string, unknown>) }
@@ -148,12 +199,14 @@ function sanitizeJsonMessage(
       delete rawMeta.usage
       delete rawMeta.tokens
     }
-    if (!opts.includeMetadata) {
+    if (!opts.includeMetadata || stripIdentity) {
       const minimal: Record<string, unknown> = {}
       for (const structuralKey of ["branchGroupId", "branchIndex", "branchOwnerId"] as const) {
         if (rawMeta[structuralKey] !== undefined) minimal[structuralKey] = rawMeta[structuralKey]
       }
-      if (opts.includeTokens && rawMeta.usage !== undefined) minimal.usage = rawMeta.usage
+      if (opts.includeTokens && !withheld && rawMeta.usage !== undefined) {
+        minimal.usage = rawMeta.usage
+      }
       if (Object.keys(minimal).length > 0) base.metadata = minimal
     } else if (Object.keys(rawMeta).length > 0) {
       base.metadata = rawMeta
@@ -171,11 +224,28 @@ export function exportToRichJSON(data: RichJsonExportData): string {
     includeMetadata = true,
     includeTimestamps = true,
     includeTokens = true,
+    anonymous = false,
   } = data
   // The Host binding names this device's Host registry; it never leaves it.
   const { hostBinding: _hostBinding, ...sessionRest } = fullSession
   let sessionPayload: Record<string, unknown>
-  if (includeMetadata) {
+  if (anonymous) {
+    sessionPayload = {
+      id: sessionRest.id,
+      title: sessionRest.title,
+      ...(includeMetadata && sessionRest.kind !== undefined ? { kind: sessionRest.kind } : {}),
+      ...(includeMetadata && sessionRest.model !== undefined ? { model: sessionRest.model } : {}),
+      ...(includeMetadata && sessionRest.systemPrompt !== undefined
+        ? { systemPrompt: sessionRest.systemPrompt }
+        : {}),
+      ...(includeMetadata && sessionRest.workingDir !== undefined
+        ? { workingDir: sessionRest.workingDir }
+        : {}),
+      ...(includeTimestamps
+        ? { createdAt: sessionRest.createdAt, updatedAt: sessionRest.updatedAt }
+        : {}),
+    }
+  } else if (includeMetadata) {
     sessionPayload = { ...sessionRest }
     if (!includeTimestamps) {
       delete sessionPayload.createdAt
@@ -195,7 +265,7 @@ export function exportToRichJSON(data: RichJsonExportData): string {
   }
 
   const projectedMessages = projectRemoteDocumentData(messages, true).map((m) =>
-    sanitizeJsonMessage(m, { includeMetadata, includeTimestamps, includeTokens })
+    sanitizeJsonMessage(m, { includeMetadata, includeTimestamps, includeTokens, anonymous })
   )
 
   const payload: Record<string, unknown> = {

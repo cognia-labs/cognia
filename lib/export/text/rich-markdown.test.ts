@@ -514,4 +514,59 @@ describe("export options accuracy (F11)", () => {
     expect(plain).toContain("[You]\n")
     expect(plain).not.toContain(new Date(richMessages[0].createdAt).toLocaleString())
   })
+
+  it("strips senderId, senderKind, and connector personalMarks from withheld messages and anonymous JSON (#3)", () => {
+    const withheldMessage = {
+      id: "m-withheld",
+      sessionId: "s1",
+      role: "user" as const,
+      senderId: "lark:ou_connector_999",
+      senderKind: "human" as const,
+      parts: [{ type: "text" as const, text: "[Withheld: personal content of person abc]" }],
+      createdAt: 1_700_000_000_000,
+      metadata: {
+        personalMarkVersion: 1,
+        personalMarks: [
+          {
+            person: { kind: "connector", adapterId: "lark", ref: "ou_connector_999" },
+            source: "withheld",
+            markedAt: 1,
+          },
+        ],
+      },
+    }
+
+    for (const includeMetadata of [true, false]) {
+      const parsed = JSON.parse(
+        exportToRichJSON({
+          session: {
+            ...session,
+            platformBinding: { adapterId: "lark", userId: "ou_999" },
+          } as never,
+          messages: [withheldMessage as never],
+          exportedAt: data.exportedAt,
+          includeMetadata,
+          anonymous: true,
+        })
+      )
+      expect(parsed.messages[0]).not.toHaveProperty("senderId")
+      expect(parsed.messages[0]).not.toHaveProperty("senderKind")
+      expect(parsed.messages[0]?.metadata).toBeUndefined()
+      expect(JSON.stringify(parsed)).not.toContain("ou_connector_999")
+      expect(JSON.stringify(parsed)).not.toContain("platformBinding")
+    }
+
+    // Even without explicit anonymous:true, withheld placeholders never leak senderId or personalMarks.
+    const defaultParsed = JSON.parse(
+      exportToRichJSON({
+        session,
+        messages: [withheldMessage as never],
+        exportedAt: data.exportedAt,
+        includeMetadata: true,
+      })
+    )
+    expect(defaultParsed.messages[0]).not.toHaveProperty("senderId")
+    expect(defaultParsed.messages[0]?.metadata).toBeUndefined()
+    expect(JSON.stringify(defaultParsed)).not.toContain("ou_connector_999")
+  })
 })

@@ -36,6 +36,45 @@ export interface JsonlExportOptions {
   activeBranchByGroup?: Record<string, string>
   /** When false, omit `createdAt` from per-message JSONL rows (F11). Default true. */
   includeTimestamps?: boolean
+  /** Public/anonymous audience mode: strip sender identity and provider metadata. */
+  anonymous?: boolean
+}
+
+function isWithheldMessage(message: StoredMessage): boolean {
+  const marks = (message.metadata as { personalMarks?: unknown } | undefined)?.personalMarks
+  return (
+    Array.isArray(marks) &&
+    marks.some(
+      (mark) =>
+        typeof mark === "object" &&
+        mark !== null &&
+        (mark as { source?: unknown }).source === "withheld"
+    )
+  )
+}
+
+function stripAnonymousPartFields(parts: StoredMessage["parts"]): StoredMessage["parts"] {
+  if (!Array.isArray(parts)) return parts
+  return parts.map((part) => {
+    if (!part || typeof part !== "object") return part
+    const record = part as Record<string, unknown>
+    if (
+      !("providerMetadata" in record) &&
+      !("callProviderMetadata" in record) &&
+      !("rawInput" in record) &&
+      !("rawOutput" in record)
+    ) {
+      return part
+    }
+    const {
+      providerMetadata: _pm,
+      callProviderMetadata: _cpm,
+      rawInput: _ri,
+      rawOutput: _ro,
+      ...rest
+    } = record
+    return rest as StoredMessage["parts"][number]
+  })
 }
 
 /**
@@ -52,15 +91,18 @@ export function exportToJsonlPerMessage(
 ): string {
   const rows = allBranches ? messages : visibleThread(messages, options.activeBranchByGroup ?? {})
   const includeTimestamps = options.includeTimestamps !== false
+  const anonymous = options.anonymous === true
   return rows
     .map((m) => {
       const { branchGroupId, branchIndex, branchOwnerId } = branchMeta(m)
+      const stripIdentity = anonymous || isWithheldMessage(m)
+      const projectedParts = projectRemoteDocumentData(m.parts, false)
       return JSON.stringify({
         id: m.id,
         role: m.role,
         ...(includeTimestamps ? { createdAt: m.createdAt } : {}),
-        parts: projectRemoteDocumentData(m.parts, false),
-        ...(m.senderId !== undefined ? { senderId: m.senderId } : {}),
+        parts: anonymous ? stripAnonymousPartFields(projectedParts) : projectedParts,
+        ...(!stripIdentity && m.senderId !== undefined ? { senderId: m.senderId } : {}),
         ...(branchGroupId !== undefined ? { branchGroupId } : {}),
         ...(branchIndex !== undefined ? { branchIndex } : {}),
         ...(branchOwnerId !== undefined ? { branchOwnerId } : {}),

@@ -132,7 +132,15 @@ describe("SingleExportDialog", () => {
     expect(props.files).toEqual({ session })
     await props.buildPayload()
     expect(mockBuildChatShare).toHaveBeenCalledWith(
-      expect.objectContaining({ format: "jsonl", session, includeAllBranches: true })
+      expect.objectContaining({
+        format: "jsonl",
+        session,
+        includeAllBranches: true,
+        includeMetadata: false,
+        includeSessionConfig: false,
+        includeReasoning: false,
+        includeToolDetails: false,
+      })
     )
   })
 

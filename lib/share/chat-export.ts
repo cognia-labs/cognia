@@ -30,19 +30,174 @@ import {
   type PersonalMarkV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import { bindPersonalShareSnapshot } from "./personal-snapshot"
+import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 
-export interface BuildChatShareArgs {
+/** Granular public-audience content scope; every detail toggle defaults to off. */
+export interface PublicChatShareScope {
+  /** Include assistant reasoning / thinking blocks. Default false. */
+  includeReasoning?: boolean
+  /** Include raw tool inputs, outputs, errors, subagent logs, and attached turn context. Default false. */
+  includeToolDetails?: boolean
+  /** Include basic conversation metadata (model, kind, timestamps). Default false. */
+  includeMetadata?: boolean
+  /** Include system prompt and working directory inside metadata. Default false. */
+  includeSessionConfig?: boolean
+}
+
+export const DEFAULT_PUBLIC_CHAT_SHARE_SCOPE: Required<PublicChatShareScope> = {
+  includeReasoning: false,
+  includeToolDetails: false,
+  includeMetadata: false,
+  includeSessionConfig: false,
+}
+
+export interface BuildChatShareArgs extends PublicChatShareScope {
   format: SingleExportFormat
   session: ChatSession
   theme?: ThemeId
   customTheme?: ThemeTokens
-  includeMetadata?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
   /** Lay the theme's real wallpaper behind the export (HTML/animated only). */
   withWallpaper?: boolean
   /** JSONL formats only — include every regeneration branch (see `renderSingleExport`). */
   includeAllBranches?: boolean
+}
+
+const PUBLIC_SOURCE_ORIGINS = new Set(["anthropic", "cognia-web"])
+const TOOL_DETAIL_PART_TYPES = new Set([
+  "dynamic-tool",
+  "data-tool-summary",
+  "source-document",
+  "subagent",
+  "agent-team-dispatch",
+  "squad-run",
+  "squad-gate",
+])
+const SAFE_PUBLIC_DATA_PART_TYPES = new Set(["data-commentary", "data-shared-withheld"])
+
+function sanitizePublicPart(
+  part: StoredMessage["parts"][number],
+  scope: { includeReasoning: boolean; includeToolDetails: boolean }
+): StoredMessage["parts"][number] | null {
+  if (!part || typeof part !== "object") return part
+  const record = part as Record<string, unknown>
+  const type = typeof record.type === "string" ? record.type : ""
+  if (type === "reasoning" && !scope.includeReasoning) return null
+  if (
+    !scope.includeToolDetails &&
+    (type.startsWith("tool-") ||
+      TOOL_DETAIL_PART_TYPES.has(type) ||
+      (type.startsWith("data-") && !SAFE_PUBLIC_DATA_PART_TYPES.has(type)))
+  ) {
+    return null
+  }
+  const {
+    providerMetadata: _pm,
+    callProviderMetadata: _cpm,
+    rawInput: _ri,
+    rawOutput: _ro,
+    ...cleaned
+  } = record
+  if (type === "sources" && Array.isArray(cleaned.sources)) {
+    const publicSources = cleaned.sources.filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === "object" &&
+        item !== null &&
+        PUBLIC_SOURCE_ORIGINS.has(String((item as { origin?: unknown }).origin ?? ""))
+    )
+    if (publicSources.length === 0) return null
+    return { ...cleaned, sources: publicSources } as StoredMessage["parts"][number]
+  }
+  return cleaned as StoredMessage["parts"][number]
+}
+
+/** Strict session-field whitelist for anonymous public shares. */
+export function projectPublicShareSession(
+  session: ChatSession,
+  scope: PublicChatShareScope = DEFAULT_PUBLIC_CHAT_SHARE_SCOPE
+): ChatSession {
+  const out: Record<string, unknown> = {
+    id: session.id,
+    title: session.title,
+  }
+  if (session.createdAt !== undefined) out.createdAt = session.createdAt
+  if (session.updatedAt !== undefined) out.updatedAt = session.updatedAt
+  if (session.activeBranchByGroup !== undefined) {
+    out.activeBranchByGroup = session.activeBranchByGroup
+  }
+  if (scope.includeMetadata) {
+    if (session.kind !== undefined) out.kind = session.kind
+    if (session.model !== undefined) out.model = session.model
+  }
+  if (scope.includeSessionConfig) {
+    if (session.systemPrompt !== undefined) out.systemPrompt = session.systemPrompt
+    if (session.workingDir !== undefined) out.workingDir = session.workingDir
+  }
+  return out as unknown as ChatSession
+}
+
+/**
+ * Strip sender/actor identity, private metadata, provider metadata, and
+ * non-selected technical details (reasoning, tool calls, attached context)
+ * before a conversation is rendered for a public audience.
+ */
+export function projectPublicShareMessages(
+  messages: readonly StoredMessage[],
+  scope: PublicChatShareScope & { includeTokens?: boolean } = DEFAULT_PUBLIC_CHAT_SHARE_SCOPE
+): StoredMessage[] {
+  const includeReasoning = scope.includeReasoning === true
+  const includeToolDetails = scope.includeToolDetails === true
+  const includeTokens = scope.includeTokens === true
+
+  return messages.map((message) => {
+    const raw = message as unknown as Record<string, unknown>
+    const {
+      senderId: _senderId,
+      senderKind: _senderKind,
+      collaboration: _collaboration,
+      turnKey: _turnKey,
+      runId: _runId,
+      projectId: _projectId,
+      metadata: rawMetadata,
+      parts: rawParts,
+      ...rest
+    } = raw
+
+    const next: Record<string, unknown> = { ...rest }
+    if (Array.isArray(rawParts)) {
+      const baseParts = includeToolDetails
+        ? rawParts
+        : stripPromptPreambleFromParts(rawParts as StoredMessage["parts"])
+      next.parts = (baseParts as StoredMessage["parts"])
+        .map((part) => sanitizePublicPart(part, { includeReasoning, includeToolDetails }))
+        .filter((part): part is StoredMessage["parts"][number] => part !== null)
+    }
+
+    if (rawMetadata && typeof rawMetadata === "object") {
+      const metaObj = rawMetadata as Record<string, unknown>
+      const isWithheld =
+        Array.isArray(metaObj.personalMarks) &&
+        metaObj.personalMarks.some(
+          (mark) =>
+            typeof mark === "object" &&
+            mark !== null &&
+            (mark as { source?: unknown }).source === "withheld"
+        )
+      const safeMeta: Record<string, unknown> = {}
+      for (const key of ["branchGroupId", "branchIndex", "branchOwnerId"] as const) {
+        if (metaObj[key] !== undefined) safeMeta[key] = metaObj[key]
+      }
+      if (includeTokens && !isWithheld && metaObj.usage !== undefined) {
+        safeMeta.usage = metaObj.usage
+      }
+      if (Object.keys(safeMeta).length > 0) {
+        next.metadata = safeMeta
+      }
+    }
+
+    return next as unknown as StoredMessage
+  })
 }
 
 export interface MultiChatShareCopy {
@@ -185,6 +340,32 @@ function bindChatSnapshot(
   })
 }
 
+/**
+ * Prepare a single conversation for any anonymous public surface (chat share
+ * link or chat-derived A2UI page): enforces shared-session export authorization,
+ * withholds personal-marked messages and tainted titles, projects away sender
+ * identity and private details, and provides a snapshot proof binder.
+ */
+export async function prepareAnonymousChatShare(
+  session: ChatSession,
+  messages: StoredMessage[],
+  scope: PublicChatShareScope & { includeTokens?: boolean } = DEFAULT_PUBLIC_CHAT_SHARE_SCOPE
+): Promise<{
+  session: ChatSession
+  messages: StoredMessage[]
+  stamp: string
+  bindProof: (payload: SharePayload) => SharePayload
+}> {
+  await assertSharedSessionExport(session)
+  const snapshot = await anonymousChatSnapshot(session, messages)
+  return {
+    session: projectPublicShareSession(snapshot.session, scope),
+    messages: projectPublicShareMessages(snapshot.messages, scope),
+    stamp: snapshot.stamp,
+    bindProof: (payload) => bindChatSnapshot(payload, [{ session, stamp: snapshot.stamp }]),
+  }
+}
+
 /** Render one conversation for a share, with its media resolved. */
 export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBuild> {
   await assertSharedSessionExport(args.session)
@@ -192,34 +373,41 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     await import("@/lib/export/resolve-session-messages")
   const resolved = await resolveAuthoritativeSessionMessages(args.session)
   const snapshot = await anonymousChatSnapshot(resolved.session, resolved.messages)
+  const scope: PublicChatShareScope & { includeTokens: boolean } = {
+    includeReasoning: args.includeReasoning ?? false,
+    includeToolDetails: args.includeToolDetails ?? false,
+    includeMetadata: args.includeMetadata ?? false,
+    includeSessionConfig: args.includeSessionConfig ?? false,
+    includeTokens: args.includeTokens ?? false,
+  }
+  const publicSession = projectPublicShareSession(snapshot.session, scope)
+  const publicMessages = projectPublicShareMessages(snapshot.messages, scope)
+  const renderIncludeMetadata = Boolean(scope.includeMetadata || scope.includeSessionConfig)
+  const renderIncludeTimestamps = args.includeTimestamps ?? scope.includeMetadata ?? false
   const [wallpaperDataUrl, provenance, media, labels] = await Promise.all([
     resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
     resolveSessionTwinProvenance(snapshot.session, snapshot.messages),
-    materializeChatShareMedia(snapshot.messages),
+    materializeChatShareMedia(publicMessages),
     loadExportLabels(),
   ])
   const rendered = renderSingleExport({
     format: args.format,
-    session: snapshot.session,
+    session: publicSession,
     messages: media.messages,
     labels,
     theme: args.theme,
     customTheme: args.customTheme,
-    includeMetadata: args.includeMetadata,
-    includeTimestamps: args.includeTimestamps,
-    includeTokens: args.includeTokens,
+    includeMetadata: renderIncludeMetadata,
+    includeTimestamps: renderIncludeTimestamps,
+    includeTokens: scope.includeTokens,
     includeAllBranches: args.includeAllBranches,
     wallpaperDataUrl,
     provenance,
+    anonymous: true,
   })
   return {
     payload: bindChatSnapshot(
-      chatExportPayload(
-        rendered,
-        args.format,
-        snapshot.session.title || "Conversation",
-        provenance
-      ),
+      chatExportPayload(rendered, args.format, publicSession.title || "Conversation", provenance),
       [{ session: args.session, stamp: snapshot.stamp }]
     ),
     attachments: media.attachments,
@@ -241,6 +429,15 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
     throw new Error("At least one conversation is required to build a multi-chat share")
   }
   await assertChatShareAccess(args.sessions)
+
+  const scope: PublicChatShareScope = {
+    includeReasoning: args.includeReasoning ?? false,
+    includeToolDetails: args.includeToolDetails ?? false,
+    includeMetadata: args.includeMetadata ?? false,
+    includeSessionConfig: args.includeSessionConfig ?? false,
+  }
+  const renderIncludeMetadata = Boolean(scope.includeMetadata || scope.includeSessionConfig)
+  const renderIncludeTimestamps = args.includeTimestamps ?? scope.includeMetadata ?? false
 
   const db = getDb()
   const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
@@ -271,9 +468,18 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
       )
     })(),
   ])
+  const projectedSnapshots = snapshots.map((entry) => ({
+    rawSession: entry.session,
+    rawMessages: entry.messages,
+    session: projectPublicShareSession(entry.session, scope),
+    messages: projectPublicShareMessages(entry.messages, scope),
+    stamp: entry.stamp,
+  }))
   // One budget for the whole bundle: the envelope is one request however many
   // conversations it carries.
-  const media = await materializeChatShareMedia(snapshots.flatMap((entry) => entry.messages))
+  const media = await materializeChatShareMedia(
+    projectedSnapshots.flatMap((entry) => entry.messages)
+  )
   const messagesBySession = new Map<string, StoredMessage[]>()
   for (const row of media.messages) {
     const messages = messagesBySession.get(row.sessionId)
@@ -283,13 +489,13 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
   const exportedAt = new Date()
   const [provenanceBySession, labels] = await Promise.all([
     Promise.all(
-      snapshots.map(({ session }) =>
-        resolveSessionTwinProvenance(session, messagesBySession.get(session.id) ?? [])
+      projectedSnapshots.map(({ rawSession, rawMessages }) =>
+        resolveSessionTwinProvenance(rawSession, rawMessages)
       )
     ),
     loadExportLabels(),
   ])
-  const conversations = snapshots.map(({ session }, index) => ({
+  const conversations = projectedSnapshots.map(({ session }, index) => ({
     title: session.title || args.copy.frameTitle,
     html: renderSingleExport({
       format: "html",
@@ -299,10 +505,11 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
       exportedAt,
       theme: args.theme,
       customTheme: args.customTheme,
-      includeMetadata: args.includeMetadata,
-      includeTimestamps: args.includeTimestamps,
+      includeMetadata: renderIncludeMetadata,
+      includeTimestamps: renderIncludeTimestamps,
       wallpaperDataUrl,
       provenance: provenanceBySession[index],
+      anonymous: true,
     }).content,
   }))
 
