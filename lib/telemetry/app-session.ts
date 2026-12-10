@@ -18,6 +18,27 @@ interface LaunchStorage {
   setItem(key: string, value: string): void
 }
 
+function readFirstLaunchSeen(storage: LaunchStorage | undefined): boolean | null {
+  if (!storage) return null
+  try {
+    return Boolean(storage.getItem(APP_LAUNCH_STORAGE_KEY))
+  } catch {
+    // A storage failure must never suppress the launch event itself.
+    return null
+  }
+}
+
+function recordFirstLaunch(storage: LaunchStorage | undefined, now: number): void {
+  if (!storage) return
+  try {
+    if (!storage.getItem(APP_LAUNCH_STORAGE_KEY)) {
+      storage.setItem(APP_LAUNCH_STORAGE_KEY, String(now))
+    }
+  } catch {
+    // Best effort: never fail launch tracking if storage rejects writes.
+  }
+}
+
 /**
  * True the first time this install ever launches, so an activation funnel can
  * separate new installs from returning ones without a person profile.
@@ -25,15 +46,10 @@ interface LaunchStorage {
  * Reads *and stamps* in one call: the flag is only meaningful once.
  */
 export function consumeFirstLaunchFlag(storage: LaunchStorage | undefined, now: number): boolean {
-  if (!storage) return false
-  try {
-    if (storage.getItem(APP_LAUNCH_STORAGE_KEY)) return false
-    storage.setItem(APP_LAUNCH_STORAGE_KEY, String(now))
-    return true
-  } catch {
-    // A storage failure must never suppress the launch event itself.
-    return false
-  }
+  const seen = readFirstLaunchSeen(storage)
+  if (seen !== false) return false
+  recordFirstLaunch(storage, now)
+  return true
 }
 
 export interface AppLaunchContext {
@@ -44,13 +60,23 @@ export interface AppLaunchContext {
   now?: () => number
 }
 
-export function trackAppLaunched(context: AppLaunchContext): Promise<boolean> {
-  return trackEvent("app.launched", {
+export async function trackAppLaunched(context: AppLaunchContext): Promise<boolean> {
+  const now = (context.now ?? Date.now)()
+  // Do not consume the first-launch marker while telemetry is opted out or
+  // blocked (WTA-10): the first launch that is actually authorized and
+  // delivered carries `firstLaunch: true` so the installation can enter the
+  // first-observed activation cohort.
+  const firstLaunch = readFirstLaunchSeen(context.storage) === false
+  const delivered = await trackEvent("app.launched", {
     runtime: context.runtime,
     appVersion: context.appVersion,
     locale: context.locale,
-    firstLaunch: consumeFirstLaunchFlag(context.storage, (context.now ?? Date.now)()),
+    firstLaunch,
   })
+  if (delivered && firstLaunch) {
+    recordFirstLaunch(context.storage, now)
+  }
+  return delivered
 }
 
 export function trackScreenViewed(pathname: string | null | undefined): Promise<boolean> {

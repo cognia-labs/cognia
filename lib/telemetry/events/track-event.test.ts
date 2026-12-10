@@ -549,3 +549,112 @@ it("drains in-flight OTLP requests on graceful shutdown and aborts them when rem
   expect(remoteSignal?.aborted).toBe(true)
   await expect(pending).resolves.toEqual({ delivered: ["local"], failed: ["otlp"] })
 })
+
+it("keeps or drops distinct lifecycle events together via correlationSamplingKey across restarts (WT-03)", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 0.5,
+  })
+  let keptId = ""
+  let droppedId = ""
+  for (let index = 0; index < 200 && (!keptId || !droppedId); index += 1) {
+    const candidate = `run_corr_${index}`
+    const score = __TESTING__.correlationSamplingScore(`workflow.run:${candidate}`)
+    if (!keptId && score < 0.5) keptId = candidate
+    if (!droppedId && score >= 0.5) droppedId = candidate
+  }
+  expect(keptId).not.toBe("")
+  expect(droppedId).not.toBe("")
+
+  __TESTING__.setSamplingSalt("process-boot-1")
+  await expect(
+    trackEvent(
+      "workflow.run.started",
+      { runId: keptId, trigger: "trigger.manual" },
+      { correlationSamplingKey: `workflow.run:${keptId}` }
+    )
+  ).resolves.toBe(true)
+  await expect(
+    trackEvent(
+      "workflow.run.started",
+      { runId: droppedId, trigger: "trigger.manual" },
+      { correlationSamplingKey: `workflow.run:${droppedId}` }
+    )
+  ).resolves.toBe(false)
+
+  // Simulate process restart with a fresh random samplingSalt: end events still match start.
+  __TESTING__.setSamplingSalt("process-boot-2")
+  await expect(
+    trackEvent(
+      "workflow.run.completed",
+      { runId: keptId, durationMs: 10 },
+      { correlationSamplingKey: `workflow.run:${keptId}` }
+    )
+  ).resolves.toBe(true)
+  await expect(
+    trackEvent(
+      "workflow.run.completed",
+      { runId: droppedId, durationMs: 10 },
+      { correlationSamplingKey: `workflow.run:${droppedId}` }
+    )
+  ).resolves.toBe(false)
+})
+
+it("discards only the disabled category's pending and in-flight work when a category toggle turns off (WTA-02)", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: true },
+  })
+  const signals: Array<{ routeOrRun: string; signal?: AbortSignal }> = []
+  let resolveChat!: () => void
+  const otlp = createOtlpBehaviorEventExporter((body, signal) => {
+    const isWorkflow = body.includes("workflow.run.started")
+    signals.push({ routeOrRun: isWorkflow ? "workflow" : "chat", signal })
+    if (isWorkflow) return new Promise<void>(() => {})
+    return new Promise<void>((resolve) => {
+      resolveChat = resolve
+    })
+  })
+  const customDiscard = jest.fn()
+  configureBehaviorEventExporters([
+    otlp,
+    {
+      id: "custom-remote",
+      export: jest.fn().mockResolvedValue(undefined),
+      discardPending: customDiscard,
+    },
+  ])
+
+  const workflowPending = trackEventDelivery("workflow.run.started", {
+    runId: "run-opt-out",
+    trigger: "trigger.manual",
+  })
+  const chatPending = trackEventDelivery("chat.message.sent", {
+    sessionId: "s1",
+    provider: "anthropic",
+    surface: "chat",
+  })
+
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: true },
+    categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, workflow: false },
+  })
+
+  expect(customDiscard).toHaveBeenCalledWith({ category: "workflow" })
+  expect(signals.find((s) => s.routeOrRun === "workflow")?.signal?.aborted).toBe(true)
+  expect(signals.find((s) => s.routeOrRun === "chat")?.signal?.aborted).toBe(false)
+
+  resolveChat()
+  await expect(workflowPending).resolves.toEqual({
+    delivered: ["custom-remote"],
+    failed: ["otlp"],
+  })
+  await expect(chatPending).resolves.toEqual({
+    delivered: ["otlp", "custom-remote"],
+    failed: [],
+  })
+})

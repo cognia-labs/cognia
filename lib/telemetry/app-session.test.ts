@@ -112,4 +112,45 @@ describe("app-session events", () => {
     await expect(trackScreenViewed("/memory")).resolves.toBe(false)
     expect(exported).toEqual([])
   })
+
+  it("preserves firstLaunch: true until the first authorized launch is actually delivered (WTA-10)", async () => {
+    // Prior launches before telemetry consent must not consume the marker.
+    await expect(
+      trackAppLaunched({
+        runtime: "tauri",
+        appVersion: "1.2.3",
+        locale: "en",
+        storage: localStorage,
+        now: () => 1_700_000_000_000,
+      })
+    ).resolves.toBe(false)
+    expect(localStorage.getItem(APP_LAUNCH_STORAGE_KEY)).toBeNull()
+    expect(exported).toEqual([])
+
+    // Enabling telemetry later lets the first observable launch join the cohort.
+    localStorage.setItem(BEHAVIOR_TELEMETRY_STORAGE_KEY, "true")
+    await expect(
+      trackAppLaunched({
+        runtime: "tauri",
+        appVersion: "1.2.3",
+        locale: "en",
+        storage: localStorage,
+        now: () => 1_700_000_005_000,
+      })
+    ).resolves.toBe(true)
+    expect(localStorage.getItem(APP_LAUNCH_STORAGE_KEY)).toBe("1700000005000")
+    expect(exported[0]?.attributes).toMatchObject({ firstLaunch: true })
+
+    // Subsequent authorized launches report returning installs.
+    await expect(
+      trackAppLaunched({
+        runtime: "tauri",
+        appVersion: "1.2.3",
+        locale: "en",
+        storage: localStorage,
+        now: () => 1_700_000_010_000,
+      })
+    ).resolves.toBe(true)
+    expect(exported[1]?.attributes).toMatchObject({ firstLaunch: false })
+  })
 })

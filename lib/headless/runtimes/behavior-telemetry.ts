@@ -94,7 +94,7 @@ function buildOtlpExporter(environment: Env): BehaviorEventExporter | null {
 }
 
 /** Why the PostHog destination could not be installed, for a one-shot warning. */
-type PostHogSkipReason = "unconfigured" | "missing-installation-id"
+type PostHogSkipReason = "unconfigured" | "partial-config" | "missing-installation-id"
 
 export interface HeadlessPostHogResolution {
   exporters: BehaviorEventExporter[]
@@ -126,12 +126,27 @@ export function resolveHeadlessPostHogProductDistinctId(environment: Env): strin
 }
 
 export function resolveHeadlessPostHogExporters(environment: Env): HeadlessPostHogResolution {
-  const host =
-    trimmed(environment?.COGNIA_POSTHOG_HOST) || trimmed(environment?.NEXT_PUBLIC_POSTHOG_HOST)
-  const projectToken =
-    trimmed(environment?.COGNIA_POSTHOG_PROJECT_TOKEN) ||
-    trimmed(environment?.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN)
-  if (!host || !projectToken) return { exporters: [], skipped: "unconfigured" }
+  const brainHost = trimmed(environment?.COGNIA_POSTHOG_HOST)
+  const brainToken = trimmed(environment?.COGNIA_POSTHOG_PROJECT_TOKEN)
+  const defaultHost = trimmed(environment?.NEXT_PUBLIC_POSTHOG_HOST)
+  const defaultToken = trimmed(environment?.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN)
+
+  // Resolve host + token as an atomic pair (ADR-0074, WTA-03): setting only
+  // one half of `COGNIA_POSTHOG_*` must never silently combine with the other
+  // half of `NEXT_PUBLIC_POSTHOG_*`.
+  let host = ""
+  let projectToken = ""
+  if (brainHost || brainToken) {
+    if (!brainHost || !brainToken) return { exporters: [], skipped: "partial-config" }
+    host = brainHost
+    projectToken = brainToken
+  } else if (defaultHost || defaultToken) {
+    if (!defaultHost || !defaultToken) return { exporters: [], skipped: "partial-config" }
+    host = defaultHost
+    projectToken = defaultToken
+  } else {
+    return { exporters: [], skipped: "unconfigured" }
+  }
 
   const installationId = resolveHeadlessPostHogProductDistinctId(environment)
   if (!installationId) return { exporters: [], skipped: "missing-installation-id" }
@@ -194,6 +209,13 @@ registerHeadlessRuntime({
       // A misconfigured PostHog destination is only worth a warning once the
       // account actually asked for remote export — an operator who never
       // intended to use PostHog should not see this at all.
+      if (wantsRemote && posthogSkipped === "partial-config" && !warnedPostHogSkipped) {
+        warnedPostHogSkipped = true
+        ctx.log(
+          "warn",
+          "PostHog behavior export is partially configured and disabled: set both COGNIA_POSTHOG_HOST and COGNIA_POSTHOG_PROJECT_TOKEN (or both NEXT_PUBLIC_POSTHOG_* variables) as a complete pair"
+        )
+      }
       if (wantsRemote && posthogSkipped === "missing-installation-id" && !warnedPostHogSkipped) {
         warnedPostHogSkipped = true
         ctx.log(

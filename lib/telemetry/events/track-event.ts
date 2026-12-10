@@ -1,9 +1,15 @@
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { TransportHealthSnapshot } from "@/types/logging"
 import { appendBehaviorEvent } from "@/lib/db/behavior-events"
-import { getBehaviorTelemetrySettings, subscribeBehaviorTelemetrySettings } from "./settings"
+import {
+  BEHAVIOR_TELEMETRY_CATEGORIES,
+  getBehaviorTelemetrySettings,
+  subscribeBehaviorTelemetrySettings,
+  type BehaviorTelemetryCategory,
+} from "./settings"
 import {
   TELEMETRY_EVENT_CATALOG,
+  validateTelemetryEventAttributes,
   type TelemetryEventCatalog,
   type TelemetryEventName,
 } from "./catalog"
@@ -12,7 +18,19 @@ type EventAttributes = Record<string, string | number | boolean>
 /** Posts one serialized OTLP `resourceLogs` payload; rejects when refused. */
 type OtlpBodySender = (body: string, signal?: AbortSignal) => Promise<void>
 
+export interface FrozenSamplingDecision {
+  /** Frozen keep/drop decision captured when a multi-step attempt started. */
+  decision: "in" | "out"
+  /** Effective sample rate at the moment the attempt started (reported for coverage metadata). */
+  sampleRate: number
+}
+
 export interface BehaviorEventDeliveryOptions {
+  /**
+   * Transport cancellation signal for this telemetry write ONLY — never pass a
+   * business operation's already-aborted `AbortSignal` when reporting that the
+   * business operation was cancelled, or delivery will skip with `"aborted"`.
+   */
   signal?: AbortSignal
   /** Flush final metrics without waiting for the destination batch timer. */
   flushImmediately?: boolean
@@ -23,6 +41,22 @@ export interface BehaviorEventDeliveryOptions {
    * away (audit A14). Raising the rate to 1 or lowering it to 0 still wins.
    */
   samplingKey?: string
+  /**
+   * Correlation key shared across distinct lifecycle event names of the same
+   * logical entity (for example `workflow.run:${runId}` across `started`,
+   * `completed`, `failed`, and `cancelled`). Unlike `samplingKey`, it is not
+   * prefixed with the event name and hashes deterministically without a
+   * process-random salt so resume and cross-process cancellation share the
+   * exact same keep/drop decision (WT-03).
+   */
+  correlationSamplingKey?: string
+  /**
+   * Frozen sampling decision captured when a multi-step attempt started
+   * (`beginTelemetryAttempt`). Keeps all steps of the attempt consistent even
+   * if fractional `sampleRate` changes mid-attempt, while still honouring
+   * opt-out (`enabled: false`, category disabled, or `sampleRate <= 0`).
+   */
+  frozenSampling?: FrozenSamplingDecision
 }
 
 export interface BehaviorEventEnvelope {
@@ -30,6 +64,8 @@ export interface BehaviorEventEnvelope {
   category: (typeof TELEMETRY_EVENT_CATALOG)[TelemetryEventName]["category"]
   at: number
   attributes: EventAttributes
+  /** Effective sample rate applied to this event (`0..1`), used by exporters for coverage metadata. */
+  sampleRate?: number
 }
 
 export interface BehaviorEventExporter {
@@ -43,8 +79,8 @@ export interface BehaviorEventExporter {
   requiresRemoteConsent?: boolean
   /** Withdraw consent immediately and discard any destination-owned queue. */
   close?: () => void | Promise<void>
-  /** Drop queued work without disabling a configured destination. */
-  discardPending?: () => void
+  /** Drop queued/retrying work without disabling a configured destination. */
+  discardPending?: (filter?: { category?: BehaviorTelemetryCategory }) => void
   /** Normal runtime teardown: stop accepting events and drain pending work. */
   shutdown?: () => void | Promise<void>
   /** Current exporter delivery health for the unified Logs overview. */
@@ -69,6 +105,21 @@ export interface BehaviorEventDeliveryResult {
   skippedReason?: BehaviorEventSkippedReason
 }
 
+export type BehaviorEventDeliveryStatus = "delivered" | "partial" | "failed" | "skipped"
+
+/**
+ * Classify a delivery result without conflating partial acceptance (for example
+ * `local` succeeded while a remote exporter failed) with full delivery.
+ */
+export function classifyBehaviorEventDelivery(
+  result: BehaviorEventDeliveryResult
+): BehaviorEventDeliveryStatus {
+  if (result.skippedReason) return "skipped"
+  if (result.delivered.length > 0 && result.failed.length === 0) return "delivered"
+  if (result.delivered.length > 0 && result.failed.length > 0) return "partial"
+  return "failed"
+}
+
 let exporters: BehaviorEventExporter[] = []
 
 /**
@@ -78,9 +129,8 @@ let exporters: BehaviorEventExporter[] = []
  */
 let samplingSalt = Math.random().toString(36).slice(2)
 
-/** FNV-1a 32-bit hash mapped uniformly into `[0, 1)`. */
-function samplingScore(key: string): number {
-  const input = `${samplingSalt}\u0000${key}`
+/** FNV-1a 32-bit hash with Murmur3 fmix32 finalizer mapped uniformly into `[0, 1)`. */
+function hashToUnitInterval(input: string): number {
   let hash = 0x811c9dc5
   for (let index = 0; index < input.length; index += 1) {
     hash ^= input.charCodeAt(index)
@@ -95,9 +145,24 @@ function samplingScore(key: string): number {
   return (hash >>> 0) / 0x100000000
 }
 
-function sampledIn(sampleRate: number, key: string | undefined): boolean {
+/** Session-salted score for single-event-name updates (`samplingKey`). */
+function samplingScore(key: string): number {
+  return hashToUnitInterval(`${samplingSalt}\u0000${key}`)
+}
+
+/** Process-stable score for cross-event lifecycle correlation (`correlationSamplingKey`). */
+export function correlationSamplingScore(key: string): number {
+  return hashToUnitInterval(key)
+}
+
+function sampledIn(
+  sampleRate: number,
+  key: string | undefined,
+  correlationKey: string | undefined
+): boolean {
   if (sampleRate >= 1) return true
   if (sampleRate <= 0) return false
+  if (correlationKey !== undefined) return correlationSamplingScore(correlationKey) < sampleRate
   if (key === undefined) return Math.random() < sampleRate
   return samplingScore(key) < sampleRate
 }
@@ -110,6 +175,11 @@ subscribeBehaviorTelemetrySettings((previous, next) => {
   if (previous.destinations.remote && !next.destinations.remote) {
     for (const exporter of exporters) {
       if (exporter.requiresRemoteConsent) exporter.discardPending?.()
+    }
+  }
+  for (const category of BEHAVIOR_TELEMETRY_CATEGORIES) {
+    if (previous.categories[category] && !next.categories[category]) {
+      for (const exporter of exporters) exporter.discardPending?.({ category })
     }
   }
 })
@@ -170,14 +240,27 @@ function abortablePromise<T>(work: Promise<T>, signal: AbortSignal): Promise<T> 
 export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): BehaviorEventExporter {
   let closed = false
   let epoch = 0
+  const categoryEpochs = new Map<BehaviorTelemetryCategory, number>()
   let discardReason = new Error("OTLP behavior exporter discarded pending requests")
-  const activeControllers = new Set<AbortController>()
+  const activeControllers = new Map<AbortController, BehaviorTelemetryCategory>()
   const inFlight = new Set<Promise<void>>()
 
-  const abortActive = (reason: Error) => {
+  const categoryEpoch = (category: BehaviorTelemetryCategory): number =>
+    categoryEpochs.get(category) ?? 0
+
+  const abortActive = (reason: Error, category?: BehaviorTelemetryCategory) => {
+    if (category) {
+      categoryEpochs.set(category, categoryEpoch(category) + 1)
+      for (const [controller, controllerCategory] of activeControllers) {
+        if (controllerCategory !== category) continue
+        controller.abort(reason)
+        activeControllers.delete(controller)
+      }
+      return
+    }
     epoch += 1
     discardReason = reason
-    for (const controller of activeControllers) controller.abort(reason)
+    for (const controller of activeControllers.keys()) controller.abort(reason)
     activeControllers.clear()
   }
 
@@ -193,21 +276,26 @@ export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): Beh
         return Promise.reject(new Error("OTLP behavior exporter is closed"))
       }
       const requestEpoch = epoch
+      const requestCategoryEpoch = categoryEpoch(event.category)
       const controller = new AbortController()
-      activeControllers.add(controller)
+      activeControllers.set(controller, event.category)
       const onCallerAbort = () =>
         controller.abort(callerSignal?.reason ?? new Error("OTLP export aborted"))
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true })
       if (callerSignal?.aborted) onCallerAbort()
       const work = (async () => {
         try {
-          const body = toOtlpLogBody(event.name, event.attributes, event.at)
+          const body = toOtlpLogBody(event.name, event.attributes, event.at, event.sampleRate)
           await abortablePromise(exportBody(body, controller.signal), controller.signal)
           // Reject completions from a superseded epoch even when the underlying
           // sender ignored the AbortSignal (audit UI17). Note: graceful
           // `shutdown()` sets `closed` without bumping `epoch` so in-flight
           // work can drain cleanly.
-          if (requestEpoch !== epoch || controller.signal.aborted) {
+          if (
+            requestEpoch !== epoch ||
+            requestCategoryEpoch !== categoryEpoch(event.category) ||
+            controller.signal.aborted
+          ) {
             throw controller.signal.reason ?? discardReason
           }
         } finally {
@@ -219,8 +307,11 @@ export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): Beh
       void work.finally(() => inFlight.delete(work))
       return work
     },
-    discardPending: () => {
-      abortActive(new Error("OTLP behavior telemetry consent was withdrawn"))
+    discardPending: (filter) => {
+      const reason = filter?.category
+        ? new Error(`OTLP ${filter.category} behavior telemetry consent was withdrawn`)
+        : new Error("OTLP behavior telemetry consent was withdrawn")
+      abortActive(reason, filter?.category)
     },
     close: () => {
       closed = true
@@ -234,34 +325,12 @@ export function createOtlpBehaviorEventExporter(exportBody: OtlpBodySender): Beh
   }
 }
 
-function normalizeEventAttributes(value: unknown): EventAttributes | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  const entries = Object.entries(value)
-  if (entries.length > 32) return null
-
-  const normalized: EventAttributes = {}
-  for (const [key, attribute] of entries) {
-    if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key)) return null
-    if (typeof attribute === "number") {
-      if (!Number.isFinite(attribute)) return null
-      normalized[key] = attribute
-      continue
-    }
-    if (typeof attribute === "string") {
-      if (attribute.length > 512) return null
-      normalized[key] = attribute
-      continue
-    }
-    if (typeof attribute === "boolean") {
-      normalized[key] = attribute
-      continue
-    }
-    return null
-  }
-  return normalized
-}
-
-function toOtlpLogBody(name: TelemetryEventName, attributes: EventAttributes, at: number): string {
+function toOtlpLogBody(
+  name: TelemetryEventName,
+  attributes: EventAttributes,
+  at: number,
+  sampleRate = 1
+): string {
   return JSON.stringify({
     resourceLogs: [
       {
@@ -275,6 +344,8 @@ function toOtlpLogBody(name: TelemetryEventName, attributes: EventAttributes, at
                 body: { stringValue: name },
                 attributes: [
                   { key: "event.name", value: { stringValue: name } },
+                  { key: "cognia.identity_scope", value: { stringValue: "installation" } },
+                  { key: "cognia.sample_rate", value: { doubleValue: sampleRate } },
                   ...Object.entries(attributes).map(([key, value]) => ({
                     key,
                     value:
@@ -313,8 +384,20 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
   const isDeliveryProbe = name === "telemetry.posthog.test"
   const samplingKey =
     options?.samplingKey === undefined ? undefined : `${name}:${options.samplingKey}`
-  if (!isDeliveryProbe && !sampledIn(settings.sampleRate, samplingKey)) return empty("sampled-out")
-  const normalized = normalizeEventAttributes(attributes)
+  let effectiveSampleRate = settings.sampleRate
+  if (!isDeliveryProbe) {
+    if (options?.frozenSampling) {
+      if (settings.sampleRate <= 0 || options.frozenSampling.decision === "out") {
+        return empty("sampled-out")
+      }
+      effectiveSampleRate = options.frozenSampling.sampleRate
+    } else if (!sampledIn(settings.sampleRate, samplingKey, options?.correlationSamplingKey)) {
+      return empty("sampled-out")
+    }
+  } else {
+    effectiveSampleRate = 1
+  }
+  const normalized = validateTelemetryEventAttributes(name, attributes)
   if (!normalized) return empty("invalid")
   if (!hasNoLeakingPii(JSON.stringify({ name, attributes: normalized }))) {
     return empty("pii-blocked")
@@ -326,6 +409,7 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
     category: definition.category,
     at,
     attributes: normalized,
+    sampleRate: effectiveSampleRate,
   }
   const sessionId = "sessionId" in normalized ? String(normalized.sessionId) : undefined
   const writes: Array<{ id: string; promise: Promise<unknown> }> = []
@@ -365,6 +449,7 @@ export async function trackEvent<Name extends TelemetryEventName>(
 export const __TESTING__ = {
   toOtlpLogBody,
   samplingScore,
+  correlationSamplingScore,
   setSamplingSalt(salt: string) {
     samplingSalt = salt
   },

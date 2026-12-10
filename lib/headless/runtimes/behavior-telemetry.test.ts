@@ -384,5 +384,48 @@ describe("behavior telemetry headless runtime", () => {
 
       expect(installedIds()).toEqual([])
     })
+
+    it("refuses mixed or partial host/token pairs instead of cross-combining brain and default env vars (WTA-03)", async () => {
+      process.env.COGNIA_POSTHOG_HOST = "https://brain.posthog.example"
+      process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = `phc_${"a".repeat(43)}`
+      process.env.COGNIA_OBSERVABILITY_INSTALLATION_ID = "install-1"
+
+      expect(behaviorTelemetryModule.resolveHeadlessPostHogExporters(process.env)).toEqual({
+        exporters: [],
+        skipped: "partial-config",
+      })
+
+      delete process.env.COGNIA_POSTHOG_HOST
+      process.env.COGNIA_POSTHOG_PROJECT_TOKEN = `phc_${"b".repeat(43)}`
+      process.env.NEXT_PUBLIC_POSTHOG_HOST = "https://us.i.posthog.com"
+      delete process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+
+      expect(behaviorTelemetryModule.resolveHeadlessPostHogExporters(process.env)).toEqual({
+        exporters: [],
+        skipped: "partial-config",
+      })
+
+      delete process.env.COGNIA_POSTHOG_PROJECT_TOKEN
+      expect(behaviorTelemetryModule.resolveHeadlessPostHogExporters(process.env)).toEqual({
+        exporters: [],
+        skipped: "partial-config",
+      })
+
+      const policy = {
+        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+        enabled: true,
+        destinations: { local: false, remote: true },
+      }
+      mockGetSettings.mockResolvedValue({ behaviorTelemetry: policy } as never)
+      mockGetPersisted.mockResolvedValue({ behaviorTelemetry: policy } as never)
+      const log = jest.fn()
+      const runtime = listHeadlessRuntimes().find(({ name }) => name === "behavior-telemetry")
+
+      await runtime!.start({ log } as never)
+      expect(installedIds()).toEqual([])
+      expect(
+        log.mock.calls.some(([, message]) => String(message).includes("partially configured"))
+      ).toBe(true)
+    })
   })
 })
