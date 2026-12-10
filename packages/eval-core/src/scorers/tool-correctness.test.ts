@@ -218,4 +218,72 @@ describe("redundancyScorer", () => {
       argsUnknownCount: 2,
     })
   })
+
+  it("distinguishes genuinely empty {} arguments from unknown arguments (audit A13)", async () => {
+    const s = sample([
+      { name: "GetTime", args: {}, argsKnown: true, index: 0 },
+      { name: "GetTime", args: {}, argsKnown: true, index: 1 },
+    ])
+    const score = await redundancyScorer.score(s, makeCase())
+    expect(score.status).toBe("scored")
+    expect(score.value).toBe(0.5)
+    expect(score.passed).toBe(false)
+    expect(score.metadata).toMatchObject({
+      redundantCount: 1,
+      comparedCalls: 2,
+      argsUnknownCount: 0,
+    })
+  })
+
+  it("scores redundancy via preimage-free argsGroup when raw args are withheld (audit A13)", async () => {
+    const distinct = sample([
+      { name: "Read", args: {}, argsKnown: true, argsGroup: 1, index: 0 },
+      { name: "Read", args: {}, argsKnown: true, argsGroup: 2, index: 1 },
+    ])
+    const passScore = await redundancyScorer.score(distinct, makeCase())
+    expect(passScore.status).toBe("scored")
+    expect(passScore.value).toBe(1)
+    expect(passScore.passed).toBe(true)
+
+    // Matches even if one call kept raw args and the duplicate had its inputPreview redacted.
+    const duplicate = sample([
+      { name: "Read", args: { path: "/a" }, argsKnown: true, argsGroup: 1, index: 0 },
+      { name: "Read", args: {}, argsKnown: true, argsGroup: 1, index: 1 },
+    ])
+    const failScore = await redundancyScorer.score(duplicate, makeCase())
+    expect(failScore.status).toBe("scored")
+    expect(failScore.value).toBe(0.5)
+    expect(failScore.passed).toBe(false)
+  })
+
+  it("toolArgsScorer distinguishes known-empty {} from unknown and non-empty argsGroup", async () => {
+    const expectNonEmpty = makeCase({ reference: { expectedToolArgs: { Read: { path: "/a" } } } })
+    const knownEmpty = await toolArgsScorer.score(
+      sample([{ name: "Read", args: {}, argsKnown: true, index: 0 }]),
+      expectNonEmpty
+    )
+    expect(knownEmpty.value).toBe(0)
+    expect(knownEmpty.metadata?.argsUnknown).toBe(false)
+
+    const opaqueOnly = await toolArgsScorer.score(
+      sample([{ name: "Read", args: {}, argsKnown: true, argsGroup: 1, index: 0 }]),
+      expectNonEmpty
+    )
+    expect(opaqueOnly.value).toBe(0)
+    expect(opaqueOnly.metadata?.argsUnknown).toBe(true)
+
+    const expectEmpty = makeCase({ reference: { expectedToolArgs: { GetTime: {} } } })
+    const nonEmptyGroup = await toolArgsScorer.score(
+      sample([{ name: "GetTime", args: {}, argsKnown: true, argsGroup: 1, index: 0 }]),
+      expectEmpty
+    )
+    expect(nonEmptyGroup.value).toBe(0)
+    expect(nonEmptyGroup.metadata?.argsUnknown).toBe(false)
+
+    const actualEmpty = await toolArgsScorer.score(
+      sample([{ name: "GetTime", args: {}, argsKnown: true, index: 0 }]),
+      expectEmpty
+    )
+    expect(actualEmpty.value).toBe(1)
+  })
 })

@@ -313,7 +313,7 @@ describe("installMarketplaceItem — skills.sh multi-file branch", () => {
     expect(call.draft.description).toBe("desc")
     expect(call.draft.author).toBe("auth")
     expect(call.draft.license).toBe("MIT")
-    expect(call.draft.resources).toBeUndefined()
+    expect(call.draft.resources).toEqual([])
   })
 })
 

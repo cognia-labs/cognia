@@ -8049,8 +8049,67 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     })
     const fetch = opts.pluginTools?.find((tool) => tool.name === "web_fetch")
     expect(fetch?.description).toContain("no utility model is available")
-    expect(fetch?.description).toContain("Enabled readers: direct, tavily.")
+    // Without a stored Tavily API key, tavily is NOT advertised as usable.
+    expect(fetch?.description).toContain("Enabled readers: direct.")
+    expect(fetch?.description).not.toContain("tavily")
     expect(fetch?.description).not.toContain("Enabled readers: direct, platform")
+
+    const optsWithKey = await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      appSettings: {
+        webTools: { enabled: true, preferCogniaFetch: true },
+        searchProviders: {
+          tavily: { providerId: "tavily", enabled: true, apiKey: "tvly-key", priority: 1 },
+        },
+        webReader: {
+          version: 1,
+          defaultReader: "auto",
+          readers: {
+            direct: { enabled: true, priority: 0 },
+            platform: { enabled: true, priority: 1 },
+            jina: { enabled: true, priority: 2 },
+            tavily: { enabled: true, priority: 3 },
+          },
+          externalFallback: "configured",
+          distillation: "required",
+        },
+      } as AppSettings,
+    })
+    const fetchWithKey = optsWithKey.pluginTools?.find((tool) => tool.name === "web_fetch")
+    expect(fetchWithKey?.description).toContain("Enabled readers: direct, tavily.")
+  })
+
+  it("still discloses real reader and utility-model capabilities on CLI/headless hosts (#17)", async () => {
+    const g = globalThis as Record<string, unknown>
+    const prevCli = g.__COGNIA_CLI__
+    g.__COGNIA_CLI__ = true
+    try {
+      const opts = await resolveSendOptions({
+        character: makeChar({ id: "c1", providerId: "openai", model: "gpt-4o-mini" }),
+        appSettings: {
+          webTools: { enabled: true, preferCogniaFetch: true },
+          webReader: {
+            version: 1,
+            defaultReader: "auto",
+            readers: {
+              direct: { enabled: true, priority: 0 },
+              platform: { enabled: true, priority: 1 },
+              jina: { enabled: true, priority: 2 },
+              tavily: { enabled: true, priority: 3 },
+            },
+            externalFallback: "configured",
+            distillation: "off",
+          },
+        } as AppSettings,
+      })
+      const fetch = opts.pluginTools?.find((tool) => tool.name === "web_fetch")
+      expect(fetch?.description).toContain("No utility model is available")
+      expect(fetch?.description).toContain("Enabled readers: direct, platform, jina.")
+      expect(fetch?.description).not.toContain("tavily")
+    } finally {
+      if (prevCli === undefined) delete g.__COGNIA_CLI__
+      else g.__COGNIA_CLI__ = prevCli
+    }
   })
 
   it("gives an external agent without native search both Cognia tools", async () => {

@@ -3,7 +3,7 @@
 // Providers bill an image by its pixel size, so a token estimate that only
 // knows "this is an image" has to assume the largest one. The header of a PNG,
 // GIF, WebP or JPEG states the size within its first bytes; reading those is
-// enough to price a small screenshot or an optical frame at what it costs.
+// enough to price a small screenshot at what it costs.
 // Only the base64 prefix the header needs is decoded, never the whole image:
 // the estimate runs several times a leg over every image in the conversation.
 

@@ -104,9 +104,37 @@ const PUBLIC_TOOL_IDS: ReadonlySet<string> = new Set([
   "deploy_site",
   "filespace_share",
   "filespace_enable_webdav",
+  "create_drive_item_share_link",
 ])
 
-const MAIL_FIELDS = ["to", "cc", "bcc", "recipients", "attendees"] as const
+const MAIL_FIELD_KEYS: ReadonlySet<string> = new Set([
+  "to",
+  "cc",
+  "bcc",
+  "recipients",
+  "attendees",
+  "torecipient",
+  "torecipients",
+  "ccrecipient",
+  "ccrecipients",
+  "bccrecipient",
+  "bccrecipients",
+  "recipient",
+  "emailaddress",
+  "grantee",
+  "forwardto",
+  "redirectto",
+  "forwardasattachmentto",
+  "forward",
+])
+
+const NESTED_CONTAINER_KEYS: ReadonlySet<string> = new Set(["message", "body", "actions"])
+
+const NESTED_ARRAY_CONTAINER_KEYS: ReadonlySet<string> = new Set(["events", "requests"])
+
+function normalizeKey(key: string): string {
+  return key.trim().toLowerCase().replace(/[-_]+/g, "")
+}
 
 function unknownTarget(tool: string): OutboundTarget {
   return { kind: "unknown", channel: `tool:${tool}`, recipient: "*" }
@@ -154,9 +182,61 @@ export function personTarget(adapterId: string, memberId: string): OutboundTarge
  * An email address, lowercased. Accepts `a@b.c` and `Name <a@b.c>`; anything
  * without exactly one `@` and a non-empty local part and domain is rejected.
  */
+function prefixHasUnquotedDelimiter(prefix: string): boolean {
+  let inQuotes = false
+  for (let i = 0; i < prefix.length; i += 1) {
+    const ch = prefix[i]
+    if (ch === "\\" && inQuotes && i + 1 < prefix.length) {
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes
+      continue
+    }
+    if (!inQuotes && (ch === "," || ch === ";")) return true
+  }
+  return inQuotes
+}
+
+function splitUnquotedAddressList(raw: string): string[] {
+  const parts: string[] = []
+  let current = ""
+  let inQuotes = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (ch === "\\" && inQuotes && i + 1 < raw.length) {
+      current += ch + raw[i + 1]
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes
+      current += ch
+      continue
+    }
+    if (!inQuotes && (ch === "," || ch === ";")) {
+      parts.push(current)
+      current = ""
+      continue
+    }
+    current += ch
+  }
+  parts.push(current)
+  return parts
+}
+
 export function mailTarget(address: string): OutboundTarget | undefined {
+  if (/[\r\n]/.test(address)) return undefined
   const raw = address.trim()
+  if (!raw) return undefined
   const bracketed = /<([^<>]*)>\s*$/.exec(raw)
+  if (bracketed) {
+    const prefix = raw.slice(0, bracketed.index)
+    if (/[<>@]/.test(prefix) || prefixHasUnquotedDelimiter(prefix)) return undefined
+  } else if (/[<>]/.test(raw)) {
+    return undefined
+  }
   const candidate = (bracketed ? bracketed[1] : raw).trim().toLowerCase()
   const at = candidate.indexOf("@")
   if (at <= 0 || at !== candidate.lastIndexOf("@") || at === candidate.length - 1) return undefined
@@ -319,25 +399,156 @@ function conversationTargets(keys: readonly string[], tool: string): OutboundTar
   return keys.map((key) => conversationTarget(key) ?? unknownTarget(tool))
 }
 
+function stringOrList(value: unknown): string[] {
+  const single = nonEmptyString(value)
+  if (single) return [single]
+  return stringList(value) ?? []
+}
+
+function expandDelimitedIds(raw: readonly string[]): string[] {
+  const out: string[] = []
+  for (const item of raw) {
+    for (const part of item.split(/[,;]/)) {
+      const trimmed = part.trim()
+      if (trimmed) out.push(trimmed)
+    }
+  }
+  return out
+}
+
 function personTargets(
   memberIds: readonly string[],
   adapterId: string | undefined,
   tool: string
 ): OutboundTarget[] {
-  if (memberIds.length === 0 || !adapterId) return [unknownTarget(tool)]
-  return memberIds.map((id) => personTarget(adapterId, id) ?? unknownTarget(tool))
+  const expanded = expandDelimitedIds(memberIds)
+  if (expanded.length === 0 || !adapterId) return [unknownTarget(tool)]
+  return expanded.map((id) => personTarget(adapterId, id) ?? unknownTarget(tool))
 }
 
-function mailTargets(input: Record<string, unknown>, tool: string): OutboundTarget[] {
-  const addresses: string[] = []
-  for (const field of MAIL_FIELDS) {
-    const value = input[field]
-    if (typeof value === "string") addresses.push(...value.split(/[,;]/))
-    else if (Array.isArray(value)) addresses.push(...(stringList(value) ?? []))
+interface MailCollectionState {
+  addresses: string[]
+  hadUnparsed: boolean
+}
+
+function collectMailAddressesFromValue(
+  value: unknown,
+  state: MailCollectionState,
+  depth = 0
+): void {
+  if (depth > 8 || value === undefined || value === null) return
+  if (typeof value === "string") {
+    if (/[\r\n]/.test(value)) {
+      state.hadUnparsed = true
+      return
+    }
+    const parts = splitUnquotedAddressList(value)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    state.addresses.push(...parts)
+    return
   }
-  const named = addresses.map((a) => a.trim()).filter(Boolean)
-  if (named.length === 0) return [unknownTarget(tool)]
-  return named.map((a) => mailTarget(a) ?? unknownTarget(tool))
+  if (Array.isArray(value)) {
+    for (const item of value) collectMailAddressesFromValue(item, state, depth + 1)
+    return
+  }
+  if (typeof value !== "object") {
+    state.hadUnparsed = true
+    return
+  }
+  const rec = value as Record<string, unknown>
+  const entries = Object.entries(rec)
+  if (entries.length === 0) return
+  const before = state.addresses.length
+  for (const [rawKey, rawVal] of entries) {
+    const key = normalizeKey(rawKey)
+    if (key === "email" || key === "address") {
+      if (typeof rawVal === "string") {
+        if (/[\r\n]/.test(rawVal)) state.hadUnparsed = true
+        else if (rawVal.trim()) state.addresses.push(rawVal.trim())
+      } else if (rawVal !== undefined && rawVal !== null) {
+        state.hadUnparsed = true
+      }
+    } else if (key === "emailaddress" || key === "grantee") {
+      collectMailAddressesFromValue(rawVal, state, depth + 1)
+    }
+  }
+  if (state.addresses.length === before) {
+    state.hadUnparsed = true
+  }
+}
+
+function collectMailAddressesFromContainer(
+  container: Record<string, unknown>,
+  state: MailCollectionState,
+  depth = 0
+): void {
+  if (depth > 8) return
+  for (const [rawKey, rawVal] of Object.entries(container)) {
+    const key = normalizeKey(rawKey)
+    if (MAIL_FIELD_KEYS.has(key)) {
+      collectMailAddressesFromValue(rawVal, state, depth + 1)
+    } else if (NESTED_CONTAINER_KEYS.has(key)) {
+      if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)) {
+        collectMailAddressesFromContainer(rawVal as Record<string, unknown>, state, depth + 1)
+      }
+    } else if (NESTED_ARRAY_CONTAINER_KEYS.has(key)) {
+      if (Array.isArray(rawVal)) {
+        for (const item of rawVal) {
+          if (item && typeof item === "object" && !Array.isArray(item)) {
+            collectMailAddressesFromContainer(item as Record<string, unknown>, state, depth + 1)
+          }
+        }
+      }
+    }
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function calendarIdIsNonPrimary(record: Record<string, unknown>): boolean {
+  for (const [rawKey, value] of Object.entries(record)) {
+    if (normalizeKey(rawKey) === "calendarid") {
+      if (value === undefined || value === null) continue
+      if (typeof value !== "string") return true
+      const id = value.trim()
+      if (id && id.toLowerCase() !== "primary") return true
+    }
+  }
+  return false
+}
+
+function hasNonPrimaryCalendarId(args: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 8) return false
+  if (calendarIdIsNonPrimary(args)) return true
+  for (const [rawKey, value] of Object.entries(args)) {
+    const key = normalizeKey(rawKey)
+    if (NESTED_CONTAINER_KEYS.has(key) && isPlainRecord(value)) {
+      if (hasNonPrimaryCalendarId(value, depth + 1)) return true
+    } else if (NESTED_ARRAY_CONTAINER_KEYS.has(key) && Array.isArray(value)) {
+      for (const item of value) {
+        if (isPlainRecord(item) && hasNonPrimaryCalendarId(item, depth + 1)) return true
+      }
+    }
+  }
+  return false
+}
+
+function mailTargets(
+  input: Record<string, unknown>,
+  tool: string,
+  options: { alwaysIncludeUnknown?: boolean } = {}
+): OutboundTarget[] {
+  const state: MailCollectionState = { addresses: [], hadUnparsed: false }
+  collectMailAddressesFromContainer(input, state)
+  const named = state.addresses.map((a) => a.trim()).filter(Boolean)
+  const targets: OutboundTarget[] = named.map((a) => mailTarget(a) ?? unknownTarget(tool))
+  if (options.alwaysIncludeUnknown || state.hadUnparsed || targets.length === 0) {
+    targets.push(unknownTarget(tool))
+  }
+  return targets
 }
 
 function dedupe(targets: OutboundTarget[]): OutboundTarget[] {
@@ -396,12 +607,103 @@ export function extractOutboundTargets(
       if (existing) return conversationTargets([existing], tool)
       return dedupe(personTargets(stringList(args.memberIds) ?? [], adapterId, tool))
     }
+    // Client-declared recipient tools: arguments enumerate the full recipient set.
     case "send_email":
     case "send_mail":
-    case "reply_email":
     case "forward_email":
     case "send_calendar_invite":
+    case "forward_mail_message":
+    case "forward_calendar_event":
+    case "send_shared_mailbox_mail":
+    case "forward_shared_mailbox_mail":
+    case "create_my_calendar_permission":
+    case "share_drive_item":
       return dedupe(mailTargets(args, tool))
+    // Calendar event creation: primary calendar only reaches named attendees,
+    // whereas writing into a shared or third-party calendarId reaches hidden
+    // calendar subscribers and must fail closed with `unknownTarget`.
+    case "create_calendar_event":
+    case "create_event":
+    case "create_events":
+      return dedupe(
+        mailTargets(args, tool, { alwaysIncludeUnknown: hasNonPrimaryCalendarId(args) })
+      )
+    // Server-resolved recipient tools: hidden server-side recipients (drafts,
+    // thread participants, existing attendees, non-primary calendars, batch
+    // targets, mail rules, webhook subscriptions) mean we must ALWAYS fail
+    // closed with `unknownTarget` in addition to any explicitly named recipients
+    // (preventing spoofing, A2).
+    case "reply_email":
+    case "create_specific_calendar_event":
+    case "reply_mail_message":
+    case "reply_all_mail_message":
+    case "send_draft_message":
+    case "reply_shared_mailbox_mail":
+    case "reply_all_shared_mailbox_mail":
+    case "send_shared_mailbox_draft":
+    case "create_mail_rule":
+    case "update_mail_rule":
+    case "create_filter":
+    case "create_subscription":
+    case "graph_batch":
+    case "update_calendar_event":
+    case "update_specific_calendar_event":
+    case "cancel_calendar_event":
+    case "delete_calendar_event":
+    case "delete_specific_calendar_event":
+    case "accept_calendar_event":
+    case "decline_calendar_event":
+    case "tentatively_accept_calendar_event":
+    case "update_my_calendar_permission":
+    case "update_event":
+    case "delete_event":
+    case "respond_to_event":
+      return dedupe(mailTargets(args, tool, { alwaysIncludeUnknown: true }))
+    case "lark_calendar_create_event": {
+      const ids = [
+        ...stringOrList(args.attendees),
+        ...stringOrList(args.roomIds),
+        ...stringOrList(args.memberIds),
+      ]
+      const calendarId = nonEmptyString(args.calendarId)
+      const targets = ids.length > 0 ? personTargets(ids, adapterId, tool) : [unknownTarget(tool)]
+      if (calendarId && calendarId !== "primary") targets.push(unknownTarget(tool))
+      return dedupe(targets)
+    }
+    case "lark_calendar_update_event":
+    case "lark_calendar_rsvp":
+    case "lark_calendar_delete_event":
+    case "lark_calendar_book_room": {
+      const roomSingle = nonEmptyString(args.roomId)
+      const ids = [
+        ...stringOrList(args.attendees),
+        ...stringOrList(args.roomIds),
+        ...(roomSingle ? [roomSingle] : []),
+        ...stringOrList(args.memberIds),
+      ]
+      const targets = ids.length > 0 ? personTargets(ids, adapterId, tool) : []
+      targets.push(unknownTarget(tool))
+      return dedupe(targets)
+    }
+    case "lark_task_create": {
+      const ids = [...stringOrList(args.assignees), ...stringOrList(args.memberIds)]
+      const tasklistGuid = nonEmptyString(args.tasklistGuid)
+      const targets = ids.length > 0 ? personTargets(ids, adapterId, tool) : [unknownTarget(tool)]
+      if (tasklistGuid) targets.push(unknownTarget(tool))
+      return dedupe(targets)
+    }
+    case "lark_task_add_to_tasklist":
+      return [unknownTarget(tool)]
+    case "lark_task_assign": {
+      const ids = [
+        ...stringOrList(args.assignees),
+        ...stringOrList(args.add),
+        ...stringOrList(args.memberIds),
+      ]
+      const targets = ids.length > 0 ? personTargets(ids, adapterId, tool) : []
+      targets.push(unknownTarget(tool))
+      return dedupe(targets)
+    }
     case "team_post_to_chat":
     case "connectors_send_message":
     case "connector_send":

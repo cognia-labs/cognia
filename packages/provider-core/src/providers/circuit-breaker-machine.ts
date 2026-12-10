@@ -89,6 +89,8 @@ export function recordSuccess(
       lastTransitionAt: state.state === "half-open" ? state.lastTransitionAt : now,
     }
   }
+  // Ignore late successes arriving while the breaker is still in active open cooldown.
+  if (effective === "open") return state
   // Failure-RATE mode: a closed-state success contributes window volume and
   // does NOT clear the failure streak (the ratio is what matters).
   if (config.failureRateThreshold !== undefined && state.state === "closed") {
@@ -121,10 +123,27 @@ export function recordFailure(
 ): CircuitBreakerState {
   const effective = currentStateValue(state, config, now)
   const dynamicCooldownMs = clampDynamicCooldown(opts?.retryAfterMs, config)
-  if (effective === "half-open") {
-    // A probe failed → straight back to open with a fresh cooldown.
+  const { dynamicCooldownMs: _previousDynamicCooldown, ...baseState } = state
+  if (effective === "open") {
+    // Already open and still cooling down: a late failure must never flip the
+    // breaker back to closed even if the failure window has elapsed.
+    const remainingMs =
+      state.openedAt != null
+        ? Math.max(0, effectiveCooldownMs(state, config) - (now - state.openedAt))
+        : 0
+    const shouldExtend = dynamicCooldownMs !== undefined && dynamicCooldownMs > remainingMs
     return {
       ...state,
+      state: "open",
+      lastFailureAt: now,
+      ...(shouldExtend ? { openedAt: now, lastTransitionAt: now, dynamicCooldownMs } : {}),
+    }
+  }
+  if (effective === "half-open") {
+    // A probe failed → straight back to open with a fresh cooldown (do not
+    // carry over an older Retry-After hint when this failure carried none).
+    return {
+      ...baseState,
       state: "open",
       successCount: 0,
       lastFailureAt: now,

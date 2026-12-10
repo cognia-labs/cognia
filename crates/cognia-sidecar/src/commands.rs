@@ -911,6 +911,9 @@ pub fn build_feature_call_payload(mut request: Value) -> Result<Value, String> {
             | "bedrock-discover"
             | "opencode-v2-discover"
             | "mcp-discover"
+            | "mcp-read-resource"
+            | "mcp-get-prompt"
+            | "mcp-call-tool"
             | "tool-host-start"
             | "tool-host-stop"
             | "tool-host-reply"
@@ -1231,6 +1234,25 @@ pub async fn claude_protocol_adapter_message_impl(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_feature_call_payload_allows_mcp_call_tool_and_rejects_unknown() {
+        let ok = build_feature_call_payload(serde_json::json!({
+            "requestId": "req-mcp-1",
+            "operation": "mcp-call-tool",
+            "mcpToolName": "list-events"
+        }))
+        .expect("mcp-call-tool should be accepted");
+        assert_eq!(ok["type"], "feature_call");
+        assert_eq!(ok["operation"], "mcp-call-tool");
+
+        let err = build_feature_call_payload(serde_json::json!({
+            "requestId": "req-bad-1",
+            "operation": "mcp-arbitrary-unknown"
+        }))
+        .expect_err("unknown operation must be rejected");
+        assert!(err.contains("unsupported feature call operation"));
+    }
+
     #[test]
     fn p6c_person_tool_less_proof_is_host_only_and_not_a_wire_option() {
         let input: SendOptions = serde_json::from_value(json!({"personToolLess":true})).unwrap();

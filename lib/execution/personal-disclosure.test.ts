@@ -33,3 +33,8 @@ it("requires the exact request destination, including a complete delivery target
     requestMatchesPersonalDisclosureTarget(request, { ...target, conversationKey: "lark:a:other" })
   ).toBe(false)
 })
+
+it("preloads dynamic disclosure modules cleanly outside any transaction", async () => {
+  const { preloadPersonalDisclosureModules } = await import("./personal-disclosure")
+  await expect(preloadPersonalDisclosureModules()).resolves.toBeUndefined()
+})

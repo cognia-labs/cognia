@@ -26,6 +26,7 @@ import {
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { recordEvent } from "@cognia/agent-trace/emitter"
 import { RoutingAttemptController } from "@cognia/provider-routing/routing-attempt-controller"
 import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
@@ -162,8 +163,14 @@ async function issueRetry(
           : undefined
         // After a cross-provider fallback the cache belongs to the new family,
         // while session/character pins still belong to their configured provider.
+        const cleanSessionProvider = isExternalAgentProviderId(session?.providerOverride)
+          ? undefined
+          : session?.providerOverride
+        const cleanDefaultProvider = isExternalAgentProviderId(settings.defaultProvider)
+          ? undefined
+          : settings.defaultProvider
         const selectionProvider =
-          session?.providerOverride ?? character?.providerId ?? settings.defaultProvider
+          cleanSessionProvider ?? character?.providerId ?? cleanDefaultProvider ?? "anthropic"
         const sameSelectionFamily =
           subscriptionAccountProviderFor(selectionProvider ?? "", settings.customProviders) ===
           nextAccountProvider

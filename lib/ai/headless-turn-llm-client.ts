@@ -160,6 +160,8 @@ export function buildHeadlessTurnLlmClient({
         id: turnSessionId,
         ...(session?.model ? { model: session.model } : {}),
         ...(session?.providerOverride ? { providerOverride: session.providerOverride } : {}),
+        ...(session?.accountId ? { accountId: session.accountId } : {}),
+        ...(session?.characterId ? { characterId: session.characterId } : {}),
       } as unknown as ChatSession,
       appSettings: useSettingsStore.getState().settings,
     })

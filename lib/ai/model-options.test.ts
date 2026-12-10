@@ -7,7 +7,9 @@ import {
   resolveModelContextLength,
   resolveModelMeta,
   resolveModelMaxOutputTokens,
+  buildCoherentSessionModelPatch,
   resolveDefaultModelForProvider,
+  resolveSyncedDefaultModelForProvider,
   resolveModelLifecycle,
   resolveProviderAvailability,
 } from "./model-options"
@@ -788,6 +790,45 @@ describe("resolveProviderAvailability", () => {
       status: "ready",
       source: "account",
       catalogFallback: false,
+    })
+  })
+})
+
+describe("resolveSyncedDefaultModelForProvider & buildCoherentSessionModelPatch", () => {
+  it("clears stale defaultModel when switching to an unknown/empty provider", () => {
+    expect(resolveSyncedDefaultModelForProvider("ghost", "gpt-4o", undefined, undefined)).toEqual({
+      action: "clear",
+    })
+    expect(
+      resolveSyncedDefaultModelForProvider(
+        "deepseek",
+        "deepseek-chat",
+        { deepseek: { providerId: "deepseek", enabledModels: ["deepseek-chat"] } as never },
+        undefined
+      )
+    ).toEqual({ action: "keep" })
+  })
+
+  it("keeps (model, providerOverride, accountId) coherent on bare model updates", () => {
+    const patch = buildCoherentSessionModelPatch({
+      nextModel: "unknown-ambiguous-model",
+      session: { providerOverride: "openai", accountId: "acct-openai" },
+      settings: {},
+    })
+    expect(patch).toEqual({
+      model: "unknown-ambiguous-model",
+      providerOverride: undefined,
+      accountId: undefined,
+    })
+
+    const markerCleared = buildCoherentSessionModelPatch({
+      nextModel: "custom-model",
+      session: { providerOverride: "cognia:external-agent:codex" },
+      settings: {},
+    })
+    expect(markerCleared).toEqual({
+      model: "custom-model",
+      providerOverride: undefined,
     })
   })
 })

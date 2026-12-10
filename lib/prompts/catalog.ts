@@ -67,7 +67,6 @@ import {
 } from "@/lib/agent/composition/verified-fresh-agent"
 import { SUBAGENT_CONTRACT_PROMPT } from "@/lib/agent/prompts/subagent-frame"
 import { EXECUTOR_FALLBACK_PROMPT } from "@/lib/agent/prompts/executor"
-import { COUNCIL_SYNTHESIS_PROMPT } from "@/lib/ai/council/run-council"
 import {
   TEMPLATE_ASSIST_GENERATE_PROMPT,
   TEMPLATE_ASSIST_IMPROVE_PROMPT,
@@ -187,7 +186,6 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   TITLE_WORK_PROMPT,
   CONVERSATION_SUMMARY_PROMPT,
   SELECTION_SUMMARY_PROMPT,
-  COUNCIL_SYNTHESIS_PROMPT,
   TEMPLATE_ASSIST_GENERATE_PROMPT,
   TEMPLATE_ASSIST_IMPROVE_PROMPT,
   TEMPLATE_ASSIST_SUGGEST_PARAMS_PROMPT,

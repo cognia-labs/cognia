@@ -1,6 +1,7 @@
 import type { McpServer } from "@cognia/agent-config-types"
 
-import { discoverMcpServerViaSidecar } from "./discovery"
+import { callMcpToolViaSidecar, discoverMcpServerViaSidecar } from "./discovery"
+import { fingerprintMcpDefinition } from "./server-definition"
 
 describe("sidecar MCP discovery wrapper", () => {
   const trustedServer: McpServer = {
@@ -78,5 +79,134 @@ describe("sidecar MCP discovery wrapper", () => {
     expect(appendAudit).toHaveBeenCalledWith(
       expect.objectContaining({ allowed: false, decision: "deny", errorCode: "policy-denied" })
     )
+  })
+
+  it("invokes stdio MCP tools through the sidecar mcp-call-tool feature call (A3)", async () => {
+    const requestResult = jest.fn(async () => ({
+      isError: false,
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { items: [{ id: "1" }] },
+    }))
+    const resolveSecrets = jest.fn(async (cfg: Record<string, unknown>) => cfg)
+    const appendAudit = jest.fn(async (draft) => ({ id: "audit", ...draft }))
+    const res = await callMcpToolViaSidecar(
+      trustedServer,
+      "list-events",
+      { calendarId: "primary" },
+      { surface: "workflow", interactive: false },
+      { requestResult, resolveSecrets, appendAudit, now: () => 200 }
+    )
+    expect(res).toEqual({
+      isError: false,
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { items: [{ id: "1" }] },
+    })
+    expect(requestResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "mcp-call-tool",
+        mcpToolName: "list-events",
+        mcpToolArgs: { calendarId: "primary" },
+      }),
+      undefined
+    )
+  })
+
+  it("enforces per-tool deny/ask rules, honors pending grants, forwards timeoutMs, and supports skipAudit (Wave 6 #1/#8/#9)", async () => {
+    const requestResult = jest.fn(async () => ({
+      isError: false,
+      content: [{ type: "text", text: "ok" }],
+    }))
+    const resolveSecrets = jest.fn(async (cfg: Record<string, unknown>) => cfg)
+    const appendAudit = jest.fn(async (draft) => ({ id: "audit", ...draft }))
+
+    // Per-tool deny rule blocks even on a trusted server.
+    const deniedServer = {
+      ...trustedServer,
+      toolPermissionRules: [{ name: "send-mail", decision: "deny" as const }],
+    }
+    await expect(
+      callMcpToolViaSidecar(
+        deniedServer,
+        "send-mail",
+        {},
+        { surface: "workflow", interactive: false },
+        { requestResult, resolveSecrets, appendAudit, now: () => 300 }
+      )
+    ).rejects.toThrow(/denied/)
+    expect(requestResult).not.toHaveBeenCalled()
+
+    // Non-interactive ask rule is refused on workflow surface.
+    const askServer = {
+      ...trustedServer,
+      toolPermissionRules: [{ name: "send-mail", decision: "ask" as const }],
+    }
+    await expect(
+      callMcpToolViaSidecar(
+        askServer,
+        "send-mail",
+        {},
+        { surface: "workflow", interactive: false },
+        { requestResult, resolveSecrets, appendAudit, now: () => 300 }
+      )
+    ).rejects.toThrow(/requires approval/)
+
+    // Valid fingerprint grant allows pending server and forwards timeoutMs + skipAudit.
+    const pendingServer = { ...trustedServer, trust: { state: "pending" as const } }
+    const grant = {
+      serverId: pendingServer.id,
+      fingerprint: fingerprintMcpDefinition(pendingServer),
+      grantedAt: 100,
+      expiresAt: 10_000,
+    }
+    appendAudit.mockClear()
+    await callMcpToolViaSidecar(
+      pendingServer,
+      "list-events",
+      {},
+      {
+        surface: "workflow",
+        interactive: false,
+        grant,
+        timeoutMs: 42_000,
+        skipAudit: true,
+      },
+      { requestResult, resolveSecrets, appendAudit, now: () => 300 }
+    )
+    expect(requestResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "mcp-call-tool",
+        mcpServer: expect.objectContaining({
+          config: expect.objectContaining({ timeout: 42_000 }),
+        }),
+      }),
+      undefined
+    )
+    expect(appendAudit).not.toHaveBeenCalled()
+  })
+
+  it("rejects pre-aborted signals and non-positive timeoutMs without invoking sidecar (Wave 7 #1c/#7)", async () => {
+    const requestResult = jest.fn()
+    const resolveSecrets = jest.fn(async (cfg: Record<string, unknown>) => cfg)
+    const ac = new AbortController()
+    ac.abort()
+    await expect(
+      callMcpToolViaSidecar(
+        trustedServer,
+        "list-events",
+        {},
+        { abortSignal: ac.signal, skipAudit: true },
+        { requestResult, resolveSecrets }
+      )
+    ).rejects.toThrow(/aborted/i)
+    await expect(
+      callMcpToolViaSidecar(
+        trustedServer,
+        "list-events",
+        {},
+        { timeoutMs: 0, skipAudit: true },
+        { requestResult, resolveSecrets }
+      )
+    ).rejects.toThrow(/timed out/i)
+    expect(requestResult).not.toHaveBeenCalled()
   })
 })

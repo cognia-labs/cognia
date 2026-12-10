@@ -34,7 +34,10 @@ import {
   type TraceIterableOptions,
 } from "../../platform/telemetry/local-spans.ts"
 import { normalizeUsageBlock } from "../../providers/usage-normalize.ts"
+import type { StepSpanUsage } from "../common/step-span-types.ts"
 import { record } from "./messages.ts"
+
+export type { StepSpanUsage }
 
 export interface StepSpanRecorderOptions {
   /** The runtime's frame sink; without it, or without a `traceparent`, nothing is recorded. */
@@ -59,16 +62,6 @@ export interface StepSpanRecorder {
    * (`stream_ended`). Idempotent; the recorder stays usable for the next leg.
    */
   settle(leg: { cancelled: boolean; error?: unknown }): void
-}
-
-/** The span's token usage, in the renderer's `SpanUsage` terms. */
-export interface StepSpanUsage {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  cacheCreation5mTokens?: number
-  cacheCreation1hTokens?: number
 }
 
 interface Failure {

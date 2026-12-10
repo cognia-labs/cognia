@@ -14,6 +14,7 @@
  * resolution logic pure and unit-testable.
  */
 
+import { instrumentHttpFetch, unwrapInstrumentedFetch } from "@/lib/network/platform-fetch"
 import { overlayHostProviderKeys } from "@/lib/host-secrets/provider-key-store"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createAzure } from "@ai-sdk/azure"
@@ -622,7 +623,12 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
     const client = createOpenAI({
       apiKey: SIWC_SDK_PLACEHOLDER,
       baseURL: SIWC_RESPONSES_BASE_URL,
-      fetch: withProviderTimeouts(createNativeSiwcFetch(baseURL)),
+      fetch: instrumentHttpFetch(
+        "network.provider.headers",
+        "network.provider.fetch",
+        withProviderTimeouts(createNativeSiwcFetch(baseURL)),
+        { buffered: false }
+      ),
     })
     const responses = (modelId: string) => withSiwcStreamingGeneration(client.responses(modelId))
     return new Proxy(client, {
@@ -651,7 +657,15 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
   // timeouts so a stalled request can never hang a turn forever. The
   // caller's fetch still performs the request; the wrapper only bounds it.
   const baseFetch = fetchImpl ?? getStreamingFetch()
-  if (baseFetch) settings.fetch = withProviderTimeouts(baseFetch)
+  if (baseFetch) {
+    const raw = unwrapInstrumentedFetch(baseFetch)
+    settings.fetch = instrumentHttpFetch(
+      "network.provider.headers",
+      "network.provider.fetch",
+      withProviderTimeouts(raw.fetch),
+      { buffered: raw.buffered, reportsHeadersTiming: raw.reportsHeadersTiming }
+    )
+  }
   if (headers) settings.headers = headers
   // A keyless endpoint (local engine, LAN gateway, header-authenticated
   // relay) must neither throw on a missing `*_API_KEY` variable nor be sent
@@ -720,7 +734,7 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
           : {}),
         ...(bedrock?.region ? { region: bedrock.region } : {}),
         ...(baseURL ? { baseURL } : bedrock?.baseURL ? { baseURL: bedrock.baseURL } : {}),
-        ...(baseFetch ? { fetch: withProviderTimeouts(baseFetch) } : {}),
+        ...(settings.fetch ? { fetch: settings.fetch } : {}),
         ...(headers ? { headers } : {}),
       })
     case "openai":

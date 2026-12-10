@@ -460,4 +460,26 @@ describe("recordProviderOutcome — agent-trace provider child span", () => {
       })
     ).not.toThrow()
   })
+
+  it("charges RPM/TPM on client cancellation while skipping health metrics and circuit breaker (F10, F12)", () => {
+    const rateBefore = useRateLimitStore.getState().getDeploymentRate("openai::gpt-4o", Date.now())
+    const healthBefore = useHealthMetricsStore.getState().getMetrics("openai")
+    const cbBefore = useCircuitBreakerStore.getState().getState("openai")
+
+    recordProviderOutcome({
+      providerId: "openai",
+      modelId: "gpt-4o",
+      ok: false,
+      cancelled: true,
+      latencyMs: 250,
+      tokensUsed: 42,
+      errorMessage: "client disconnected",
+    })
+
+    const rateAfter = useRateLimitStore.getState().getDeploymentRate("openai::gpt-4o", Date.now())
+    expect(rateAfter.rpm).toBe(rateBefore.rpm + 1)
+    expect(rateAfter.tpm).toBe(rateBefore.tpm + 42)
+    expect(useHealthMetricsStore.getState().getMetrics("openai")).toEqual(healthBefore)
+    expect(useCircuitBreakerStore.getState().getState("openai")).toEqual(cbBefore)
+  })
 })

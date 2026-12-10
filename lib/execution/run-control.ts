@@ -10,6 +10,7 @@ import {
   finishExecutionRunInterrupt,
   releaseExecutionRunInterruptClaim,
   getExecutionRun,
+  isCurrentProcessInterruptClaim,
   isOverdueOnlyInterrupt,
   listExecutionRunEvents,
   runEventJournal,
@@ -386,19 +387,66 @@ export const INTERRUPT_CLAIM_RENEW_INTERVAL_MS = 30_000
  * decide for them. Those are marked overdue and left pending; see
  * `markOverdueParkedInterrupts` in `delegation-handoff.ts`.
  */
-export async function recoverPendingRunInterrupts(now: number = Date.now()): Promise<void> {
+export interface RecoverPendingRunInterruptsOptions {
+  /**
+   * Release fresh waiter-backed (`tool_approval` / `ask_user`) claims stamped by
+   * a different process/window (`ownerId` set and not this process's).
+   *
+   * Single-owner startup paths (connector runtime under the Host Web Lock) keep
+   * the default `true` because any previous process's waiter is dead (B04).
+   * Multi-tab boot paths (Squad bootstrap) pass `false` so opening a second tab
+   * cannot steal a live approval claim in another tab.
+   */
+  releaseForeignWaiterClaims?: boolean
+}
+
+export async function recoverPendingRunInterrupts(
+  now: number = Date.now(),
+  options: RecoverPendingRunInterruptsOptions = {}
+): Promise<void> {
+  const releaseForeignWaiterClaims = options.releaseForeignWaiterClaims ?? true
   const pending = await getDb().executionRunInterrupts.where("status").equals("pending").toArray()
   let overdue = false
   for (const interrupt of pending) {
+    let claimReleased = false
     if (
       interrupt.decidingClaim &&
       (interrupt.decidingClaim.renewedAt ?? interrupt.decidingClaim.at) <=
         now - INTERRUPT_CLAIM_MAX_AGE_MS
     ) {
-      await releaseExecutionRunInterruptClaim(
+      claimReleased = await releaseExecutionRunInterruptClaim(
         interrupt.id,
         interrupt.decidingClaim.token,
         now - INTERRUPT_CLAIM_MAX_AGE_MS
+      )
+    }
+    const waiterBacked = interrupt.type === "tool_approval" || interrupt.type === "ask_user"
+    let runLoaded = false
+    let run: ExecutionRun | undefined
+    const loadRun = async () => {
+      if (!runLoaded) {
+        runLoaded = true
+        run = (await getExecutionRun(interrupt.runId)) ?? undefined
+      }
+      return run
+    }
+    // W01 / B04: An in-memory waiter for `tool_approval` / `ask_user` on an
+    // `agent-turn` run does not survive a Host restart. Release a claim stamped
+    // by a previous process BEFORE checking `expiresAt <= now` so an expired
+    // interrupt with a dead process's fresh claim is not silently skipped by
+    // `finishExecutionRunInterrupt`. (`delivery_decision` is overdue-only and
+    // stays durably pending.)
+    if (
+      !claimReleased &&
+      releaseForeignWaiterClaims &&
+      waiterBacked &&
+      interrupt.decidingClaim?.ownerId &&
+      !isCurrentProcessInterruptClaim(interrupt.decidingClaim) &&
+      (await loadRun())?.kind === "agent-turn"
+    ) {
+      claimReleased = await releaseExecutionRunInterruptClaim(
+        interrupt.id,
+        interrupt.decidingClaim.token
       )
     }
     if (interrupt.expiresAt <= now) {
@@ -409,23 +457,22 @@ export async function recoverPendingRunInterrupts(now: number = Date.now()): Pro
       await expireRunInterruptFromSource(interrupt.runId, interrupt.id, now)
       continue
     }
-    const run = await getExecutionRun(interrupt.runId)
-    if (run?.kind !== "agent-turn") continue
-    // W01: An in-memory waiter for `tool_approval` / `ask_user` does not survive
-    // a Host restart. Expire the dead interrupt (unless a live claim is actively
-    // deciding it) before marking the run `recovery_required` so restored cards
-    // do not show dead Approve buttons. (`delivery_decision` is overdue-only and
-    // stays durably pending.)
-    const hasLiveClaim = Boolean(
-      interrupt.decidingClaim &&
-      (interrupt.decidingClaim.renewedAt ?? interrupt.decidingClaim.at) >
-        now - INTERRUPT_CLAIM_MAX_AGE_MS
-    )
-    if (!hasLiveClaim && (interrupt.type === "tool_approval" || interrupt.type === "ask_user")) {
-      await expireRunInterruptFromSource(run.id, interrupt.id, now).catch(() => undefined)
+    const currentRun = await loadRun()
+    if (currentRun?.kind !== "agent-turn") continue
+    // Multi-tab callers (`releaseForeignWaiterClaims: false`) cannot distinguish
+    // an unclaimed non-expired approval waiting in another live tab from a
+    // restarted process, so leave live waiter-backed interrupts untouched.
+    if (!releaseForeignWaiterClaims && waiterBacked) continue
+    // If a deciding claim existed and our CAS did NOT release it (either still
+    // fresh or concurrently renewed by another live tab), do not expire it or
+    // mark the run `recovery_required`.
+    const hasLiveClaim = Boolean(interrupt.decidingClaim && !claimReleased)
+    if (hasLiveClaim) continue
+    if (waiterBacked) {
+      await expireRunInterruptFromSource(currentRun.id, interrupt.id, now).catch(() => undefined)
     }
     await runEventJournal.append(
-      run.id,
+      currentRun.id,
       semanticRunEvent(
         "run.recovery_required",
         {

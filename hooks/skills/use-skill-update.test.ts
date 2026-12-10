@@ -16,10 +16,11 @@ jest.mock("@/lib/skills/skillssh-updates", () => ({
   marketplaceItemFromSkill: (skill: unknown) => itemFromSkillMock(skill),
 }))
 jest.mock("@/lib/skills/marketplace-install", () => ({
-  installMarketplaceItem: (item: unknown) => installMock(item),
+  installMarketplaceItem: (item: unknown, opts?: unknown) => installMock(item, opts),
 }))
 
 import type { Skill } from "@cognia/agent-config-types"
+import { useSkillsStore } from "@/stores/skills/skills-store"
 import { useSkillUpdate } from "./use-skill-update"
 
 const SKILL = { id: "s1", name: "find-skills", content: "x" } as Skill
@@ -29,6 +30,7 @@ beforeEach(() => {
   checkUpdatesMock.mockReset().mockResolvedValue([])
   itemFromSkillMock.mockReset().mockReturnValue({ id: "skillssh:o/r/s" })
   installMock.mockReset().mockResolvedValue({ skill: SKILL, created: false })
+  useSkillsStore.setState({ updateAvailable: {}, updateRemoteHashes: {} })
 })
 
 describe("useSkillUpdate", () => {
@@ -80,7 +82,14 @@ describe("useSkillUpdate", () => {
     await act(async () => {
       await result.current.updateOne(SKILL)
     })
-    expect(installMock).toHaveBeenCalledWith({ id: "skillssh:o/r/s" })
+    expect(installMock).toHaveBeenCalledWith(
+      { id: "skillssh:o/r/s" },
+      expect.objectContaining({
+        expectedHash: "h2",
+        updateOnlySkillId: "s1",
+        preserveExistingStatus: true,
+      })
+    )
     expect(result.current.hasUpdate("s1")).toBe(false)
     expect(result.current.statuses.s1.currentHash).toBe("h2")
   })
@@ -93,6 +102,7 @@ describe("useSkillUpdate", () => {
   })
 
   it("updatingId tracks the in-flight update", async () => {
+    useSkillsStore.setState({ updateAvailable: { s1: true }, updateRemoteHashes: { s1: "h2" } })
     let release: () => void = () => undefined
     installMock.mockImplementation(
       () =>
@@ -111,5 +121,40 @@ describe("useSkillUpdate", () => {
       await p
     })
     expect(result.current.updatingId).toBeNull()
+  })
+
+  it("refuses to install without a reviewed hash from checkAll and keeps the update badge on drift (HU-20)", async () => {
+    const { result } = renderHook(() => useSkillUpdate())
+    await expect(result.current.updateOne(SKILL)).rejects.toMatchObject({
+      code: "skill_check_required",
+    })
+    expect(installMock).not.toHaveBeenCalled()
+
+    // Check in one hook instance, update from a separate instance (detail pane)
+    checkUpdatesMock.mockResolvedValue([
+      { skillId: "s1", canonicalId: "skillssh:o/r/s", hasUpdate: true, remoteHash: "hash-v3" },
+    ])
+    await act(async () => {
+      await result.current.checkAll()
+    })
+    installMock.mockRejectedValueOnce(
+      Object.assign(new Error("changed"), { code: "skill_content_changed" })
+    )
+    const detailHook = renderHook(() => useSkillUpdate())
+    let driftErr: unknown
+    await act(async () => {
+      try {
+        await detailHook.result.current.updateOne(SKILL)
+      } catch (err) {
+        driftErr = err
+      }
+    })
+    expect(driftErr).toMatchObject({ code: "skill_content_changed" })
+    expect(installMock).toHaveBeenCalledWith(
+      { id: "skillssh:o/r/s" },
+      expect.objectContaining({ expectedHash: "hash-v3" })
+    )
+    // Badge remains visible so the user knows to re-check.
+    expect(useSkillsStore.getState().updateAvailable.s1).toBe(true)
   })
 })

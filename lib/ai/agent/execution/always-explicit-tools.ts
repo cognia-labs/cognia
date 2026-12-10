@@ -30,7 +30,11 @@ import type { SendOptions } from "@cognia/agent-config-types"
 
 import type { OutboundAuthorizationMode } from "@/lib/policy/action-review/policy"
 import { isGithubWriteTool } from "@/lib/policy/action-review/github-targets"
-import { normalizeToolId, OUTBOUND_TOOL_IDS } from "@/lib/policy/risk/outbound-tools"
+import {
+  normalizeToolId,
+  OUTBOUND_TOOL_IDS,
+  SCOPED_OUTBOUND_TOOL_IDS,
+} from "@/lib/policy/risk/outbound-tools"
 
 import { classesForPluginTool } from "./permissions/unattended-options"
 
@@ -50,7 +54,7 @@ export function alwaysExplicitToolNames(
   pluginTools: readonly PluginTool[] | undefined,
   pluginPermissions: AlwaysExplicitToolsDeps["pluginPermissions"]
 ): string[] {
-  const names = new Set<string>(OUTBOUND_TOOL_IDS)
+  const names = new Set<string>([...OUTBOUND_TOOL_IDS, ...SCOPED_OUTBOUND_TOOL_IDS])
   for (const tool of pluginTools ?? []) {
     if (classesForPluginTool(tool, pluginPermissions(tool.pluginId)).includes("outbound")) {
       names.add(normalizeToolId(tool.name))

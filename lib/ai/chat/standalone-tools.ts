@@ -37,6 +37,7 @@ import type { ClaudeEvent, SendOptions } from "@cognia/agent-config-types"
 import { handlePluginToolExec } from "@/lib/plugin/bridge/agent-tool-dispatch"
 import { pluginToolRelayDeadlineMs } from "@/lib/plugin/bridge/agent-tool-types"
 import { requestLocalToolApproval } from "@/lib/ai/agent/execution/sidecar-client"
+import { normalizeScopedToolId, normalizeToolId } from "@/lib/policy/risk/outbound-tools"
 import {
   resolvePermissionDetailed,
   type PermissionVerdict,
@@ -324,13 +325,23 @@ function passesToolPolicy(options: SendOptions, name: string): boolean {
 
 function mustAsk(options: SendOptions, entry: ManifestEntry): boolean {
   const { bare } = toolIdentity(entry.name)
-  const normalize = (name: string) => name.split("__").at(-1)!.toLowerCase()
+  const normalizedBare = normalizeToolId(bare)
+  const normalizedFull = normalizeScopedToolId(entry.name)
+  const matchesExplicit = (listed: string): boolean => {
+    const trimmed = listed.trim()
+    if (!trimmed) return false
+    if (trimmed.includes("__")) {
+      const scoped = normalizeScopedToolId(trimmed)
+      return normalizedFull === scoped || normalizedFull.endsWith(`__${scoped}`)
+    }
+    return normalizeToolId(trimmed) === normalizedBare
+  }
   return (
     entry.requiresApproval === true ||
     entry.requiresPerCallApproval === true ||
     entry.requiresHumanApproval === true ||
     (options.alwaysExplicitToolsMode !== "observe" &&
-      Boolean(options.alwaysExplicitTools?.some((n) => normalize(n) === normalize(bare)))) ||
+      Boolean(options.alwaysExplicitTools?.some(matchesExplicit))) ||
     (options.alwaysExplicitGithubWritesMode !== "observe" &&
       Boolean(
         options.alwaysExplicitGithubTools?.some((listed) => {

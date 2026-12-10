@@ -157,3 +157,26 @@ describe("resolveEffortSurface", () => {
     expect(resolveEffortSurface(input)).toEqual(resolveEffortSurface(input))
   })
 })
+
+describe("resolveEffortSurface marker stripping and auto routing", () => {
+  it("strips external-agent markers and offers reasoning ladder for auto", () => {
+    const marked = resolveEffortSurface({
+      external: false,
+      sessionModel: "kimi-k2",
+      sessionProvider: "cognia:external-agent:kimi",
+      defaultModel: "claude-sonnet-4-6",
+      defaultProvider: "anthropic",
+    })
+    expect(marked.providerId).toBe("anthropic")
+    expect(marked.modelId).toBe("claude-sonnet-4-6")
+    expect(marked.offered.length).toBeGreaterThan(0)
+
+    const auto = resolveEffortSurface({
+      external: false,
+      sessionModel: "auto",
+      defaultProvider: "anthropic",
+    })
+    expect(auto.modelId).toBe("auto")
+    expect(auto.offered.length).toBeGreaterThan(0)
+  })
+})

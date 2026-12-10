@@ -133,4 +133,63 @@ describe("McpServerRow", () => {
     renderRow()
     expect(screen.getByText("npx -y server-github")).toBeInTheDocument()
   })
+
+  it("renders probe status indicators with visible title tooltips and localized error fallback", () => {
+    const { rerender } = renderRow({
+      probeState: { status: "checking", fingerprint: "fp" },
+    })
+    const checking = screen.getByTestId("mcp-probe-status-mcp_1")
+    expect(checking).toHaveAttribute("title", "probeChecking")
+    expect(checking).toHaveAttribute("aria-label", "probeChecking")
+
+    rerender(
+      <McpServerRow
+        server={server}
+        active={false}
+        selected={false}
+        favorite={false}
+        density="comfortable"
+        tabIndex={0}
+        probeState={{ status: "ok", fingerprint: "fp", toolCount: 5, durationMs: 25 }}
+        {...handlers}
+      />
+    )
+    const ok = screen.getByTestId("mcp-probe-status-mcp_1")
+    expect(ok).toHaveAttribute("title", 'probeOk:{"count":5}')
+
+    rerender(
+      <McpServerRow
+        server={server}
+        active={false}
+        selected={false}
+        favorite={false}
+        density="comfortable"
+        tabIndex={0}
+        probeState={{ status: "error", fingerprint: "fp", error: "ECONNREFUSED" }}
+        {...handlers}
+      />
+    )
+    expect(screen.getByTestId("mcp-probe-status-mcp_1")).toHaveAttribute(
+      "title",
+      'probeError:{"error":"ECONNREFUSED"}'
+    )
+
+    // When probeState.error is omitted, falls back to localized probeDiscoveryFailed.
+    rerender(
+      <McpServerRow
+        server={server}
+        active={false}
+        selected={false}
+        favorite={false}
+        density="comfortable"
+        tabIndex={0}
+        probeState={{ status: "error", fingerprint: "fp" }}
+        {...handlers}
+      />
+    )
+    expect(screen.getByTestId("mcp-probe-status-mcp_1")).toHaveAttribute(
+      "title",
+      'probeError:{"error":"probeDiscoveryFailed"}'
+    )
+  })
 })

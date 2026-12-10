@@ -111,7 +111,9 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
     request: Omit<FeatureCallRequest, "requestId">,
     abortSignal?: AbortSignal
   ): Promise<unknown> {
+    if (abortSignal?.aborted) throw abortError()
     await ensureListener()
+    if (abortSignal?.aborted) throw abortError()
     const requestId = deps.randomUUID()
     const result = new Promise<unknown>((resolve, reject) => {
       pending.set(requestId, { kind: "result", resolve, reject })
@@ -156,7 +158,9 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
         return (await requestResult(request, options.abortSignal)) as LanguageModelV3GenerateResult
       },
       async doStream(options) {
+        if (options.abortSignal?.aborted) throw abortError()
         await ensureListener()
+        if (options.abortSignal?.aborted) throw abortError()
         const requestId = deps.randomUUID()
         const stream = new ReadableStream<LanguageModelV3StreamPart>({
           start(controller) {

@@ -4,6 +4,7 @@ import { useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 
 import type { McpServer } from "@cognia/agent-config-types"
+import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { McpServerRow, type McpRowDensity } from "./mcp-server-row"
 import { groupServers, type McpGroupBy } from "./mcp-server-utils"
 
@@ -18,6 +19,7 @@ interface Props {
   toolCounts: ReadonlyMap<string, number>
   /** serverId → how many of those tools the deny rules block. */
   deniedToolCounts: ReadonlyMap<string, number>
+  probeStates?: ReadonlyMap<string, McpProbeState>
   onOpen: (id: string) => void
   onToggleSelect: (id: string) => void
   onToggleFavorite: (id: string) => void
@@ -56,6 +58,7 @@ export function McpServerList({
   isFavorite,
   toolCounts,
   deniedToolCounts,
+  probeStates,
   onOpen,
   onToggleSelect,
   onToggleFavorite,
@@ -139,6 +142,7 @@ export function McpServerList({
                 favorite={isFavorite(server.id)}
                 toolCount={toolCounts.get(server.id)}
                 deniedToolCount={deniedToolCounts.get(server.id) ?? 0}
+                probeState={probeStates?.get(server.id)}
                 tabIndex={server.id === rovingId ? 0 : -1}
                 onOpen={onOpen}
                 onToggleSelect={onToggleSelect}

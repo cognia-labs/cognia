@@ -16,6 +16,7 @@ import { getActiveAccount } from "@/lib/subscription/core/transport"
 import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { ccswitchApiKeyEnv } from "@/lib/ccswitch/provider"
 import { claudeCodeBaseURL } from "@cognia/provider-types/provider-protocol"
 import type {
@@ -66,16 +67,22 @@ export function resolveAccountId(
 ): string | null {
   const customProviders = settings?.customProviders
   const scopedProvider = subscriptionAccountProviderFor(providerId, customProviders)
+  const cleanDefaultProvider = isExternalAgentProviderId(settings?.defaultProvider)
+    ? undefined
+    : settings?.defaultProvider
+  const cleanSessionProvider = isExternalAgentProviderId(session?.providerOverride)
+    ? undefined
+    : session?.providerOverride
   if (session?.accountId) {
     const sessionOwnerProvider =
-      session.providerOverride ?? character?.providerId ?? settings?.defaultProvider ?? "anthropic"
+      cleanSessionProvider ?? character?.providerId ?? cleanDefaultProvider ?? "anthropic"
     const sessionFamily = subscriptionAccountProviderFor(sessionOwnerProvider, customProviders)
     if (!scopedProvider || sessionFamily === scopedProvider) {
       return session.accountId
     }
   }
   if (character?.accountIdOverride) {
-    const characterOwnerProvider = character.providerId ?? settings?.defaultProvider ?? "anthropic"
+    const characterOwnerProvider = character.providerId ?? cleanDefaultProvider ?? "anthropic"
     const characterFamily = subscriptionAccountProviderFor(characterOwnerProvider, customProviders)
     if (!scopedProvider || characterFamily === scopedProvider) {
       return character.accountIdOverride

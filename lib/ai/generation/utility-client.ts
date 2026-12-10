@@ -17,6 +17,7 @@ import {
   buildRendererLlmClient,
   type BuildRendererLlmClientArgs,
 } from "@/lib/ai/renderer-llm-client"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 
 /**
  * Default cheap models for utility tasks when no explicit override is configured.
@@ -51,9 +52,11 @@ export interface BuildUtilityClientArgs {
  */
 export function inferCheapModel(
   session: ChatSession | null | undefined,
-  appSettings: AppSettings | null | undefined
+  appSettings: AppSettings | null | undefined,
+  overrideProvider?: string
 ): string | undefined {
-  const providerId = session?.providerOverride ?? appSettings?.defaultProvider ?? "anthropic"
+  const providerId =
+    overrideProvider ?? resolveEffectiveBuiltInModelSelection({ session, appSettings }).provider
   const baseURL = appSettings?.providerSettings?.[providerId]?.baseURL
   const normalize = (url: string) => url.trim().replace(/\/+$/, "")
   // A relay can expose a restricted catalog. Public-provider cheap model ids
@@ -86,7 +89,9 @@ export function buildUtilityLlmClient({
 }: BuildUtilityClientArgs): LlmClient | null {
   // Only suggest a cheap model when the user hasn't explicitly configured one
   // in the per-feature override.
-  const cheapHint = override?.model ? undefined : inferCheapModel(session, appSettings)
+  const cheapHint = override?.model
+    ? undefined
+    : inferCheapModel(session, appSettings, override?.providerOverride)
 
   return buildRendererLlmClient({
     session,

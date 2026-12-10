@@ -221,7 +221,48 @@ describe("assembleSampleFromSpans", () => {
     ]
     const s = assembleSampleFromSpans(spans, { output: "" })
     expect(s.toolCalls[0].args).toEqual({})
+    expect(s.toolCalls[0].argsKnown).toBe(false)
     expect(s.toolCalls[1].args).toEqual({})
+    expect(s.toolCalls[1].argsKnown).toBe(false)
+  })
+
+  it("preserves argsKnown for genuinely empty {}, argsGroup and legacy argsDigest (audit A13)", () => {
+    const spans = [
+      span({
+        operationName: "execute_tool",
+        toolName: "GetTime",
+        startTime: 1,
+        metadata: { argsEmpty: true },
+      }),
+      span({
+        operationName: "execute_tool",
+        toolName: "Read",
+        startTime: 2,
+        metadata: { argsGroup: 3 },
+      }),
+      span({ operationName: "execute_tool", toolName: "Ping", startTime: 3, inputPreview: "{}" }),
+      span({
+        operationName: "execute_tool",
+        toolName: "Legacy",
+        startTime: 4,
+        metadata: { argsDigest: "0123456789abcdef" },
+      }),
+    ]
+    const s = assembleSampleFromSpans(spans, { output: "" })
+    expect(s.toolCalls[0]).toMatchObject({ name: "GetTime", args: {}, argsKnown: true })
+    expect(s.toolCalls[1]).toMatchObject({
+      name: "Read",
+      args: {},
+      argsKnown: true,
+      argsGroup: 3,
+    })
+    expect(s.toolCalls[2]).toMatchObject({ name: "Ping", args: {}, argsKnown: true })
+    expect(s.toolCalls[3]).toMatchObject({
+      name: "Legacy",
+      args: {},
+      argsKnown: true,
+      argsDigest: "0123456789abcdef",
+    })
   })
 
   it("flags a tool call as errored when the span carries an error", () => {

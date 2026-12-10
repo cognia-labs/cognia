@@ -6,6 +6,7 @@
 // resources, and hash are replaced in place).
 
 import { useCallback, useState } from "react"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { listSkills } from "@/lib/db/skills"
 import { installMarketplaceItem } from "@/lib/skills/marketplace-install"
 import {
@@ -37,15 +38,24 @@ export function useSkillUpdate(): UseSkillUpdate {
   const clearUpdateAvailable = useSkillsStore((s) => s.clearUpdateAvailable)
 
   const checkAll = useCallback(async () => {
+    const db = getDb()
+    const dbScope = captureDatabaseScope()
     setChecking(true)
     try {
-      const skills = await listSkills()
+      const skills = await listSkills({ db })
+      if (!dbScope.isActive()) return 0
       const results = await checkSkillsShUpdates(skills)
+      if (!dbScope.isActive()) return 0
       setStatuses(Object.fromEntries(results.map((r) => [r.skillId, r])))
       // Mirror the boolean flags into the store so list rows + detail pane
       // (which don't own this hook instance) render their badges.
       setUpdateAvailable(
-        Object.fromEntries(results.filter((r) => r.hasUpdate).map((r) => [r.skillId, true]))
+        Object.fromEntries(results.filter((r) => r.hasUpdate).map((r) => [r.skillId, true])),
+        Object.fromEntries(
+          results
+            .filter((r) => r.hasUpdate && r.remoteHash)
+            .map((r) => [r.skillId, r.remoteHash as string])
+        )
       )
       return results.filter((r) => r.hasUpdate).length
     } finally {
@@ -59,9 +69,25 @@ export function useSkillUpdate(): UseSkillUpdate {
       if (!item) {
         throw new Error(`Skill "${skill.name}" was not installed from skills.sh`)
       }
+      const expectedHash =
+        useSkillsStore.getState().updateRemoteHashes[skill.id] ??
+        (statuses[skill.id]?.hasUpdate ? statuses[skill.id]?.remoteHash : undefined)
+      if (!expectedHash) {
+        throw Object.assign(
+          new Error("Check for updates before installing so the reviewed snapshot can be verified"),
+          { code: "skill_check_required" }
+        )
+      }
+      const db = getDb()
+      const dbScope = captureDatabaseScope()
       setUpdatingId(skill.id)
       try {
-        await installMarketplaceItem(item)
+        await installMarketplaceItem(item, {
+          expectedHash,
+          scope: { db, assertActive: dbScope.assertActive },
+          updateOnlySkillId: skill.id,
+          preserveExistingStatus: true,
+        })
         // The row now matches the remote snapshot — clear its update flag.
         clearUpdateAvailable(skill.id)
         setStatuses((s) => {
@@ -69,11 +95,21 @@ export function useSkillUpdate(): UseSkillUpdate {
           if (!prev) return s
           return { ...s, [skill.id]: { ...prev, hasUpdate: false, currentHash: prev.remoteHash } }
         })
+      } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "skill_deleted"
+        ) {
+          clearUpdateAvailable(skill.id)
+        }
+        throw error
       } finally {
         setUpdatingId(null)
       }
     },
-    [clearUpdateAvailable]
+    [clearUpdateAvailable, statuses]
   )
 
   const hasUpdate = useCallback(

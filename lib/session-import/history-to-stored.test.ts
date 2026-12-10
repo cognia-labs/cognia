@@ -157,3 +157,15 @@ describe("historySummaryToSessionSummary", () => {
     })
   })
 })
+
+it("retains usageModel on metadata even when token usage is absent", () => {
+  const rows = historyMessagesToStored("s1", [
+    {
+      role: "assistant",
+      parts: [{ type: "text", text: "hello" }],
+      createdAt: 1,
+      usageModel: "gemini-2.5-pro",
+    },
+  ])
+  expect(rows[0]?.metadata).toEqual({ model: "gemini-2.5-pro" })
+})

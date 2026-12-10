@@ -529,3 +529,169 @@ it("withholds third-party MCP before opening a connection when tainted", async (
   ).rejects.toMatchObject({ code: "personal-egress-denied" })
   expect(fixture.open).not.toHaveBeenCalled()
 })
+
+describe("McpRuntimeGateway Tauri stdio sidecar routing (A3, Wave 6 #1/#8/#9)", () => {
+  it("enforces per-tool deny, forwards grant/timeoutMs/skipAudit on stdio, and keeps http off sidecar", async () => {
+    const { defaultClient } = await import("@/lib/ai/agent/execution/sidecar-feature-client")
+    const { fingerprintMcpDefinition } = await import("./server-definition")
+    const requestSpy = jest.spyOn(defaultClient, "requestResult").mockResolvedValue({
+      isError: false,
+      content: [{ type: "text", text: "ok" }],
+    })
+    const prevWindow = (globalThis as Record<string, unknown>).window
+    ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} }
+    try {
+      const gateway = new McpRuntimeGateway()
+      const deniedStdio: McpServer = {
+        ...server("mcp-stdio-deny"),
+        transport: "stdio",
+        config: { command: "npx", args: [] },
+        toolPermissionRules: [{ name: "send-mail", decision: "deny" }],
+      }
+      await expect(
+        gateway.invoke({
+          scopeId: "s-deny",
+          server: deniedStdio,
+          toolName: "send-mail",
+          surface: "workflow",
+          interactive: false,
+        })
+      ).rejects.toThrow(/denied/)
+      expect(requestSpy).not.toHaveBeenCalled()
+
+      // Pending stdio server with valid fingerprint grant flows end-to-end through sidecar with timeoutMs & single audit
+      const pendingStdio: McpServer = {
+        ...server("mcp-stdio-grant"),
+        transport: "stdio",
+        config: { command: "npx", args: [] },
+        trust: { state: "pending" },
+      }
+      const grant = {
+        serverId: pendingStdio.id,
+        fingerprint: fingerprintMcpDefinition(pendingStdio),
+        grantedAt: Date.now() - 100,
+        expiresAt: Date.now() + 60_000,
+      }
+      mockAppendMcpAuditLog.mockClear()
+      const out = await gateway.invoke({
+        scopeId: "s-grant",
+        server: pendingStdio,
+        toolName: "list-events",
+        args: { calendarId: "primary" },
+        surface: "workflow",
+        interactive: false,
+        grant,
+        deadlineMs: 25_000,
+      })
+      expect(out).toEqual({
+        isError: false,
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: undefined,
+      })
+      expect(requestSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "mcp-call-tool",
+          mcpToolName: "list-events",
+          mcpToolArgs: { calendarId: "primary" },
+          mcpServer: expect.objectContaining({
+            config: expect.objectContaining({ timeout: 25_000 }),
+          }),
+        }),
+        expect.any(AbortSignal)
+      )
+      // Single canonical audit row from gateway with real scopeId (no duplicate from callMcpToolViaSidecar)
+      expect(mockAppendMcpAuditLog).toHaveBeenCalledTimes(1)
+      expect(mockAppendMcpAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({ serverId: "mcp-stdio-grant", allowed: true, tool: "list-events" })
+      )
+
+      // HTTP transport must NOT route to mcp-call-tool sidecar on Tauri
+      requestSpy.mockClear()
+      const httpServer: McpServer = {
+        ...server("mcp-http-direct"),
+        transport: "http",
+        config: { url: "https://invalid.example.invalid/mcp" },
+        enabled: false,
+      }
+      await expect(
+        gateway.invoke({
+          scopeId: "s-http",
+          server: httpServer,
+          toolName: "read",
+          surface: "workflow",
+        })
+      ).rejects.toThrow(/disabled/)
+      expect(requestSpy).not.toHaveBeenCalled()
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window
+      } else {
+        ;(globalThis as Record<string, unknown>).window = prevWindow
+      }
+      requestSpy.mockRestore()
+    }
+  })
+
+  it("rejects pre-aborted signals, non-positive deadlines, and hung sidecar IPC via outer timeout (Wave 7 #1c/#7)", async () => {
+    const { defaultClient } = await import("@/lib/ai/agent/execution/sidecar-feature-client")
+    const requestSpy = jest
+      .spyOn(defaultClient, "requestResult")
+      .mockImplementation(() => new Promise(() => {}))
+    const prevWindow = (globalThis as Record<string, unknown>).window
+    ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} }
+    try {
+      const gateway = new McpRuntimeGateway()
+      const stdioServer: McpServer = {
+        ...server("mcp-stdio-timeout"),
+        transport: "stdio",
+        config: { command: "npx", args: [] },
+      }
+
+      // Pre-aborted signal rejects without dispatching
+      const ac = new AbortController()
+      ac.abort()
+      await expect(
+        gateway.invoke({
+          scopeId: "s-abort",
+          server: stdioServer,
+          toolName: "list-events",
+          surface: "workflow",
+          signal: ac.signal,
+        })
+      ).rejects.toThrow(/aborted/i)
+      expect(requestSpy).not.toHaveBeenCalled()
+
+      // Non-positive deadline rejects immediately
+      await expect(
+        gateway.invoke({
+          scopeId: "s-zero",
+          server: stdioServer,
+          toolName: "list-events",
+          surface: "workflow",
+          deadlineMs: 0,
+        })
+      ).rejects.toThrow(/timed out/i)
+      expect(requestSpy).not.toHaveBeenCalled()
+
+      // Hung sidecar IPC rejects on outer timeout and aborts the controller signal
+      await expect(
+        gateway.invoke({
+          scopeId: "s-hang",
+          server: stdioServer,
+          toolName: "list-events",
+          surface: "workflow",
+          deadlineMs: 30,
+        })
+      ).rejects.toThrow(/timed out/i)
+      const passedSignal = requestSpy.mock.calls[0]?.[1] as AbortSignal | undefined
+      expect(passedSignal?.aborted).toBe(true)
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window
+      } else {
+        ;(globalThis as Record<string, unknown>).window = prevWindow
+      }
+      requestSpy.mockRestore()
+    }
+  })
+})

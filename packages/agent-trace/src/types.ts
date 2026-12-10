@@ -156,6 +156,8 @@ export interface AgentTraceBatchV1 {
    * reaches the next one.
    */
   destination?: AgentTraceBatchDestination
+  /** Optional caller timeout budget in ms; Host clamps to its ceiling (audit A03). */
+  timeoutMs?: number
 }
 
 /** A Langfuse destination as the renderer configured it (never the secret). */

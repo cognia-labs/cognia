@@ -855,16 +855,6 @@
     "count": 1
   },
   {
-    "file": "lib/workflow/nodes/ai/ai-ensemble.ts",
-    "call": "executeAgent",
-    "count": 2
-  },
-  {
-    "file": "lib/workflow/nodes/ai/ai-ensemble.ts",
-    "call": "executeDeployedWorkflow",
-    "count": 1
-  },
-  {
     "file": "lib/workflow/nodes/ai/executors.ts",
     "call": "execute",
     "count": 2

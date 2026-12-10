@@ -110,9 +110,25 @@ export const toolArgsScorer: Scorer = {
       const callForTool = sample.toolCalls.find((t) => t.name === toolName)
       if (!callForTool) continue // never called → fails this tool
       const expectedKeys = Object.keys(expected)
-      // Empty actual args bag (content capture off) but we expected some →
-      // we can't verify; count as a miss and flag.
-      if (Object.keys(callForTool.args).length === 0 && expectedKeys.length > 0) {
+      const hasOpaqueEquivalence =
+        typeof callForTool.argsGroup === "number" || Boolean(callForTool.argsDigest)
+      // An opaque equivalence id is only assigned to non-empty inputs (empty
+      // inputs set `argsEmpty: true` -> `argsKnown: true` without a group id).
+      // So expecting `{}` against an opaque non-empty call is a real mismatch.
+      if (expectedKeys.length === 0 && Object.keys(callForTool.args).length === 0) {
+        if (hasOpaqueEquivalence) continue
+        if (callForTool.argsKnown === false) {
+          argsUnknown = true
+          continue
+        }
+      }
+      // Raw actual args are unavailable (unknown or opaque-equivalence-only with
+      // content capture off), while a genuinely known-empty `{}` is a real mismatch.
+      const rawArgsUnavailable =
+        callForTool.argsKnown === false ||
+        (Object.keys(callForTool.args).length === 0 &&
+          (callForTool.argsKnown !== true || hasOpaqueEquivalence))
+      if (rawArgsUnavailable && expectedKeys.length > 0) {
         argsUnknown = true
         continue
       }
@@ -187,9 +203,19 @@ export const redundancyScorer: Scorer = {
         metadata: { redundantCount: 0, totalCalls: 0 },
       }
     }
-    // Only a call whose arguments were recorded can be compared; an empty bag
-    // is "unknown" (see the module docblock), and two unknowns are not equal.
-    const known = sample.toolCalls.filter((tc) => Object.keys(tc.args).length > 0)
+    // Distinguish unknown, genuinely empty `{}`, and preimage-free equivalence
+    // groups (audit A13). Legacy callers omitting `argsKnown` keep empty `args`
+    // without `argsGroup` / `argsDigest` as unknown.
+    const isComparable = (tc: EvalSample["toolCalls"][number]): boolean => {
+      if (tc.argsKnown === false) return false
+      if (tc.argsKnown === true) return true
+      return (
+        typeof tc.argsGroup === "number" ||
+        Boolean(tc.argsDigest) ||
+        Object.keys(tc.args).length > 0
+      )
+    }
+    const known = sample.toolCalls.filter(isComparable)
     const argsUnknownCount = total - known.length
     if (known.length === 0) {
       return {
@@ -200,7 +226,15 @@ export const redundancyScorer: Scorer = {
     const seen = new Set<string>()
     let redundant = 0
     for (const tc of known) {
-      const key = `${tc.name}::${stableStringify(tc.args)}`
+      // Prefer `argsGroup` when present so calls within one trace remain
+      // comparable even if one call's `inputPreview` was PII-redacted and another's wasn't.
+      const hasRawArgs = Object.keys(tc.args).length > 0
+      const key =
+        typeof tc.argsGroup === "number"
+          ? `${tc.name}#g${tc.argsGroup}`
+          : !hasRawArgs && tc.argsDigest
+            ? `${tc.name}#${tc.argsDigest}`
+            : `${tc.name}::${stableStringify(tc.args)}`
       if (seen.has(key)) redundant += 1
       else seen.add(key)
     }

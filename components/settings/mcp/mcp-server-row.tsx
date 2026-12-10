@@ -2,7 +2,10 @@
 
 import { useTranslations } from "next-intl"
 import {
+  AlertCircleIcon,
+  CheckCircle2Icon,
   CopyIcon,
+  Loader2Icon,
   MoreHorizontalIcon,
   PencilIcon,
   ScrollTextIcon,
@@ -25,6 +28,7 @@ import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { mcpServerLogsHref } from "@/hooks/mcp/use-mcp-server-logs"
 import type { McpServer } from "@cognia/agent-config-types"
+import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { summarizeServer } from "./mcp-server-utils"
 
 /** How much of each row is drawn — persisted as the panel's view preference. */
@@ -42,6 +46,8 @@ export interface McpServerRowProps {
   toolCount?: number
   /** How many of those tools the deny rules currently block. */
   deniedToolCount?: number
+  /** Latest on-demand connectivity probe state (invalidated on config change). */
+  probeState?: McpProbeState
   /**
    * Roving tabindex slot. Exactly one row in the rail carries `0`; the rest
    * carry `-1`, so Tab enters the list once and the arrow keys move within it.
@@ -78,6 +84,7 @@ export function McpServerRow({
   density,
   toolCount,
   deniedToolCount = 0,
+  probeState,
   tabIndex,
   onOpen,
   onToggleSelect,
@@ -137,6 +144,46 @@ export function McpServerRow({
           </span>
           {favorite && (
             <StarIcon className="size-3 shrink-0 fill-current text-amber-500" aria-hidden />
+          )}
+          {probeState?.status === "checking" && (
+            <span
+              role="img"
+              title={tRow("probeChecking")}
+              aria-label={tRow("probeChecking")}
+              data-testid={`mcp-probe-status-${server.id}`}
+              className="inline-flex shrink-0"
+            >
+              <Loader2Icon className="size-3 animate-spin text-muted-foreground" aria-hidden />
+            </span>
+          )}
+          {probeState?.status === "ok" && (
+            <span
+              role="img"
+              title={tRow("probeOk", { count: probeState.toolCount })}
+              aria-label={tRow("probeOk", { count: probeState.toolCount })}
+              data-testid={`mcp-probe-status-${server.id}`}
+              className="inline-flex shrink-0"
+            >
+              <CheckCircle2Icon
+                className="size-3 text-emerald-600 dark:text-emerald-400"
+                aria-hidden
+              />
+            </span>
+          )}
+          {probeState?.status === "error" && (
+            <span
+              role="img"
+              title={tRow("probeError", {
+                error: probeState.error ?? tRow("probeDiscoveryFailed"),
+              })}
+              aria-label={tRow("probeError", {
+                error: probeState.error ?? tRow("probeDiscoveryFailed"),
+              })}
+              data-testid={`mcp-probe-status-${server.id}`}
+              className="inline-flex shrink-0"
+            >
+              <AlertCircleIcon className="size-3 text-destructive" aria-hidden />
+            </span>
           )}
         </div>
         {density === "comfortable" && (

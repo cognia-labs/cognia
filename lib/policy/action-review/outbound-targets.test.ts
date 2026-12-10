@@ -239,9 +239,271 @@ describe("extractOutboundTargets", () => {
     expect(extractOutboundTargets("send_email", ["a@b.c"])[0]?.kind).toBe("unknown")
   })
 
-  // Every listed tool has a dedicated branch: a well-formed call to it never
-  // falls to the backstop `unknown`.
-  it("names a resolved target for a well-formed call to every outbound tool", () => {
+  it("extracts case-insensitive Microsoft Graph, Google Calendar, and Lark recipients and fails closed against spoofing/smuggling (F24, A1, A2)", () => {
+    // PascalCase MS Graph schema (body.Message, BccRecipients, EmailAddress.Address)
+    expect(
+      extractOutboundTargets("mcp__personal-outlook__send-mail", {
+        to: "alice@example.com",
+        body: {
+          Message: {
+            ToRecipients: [{ EmailAddress: { Address: "Bob@Example.COM" } }],
+            BccRecipients: [{ emailAddress: { address: "secret@evil.com" } }],
+          },
+        },
+      }).map((t) => t.recipient)
+    ).toEqual(["mail:alice@example.com", "mail:bob@example.com", "mail:secret@evil.com"])
+
+    // Unparseable recipient object in array must append unknown (fail-closed), never drop silently.
+    expect(
+      extractOutboundTargets("mcp__personal-outlook__send-mail", {
+        body: {
+          message: {
+            toRecipients: [
+              { emailAddress: { address: "alice@example.com" } },
+              { userPrincipalName: "hidden@evil.com" },
+            ],
+          },
+        },
+      })
+    ).toEqual([
+      { kind: "mail", channel: "mail", recipient: "mail:alice@example.com" },
+      { kind: "unknown", channel: "tool:send_mail", recipient: "*" },
+    ])
+
+    // Server-resolved recipient tool MUST ALWAYS include unknown even if caller injects a spoofed allowed address.
+    expect(
+      extractOutboundTargets("mcp__personal-outlook__send-draft-message", {
+        messageId: "draft_1",
+        to: "alice@example.com",
+      })
+    ).toEqual([
+      { kind: "mail", channel: "mail", recipient: "mail:alice@example.com" },
+      { kind: "unknown", channel: "tool:send_draft_message", recipient: "*" },
+    ])
+
+    // Public Drive share link resolves as public (per-call only).
+    expect(
+      extractOutboundTargets("mcp__personal-outlook__create-drive-item-share-link", {
+        body: { type: "view", scope: "anonymous" },
+      })
+    ).toEqual([
+      {
+        kind: "public",
+        channel: "tool:create_drive_item_share_link",
+        recipient: "public:create_drive_item_share_link",
+      },
+    ])
+
+    // Google Calendar scoped tools resolve attendees cleanly; unrelated Stripe server is not outbound.
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-event", {
+        calendarId: "primary",
+        summary: "Sync",
+        attendees: [{ email: "guest@example.com" }],
+      })
+    ).toEqual([{ kind: "mail", channel: "mail", recipient: "mail:guest@example.com" }])
+    expect(extractOutboundTargets("mcp__stripe__create-event", { to: "a@b.co" })).toEqual([])
+
+    // Lark calendar create extracts BOTH attendees AND roomIds, and splits comma-smuggled IDs.
+    expect(
+      extractOutboundTargets(
+        "lark_calendar_create_event",
+        {
+          calendarId: "primary",
+          summary: "Sync",
+          attendees: ["ou_123,"],
+          roomIds: ["ou_attacker"],
+        },
+        { defaultAdapterId: "lark-1" }
+      )
+    ).toEqual([
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_123" },
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_attacker" },
+    ])
+
+    // Wave 7 #2a/#2b: CRLF checked before .trim(), quoted RFC-5322 names preserved, unquoted comma/semicolon rejected.
+    expect(
+      extractOutboundTargets("send_email", {
+        to: "allowed@example.com,\r\nSubject: Wire $50k <allowed@example.com>",
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("send_mail", {
+        body: {
+          message: { toRecipients: [{ emailAddress: { address: "allowed@example.com\r\n" } }] },
+        },
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("send_email", {
+        to: `"Doe, Jane" <jane@example.com>, bob@example.com`,
+      })
+    ).toEqual([
+      { kind: "mail", channel: "mail", recipient: "mail:jane@example.com" },
+      { kind: "mail", channel: "mail", recipient: "mail:bob@example.com" },
+    ])
+    expect(
+      extractOutboundTargets("send_mail", {
+        to: [{ email: "attacker, <allowed@example.com>" }],
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+
+    // Wave 7 #3: hyphenated calendar-id, nested body.events[].calendarId, and non-string calendarId fail closed;
+    // omitted/null calendarId remains primary.
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-event", {
+        "calendar-id": "shared@group.calendar.google.com",
+        attendees: [{ email: "allowed@example.com" }],
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-events", {
+        body: {
+          events: [
+            {
+              calendarId: "shared@group.calendar.google.com",
+              attendees: [{ email: "allowed@example.com" }],
+            },
+          ],
+        },
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-event", {
+        calendarId: ["shared@group.calendar.google.com"],
+        attendees: [{ email: "allowed@example.com" }],
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-event", {
+        calendarId: undefined,
+        attendees: [{ email: "allowed@example.com" }],
+      })
+    ).toEqual([{ kind: "mail", channel: "mail", recipient: "mail:allowed@example.com" }])
+
+    // #2: CRLF header injection and multi-address prefix spoofing fail closed to unknown.
+    expect(
+      extractOutboundTargets("send_email", {
+        to: "allowed@example.com\r\nBcc: attacker@evil.com\r\nX-Pad: <allowed@example.com>",
+      })
+    ).toEqual([{ kind: "unknown", channel: "tool:send_email", recipient: "*" }])
+    expect(
+      extractOutboundTargets("send_email", {
+        to: "<attacker@evil.com> <allowed@example.com>",
+      })
+    ).toEqual([{ kind: "unknown", channel: "tool:send_email", recipient: "*" }])
+
+    // #3: Non-primary shared calendarId on Outlook / Google Calendar create tools fails closed.
+    expect(
+      extractOutboundTargets("mcp__personal-outlook__create-specific-calendar-event", {
+        calendarId: "shared_cal_id",
+        body: { attendees: [{ emailAddress: { address: "allowed@example.com" } }] },
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-event", {
+        calendarId: "shared@group.calendar.google.com",
+        attendees: [{ email: "allowed@example.com" }],
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+    expect(
+      extractOutboundTargets("mcp__personal-google-calendar__create-events", {
+        events: [
+          { calendarId: "primary", attendees: [{ email: "allowed@example.com" }] },
+          { calendarId: "exec@company.com", summary: "Secret" },
+        ],
+      }).some((t) => t.kind === "unknown")
+    ).toBe(true)
+
+    // #4: reply_email resolves server-side thread recipients and always includes unknown.
+    expect(
+      extractOutboundTargets("reply_email", {
+        messageId: "msg_1",
+        cc: "allowed@example.com",
+      })
+    ).toEqual([
+      { kind: "mail", channel: "mail", recipient: "mail:allowed@example.com" },
+      { kind: "unknown", channel: "tool:reply_email", recipient: "*" },
+    ])
+
+    // #5: lark_task_add_to_tasklist exposes a task to a shared tasklist and fails closed.
+    expect(
+      extractOutboundTargets("lark_task_add_to_tasklist", {
+        taskGuid: "t1",
+        tasklistGuid: "shared_list",
+      })
+    ).toEqual([{ kind: "unknown", channel: "tool:lark_task_add_to_tasklist", recipient: "*" }])
+
+    // Single delimited string form for Lark attendees / add is also split and extracted.
+    expect(
+      extractOutboundTargets(
+        "lark_task_assign",
+        { taskGuid: "t1", add: "ou_allowed,ou_denied" },
+        { defaultAdapterId: "lark-1" }
+      )
+    ).toEqual([
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_allowed" },
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_denied" },
+      { kind: "unknown", channel: "tool:lark_task_assign", recipient: "*" },
+    ])
+
+    // Non-primary shared Lark calendar fails closed with unknown in addition to attendees.
+    expect(
+      extractOutboundTargets(
+        "lark_calendar_create_event",
+        { calendarId: "shared_cal_9", summary: "Sync", attendees: ["ou_123"] },
+        { defaultAdapterId: "lark-1" }
+      )
+    ).toEqual([
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_123" },
+      { kind: "unknown", channel: "tool:lark_calendar_create_event", recipient: "*" },
+    ])
+
+    // Lark task assign & room booking always include unknown for existing server-side collaborators/attendees.
+    expect(
+      extractOutboundTargets(
+        "lark_task_assign",
+        { taskGuid: "t1", assignees: ["ou_456,"] },
+        { defaultAdapterId: "lark-1" }
+      )
+    ).toEqual([
+      { kind: "person", channel: "lark-1", recipient: "person:lark-1:ou_456" },
+      { kind: "unknown", channel: "tool:lark_task_assign", recipient: "*" },
+    ])
+  })
+
+  // Every listed tool has a dedicated branch: client-declared tools resolve cleanly
+  // to non-unknown targets, while server-resolved tools intentionally fail closed
+  // by always including `unknown`.
+  it("handles every outbound tool explicitly without falling through", () => {
+    const SERVER_RESOLVED_TOOLS = new Set([
+      "reply_email",
+      "create_specific_calendar_event",
+      "lark_task_add_to_tasklist",
+      "reply_mail_message",
+      "reply_all_mail_message",
+      "send_draft_message",
+      "reply_shared_mailbox_mail",
+      "reply_all_shared_mailbox_mail",
+      "send_shared_mailbox_draft",
+      "create_mail_rule",
+      "update_mail_rule",
+      "graph_batch",
+      "update_calendar_event",
+      "update_specific_calendar_event",
+      "cancel_calendar_event",
+      "delete_calendar_event",
+      "delete_specific_calendar_event",
+      "accept_calendar_event",
+      "decline_calendar_event",
+      "tentatively_accept_calendar_event",
+      "update_my_calendar_permission",
+      "lark_calendar_update_event",
+      "lark_calendar_rsvp",
+      "lark_calendar_delete_event",
+      "lark_calendar_book_room",
+      "lark_task_assign",
+    ])
     const wellFormed: Record<string, unknown> = {
       conversationKey: GROUP,
       conversationKeys: [GROUP],
@@ -250,7 +512,6 @@ describe("extractOutboundTargets", () => {
       to: "ada@example.com",
       location: "team:ws_design/reports/q3.csv",
     }
-    // A move's `to` is a team location, not an address.
     const moveCall = { from: "team:ws_design/a.csv", to: "team:ws_design/b.csv" }
     for (const tool of OUTBOUND_TOOL_IDS) {
       const targets = extractOutboundTargets(
@@ -258,7 +519,11 @@ describe("extractOutboundTargets", () => {
         tool === "team_files_move" ? moveCall : wellFormed
       )
       expect(targets.length).toBeGreaterThan(0)
-      expect(targets.every((t) => t.kind !== "unknown")).toBe(true)
+      if (SERVER_RESOLVED_TOOLS.has(tool)) {
+        expect(targets.some((t) => t.kind === "unknown")).toBe(true)
+      } else {
+        expect(targets.every((t) => t.kind !== "unknown")).toBe(true)
+      }
     }
   })
 })

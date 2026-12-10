@@ -1,6 +1,6 @@
 import type { SendOptions } from "@cognia/agent-config-types"
 
-import { OUTBOUND_TOOL_IDS } from "@/lib/policy/risk/outbound-tools"
+import { OUTBOUND_TOOL_IDS, SCOPED_OUTBOUND_TOOL_IDS } from "@/lib/policy/risk/outbound-tools"
 
 import {
   __resetIntegrationRegistryForTesting,
@@ -28,7 +28,9 @@ const permissionsOf = (pluginId: string) => PERMISSIONS[pluginId] ?? []
 
 describe("alwaysExplicitToolNames", () => {
   it("lists every outbound tool id even when the turn has no plugin tools", () => {
-    expect(alwaysExplicitToolNames(undefined, permissionsOf)).toEqual([...OUTBOUND_TOOL_IDS].sort())
+    expect(alwaysExplicitToolNames(undefined, permissionsOf)).toEqual(
+      [...OUTBOUND_TOOL_IDS, ...SCOPED_OUTBOUND_TOOL_IDS].sort()
+    )
   })
 
   it("adds the plugin tools in the outbound class, by registered name", () => {

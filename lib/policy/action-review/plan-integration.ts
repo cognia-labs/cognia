@@ -194,6 +194,8 @@ export interface IntegrationWritePlanInput {
   operation: string
   /** Raw request metadata only. Receipts strip query, fragment and URL credentials. */
   request?: { integrationId: string; method: string; url: string }
+  /** Host-verified user-approved Consumer Grant covering this exact integration operation (ADR-0246). */
+  consumerGrant?: { grantId: string; operationId: string }
   /** The account's GitHub web host (`githubWebHost`), for a Bot event's thread. */
   host?: string
   authorization: IntegrationAuthorization
@@ -572,12 +574,42 @@ async function planUnattended(
       return withheld(env, "deny", { outbound, ...session, unauthorized: [] })
     case "ask":
     case "draft":
-    case "park":
+    case "park": {
+      if (env.input.category === "integration" && env.input.consumerGrant) {
+        const grant = {
+          scope: "policy" as const,
+          policyRef: `consumer-grant:${env.input.consumerGrant.grantId}`,
+        }
+        const receipt =
+          env.mode === "enforce"
+            ? receiptFor(env, {
+                outbound,
+                ...session,
+                plan: "allow",
+                outcome: "allow",
+                authority: "policy-rule",
+                grant,
+                reason: `allowed by explicit consumer grant (${env.input.consumerGrant.operationId})`,
+              })
+            : undefined
+        return {
+          action: "proceed",
+          outbound,
+          authorizedBy: {
+            ...(receipt ? { receiptId: receipt.request.requestId } : {}),
+            authority: "policy-rule",
+            grantScope: "policy",
+            policyRef: grant.policyRef,
+          },
+          ...(receipt ? { receipt } : {}),
+        }
+      }
       return withheld(env, "park", {
         outbound,
         ...session,
         unauthorized: result.unauthorized.length > 0 ? result.unauthorized : [...env.input.targets],
       })
+    }
   }
 }
 
@@ -666,8 +698,12 @@ export async function planIntegrationWrite(
         return { action: "proceed", outbound: { ownerRef }, authorizedBy: jobAuthorizationOf(call) }
       }
       // A handler Bot's write names its run through the action's `binding`
-      // (the `bot` authorization); the plugin's own code borrows no list.
-      return planUnattended(env, { ownerRef })
+      // (the `bot` authorization); the plugin's own code borrows no list, but
+      // MUST still consult any human `deny` fence in the calling session.
+      return planUnattended(env, {
+        ownerRef,
+        ...(auth.sessionId ? { sessionId: auth.sessionId } : {}),
+      })
     }
     case "bot": {
       const ownerRef = `bot:${auth.installation.id}`

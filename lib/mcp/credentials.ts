@@ -2,7 +2,10 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { isHeadlessHost } from "@/lib/platform/detect"
-import { createWebProviderSecretStore } from "@/lib/settings/web-provider-secret-store"
+import {
+  createWebProviderSecretStore,
+  deleteWebSecretsByPrefix,
+} from "@/lib/settings/web-provider-secret-store"
 import { isCapacitor, isTauri } from "@/lib/tauri"
 import type { McpSecretRef, McpServer } from "@cognia/agent-config-types"
 
@@ -16,7 +19,7 @@ const MCP_CREDENTIAL_NAMESPACE = "mcp-credentials/v1"
 const SENSITIVE_NAME =
   /(?:^|[_-])(token|secret|password|passwd|api[_-]?key|authorization|credential)(?:$|[_-])|api[_-]?key$/i
 const SENSITIVE_ARG =
-  /^--?(?:token|secret|password|api[_-]?key|authorization|credential|[a-z0-9_-]*api[_-]?key)(?:=|$)/i
+  /^--?(?:token|secret|password|passwd|bearer|api[_-]?key|authorization|credential|[a-z0-9_-]*api[_-]?key|(?:access|oauth|refresh|id|auth|bearer|session|bot|pat|personal[_-]?access|api|mcp|ms365|github|gitlab|slack|google)[_-]?token|(?:client|app|webhook|signing|api|shared|jwt|oauth)[_-]?secret|(?:db|database|admin|user|proxy|smtp|ldap|redis|postgres|mysql|auth|basic)[_-]?pass(?:word|wd))(?:=|$)/i
 const SENSITIVE_QUERY = /^(?:access_token|token|api[_-]?key|key|secret|password)$|api[_-]?key$/i
 
 function sensitiveArgumentValueIndexes(args: unknown[]): Set<number> {
@@ -58,6 +61,27 @@ function createWebMcpCredentialStore(): KeyringStore {
     }
   }
   return createKeyringStore(MCP_CREDENTIAL_NAMESPACE)
+}
+
+/**
+ * Remove every Web-persisted MCP credential belonging to `accountId` (F5).
+ * No-op on desktop/mobile/headless runtimes that store MCP secrets in OS
+ * keyrings instead of the Web device-wrapped IndexedDB store.
+ */
+export async function purgeWebMcpCredentialsForAccount(accountId: string): Promise<number> {
+  if (
+    !accountId ||
+    isTauri() ||
+    isHeadlessHost() ||
+    (typeof isCapacitor === "function" && isCapacitor())
+  ) {
+    return 0
+  }
+  if (typeof indexedDB === "undefined" || !globalThis.crypto?.subtle) return 0
+  return deleteWebSecretsByPrefix(`mcp-account:${accountId}:`, {
+    vaultPrefix: `keyring:${MCP_CREDENTIAL_NAMESPACE}:`,
+    accountId,
+  })
 }
 
 export function createMcpCredentialStore(): KeyringStore {

@@ -33,7 +33,10 @@ import {
 } from "@/lib/db/loops"
 import { redactObjective } from "@/lib/goal/redact-objective"
 import { getGoalRuntime } from "@/lib/goal/runtime"
-import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
+async function loadTaskScheduler() {
+  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+  return getTaskScheduler()
+}
 import { buildLoopTaskInput, LOOP_EXPIRY_MS } from "./interval"
 
 /**
@@ -206,7 +209,7 @@ class LoopRuntime {
       // to it so pause/resume/stop mirror both ways. Creation failure rolls
       // the loop back instead of leaving a dead row.
       try {
-        const task = await getTaskScheduler().createTask(buildLoopTaskInput(row))
+        const task = await (await loadTaskScheduler()).createTask(buildLoopTaskInput(row))
         await updateLoop(row.id, { scheduledTaskId: task.id })
       } catch (err) {
         await deleteLoop(row.id)
@@ -228,9 +231,7 @@ class LoopRuntime {
     await updateLoop(loopId, { status: "paused", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_paused", payload: { kind: "user_paused" } })
     if (current.scheduledTaskId) {
-      await getTaskScheduler()
-        .pauseTask(current.scheduledTaskId)
-        .catch(() => {})
+      await (await loadTaskScheduler()).pauseTask(current.scheduledTaskId).catch(() => {})
     }
     return (await getLoop(loopId)) ?? null
   }
@@ -243,9 +244,7 @@ class LoopRuntime {
     await updateLoop(loopId, { status: "active", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_resumed", payload: { kind: "user_resumed" } })
     if (current.scheduledTaskId) {
-      await getTaskScheduler()
-        .resumeTask(current.scheduledTaskId)
-        .catch(() => {})
+      await (await loadTaskScheduler()).resumeTask(current.scheduledTaskId).catch(() => {})
     }
     const updated = (await getLoop(loopId)) ?? null
     if (updated && updated.mode === "self_paced") {
@@ -263,9 +262,7 @@ class LoopRuntime {
     await updateLoop(loopId, { status: "stopped", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_stopped", payload: { kind: "user_stopped" } })
     if (current.scheduledTaskId) {
-      await getTaskScheduler()
-        .deleteTask(current.scheduledTaskId)
-        .catch(() => {})
+      await (await loadTaskScheduler()).deleteTask(current.scheduledTaskId).catch(() => {})
     }
     return (await getLoop(loopId)) ?? null
   }
@@ -307,9 +304,7 @@ class LoopRuntime {
     const current = await getLoop(loopId)
     this.fireAbort(loopId)
     if (current?.scheduledTaskId) {
-      await getTaskScheduler()
-        .deleteTask(current.scheduledTaskId)
-        .catch(() => {})
+      await (await loadTaskScheduler()).deleteTask(current.scheduledTaskId).catch(() => {})
     }
     await deleteLoop(loopId)
   }

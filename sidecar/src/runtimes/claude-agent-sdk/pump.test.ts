@@ -495,3 +495,95 @@ test("a CLI leader that exited settles the turn even when its group proof fails"
     false
   )
 })
+
+test("emits per-model-call agent_trace_span frames through startAnthropicPump including pre-stream errors", async (t) => {
+  const events: Record<string, unknown>[] = []
+  const toolSession = createToolSessionContext({ sessionId: "step-pump", sendOptions: {} })
+  t.mock.method(toolSession, "disposeProcesses", async () => {})
+  t.mock.method(toolSession, "hasRunningProcesses", async () => false)
+  const parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
+  startAnthropicPump({
+    sessionId: "step-pump",
+    sendOptions: { traceparent: parent, model: "claude-sonnet-4-6", provider: "anthropic" },
+    emit: (event: Record<string, unknown>) => {
+      events.push(event)
+    },
+    log() {},
+    toolSession,
+    pluginToolNameAliases: new Map(),
+    mcpAutoReconnect: { onEvent() {} },
+    mcpStderrSink: { end() {} },
+    state: { outstandingPrompts: 1 },
+    waitForProcessExit: async () => {},
+    waitForLeaderExit: async () => {},
+    session: { closeInput() {}, drainPending() {} },
+    q: {
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: "assistant",
+          message: {
+            id: "msg_pump_1",
+            model: "claude-sonnet-4-6-20260501",
+            stop_reason: "end_turn",
+            usage: { input_tokens: 20, output_tokens: 10 },
+          },
+        }
+        yield { type: "result", subtype: "success", is_error: false }
+      },
+      interrupt() {},
+      close() {},
+    },
+  } as unknown as Parameters<typeof startAnthropicPump>[0])
+  await flush()
+  await flush()
+  const spans = events.filter((event) => event.type === "agent_trace_span")
+  assert.equal(spans.length, 1)
+  assert.equal(spans[0]!.operationName, "chat")
+  assert.equal(spans[0]!.traceparent, parent)
+  const attrs = spans[0]!.attributes as Record<string, unknown>
+  assert.equal(attrs["gen_ai.request.model"], "claude-sonnet-4-6")
+  assert.equal(attrs["gen_ai.response.model"], "claude-sonnet-4-6-20260501")
+  assert.equal(attrs["cognia.accounting.scope"], "component")
+  assert.equal(attrs["cognia.span.local"], undefined)
+})
+
+test("pump attaches served_by on result from upstream assistant model", async () => {
+  const events: Array<Record<string, unknown>> = []
+  const q = (async function* () {
+    yield {
+      type: "assistant",
+      message: { id: "msg-1", model: "claude-haiku-4-5-20251001", content: [] },
+    }
+    yield {
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      duration_ms: 12,
+      session_id: "sdk-1",
+    }
+  })()
+  startAnthropicPump({
+    sessionId: "s-fallback",
+    sendOptions: { provider: "anthropic", model: "claude-sonnet-4-6" } as never,
+    emit: (frame) => events.push(frame as Record<string, unknown>),
+    log: () => {},
+    q: q as never,
+    mcpAutoReconnect: { onEvent: () => {} } as never,
+    pluginToolNameAliases: new Map(),
+    session: { closeInput: () => {}, drainPending: () => {} } as never,
+    state: { outstandingPrompts: 1, stopCause: null } as never,
+    mcpStderrSink: { flush: () => {}, end: () => {} } as never,
+    toolSession: createToolSessionContext({ sessionId: "s-fallback", sendOptions: {} }),
+    waitForProcessExit: async () => {},
+    waitForLeaderExit: async () => {},
+  })
+  await flush()
+  await flush()
+  const resultEnvelope = events.find(
+    (e) => e.type === "event" && (e.event as { type?: string })?.type === "result"
+  )
+  assert.deepEqual((resultEnvelope?.event as { served_by?: unknown })?.served_by, {
+    provider_id: "anthropic",
+    model_id: "claude-haiku-4-5-20251001",
+  })
+})

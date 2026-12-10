@@ -203,3 +203,19 @@ it("disposes in-flight feature calls even while their dispatch is pending", asyn
     })
   ).rejects.toThrow("Host switched")
 })
+
+it("refuses to dispatch claude_feature_call when abortSignal is already aborted (Wave 7 #1c)", async () => {
+  const call = jest.fn(async () => undefined)
+  const subscribe = jest.fn(async () => () => {})
+  const client = createSidecarFeatureCallClient({
+    randomUUID: () => "pre-aborted",
+    subscribe,
+    call,
+  })
+  const ac = new AbortController()
+  ac.abort()
+  await expect(
+    client.requestResult({ operation: "mcp-call-tool", credentials: {} }, ac.signal)
+  ).rejects.toThrow("Feature call aborted")
+  expect(call).not.toHaveBeenCalled()
+})

@@ -147,4 +147,41 @@ describe("McpServerListPane", () => {
     )
     expect(screen.getByText("clearSelection")).toBeInTheDocument()
   })
+
+  it("renders batch connectivity check button and flips to cancel while testingBatch is true", () => {
+    const onTestEnabled = jest.fn()
+    const onCancelTest = jest.fn()
+    const { rerender } = renderPane({
+      canBatchTest: true,
+      testingBatch: false,
+      onTestEnabled,
+      onCancelTest,
+    })
+
+    const btn = screen.getByTestId("mcp-batch-test-btn")
+    expect(btn).toBeEnabled()
+    fireEvent.click(btn)
+    expect(onTestEnabled).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <McpServerListPane
+        servers={[server("a")]}
+        totalCount={1}
+        density="comfortable"
+        groupBy="none"
+        selection={new Set()}
+        activeId={null}
+        isFavorite={() => false}
+        toolCounts={new Map()}
+        deniedToolCounts={new Map()}
+        canBatchTest={true}
+        testingBatch={true}
+        onTestEnabled={onTestEnabled}
+        onCancelTest={onCancelTest}
+        {...handlers}
+      />
+    )
+    fireEvent.click(screen.getByTestId("mcp-batch-test-btn"))
+    expect(onCancelTest).toHaveBeenCalledTimes(1)
+  })
 })

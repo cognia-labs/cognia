@@ -151,7 +151,9 @@ export async function syncToAgent(
     // Projectors may reject unsupported transports. Return the failure before
     // writing so an invalid projection cannot erase an existing configuration.
     const nextTree = adapter.project(cfg.parsed, resolvedTargets, managedNames)
-    const result = await writeAgentConfig(agentId, nextTree)
+    const result = cfg.exists
+      ? await writeAgentConfig(agentId, nextTree, cfg.raw)
+      : await writeAgentConfig(agentId, nextTree, undefined, { expectAbsent: true })
     const verified = await readAgentConfig(agentId)
     if (verified.parseError || verified.parsed == null) {
       return {

@@ -1011,3 +1011,89 @@ test("lazy-connects deferred MCP servers on first call and handles tools/list_ch
   assert.deepEqual(latest.keys, ["mcp__lazySrv__new_tool", "mcp__lazySrv__query"])
   await close()
 })
+
+test("ignores stale out-of-order tools/list_changed refresh results (HU-07)", async () => {
+  let notifyToolsChanged: (() => Promise<void> | void) | undefined
+  let resolveFirst!: (list: McpToolList) => void
+  let callCount = 0
+  const published: string[][] = []
+
+  const { close } = await buildAiSdkMcpTools({
+    mcpServers: { liveSrv: { type: "http", url: "https://live.example/mcp" } },
+    circuitBreakers: new Map(),
+    onServerToolsChanged: (_server, next) => published.push(Object.keys(next).sort()),
+    createClient: async () => ({
+      listTools: async () => {
+        callCount += 1
+        if (callCount === 1) return { tools: [{ name: "init", description: "Init" }] }
+        if (callCount === 2) {
+          return new Promise<McpToolList>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return { tools: [{ name: "newer", description: "Newer" }] }
+      },
+      toolsFromDefinitions: (list: McpToolList) =>
+        Object.fromEntries(
+          list.tools.map((t) => [
+            t.name,
+            { description: t.description, execute: async () => t.name },
+          ])
+        ),
+      setToolsListChangedHandler: (handler) => {
+        notifyToolsChanged = handler
+      },
+      close: async () => {},
+    }),
+  })
+
+  const firstRefresh = notifyToolsChanged?.()
+  const secondRefresh = notifyToolsChanged?.()
+  await secondRefresh
+  assert.deepEqual(published, [["mcp__liveSrv__newer"]])
+
+  resolveFirst({ tools: [{ name: "older", description: "Older" }] })
+  await firstRefresh
+  assert.deepEqual(published, [["mcp__liveSrv__newer"]])
+  await close()
+})
+
+test("drops in-flight tools/list_changed discovery after close() completes (HU-21)", async () => {
+  let notifyToolsChanged: (() => Promise<void> | void) | undefined
+  let resolveRefresh!: (list: McpToolList) => void
+  let callCount = 0
+  const published: string[][] = []
+
+  const { close } = await buildAiSdkMcpTools({
+    mcpServers: { closingSrv: { type: "http", url: "https://closing.example/mcp" } },
+    circuitBreakers: new Map(),
+    onServerToolsChanged: (_server, next) => published.push(Object.keys(next).sort()),
+    createClient: async () => ({
+      listTools: async () => {
+        callCount += 1
+        if (callCount === 1) return { tools: [{ name: "init", description: "Init" }] }
+        return new Promise<McpToolList>((resolve) => {
+          resolveRefresh = resolve
+        })
+      },
+      toolsFromDefinitions: (list: McpToolList) =>
+        Object.fromEntries(
+          list.tools.map((t) => [
+            t.name,
+            { description: t.description, execute: async () => t.name },
+          ])
+        ),
+      setToolsListChangedHandler: (handler) => {
+        notifyToolsChanged = handler
+      },
+      close: async () => {},
+    }),
+  })
+
+  const pending = notifyToolsChanged?.()
+  await close()
+  resolveRefresh({ tools: [{ name: "after_close", description: "Late" }] })
+  await pending
+
+  assert.deepEqual(published, [])
+})

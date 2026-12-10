@@ -86,8 +86,38 @@ interface Capability {
   database: CogniaDB
 }
 const capabilities = new WeakMap<object, Capability>()
+let schemaModule: typeof import("@/lib/db/schema") | undefined
+let personalSinkModule: typeof import("./personal-sink") | undefined
+
+function holdTransactionImport<T>(loader: () => Promise<T>): Promise<T> {
+  if (!Dexie.currentTransaction) return loader()
+  const work = Dexie.ignoreTransaction(loader)
+  try {
+    return Dexie.waitFor(work)
+  } catch {
+    return work
+  }
+}
+
+async function loadSchemaModule(): Promise<typeof import("@/lib/db/schema")> {
+  if (schemaModule) return schemaModule
+  schemaModule = await holdTransactionImport(() => import("@/lib/db/schema"))
+  return schemaModule
+}
+
+async function loadPersonalSinkModule(): Promise<typeof import("./personal-sink")> {
+  if (personalSinkModule) return personalSinkModule
+  personalSinkModule = await holdTransactionImport(() => import("./personal-sink"))
+  return personalSinkModule
+}
+
+/** Pre-warm dynamic modules before entering a Dexie transaction. */
+export async function preloadPersonalDisclosureModules(): Promise<void> {
+  await Promise.all([loadSchemaModule(), loadPersonalSinkModule()])
+}
+
 async function currentDb(): Promise<CogniaDB> {
-  const { getDb } = await import("@/lib/db/schema")
+  const { getDb } = schemaModule ?? (await loadSchemaModule())
   return getDb()
 }
 
@@ -191,7 +221,7 @@ export async function consumePersonalDisclosureForEnqueue(
   const capability = capabilities.get(context)!
   if (capability.jobId || jobs.length !== 1) throw new Error("PERSONAL_DISCLOSURE_INVALID_ENQUEUE")
   const job = jobs[0]
-  const { readRunPersonalTaint } = await import("./personal-sink")
+  const { readRunPersonalTaint } = personalSinkModule ?? (await loadPersonalSinkModule())
   const taint = await readRunPersonalTaint(context)
   if (
     !taint.verified ||

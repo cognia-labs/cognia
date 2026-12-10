@@ -290,6 +290,15 @@ export interface OfficialMcpClientLike {
     description?: string
     messages?: Array<{ role: "user" | "assistant"; content: unknown }>
   }>
+  callTool?(
+    params: { name: string; arguments?: Record<string, unknown> },
+    resultSchema?: unknown,
+    options?: { timeout?: number; signal?: AbortSignal }
+  ): Promise<{
+    isError?: boolean
+    content?: unknown[]
+    structuredContent?: unknown
+  }>
   close(): Promise<unknown>
 }
 
@@ -315,13 +324,18 @@ async function openOfficialClientForEntry(
     if (typeof entry.command !== "string" || !entry.command) {
       throw new Error("invalid MCP stdio command")
     }
-    transport = new StdioClientTransport({
+    const stdioTransport = new StdioClientTransport({
       command: entry.command,
       ...(Array.isArray(entry.args) ? { args: entry.args } : {}),
       ...(entry.env && typeof entry.env === "object" ? { env: entry.env } : {}),
       ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
       stderr: "pipe",
     })
+    // Drain piped stderr immediately so verbose stdio servers cannot fill the OS
+    // pipe buffer and deadlock the ephemeral connection (Wave 7 #1a).
+    stdioTransport.stderr?.on("data", () => undefined)
+    stdioTransport.stderr?.on("error", () => undefined)
+    transport = stdioTransport
   } else if (entry.type === "http" || entry.type === "sse") {
     if (typeof entry.url !== "string" || !entry.url) {
       throw new Error("invalid MCP remote URL")
@@ -355,11 +369,16 @@ async function withEphemeralOfficialClient<T>(
   options: McpEphemeralCallOptions,
   fn: (client: OfficialMcpClientLike, timeoutMs: number) => Promise<T>
 ): Promise<T> {
+  if (options.signal?.aborted) {
+    throw new Error("MCP operation aborted")
+  }
   const entry = normalizeServer(server)
   const timeoutMs =
     typeof entry.timeout === "number" && entry.timeout > 0
       ? entry.timeout
       : (options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const deadlineAt = Date.now() + timeoutMs
+  const connectTimeoutMs = Math.min(timeoutMs, DEFAULT_TIMEOUT_MS)
   const remote = entry.type === "http" || entry.type === "sse"
   const createGuard = options.createEgressGuard ?? createDefaultEgressGuard
   const guard = remote
@@ -369,8 +388,15 @@ async function withEphemeralOfficialClient<T>(
   try {
     client = options.openClient
       ? await options.openClient(entry, guard)
-      : await openOfficialClientForEntry(entry, guard, timeoutMs, options.signal)
-    return await fn(client, timeoutMs)
+      : await openOfficialClientForEntry(entry, guard, connectTimeoutMs, options.signal)
+    if (options.signal?.aborted) {
+      throw new Error("MCP operation aborted")
+    }
+    const remainingMs = deadlineAt - Date.now()
+    if (remainingMs <= 0) {
+      throw new Error("MCP tool call timed out")
+    }
+    return await fn(client, remainingMs)
   } finally {
     try {
       await client?.close?.()
@@ -434,6 +460,45 @@ export async function getMcpPromptViaClient(
     return {
       ...(typeof result?.description === "string" ? { description: result.description } : {}),
       messages: Array.isArray(result?.messages) ? result.messages : [],
+    }
+  })
+}
+
+/**
+ * Ephemeral sidecar MCP `tools/call` used by desktop WebView callers (such as
+ * Attention Radar external personal-source collection) that cannot spawn stdio
+ * MCP transports directly in the browser/WebView bundle (A3).
+ */
+export async function callMcpToolViaClient(
+  server: DiscoveryServer,
+  toolName: string,
+  args?: Record<string, unknown>,
+  options: McpEphemeralCallOptions = {}
+): Promise<{
+  isError: boolean
+  content: unknown[]
+  structuredContent?: unknown
+}> {
+  if (typeof toolName !== "string" || !toolName.trim()) {
+    throw new Error("MCP tool name is required")
+  }
+  return withEphemeralOfficialClient(server, options, async (client, timeoutMs) => {
+    if (typeof client.callTool !== "function") {
+      throw new Error("MCP client does not support tools/call")
+    }
+    const result = await client.callTool({ name: toolName, arguments: args ?? {} }, undefined, {
+      timeout: timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
+    const rec = (result ?? {}) as {
+      isError?: boolean
+      content?: unknown[]
+      structuredContent?: unknown
+    }
+    return {
+      isError: rec.isError === true,
+      content: Array.isArray(rec.content) ? rec.content : [],
+      ...(rec.structuredContent !== undefined ? { structuredContent: rec.structuredContent } : {}),
     }
   })
 }

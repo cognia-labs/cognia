@@ -15,6 +15,7 @@ import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-i
 import { resolveModelLifecycle } from "@cognia/provider-types/model-catalog"
 import { getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { withProviderTimeouts } from "@/lib/runtime/provider-timeout-fetch"
+import { instrumentHttpFetch, unwrapInstrumentedFetch } from "@/lib/network/platform-fetch"
 
 import {
   createFeatureProviderClient,
@@ -164,6 +165,16 @@ function normalizedSpecializedBaseURL(resolved: ResolvedProvider): string | unde
   return resolved.baseURL
 }
 
+function instrumentedMediaFetch(fetchImpl?: typeof globalThis.fetch): typeof globalThis.fetch {
+  const raw = unwrapInstrumentedFetch(fetchImpl ?? getStreamingFetch())
+  return instrumentHttpFetch(
+    "network.provider.headers",
+    "network.provider.fetch",
+    withProviderTimeouts(raw.fetch),
+    { buffered: raw.buffered, reportsHeadersTiming: raw.reportsHeadersTiming }
+  )
+}
+
 function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: string) {
   const providerId = resolved.providerId as ImageGenerationProviderId
   const modelId = resolveImageModel(providerId, requestedModel ?? resolved.model)
@@ -176,20 +187,21 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
     )
   }
   const baseURL = normalizedSpecializedBaseURL(resolved)
+  const fetch = instrumentedMediaFetch()
 
   switch (providerId) {
     case "xai":
-      return createXai({ apiKey: resolved.apiKey, baseURL }).image(modelId)
+      return createXai({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "togetherai":
-      return createTogetherAI({ apiKey: resolved.apiKey, baseURL }).image(modelId)
+      return createTogetherAI({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "fireworks":
-      return createFireworks({ apiKey: resolved.apiKey, baseURL }).image(modelId)
+      return createFireworks({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "deepinfra":
-      return createDeepInfra({ apiKey: resolved.apiKey, baseURL }).image(modelId)
+      return createDeepInfra({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "fal":
-      return createFal({ apiKey: resolved.apiKey, baseURL }).image(modelId)
+      return createFal({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "replicate":
-      return createReplicate({ apiToken: resolved.apiKey, baseURL }).image(modelId)
+      return createReplicate({ apiToken: resolved.apiKey, baseURL, fetch }).image(modelId)
     case "nvidia": {
       const catalogBaseURL = getBuiltInProviderDefaultBaseURL("nvidia")
       if (resolved.baseURL === catalogBaseURL) {
@@ -199,11 +211,11 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
           providerId
         )
       }
-      return createOpenAI(clientSettings(resolved)).image(modelId)
+      return createOpenAI({ ...clientSettings(resolved), fetch }).image(modelId)
     }
     case "doubao":
     case "volcengine":
-      return createByteDance(clientSettings(resolved)).image(modelId)
+      return createByteDance({ ...clientSettings(resolved), fetch }).image(modelId)
     case "openai":
     case "azure":
     case "bedrock":
@@ -263,7 +275,8 @@ export function createProviderVideoModel(
   const providerId = resolved.providerId as VideoProviderId
   const modelId = resolveVideoModel(providerId, requestedModel ?? resolved.model)
   const baseURL = normalizedSpecializedBaseURL(resolved)
-  const fetch = options.fetch ? { fetch: options.fetch } : {}
+  const rawFetch = options.fetch ? { fetch: options.fetch } : {}
+  const mediaFetch = { fetch: instrumentedMediaFetch(options.fetch) }
 
   switch (providerId) {
     case "google": {
@@ -277,24 +290,24 @@ export function createProviderVideoModel(
         baseURL: resolved.baseURL,
         isCustomProvider: resolved.isCustomProvider,
         useProxy: resolved.useProxy,
-        ...fetch,
+        ...rawFetch,
       }) as unknown as { video: (model: string) => Experimental_VideoModelV4 }
       return client.video(modelId)
     }
     case "xai":
-      return createXai({ apiKey: resolved.apiKey, baseURL, ...fetch }).video(modelId)
+      return createXai({ apiKey: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
     case "fal":
-      return createFal({ apiKey: resolved.apiKey, baseURL, ...fetch }).video(modelId)
+      return createFal({ apiKey: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
     case "replicate":
-      return createReplicate({ apiToken: resolved.apiKey, baseURL, ...fetch }).video(modelId)
+      return createReplicate({ apiToken: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
     case "doubao":
     case "volcengine":
-      return createByteDance({ ...clientSettings(resolved), ...fetch }).video(modelId)
+      return createByteDance({ ...clientSettings(resolved), ...mediaFetch }).video(modelId)
     case "qwen":
       return createAlibaba({
         ...clientSettings(resolved),
         videoBaseURL: resolved.baseURL?.replace(/\/compatible-mode\/v1\/?$/, ""),
-        ...fetch,
+        ...mediaFetch,
       }).video(modelId)
   }
 }
@@ -422,7 +435,7 @@ function googleInteractionsVideoModel(
     /\/+$/,
     ""
   )
-  const transport = withProviderTimeouts(fetchImpl ?? getStreamingFetch())
+  const transport = instrumentedMediaFetch(fetchImpl)
   const responseInfo = (headers?: Record<string, string>) => ({
     timestamp: new Date(),
     modelId,

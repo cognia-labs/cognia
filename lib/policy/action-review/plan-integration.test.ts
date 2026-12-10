@@ -863,3 +863,103 @@ describe("heldJobAnswerReceipt", () => {
     expect(isActionReviewDecision(denied.decision)).toBe(true)
   })
 })
+
+describe("generic integration consumerGrant (Fix 3.1)", () => {
+  const target = { kind: "unknown", channel: "integration", recipient: "vc-join" } as const
+  const enforceIntegration = {
+    agentPermissions: { outboundAuthorizationByCategory: { integration: "enforce" } },
+  }
+
+  it("allows an integration write in enforce mode when backed by an explicit consumerGrant", async () => {
+    const decision = await planIntegrationWrite(
+      {
+        category: "integration",
+        targets: [target],
+        operation: "POST",
+        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        request: {
+          integrationId: "feishu-vc",
+          method: "POST",
+          url: "https://open.feishu.cn/open-apis/vc/v1/meetings/join",
+        },
+        consumerGrant: { grantId: "grant-1", operationId: "feishu-vc.request.POST" },
+        authorization: { kind: "plugin", pluginId: "feishu-vc" },
+      },
+      deps(enforceIntegration)
+    )
+    expect(decision).toMatchObject({
+      action: "proceed",
+      authorizedBy: {
+        authority: "policy-rule",
+        grantScope: "policy",
+        policyRef: "consumer-grant:grant-1",
+      },
+    })
+  })
+
+  it("still enforces an explicit refusal fence even when consumerGrant is present", async () => {
+    const prefix = actionReviewAuthKeyPrefix("deny", "root-1", "epoch-1")
+    const keys = { [prefix]: [`${prefix}${outboundFingerprint(target)}`] }
+    const decision = await planIntegrationWrite(
+      {
+        category: "integration",
+        targets: [target],
+        operation: "POST",
+        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        request: {
+          integrationId: "feishu-vc",
+          method: "POST",
+          url: "https://open.feishu.cn/open-apis/vc/v1/meetings/join",
+        },
+        consumerGrant: { grantId: "grant-1", operationId: "feishu-vc.request.POST" },
+        authorization: { kind: "tool-call", pluginId: "feishu-vc", sessionId: "s1" },
+      },
+      deps(enforceIntegration, keys)
+    )
+    expect(decision).toMatchObject({
+      action: "deny",
+      receipt: { decision: { outcome: "deny", authority: "policy-deny" } },
+    })
+  })
+
+  it("enforces human deny fences for authorization.kind=plugin with sessionId and omits receipts in shadow mode", async () => {
+    const prefix = actionReviewAuthKeyPrefix("deny", "root-1", "epoch-1")
+    const keys = { [prefix]: [`${prefix}${outboundFingerprint(target)}`] }
+    const denied = await planIntegrationWrite(
+      {
+        category: "integration",
+        targets: [target],
+        operation: "POST",
+        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        request: {
+          integrationId: "feishu-vc",
+          method: "POST",
+          url: "https://open.feishu.cn/open-apis/vc/v1/meetings/join",
+        },
+        consumerGrant: { grantId: "grant-1", operationId: "feishu-vc.request.POST" },
+        authorization: { kind: "plugin", pluginId: "feishu-vc", sessionId: "s1" },
+      },
+      deps(enforceIntegration, keys)
+    )
+    expect(denied.action).toBe("deny")
+
+    const shadow = await planIntegrationWrite(
+      {
+        category: "integration",
+        targets: [target],
+        operation: "POST",
+        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        request: {
+          integrationId: "feishu-vc",
+          method: "POST",
+          url: "https://open.feishu.cn/open-apis/vc/v1/meetings/join",
+        },
+        consumerGrant: { grantId: "grant-1", operationId: "feishu-vc.request.POST" },
+        authorization: { kind: "plugin", pluginId: "feishu-vc", sessionId: "s1" },
+      },
+      deps({ agentPermissions: { outboundAuthorizationByCategory: { integration: "shadow" } } })
+    )
+    expect(shadow.action).toBe("proceed")
+    expect(shadow.receipt).toBeUndefined()
+  })
+})

@@ -241,8 +241,10 @@ export function readApprovalTtlMs(raw: unknown): number | undefined {
  * GitHub action. Absent the mode, neither is inspected.
  */
 export interface ExplicitToolPolicy {
-  /** Normalized names: see {@link explicitToolName}. */
+  /** Normalized bare names: see {@link explicitToolName}. */
   tools: ReadonlySet<string>
+  /** Normalized server-scoped names (`<server>__<tool>`): see {@link explicitScopedToolName}. */
+  scopedTools?: ReadonlySet<string>
   mode: "observe" | "enforce"
   /** The mode for GitHub writes; absent when they are not listed. */
   githubWrites?: "observe" | "enforce"
@@ -259,7 +261,21 @@ export interface ExplicitToolPolicy {
  */
 export function explicitToolName(toolName: string): string {
   const tail = toolName.split("__").pop() ?? toolName
-  return tail.trim().toLowerCase()
+  return tail.trim().toLowerCase().replace(/[-_]+/g, "_")
+}
+
+/**
+ * Full tool name normalized segment-by-segment (`-`/`_` unified to `_`) while
+ * keeping `__` boundaries. Mirrors `normalizeScopedToolId` in
+ * `lib/policy/risk/outbound-tools.ts`, pinned by the parity test.
+ */
+export function explicitScopedToolName(toolName: string): string {
+  return toolName
+    .trim()
+    .toLowerCase()
+    .split("__")
+    .map((segment) => segment.trim().replace(/[-_]+/g, "_"))
+    .join("__")
 }
 
 /**
@@ -276,10 +292,18 @@ export function readExplicitToolPolicy(
   rawGithubTools?: unknown
 ): ExplicitToolPolicy | null {
   const tools = new Set<string>()
+  const scopedTools = new Set<string>()
   for (const entry of Array.isArray(rawTools) ? (rawTools as unknown[]) : []) {
     if (typeof entry !== "string") continue
-    const name = explicitToolName(entry)
-    if (name) tools.add(name)
+    const trimmed = entry.trim()
+    if (!trimmed) continue
+    if (trimmed.includes("__")) {
+      const scoped = explicitScopedToolName(trimmed)
+      if (scoped && !scoped.startsWith("__") && !scoped.endsWith("__")) scopedTools.add(scoped)
+    } else {
+      const name = explicitToolName(trimmed)
+      if (name) tools.add(name)
+    }
   }
   const githubTools = new Set<string>()
   for (const entry of Array.isArray(rawGithubTools) ? (rawGithubTools as unknown[]) : []) {
@@ -295,9 +319,10 @@ export function readExplicitToolPolicy(
       : rawGithubWrites === "observe"
         ? "observe"
         : "enforce"
-  if (tools.size === 0 && !githubWrites) return null
+  if (tools.size === 0 && scopedTools.size === 0 && !githubWrites) return null
   return {
     tools,
+    ...(scopedTools.size > 0 ? { scopedTools } : {}),
     mode: rawMode === "observe" ? "observe" : "enforce",
     ...(githubWrites ? { githubWrites } : {}),
     ...(githubTools.size > 0 ? { githubTools } : {}),
@@ -337,7 +362,17 @@ export function explicitToolMode(
   input?: unknown
 ): "observe" | "enforce" | undefined {
   if (!policy) return undefined
-  const listed = policy.tools.has(explicitToolName(toolName)) ? policy.mode : undefined
+  const scopedMatch = (() => {
+    if (!policy.scopedTools || policy.scopedTools.size === 0) return false
+    const full = explicitScopedToolName(toolName)
+    if (!full.includes("__")) return false
+    for (const entry of policy.scopedTools) {
+      if (full === entry || full.endsWith(`__${entry}`)) return true
+    }
+    return false
+  })()
+  const listed =
+    policy.tools.has(explicitToolName(toolName)) || scopedMatch ? policy.mode : undefined
   const github =
     policy.githubWrites &&
     (isListedGithubTool(toolName, policy.githubTools) || isShellGhWrite(toolName, input))
@@ -377,7 +412,8 @@ export function explicitToolObserved(
 /** Whether the policy can observe anything: a gate reporting allows needs this. */
 export function explicitPolicyObserves(policy: ExplicitToolPolicy | null | undefined): boolean {
   if (!policy) return false
-  return (policy.tools.size > 0 && policy.mode === "observe") || policy.githubWrites === "observe"
+  const hasExplicitTools = policy.tools.size > 0 || (policy.scopedTools?.size ?? 0) > 0
+  return (hasExplicitTools && policy.mode === "observe") || policy.githubWrites === "observe"
 }
 
 /**

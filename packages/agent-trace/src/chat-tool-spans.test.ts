@@ -1138,4 +1138,67 @@ describe("tool permission wait", () => {
       )
     }
   })
+
+  it("assigns preimage-free per-session argsGroup numbers and handles AI-SDK input-streaming backfill (audit A13)", () => {
+    const spans = captureWriter()
+    // Simulate AI-SDK / standalone streaming order: tool-input-start emits placeholder `{}`
+    // with `state: "input-streaming"`, followed by real input on a later assistant snapshot.
+    handleSdkEventForToolSpans({
+      sessionId: "s1",
+      traceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      parentSpanId: "1111111111111111",
+      event: {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "u1", name: "Read", input: {}, state: "input-streaming" },
+            { type: "tool_use", id: "u3", name: "Read", input: {}, state: "input-streaming" },
+          ],
+        },
+      },
+    })
+    handleSdkEventForToolSpans({
+      sessionId: "s1",
+      traceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      parentSpanId: "1111111111111111",
+      event: {
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "u1",
+              name: "Read",
+              input: { path: "/a.ts", line: 1 },
+              state: "input-available",
+            },
+            { type: "tool_use", id: "u2", name: "Read", input: { line: 1, path: "/a.ts" } },
+            {
+              type: "tool_use",
+              id: "u3",
+              name: "Read",
+              input: { path: "/b.ts", line: 1 },
+              state: "input-available",
+            },
+            { type: "tool_use", id: "u4", name: "GetTime", input: {} },
+            { type: "tool_use", id: "u5", name: "UnknownArgs" },
+          ],
+        },
+      },
+    })
+    clearToolSpansForSession("s1", "turn_ended")
+    expect(spans).toHaveLength(5)
+    const byId = new Map(spans.map((s) => [s.metadata?.toolUseId, s]))
+    expect(byId.get("u1")?.metadata?.argsGroup).toBe(1)
+    expect(byId.get("u1")?.metadata?.argsEmpty).toBeUndefined()
+    expect(byId.get("u2")?.metadata?.argsGroup).toBe(1) // canonical key order matches u1
+    expect(byId.get("u3")?.metadata?.argsGroup).toBe(2) // distinct path gets distinct group
+    expect(byId.get("u3")?.metadata?.argsEmpty).toBeUndefined()
+    expect(JSON.stringify(byId.get("u1"))).not.toContain("/a.ts")
+    expect(byId.get("u1")?.metadata?.argsDigest).toBeUndefined()
+    expect(byId.get("u4")?.metadata?.argsEmpty).toBe(true)
+    expect(byId.get("u4")?.metadata?.argsGroup).toBeUndefined()
+    expect(byId.get("u5")?.metadata?.argsEmpty).toBeUndefined()
+    expect(byId.get("u5")?.metadata?.argsGroup).toBeUndefined()
+  })
 })

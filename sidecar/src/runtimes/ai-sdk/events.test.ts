@@ -1275,3 +1275,20 @@ test("unknown event names cannot dispatch inherited object properties", () => {
     assert.deepEqual(adapter.handle({ type }), [])
   }
 })
+
+test("in-flight setModel does not relabel the current leg and finish emits served_by from response.modelId", () => {
+  const adapter = createEventAdapter({ ...baseCtx(), provider: "openai", model: "gpt-5" })
+  adapter.handle({ type: "text-delta", textDelta: "first leg" })
+  adapter.setModel("gpt-5.4")
+  const sealed = adapter.sealAssistant()
+  assert.equal((sealed[0] as { message?: { model?: string } }).message?.model, "gpt-5")
+  adapter.handle({ type: "finish-step", response: { modelId: "gpt-5-2026-01-01" } })
+  const out = adapter.finish()
+  const result = out.find((m) => m.type === "result") as {
+    served_by?: { provider_id?: string; model_id?: string }
+  }
+  assert.deepEqual(result?.served_by, {
+    provider_id: "openai",
+    model_id: "gpt-5-2026-01-01",
+  })
+})

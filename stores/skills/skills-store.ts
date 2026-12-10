@@ -93,6 +93,8 @@ interface SkillsStoreState {
    * in sync without prop-drilling.
    */
   updateAvailable: Record<string, boolean>
+  /** skillId → remote content hash captured by the last checkAll run (HU-20). */
+  updateRemoteHashes: Record<string, string>
   /** VSCode-style workspace state for the Editor tab. UI-only, not persisted. */
   editorWorkspace: EditorWorkspace
 
@@ -119,7 +121,7 @@ interface SkillsStoreState {
   setImportStaging: (staging: ImportStaging | null) => void
   setDeleteTarget: (target: { skillId: string; name: string } | null) => void
   setUrlInstallOpen: (open: boolean) => void
-  setUpdateAvailable: (map: Record<string, boolean>) => void
+  setUpdateAvailable: (map: Record<string, boolean>, remoteHashes?: Record<string, string>) => void
   clearUpdateAvailable: (skillId: string) => void
   openSkillInEditor: (skillId: string, mainContent: string) => void
   openFile: (file: EditorFile) => void
@@ -202,6 +204,7 @@ export const useSkillsStore = create<SkillsStoreState>((set, _get) => ({
   deleteTarget: null,
   urlInstallOpen: false,
   updateAvailable: {},
+  updateRemoteHashes: {},
   editorWorkspace: DEFAULT_WORKSPACE,
 
   setActiveTab: (tab) => set({ activeTab: tab }),
@@ -250,13 +253,21 @@ export const useSkillsStore = create<SkillsStoreState>((set, _get) => ({
   setImportStaging: (staging) => set({ importStaging: staging }),
   setDeleteTarget: (target) => set({ deleteTarget: target }),
   setUrlInstallOpen: (open) => set({ urlInstallOpen: open }),
-  setUpdateAvailable: (map) => set({ updateAvailable: map }),
+  setUpdateAvailable: (map, remoteHashes) =>
+    set((s) => ({
+      updateAvailable: map,
+      updateRemoteHashes:
+        remoteHashes ??
+        Object.fromEntries(Object.entries(s.updateRemoteHashes).filter(([id]) => Boolean(map[id]))),
+    })),
   clearUpdateAvailable: (skillId) =>
     set((s) => {
-      if (!s.updateAvailable[skillId]) return s
+      if (!s.updateAvailable[skillId] && !s.updateRemoteHashes[skillId]) return s
       const next = { ...s.updateAvailable }
+      const nextHashes = { ...s.updateRemoteHashes }
       delete next[skillId]
-      return { updateAvailable: next }
+      delete nextHashes[skillId]
+      return { updateAvailable: next, updateRemoteHashes: nextHashes }
     }),
 
   openSkillInEditor: (skillId, mainContent) =>

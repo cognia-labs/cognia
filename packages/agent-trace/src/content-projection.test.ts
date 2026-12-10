@@ -163,4 +163,33 @@ describe("projectSpanContent", () => {
     expect(input.finishReasons).toEqual(["stop"])
     expect(input.metadata).toEqual({ a: 1 })
   })
+
+  it("strips local scoring metadata by default and retains it only when opted in", () => {
+    const input = span({
+      metadata: { toolUseId: "u1", argsGroup: 2, argsDigest: "0123456789abcdef", argsEmpty: true },
+    })
+    const exported = projectSpanContent(input, off)
+    expect(exported.metadata).toEqual({ toolUseId: "u1" })
+    const local = projectSpanContent(input, { ...off, keepLocalScoringMetadata: true })
+    expect(local.metadata).toEqual({
+      toolUseId: "u1",
+      argsGroup: 2,
+      argsDigest: "0123456789abcdef",
+      argsEmpty: true,
+    })
+  })
+
+  it("drops unsafe prose or paths from top-level errorType, models and finishReasons", () => {
+    const input = span({
+      errorType: "bad error with prose",
+      requestModel: "/Users/alice/models/local.gguf",
+      responseModel: "claude-sonnet-4-6",
+      finishReasons: ["stop", "secret prose reason"],
+    })
+    const projected = projectSpanContent(input, off)
+    expect(projected.errorType).toBeUndefined()
+    expect(projected.requestModel).toBeUndefined()
+    expect(projected.responseModel).toBe("claude-sonnet-4-6")
+    expect(projected.finishReasons).toEqual(["stop"])
+  })
 })

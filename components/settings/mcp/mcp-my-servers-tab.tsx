@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
@@ -15,6 +15,15 @@ import {
 } from "@/components/ui/sheet"
 import { getDb } from "@/lib/db/schema"
 import { listMcpServers, updateMcpServer } from "@/lib/db/mcp-servers"
+import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
+import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
+import {
+  activeProbeStateForServer,
+  mcpServerConfigFingerprint,
+  runBatchMcpDiscovery,
+  type McpProbeState,
+} from "@/lib/mcp/batch-discovery"
+import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
 import { resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { useMcpPanelView } from "@/hooks/mcp"
@@ -144,6 +153,93 @@ export function McpMyServersTab() {
     else selectAll(visibleServers.map((s) => s.id))
   }
 
+  const [rawProbeStates, setRawProbeStates] = useState<Map<string, McpProbeState>>(() => new Map())
+  const [testingBatch, setTestingBatch] = useState(false)
+  const probeAbortRef = useRef<AbortController | null>(null)
+  const liveServersRef = useRef(servers)
+  useEffect(() => {
+    liveServersRef.current = servers
+  }, [servers])
+  const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
+
+  useEffect(() => {
+    return () => {
+      probeAbortRef.current?.abort()
+    }
+  }, [])
+
+  const probeStates = useMemo(() => {
+    const active = new Map<string, McpProbeState>()
+    for (const server of servers) {
+      const valid = activeProbeStateForServer(server, rawProbeStates.get(server.id))
+      if (valid) active.set(server.id, valid)
+    }
+    return active
+  }, [servers, rawProbeStates])
+
+  const enabledVisibleServers = useMemo(
+    () => visibleServers.filter((s) => s.enabled),
+    [visibleServers]
+  )
+
+  const handleCancelBatchTest = useCallback(() => {
+    probeAbortRef.current?.abort()
+  }, [])
+
+  const handleBatchTestEnabled = useCallback(async () => {
+    if (
+      probeAbortRef.current !== null ||
+      testingBatch ||
+      enabledVisibleServers.length === 0 ||
+      !testReach.available
+    )
+      return
+    const controller = new AbortController()
+    probeAbortRef.current = controller
+    setTestingBatch(true)
+    try {
+      const summary = await runBatchMcpDiscovery(
+        enabledVisibleServers,
+        (server, signal) => discoverMcpServerViaSidecar(server, signal),
+        {
+          signal: controller.signal,
+          isStillValid: (server, fp) => {
+            const current = liveServersRef.current.find((s) => s.id === server.id)
+            return Boolean(current && current.enabled && mcpServerConfigFingerprint(current) === fp)
+          },
+          onUpdate: (serverId, state) => {
+            setRawProbeStates((prev) => {
+              const next = new Map(prev)
+              if (state) next.set(serverId, state)
+              else next.delete(serverId)
+              return next
+            })
+          },
+          onSuccess: async (server, result) => {
+            await recordMcpCapabilities(server, {
+              tools: result.tools,
+              resources: result.resources,
+              prompts: result.prompts,
+            })
+          },
+        }
+      )
+      if (!controller.signal.aborted) {
+        toast.info(
+          t("list.connectivitySummary", {
+            passed: summary.passed,
+            failed: summary.failed,
+          })
+        )
+      }
+    } finally {
+      if (probeAbortRef.current === controller) {
+        probeAbortRef.current = null
+      }
+      setTestingBatch(false)
+    }
+  }, [testingBatch, enabledVisibleServers, testReach.available, t])
+
   const handleToggle = async (server: McpServer, enabled: boolean) => {
     try {
       await updateMcpServer(server.id, { enabled })
@@ -165,6 +261,11 @@ export function McpMyServersTab() {
       isFavorite={isFavorite}
       toolCounts={toolCounts}
       deniedToolCounts={deniedToolCounts}
+      probeStates={probeStates}
+      testingBatch={testingBatch}
+      canBatchTest={testReach.available && enabledVisibleServers.length > 0}
+      onTestEnabled={() => void handleBatchTestEnabled()}
+      onCancelTest={handleCancelBatchTest}
       onSetDensity={(next) => void setView(next === "compact" ? "list" : "grid")}
       onSetGroupBy={(next) => void setGroupBy(next)}
       onOpen={openDetail}

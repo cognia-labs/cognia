@@ -21,6 +21,8 @@ import { LspServerHint } from "@/components/editor/lsp-server-hint"
 import { MonacoDiagnosticsBar } from "@/components/editor/monaco-diagnostics-bar"
 import type { MonacoLike, EditorLike } from "@/hooks/use-monaco-markers"
 
+configureMonacoLoader()
+
 interface Props {
   value: string
   language: MonacoLanguage
@@ -61,10 +63,6 @@ export function SkillMonacoEditor({
   const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
   const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
   const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
-
-  useEffect(() => {
-    configureMonacoLoader()
-  }, [])
 
   // Tear down the workbench when the component unmounts OR when document
   // identity changes. Callers should re-key the editor by `documentId`

@@ -522,3 +522,64 @@ test("Claude sends without workerToolAdmission never ask the worker authority", 
     session.closeInput()
   }
 })
+
+test("tags intermediate live-steer result frames so renderer keeps turn open until final result (audit UI19)", async () => {
+  const queue: Array<Record<string, unknown>> = []
+  let done = false
+  const waiters: Array<() => void> = []
+  const wake = () => {
+    for (const resolve of waiters.splice(0)) resolve()
+  }
+  const pushEvent = (evt: Record<string, unknown>) => {
+    queue.push(evt)
+    wake()
+  }
+  const captured = capture(
+    {},
+    {
+      query() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            while (!done || queue.length > 0) {
+              if (queue.length > 0) {
+                yield queue.shift()!
+                continue
+              }
+              await new Promise<void>((resolve) => {
+                waiters.push(resolve)
+              })
+            }
+          },
+          interrupt: async () => {},
+          close() {
+            done = true
+            wake()
+          },
+        }
+      },
+    }
+  )
+  await flush()
+  captured.session.pushUserMessage("second", "now")
+  pushEvent({ type: "result", subtype: "success", is_error: false })
+  await flush()
+  // First result must NOT end the session while the steered prompt is outstanding.
+  assert.equal(
+    captured.frames.some((frame) => frame.type === "session_ended"),
+    false
+  )
+  pushEvent({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["boom"] })
+  done = true
+  wake()
+  await flush()
+
+  const resultEvents = captured.frames
+    .filter((f) => f.type === "event" && (f.event as { type?: string })?.type === "result")
+    .map((f) => f.event as Record<string, unknown>)
+  assert.equal(resultEvents.length, 2)
+  assert.equal(resultEvents[0]!.__cogniaIntermediateSteerResult, true)
+  assert.equal(resultEvents[1]!.__cogniaIntermediateSteerResult, undefined)
+  const ended = captured.frames.filter((frame) => frame.type === "session_ended")
+  assert.equal(ended.length, 1)
+  assert.ok(ended[0]!.error)
+})

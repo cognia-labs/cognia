@@ -66,7 +66,6 @@ import {
   finishDirectChatExecutionRun,
 } from "./direct-chat-run"
 import { runAgentTurn } from "@/lib/workflow/nodes/actions/agent-turn"
-import { executeAiEnsemble } from "@/lib/workflow/nodes/ai/ai-ensemble"
 import { createSquadRunRecords } from "@/lib/squads/squad/squad-run-records"
 import { encodeRemoteWorkerPolicy } from "@/lib/squads/workers/remote-worker-policy"
 import { enforceExternalRunAuthority } from "@/lib/ai/agent/external/policy/run-authority"
@@ -659,28 +658,6 @@ const families = [
     run: async () => {
       await workflowParent()
       await runAgentTurn(workflowContext())
-      await assertTransport()
-    },
-  },
-  {
-    family: "ensemble",
-    entrypoint: "executeAiEnsemble",
-    run: async () => {
-      await workflowParent()
-      await executeAiEnsemble({
-        ...workflowContext(),
-        params: {
-          prompt: "Perform the task.",
-          n: 1,
-          target: {
-            kind: "agent.turn",
-            characterId: character.id,
-            toolsEnabled: true,
-            allowedTools: ["A", "B"],
-          },
-          aggregation: { kind: "majority-vote-on-field", field: "text" },
-        },
-      })
       await assertTransport()
     },
   },

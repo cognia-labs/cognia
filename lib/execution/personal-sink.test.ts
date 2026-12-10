@@ -442,3 +442,24 @@ it("F8 composite producer snapshots invalidate on a real ancestor mark", async (
   await getDb().executionRuns.update(parent.id, { personalMarks: [mark] })
   expect(personalEgressCachedFenced(source)).toBe(true)
 })
+
+it("holds cold schema imports via Dexie.waitFor inside a transaction and caches after preload", async () => {
+  const { default: Dexie } = await import("dexie")
+  const run = await startToolExecutionRun("sink-tx-preload", {
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
+  await personalSinkHost.preloadPersonalSinkModules()
+
+  const waitForSpy = jest.spyOn(Dexie, "waitFor")
+  try {
+    const db = getDb()
+    const taint = await db.transaction("r", [db.executionRuns], async () => {
+      await db.executionRuns.get("probe")
+      return readRunPersonalTaint({ executionRunId: run.id })
+    })
+    expect(taint.verified).toBe(true)
+    expect(waitForSpy).not.toHaveBeenCalled()
+  } finally {
+    waitForSpy.mockRestore()
+  }
+})

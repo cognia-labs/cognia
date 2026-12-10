@@ -32,6 +32,9 @@ import type { SpanSurface } from "@/types/agent-trace/span"
 export interface ProviderOutcome {
   providerId: string
   ok: boolean
+  /** True when the client cancelled/aborted the request (e.g. closed SSE stream or download);
+   * still charges RPM/TPM rate-limit windows without penalizing provider health or circuit breaker (F10, F12). */
+  cancelled?: boolean
   latencyMs?: number
   /** Observation boundary; absent means the time this sink received the outcome. */
   endTime?: number
@@ -95,6 +98,7 @@ export function recordProviderOutcome(outcome: ProviderOutcome): void {
   const {
     providerId,
     ok,
+    cancelled,
     latencyMs,
     errorMessage,
     estimatedCostUsd,
@@ -136,36 +140,38 @@ export function recordProviderOutcome(outcome: ProviderOutcome): void {
           )
         : 0
   try {
-    // Trailing-minute RPM/TPM window — success and failure both count as a
-    // request against the deployment's (and provider's) rate ceiling.
+    // Trailing-minute RPM/TPM window — success, failure, and client-cancelled
+    // calls all consumed a request against the deployment's rate ceiling.
     useRateLimitStore.getState().record(providerId, tokensUsed ?? 0, Date.now(), { modelId })
-    useHealthMetricsStore.getState().record({
-      providerId,
-      modelId,
-      success: ok,
-      latencyMs: measuredLatency,
-      errorMessage: ok ? undefined : errorMessage,
-      estimatedCostUsd: effectiveCostUsd > 0 ? effectiveCostUsd : undefined,
-    })
-    const cb = useCircuitBreakerStore.getState()
-    if (ok) {
-      cb.recordSuccess(providerId, { modelId })
-      if (sessionId) {
-        const key = deploymentKeyOf({
-          providerId,
-          modelId: modelId ?? DEPLOYMENT_MODEL_WILDCARD,
-        })
-        if (key) pinSessionDeployment(sessionId, key)
-      }
-    } else {
-      // Classify once: the breaker gets the Retry-After hint (dynamic
-      // cooldown) and permanent failures release the session's affinity pin.
-      // The structured meta (real status + Retry-After header) takes precedence
-      // over the string-derived hint when the sidecar captured it.
-      const info = classifyProviderErrorInfo(errorMessage ?? "", { httpStatus, retryAfterMs })
-      cb.recordFailure(providerId, { modelId, retryAfterMs: info.retryAfterMs })
-      if (sessionId && !isTransientErrorClass(info.errorClass)) {
-        releaseSessionDeployment(sessionId)
+    if (!cancelled) {
+      useHealthMetricsStore.getState().record({
+        providerId,
+        modelId,
+        success: ok,
+        latencyMs: measuredLatency,
+        errorMessage: ok ? undefined : errorMessage,
+        estimatedCostUsd: effectiveCostUsd > 0 ? effectiveCostUsd : undefined,
+      })
+      const cb = useCircuitBreakerStore.getState()
+      if (ok) {
+        cb.recordSuccess(providerId, { modelId })
+        if (sessionId) {
+          const key = deploymentKeyOf({
+            providerId,
+            modelId: modelId ?? DEPLOYMENT_MODEL_WILDCARD,
+          })
+          if (key) pinSessionDeployment(sessionId, key)
+        }
+      } else {
+        // Classify once: the breaker gets the Retry-After hint (dynamic
+        // cooldown) and permanent failures release the session's affinity pin.
+        // The structured meta (real status + Retry-After header) takes precedence
+        // over the string-derived hint when the sidecar captured it.
+        const info = classifyProviderErrorInfo(errorMessage ?? "", { httpStatus, retryAfterMs })
+        cb.recordFailure(providerId, { modelId, retryAfterMs: info.retryAfterMs })
+        if (sessionId && !isTransientErrorClass(info.errorClass)) {
+          releaseSessionDeployment(sessionId)
+        }
       }
     }
 

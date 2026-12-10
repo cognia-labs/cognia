@@ -8,7 +8,7 @@ import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-type
 import { defaultClient } from "@/lib/ai/agent/execution/sidecar-feature-client"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
-import { evaluateMcpPolicy } from "@/lib/mcp/policy"
+import { evaluateMcpPolicy, gatewayDenial, type McpExecutionGrant } from "@/lib/mcp/policy"
 
 export interface McpDiscoveryResult {
   ok: boolean
@@ -359,6 +359,153 @@ export async function getMcpPromptViaSidecar(
       },
       appendAudit
     )
+    throw error
+  }
+}
+
+export interface McpSidecarToolResult {
+  isError: boolean
+  content: unknown[]
+  structuredContent?: unknown
+}
+
+/**
+ * Invoke an MCP tool through the sidecar (`mcp-call-tool` feature call).
+ * Used on desktop WebViews where direct Node/stdio MCP transports cannot run (A3).
+ */
+export async function callMcpToolViaSidecar(
+  server: McpServer,
+  toolName: string,
+  args?: Record<string, unknown>,
+  options: {
+    abortSignal?: AbortSignal
+    surface?: import("@/lib/mcp/policy").McpExecutionSurface
+    interactive?: boolean
+    grant?: McpExecutionGrant
+    timeoutMs?: number
+    skipAudit?: boolean
+  } = {},
+  dependencies: McpDiscoveryDependencies = {}
+): Promise<McpSidecarToolResult> {
+  const now = dependencies.now ?? (() => Date.now())
+  const requestResult = dependencies.requestResult ?? defaultClient.requestResult
+  const resolveSecrets = dependencies.resolveSecrets ?? resolveMcpSecrets
+  const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
+  const surface = options.surface ?? "workflow"
+  const startedAt = now()
+  const denial = gatewayDenial(
+    {
+      server,
+      toolName,
+      surface,
+      interactive: options.interactive ?? false,
+      grant: options.grant,
+    },
+    true,
+    startedAt
+  )
+  if (denial) {
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: toolName,
+          scope: "n/a",
+          allowed: false,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "deny",
+          durationMs: now() - startedAt,
+          errorCode: "policy-denied",
+        },
+        appendAudit
+      )
+    }
+    throw new Error(denial.message)
+  }
+  try {
+    if (options.abortSignal?.aborted) {
+      throw new Error("MCP operation aborted")
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new Error("MCP tool call timed out")
+    }
+    const resolvedConfig = await resolveSecrets(server.config)
+    if (options.abortSignal?.aborted) {
+      throw new Error("MCP operation aborted")
+    }
+    const effectiveTimeoutMs = typeof options.timeoutMs === "number" ? options.timeoutMs : undefined
+    const config =
+      effectiveTimeoutMs !== undefined
+        ? { ...resolvedConfig, timeout: effectiveTimeoutMs }
+        : resolvedConfig
+    const result = (await requestResult(
+      {
+        operation: "mcp-call-tool",
+        credentials: {},
+        mcpServer: {
+          id: server.id,
+          name: server.name,
+          transport: server.transport,
+          config,
+        },
+        mcpToolName: toolName,
+        ...(args ? { mcpToolArgs: args } : {}),
+      },
+      options.abortSignal
+    )) as McpSidecarToolResult
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: toolName,
+          scope: "n/a",
+          allowed: true,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+          ...(result?.isError ? { errorCode: "tool-error" } : {}),
+        },
+        appendAudit
+      )
+    }
+    return {
+      isError: result?.isError === true,
+      content: Array.isArray(result?.content) ? result.content : [],
+      ...(result?.structuredContent !== undefined
+        ? { structuredContent: result.structuredContent }
+        : {}),
+    }
+  } catch (error) {
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: toolName,
+          scope: "n/a",
+          allowed: false,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+          errorCode: "call-failed",
+        },
+        appendAudit
+      )
+    }
     throw error
   }
 }

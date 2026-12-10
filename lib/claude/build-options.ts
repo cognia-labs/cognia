@@ -89,7 +89,6 @@ import { resolveSessionAsideRuntimeWithAgent } from "@/lib/context-workbench/ses
 import {
   claudeCodeServesNatively,
   defaultEngineForProvider,
-  type AgentRuntimeRef,
   type BuiltinEngine,
 } from "@/lib/ai/agent/runtime-catalog/types"
 import { adaptPermissionMode } from "@/lib/ai/agent/external/policy/permission-modes"
@@ -279,9 +278,14 @@ import { extensionBindingFor } from "@/lib/browser/extension-engine"
 import { resolveTurnCompositionSafely } from "@/lib/agent/composition/resolve-turn-composition-safely"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { buildPersonaSection, selectBaseSystemPrompt } from "@/lib/prompts/base-selection"
-import { loadPromptOverrideSnapshot, type PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
+import { loadPromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import type { PromptDefinitionV1, PromptResolutionContext } from "@/lib/prompts/types"
-import { ASIDE_READ_ONLY_PROMPT, ASIDE_SYSTEM_PROMPT } from "@/lib/agent/prompts/side-chat"
+import {
+  resolvedSessionAsideRuntime,
+  sessionAsideSystemPrompt,
+  setResolvedSessionAsideRuntime,
+} from "./session-aside-prompt"
+export { resolvedSessionAsideRuntime, sessionAsideSystemPrompt }
 import { CONVERSATION_SUMMARY_PROMPT } from "@/lib/ai/generation/summarizer"
 import {
   applySupportAgentSafety,
@@ -331,15 +335,6 @@ const ASIDE_DENIED_TOOLS = [
  * preambles. The send path passes its turn snapshot; the preamble reads the
  * loaded one.
  */
-export function sessionAsideSystemPrompt(
-  readOnly: boolean,
-  snapshot?: PromptOverrideSnapshot | null
-): string {
-  return [ASIDE_SYSTEM_PROMPT, ...(readOnly ? [ASIDE_READ_ONLY_PROMPT] : [])]
-    .map((def) => resolvePrompt(def, { snapshot }).text)
-    .join("\n\n")
-}
-
 type SummaryCredentials = NonNullable<
   NonNullable<NonNullable<SendOptions["compaction"]>["summary"]>["credentials"]
 >
@@ -1410,13 +1405,6 @@ export async function resolveSessionAsideReadOnly(
   return permission === "plan"
 }
 
-// Resolver-local metadata must not enter persisted history or the transport
-// contract. The controller uses this exact decision after asynchronous builds.
-const asideRuntimeByOptions = new WeakMap<SendOptions, AgentRuntimeRef>()
-export function resolvedSessionAsideRuntime(options: SendOptions): AgentRuntimeRef | undefined {
-  return asideRuntimeByOptions.get(options)
-}
-
 export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<SendOptions> {
   if (ctx.executionIdentity?.runId === "") {
     ctx = { ...ctx, executionIdentity: { ...ctx.executionIdentity, runId: undefined } }
@@ -1695,7 +1683,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   if (appSettings?.subagentRuntime) opts.subagentRuntime = { ...appSettings.subagentRuntime }
   if (session?.runtimeExtensions?.length)
     opts.runtimeExtensions = session.runtimeExtensions.map((ref) => ({ ...ref }))
-  if (asideRuntime) asideRuntimeByOptions.set(opts, asideRuntime.runtimeRef)
+  if (asideRuntime) setResolvedSessionAsideRuntime(opts, asideRuntime.runtimeRef)
   if (isCliHost()) opts.backgroundProcessHost = "sidecar"
   if (ctx.turnId) opts.turnId = ctx.turnId
 
@@ -4049,7 +4037,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // it could only throw "no providers enabled" — while `web_fetch`, which
   // needs no key, still is.
   const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
-  const { resolveWebAccess, anthropicNativeWebSearch, externalAgentNativeWebSearch } =
+  const { resolveTurnWebAccess, anthropicNativeWebSearch, externalAgentNativeWebSearch } =
     await import("@/lib/chat/web-access")
   // The OTHER runtime that can bring its own web search. Whether it does is a
   // property of the binary the user installed, not of the wire protocol, so the
@@ -4063,12 +4051,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const externalNativeWeb = await (async () => {
     try {
       const runtimeRef = sessionRuntimeRef(session)
-      externalWebRuntime = runtimeRef.kind !== "builtin"
-      if (runtimeRef.kind !== "external") {
+      const effectiveAgentId =
+        ctx.externalRuntimeId ?? (runtimeRef.kind === "external" ? runtimeRef.agentId : undefined)
+      externalWebRuntime = Boolean(ctx.externalRuntimeId) || runtimeRef.kind !== "builtin"
+      if (!effectiveAgentId || (!ctx.externalRuntimeId && runtimeRef.kind !== "external")) {
         return { search: false, fetch: false }
       }
       const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-      const profile = getExternalAgentManager().getAgentCapabilityProfile(runtimeRef.agentId)
+      const profile = getExternalAgentManager().getAgentCapabilityProfile(effectiveAgentId)
       // The capability vocabulary declares native web SEARCH only. With no
       // evidence of an independent native fetch, page reading stays on
       // Cognia's Reader (and its policy) rather than being assumed native.
@@ -4087,55 +4077,59 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // no web at all, where today it still has the host-routed pair. Route those
   // turns through Cognia and both problems disappear.
   const surfaceNarrowed = (opts.allowedTools?.length ?? 0) > 0
-  const sdkNativeWeb =
-    !externalWebRuntime && anthropicNativeWebSearch(providerId, isStandaloneChatMode())
+  const standaloneMode = isStandaloneChatMode()
+  const sdkNativeWeb = !externalWebRuntime && anthropicNativeWebSearch(providerId, standaloneMode)
   const sdkNativeAvailable = sdkNativeWeb && !surfaceNarrowed
-  const webAccess = resolveWebAccess({
-    ...(appSettings?.webTools ? { webTools: appSettings.webTools } : {}),
-    // External natives are not governed by the SDK's allowedTools filter.
-    nativeAvailable: sdkNativeAvailable || externalNativeWeb.search,
-    nativeSearchAvailable: sdkNativeAvailable || externalNativeWeb.search,
-    nativeFetchAvailable: sdkNativeAvailable || externalNativeWeb.fetch,
-    ...(appSettings?.searchProviders ? { searchProviders: appSettings.searchProviders } : {}),
-    ...(appSettings?.defaultSearchProvider
-      ? { defaultSearchProvider: appSettings.defaultSearchProvider }
-      : {}),
-    ...(appSettings?.searchEnabled !== undefined
-      ? { searchEnabled: appSettings.searchEnabled }
-      : {}),
-  })
+  const webAccess = resolveTurnWebAccess(
+    {
+      providerId,
+      standalone: standaloneMode,
+      externalRuntime: externalWebRuntime,
+      externalNativeSearch: externalNativeWeb.search,
+      externalNativeFetch: externalNativeWeb.fetch,
+      surfaceNarrowed,
+    },
+    appSettings
+  )
   if (webAccess.search === "cognia" || webAccess.fetch === "cognia") {
     try {
       const { buildWebBuiltinManifestEntries } = await import("@/lib/web/agent-tools")
       let disclosure: import("@/lib/web/agent-tools").WebFetchHostDisclosure | undefined
-      if (webAccess.fetch === "cognia" && appSettings && !isCliHost() && !isHeadlessHost()) {
+      if (webAccess.fetch === "cognia" && appSettings) {
         try {
           const [
             { readerPolicyFromSettings },
+            { usableReaders },
             { buildUtilityLlmClient },
             { isTauri, isCapacitor },
           ] = await Promise.all([
             import("@/lib/web/reader/reader-settings"),
+            import("@/lib/web/reader/configured-reader"),
             import("@/lib/ai/generation/utility-client"),
             import("@/lib/platform/detect"),
           ])
           const policy = readerPolicyFromSettings(appSettings)
-          const nativeTransport = isTauri() || isCapacitor()
+          const nativeTransport = isCliHost() || isHeadlessHost() || isTauri() || isCapacitor()
+          const hostReachable = nativeTransport
+            ? {}
+            : ({ jina: false, fxtwitter: false, platform: false } as const)
+          const credentialFor = (
+            id: import("@cognia/agent-config-types").CredentialedWebReaderId
+          ) => appSettings.searchProviders?.[id]?.apiKey?.trim() || undefined
           disclosure = {
             summarizer: Boolean(
               buildUtilityLlmClient({
-                session: null,
+                session: isCliHost() || isHeadlessHost() ? (session ?? null) : null,
                 appSettings,
                 featureId: "web_fetch_extract",
               })
             ),
             distillation: policy.distillation,
-            readers: [...policy.enabled].filter(
-              (id) => nativeTransport || !["jina", "fxtwitter", "platform"].includes(id)
-            ),
+            // Share the exact usability check with execution: enabled + reachable + credentialed.
+            readers: usableReaders({ policy, hostReachable, credentialFor }),
           }
         } catch {
-          // Hosts without the renderer utility stack omit the disclosure.
+          // Hosts without the utility stack omit the disclosure.
         }
       }
       opts.pluginTools = [

@@ -216,3 +216,23 @@ it("does not invent a cheap public model for an OpenAI-compatible relay", () => 
     expect.objectContaining({ model: "gpt-5.6-luna" })
   )
 })
+
+test("inferCheapModel honors explicit override provider and strips external-agent markers", () => {
+  const session = {
+    id: "s1",
+    title: "t",
+    providerOverride: "anthropic",
+    createdAt: 1,
+    updatedAt: 1,
+  } as never
+  expect(inferCheapModel(session, null, "openai")).toBe("gpt-4o-mini")
+
+  const markedSession = {
+    id: "s2",
+    title: "t",
+    providerOverride: "cognia:external-agent:codex",
+    createdAt: 1,
+    updatedAt: 1,
+  } as never
+  expect(inferCheapModel(markedSession, { defaultProvider: "openai" } as never)).toBe("gpt-4o-mini")
+})

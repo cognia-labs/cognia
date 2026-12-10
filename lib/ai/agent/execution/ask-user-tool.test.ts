@@ -34,8 +34,15 @@ describe("parseAskUserArgs", () => {
       { value: "a", label: "Apple" },
       { value: "b", label: "Banana" },
     ])
-    // Options present → free text off by default.
-    expect(r.allowText).toBe(false)
+    // Free text stays enabled by default even when options are present (explicit allowText: false opts out).
+    expect(r.allowText).toBe(true)
+    expect(
+      parseAskUserArgs({
+        question: "Pick one",
+        options: [{ value: "a", label: "Apple" }],
+        allowText: false,
+      }).allowText
+    ).toBe(false)
     expect(r.multiSelect).toBe(false)
   })
 
@@ -110,5 +117,55 @@ describe("formatAskUserAnswer", () => {
     expect(formatAskUserAnswer(request, { selected: [], text: "  ", cancelled: false })).toMatch(
       /empty/
     )
+  })
+})
+
+describe("parseAskUserArgs — rich visual AUQ", () => {
+  it("preserves option descriptions, recommended flags, previews, step, and question visuals", () => {
+    const parsed = parseAskUserArgs({
+      header: "架构选型",
+      context: "请先比较下方性能图表再决策。",
+      question: "选择哪一种缓存方案？",
+      step: { current: 2, total: 3 },
+      visual: {
+        kind: "chart",
+        title: "P99 延迟对比 (ms)",
+        chartSpec: {
+          type: "bar",
+          data: {
+            values: [
+              { k: "Redis", v: 4 },
+              { k: "Mem", v: 1 },
+            ],
+          },
+        },
+      },
+      options: [
+        {
+          value: "redis",
+          label: "Redis 分布式缓存",
+          description: "多节点一致，支持持久化",
+          recommended: true,
+          preview: "SET key val EX 300",
+          previewFormat: "markdown",
+        },
+        {
+          value: "local",
+          label: "本地内存 LRU",
+          description: "零网络开销，适合单机",
+        },
+      ],
+      multiSelect: false,
+      allowText: true,
+    })
+    expect(parsed.header).toBe("架构选型")
+    expect(parsed.step).toEqual({ current: 2, total: 3 })
+    expect(parsed.visual?.kind).toBe("chart")
+    expect(parsed.options[0]).toMatchObject({
+      value: "redis",
+      recommended: true,
+      description: "多节点一致，支持持久化",
+      previewFormat: "markdown",
+    })
   })
 })

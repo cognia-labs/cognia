@@ -185,10 +185,13 @@ describe("provider media generation", () => {
       model: "black-forest-labs/flux.1-dev",
     })
 
-    expect(createOpenAI).toHaveBeenCalledWith({
-      apiKey: "nvapi-key",
-      baseURL: "http://localhost:8000/v1",
-    })
+    expect(createOpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "nvapi-key",
+        baseURL: "http://localhost:8000/v1",
+        fetch: expect.any(Function),
+      })
+    )
     const client = (createOpenAI as jest.Mock).mock.results[0].value
     expect(client.image).toHaveBeenCalledWith("black-forest-labs/flux.1-dev")
   })
@@ -230,24 +233,57 @@ describe("provider media generation", () => {
     expect(googleClient.video).toHaveBeenCalledWith("veo-3.1-generate-preview")
   })
 
-  it("threads an injected fetch into every video provider client", () => {
-    const fetchImpl = jest.fn() as unknown as typeof fetch
-    const configs: Array<[string, ProviderSettingsSnapshot["providers"][string]]> = [
-      ["xai", { enabled: true, apiKey: "k" }],
-      ["fal", { enabled: true, apiKey: "k" }],
-      ["replicate", { enabled: true, apiKey: "k" }],
-      ["doubao", { enabled: true, apiKey: "k", baseURL: "https://ark.test/api/v3" }],
-      [
-        "qwen",
-        { enabled: true, apiKey: "k", baseURL: "https://dashscope.test/compatible-mode/v1" },
-      ],
-    ]
-    for (const [providerId, config] of configs) {
-      const settings = snapshot(providerId, { [providerId]: config })
-      createProviderVideoModel(resolveVideoProvider(settings), undefined, { fetch: fetchImpl })
-    }
-    for (const factory of [createXai, createFal, createReplicate, createByteDance, createAlibaba]) {
-      expect(factory).toHaveBeenCalledWith(expect.objectContaining({ fetch: fetchImpl }))
+  it("threads an instrumented injected fetch into every video provider client (R05)", async () => {
+    const { getOperationPerformanceRecorder } = await import("@/lib/perf/operation-performance")
+    Object.defineProperty(globalThis, "window", {
+      value: globalThis.window ?? {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+      writable: true,
+    })
+    const recorder = getOperationPerformanceRecorder()
+    recorder.updateSettings({ enabled: true, groups: { network: true } })
+    recorder.clear()
+    try {
+      const fetchImpl = jest.fn(
+        async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+      ) as unknown as typeof fetch
+      const configs: Array<[string, ProviderSettingsSnapshot["providers"][string]]> = [
+        ["xai", { enabled: true, apiKey: "k" }],
+        ["fal", { enabled: true, apiKey: "k" }],
+        ["replicate", { enabled: true, apiKey: "k" }],
+        ["doubao", { enabled: true, apiKey: "k", baseURL: "https://ark.test/api/v3" }],
+        [
+          "qwen",
+          { enabled: true, apiKey: "k", baseURL: "https://dashscope.test/compatible-mode/v1" },
+        ],
+      ]
+      for (const [providerId, config] of configs) {
+        const settings = snapshot(providerId, { [providerId]: config })
+        createProviderVideoModel(resolveVideoProvider(settings), undefined, { fetch: fetchImpl })
+      }
+      const factories = [createXai, createFal, createReplicate, createByteDance, createAlibaba]
+      for (const factory of factories) {
+        expect(factory).toHaveBeenCalledWith(
+          expect.objectContaining({ fetch: expect.any(Function) })
+        )
+        const passedFetch = (factory as jest.Mock).mock.calls.at(-1)?.[0]?.fetch as typeof fetch
+        const res = await passedFetch("https://media.test/job")
+        await res.text()
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(factories.length)
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.provider.headers")
+      ).toMatchObject({ count: factories.length, errors: 0 })
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.provider.fetch")
+      ).toMatchObject({ count: factories.length, errors: 0, inFlight: 0 })
+    } finally {
+      recorder.setEnabled(false)
+      recorder.clear()
     }
   })
 
@@ -322,10 +358,13 @@ describe("provider media generation", () => {
       await generateProviderImage({ snapshot: settings, prompt: "A clay robot" })
       videoModel(settings)
 
-      expect(createByteDance).toHaveBeenCalledWith({
-        apiKey: "ark-key",
-        baseURL: "https://ark.cn-beijing.volces.com/api/v3",
-      })
+      expect(createByteDance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiKey: "ark-key",
+          baseURL: "https://ark.cn-beijing.volces.com/api/v3",
+          fetch: expect.any(Function),
+        })
+      )
       const imageClient = (createByteDance as jest.Mock).mock.results[0].value
       const videoClient = (createByteDance as jest.Mock).mock.results[1].value
       expect(imageClient.image).toHaveBeenCalledWith("seedream-5-0-260128")
@@ -345,11 +384,14 @@ describe("provider media generation", () => {
 
     expect(videoModel(settings)).toBe("alibaba-video-model")
 
-    expect(createAlibaba).toHaveBeenCalledWith({
-      apiKey: "dashscope-key",
-      baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      videoBaseURL: "https://dashscope.aliyuncs.com",
-    })
+    expect(createAlibaba).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "dashscope-key",
+        baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        videoBaseURL: "https://dashscope.aliyuncs.com",
+        fetch: expect.any(Function),
+      })
+    )
     const client = (createAlibaba as jest.Mock).mock.results[0].value
     expect(client.video).toHaveBeenCalledWith("wan2.7-t2v")
   })

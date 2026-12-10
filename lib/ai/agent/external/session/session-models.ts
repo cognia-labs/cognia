@@ -621,8 +621,10 @@ export function resolveActiveAgentModel(input: {
   choice: ConversationModelChoice | null | undefined
   /** What the agent reports, if anything yet. */
   surface: ExternalAgentModelSurface | null | undefined
+  /** True while an optimistic pick is in flight and should lead `surface.currentModelId`. */
+  preferChoice?: boolean
 }): ActiveAgentModel {
-  const { choice, surface } = input
+  const { choice, surface, preferChoice } = input
   if (choice?.kind === "cognia") {
     return { modelId: undefined, model: undefined, cognia: choice.binding }
   }
@@ -630,10 +632,12 @@ export function resolveActiveAgentModel(input: {
   const current = surface?.currentModelId ?? undefined
   // A live surface is the agent's own word on what runs, and a pick writes
   // through to it at once. A seeded one (a catalog before the first turn, or
-  // what a paired Host reported after the last one) only changes with the next
-  // turn, so until then the pick is the truer answer.
+  // what a paired Host reported after the last one) — or an in-flight optimistic
+  // pick — prefers the explicit pick until the agent reports back.
   const modelId =
-    (surface?.write.kind === "session-seed" ? (pick ?? current) : (current ?? pick)) || undefined
+    (preferChoice || surface?.write.kind === "session-seed"
+      ? (pick ?? current)
+      : (current ?? pick)) || undefined
   return {
     modelId,
     model: modelId ? surface?.choices.find((option) => option.modelId === modelId) : undefined,

@@ -3,7 +3,9 @@ import type { McpServer } from "@cognia/agent-config-types"
 
 import {
   deleteMcpCredentials,
+  purgeWebMcpCredentialsForAccount,
   externalizeMcpSecrets,
+  isMcpSecretRef,
   redactMcpServerForExport,
   resolveMcpSecrets,
 } from "./credentials"
@@ -196,5 +198,69 @@ describe("MCP credential externalization", () => {
       command: "node",
       env: { GITHUB_TOKEN: "web-session-secret" },
     })
+  })
+
+  it("purgeWebMcpCredentialsForAccount returns 0 cleanly when IndexedDB is absent (F5)", async () => {
+    await expect(purgeWebMcpCredentialsForAccount("local_acct_a")).resolves.toBe(0)
+  })
+
+  it("externalizes explicit compound credential args while leaving non-secret neighboring flags untouched (Wave 7 Decision 3)", async () => {
+    const store = memoryStore()
+    const result = await externalizeMcpSecrets(
+      base({
+        command: "mcp-cli",
+        args: [
+          "--access-token",
+          "tok-access-1",
+          "--oauth-token=tok-oauth-2",
+          "--client-secret",
+          "sec-client-3",
+          "--bearer",
+          "tok-bearer-4",
+          "--token-limit",
+          "4096",
+          "--max-token",
+          "1000",
+          "--stop-token",
+          "END",
+          "--bearer-mode",
+          "strict",
+          "--secret-file",
+          "/etc/secrets.json",
+          "--password-file",
+          "/etc/pw.txt",
+          "--no-password",
+          "positional-arg",
+          "--credential-path",
+          "/Users/alice/gcp-oauth.keys.json",
+        ],
+      }),
+      store
+    )
+    expect(result.migrated).toBe(4)
+    const args = (result.server.config as { args: unknown[] }).args
+    expect(isMcpSecretRef(args[1])).toBe(true)
+    expect(isMcpSecretRef(args[2])).toBe(true)
+    expect(isMcpSecretRef(args[4])).toBe(true)
+    expect(isMcpSecretRef(args[6])).toBe(true)
+    // Non-secret neighboring flags MUST stay plain strings
+    expect(args.slice(7)).toEqual([
+      "--token-limit",
+      "4096",
+      "--max-token",
+      "1000",
+      "--stop-token",
+      "END",
+      "--bearer-mode",
+      "strict",
+      "--secret-file",
+      "/etc/secrets.json",
+      "--password-file",
+      "/etc/pw.txt",
+      "--no-password",
+      "positional-arg",
+      "--credential-path",
+      "/Users/alice/gcp-oauth.keys.json",
+    ])
   })
 })

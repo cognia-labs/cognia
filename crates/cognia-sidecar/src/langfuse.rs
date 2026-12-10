@@ -28,6 +28,8 @@ const MAX_DEDUPE_KEYS: usize = 50_000;
 const MAX_TRACKED_ACCOUNTS: usize = 1_024;
 const ACCOUNT_STATE_TTL: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Cap on 2xx response bodies read for HTML / `partialSuccess` inspection.
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +74,11 @@ pub struct AgentTraceBatchV1 {
     /// that predates the field still delivers to the current destination.
     #[serde(default)]
     pub destination: Option<AgentTraceBatchDestination>,
+    /// Optional caller timeout budget in milliseconds (clamped to [`REQUEST_TIMEOUT`]).
+    /// Bounds the Host's request and retry loop so a timed-out renderer call does
+    /// not keep retrying past its budget (audit A03).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,6 +116,20 @@ pub struct AgentTraceSpanV1 {
     pub surface: String,
     pub input_preview: Option<String>,
     pub output_preview: Option<String>,
+    /// Allow-listed, content-free span events (routing decisions, turn phases,
+    /// permission waits — audit F07). Every non-allow-listed event or attribute
+    /// is dropped on the Host before serialization.
+    #[serde(default)]
+    pub events: Option<Vec<AgentTraceSpanEventV1>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTraceSpanEventV1 {
+    pub name: String,
+    pub at: f64,
+    #[serde(default)]
+    pub attributes: Option<HashMap<String, Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -172,6 +193,9 @@ pub const STALE_DESTINATION_STATUS: u16 = 409;
 /// Status answered while another request is delivering the same spans.
 /// Retryable in OTLP terms.
 pub const SPANS_IN_FLIGHT_STATUS: u16 = 503;
+/// Status answered when the upstream Langfuse URL answered 2xx with an HTML
+/// page instead of an OTLP acknowledgement. Non-retryable (audit A06).
+pub const INVALID_UPSTREAM_RESPONSE_STATUS: u16 = 422;
 
 struct RateWindow {
     started_at: Instant,
@@ -181,6 +205,33 @@ struct RateWindow {
 static DEDUPE: Lazy<Mutex<HashMap<String, DedupeState>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static RATE_LIMITS: Lazy<Mutex<HashMap<String, RateWindow>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+/// Per-account credential-generation watch channels. Bumped on every
+/// `credentials_set_for_account` / `credentials_clear_for_account` so any
+/// in-flight `post_otlp` request or retry backoff for that account aborts
+/// immediately on withdrawal, destination switch, or policy change (audit A03).
+static ACCOUNT_CANCEL: Lazy<Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn subscribe_account_cancel(account: &str) -> tokio::sync::watch::Receiver<u64> {
+    let mut map = ACCOUNT_CANCEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !map.contains_key(account) && map.len() >= MAX_TRACKED_ACCOUNTS {
+        map.retain(|_, tx| tx.receiver_count() > 0);
+    }
+    map.entry(account.to_string())
+        .or_insert_with(|| tokio::sync::watch::channel(0u64).0)
+        .subscribe()
+}
+
+fn cancel_in_flight_for_account(account: &str) {
+    let map = ACCOUNT_CANCEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(tx) = map.get(account) {
+        tx.send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+}
 
 pub fn current_account() -> Result<String, String> {
     let context = host_identity::current().map_err(|error| error.to_string())?;
@@ -334,6 +385,7 @@ pub fn credentials_set_for_account(
             capture_tool_content,
         },
     )?;
+    cancel_in_flight_for_account(account);
     // The new account-scoped record is durable before the legacy global key is
     // removed. Retrying this command is safe if deletion itself fails.
     cognia_secrets::telemetry::clear_legacy_langfuse_secret()
@@ -397,7 +449,11 @@ pub async fn credentials_status_for_account_async(
 
 pub fn credentials_clear_for_account(account: &str) -> Result<(), String> {
     validate_account_key(account)?;
-    cognia_secrets::secret_store::delete(SECRET_NAMESPACE, &credential_key(account))
+    let result = cognia_secrets::secret_store::delete(SECRET_NAMESPACE, &credential_key(account));
+    if result.is_ok() {
+        cancel_in_flight_for_account(account);
+    }
+    result
 }
 
 pub async fn credentials_clear_for_account_async(account: String) -> Result<(), String> {
@@ -557,21 +613,160 @@ fn rejected_spans_in(body: &str) -> usize {
     }
 }
 
+/// Typed upstream outcome so `trace_ingest_for_account` can map permanent
+/// conditions (credential withdrawal -> 409, HTML 200 -> 422) into non-retryable
+/// structured answers without Companion RPC turning them into HTTP 503 retries
+/// (audits A03 & A06).
+#[derive(Debug)]
+enum PostOtlpError {
+    Cancelled,
+    HtmlResponse,
+    TimedOut,
+    Rejected(u16),
+    Transport(String),
+}
+
+impl PostOtlpError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Cancelled => "Langfuse trace export cancelled: credentials changed".to_string(),
+            Self::HtmlResponse => {
+                "Langfuse endpoint answered with an HTML page, not an OTLP response; check the Langfuse base URL"
+                    .to_string()
+            }
+            Self::TimedOut => "Langfuse trace export timed out".to_string(),
+            Self::Rejected(status) => format!("Langfuse trace export rejected with {status}"),
+            Self::Transport(message) => message,
+        }
+    }
+}
+
+fn is_markup_content_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let lower = ct.to_ascii_lowercase();
+    lower.contains("text/html") || lower.contains("application/xhtml+xml")
+}
+
+/// Whether a 2xx answer is markup (reverse proxy, captive portal, SPA
+/// fallback) rather than an OTLP response (audit A06). Strips UTF-8 BOM to
+/// match ECMAScript `String.prototype.trimStart` in `otlp-export-core.ts`.
+fn is_markup_answer(content_type: Option<&str>, body: &str) -> bool {
+    is_markup_content_type(content_type)
+        || body
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+}
+
+async fn wait_cancelled(cancel_rx: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match cancel_rx {
+        Some(rx) => {
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn is_cancelled(cancel_rx: &Option<tokio::sync::watch::Receiver<u64>>) -> bool {
+    cancel_rx
+        .as_ref()
+        .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+}
+
+/// Read at most [`MAX_RESPONSE_BODY_BYTES`] of a 2xx response before `deadline`,
+/// failing closed on cancellation, timeout, or transport error so an incomplete
+/// HTML or `partialSuccess` body is never silently treated as `""` (audit A06).
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<u64>>,
+    deadline: tokio::time::Instant,
+) -> Result<String, PostOtlpError> {
+    let mut bytes = Vec::new();
+    loop {
+        if is_cancelled(cancel_rx) {
+            return Err(PostOtlpError::Cancelled);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(PostOtlpError::TimedOut);
+        }
+        let next = tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel_rx) => return Err(PostOtlpError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => return Err(PostOtlpError::TimedOut),
+            chunk = response.chunk() => chunk,
+        };
+        match next {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(bytes.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                bytes.extend_from_slice(&chunk[..take]);
+                if bytes.len() >= MAX_RESPONSE_BODY_BYTES {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                return Err(if error.is_timeout() {
+                    PostOtlpError::TimedOut
+                } else {
+                    PostOtlpError::Transport(format!("Langfuse response read failed: {error}"))
+                });
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
 async fn post_otlp(
     credentials: &StoredLangfuseCredentials,
     payload: &Value,
 ) -> Result<OtlpDelivery, String> {
-    let endpoint = otlp_endpoint(&credentials.base_url)?;
-    let addresses = enforce_ssrf_policy(&endpoint).await?;
-    let client = client_for(&endpoint, &addresses)?;
+    post_otlp_with_control(credentials, payload, None, REQUEST_TIMEOUT)
+        .await
+        .map_err(PostOtlpError::into_message)
+}
+
+async fn post_otlp_with_control(
+    credentials: &StoredLangfuseCredentials,
+    payload: &Value,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<u64>>,
+    timeout: Duration,
+) -> Result<OtlpDelivery, PostOtlpError> {
+    if is_cancelled(&cancel_rx) {
+        return Err(PostOtlpError::Cancelled);
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    let endpoint = otlp_endpoint(&credentials.base_url).map_err(PostOtlpError::Transport)?;
+    let addresses = tokio::select! {
+        biased;
+        _ = wait_cancelled(&mut cancel_rx) => return Err(PostOtlpError::Cancelled),
+        _ = tokio::time::sleep_until(deadline) => return Err(PostOtlpError::TimedOut),
+        result = enforce_ssrf_policy(&endpoint) => result.map_err(PostOtlpError::Transport)?,
+    };
+    let client = client_for(&endpoint, &addresses).map_err(PostOtlpError::Transport)?;
     let authorization = BASE64.encode(format!(
         "{}:{}",
         credentials.public_key, credentials.secret_key
     ));
     let mut last_status = 0;
     for attempt in 0..=3 {
-        let response = client
+        if is_cancelled(&cancel_rx) {
+            return Err(PostOtlpError::Cancelled);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(PostOtlpError::TimedOut);
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let send_fut = client
             .post(endpoint.clone())
+            .timeout(remaining)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(
                 reqwest::header::AUTHORIZATION,
@@ -579,12 +774,39 @@ async fn post_otlp(
             )
             .header("x-langfuse-ingestion-version", "4")
             .json(payload)
-            .send()
-            .await
-            .map_err(|error| format!("Langfuse trace export failed: {error}"))?;
+            .send();
+        let response = tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel_rx) => return Err(PostOtlpError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => return Err(PostOtlpError::TimedOut),
+            result = send_fut => match result {
+                Ok(resp) => resp,
+                Err(error) => {
+                    return Err(if error.is_timeout() {
+                        PostOtlpError::TimedOut
+                    } else {
+                        PostOtlpError::Transport(format!("Langfuse trace export failed: {error}"))
+                    });
+                }
+            },
+        };
         last_status = response.status().as_u16();
         if response.status().is_success() {
-            let body = response.text().await.unwrap_or_default();
+            if is_cancelled(&cancel_rx) {
+                return Err(PostOtlpError::Cancelled);
+            }
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            if is_markup_content_type(content_type.as_deref()) {
+                return Err(PostOtlpError::HtmlResponse);
+            }
+            let body = read_bounded_body(response, &mut cancel_rx, deadline).await?;
+            if is_markup_answer(content_type.as_deref(), &body) {
+                return Err(PostOtlpError::HtmlResponse);
+            }
             return Ok(OtlpDelivery {
                 status: last_status,
                 rejected_spans: rejected_spans_in(&body),
@@ -593,18 +815,35 @@ async fn post_otlp(
         if !matches!(last_status, 429 | 502 | 503 | 504) || attempt == 3 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(250 * (1_u64 << attempt))).await;
+        let backoff = Duration::from_millis(250 * (1_u64 << attempt));
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if backoff >= remaining {
+            return Err(PostOtlpError::TimedOut);
+        }
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel_rx) => return Err(PostOtlpError::Cancelled),
+            _ = tokio::time::sleep(backoff) => {}
+        }
     }
-    Err(format!("Langfuse trace export rejected with {last_status}"))
+    Err(PostOtlpError::Rejected(last_status))
 }
 
 pub async fn connection_test_for_account(
     account: &str,
 ) -> Result<LangfuseConnectionStatus, String> {
+    let cancel_rx = subscribe_account_cancel(account);
     let credentials = load_credentials_for_account_async(account)
         .await?
         .ok_or_else(|| "Langfuse credentials are not configured".to_string())?;
-    let delivery = post_otlp(&credentials, &json!({ "resourceSpans": [] })).await?;
+    let delivery = post_otlp_with_control(
+        &credentials,
+        &json!({ "resourceSpans": [] }),
+        Some(cancel_rx),
+        REQUEST_TIMEOUT,
+    )
+    .await
+    .map_err(PostOtlpError::into_message)?;
     Ok(LangfuseConnectionStatus {
         connected: true,
         status: delivery.status,
@@ -755,8 +994,183 @@ fn stable_segment(value: &str) -> String {
     }
 }
 
+const MAX_EVENTS_PER_SPAN: usize = 64;
+const MAX_EVENT_ARRAY_ITEMS: usize = 32;
+const MAX_EVENT_TOKEN_CHARS: usize = 128;
+
 fn otlp_attribute(key: &str, value: impl Into<String>) -> Value {
     json!({ "key": key, "value": { "stringValue": value.into() } })
+}
+
+/// Allow-listed span events and attributes forwarded to Langfuse OTLP (audit F07).
+/// Mirrors `EXPORTED_EVENT_ATTRIBUTES` in `lib/logging/transports/otlp-http-transport.ts`
+/// so the Host enforces the same metadata-only egress contract independently.
+fn allowed_event_attributes(event_name: &str) -> Option<&'static [&'static str]> {
+    match event_name {
+        "routing.plan" => Some(&[
+            "decisionId",
+            "surface",
+            "strategy",
+            "providerId",
+            "modelId",
+            "candidateCount",
+            "reasonCodes",
+            "category",
+            "complexity",
+            "difficultyTier",
+            "judgeUsed",
+            "judgeTier",
+        ]),
+        "routing.attempt" => Some(&["decisionId", "attemptIndex", "providerId", "modelId"]),
+        "routing.commit" => Some(&["decisionId", "attemptIndex", "trigger"]),
+        "routing.fallback" => Some(&["decisionId", "attemptIndex", "providerId", "modelId"]),
+        "turn.admitted" | "turn.dispatched" | "turn.first_text" | "turn.first_visible" => {
+            Some(&["sinceSubmitMs"])
+        }
+        "permission.requested" => Some(&[]),
+        "permission.resolved" => Some(&["decision", "waitMs"]),
+        _ => None,
+    }
+}
+
+fn allowed_event_vocabulary(event_name: &str, key: &str) -> Option<&'static [&'static str]> {
+    match (event_name, key) {
+        ("permission.resolved", "decision") => Some(&["allow", "deny", "timeout", "interrupted"]),
+        _ => None,
+    }
+}
+
+/// Exact millisecond-to-nanosecond conversion avoiding `f64` precision loss
+/// above `2^53` and preventing `"inf"` / `u64` overflow (audit F07).
+fn ms_to_unix_nano_string(ms: f64) -> Option<String> {
+    const MAX_MS: f64 = (u64::MAX / 1_000_000) as f64;
+    if !ms.is_finite() || ms < 0.0 || ms > MAX_MS {
+        return None;
+    }
+    let whole_ms = ms.trunc() as u64;
+    let frac_ns = (ms.fract() * 1_000_000.0).round() as u64;
+    let nanos = whole_ms.checked_mul(1_000_000)?.checked_add(frac_ns)?;
+    Some(nanos.to_string())
+}
+
+fn is_numeric_event_key(key: &str) -> bool {
+    matches!(
+        key,
+        "candidateCount" | "attemptIndex" | "sinceSubmitMs" | "waitMs"
+    )
+}
+
+fn is_boolean_event_key(key: &str) -> bool {
+    key == "judgeUsed"
+}
+
+fn is_array_token_event_key(key: &str) -> bool {
+    key == "reasonCodes"
+}
+
+fn is_safe_event_token(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_EVENT_TOKEN_CHARS {
+        return false;
+    }
+    if value.contains("://") || value.contains('\\') {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    if matches!(bytes[0], b'/' | b'~' | b'.')
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/')
+    {
+        return false;
+    }
+    bytes.iter().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'-')
+    }) && cognia_net::outbound_pii::has_no_leaking_pii(value)
+}
+
+fn otlp_event_value_for_key(event_name: &str, key: &str, value: &Value) -> Option<Value> {
+    if is_boolean_event_key(key) {
+        return value.as_bool().map(|b| json!({ "boolValue": b }));
+    }
+    if is_numeric_event_key(key) {
+        let n = value.as_number()?;
+        if let Some(i) = n.as_i64().filter(|i| *i >= 0) {
+            return Some(json!({ "intValue": i.to_string() }));
+        }
+        return n
+            .as_f64()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| json!({ "doubleValue": f }));
+    }
+    if is_array_token_event_key(key) {
+        let items = value.as_array()?;
+        let kept_strings: Vec<&str> = items
+            .iter()
+            .take(MAX_EVENT_ARRAY_ITEMS)
+            .filter_map(|item| item.as_str().filter(|s| is_safe_event_token(s)))
+            .collect();
+        if kept_strings.is_empty() {
+            return None;
+        }
+        // Reject PII split across consecutive array elements.
+        if !cognia_net::outbound_pii::has_no_leaking_pii(&kept_strings.join(" "))
+            || !cognia_net::outbound_pii::has_no_leaking_pii(&kept_strings.join(""))
+        {
+            return None;
+        }
+        let values: Vec<Value> = kept_strings
+            .into_iter()
+            .map(|s| json!({ "stringValue": s }))
+            .collect();
+        return Some(json!({ "arrayValue": { "values": values } }));
+    }
+    let s = value.as_str()?;
+    if !is_safe_event_token(s) {
+        return None;
+    }
+    if let Some(allowed) = allowed_event_vocabulary(event_name, key) {
+        if !allowed.contains(&s) {
+            return None;
+        }
+    }
+    Some(json!({ "stringValue": s }))
+}
+
+fn build_otlp_events(events: Option<&[AgentTraceSpanEventV1]>) -> Vec<Value> {
+    let Some(events) = events else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for event in events {
+        if out.len() >= MAX_EVENTS_PER_SPAN {
+            break;
+        }
+        let Some(allowed_keys) = allowed_event_attributes(&event.name) else {
+            continue;
+        };
+        let Some(time_unix_nano) = ms_to_unix_nano_string(event.at) else {
+            continue;
+        };
+        let mut attrs = Vec::new();
+        if let Some(raw_attrs) = &event.attributes {
+            for &key in allowed_keys {
+                let Some(raw_value) = raw_attrs.get(key) else {
+                    continue;
+                };
+                if let Some(val) = otlp_event_value_for_key(&event.name, key, raw_value) {
+                    attrs.push(json!({ "key": key, "value": val }));
+                }
+            }
+        }
+        let mut wire = json!({
+            "name": event.name,
+            "timeUnixNano": time_unix_nano,
+        });
+        if !attrs.is_empty() {
+            wire["attributes"] = Value::Array(attrs);
+        }
+        out.push(wire);
+    }
+    out
 }
 
 fn build_payload(
@@ -881,8 +1295,10 @@ fn build_payload(
             "spanId": span_id,
             "name": observation_name(span),
             "kind": 1,
-            "startTimeUnixNano": format!("{:.0}", span.start_time * 1_000_000.0),
-            "endTimeUnixNano": format!("{:.0}", end_time * 1_000_000.0),
+            "startTimeUnixNano": ms_to_unix_nano_string(span.start_time)
+                .ok_or_else(|| "Langfuse trace startTime is out of range".to_string())?,
+            "endTimeUnixNano": ms_to_unix_nano_string(end_time)
+                .ok_or_else(|| "Langfuse trace endTime is out of range".to_string())?,
             "attributes": attributes,
             "status": { "code": if span.error_type.is_some() || span.status.as_deref() == Some("error") { 2 } else { 1 } },
         });
@@ -890,6 +1306,10 @@ fn build_payload(
             wire["parentSpanId"] = Value::String(
                 BASE64.encode(hex::decode(parent).map_err(|_| "invalid parentSpanId")?),
             );
+        }
+        let events = build_otlp_events(span.events.as_deref());
+        if !events.is_empty() {
+            wire["events"] = Value::Array(events);
         }
         wire_spans.push(wire);
     }
@@ -1059,6 +1479,15 @@ pub async fn trace_ingest_for_account(
 ) -> Result<LangfuseTraceIngestResult, String> {
     validate_account_key(account)?;
     validate_batch(&batch)?;
+    // Subscribe BEFORE loading credentials so a concurrent credential switch,
+    // disable, or clear cancels this ingest even before attempt 0 leaves the
+    // process (audit A03).
+    let cancel_rx = subscribe_account_cancel(account);
+    let timeout = batch
+        .timeout_ms
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(ms).min(REQUEST_TIMEOUT))
+        .unwrap_or(REQUEST_TIMEOUT);
     let credentials = load_credentials_for_account_async(account)
         .await?
         .ok_or_else(|| "Langfuse credentials are not configured".to_string())?;
@@ -1105,7 +1534,25 @@ pub async fn trace_ingest_for_account(
     // spend the account's budget.
     enforce_rate_limit(account, unique.len())?;
     let payload = build_payload(&unique, &credentials)?;
-    let delivery = post_otlp(&credentials, &payload).await?;
+    let delivery = match post_otlp_with_control(&credentials, &payload, Some(cancel_rx), timeout).await
+    {
+        Ok(delivery) => delivery,
+        Err(PostOtlpError::Cancelled) => {
+            return Ok(LangfuseTraceIngestResult {
+                accepted_spans: 0,
+                duplicate_spans: 0,
+                status: STALE_DESTINATION_STATUS,
+            });
+        }
+        Err(PostOtlpError::HtmlResponse) => {
+            return Ok(LangfuseTraceIngestResult {
+                accepted_spans: 0,
+                duplicate_spans: 0,
+                status: INVALID_UPSTREAM_RESPONSE_STATUS,
+            });
+        }
+        Err(error) => return Err(error.into_message()),
+    };
     // Rejected spans are not retried (OTLP partial success), so their keys
     // are confirmed with the rest: a resend would be refused again.
     reservation.confirm();
@@ -1172,6 +1619,7 @@ mod tests {
             surface: "chat".to_string(),
             input_preview: Some("private model input".to_string()),
             output_preview: Some("private model output".to_string()),
+            events: None,
         }
     }
 
@@ -1235,6 +1683,7 @@ mod tests {
             schema_version: 1,
             spans: vec![span("chat")],
             destination: None,
+            timeout_ms: None,
         };
         assert!(validate_batch(&valid).is_ok());
         let mut invalid = valid;
@@ -1288,6 +1737,7 @@ mod tests {
                 schema_version: 1,
                 spans: vec![span("chat")],
                 destination: None,
+                timeout_ms: None,
             },
         )
         .await
@@ -1554,6 +2004,7 @@ mod tests {
                     base_url: "https://old-langfuse.example".to_string(),
                     public_key: "pk-project".to_string(),
                 }),
+                timeout_ms: None,
             },
         )
         .await
@@ -1575,6 +2026,7 @@ mod tests {
                     base_url: "https://langfuse.example/".to_string(),
                     public_key: "pk-other".to_string(),
                 }),
+                timeout_ms: None,
             },
         )
         .await
@@ -1619,6 +2071,7 @@ mod tests {
                 schema_version: 1,
                 spans: vec![span("chat")],
                 destination: None,
+                timeout_ms: None,
             },
         ));
         seen_rx.await.expect("the request reached the receiver");
@@ -1631,6 +2084,305 @@ mod tests {
             panic!("a cancelled ingest must not leave its spans in flight");
         };
         assert_eq!(unique.len(), 1);
+        release_reserved(account, &reserved);
+        server.abort();
+        credentials_clear_for_account(account).expect("clear credentials");
+    }
+
+    // Audit A06: a 200 HTML page (reverse proxy, SSO login wall, SPA fallback)
+    // must be rejected instead of confirming delivery and dedupe keys.
+    #[tokio::test]
+    async fn rejects_html_200_and_does_not_confirm_dedupe_keys() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("connection");
+                let mut bytes = vec![0; 16 * 1024];
+                let _ = stream.read(&mut bytes).await.expect("request");
+                let body = "<!doctype html><html><body>Login</body></html>";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).await.expect("response");
+            }
+        });
+        let account = "html-200-account";
+        save_credentials_for_account(account, &credentials(format!("http://{address}")))
+            .expect("save credentials");
+
+        let ingest_res = trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: None,
+                timeout_ms: None,
+            },
+        )
+        .await
+        .expect("HTML 200 returns permanent 422 rather than retryable 503");
+        assert_eq!(ingest_res.status, INVALID_UPSTREAM_RESPONSE_STATUS);
+        assert_eq!(ingest_res.accepted_spans, 0);
+
+        // Dedupe keys must remain unconfirmed so a corrected URL can still deliver.
+        let Reservation::Ready { reserved, unique, duplicates } =
+            reserve_unique_spans(account, &[span("chat")]).expect("reserve")
+        else {
+            panic!("failed HTML 200 must not leave span in flight");
+        };
+        assert_eq!((unique.len(), duplicates), (1, 0));
+        release_reserved(account, &reserved);
+
+        let conn_err = connection_test_for_account(account)
+            .await
+            .expect_err("HTML 200 must fail connection test");
+        assert!(conn_err.contains("HTML page"), "unexpected error: {conn_err}");
+
+        server.await.expect("server");
+        credentials_clear_for_account(account).expect("clear credentials");
+    }
+
+    // Audit F07: allow-listed turn phase, permission wait, and routing events
+    // reach Langfuse OTLP while non-allow-listed events, attributes, and
+    // out-of-vocabulary decisions are stripped.
+    #[test]
+    fn build_payload_forwards_allowlisted_events_and_strips_everything_else() {
+        let mut s = span("execute_tool");
+        s.events = Some(vec![
+            AgentTraceSpanEventV1 {
+                name: "turn.first_text".to_string(),
+                at: 1_700_000_000_120.0,
+                attributes: Some(HashMap::from([
+                    ("sinceSubmitMs".to_string(), json!(120)),
+                    ("secretPrompt".to_string(), json!("never-export")),
+                ])),
+            },
+            AgentTraceSpanEventV1 {
+                name: "permission.resolved".to_string(),
+                at: 1_700_000_000_250.0,
+                attributes: Some(HashMap::from([
+                    ("decision".to_string(), json!("timeout")),
+                    ("waitMs".to_string(), json!(85)),
+                ])),
+            },
+            AgentTraceSpanEventV1 {
+                name: "permission.resolved".to_string(),
+                at: 1_700_000_000_260.0,
+                attributes: Some(HashMap::from([
+                    ("decision".to_string(), json!("freeform-not-in-vocab")),
+                    ("waitMs".to_string(), json!(10)),
+                ])),
+            },
+            AgentTraceSpanEventV1 {
+                name: "external.raw_delta".to_string(),
+                at: 1_700_000_000_300.0,
+                attributes: Some(HashMap::from([("text".to_string(), json!("secret"))])),
+            },
+        ]);
+        let payload = build_payload(&[s], &credentials("https://langfuse.example".to_string()))
+            .expect("payload");
+        let events = payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["events"]
+            .as_array()
+            .expect("events array");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["name"], "turn.first_text");
+        assert_eq!(events[0]["attributes"].as_array().unwrap().len(), 1);
+        assert_eq!(events[0]["attributes"][0]["key"], "sinceSubmitMs");
+        assert_eq!(events[0]["attributes"][0]["value"]["intValue"], "120");
+        assert_eq!(events[1]["name"], "permission.resolved");
+        assert_eq!(events[1]["attributes"][0]["key"], "decision");
+        assert_eq!(events[1]["attributes"][0]["value"]["stringValue"], "timeout");
+        assert_eq!(events[1]["attributes"][1]["key"], "waitMs");
+        assert_eq!(events[1]["attributes"][1]["value"]["intValue"], "85");
+        // Out-of-vocabulary decision is dropped while valid waitMs survives.
+        assert_eq!(events[2]["name"], "permission.resolved");
+        assert_eq!(events[2]["attributes"].as_array().unwrap().len(), 1);
+        assert_eq!(events[2]["attributes"][0]["key"], "waitMs");
+    }
+
+    // Audit A03: clearing or changing credentials aborts an in-flight retry
+    // loop immediately without issuing another HTTP request.
+    #[tokio::test]
+    async fn credential_clear_cancels_in_flight_retry_before_second_attempt() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_server = hits.clone();
+        let (first_hit_tx, first_hit_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut first_tx = Some(first_hit_tx);
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut bytes = vec![0; 16 * 1024];
+                let _ = stream.read(&mut bytes).await;
+                hits_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                if let Some(tx) = first_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        });
+        let account = "cancel-retry-account";
+        save_credentials_for_account(account, &credentials(format!("http://{address}")))
+            .expect("save credentials");
+
+        let ingest = tokio::spawn(trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: None,
+                timeout_ms: None,
+            },
+        ));
+        first_hit_rx.await.expect("attempt 0 reached server");
+        credentials_clear_for_account(account).expect("clear credentials");
+
+        let result = ingest.await.expect("join").expect("cancelled ingest answers 409");
+        assert_eq!(result.status, STALE_DESTINATION_STATUS);
+        assert_eq!(result.accepted_spans, 0);
+        // Give any stray retry a moment to make sure none fires.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    // Audit A03: caller timeoutMs bounds the Host's request + retry loop.
+    #[tokio::test]
+    async fn batch_timeout_ms_bounds_host_ingest() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut bytes = vec![0; 16 * 1024];
+            let _ = stream.read(&mut bytes).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(stream);
+        });
+        let account = "timeout-budget-account";
+        save_credentials_for_account(account, &credentials(format!("http://{address}")))
+            .expect("save credentials");
+
+        let started = Instant::now();
+        let err = trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: None,
+                timeout_ms: Some(60),
+            },
+        )
+        .await
+        .expect_err("short timeout must abort hung ingest");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.abort();
+        credentials_clear_for_account(account).expect("clear credentials");
+    }
+
+    #[test]
+    fn ms_to_unix_nano_preserves_exact_nanoseconds_and_rejects_overflow() {
+        assert_eq!(
+            ms_to_unix_nano_string(1_796_700_000_123.0).as_deref(),
+            Some("1796700000123000000")
+        );
+        assert_eq!(
+            ms_to_unix_nano_string(1_796_700_000_001.0).as_deref(),
+            Some("1796700000001000000")
+        );
+        assert_eq!(ms_to_unix_nano_string(1e305), None);
+        assert_eq!(ms_to_unix_nano_string(-1.0), None);
+        assert_eq!(ms_to_unix_nano_string(f64::NAN), None);
+    }
+
+    #[test]
+    fn build_otlp_events_blocks_paths_split_pii_and_truncates_after_filtering() {
+        let mut s = span("invoke_agent");
+        let mut events: Vec<AgentTraceSpanEventV1> = (0..70)
+            .map(|i| AgentTraceSpanEventV1 {
+                name: format!("noise.event.{i}"),
+                at: 1_700_000_000_000.0 + i as f64,
+                attributes: None,
+            })
+            .collect();
+        events.push(AgentTraceSpanEventV1 {
+            name: "routing.plan".to_string(),
+            at: 1_700_000_000_500.0,
+            attributes: Some(HashMap::from([
+                ("modelId".to_string(), json!("/Users/alice/models/private.gguf")),
+                ("providerId".to_string(), json!("openai")),
+                ("candidateCount".to_string(), json!(["not", "a", "number"])),
+                ("reasonCodes".to_string(), json!(["alice.smith", "@company.com"])),
+            ])),
+        });
+        s.events = Some(events);
+        let payload = build_payload(&[s], &credentials("https://langfuse.example".to_string()))
+            .expect("payload");
+        let kept = payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["events"]
+            .as_array()
+            .expect("allow-listed event after 70 noise events must survive");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["name"], "routing.plan");
+        let attrs = kept[0]["attributes"].as_array().expect("attributes");
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0]["key"], "providerId");
+        assert_eq!(attrs[0]["value"]["stringValue"], "openai");
+    }
+
+    #[tokio::test]
+    async fn body_read_timeout_on_2xx_fails_closed_without_confirming_dedupe() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut bytes = vec![0; 16 * 1024];
+            let _ = stream.read(&mut bytes).await;
+            // Send 200 header with Content-Length: 100 and stall before sending the body.
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(stream);
+        });
+        let account = "stalled-2xx-body-account";
+        save_credentials_for_account(account, &credentials(format!("http://{address}")))
+            .expect("save credentials");
+
+        let err = trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: None,
+                timeout_ms: Some(80),
+            },
+        )
+        .await
+        .expect_err("stalled 2xx body must fail closed, not confirm delivery");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+
+        let Reservation::Ready { reserved, unique, duplicates } =
+            reserve_unique_spans(account, &[span("chat")]).expect("reserve")
+        else {
+            panic!("failed body read must not leave span in flight");
+        };
+        assert_eq!((unique.len(), duplicates), (1, 0));
         release_reserved(account, &reserved);
         server.abort();
         credentials_clear_for_account(account).expect("clear credentials");

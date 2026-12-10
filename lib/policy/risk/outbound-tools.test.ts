@@ -1,17 +1,22 @@
 import {
   isOutboundToolId,
+  isRiskExternalSendToolId,
+  normalizeScopedToolId,
   normalizeToolId,
   OUTBOUND_TOOL_IDS,
   OUTBOUND_TOOLS_OUTSIDE_RISK,
   RISK_EXTERNAL_SEND_TOOL_IDS,
+  SCOPED_OUTBOUND_TOOL_IDS,
   mayBeOutboundCall,
   mayWriteToGithub,
   SHELL_TOOL_IDS,
 } from "./outbound-tools"
 
 describe("normalizeToolId", () => {
-  it("keeps the last `__` segment, trimmed and lowercased", () => {
+  it("keeps the last `__` segment, trimmed, lowercased, and unifies `-`/`_`", () => {
     expect(normalizeToolId("mcp__cognia-tools__Send_Email ")).toBe("send_email")
+    expect(normalizeToolId("mcp__personal-outlook__send-mail")).toBe("send_mail")
+    expect(normalizeToolId("mcp__personal-google-calendar__create-event")).toBe("create_event")
     expect(normalizeToolId("im_broadcast")).toBe("im_broadcast")
     expect(normalizeToolId("  DEPLOY_SITE")).toBe("deploy_site")
   })
@@ -20,21 +25,56 @@ describe("normalizeToolId", () => {
 describe("outbound tool lists", () => {
   it("pins the risk classifier's external-send set", () => {
     expect([...RISK_EXTERNAL_SEND_TOOL_IDS].sort()).toEqual([
+      "accept_calendar_event",
+      "cancel_calendar_event",
       "connector_send",
+      "create_calendar_event",
+      "create_drive_item_share_link",
+      "create_mail_rule",
+      "create_my_calendar_permission",
+      "create_specific_calendar_event",
+      "decline_calendar_event",
+      "delete_calendar_event",
+      "delete_specific_calendar_event",
       "deploy_site",
       "filespace_enable_webdav",
       "filespace_share",
+      "forward_calendar_event",
       "forward_email",
+      "forward_mail_message",
+      "forward_shared_mailbox_mail",
+      "graph_batch",
+      "lark_calendar_book_room",
+      "lark_calendar_create_event",
+      "lark_calendar_delete_event",
+      "lark_calendar_rsvp",
+      "lark_calendar_update_event",
+      "lark_task_add_to_tasklist",
+      "lark_task_assign",
+      "lark_task_create",
+      "reply_all_mail_message",
+      "reply_all_shared_mailbox_mail",
       "reply_email",
+      "reply_mail_message",
+      "reply_shared_mailbox_mail",
       "send_calendar_invite",
+      "send_draft_message",
       "send_email",
       "send_mail",
       "send_message",
+      "send_shared_mailbox_draft",
+      "send_shared_mailbox_mail",
+      "share_drive_item",
       // The team files module's writes (ADR-0262 S6): what an agent puts in
       // a workspace, everyone in it sees.
       "team_files_move",
       "team_files_trash",
       "team_files_upload",
+      "tentatively_accept_calendar_event",
+      "update_calendar_event",
+      "update_mail_rule",
+      "update_my_calendar_permission",
+      "update_specific_calendar_event",
     ])
   })
 
@@ -79,9 +119,35 @@ describe("outbound tool lists", () => {
     }
   })
 
-  it("matches MCP wire names", () => {
+  it("matches MCP wire names including Outlook exfil/batch/share, Lark writes, and server-scoped calendar/filter tools without colliding on unrelated MCPs (F24, A1, C4.1)", () => {
     expect(isOutboundToolId("mcp__cognia-skills__im_broadcast")).toBe(true)
     expect(isOutboundToolId("mcp__cognia-team__team_post_to_chat")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__send-mail")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__reply-mail-message")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__create-calendar-event")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__graph-batch")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__share-drive-item")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__create-drive-item-share-link")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__create-mail-rule")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-outlook__create-subscription")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-google-calendar__create-event")).toBe(true)
+    expect(isOutboundToolId("mcp__google-calendar__delete-event")).toBe(true)
+    expect(isOutboundToolId("mcp__personal-gmail__create_filter")).toBe(true)
+    expect(isOutboundToolId("lark_calendar_create_event")).toBe(true)
+    expect(isOutboundToolId("lark_calendar_book_room")).toBe(true)
+    expect(isOutboundToolId("lark_task_assign")).toBe(true)
+    expect(isOutboundToolId("lark_task_create")).toBe(true)
+    expect(isRiskExternalSendToolId("mcp__personal-google-calendar__create-event")).toBe(true)
+    // Generic bare names on unrelated MCP servers must NOT false-positive.
+    expect(isOutboundToolId("mcp__stripe__create-event")).toBe(false)
+    expect(isOutboundToolId("mcp__analytics__update-event")).toBe(false)
+    expect(isOutboundToolId("mcp__jira__create_filter")).toBe(false)
+    expect(isOutboundToolId("mcp__stripe__create-subscription")).toBe(false)
+    expect(isRiskExternalSendToolId("mcp__stripe__create-event")).toBe(false)
+    expect(normalizeScopedToolId("mcp__Personal-Google-Calendar__Create-Event")).toBe(
+      "mcp__personal_google_calendar__create_event"
+    )
+    expect(SCOPED_OUTBOUND_TOOL_IDS.size).toBeGreaterThan(0)
   })
 })
 

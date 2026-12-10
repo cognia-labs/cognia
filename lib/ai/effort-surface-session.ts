@@ -11,7 +11,11 @@
 import { useSettingsStore } from "@/stores/settings"
 import { runtimeRefForSession, useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import {
+  resolveAppDefaultModel,
+  resolveEffectiveBuiltInModelSelection,
+} from "@/lib/ai/app-default-model"
+import { resolveModelMeta } from "@/lib/ai/model-options"
 import {
   cachedConversationSurface,
   subscribeAgentModelSurface,
@@ -52,12 +56,23 @@ function externalLevelsFor(
 function externalModelReasoningFor(
   session: EffortSessionColumns | null | undefined,
   ref: AgentRuntimeRef
-): boolean | undefined {
+): { reasoning: boolean | undefined; isCognia: boolean } {
   const agentId = laneAgentId(ref)
-  if (!agentId) return undefined
+  if (!agentId) return { reasoning: undefined, isCognia: false }
   const cached = cachedConversationSurface(agentId, session?.id)
   const surface = cached?.status === "ready" ? cached.surface : null
-  return activeAgentModelFor(agentId, session, surface).model?.capabilities?.reasoning
+  const active = activeAgentModelFor(agentId, session, surface)
+  if (active.cognia) {
+    const settings = useSettingsStore.getState().settings
+    const meta = resolveModelMeta(
+      active.cognia.providerId,
+      active.cognia.modelId,
+      settings?.providerSettings,
+      settings?.customProviders
+    )
+    return { reasoning: meta.supportsReasoning, isCognia: true }
+  }
+  return { reasoning: active.model?.capabilities?.reasoning, isCognia: false }
 }
 
 function reasoningSignature(sessionId: string | undefined, ref: AgentRuntimeRef): string {
@@ -90,23 +105,23 @@ export function effortSurfaceForSession(
   session: EffortSessionColumns | null | undefined
 ): EffortSurface {
   const settings = useSettingsStore.getState().settings
-  const appDefault = resolveAppDefaultModel(settings)
+  const builtIn = resolveEffectiveBuiltInModelSelection({
+    session,
+    appSettings: settings,
+  })
   // The lane belongs to THIS session, so a runtime chosen in another
   // conversation must not decide whether this one shows a thinking dial.
   const runtimeRef = runtimeRefForSession(session?.id)
+  const extReasoning = externalModelReasoningFor(session, runtimeRef)
   return resolveEffortSurface({
     external: runtimeRef.kind !== "builtin",
-    sessionModel: session?.model,
-    sessionProvider: session?.providerOverride,
-    // The app-wide pair can hold an external agent's own model plus the
-    // reserved marker. The ladder behind an unpinned session is the one the
-    // lane above would actually run, so it reads the resolved pair rather than
-    // deriving tiers from an id no provider offers.
-    defaultModel: appDefault.model,
-    defaultProvider: appDefault.provider,
+    sessionModel: builtIn.autoRequested ? "auto" : builtIn.sessionModel,
+    sessionProvider: builtIn.sessionProviderOverride,
+    defaultModel: builtIn.appDefault.model,
+    defaultProvider: builtIn.appDefault.provider,
     hiddenTiers: settings?.composerBehavior?.hiddenEffortTiers,
-    externalLevels: externalLevelsFor(session?.id, runtimeRef),
-    externalModelReasoning: externalModelReasoningFor(session, runtimeRef),
+    externalLevels: extReasoning.isCognia ? [] : externalLevelsFor(session?.id, runtimeRef),
+    externalModelReasoning: extReasoning.reasoning,
   })
 }
 

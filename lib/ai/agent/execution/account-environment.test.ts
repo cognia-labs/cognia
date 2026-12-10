@@ -553,3 +553,22 @@ describe("hasClaudeCodeKey", () => {
     expect(hasClaudeCodeKey(null)).toBe(false)
   })
 })
+
+describe("resolveAccountId external-agent marker resilience", () => {
+  it("ignores cognia:external-agent markers on providerOverride/defaultProvider so pinned accountId is preserved", () => {
+    const accountId = resolveAccountId(
+      "anthropic",
+      {
+        id: "s-marked",
+        title: "Marked",
+        createdAt: 1,
+        updatedAt: 1,
+        accountId: "acct-claude-pro",
+        providerOverride: "cognia:external-agent:codex",
+      },
+      null,
+      { defaultProvider: "cognia:external-agent:pi-local" } as never
+    )
+    expect(accountId).toBe("acct-claude-pro")
+  })
+})

@@ -445,3 +445,30 @@ it("keeps only portable personal provenance in canonical handoff turns", () => {
   expect(converted.session.turns[1].metadata).toEqual({ personalMarks, personalMarkVersion: 1 })
   expect(validateCanonicalSession(converted.session)).toEqual([])
 })
+
+it("preserves metadata.run.modelId on live Cognia messages during canonical handoff conversion", () => {
+  const source: ImportedConversation = {
+    session: {
+      id: "live-1",
+      title: "Live",
+      createdAt: 1,
+      updatedAt: 2,
+      model: "gpt-5.4",
+    },
+    messages: [
+      {
+        id: "m1",
+        sessionId: "live-1",
+        role: "assistant",
+        parts: [{ type: "text", text: "hi" }],
+        metadata: { run: { providerId: "openai", modelId: "gpt-5.4" } },
+        createdAt: 2,
+      },
+    ],
+  }
+  const converted = conversationToCanonical(source, {
+    sourceRuntime: "cognia",
+    importFidelity: "structured",
+  })
+  expect(converted.session.turns[0]?.model).toBe("gpt-5.4")
+})

@@ -177,6 +177,8 @@ export function mergeSteerWebSearchContexts(
  */
 export interface SteerDrainReferences {
   localAuthorization?: LocalPersonRun
+  /** Earliest monotonic submit timestamp from the drained entries (audit UI25). */
+  submittedAt?: number
   attachmentManifest?: AttachmentManifestEntry[]
   citations?: ContextRef[]
   promptPreamble?: PromptPreambleSummary

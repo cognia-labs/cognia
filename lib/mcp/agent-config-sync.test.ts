@@ -719,4 +719,47 @@ describe("syncToAgent — builtin MCP placeholder resolution", () => {
     expect(r).toEqual({ ok: false, skipped: false, error: "ipc unavailable" })
     expect(mWrite).not.toHaveBeenCalled()
   })
+
+  it("forwards cfg.raw as expectedRaw to writeAgentConfig for optimistic-lock concurrency", async () => {
+    const rawSnapshot = '{"mcpServers":{}}'
+    mList.mockResolvedValue([
+      makeServer({
+        id: "srv-lock",
+        name: "fs",
+        config: { command: "node", args: ["server.js"] },
+        appsEnabled: { "claude-code": true },
+      }),
+    ])
+    mRead.mockResolvedValueOnce({ ...cfg, raw: rawSnapshot })
+    mWrite.mockImplementationOnce(async (_agentId, tree) => {
+      mRead.mockResolvedValueOnce({ ...cfg, parsed: tree })
+      return { path: "/x.json" }
+    })
+
+    const result = await syncToAgent("claude-code")
+    expect(result.ok).toBe(true)
+    expect(mWrite).toHaveBeenCalledWith("claude-code", expect.any(Object), rawSnapshot)
+  })
+
+  it("passes expectAbsent: true when creating a missing agent config file for the first time", async () => {
+    mList.mockResolvedValue([
+      makeServer({
+        id: "srv-new",
+        name: "fs",
+        config: { command: "node", args: ["server.js"] },
+        appsEnabled: { "claude-code": true },
+      }),
+    ])
+    mRead.mockResolvedValueOnce({ ...cfg, exists: false, raw: "", parsed: null })
+    mWrite.mockImplementationOnce(async (_agentId, tree) => {
+      mRead.mockResolvedValueOnce({ ...cfg, exists: true, parsed: tree })
+      return { path: "/x.json" }
+    })
+
+    const result = await syncToAgent("claude-code")
+    expect(result.ok).toBe(true)
+    expect(mWrite).toHaveBeenCalledWith("claude-code", expect.any(Object), undefined, {
+      expectAbsent: true,
+    })
+  })
 })

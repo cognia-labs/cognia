@@ -37,7 +37,22 @@ import { moduleToolNamesWhere } from "@/lib/modules/tool-declarations"
  */
 export function normalizeToolId(id: string): string {
   const tail = id.split("__").pop() ?? id
-  return tail.trim().toLowerCase()
+  return tail.trim().toLowerCase().replace(/[-_]+/g, "_")
+}
+
+/**
+ * Full MCP/tool name normalized segment-by-segment (`-`/`_` unified to `_`)
+ * while preserving `__` server boundaries, so server-scoped outbound rules
+ * match `mcp__personal-google-calendar__create-event` without colliding with
+ * unrelated servers such as `mcp__stripe__create-event`.
+ */
+export function normalizeScopedToolId(id: string): string {
+  return id
+    .trim()
+    .toLowerCase()
+    .split("__")
+    .map((segment) => segment.trim().replace(/[-_]+/g, "_"))
+    .join("__")
 }
 
 /** What the risk classifier counts as `external-send` (ADR-0070). */
@@ -49,6 +64,45 @@ export const RISK_EXTERNAL_SEND_TOOL_IDS: ReadonlySet<string> = new Set([
   "reply_email",
   "forward_email",
   "send_calendar_invite",
+  // Microsoft 365 / Outlook MCP (`@softeria/ms-365-mcp-server`) unambiguous
+  // outbound mail, forwarding-rule, calendar, Drive sharing, and Graph batch
+  // writes (normalized from hyphenated wire names, F24).
+  "reply_mail_message",
+  "reply_all_mail_message",
+  "forward_mail_message",
+  "send_draft_message",
+  "create_mail_rule",
+  "update_mail_rule",
+  "send_shared_mailbox_mail",
+  "reply_shared_mailbox_mail",
+  "reply_all_shared_mailbox_mail",
+  "forward_shared_mailbox_mail",
+  "send_shared_mailbox_draft",
+  "create_calendar_event",
+  "create_specific_calendar_event",
+  "update_calendar_event",
+  "update_specific_calendar_event",
+  "forward_calendar_event",
+  "cancel_calendar_event",
+  "delete_calendar_event",
+  "delete_specific_calendar_event",
+  "accept_calendar_event",
+  "decline_calendar_event",
+  "tentatively_accept_calendar_event",
+  "create_my_calendar_permission",
+  "update_my_calendar_permission",
+  "graph_batch",
+  "share_drive_item",
+  "create_drive_item_share_link",
+  // Built-in Lark Calendar & Task outbound/delegation writes (F24).
+  "lark_calendar_create_event",
+  "lark_calendar_update_event",
+  "lark_calendar_rsvp",
+  "lark_calendar_delete_event",
+  "lark_calendar_book_room",
+  "lark_task_assign",
+  "lark_task_create",
+  "lark_task_add_to_tasklist",
   // Module-contributed tools declared outbound (ADR-0250 §14 amendment), such
   // as an agent publishing a conversation's files as a public link or handing
   // out network-drive access (`filespace_share`, `filespace_enable_webdav`,
@@ -56,7 +110,7 @@ export const RISK_EXTERNAL_SEND_TOOL_IDS: ReadonlySet<string> = new Set([
   // be unsent: `takeDown` removes the Site, it does not restore the previous
   // version. `build_site` produces an immutable local version and is not.
   ...moduleToolNamesWhere((declaration) => declaration.effect === "outbound").map((name) =>
-    name.toLowerCase()
+    normalizeToolId(name)
   ),
 ])
 
@@ -88,9 +142,54 @@ export const OUTBOUND_TOOL_IDS: ReadonlySet<string> = new Set([
   ...OUTBOUND_TOOLS_OUTSIDE_RISK,
 ])
 
+/**
+ * Server-scoped outbound tools whose bare names (`create_event`, `create_filter`,
+ * `create_subscription`, …) are too generic to claim globally across unrelated
+ * MCP servers (Stripe, analytics, Jira, etc.) without causing false positives.
+ *
+ * Each entry is normalized as `<server>__<tool>` and matches when
+ * {@link normalizeScopedToolId} equals the entry or ends with `__<entry>`.
+ */
+export const SCOPED_OUTBOUND_TOOL_IDS: ReadonlySet<string> = new Set([
+  // Google Calendar MCP (`@cocal/google-calendar-mcp`)
+  "personal_google_calendar__create_event",
+  "personal_google_calendar__create_events",
+  "personal_google_calendar__update_event",
+  "personal_google_calendar__delete_event",
+  "personal_google_calendar__respond_to_event",
+  "google_calendar__create_event",
+  "google_calendar__create_events",
+  "google_calendar__update_event",
+  "google_calendar__delete_event",
+  "google_calendar__respond_to_event",
+  // Gmail MCP (`@gongrzhe/server-gmail-autoauth-mcp`) mail-forwarding filter rule
+  "personal_gmail__create_filter",
+  "gmail__create_filter",
+  // Outlook / MS 365 MCP (`@softeria/ms-365-mcp-server`) external webhook subscription
+  "personal_outlook__create_subscription",
+  "outlook__create_subscription",
+  "ms_365__create_subscription",
+  "ms365__create_subscription",
+])
+
+/** True when `id` matches a server-scoped outbound tool entry. */
+export function matchesScopedOutboundToolId(id: string): boolean {
+  const full = normalizeScopedToolId(id)
+  if (!full.includes("__")) return false
+  for (const entry of SCOPED_OUTBOUND_TOOL_IDS) {
+    if (full === entry || full.endsWith(`__${entry}`)) return true
+  }
+  return false
+}
+
+/** True when the risk classifier counts this tool id as `external-send`. */
+export function isRiskExternalSendToolId(id: string): boolean {
+  return RISK_EXTERNAL_SEND_TOOL_IDS.has(normalizeToolId(id)) || matchesScopedOutboundToolId(id)
+}
+
 /** True when the outbound policy engine reviews calls to this tool. */
 export function isOutboundToolId(id: string): boolean {
-  return OUTBOUND_TOOL_IDS.has(normalizeToolId(id))
+  return OUTBOUND_TOOL_IDS.has(normalizeToolId(id)) || matchesScopedOutboundToolId(id)
 }
 
 /**

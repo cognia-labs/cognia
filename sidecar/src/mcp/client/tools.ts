@@ -787,16 +787,23 @@ export async function buildAiSdkMcpTools({
 
       // Subscribe to `notifications/tools/list_changed` so live server updates
       // refresh deferred tool definitions without crashing or busting caches.
+      // Track a monotonic sequence per server and re-check `closed` after every
+      // await so neither an out-of-order refresh nor an in-flight discovery from
+      // a closed connection can overwrite newer tool definitions (HU-07, HU-21).
+      let refreshSeq = 0
       client.setToolsListChangedHandler?.(async () => {
         if (closed) return
+        const seq = ++refreshSeq
         try {
           const refreshed = await discoverServerTools(client!)
+          if (closed || seq !== refreshSeq) return
           const nextCollected = collectServerTools(
             server,
             refreshed.tools,
             refreshed.outputSchemas,
             refreshed.annotations
           )
+          if (closed || seq !== refreshSeq) return
           diag(
             server,
             "info",
@@ -805,6 +812,7 @@ export async function buildAiSdkMcpTools({
           metric({ server, event: "tools_changed" })
           onServerToolsChanged?.(server, nextCollected)
         } catch (err) {
+          if (closed) return
           diag(
             server,
             "warn",
@@ -814,7 +822,7 @@ export async function buildAiSdkMcpTools({
       })
 
       diag(server, "info", `connected · ${Object.keys(collected).length} tool(s) exposed`)
-      return { client, tools: collected, capture, egress }
+      return { client, tools: collected, capture, egress, hasRefreshed: () => refreshSeq > 0 }
     })
   }
 
@@ -849,7 +857,7 @@ export async function buildAiSdkMcpTools({
         if (connected.client) clients.push(connected.client)
         if (connected.capture) captures.push(connected.capture)
         if (connected.egress) egressGuards.push(connected.egress)
-        onServerToolsChanged?.(server, connected.tools)
+        if (!connected.hasRefreshed?.()) onServerToolsChanged?.(server, connected.tools)
         return connected.tools
       })()
       return livePromise

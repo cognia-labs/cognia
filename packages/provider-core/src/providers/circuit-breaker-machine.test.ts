@@ -71,6 +71,37 @@ describe("open → half-open → closed", () => {
     expect(s.state).toBe("open")
     expect(s.openedAt).toBe(1650)
   })
+
+  it("ignores late successes arriving while the breaker is still in open cooldown", () => {
+    const s = opened()
+    const next = recordSuccess(s, config, 1200) // 200ms < 500ms cooldown
+    expect(next).toBe(s)
+    expect(currentStateValue(next, config, 1200)).toBe("open")
+  })
+
+  it("stays open when a late failure arrives during open cooldown after the failure window expired", () => {
+    const s: CircuitBreakerState = {
+      ...opened(),
+      openedAt: 1000,
+      lastFailureAt: 1000,
+      dynamicCooldownMs: 3000, // longer than windowDurationMs (1000ms)
+    }
+    const next = recordFailure(s, config, 2500) // 1500ms > 1000ms window, still 1500ms left in cooldown
+    expect(next.state).toBe("open")
+    expect(next.openedAt).toBe(1000)
+    expect(next.lastFailureAt).toBe(2500)
+    expect(currentStateValue(next, config, 2500)).toBe("open")
+  })
+
+  it("extends open cooldown when a late failure carries a longer Retry-After", () => {
+    const s = opened() // openedAt=1000, cooldownMs=500 -> 300ms remaining at t=1200
+    const next = recordFailure(s, config, 1200, { retryAfterMs: 2000 })
+    expect(next.state).toBe("open")
+    expect(next.openedAt).toBe(1200)
+    expect(next.dynamicCooldownMs).toBe(2000)
+    expect(currentStateValue(next, config, 1800)).toBe("open")
+    expect(currentStateValue(next, config, 3200)).toBe("half-open")
+  })
 })
 
 describe("recordSuccess in closed state", () => {
@@ -137,6 +168,17 @@ describe("Retry-After dynamic cooldown", () => {
     s = recordSuccess(s, config, 300 + 2100) // probe #2 → close
     expect(s.state).toBe("closed")
     expect(s.dynamicCooldownMs).toBeUndefined()
+  })
+
+  it("reverts to configured cooldown when a half-open probe fails without a Retry-After hint", () => {
+    let s = tripAt(2000)
+    // Dynamic cooldown elapsed → half-open; probe fails with plain error (no retryAfterMs).
+    s = recordFailure(s, config, 300 + 2000)
+    expect(s.state).toBe("open")
+    expect(s.dynamicCooldownMs).toBeUndefined()
+    // Configured cooldown (500ms) applies, not the stale 2000ms Retry-After.
+    expect(currentStateValue(s, config, 2300 + 499)).toBe("open")
+    expect(currentStateValue(s, config, 2300 + 500)).toBe("half-open")
   })
 })
 

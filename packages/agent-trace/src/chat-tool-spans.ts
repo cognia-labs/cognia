@@ -15,7 +15,14 @@
  * hook's full mock surface.
  */
 
-import { endSpan, isAgentTraceSpanActive, reapStaleSpans, recordEvent, startSpan } from "./emitter"
+import {
+  annotateSpan,
+  endSpan,
+  isAgentTraceSpanActive,
+  reapStaleSpans,
+  recordEvent,
+  startSpan,
+} from "./emitter"
 
 export const TOOL_SPAN_SYSTEM_EVENTS = {
   TOOL_CALL_STARTED: "system:tool:started",
@@ -76,6 +83,8 @@ function codeRunCallOf(event: SdkMessageLike): CodeRunCallLike | null {
 interface PendingToolSpan {
   spanId: string
   traceId: string
+  /** True while the tool block is still streaming or only had a placeholder `{}` input. */
+  awaitingFinalArgs?: boolean
 }
 
 /**
@@ -95,6 +104,15 @@ const MAX_REMEMBERED_TOOL_SPANS = 500
  * concurrent sessions don't collide. Cleared on session end via
  * `clearToolSpans`. */
 const pendingToolSpans = new Map<string, Map<string, PendingToolSpan>>()
+
+/**
+ * Ephemeral in-memory equivalence groups per session: maps canonical
+ * `(toolName, input)` to a monotonic 1-based integer group id so identical
+ * tool calls within one trace compare equal without storing raw input or any
+ * cryptographic hash that could be dictionary-attacked (audit A13). Cleared
+ * when the turn ends.
+ */
+const toolArgGroupsBySession = new Map<string, Map<string, number>>()
 
 /** How a tool call's permission ask ended, as its span records it. */
 export type ToolPermissionDecision =
@@ -206,6 +224,8 @@ export function handleSdkEventForToolSpans(args: {
         parentSpanId,
         toolUseId: block.id,
         toolName: block.name,
+        input: block.input,
+        streaming: block.state === "input-streaming",
       })
       if (spanId) mutated += 1
     }
@@ -265,6 +285,7 @@ export function clearToolSpansForSession(
   const asks = permissionAsksBySession.get(sessionId)
   pendingToolSpans.delete(sessionId)
   toolSpanIdsBySession.delete(sessionId)
+  toolArgGroupsBySession.delete(sessionId)
   // Nothing outlives the turn: a `permission_interrupted` that arrives after
   // this finds no ask and leaves no state behind.
   permissionAsksBySession.delete(sessionId)
@@ -535,6 +556,7 @@ export function reapStaleToolSpans(): number {
 export function __resetToolSpansForTesting(): void {
   pendingToolSpans.clear()
   toolSpanIdsBySession.clear()
+  toolArgGroupsBySession.clear()
   permissionAsksBySession.clear()
   toolSpanEventPublisher = null
 }
@@ -554,6 +576,8 @@ interface ToolUseBlock {
   id: string
   name: string
   input?: unknown
+  /** AI SDK / standalone streaming snapshot state (`"input-streaming"` carries placeholder `{}`). */
+  state?: string
 }
 
 interface ToolResultBlock {
@@ -591,11 +615,33 @@ function openToolSpan(args: {
   parentSpanId: string
   toolUseId: string
   toolName: string
+  input?: unknown
+  streaming?: boolean
 }): string | null {
   const sessionMap = pendingToolSpans.get(args.sessionId) ?? new Map<string, PendingToolSpan>()
-  if (sessionMap.has(args.toolUseId)) return null
+  const existing = sessionMap.get(args.toolUseId)
+  if (existing) {
+    // AI-SDK and standalone emit `tool-input-start` with `{ input: {}, state: "input-streaming" }`
+    // before the real arguments arrive on `tool-call` / `tool-input-available`.
+    // Backfill the active span's metadata once the final input lands without opening a second span.
+    if (!args.streaming && args.input !== undefined) {
+      const identity = toolArgsIdentity(args.sessionId, args.toolName, args.input)
+      if (identity && (existing.awaitingFinalArgs || identity.argsGroup !== undefined)) {
+        annotateSpan(existing.spanId, {
+          metadata: identity.argsEmpty
+            ? { argsEmpty: true, argsGroup: undefined }
+            : { argsEmpty: undefined, argsGroup: identity.argsGroup },
+        })
+        existing.awaitingFinalArgs = false
+      }
+    }
+    return null
+  }
   if (toolSpanIdsBySession.get(args.sessionId)?.has(args.toolUseId)) return null
 
+  const argIdentity = args.streaming
+    ? null
+    : toolArgsIdentity(args.sessionId, args.toolName, args.input)
   const handle = startSpan({
     operationName: "execute_tool",
     providerName: providerFromToolName(args.toolName),
@@ -604,9 +650,18 @@ function openToolSpan(args: {
     traceId: args.traceId,
     parentSpanId: args.parentSpanId,
     toolName: args.toolName,
-    metadata: { toolUseId: args.toolUseId },
+    metadata: {
+      toolUseId: args.toolUseId,
+      ...(argIdentity?.argsEmpty ? { argsEmpty: true } : {}),
+      ...(argIdentity?.argsGroup !== undefined ? { argsGroup: argIdentity.argsGroup } : {}),
+    },
   })
-  sessionMap.set(args.toolUseId, { spanId: handle.spanId, traceId: handle.traceId })
+  sessionMap.set(args.toolUseId, {
+    spanId: handle.spanId,
+    traceId: handle.traceId,
+    awaitingFinalArgs:
+      args.streaming === true || argIdentity === null || argIdentity.argsEmpty === true,
+  })
   pendingToolSpans.set(args.sessionId, sessionMap)
   rememberToolSpanId(args.sessionId, args.toolUseId, handle.spanId)
   flushPermissionAsks(args.sessionId, args.toolUseId)
@@ -686,4 +741,56 @@ function flattenToolResultPreview(content: unknown): string | undefined {
     return joined.length > 0 ? joined : undefined
   }
   return undefined
+}
+
+const MAX_CANONICAL_DEPTH = 16
+
+function stableCanonicalJson(value: unknown, depth = 0): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (depth >= MAX_CANONICAL_DEPTH) return '"[depth]"'
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableCanonicalJson(item, depth + 1)).join(",")}]`
+  }
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return `{${keys
+    .filter((key) => obj[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableCanonicalJson(obj[key], depth + 1)}`)
+    .join(",")}}`
+}
+
+/**
+ * Ephemeral, preimage-free per-session argument equivalence metadata (audit A13).
+ *
+ * Assigns a monotonic local integer `argsGroup` to each distinct canonical
+ * `(toolName, input)` within a session turn, or `argsEmpty: true` for a
+ * genuinely empty `{}` input. Carries zero raw input and zero cryptographic
+ * hash (immune to offline dictionary attacks on exported traces), and is
+ * stripped from manual exports, CLI exports, plugin Logs API and remote OTLP.
+ */
+function toolArgsIdentity(
+  sessionId: string,
+  toolName: string,
+  input: unknown
+): { argsEmpty?: true; argsGroup?: number } | null {
+  if (input === undefined) return null
+  if (input !== null && typeof input === "object" && !Array.isArray(input)) {
+    const keys = Object.keys(input as Record<string, unknown>).filter(
+      (k) => (input as Record<string, unknown>)[k] !== undefined
+    )
+    if (keys.length === 0) return { argsEmpty: true }
+  }
+  let groups = toolArgGroupsBySession.get(sessionId)
+  if (!groups) {
+    groups = new Map<string, number>()
+    toolArgGroupsBySession.set(sessionId, groups)
+  }
+  const canonical = `${toolName}\u0000${stableCanonicalJson(input)}`
+  let groupId = groups.get(canonical)
+  if (groupId === undefined) {
+    if (groups.size >= MAX_REMEMBERED_TOOL_SPANS) return null
+    groupId = groups.size + 1
+    groups.set(canonical, groupId)
+  }
+  return { argsGroup: groupId }
 }

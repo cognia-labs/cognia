@@ -36,8 +36,18 @@ export interface AgentWriteResult {
   backupPath?: string
 }
 
-export async function writeAgentConfig(agent: AgentId, value: unknown): Promise<AgentWriteResult> {
-  return transport.call<AgentWriteResult>("write_agent_config", { agent, value })
+export async function writeAgentConfig(
+  agent: AgentId,
+  value: unknown,
+  expectedRaw?: string,
+  options?: { expectAbsent?: boolean }
+): Promise<AgentWriteResult> {
+  return transport.call<AgentWriteResult>("write_agent_config", {
+    agent,
+    value,
+    ...(expectedRaw !== undefined ? { expectedRaw } : {}),
+    ...(options?.expectAbsent ? { expectAbsent: true } : {}),
+  })
 }
 
 /**

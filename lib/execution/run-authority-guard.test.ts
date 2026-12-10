@@ -246,7 +246,6 @@ const requiredMatrixFamilies = [
   "remote Squad worker policy",
   "external teammate",
   "workflow agent node",
-  "ensemble",
   "subworkflow",
   "typed workflow tool",
   "Codex external",

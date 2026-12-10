@@ -19,7 +19,29 @@ export const ASK_USER_PLUGIN_ID = "cognia-ask-user"
 export interface AskUserOption {
   value: string
   label: string
+  /** Optional short tradeoff/impact subtitle shown beneath the option label. */
+  description?: string
+  /** Highlights this option as the recommended default choice. */
+  recommended?: boolean
+  /**
+   * Optional rich option preview: Markdown/code/ASCII mockup, fenced Mermaid
+   * diagram, or image URL / uploaded Feishu image_key.
+   */
+  preview?: string
+  previewFormat?: "markdown" | "mermaid" | "image" | "html"
 }
+
+/** First-class visual or rendered artifact attached to a complex AUQ card. */
+export type AskUserVisual =
+  | { kind: "image"; title?: string; src: string; alt?: string }
+  | { kind: "mermaid"; title?: string; code: string; imageSrc?: string }
+  | { kind: "chart"; title?: string; chartSpec: Record<string, unknown>; heightPx?: number }
+  | {
+      kind: "table"
+      title?: string
+      columns: Array<{ name: string; label: string }>
+      rows: Array<Record<string, string>>
+    }
 
 /** Parsed `ask_user` tool input (model-supplied). */
 export interface AskUserRequest {
@@ -27,6 +49,14 @@ export interface AskUserRequest {
   options: AskUserOption[]
   multiSelect: boolean
   allowText: boolean
+  /** Short category badge (e.g. "架构选型", "视觉方案"). */
+  header?: string
+  /** Optional rich Markdown context displayed above visuals/options. */
+  context?: string
+  /** Optional question-level visual (VChart chart, comparison table, image, or Mermaid diagram). */
+  visual?: AskUserVisual
+  /** Optional multi-question wizard step indicator (e.g. step 2 of 3). */
+  step?: { current: number; total: number }
 }
 
 /** The user's answer, handed back to the model as the tool result. */
@@ -54,10 +84,22 @@ export const ASK_USER_SCHEMA = {
         properties: {
           value: { type: "string", description: "Machine value returned on selection." },
           label: { type: "string", description: "Human-readable choice label." },
+          description: { type: "string", description: "Optional tradeoff or impact summary." },
+          recommended: { type: "boolean", description: "Mark as recommended default choice." },
+          preview: {
+            type: "string",
+            description: "Optional Markdown/code/ASCII mockup, Mermaid code, or image URL preview.",
+          },
+          previewFormat: {
+            type: "string",
+            enum: ["markdown", "mermaid", "image", "html"],
+          },
         },
         required: ["value", "label"],
       },
     },
+    header: { type: "string", description: "Short category tag shown on the question card." },
+    context: { type: "string", description: "Optional Markdown context shown above the choices." },
     multiSelect: {
       type: "boolean",
       description: "Allow selecting more than one option (checkboxes instead of radios).",
@@ -96,18 +138,130 @@ export function parseAskUserArgs(args: Record<string, unknown>): AskUserRequest 
   const options: AskUserOption[] = []
   for (const o of rawOptions) {
     if (!o || typeof o !== "object") continue
-    const value = (o as { value?: unknown }).value
-    const label = (o as { label?: unknown }).label
+    const rec = o as Record<string, unknown>
+    const value = rec.value
+    const label = rec.label
     if (typeof value !== "string") continue
-    options.push({ value, label: typeof label === "string" && label ? label : value })
+    const description =
+      typeof rec.description === "string" && rec.description.trim()
+        ? rec.description.trim()
+        : undefined
+    const recommended = rec.recommended === true ? true : undefined
+    const preview =
+      typeof rec.preview === "string" && rec.preview.trim() ? rec.preview.trim() : undefined
+    const previewFormat =
+      rec.previewFormat === "markdown" ||
+      rec.previewFormat === "mermaid" ||
+      rec.previewFormat === "image" ||
+      rec.previewFormat === "html"
+        ? rec.previewFormat
+        : undefined
+    options.push({
+      value,
+      label: typeof label === "string" && label ? label : value,
+      ...(description ? { description } : {}),
+      ...(recommended ? { recommended } : {}),
+      ...(preview ? { preview } : {}),
+      ...(previewFormat ? { previewFormat } : {}),
+    })
+  }
+  const header =
+    typeof args.header === "string" && args.header.trim()
+      ? args.header.trim().slice(0, 24)
+      : undefined
+  const context =
+    typeof args.context === "string" && args.context.trim() ? args.context.trim() : undefined
+  const rawStep = args.step as { current?: unknown; total?: unknown } | undefined
+  const step =
+    rawStep &&
+    typeof rawStep === "object" &&
+    typeof rawStep.current === "number" &&
+    typeof rawStep.total === "number" &&
+    Number.isInteger(rawStep.current) &&
+    Number.isInteger(rawStep.total) &&
+    rawStep.current >= 1 &&
+    rawStep.total >= rawStep.current
+      ? { current: rawStep.current, total: rawStep.total }
+      : undefined
+  const rawVisual = args.visual as Record<string, unknown> | undefined
+  let visual: AskUserVisual | undefined
+  if (rawVisual && typeof rawVisual === "object") {
+    const title =
+      typeof rawVisual.title === "string" && rawVisual.title.trim()
+        ? rawVisual.title.trim()
+        : undefined
+    if (rawVisual.kind === "image" && typeof rawVisual.src === "string" && rawVisual.src.trim()) {
+      visual = {
+        kind: "image",
+        ...(title ? { title } : {}),
+        src: rawVisual.src.trim(),
+        ...(typeof rawVisual.alt === "string" && rawVisual.alt.trim()
+          ? { alt: rawVisual.alt.trim() }
+          : {}),
+      }
+    } else if (
+      rawVisual.kind === "mermaid" &&
+      typeof rawVisual.code === "string" &&
+      rawVisual.code.trim()
+    ) {
+      visual = {
+        kind: "mermaid",
+        ...(title ? { title } : {}),
+        code: rawVisual.code.trim(),
+        ...(typeof rawVisual.imageSrc === "string" && rawVisual.imageSrc.trim()
+          ? { imageSrc: rawVisual.imageSrc.trim() }
+          : {}),
+      }
+    } else if (
+      rawVisual.kind === "chart" &&
+      rawVisual.chartSpec &&
+      typeof rawVisual.chartSpec === "object" &&
+      !Array.isArray(rawVisual.chartSpec)
+    ) {
+      visual = {
+        kind: "chart",
+        ...(title ? { title } : {}),
+        chartSpec: rawVisual.chartSpec as Record<string, unknown>,
+        ...(typeof rawVisual.heightPx === "number" && Number.isFinite(rawVisual.heightPx)
+          ? { heightPx: rawVisual.heightPx }
+          : {}),
+      }
+    } else if (
+      rawVisual.kind === "table" &&
+      Array.isArray(rawVisual.columns) &&
+      Array.isArray(rawVisual.rows)
+    ) {
+      const columns = rawVisual.columns
+        .filter(
+          (c): c is { name: string; label: string } =>
+            Boolean(c) &&
+            typeof c === "object" &&
+            typeof (c as { name?: unknown }).name === "string" &&
+            typeof (c as { label?: unknown }).label === "string"
+        )
+        .slice(0, 6)
+      const rows = rawVisual.rows
+        .filter(
+          (r): r is Record<string, string> =>
+            Boolean(r) && typeof r === "object" && !Array.isArray(r)
+        )
+        .slice(0, 20)
+      if (columns.length > 0 && rows.length > 0) {
+        visual = { kind: "table", ...(title ? { title } : {}), columns, rows }
+      }
+    }
   }
   return {
     question: question || "(no question provided)",
     options,
     multiSelect: args.multiSelect === true,
-    // Default to free text when no options are offered — otherwise the user
-    // would have nothing to answer with.
-    allowText: args.allowText === true || options.length === 0,
+    // Always offer custom free-text input by default (unless explicitly opted
+    // out with allowText: false when options exist) so users are never trapped.
+    allowText: args.allowText !== false || options.length === 0,
+    ...(header ? { header } : {}),
+    ...(context ? { context } : {}),
+    ...(visual ? { visual } : {}),
+    ...(step ? { step } : {}),
   }
 }
 

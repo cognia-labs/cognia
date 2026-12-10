@@ -169,7 +169,7 @@ const IPV6_RE = /\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b/g
 //   • Telegram bot tokens `<bot id>:<35-char secret>`; the fixed secret length
 //     keeps `12:34` times and `ts:<sha1>` pairs out.
 const API_KEY_PREFIX_RE =
-  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|(?<![.:/])1\/\/[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|EAA[A-Za-z0-9]{20,}|\d{6,10}:(?:AA[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{34,35}))\b/g
+  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{12,}|ya29\.[A-Za-z0-9._-]{16,}|(?<![.:/])1\/\/[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|EAA[A-Za-z0-9]{20,}|\d{6,10}:(?:AA[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{34,35}))\b/g
 // `Bearer <token>` with whitespace (the HTTP `Authorization` header form).
 // `m[1]` is the token. `isTokenLike` then drops prose ("bearer
 // authentication") — see there. The colon/equals form (`bearer: …`) stays with
@@ -202,7 +202,7 @@ const CREDENTIAL_PATH_RE =
 // alone would miss (the `_` is a word char, so there's no boundary before
 // `secret` in `aws_secret_access_key`).
 const API_KEY_HINT_RE =
-  /\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b\s*[:=]\s*["']?([^\s"']{20,})["']?/gi
+  /\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|user[_-]?access[_-]?token|tenant[_-]?access[_-]?token|private[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b["']?\s*[:=]\s*["']?([^\s"',;}\])]{20,})["']?/gi
 // Passport: ICAO machine-readable (1 letter + 8 digits) and the CN-specific
 // prefixes E/G/EH/EJ etc. Hint-driven (case-insensitive look-back).
 const PASSPORT_RE = /\b(?:[A-Z]{1,2}\d{7,8}|[Ee]\d{8}|[Gg]\d{8}|[Ee][Hh]\d{7}|[Ee][Jj]\d{7})\b/g
@@ -221,7 +221,10 @@ const DRIVER_LICENSE_HINT_RE =
 const ESCAPE_SEQUENCE_RE =
   /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 const STRIPPED_CONTROL_RE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200B\u200C\u200E\u200F\u2060\uFEFF\u00AD]/g
+// Strip ZWJ (\u200D) unless joining Extended_Pictographic emoji sequences (e.g. 👩‍💻, 🏳️‍🌈).
+const NON_EMOJI_ZWJ_RE =
+  /(?<![\p{Extended_Pictographic}\uFE0F\u{1F3FB}-\u{1F3FF}])\u200D|\u200D(?![\p{Extended_Pictographic}])/gu
 
 /**
  * Pre-normalization step for text headed to a model: drops terminal escape
@@ -236,7 +239,10 @@ const STRIPPED_CONTROL_RE =
  * needed; `hasNoLeakingPii` applies it internally to its second scan.
  */
 export function normalizeForRedaction(text: string): string {
-  return text.replace(ESCAPE_SEQUENCE_RE, "").replace(STRIPPED_CONTROL_RE, "")
+  return text
+    .replace(ESCAPE_SEQUENCE_RE, "")
+    .replace(STRIPPED_CONTROL_RE, "")
+    .replace(NON_EMOJI_ZWJ_RE, "")
 }
 
 // Accept only a whole known placeholder, optionally followed by prose punctuation.
@@ -266,6 +272,12 @@ function isRedactableEnvValue(value: string): boolean {
   return !ENV_REFERENCE_RE.test(value)
 }
 
+function isRedactableHintedSecret(value: string): boolean {
+  if (value.length < 20) return false
+  if (ENV_PLACEHOLDER_RE.test(value)) return false
+  return !ENV_REFERENCE_RE.test(value)
+}
+
 // Non-global clones of the detectors used by the no-leak gate. Derived from
 // the canonical `/g` patterns above so the two never drift, but with the `g`
 // flag stripped: `.test()` on these is stateless (no shared `lastIndex`).
@@ -274,7 +286,6 @@ function stateless(re: RegExp): RegExp {
 }
 const CN_ID_DETECT = stateless(CN_ID_RE)
 const API_KEY_DETECT = stateless(API_KEY_PREFIX_RE)
-const API_KEY_HINT_DETECT = stateless(API_KEY_HINT_RE)
 const IPV6_DETECT = stateless(IPV6_RE)
 const PASSPORT_DETECT = stateless(PASSPORT_RE)
 
@@ -527,9 +538,16 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
         tokenize(state, "API_KEY", unredactText(value, state.map))
       : full
   )
-  out = out.replace(API_KEY_HINT_RE, (full, secret: string) =>
-    full.replace(secret, tokenize(state, "API_KEY", secret))
-  )
+  out = out.replace(API_KEY_HINT_RE, (full, secret: string) => {
+    if (!isRedactableHintedSecret(secret)) return full
+    const valueOffset = full.lastIndexOf(secret)
+    if (valueOffset < 0) return full
+    return (
+      full.slice(0, valueOffset) +
+      tokenize(state, "API_KEY", unredactText(secret, state.map)) +
+      full.slice(valueOffset + secret.length)
+    )
+  })
   // Credential paths before the digit passes so `id_rsa_2024…` segments are
   // claimed whole instead of being probed as phones / cards.
   out = out.replace(CREDENTIAL_PATH_RE, (m) => tokenize(state, "CREDENTIAL_PATH", m))
@@ -799,6 +817,7 @@ export function gateValueForModel<T>(
       }
       const output: Record<string, unknown> = {}
       for (const [key, inner] of Object.entries(node as Record<string, unknown>)) {
+        if (!hasNoLeakingPii(key)) return { ok: false }
         const gated = walk(inner)
         if (!gated.ok) return gated
         output[key] = gated.value
@@ -825,7 +844,9 @@ function scanIsClean(text: string): boolean {
     if (isValidUsSsn(match[0])) return false
   }
   if (API_KEY_DETECT.test(text)) return false
-  if (API_KEY_HINT_DETECT.test(text)) return false
+  for (const match of text.matchAll(API_KEY_HINT_RE)) {
+    if (isRedactableHintedSecret(match[1] ?? "")) return false
+  }
   for (const match of text.matchAll(BEARER_RE)) {
     if (isTokenLike(match[1] ?? "")) return false
   }
@@ -956,8 +977,8 @@ export function hasNoLeakingPiiDeep(
         }
         return true
       }
-      return Object.values(value as Record<string, unknown>).every((v) =>
-        hasNoLeakingPiiDeep(v, seen)
+      return Object.entries(value as Record<string, unknown>).every(
+        ([k, v]) => hasNoLeakingPii(k) && hasNoLeakingPiiDeep(v, seen)
       )
     } finally {
       // Shared JSON-schema objects are aliases, not cycles; scan each occurrence.

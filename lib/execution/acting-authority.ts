@@ -18,10 +18,61 @@ import {
   samePerson,
   type CredentialLaneV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 import { isTerminalRunStatus } from "@/types/execution/run"
+
+let executionRunsModule: typeof import("@/lib/db/execution-runs") | undefined
+let runAuthorityModule: typeof import("./run-authority") | undefined
+let personalEgressModule: typeof import("./personal-egress") | undefined
+
+function holdTransactionImport<T>(loader: () => Promise<T>): Promise<T> {
+  if (!Dexie.currentTransaction) return loader()
+  const work = Dexie.ignoreTransaction(loader)
+  try {
+    return Dexie.waitFor(work)
+  } catch {
+    return work
+  }
+}
+
+async function loadExecutionRunsModule(): Promise<typeof import("@/lib/db/execution-runs")> {
+  if (executionRunsModule) return executionRunsModule
+  executionRunsModule = await holdTransactionImport(() => import("@/lib/db/execution-runs"))
+  return executionRunsModule
+}
+
+async function loadRunAuthorityModule(): Promise<typeof import("./run-authority")> {
+  if (runAuthorityModule) return runAuthorityModule
+  runAuthorityModule = await holdTransactionImport(() => import("./run-authority"))
+  return runAuthorityModule
+}
+
+async function loadPersonalEgressModule(): Promise<typeof import("./personal-egress")> {
+  if (personalEgressModule) return personalEgressModule
+  personalEgressModule = await holdTransactionImport(() => import("./personal-egress"))
+  return personalEgressModule
+}
+
+/**
+ * Pre-warm the dynamic modules used by job/run admission before entering an
+ * IndexedDB transaction so cold chunk loads never suspend and auto-commit it.
+ */
+export async function preloadJobExecutionRunModules(): Promise<void> {
+  const [, , , personalSink, personalDisclosure] = await Promise.all([
+    loadExecutionRunsModule(),
+    loadRunAuthorityModule(),
+    loadPersonalEgressModule(),
+    import("./personal-sink"),
+    import("./personal-disclosure"),
+  ])
+  await Promise.all([
+    personalSink.preloadPersonalSinkModules?.(),
+    personalDisclosure.preloadPersonalDisclosureModules?.(),
+  ])
+}
 
 /** Missing automated provenance must never masquerade as a local person. */
 export function runTriggerFromOrigin(origin: { source: string } | undefined): RunTriggerV1 {
@@ -138,8 +189,8 @@ export async function startToolExecutionRun(
 ): Promise<ExecutionRun> {
   const db = getDb()
   const { appendRunEventInsideTransaction, semanticRunEvent, appendRunObservation } =
-    await import("@/lib/db/execution-runs")
-  const { resolveRunAuthority } = await import("./run-authority")
+    executionRunsModule ?? (await loadExecutionRunsModule())
+  const { resolveRunAuthority } = runAuthorityModule ?? (await loadRunAuthorityModule())
   if (getDb() !== db) throw new Error("Tool execution database changed")
   const id = options.runId ?? `execution:tool:${crypto.randomUUID()}`
   const local =
@@ -304,7 +355,7 @@ export async function startToolExecutionRun(
     }
   )
   if (!job && sessionId) activeToolRuns.set(sessionId, id)
-  const { personalEgressFenced } = await import("./personal-egress")
+  const { personalEgressFenced } = personalEgressModule ?? (await loadPersonalEgressModule())
   await personalEgressFenced({ executionRunId: run.id })
   return run
 }
@@ -343,7 +394,7 @@ export async function finishToolExecutionRun(
   failed: boolean | "cancelled" = false
 ): Promise<void> {
   const { getExecutionRun, runEventJournal, semanticRunEvent } =
-    await import("@/lib/db/execution-runs")
+    executionRunsModule ?? (await loadExecutionRunsModule())
   try {
     const run = await getExecutionRun(runId)
     if (!run) return
@@ -382,7 +433,8 @@ export async function resolveExecutingRun(
   options?: { delivery?: boolean }
 ) {
   const db = getDb()
-  const { getExecutionRun, listExecutionRuns } = await import("@/lib/db/execution-runs")
+  const { getExecutionRun, listExecutionRuns } =
+    executionRunsModule ?? (await loadExecutionRunsModule())
   const candidates =
     runId !== undefined
       ? [await getExecutionRun(runId)]
@@ -546,7 +598,7 @@ export async function authorityFromPermissionCeiling(
     )
     .map((entry) => entry.name)
   if (unmatched?.length && observationRunId) {
-    const { appendRunObservation } = await import("@/lib/db/execution-runs")
+    const { appendRunObservation } = executionRunsModule ?? (await loadExecutionRunsModule())
     await appendRunObservation(observationRunId, {
       operation: "mcp_authority_names_unresolved",
       names: unmatched,
@@ -586,7 +638,8 @@ export async function snapshotActingAuthority(
 ): Promise<ActingAuthoritySnapshot | undefined> {
   try {
     const db = getDb()
-    const { getExecutionRun, listExecutionRuns } = await import("@/lib/db/execution-runs")
+    const { getExecutionRun, listExecutionRuns } =
+      executionRunsModule ?? (await loadExecutionRunsModule())
     if (getDb() !== db) return undefined
     const run = runId
       ? ((await getExecutionRun(runId)) ?? (await getExecutionRun(`execution:job:${runId}`)))
@@ -616,7 +669,7 @@ export async function observeActingAuthority(
 ): Promise<ReturnType<typeof checkActingAuthority>> {
   try {
     const db = getDb()
-    const { appendRunObservation } = await import("@/lib/db/execution-runs")
+    const { appendRunObservation } = executionRunsModule ?? (await loadExecutionRunsModule())
     if (getDb() !== db) return { ok: false, reason: "missing" }
     const current = await identityRoot(db, await db.executionRuns.get(runId))
     const result = checkActingAuthority(current?.actingIdentity, expectedRevision)
@@ -645,7 +698,8 @@ export async function recordRunAuthority(
 ): Promise<RunAuthorityV1 | undefined> {
   const db = getDb()
   const snapshot = await snapshotActingAuthority(sessionId, runId)
-  const { persistRunAuthority, RunAuthorityError } = await import("./run-authority")
+  const { persistRunAuthority, RunAuthorityError } =
+    runAuthorityModule ?? (await loadRunAuthorityModule())
   if (!snapshot || getDb() !== db) {
     if (runId) throw new RunAuthorityError("authority_unavailable")
     return
@@ -675,7 +729,7 @@ export function observeTenantServiceData(
       if (!binding || getDb() !== db) return
       const snapshot = await snapshotActingAuthority(sessionId, context?.executionRunId)
       if (!snapshot || getDb() !== db) return
-      const { appendRunObservation } = await import("@/lib/db/execution-runs")
+      const { appendRunObservation } = executionRunsModule ?? (await loadExecutionRunsModule())
       if (getDb() !== db) return
       await appendRunObservation(
         snapshot.runId,

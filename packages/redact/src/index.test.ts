@@ -747,6 +747,10 @@ describe("hasNoLeakingPiiDeep", () => {
     expect(hasNoLeakingPiiDeep({ level1: { level2: { contact: "alice@example.com" } } })).toBe(
       false
     )
+    expect(hasNoLeakingPiiDeep({ "alice@example.com": "ok" })).toBe(false)
+    expect(hasNoLeakingPiiDeep({ nested: { "sk-proj-1234567890abcdefghij": true } })).toBe(false)
+    expect(gateValueForModel({ "alice@example.com": "ok" }).ok).toBe(false)
+    expect(gateValueForModel({ clean: "ok" }).ok).toBe(true)
   })
 
   it("flags PII inside an array element", () => {
@@ -1050,5 +1054,35 @@ describe("gateValueForModel", () => {
       value: { a: { text: "same" }, b: { text: "same" } },
       redacted: false,
     })
+  })
+})
+
+describe("Wave 7 hardening — zero-width normalization, Google OAuth prefixes, JSON quoted hints", () => {
+  it("strips zero-width obfuscation in normalizeForRedaction while preserving composite ZWJ emoji", () => {
+    expect(normalizeForRedaction("alice\u200b@corp.com")).toBe("alice@corp.com")
+    expect(normalizeForRedaction("sk-proj-abcd\u200cefgh1234567890abcdef")).toBe(
+      "sk-proj-abcdefgh1234567890abcdef"
+    )
+    expect(normalizeForRedaction("Ship feature 👩‍💻 🏳️‍🌈 today")).toBe("Ship feature 👩‍💻 🏳️‍🌈 today")
+    expect(hasNoLeakingPii("alice\u200b@corp.com")).toBe(false)
+    expect(hasNoLeakingPii("sk-proj-abcd\u200defgh1234567890abcdef")).toBe(false)
+  })
+
+  it("redacts bare Google OAuth GOCSPX- and ya29. tokens and JSON quoted credential hints idempotently", () => {
+    const goc = "GOCSPX-abcdef1234567890"
+    const ya = "ya29.a0AfH6SMB_real_google_oauth_token_123456"
+    const jsonPayload = `{"client_secret":"${goc}","access_token":"${ya}","tenant_access_token":"t-g1041234567890abcdef1234567890"}`
+    expect(hasNoLeakingPii(goc)).toBe(false)
+    expect(hasNoLeakingPii(ya)).toBe(false)
+    expect(hasNoLeakingPii(jsonPayload)).toBe(false)
+    const first = redactText(jsonPayload).redacted
+    expect(first).not.toContain(goc)
+    expect(first).not.toContain(ya)
+    expect(first).not.toContain("t-g1041234567890abcdef1234567890")
+    expect(hasNoLeakingPii(first)).toBe(true)
+    // Idempotent on placeholders and env references
+    const placeholderLine = `"access_token": "<CREDENTIAL_PATH_001>", "client_secret": "process.env.MY_CLIENT_SECRET"`
+    expect(hasNoLeakingPii(placeholderLine)).toBe(true)
+    expect(redactText(placeholderLine).redacted).toBe(placeholderLine)
   })
 })

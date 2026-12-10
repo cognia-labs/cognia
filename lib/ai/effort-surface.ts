@@ -84,14 +84,30 @@ export function resolveEffortSurface(input: EffortSurfaceInput): EffortSurface {
   // `lib/claude/build-options.ts`: per-session override beats the app default.
   // Character / member overrides are not loaded here. This is the
   // most-likely-active pair, which is what the user is choosing against.
-  const modelId = input.sessionModel ?? input.defaultModel ?? FALLBACK_MODEL
-  const providerId = input.sessionProvider ?? input.defaultProvider ?? FALLBACK_PROVIDER
+  const isMarker = (provider: string | undefined) =>
+    provider === "cognia:external-agent" || provider?.startsWith("cognia:external-agent:") === true
+  const sessionMarked = isMarker(input.sessionProvider)
+  const defaultMarked = isMarker(input.defaultProvider)
+  const modelId =
+    (sessionMarked ? undefined : input.sessionModel) ??
+    (defaultMarked ? undefined : input.defaultModel) ??
+    FALLBACK_MODEL
+  const providerId =
+    (sessionMarked ? undefined : input.sessionProvider) ??
+    (defaultMarked ? undefined : input.defaultProvider) ??
+    FALLBACK_PROVIDER
 
-  const offered = availableThinkingLevels({
-    providerId,
-    modelId,
-    reasoning: modelSupportsEffort(providerId, modelId),
-  })
+  // Auto routing honors `requestedEffort` to pick reasoning-capable candidates
+  // (`lib/claude/build-options.ts`), so `"auto"` offers the provider-agnostic
+  // reasoning ladder rather than collapsing to an empty surface.
+  const offered =
+    modelId === "auto"
+      ? externalAgentThinkingLevels(undefined)
+      : availableThinkingLevels({
+          providerId,
+          modelId,
+          reasoning: modelSupportsEffort(providerId, modelId),
+        })
   return {
     offered,
     levels: visibleThinkingLevels(offered, input.hiddenTiers),

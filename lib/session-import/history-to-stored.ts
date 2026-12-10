@@ -65,7 +65,9 @@ export function historyMessagesToStored(
   return messages.map((message, index) => {
     const usage = message.usage
       ? importedUsageMetadata(message.usage, message.usageModel)
-      : undefined
+      : message.usageModel
+        ? { model: message.usageModel }
+        : undefined
     const metadata = message.annotations || usage ? { ...message.annotations, ...usage } : undefined
     return buildMessage({
       sessionId,

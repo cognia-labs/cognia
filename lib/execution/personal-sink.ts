@@ -1,3 +1,4 @@
+import Dexie from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
 /** Host write boundary: resolve live ancestry, prove the audience, then receipt. */
 import {
@@ -24,6 +25,29 @@ import {
 export type { SinkAudienceV1 } from "@cognia/plugin-contract/types/execution/personal-sink"
 
 export type { PersonalSinkContext } from "@cognia/plugin-contract/types/execution/personal-sink"
+
+let schemaModule: typeof import("@/lib/db/schema") | undefined
+
+function holdTransactionImport<T>(loader: () => Promise<T>): Promise<T> {
+  if (!Dexie.currentTransaction) return loader()
+  const work = Dexie.ignoreTransaction(loader)
+  try {
+    return Dexie.waitFor(work)
+  } catch {
+    return work
+  }
+}
+
+async function loadSchemaModule(): Promise<typeof import("@/lib/db/schema")> {
+  if (schemaModule) return schemaModule
+  schemaModule = await holdTransactionImport(() => import("@/lib/db/schema"))
+  return schemaModule
+}
+
+/** Pre-warm dynamic modules before entering a Dexie transaction. */
+export async function preloadPersonalSinkModules(): Promise<void> {
+  await loadSchemaModule()
+}
 
 export function unverifiedPersonalSinkContext(reason: string): PersonalSinkContext {
   return { unverifiedReason: reason }
@@ -146,7 +170,7 @@ export async function readRunPersonalTaint(
 export async function readSessionPersonalTaint(sessionId: string): Promise<RunPersonalTaint> {
   const marks: PersonalMarkV1[] = []
   try {
-    const { getDb } = await import("@/lib/db/schema")
+    const { getDb } = schemaModule ?? (await loadSchemaModule())
     const db = getDb()
     let sourceId: string | undefined = sessionId
     const sourceIds = new Set<string>()
@@ -201,7 +225,7 @@ async function readExecutionRunPersonalTaint(
     if (context.unverifiedReason) throw new Error(context.unverifiedReason)
     if (context.executionRunId === undefined && context.hostOrigin)
       return { verified: true, marks: [] }
-    const { getDb } = await import("@/lib/db/schema")
+    const { getDb } = schemaModule ?? (await loadSchemaModule())
     const db = getDb()
     const run =
       context.executionRunId !== undefined
@@ -253,7 +277,7 @@ async function readExecutionRunPersonalTaint(
 
 /** The same verified connected-owner equivalence used for history readers. */
 export async function readHostPersonContext(): Promise<HostPersonContext> {
-  const { getDb } = await import("@/lib/db/schema")
+  const { getDb } = schemaModule ?? (await loadSchemaModule())
   const db = getDb()
   const owners: PrincipalRefV1[] = []
   for (const adapter of await db.adapterInstances.toArray()) {
@@ -329,7 +353,7 @@ export async function recordPersonalSinkReceipt(
   payload: unknown,
   originalTarget: unknown
 ): Promise<string> {
-  const { getDb } = await import("@/lib/db/schema")
+  const { getDb } = schemaModule ?? (await loadSchemaModule())
   const db = getDb()
   const [{ outboundReceipt }, { recordActionReviewReceipt, ACTION_REVIEW_RETENTION_DAYS }] =
     await Promise.all([

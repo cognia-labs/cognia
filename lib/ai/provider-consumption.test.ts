@@ -1593,3 +1593,85 @@ describe("resolveFeatureProvider — key pools", () => {
     expect((resolution as ResolvedProvider).apiKey).toBe("sk-pool-b")
   })
 })
+
+describe("createFeatureProviderClient — provider fetch instrumentation (F04)", () => {
+  it("instruments custom fetch on Bedrock clients via network.provider.headers and network.provider.fetch", async () => {
+    const { getOperationPerformanceRecorder } = await import("@/lib/perf/operation-performance")
+    Object.defineProperty(globalThis, "window", {
+      value: globalThis.window ?? {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+      writable: true,
+    })
+    const recorder = getOperationPerformanceRecorder()
+    recorder.updateSettings({ enabled: true, groups: { network: true } })
+    recorder.clear()
+    try {
+      const fakeFetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+      )
+      createFeatureProviderClient({
+        providerId: "bedrock",
+        protocol: "bedrock",
+        apiKey: "bedrock-key",
+        baseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+        isCustomProvider: false,
+        useProxy: false,
+        bedrock: { authMode: "api-key", apiKey: "bedrock-key", region: "us-east-1" },
+        fetch: fakeFetch as unknown as typeof globalThis.fetch,
+      })
+      const lastSettings = jest.mocked(createAmazonBedrock).mock.calls.at(-1)?.[0] as
+        { fetch?: typeof fetch } | undefined
+      expect(typeof lastSettings?.fetch).toBe("function")
+      const res = await lastSettings!.fetch!("https://bedrock-runtime.us-east-1.amazonaws.com/test")
+      await res.json()
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.provider.headers")
+      ).toMatchObject({ count: 1, errors: 0 })
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.provider.fetch")
+      ).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+
+      // R07b: passing an already-instrumented fetch (e.g. network.stream.*) unwraps it so network count is not doubled.
+      const { instrumentHttpFetch } = await import("@/lib/network/platform-fetch")
+      const streamWrapped = instrumentHttpFetch(
+        "network.stream.open",
+        "network.stream.body",
+        fakeFetch as unknown as typeof globalThis.fetch,
+        { buffered: false }
+      )
+      createFeatureProviderClient({
+        providerId: "bedrock",
+        protocol: "bedrock",
+        apiKey: "bedrock-key",
+        baseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+        isCustomProvider: false,
+        useProxy: false,
+        bedrock: { authMode: "api-key", apiKey: "bedrock-key", region: "us-east-1" },
+        fetch: streamWrapped,
+      })
+      const unwrappedSettings = jest.mocked(createAmazonBedrock).mock.calls.at(-1)?.[0] as
+        { fetch?: typeof fetch } | undefined
+      const res2 = await unwrappedSettings!.fetch!(
+        "https://bedrock-runtime.us-east-1.amazonaws.com/test2"
+      )
+      await res2.json()
+      expect(recorder.getSnapshot().rows.find((r) => r.name === "network.stream.body")?.count).toBe(
+        0
+      )
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.provider.fetch")?.count
+      ).toBe(2)
+    } finally {
+      recorder.setEnabled(false)
+      recorder.clear()
+    }
+  })
+})

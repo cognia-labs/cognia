@@ -1,12 +1,12 @@
 // Tauri commands exposed to the frontend for multi-agent MCP IO.
 //
 //   read_agent_config(agent)            -> { path, exists, raw, parsed, parseError? }
-//   write_agent_config(agent, value)    -> { path, backupPath? }
+//   write_agent_config(agent, value, expectedRaw?) -> { path, backupPath? }
 //   agent_vendor_roots()                -> { claudeConfigDir, codexHome, ... }
 
 use serde::{Deserialize, Serialize};
 
-use super::io::{read_file, write_file};
+use super::io::{read_file, write_file_checked, ExpectedDiskState};
 use super::paths::{spec_for, vendor_roots, VendorRoots};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +67,8 @@ pub struct AgentWriteResult {
 pub fn write_agent_config(
     agent: String,
     value: serde_json::Value,
+    expected_raw: Option<String>,
+    expect_absent: Option<bool>,
 ) -> Result<AgentWriteResult, String> {
     let spec = spec_for(&agent).ok_or_else(|| format!("unknown agent: {}", agent))?;
     if !spec.writable {
@@ -77,15 +79,37 @@ pub fn write_agent_config(
         .clone()
         .ok_or_else(|| format!("agent has no path on this OS: {}", agent))?;
 
-    // Read existing raw content (so toml_edit can preserve comments).
     let existing = read_file(&path, spec.format);
-    let existing_raw = if existing.exists {
-        Some(existing.raw.as_str())
+    if existing.exists && existing.parse_error.is_some() {
+        return Err(format!(
+            "refusing to overwrite unparseable config {}: {}",
+            path.display(),
+            existing.parse_error.unwrap_or_default()
+        ));
+    }
+    if expect_absent == Some(true) && existing.exists {
+        return Err(format!(
+            "external_modification: {} was created on disk before save; reload and retry",
+            path.display()
+        ));
+    }
+    if let Some(expected) = expected_raw.as_deref() {
+        if !existing.exists || existing.raw != expected {
+            return Err(format!(
+                "external_modification: {} changed on disk before save; reload and retry",
+                path.display()
+            ));
+        }
+    }
+    let expected_state = if expect_absent == Some(true) {
+        ExpectedDiskState::Absent
+    } else if existing.exists {
+        ExpectedDiskState::Present(existing.raw.as_str())
     } else {
-        None
+        ExpectedDiskState::Unchecked
     };
 
-    let outcome = write_file(&path, spec.format, &value, existing_raw)?;
+    let outcome = write_file_checked(&path, spec.format, &value, expected_state)?;
     Ok(AgentWriteResult {
         path: outcome.path.to_string_lossy().into_owned(),
         backup_path: outcome
@@ -132,6 +156,7 @@ pub fn read_project_mcp_config(cwd: String) -> Result<AgentReadResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::write_file;
 
     #[test]
     fn read_agent_config_rejects_unknown_agent() {
@@ -142,7 +167,7 @@ mod tests {
     #[test]
     fn write_agent_config_rejects_read_only_agent() {
         // cline is declared read-only in paths.rs.
-        let err = write_agent_config("cline".to_string(), serde_json::json!({}))
+        let err = write_agent_config("cline".to_string(), serde_json::json!({}), None, None)
             .expect_err("read-only agent");
         assert!(err.contains("read-only"));
     }
@@ -180,5 +205,39 @@ mod tests {
         assert!(out.exists);
         assert_eq!(out.parsed["mcpServers"]["docs"]["command"], "npx");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_file_refuses_unparseable_and_external_modifications_via_write_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ broken json").unwrap();
+        let outcome = read_file(&path, super::super::paths::AgentFormat::Json);
+        assert!(outcome.exists && outcome.parse_error.is_some());
+
+        std::fs::write(&path, "{\n  \"a\": 1\n}\n").unwrap();
+        let initial = read_file(&path, super::super::paths::AgentFormat::Json);
+        assert!(initial.parse_error.is_none());
+        // External write after read triggers external_modification.
+        std::fs::write(&path, "{\n  \"a\": 2\n}\n").unwrap();
+        let err = write_file(
+            &path,
+            super::super::paths::AgentFormat::Json,
+            &serde_json::json!({"a": 3}),
+            Some(&initial.raw),
+        )
+        .unwrap_err();
+        assert!(err.contains("external_modification"), "got: {err}");
+
+        // Missing file when expected_raw was Some also fails cleanly.
+        std::fs::remove_file(&path).unwrap();
+        let err_missing = write_file(
+            &path,
+            super::super::paths::AgentFormat::Json,
+            &serde_json::json!({"a": 3}),
+            Some(&initial.raw),
+        )
+        .unwrap_err();
+        assert!(err_missing.contains("external_modification"), "got: {err_missing}");
     }
 }

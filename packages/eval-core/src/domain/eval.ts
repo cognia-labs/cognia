@@ -18,10 +18,27 @@ export interface EvalToolCall {
   /** Tool name as the agent invoked it (e.g. `Read`, `mcp__x__y`). */
   name: string
   /**
-   * Parsed arguments the agent passed. `{}` when content capture was off, so
-   * argument-level scorers must treat an empty bag as "unknown", not "empty".
+   * Parsed arguments the agent passed. `{}` when content capture was off or
+   * when the tool took no arguments — check {@link argsKnown} and
+   * {@link argsGroup} to distinguish unknown, genuinely empty `{}`, and
+   * preimage-free within-trace equivalence (audit A13).
    */
   args: Record<string, unknown>
+  /**
+   * Explicit provenance of {@link args}: `true` when arguments were recorded
+   * (including a genuinely empty `{}` or a per-trace {@link argsGroup}),
+   * `false` when unknown. When omitted, legacy callers treat empty `args`
+   * without `argsGroup` / `argsDigest` as unknown.
+   */
+  argsKnown?: boolean
+  /**
+   * Ephemeral, preimage-free per-trace equivalence group id recorded on local
+   * spans when raw argument content is withheld. Enables exact redundancy
+   * comparison without storing raw arguments or dictionary-attackable hashes.
+   */
+  argsGroup?: number
+  /** Legacy compatibility for previously persisted spans that stored a hex digest. */
+  argsDigest?: string
   /** 0-based invocation order within the trajectory. */
   index: number
   /** True when the tool call surfaced an error. */

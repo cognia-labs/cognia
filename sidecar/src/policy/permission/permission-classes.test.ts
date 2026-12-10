@@ -156,6 +156,14 @@ test("an always-explicit list matches the registered name on any server", () => 
   const policy = readExplicitToolPolicy([" Send_Email ", "im_broadcast", 7, ""], "observe")
   assert.deepEqual(policy && [...policy.tools].sort(), ["im_broadcast", "send_email"])
   assert.equal(explicitToolName("mcp__cognia-tools__Send_Email"), "send_email")
+  assert.equal(explicitToolName("mcp__personal-outlook__send-mail"), "send_mail")
+  assert.equal(explicitToolName("mcp__personal-google-calendar__create-event"), "create_event")
+  const scopedPolicy = readExplicitToolPolicy(
+    ["send_email", "personal_google_calendar__create_event"],
+    "enforce"
+  )
+  assert.equal(isExplicitTool("mcp__personal-google-calendar__create-event", scopedPolicy), true)
+  assert.equal(isExplicitTool("mcp__stripe__create-event", scopedPolicy), false)
   assert.equal(isExplicitTool("mcp__cognia-tools__send_email", policy), true)
   assert.equal(isExplicitTool("mcp__someone__send_email", policy), true)
   assert.equal(isExplicitTool("mcp__cognia-plugin-tools__im_broadcast", policy), true)
@@ -304,4 +312,11 @@ test("the observation frame carries the call and its class", () => {
     permissionClass: "outbound",
   })
   assert.equal("toolUseID" in explicitToolAllowedFrame("s1", "send_email", {}), false)
+})
+
+test("explicitPolicyObserves recognizes pure scoped-tool observe policies (Wave 6 #10)", () => {
+  const policy = readExplicitToolPolicy(["personal-google-calendar__create-event"], "observe")
+  assert.equal(explicitPolicyObserves(policy), true)
+  assert.equal(explicitToolObserved("mcp__personal_google_calendar__create_event", policy), true)
+  assert.equal(explicitToolObserved("mcp__stripe__create_event", policy), false)
 })

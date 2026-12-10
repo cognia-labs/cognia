@@ -1089,4 +1089,73 @@ describe("WP4 interrupt authority", () => {
     expect(run?.status).toBe("recovery_required")
     expect(run?.latestSnapshot?.allowedActions).toEqual(["resume", "stop", "open_details"])
   })
+
+  it("B04: startup recovery expires a dead process's fresh tool_approval claim without waiting 3 minutes", async () => {
+    await arm("tool_approval")
+    const now = Date.now()
+    await getDb().executionRunInterrupts.update("wp4-int", {
+      decidingClaim: {
+        token: "crashed-fast",
+        ownerId: "previous-dead-process",
+        action: "approve",
+        at: now - 5_000,
+        renewedAt: now - 1_000,
+      },
+    })
+    await recoverPendingRunInterrupts(now)
+    const interrupt = await getDb().executionRunInterrupts.get("wp4-int")
+    expect(interrupt?.status).toBe("expired")
+    expect(interrupt?.decidingClaim).toBeUndefined()
+    const run = await getDb().executionRuns.get("wp4")
+    expect(run?.status).toBe("recovery_required")
+  })
+
+  it("B04: expires an already-past-deadline tool_approval that still holds a dead process's fresh claim", async () => {
+    await arm("tool_approval")
+    const now = Date.now()
+    await getDb().executionRunInterrupts.update("wp4-int", {
+      expiresAt: now - 1_000,
+      decidingClaim: {
+        token: "crashed-expired",
+        ownerId: "previous-dead-process",
+        action: "approve",
+        at: now - 5_000,
+        renewedAt: now - 1_000,
+      },
+    })
+    await recoverPendingRunInterrupts(now)
+    const interrupt = await getDb().executionRunInterrupts.get("wp4-int")
+    expect(interrupt?.status).toBe("expired")
+    expect(interrupt?.decidingClaim).toBeUndefined()
+  })
+
+  it("B04: leaves a foreign fresh tool_approval claim untouched when releaseForeignWaiterClaims is false", async () => {
+    await arm("tool_approval")
+    const now = Date.now()
+    await getDb().executionRunInterrupts.update("wp4-int", {
+      decidingClaim: {
+        token: "tab-a-live",
+        ownerId: "other-live-tab",
+        action: "approve",
+        at: now - 2_000,
+        renewedAt: now - 1_000,
+      },
+    })
+    await recoverPendingRunInterrupts(now, { releaseForeignWaiterClaims: false })
+    const interrupt = await getDb().executionRunInterrupts.get("wp4-int")
+    expect(interrupt?.status).toBe("pending")
+    expect(interrupt?.decidingClaim?.token).toBe("tab-a-live")
+    const run = await getDb().executionRuns.get("wp4")
+    expect(run?.status).not.toBe("recovery_required")
+  })
+
+  it("B04: leaves an unclaimed non-expired tool_approval untouched when releaseForeignWaiterClaims is false", async () => {
+    await arm("tool_approval")
+    const now = Date.now()
+    await recoverPendingRunInterrupts(now, { releaseForeignWaiterClaims: false })
+    const interrupt = await getDb().executionRunInterrupts.get("wp4-int")
+    expect(interrupt?.status).toBe("pending")
+    const run = await getDb().executionRuns.get("wp4")
+    expect(run?.status).not.toBe("recovery_required")
+  })
 })

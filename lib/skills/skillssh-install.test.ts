@@ -71,7 +71,7 @@ describe("filesToBundleResult", () => {
       "fallback"
     )
     expect(result.draft.name).toBe("find-skills")
-    expect(result.draft.resources).toBeUndefined()
+    expect(result.draft.resources).toEqual([])
   })
 
   it("recognizes agents/openai.yaml as Codex configuration instead of an asset", () => {

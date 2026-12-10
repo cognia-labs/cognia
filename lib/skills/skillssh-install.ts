@@ -89,7 +89,8 @@ export function filesToBundleResult(
   return {
     draft: {
       ...parsed.draft,
-      resources: resources.length > 0 ? resources : undefined,
+      // Keep an explicit empty array so updating to a resource-free snapshot removes old files (HU-11).
+      resources,
     },
     nonFatalValidationErrors: parsed.nonFatalValidationErrors,
     warnings: parsed.warnings,

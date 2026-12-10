@@ -357,26 +357,121 @@ function servableModelIds(
  * provider is unknown and no replacement can be derived. Otherwise returns
  * the provider's own configured default → catalog default → first known model.
  */
+export type SyncedDefaultModelDecision =
+  { action: "keep" } | { action: "set"; model: string } | { action: "clear" }
+
+/**
+ * Decide how `AppSettings.defaultModel` must change when `defaultProvider`
+ * switches to `providerId`. Unlike {@link resolveDefaultModelForProvider}, this
+ * distinguishes "current default is servable (keep)" from "new provider has no
+ * derivable default (clear stale model from previous provider)".
+ */
+export function resolveSyncedDefaultModelForProvider(
+  providerId: string,
+  currentDefaultModel: string | undefined,
+  providerSettings: Record<string, UserProviderSettings> | undefined,
+  customProviders: CustomProviderSettings[] | undefined
+): SyncedDefaultModelDecision {
+  const servable = servableModelIds(providerId, providerSettings, customProviders)
+  if (currentDefaultModel && servable.has(currentDefaultModel)) return { action: "keep" }
+  const cp = customProviders?.find((c) => c.id === providerId)
+  if (cp) {
+    if (cp.defaultModel) return { action: "set", model: cp.defaultModel }
+    const first = servable.values().next()
+    if (!first.done) return { action: "set", model: first.value }
+    return currentDefaultModel ? { action: "clear" } : { action: "keep" }
+  }
+  const configured = providerSettings?.[providerId]?.defaultModel
+  if (configured) return { action: "set", model: configured }
+  const catalogDefault = catalogModelIds(providerId)[0]
+  if (catalogDefault) return { action: "set", model: catalogDefault }
+  const first = servable.values().next()
+  if (!first.done) return { action: "set", model: first.value }
+  return currentDefaultModel ? { action: "clear" } : { action: "keep" }
+}
+
 export function resolveDefaultModelForProvider(
   providerId: string,
   currentDefaultModel: string | undefined,
   providerSettings: Record<string, UserProviderSettings> | undefined,
   customProviders: CustomProviderSettings[] | undefined
 ): string | undefined {
-  const servable = servableModelIds(providerId, providerSettings, customProviders)
-  if (currentDefaultModel && servable.has(currentDefaultModel)) return undefined
-  const cp = customProviders?.find((c) => c.id === providerId)
-  if (cp) {
-    if (cp.defaultModel) return cp.defaultModel
-    const first = servable.values().next()
-    return first.done ? undefined : first.value
+  const decision = resolveSyncedDefaultModelForProvider(
+    providerId,
+    currentDefaultModel,
+    providerSettings,
+    customProviders
+  )
+  return decision.action === "set" ? decision.model : undefined
+}
+
+/**
+ * Build a coherent `(model, providerOverride, accountId)` patch when a writer
+ * sets a bare `model` id (prompt preset, session settings sheet, etc.).
+ * Prevents stale `providerOverride` / legacy external-agent markers / wrong-family
+ * subscription `accountId` from surviving a model change.
+ */
+export function buildCoherentSessionModelPatch(input: {
+  nextModel: string | undefined
+  session: { providerOverride?: string; accountId?: string }
+  settings?: Pick<AppSettings, "providerSettings" | "customProviders" | "defaultProvider"> | null
+  characterProviderId?: string
+}): { model: string | undefined; providerOverride?: string; accountId?: string } {
+  const nextModel = input.nextModel?.trim() || undefined
+  const { session, settings, characterProviderId } = input
+  const patch: { model: string | undefined; providerOverride?: string; accountId?: string } = {
+    model: nextModel,
   }
-  const configured = providerSettings?.[providerId]?.defaultModel
-  if (configured) return configured
-  const catalogDefault = catalogModelIds(providerId)[0]
-  if (catalogDefault) return catalogDefault
-  const first = servable.values().next()
-  return first.done ? undefined : first.value
+  if (!nextModel || nextModel === "auto") {
+    patch.providerOverride = undefined
+    if (session.accountId) patch.accountId = undefined
+    return patch
+  }
+  const isExtMarker = (provider: string | undefined) =>
+    provider === "cognia:external-agent" || provider?.startsWith("cognia:external-agent:") === true
+  const currentProvider = isExtMarker(session.providerOverride)
+    ? undefined
+    : session.providerOverride
+  const modelOptions = collectModelOptions(settings?.providerSettings, settings?.customProviders)
+  const matchesCurrentProvider =
+    currentProvider !== undefined &&
+    modelOptions.some(
+      (option) => option.providerId === currentProvider && option.modelId === nextModel
+    )
+  if (matchesCurrentProvider) return patch
+
+  const matchingProviders = [
+    ...new Set(
+      modelOptions
+        .filter((option) => option.modelId === nextModel)
+        .map((option) => option.providerId)
+    ),
+  ]
+  const rawFallbackProvider =
+    currentProvider ??
+    characterProviderId ??
+    (isExtMarker(settings?.defaultProvider) ? undefined : settings?.defaultProvider) ??
+    "anthropic"
+  const prevFamily =
+    getSubscriptionProvider(rawFallbackProvider, settings?.customProviders)?.id ?? null
+
+  if (matchingProviders.length === 1) {
+    const nextProvider = matchingProviders[0]
+    patch.providerOverride = nextProvider
+    const nextFamily = getSubscriptionProvider(nextProvider, settings?.customProviders)?.id ?? null
+    if (session.accountId && prevFamily !== nextFamily) {
+      patch.accountId = undefined
+    }
+    return patch
+  }
+
+  // Ambiguous (>1 providers) or unknown (0 providers): never keep a stale
+  // providerOverride or external-agent marker that does not serve `nextModel`.
+  if (session.providerOverride !== undefined) {
+    patch.providerOverride = undefined
+    if (session.accountId) patch.accountId = undefined
+  }
+  return patch
 }
 
 /**

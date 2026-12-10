@@ -408,6 +408,7 @@ const VENDOR_FACTS: Record<string, Partial<ProviderSurfaceFacts>> = {
   "novita-anthropic": { balance: true },
   "openrouter-anthropic": { balance: true },
   "siliconflow-anthropic": { balance: true },
+  "xiaomi-mimo-anthropic": { balance: true },
 }
 
 function defaultsFor(entry: BuiltInProviderCatalogEntry): ProviderSurfaceFacts {

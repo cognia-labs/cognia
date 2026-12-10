@@ -109,23 +109,56 @@ export async function personalEvalSampleForRun(
   return filtered
 }
 
-function parseArgs(span: AgentTraceSpan): Record<string, unknown> {
-  // Prefer structured metadata, fall back to the (PII-gated) inputPreview JSON.
+interface ParsedToolArgs {
+  args: Record<string, unknown>
+  argsKnown: boolean
+  argsGroup?: number
+  argsDigest?: string
+}
+
+function parseToolArgs(span: AgentTraceSpan): ParsedToolArgs {
+  // Prefer structured metadata, fall back to the (PII-gated) inputPreview JSON,
+  // then preimage-free local equivalence metadata (`argsEmpty` / `argsGroup` /
+  // legacy `argsDigest`) so unknown, genuinely empty `{}`, and opaque non-empty
+  // args stay distinct (audit A13).
+  const rawGroup = span.metadata?.argsGroup
+  const argsGroup =
+    typeof rawGroup === "number" && Number.isInteger(rawGroup) && rawGroup > 0
+      ? rawGroup
+      : undefined
   const metaArgs = span.metadata?.args
   if (metaArgs && typeof metaArgs === "object" && !Array.isArray(metaArgs)) {
-    return metaArgs as Record<string, unknown>
+    return {
+      args: metaArgs as Record<string, unknown>,
+      argsKnown: true,
+      ...(argsGroup !== undefined ? { argsGroup } : {}),
+    }
   }
   if (typeof span.inputPreview === "string") {
     try {
       const parsed = JSON.parse(span.inputPreview)
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>
+        return {
+          args: parsed as Record<string, unknown>,
+          argsKnown: true,
+          ...(argsGroup !== undefined ? { argsGroup } : {}),
+        }
       }
     } catch {
-      // not JSON — args unknown
+      // not JSON — fall through to metadata provenance
     }
   }
-  return {}
+  if (span.metadata?.argsEmpty === true) {
+    return { args: {}, argsKnown: true }
+  }
+  if (argsGroup !== undefined) {
+    return { args: {}, argsKnown: true, argsGroup }
+  }
+  const digest = span.metadata?.argsDigest
+  if (typeof digest === "string" && /^[0-9a-f]{16,64}$/i.test(digest)) {
+    return { args: {}, argsKnown: true, argsDigest: digest.toLowerCase() }
+  }
+  return { args: {}, argsKnown: false }
 }
 
 function extractChunks(span: AgentTraceSpan): EvalRetrievedChunk[] {
@@ -158,12 +191,18 @@ export function assembleSampleFromSpans(
   const toolSpans = unique
     .filter((s) => s.operationName === "execute_tool")
     .sort((a, b) => a.startTime - b.startTime)
-  const toolCalls: EvalToolCall[] = toolSpans.map((s, index) => ({
-    name: s.toolName ?? "(unknown)",
-    args: parseArgs(s),
-    index,
-    ...(s.errorType || s.errorMessage ? { errored: true } : {}),
-  }))
+  const toolCalls: EvalToolCall[] = toolSpans.map((s, index) => {
+    const parsed = parseToolArgs(s)
+    return {
+      name: s.toolName ?? "(unknown)",
+      args: parsed.args,
+      argsKnown: parsed.argsKnown,
+      ...(parsed.argsGroup !== undefined ? { argsGroup: parsed.argsGroup } : {}),
+      ...(parsed.argsDigest ? { argsDigest: parsed.argsDigest } : {}),
+      index,
+      ...(s.errorType || s.errorMessage ? { errored: true } : {}),
+    }
+  })
 
   const retrievedChunks = unique
     .filter((s) => s.operationName === "retrieval")

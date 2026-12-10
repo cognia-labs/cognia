@@ -2,7 +2,12 @@ import type { MCPClientConfig } from "@ai-sdk/mcp"
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { discoverMcpServer, getMcpPromptViaClient, readMcpResourceViaClient } from "./discovery.ts"
+import {
+  callMcpToolViaClient,
+  discoverMcpServer,
+  getMcpPromptViaClient,
+  readMcpResourceViaClient,
+} from "./discovery.ts"
 
 test("discovers normalized capabilities and guarantees teardown", async () => {
   const calls: string[] = []
@@ -355,4 +360,71 @@ test("preserves ToolAnnotations during discovery and supports sidecar readResour
   assert.equal(prompt.description, "Review review")
   assert.equal(prompt.messages.length, 1)
   assert.equal(closedCount, 2)
+})
+
+test("callMcpToolViaClient runs an ephemeral tool call and closes the client (A3)", async () => {
+  let closed = 0
+  const result = await callMcpToolViaClient(
+    { transport: "stdio", config: { command: "npx", args: [] } },
+    "list-events",
+    { calendarId: "primary" },
+    {
+      openClient: async () => ({
+        readResource: async () => ({ contents: [] }),
+        getPrompt: async () => ({ messages: [] }),
+        callTool: async ({ name, arguments: args }) => ({
+          isError: false,
+          content: [{ type: "text", text: `${name}:${String(args?.calendarId)}` }],
+        }),
+        close: async () => {
+          closed += 1
+        },
+      }),
+    }
+  )
+  assert.equal(result.isError, false)
+  assert.deepEqual(result.content, [{ type: "text", text: "list-events:primary" }])
+  assert.equal(closed, 1)
+})
+
+test("callMcpToolViaClient enforces pre-aborted signal and remaining wall-clock budget (Wave 7 #7)", async () => {
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(
+    () =>
+      callMcpToolViaClient(
+        { transport: "stdio", config: { command: "npx", args: [] } },
+        "list-events",
+        {},
+        { signal: ac.signal }
+      ),
+    /aborted/i
+  )
+
+  // Slow openClient consuming the full timeout budget must not get a fresh second timeout for callTool.
+  let called = false
+  await assert.rejects(
+    () =>
+      callMcpToolViaClient(
+        { transport: "stdio", config: { command: "npx", args: [], timeout: 20 } },
+        "list-events",
+        {},
+        {
+          openClient: async () => {
+            await new Promise((r) => setTimeout(r, 35))
+            return {
+              readResource: async () => ({ contents: [] }),
+              getPrompt: async () => ({ messages: [] }),
+              callTool: async () => {
+                called = true
+                return { isError: false, content: [] }
+              },
+              close: async () => undefined,
+            }
+          },
+        }
+      ),
+    /timed out/i
+  )
+  assert.equal(called, false)
 })

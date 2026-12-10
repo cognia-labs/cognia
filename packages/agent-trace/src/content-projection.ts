@@ -27,6 +27,18 @@
 
 import type { AgentTraceSpan, SpanEvent } from "./types"
 
+/**
+ * Span metadata keys used strictly for local evaluation/routing bookkeeping.
+ * Stripped by default on every projection leaving the local store (manual
+ * export, CLI trace export/subscribe, plugin Logs API); only the local Dexie
+ * sink opts into retaining them (`keepLocalScoringMetadata: true`).
+ */
+export const LOCAL_SCORING_METADATA_KEYS: ReadonlySet<string> = new Set([
+  "argsGroup",
+  "argsDigest",
+  "argsEmpty",
+])
+
 export interface SpanContentPolicy {
   /** Keep `inputPreview` / `outputPreview`, each truncated and PII-gated. */
   previews: boolean
@@ -34,6 +46,8 @@ export interface SpanContentPolicy {
   maxPreviewChars: number
   /** Whether a string may be kept. Every kept string passes through it. */
   isSafeText: (text: string) => boolean
+  /** Keep local-only evaluation keys (`argsGroup`, `argsEmpty`). Default false. */
+  keepLocalScoringMetadata?: boolean
 }
 
 /** Longest token kept inside event attributes or metadata. */
@@ -175,9 +189,39 @@ export function projectSpanContentDetailed(
   if (events) out.events = events
   else delete out.events
 
-  const metadata = projectRecord(span.metadata, isSafeText)
+  const rawMetadata =
+    span.metadata && !policy.keepLocalScoringMetadata
+      ? Object.fromEntries(
+          Object.entries(span.metadata).filter(([key]) => !LOCAL_SCORING_METADATA_KEYS.has(key))
+        )
+      : span.metadata
+  const metadata = projectRecord(rawMetadata, isSafeText)
   if (metadata) out.metadata = metadata
   else delete out.metadata
+
+  // Top-level token fields (model ids, error codes, finish reasons) must also
+  // satisfy the safe-token contract so proxy prose or paths cannot leak out.
+  if (span.errorType !== undefined) {
+    if (typeof span.errorType === "string" && isSafeSpanToken(span.errorType, isSafeText)) {
+      out.errorType = span.errorType
+    } else {
+      delete out.errorType
+    }
+  }
+  if (span.requestModel !== undefined) {
+    if (typeof span.requestModel === "string" && isSafeSpanToken(span.requestModel, isSafeText)) {
+      out.requestModel = span.requestModel
+    } else {
+      delete out.requestModel
+    }
+  }
+  if (span.responseModel !== undefined) {
+    if (typeof span.responseModel === "string" && isSafeSpanToken(span.responseModel, isSafeText)) {
+      out.responseModel = span.responseModel
+    } else {
+      delete out.responseModel
+    }
+  }
 
   const errorMessage = gateDiagnostic(span.errorMessage, isSafeText)
   if (errorMessage !== undefined) out.errorMessage = errorMessage
@@ -193,7 +237,13 @@ export function projectSpanContentDetailed(
   }
 
   if (span.usage) out.usage = { ...span.usage }
-  if (span.finishReasons) out.finishReasons = [...span.finishReasons]
+  if (span.finishReasons) {
+    const safeReasons = span.finishReasons.filter(
+      (reason) => typeof reason === "string" && isSafeSpanToken(reason, isSafeText)
+    )
+    if (safeReasons.length > 0) out.finishReasons = safeReasons
+    else delete out.finishReasons
+  }
 
   const input = policy.previews ? gatePreview(span.inputPreview, policy) : undefined
   const output = policy.previews ? gatePreview(span.outputPreview, policy) : undefined
@@ -220,4 +270,23 @@ export function projectSpanContent(
 
 function isNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.length > 0
+}
+
+/** Strip local-only scoring metadata before exposing spans to plugins or external readers. */
+export function stripLocalScoringMetadata(span: AgentTraceSpan): AgentTraceSpan {
+  if (!span.metadata) return span
+  let changed = false
+  const kept: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(span.metadata)) {
+    if (LOCAL_SCORING_METADATA_KEYS.has(key)) {
+      changed = true
+      continue
+    }
+    kept[key] = value
+  }
+  if (!changed) return span
+  const next: AgentTraceSpan = { ...span }
+  if (Object.keys(kept).length > 0) next.metadata = kept
+  else delete next.metadata
+  return next
 }

@@ -30,6 +30,8 @@ export interface FeatureCallMessage {
   mcpResourceUri?: string
   mcpPromptName?: string
   mcpPromptArgs?: Record<string, string>
+  mcpToolName?: string
+  mcpToolArgs?: Record<string, unknown>
   protocolAdapterSpec?: unknown
   /** `code-graph-search`: the session's directory, sandbox and query. */
   codeGraphSearch?: CodeSearchRequest
@@ -62,6 +64,7 @@ export interface FeatureCallOptions {
   discoverMcpServer?: typeof defaultDiscoverMcpServer
   readMcpResource?: typeof defaultReadMcpResource
   getMcpPrompt?: typeof defaultGetMcpPrompt
+  callMcpTool?: typeof defaultCallMcpTool
   resolveProtocolAdapter?: typeof defaultResolveProtocolAdapter
   /** Omitted: the Code Graph search, loaded on the first `code-graph-search`. */
   searchCode?: (request: CodeSearchRequest) => Promise<CodeSearchResult>
@@ -71,6 +74,7 @@ import { resolveAdapter as defaultResolveProtocolAdapter } from "../../providers
 import { buildBedrockProviderOptions, discoverBedrockModels } from "../../providers/bedrock.ts"
 import {
   discoverMcpServer as defaultDiscoverMcpServer,
+  callMcpToolViaClient as defaultCallMcpTool,
   getMcpPromptViaClient as defaultGetMcpPrompt,
   readMcpResourceViaClient as defaultReadMcpResource,
 } from "../../mcp/client/discovery.ts"
@@ -296,6 +300,7 @@ export function createFeatureCallHandler({
   discoverMcpServer = defaultDiscoverMcpServer,
   readMcpResource = defaultReadMcpResource,
   getMcpPrompt = defaultGetMcpPrompt,
+  callMcpTool = defaultCallMcpTool,
   resolveProtocolAdapter = defaultResolveProtocolAdapter,
   searchCode = async (request) =>
     (await import("../../services/code-graph/code-search.ts")).searchCode(request),
@@ -389,6 +394,17 @@ export function createFeatureCallHandler({
           message.mcpServer!,
           message.mcpPromptName ?? "",
           message.mcpPromptArgs,
+          { signal: controller.signal }
+        )
+        emit({ type: "feature_call_result", requestId, result })
+        return
+      }
+
+      if (operation === "mcp-call-tool") {
+        const result = await callMcpTool(
+          message.mcpServer!,
+          message.mcpToolName ?? "",
+          message.mcpToolArgs,
           { signal: controller.signal }
         )
         emit({ type: "feature_call_result", requestId, result })

@@ -359,23 +359,140 @@ fn find_table(tables: &[String], want: &str) -> Option<String> {
         .cloned()
 }
 
+fn is_auxiliary_table(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("_fts")
+        || lower.starts_with("fts_")
+        || lower.starts_with("sqlite_")
+        || lower.ends_with("_vec")
+}
+
+fn find_ordered_tables(
+    tables: &[String],
+    exact_allowlist: &[&str],
+    fallback_predicate: impl Fn(&str) -> bool,
+    prefer_later: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let candidates: Vec<String> = tables
+        .iter()
+        .filter(|t| !is_auxiliary_table(t))
+        .cloned()
+        .collect();
+    let mut matched: Vec<String> = candidates
+        .iter()
+        .filter(|t| {
+            let lower = t.to_lowercase();
+            exact_allowlist.iter().any(|allowed| *allowed == lower)
+        })
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        matched = candidates
+            .into_iter()
+            .filter(|t| fallback_predicate(&t.to_lowercase()))
+            .collect();
+    }
+    // Place legacy tables first and OpenCode 2.4+ (`session_message` / `session_part`)
+    // second so deduplication prefers the newer layout when timestamps tie.
+    matched.sort_by_key(|t| prefer_later(&t.to_lowercase()));
+    matched
+}
+
+fn row_updated_at(row: &Map<String, Value>) -> i64 {
+    let updated = nested_num(
+        row,
+        "time",
+        "updated",
+        &["updated", "time_updated", "updated_at", "updatedAt"],
+    );
+    if updated != 0 {
+        return updated;
+    }
+    nested_num(
+        row,
+        "time",
+        "created",
+        &["created", "time_created", "created_at", "createdAt"],
+    )
+}
+
+fn read_and_merge_tables(
+    conn: &Connection,
+    table_names: &[String],
+) -> Result<Vec<Map<String, Value>>, String> {
+    if table_names.is_empty() {
+        return Ok(Vec::new());
+    }
+    if table_names.len() == 1 {
+        let table = &table_names[0];
+        return rows_as_maps_checked(conn, table)
+            .map_err(|error| format!("opencode table {table} read failed: {error}"));
+    }
+    // Multiple layout tables (e.g. legacy `message`/`part` + OpenCode 2.4
+    // `session_message`/`session_part`): deduplicate across tables by `id`
+    // (keeping the newer timestamp, or the later 2.4 table on ties) while
+    // preserving duplicate IDs that appear within a single table.
+    let mut merged: Vec<Map<String, Value>> = Vec::new();
+    let mut prev_tables_by_id: std::collections::HashMap<String, (usize, i64)> =
+        std::collections::HashMap::new();
+    for table in table_names {
+        let rows = rows_as_maps_checked(conn, table)
+            .map_err(|error| format!("opencode table {table} read failed: {error}"))?;
+        let mut current_table_entries: Vec<(String, usize, i64)> = Vec::new();
+        for row in rows {
+            if let Some(id) = first_str(&row, &["id"]).map(str::to_string) {
+                let updated = row_updated_at(&row);
+                if let Some((slot, prev_updated)) = prev_tables_by_id.get_mut(&id) {
+                    if updated >= *prev_updated {
+                        merged[*slot] = row;
+                        *prev_updated = updated;
+                    }
+                } else {
+                    let slot = merged.len();
+                    current_table_entries.push((id, slot, updated));
+                    merged.push(row);
+                }
+            } else {
+                merged.push(row);
+            }
+        }
+        for (id, slot, updated) in current_table_entries {
+            prev_tables_by_id.entry(id).or_insert((slot, updated));
+        }
+    }
+    Ok(merged)
+}
+
+fn part_ordinal(part: &Map<String, Value>) -> Option<i64> {
+    part.get("ordinal")
+        .and_then(|v| v.as_i64())
+        .or_else(|| part.get("index").and_then(|v| v.as_i64()))
+}
+
 fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
-    let tables = table_names_checked(conn)
-        .map_err(|error| format!("opencode table discovery failed: {error}"))?;
+    let tables: Vec<String> = table_names_checked(conn)
+        .map_err(|error| format!("opencode table discovery failed: {error}"))?
+        .into_iter()
+        .filter(|t| !is_auxiliary_table(t))
+        .collect();
     let session_tbl = find_table(&tables, "session");
-    let message_tbl = tables
-        .iter()
-        .find(|t| t.to_lowercase().contains("message"))
-        .cloned();
-    let part_tbl = tables
-        .iter()
-        .find(|t| t.to_lowercase() == "part" || t.to_lowercase().contains("part"))
-        .cloned();
+    let message_tbls = find_ordered_tables(
+        &tables,
+        &["message", "messages", "session_message", "session_messages"],
+        |name| name.ends_with("_message") || name.ends_with("_messages"),
+        |name| name.contains("session_message"),
+    );
+    let part_tbls = find_ordered_tables(
+        &tables,
+        &["part", "parts", "session_part", "session_parts"],
+        |name| name.ends_with("_part") || name.ends_with("_parts"),
+        |name| name.contains("session_part"),
+    );
     let job_tbl = tables
         .iter()
         .find(|t| {
             let name = t.to_lowercase();
-            name == "job" || name == "jobs" || name.contains("background_job")
+            name == "job" || name == "jobs" || name == "background_job" || name == "background_jobs"
         })
         .cloned();
 
@@ -389,8 +506,8 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
         }
     };
     let sessions = read_table(session_tbl.as_deref())?;
-    let messages = read_table(message_tbl.as_deref())?;
-    let parts = read_table(part_tbl.as_deref())?;
+    let messages = read_and_merge_tables(conn, &message_tbls)?;
+    let parts = read_and_merge_tables(conn, &part_tbls)?;
     let jobs = read_table(job_tbl.as_deref())?;
 
     let mut jobs_by_session: std::collections::HashMap<String, Vec<Value>> =
@@ -422,21 +539,27 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
     // Group parts by message id. `SELECT *` gives table-scan order, which is
     // not guaranteed to match creation order — sort by part id (OpenCode ids
     // are lexicographically ordered ULIDs) for a deterministic transcript.
-    let mut parts_by_msg: std::collections::HashMap<String, Vec<(String, Value)>> =
+    let mut parts_by_msg: std::collections::HashMap<String, Vec<(Option<i64>, String, Value)>> =
         std::collections::HashMap::new();
     for p in parts {
         let mid = match first_str(&p, &["messageID", "message_id", "messageId"]) {
             Some(s) => s.to_string(),
             None => continue,
         };
+        let ord = part_ordinal(&p);
         let pid = first_str(&p, &["id"]).unwrap_or("").to_string();
         parts_by_msg
             .entry(mid)
             .or_default()
-            .push((pid, Value::Object(p)));
+            .push((ord, pid, Value::Object(p)));
     }
     for list in parts_by_msg.values_mut() {
-        list.sort_by(|a, b| a.0.cmp(&b.0));
+        let all_have_ordinal = list.iter().all(|(ord, _, _)| ord.is_some());
+        if all_have_ordinal {
+            list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        } else {
+            list.sort_by(|a, b| a.1.cmp(&b.1));
+        }
     }
 
     // Group messages by session id, carrying their parts.
@@ -460,16 +583,21 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
         };
         let mid = first_str(m, &["id"]).unwrap_or("").to_string();
         let role = first_str(m, &["role"]).unwrap_or("user").to_string();
-        let created = nested_num(m, "time", "created", &["created", "time_created"]);
+        let created = nested_num(
+            m,
+            "time",
+            "created",
+            &["created", "time_created", "created_at", "createdAt"],
+        );
         let part_values: Vec<Value> = if last_message_use.get(mid.as_str()) == Some(&index) {
             parts_by_msg
                 .remove(&mid)
-                .map(|list| list.into_iter().map(|(_, value)| value).collect())
+                .map(|list| list.into_iter().map(|(_, _, value)| value).collect())
                 .unwrap_or_default()
         } else {
             parts_by_msg
                 .get(&mid)
-                .map(|list| list.iter().map(|(_, value)| value.clone()).collect())
+                .map(|list| list.iter().map(|(_, _, value)| value.clone()).collect())
                 .unwrap_or_default()
         };
         let mut msg = json!({
@@ -494,7 +622,11 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
     // Deterministic in-session order: creation time, independent of table-scan
     // order (serde_json arena preserves push order, so the sort is stable).
     for msgs in msgs_by_session.values_mut() {
-        msgs.sort_by_key(|m| m["createdAt"].as_i64().unwrap_or(0));
+        msgs.sort_by(|a, b| {
+            let ca = a["createdAt"].as_i64().unwrap_or(0);
+            let cb = b["createdAt"].as_i64().unwrap_or(0);
+            ca.cmp(&cb)
+        });
     }
 
     let last_session_use: std::collections::HashMap<&str, usize> = sessions
@@ -558,7 +690,10 @@ pub fn read_opencode_sessions(home: String) -> Result<Vec<Value>, String> {
     };
     // Read-only so a running OpenCode instance is never disturbed.
     let conn = match Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(c) => c,
+        Ok(c) => {
+            let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+            c
+        }
         Err(e) => return Err(format!("opencode db open failed: {e}")),
     };
     build_sessions(&conn)
@@ -743,7 +878,9 @@ fn rows_as_maps_checked(
 }
 
 fn table_names_checked(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
-    let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'")?;
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND (sql IS NULL OR UPPER(sql) NOT LIKE 'CREATE VIRTUAL TABLE%')",
+    )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     rows.collect()
 }
@@ -1864,5 +2001,68 @@ mod tests {
             &trusted
         )
         .is_err());
+    }
+
+    #[test]
+    fn opencode_reader_merges_legacy_and_v2_4_session_part_tables_in_ordinal_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session (id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE message (id TEXT, session_id TEXT, role TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE session_message (id TEXT, session_id TEXT, role TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE part (id TEXT, message_id TEXT, type TEXT, text TEXT, time_updated INTEGER);
+            CREATE TABLE session_part (id TEXT, message_id TEXT, ordinal INTEGER, type TEXT, text TEXT, time_updated INTEGER);
+            INSERT INTO session VALUES ('s1', 'Hybrid', '/repo', 100, 300);
+            INSERT INTO message VALUES ('m1', 's1', 'user', 100, 100);
+            INSERT INTO message VALUES ('m2', 's1', 'assistant', 200, 200);
+            INSERT INTO session_message VALUES ('m2', 's1', 'assistant', 200, 250);
+            INSERT INTO session_message VALUES ('m3', 's1', 'assistant', 300, 300);
+            INSERT INTO part VALUES ('p1', 'm1', 'text', 'hello', 100);
+            INSERT INTO part VALUES ('p2', 'm2', 'text', 'old-reply', 200);
+            INSERT INTO session_part VALUES ('p2', 'm2', 0, 'text', 'updated-reply', 250);
+            INSERT INTO session_part VALUES ('p_b', 'm3', 1, 'text', 'second-by-ordinal', 300);
+            INSERT INTO session_part VALUES ('p_a', 'm3', 0, 'text', 'first-by-ordinal', 300);
+            ",
+        )
+        .unwrap();
+
+        let sessions = build_sessions(&conn).expect("merged sessions");
+        assert_eq!(sessions.len(), 1);
+        let msgs = sessions[0]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0]["parts"][0]["text"], "hello");
+        assert_eq!(msgs[1]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(msgs[1]["parts"][0]["text"], "updated-reply");
+        let m3_parts = msgs[2]["parts"].as_array().unwrap();
+        assert_eq!(m3_parts.len(), 2);
+        assert_eq!(m3_parts[0]["text"], "first-by-ordinal");
+        assert_eq!(m3_parts[1]["text"], "second-by-ordinal");
+    }
+
+    #[test]
+    fn opencode_reader_ignores_unrelated_tables_like_participant_and_message_draft() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session (id TEXT, title TEXT);
+            CREATE TABLE message (id TEXT, session_id TEXT, role TEXT, created_at INTEGER);
+            CREATE TABLE part (id TEXT, message_id TEXT, type TEXT, text TEXT);
+            CREATE TABLE participant (id TEXT, message_id TEXT, text TEXT);
+            CREATE TABLE message_draft (id TEXT, session_id TEXT, role TEXT, created_at INTEGER);
+            INSERT INTO session VALUES ('s1', 'Clean');
+            INSERT INTO message VALUES ('m1', 's1', 'user', 10);
+            INSERT INTO part VALUES ('p1', 'm1', 'text', 'real');
+            INSERT INTO participant VALUES ('p1', 'm1', 'polluted');
+            INSERT INTO message_draft VALUES ('m2', 's1', 'assistant', 20);
+            ",
+        )
+        .unwrap();
+
+        let sessions = build_sessions(&conn).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let msgs = sessions[0]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["parts"][0]["text"], "real");
     }
 }

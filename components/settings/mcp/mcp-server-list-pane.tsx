@@ -2,7 +2,9 @@
 
 import { useTranslations } from "next-intl"
 import {
+  ActivityIcon,
   FilterIcon,
+  Loader2Icon,
   PlusIcon,
   RowsIcon,
   SearchIcon,
@@ -25,6 +27,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { isMcpPanelGroupBy, isMcpPanelView, type McpPanelGroupBy } from "@/hooks/mcp"
 import type { McpServer } from "@cognia/agent-config-types"
+import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { McpServerList } from "./mcp-server-list"
 import type { McpRowDensity } from "./mcp-server-row"
 
@@ -40,6 +43,11 @@ interface Props {
   isFavorite: (id: string) => boolean
   toolCounts: ReadonlyMap<string, number>
   deniedToolCounts: ReadonlyMap<string, number>
+  probeStates?: ReadonlyMap<string, McpProbeState>
+  testingBatch?: boolean
+  canBatchTest?: boolean
+  onTestEnabled?: () => void
+  onCancelTest?: () => void
   onSetDensity: (density: McpRowDensity) => void
   onSetGroupBy: (groupBy: McpPanelGroupBy) => void
   onOpen: (id: string) => void
@@ -72,6 +80,11 @@ export function McpServerListPane({
   isFavorite,
   toolCounts,
   deniedToolCounts,
+  probeStates,
+  testingBatch = false,
+  canBatchTest = false,
+  onTestEnabled,
+  onCancelTest,
   onSetDensity,
   onSetGroupBy,
   onOpen,
@@ -137,6 +150,26 @@ export function McpServerListPane({
               </Badge>
             )}
           </Button>
+          {(onTestEnabled || onCancelTest) && (
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-8 shrink-0"
+              disabled={!testingBatch && !canBatchTest}
+              onClick={testingBatch ? onCancelTest : onTestEnabled}
+              title={testingBatch ? tList("cancelConnectivityCheck") : tList("checkConnectivity")}
+              aria-label={
+                testingBatch ? tList("cancelConnectivityCheck") : tList("checkConnectivity")
+              }
+              data-testid="mcp-batch-test-btn"
+            >
+              {testingBatch ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <ActivityIcon className="size-3.5" />
+              )}
+            </Button>
+          )}
           <Button
             size="icon"
             className="size-8 shrink-0"
@@ -248,6 +281,7 @@ export function McpServerListPane({
             isFavorite={isFavorite}
             toolCounts={toolCounts}
             deniedToolCounts={deniedToolCounts}
+            probeStates={probeStates}
             onOpen={onOpen}
             onToggleSelect={onToggleSelect}
             onToggleFavorite={onToggleFavorite}

@@ -22,7 +22,11 @@
  * `classify-risk.test.ts`. Per ADR-0070.
  */
 
-import { normalizeToolId, RISK_EXTERNAL_SEND_TOOL_IDS } from "./outbound-tools"
+import {
+  isRiskExternalSendToolId,
+  normalizeToolId,
+  RISK_EXTERNAL_SEND_TOOL_IDS,
+} from "./outbound-tools"
 import { RISK_SURFACES, type RiskSurfaceId } from "./risk-surfaces"
 
 export type RiskTier = "low" | "medium" | "high"
@@ -210,7 +214,13 @@ export function classifyRisk(input: RiskInput): RiskAssessment {
 
   // ── external-send ──
   {
-    const hit = firstIn(tools, EXTERNAL_SEND_IDS) ?? firstIn(capabilities, EXTERNAL_SEND_IDS)
+    const scopedHit =
+      input.toolIds.find((id) => isRiskExternalSendToolId(id)) ??
+      input.capabilityIds.find((id) => isRiskExternalSendToolId(id))
+    const hit =
+      firstIn(tools, EXTERNAL_SEND_IDS) ??
+      firstIn(capabilities, EXTERNAL_SEND_IDS) ??
+      (scopedHit ? normalizeToolId(scopedHit) : undefined)
     if (hit) hits.push({ id: "external-send", evidence: hit })
   }
 

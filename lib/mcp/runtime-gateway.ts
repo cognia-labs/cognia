@@ -231,6 +231,61 @@ export class McpRuntimeGateway {
     const startedAt = this.now()
     this.bumpMetric("toolCalls")
     try {
+      // Desktop WebViews cannot spawn stdio MCP processes directly; route stdio
+      // calls through the sidecar's guarded `mcp-call-tool` feature_call while
+      // keeping http/sse on the WebView transport so OAuth refreshAuth works (A3).
+      if (isTauri() && input.server.transport === "stdio" && this.open === openMcpClient) {
+        await this.authorize(input, true)
+        const { assertPersonalEgress, runPersonalEgressOperation } =
+          await import("@/lib/execution/personal-egress")
+        await assertPersonalEgress(input.credentialContext ?? {})
+        if (input.signal?.aborted) throw new Error("MCP operation aborted")
+        const timeoutMs = Math.min(input.deadlineMs ?? this.toolTimeoutMs, this.toolTimeoutMs)
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+          throw new Error("MCP tool call timed out")
+        }
+        const { callMcpToolViaSidecar } = await import("./discovery")
+        const controller = new AbortController()
+        let timedOut = false
+        const forwardAbort = () => controller.abort()
+        input.signal?.addEventListener("abort", forwardAbort, { once: true })
+        const abortTimer = setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+        const operation = runPersonalEgressOperation(input.credentialContext ?? {}, () =>
+          callMcpToolViaSidecar(
+            input.server,
+            input.toolName,
+            input.args,
+            {
+              abortSignal: controller.signal,
+              surface: input.surface,
+              interactive: input.interactive,
+              grant: input.grant,
+              timeoutMs,
+              skipAudit: true,
+            },
+            { now: this.now }
+          )
+        )
+        let result: Awaited<typeof operation>
+        try {
+          result = await withTimeout(operation, timeoutMs, input.signal, "MCP tool call timed out")
+        } catch (error) {
+          if (timedOut) throw new Error("MCP tool call timed out")
+          throw error
+        } finally {
+          clearTimeout(abortTimer)
+          input.signal?.removeEventListener("abort", forwardAbort)
+        }
+        void auditOutbound(input, startedAt, this.now(), result.isError ? "tool-error" : undefined)
+        return {
+          isError: result.isError,
+          content: result.content,
+          structuredContent: result.structuredContent,
+        }
+      }
       const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
       await assertPersonalEgress(input.credentialContext ?? {})
       const timeoutMs = Math.min(input.deadlineMs ?? this.toolTimeoutMs, this.toolTimeoutMs)
@@ -648,7 +703,7 @@ export class McpRuntimeGateway {
   }
 }
 
-function runtimeFingerprint(server: McpServer): string {
+export function runtimeFingerprint(server: McpServer): string {
   return `${server.revision ?? 1}:${server.credentialVersion ?? 0}:${fingerprintMcpDefinition(server)}`
 }
 
@@ -737,7 +792,7 @@ function classifyError(error: unknown, fallback = "connect-failed"): string {
   const message = error instanceof Error ? error.message : String(error)
   if (/auth|unauthorized|401/i.test(message)) return "needs-auth"
   if (/execution (?:deny|ask)|trust is blocked|pending MCP/i.test(message)) return "blocked"
-  if (/timeout/i.test(message)) return "timeout"
+  if (/timeout|timed out/i.test(message)) return "timeout"
   if (/abort/i.test(message)) return "aborted"
   return fallback
 }

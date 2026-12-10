@@ -4,7 +4,12 @@
 // optionally call `pushAllToNative()` to project it onto disk.
 
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
-import { listSkills, upsertSkillByCanonicalId } from "@/lib/db/skills"
+import {
+  listSkills,
+  SkillDeletedDuringUpdateError,
+  upsertSkillByCanonicalId,
+  type SkillDatabaseScope,
+} from "@/lib/db/skills"
 import { fetchRegistrySkillContent } from "./marketplace-registry"
 import { fetchSkillsShDetail, fetchSkillsShSkillContent } from "./marketplace-skillssh"
 import { computeSkillsShFilesHash, filesToBundleResult } from "./skillssh-install"
@@ -13,6 +18,8 @@ import type { FetchSkillContent, MarketplaceItem } from "./marketplace-types"
 import type { Skill, SkillStatus, SkillValidationError } from "@cognia/agent-config-types"
 
 /** Options for a marketplace install. */
+export { SkillDeletedDuringUpdateError }
+
 export interface MarketplaceInstallOptions {
   /** Full client-computed snapshot hash accepted during update review. */
   expectedHash?: string
@@ -23,6 +30,22 @@ export interface MarketplaceInstallOptions {
    * issues force `error`; portability findings remain runnable but not exportable.
    */
   disabledByDefault?: boolean
+  /** Abort signal that cancels in-flight download/write before any DB mutation (HU-14). */
+  signal?: AbortSignal
+  /** Target database fence captured when the operation started (HU-14). */
+  scope?: SkillDatabaseScope
+  /** Existing skill row id for update flows; throws SkillDeletedDuringUpdateError if deleted (HU-19). */
+  updateOnlySkillId?: string
+  /** Keep the user's disabled/enabled choice across updates unless the new bundle errors (HU-12). */
+  preserveExistingStatus?: boolean
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  throw Object.assign(new Error("Skill update cancelled"), {
+    name: "AbortError",
+    code: "cancelled",
+  })
 }
 
 export class SkillContentChangedError extends Error {
@@ -66,7 +89,11 @@ async function installSkillsShItem(
   item: MarketplaceItem,
   opts?: MarketplaceInstallOptions
 ): Promise<{ skill: Skill; created: boolean; validationErrors: SkillValidationError[] }> {
+  throwIfAborted(opts?.signal)
+  opts?.scope?.assertActive?.()
   const detail = await fetchSkillsShDetail(item)
+  throwIfAborted(opts?.signal)
+  opts?.scope?.assertActive?.()
   const marketplaceHash = await computeSkillsShFilesHash(detail.files)
   if (opts?.expectedHash !== undefined && marketplaceHash !== opts.expectedHash) {
     throw new SkillContentChangedError()
@@ -90,6 +117,10 @@ async function installSkillsShItem(
       status,
     },
     canonicalId,
+    scope: opts?.scope,
+    signal: opts?.signal,
+    updateOnlySkillId: opts?.updateOnlySkillId,
+    preserveExistingStatus: opts?.preserveExistingStatus,
   })
   return { skill, created, validationErrors }
 }
@@ -115,6 +146,8 @@ export async function installMarketplaceItem(
   if (opts?.expectedHash !== undefined) {
     throw new Error("Content-hash-bound updates are only supported for skills.sh installs")
   }
+  throwIfAborted(opts?.signal)
+  opts?.scope?.assertActive?.()
   const fetched = await fetchMarketplaceContent(item)
   const { draft } = parseSkillMarkdown(fetched.content, {
     fallbackName: item.name,
@@ -146,6 +179,8 @@ export async function installMarketplaceItem(
   // fall back to a synthesised one if a future adapter ever omits it so
   // the row still lands somewhere stable rather than silently going
   // through the no-canonical path.
+  throwIfAborted(opts?.signal)
+  opts?.scope?.assertActive?.()
   const canonicalId = fetched.canonicalId ?? `${item.source}:${item.sourceId ?? item.id}`
   const { skill, created } = await upsertSkillByCanonicalId({
     draft: {
@@ -164,6 +199,10 @@ export async function installMarketplaceItem(
       status,
     },
     canonicalId,
+    scope: opts?.scope,
+    signal: opts?.signal,
+    updateOnlySkillId: opts?.updateOnlySkillId,
+    preserveExistingStatus: opts?.preserveExistingStatus,
   })
   return { skill, created, validationErrors }
 }

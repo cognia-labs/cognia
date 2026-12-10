@@ -29,11 +29,23 @@ jest.mock("@cognia/logging", () => ({
   loggers: { mcp: { info: jest.fn(), error: jest.fn(), warn: jest.fn() } },
 }))
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => false }))
 jest.mock("@/hooks/agent/use-agent-status", () => ({
   useAgentStatuses: () => ({ statuses: [], loading: false }),
+}))
+
+const discoverMock = jest.fn()
+const recordCapsMock = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/mcp/discovery", () => ({
+  discoverMcpServerViaSidecar: (...args: unknown[]) => discoverMock(...args),
+}))
+jest.mock("@/lib/mcp/runtime-gateway", () => ({
+  recordMcpCapabilities: (...args: unknown[]) => recordCapsMock(...args),
+}))
+jest.mock("@/hooks/platform/use-surface-reach", () => ({
+  useSurfaceReach: () => ({ available: true, reason: null }),
 }))
 
 jest.mock("./mcp-batch-actions-bar", () => ({
@@ -57,17 +69,22 @@ jest.mock("./mcp-server-list", () => ({
     onOpen,
     toolCounts,
     deniedToolCounts,
+    probeStates,
   }: {
     servers: { id: string }[]
     onToggle: (s: unknown, enabled: boolean) => void
     onOpen: (id: string) => void
     toolCounts: ReadonlyMap<string, number>
     deniedToolCounts: ReadonlyMap<string, number>
+    probeStates?: ReadonlyMap<string, { status: string }>
   }) => (
     <div
       data-testid="server-list"
       data-tools={JSON.stringify([...toolCounts])}
       data-denied={JSON.stringify([...deniedToolCounts])}
+      data-probes={JSON.stringify(
+        probeStates ? [...probeStates].map(([id, st]) => [id, st.status]) : []
+      )}
     >
       {servers.length}
       <button onClick={() => onToggle(servers[0], false)}>toggle-first</button>
@@ -85,7 +102,7 @@ jest.mock("./server-seed", () => ({
   }),
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { McpMyServersTab } from "./mcp-my-servers-tab"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -321,5 +338,65 @@ describe("McpMyServersTab", () => {
     // rail wires up: the detail pane and the row menu both call `openExport`.
     useMcpPanelStore.getState().openExport(["a"])
     expect(useMcpPanelStore.getState().exportTarget).toEqual({ serverIds: ["a"] })
+  })
+
+  it("runs batch connectivity checks on enabled visible servers and records capabilities", async () => {
+    discoverMock.mockReset().mockResolvedValue({
+      ok: true,
+      toolCount: 2,
+      tools: [{ name: "ping" }, { name: "pong" }],
+      resources: [],
+      prompts: [],
+      durationMs: 20,
+    })
+    recordCapsMock.mockClear()
+    mockServers = [server("a", { enabled: true }), server("b", { enabled: false })]
+    render(<McpMyServersTab />)
+
+    fireEvent.click(screen.getByTestId("mcp-batch-test-btn"))
+    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(1))
+    expect(discoverMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "a" }),
+      expect.anything()
+    )
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("server-list").dataset.probes ?? "[]")).toEqual([
+        ["a", "ok"],
+      ])
+    )
+    expect(recordCapsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores synchronous rapid double-clicks on batch connectivity check while a probe is starting", async () => {
+    let resolveProbe!: (v: unknown) => void
+    discoverMock.mockReset().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve
+        })
+    )
+    mockServers = [server("a", { enabled: true })]
+    render(<McpMyServersTab />)
+
+    const btn = screen.getByTestId("mcp-batch-test-btn")
+    act(() => {
+      btn.click()
+      btn.click()
+    })
+    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(1))
+    resolveProbe({
+      ok: true,
+      toolCount: 1,
+      tools: [{ name: "ping" }],
+      resources: [],
+      prompts: [],
+      durationMs: 5,
+    })
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("server-list").dataset.probes ?? "[]")).toEqual([
+        ["a", "ok"],
+      ])
+    )
+    expect(discoverMock).toHaveBeenCalledTimes(1)
   })
 })

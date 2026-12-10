@@ -162,7 +162,16 @@ export function conversationToCanonical(
       ...(reasoningPieces.length > 0 ? { reasoning: reasoningPieces.join("") } : {}),
       ...(richParts.length > 0 ? { parts: richParts } : {}),
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      ...(typeof metadata?.model === "string" ? { model: metadata.model } : {}),
+      ...(() => {
+        const runModel = (metadata?.run as { modelId?: unknown } | undefined)?.modelId
+        const resolved =
+          typeof runModel === "string" && runModel
+            ? runModel
+            : typeof metadata?.model === "string" && metadata.model
+              ? metadata.model
+              : undefined
+        return resolved ? { model: resolved } : {}
+      })(),
       ...(usage ? { usage } : {}),
       ...(metadata?.personalMarks || metadata?.personalMarkVersion === 1
         ? {

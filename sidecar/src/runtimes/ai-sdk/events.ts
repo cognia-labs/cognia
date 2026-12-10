@@ -80,6 +80,11 @@ export function createEventAdapter(ctx: EventAdapterContext) {
   const sourceKeys = new Set<string>()
   let initEmitted = false
   let lastUsage: unknown = null
+  // Frozen for the current leg so an in-flight `setModel` only takes effect on
+  // the next leg/turn without relabeling the currently streaming assistant block.
+  let activeLegModel = ctx.model
+  let lastResponseModelId: string | undefined
+  let modelSwitched = false
   // The AI SDK `finishReason` from the closing `finish` event, mapped to an
   // Anthropic-style `stop_reason` on the sealed assistant snapshot so downstream
   // consumers (e.g. the ACP server's turn-end translation) can distinguish a
@@ -284,7 +289,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
         id: messageId,
         type: "message",
         role: "assistant",
-        model: ctx.model,
+        model: activeLegModel,
         content,
         stop_reason: lastStopReason,
         stop_sequence: null,
@@ -393,6 +398,10 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       return out
     },
     "finish-step": (event, out) => {
+      const responseModel = (event as { response?: { modelId?: unknown } }).response?.modelId
+      if (typeof responseModel === "string" && responseModel.trim()) {
+        lastResponseModelId = responseModel.trim()
+      }
       out.push(streamEnvelope({ type: "step_finish" }))
       return out
     },
@@ -657,6 +666,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       lastUsage = null
       lastStopReason = null
       streamStartId = null
+      activeLegModel = ctx.model
     },
 
     /**
@@ -691,7 +701,17 @@ export function createEventAdapter(ctx: EventAdapterContext) {
      *
      */
     setModel(nextModel: unknown) {
-      if (typeof nextModel === "string" && nextModel) ctx.model = nextModel
+      if (typeof nextModel === "string" && nextModel) {
+        ctx.model = nextModel
+        modelSwitched = true
+        const legIdle =
+          streamStartId === null &&
+          !textBuf &&
+          !reasoningBuf &&
+          completedToolUses.length === 0 &&
+          sourceCitations.length === 0
+        if (legIdle) activeLegModel = nextModel
+      }
     },
 
     handle(value: unknown) {
@@ -739,6 +759,13 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       // a `success` whose `stop_reason` says the reply is not finished.
       const failed = info?.failed === true
       const budgetExhausted = !failed && info?.budgetExhausted === true
+      const servedModel = lastResponseModelId ?? (modelSwitched ? activeLegModel : undefined)
+      const servedBy =
+        servedModel && ctx.provider
+          ? { provider_id: ctx.provider, model_id: servedModel }
+          : undefined
+      lastResponseModelId = undefined
+      modelSwitched = false
       const result = {
         type: "result",
         subtype: failed
@@ -751,6 +778,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
         stop_reason: lastStopReason ?? (failed || budgetExhausted ? null : "end_turn"),
         ...(info?.interrupted === true && !failed ? { terminal_reason: "aborted_streaming" } : {}),
         ...(typeof info?.finishReason === "string" ? { finish_reason: info.finishReason } : {}),
+        ...(servedBy ? { served_by: servedBy } : {}),
         duration_ms: durationMs,
         duration_api_ms: durationMs,
         num_turns: Math.max(1, Math.floor(info?.steps ?? 1)),

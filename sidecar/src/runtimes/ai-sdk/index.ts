@@ -33,6 +33,7 @@ import {
 } from "../../context/compaction.ts"
 import { planDeliveryReady } from "../../context/progress-checkpoint.ts"
 import { partitionPrompt } from "../../providers/prompt-partition.ts"
+import { sanitizeToolMap } from "../../policy/tool-catalog/model-names.ts"
 import {
   normalizeCacheCreation,
   normalizeUsageBlock,
@@ -755,6 +756,7 @@ export function dispatchAiSdk({
   // Teardown for external MCP-server connections, set when they're opened.
   /** @type {(() => Promise<void>) | null} */
   let mcpClose: (() => Promise<void>) | null = null
+  let mcpGeneration = 0
   const toolSession = createToolSessionContext({
     sendOptions,
     log,
@@ -1135,6 +1137,7 @@ export function dispatchAiSdk({
     nextTurnVerificationBudget = undefined
     let closePreviousMcp: (() => Promise<void>) | null = null
     if (verificationWasEnabled !== verificationBudget.snapshot().enabled) {
+      mcpGeneration += 1
       closePreviousMcp = mcpClose
       mcpClose = null
       toolsCache = undefined
@@ -1598,6 +1601,7 @@ export function dispatchAiSdk({
                       }
                     }
                   : undefined
+              const generation = ++mcpGeneration
               const mcp = await buildAiSdkMcpTools({
                 workerToolAdmission: workerAdmission,
                 contentSafety: sendOptions.contentSafety,
@@ -1613,16 +1617,14 @@ export function dispatchAiSdk({
                 mcpCachedTools: agentScopedSendOptions.mcpCachedTools,
                 lazyDeferServers,
                 onServerToolsChanged: (serverName, refreshedTools) => {
-                  if (!toolSearchController) return
-                  void import("../../policy/tool-catalog/model-names.ts").then(
-                    ({ sanitizeToolMap }) => {
-                      const renamed = sanitizeToolMap(refreshedTools as ToolSet)
-                      for (const [modelName, original] of renamed.aliases) {
-                        toolNameAliases.set(modelName, original)
-                      }
-                      toolSearchController?.updateDeferredServerTools(serverName, renamed.tools)
-                    }
-                  )
+                  if (closing || generation !== mcpGeneration) return
+                  const activeController = toolSearchController
+                  if (!activeController) return
+                  const renamed = sanitizeToolMap(refreshedTools as ToolSet)
+                  for (const [modelName, original] of renamed.aliases) {
+                    toolNameAliases.set(modelName, original)
+                  }
+                  activeController.updateDeferredServerTools(serverName, renamed.tools)
                 },
                 ...(onElicitation ? { onElicitation } : {}),
                 emitMcpMetric: (metric) =>
@@ -1639,16 +1641,22 @@ export function dispatchAiSdk({
                 emitMcpLog: (entry) =>
                   emit({ ...buildMcpLogEvent({ sessionId, ts: Date.now(), ...entry }) }),
               })
-              mcpClose = mcp.close
-              if (Object.keys(mcp.tools).length > 0) {
-                const merged = { ...toolsCache, ...mcp.tools }
-                // Re-sort so the tools map serializes identically across turns
-                // (prompt-cache prefix stability), matching buildAiSdkTools.
-                toolsCache = Object.fromEntries(
-                  Object.keys(merged)
-                    .sort()
-                    .map((k) => [k, merged[k]])
-                ) as ToolSet
+              if (closing || generation !== mcpGeneration) {
+                void mcp
+                  .close()
+                  .catch((err) => log("warn", `stale mcp teardown failed: ${errorToMessage(err)}`))
+              } else {
+                mcpClose = mcp.close
+                if (Object.keys(mcp.tools).length > 0) {
+                  const merged = { ...toolsCache, ...mcp.tools }
+                  // Re-sort so the tools map serializes identically across turns
+                  // (prompt-cache prefix stability), matching buildAiSdkTools.
+                  toolsCache = Object.fromEntries(
+                    Object.keys(merged)
+                      .sort()
+                      .map((k) => [k, merged[k]])
+                  ) as ToolSet
+                }
               }
             } catch (err) {
               log(
@@ -2806,6 +2814,7 @@ export function dispatchAiSdk({
       inputStream.close()
       toolSession.disposeResolvers()
       // Disconnect any external MCP servers opened for this session.
+      mcpGeneration += 1
       if (mcpClose) {
         const done = mcpClose
         mcpClose = null

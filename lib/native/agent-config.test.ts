@@ -53,4 +53,14 @@ describe("multi-agent MCP IO", () => {
       value: { mcpServers: { a: { command: "a" } } },
     })
   })
+
+  it("writeAgentConfig includes expectedRaw when supplied for external-edit detection", async () => {
+    callSpy.mockResolvedValueOnce({ path: "/x", backupPath: "/x.bak" })
+    await writeAgentConfig("cursor", { mcpServers: {} }, "{\n}\n")
+    expect(callSpy).toHaveBeenCalledWith("write_agent_config", {
+      agent: "cursor",
+      value: { mcpServers: {} },
+      expectedRaw: "{\n}\n",
+    })
+  })
 })
