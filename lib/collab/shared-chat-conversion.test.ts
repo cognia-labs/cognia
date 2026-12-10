@@ -1182,7 +1182,7 @@ describe("authoritative host history & assistant projection during conversion (#
     })
     const client = makeClient()
 
-    const result = await convertLocalSessionToShared(client, {
+    const result = await convertLocalSessionToShared(client as never, {
       localSessionId: "paired_1",
       orgId: "org_1",
       workspaceId: "workspace_1",
@@ -1202,7 +1202,7 @@ describe("authoritative host history & assistant projection during conversion (#
     const client = makeClient()
 
     await expect(
-      convertLocalSessionToShared(client, {
+      convertLocalSessionToShared(client as never, {
         localSessionId: "paired_1",
         orgId: "org_1",
         workspaceId: "workspace_1",
@@ -1249,7 +1249,7 @@ describe("authoritative host history & assistant projection during conversion (#
     } as never)
 
     const client = makeClient()
-    await convertLocalSessionToShared(client, {
+    await convertLocalSessionToShared(client as never, {
       localSessionId: "paired_1",
       orgId: "org_1",
       workspaceId: "workspace_1",

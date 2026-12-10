@@ -5,6 +5,7 @@ import type {
   ChatSession,
   SessionEvent,
   SharedSession,
+  SharedToolDetail,
   StoredMessage,
 } from "@cognia/agent-config-types"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
@@ -23,10 +24,7 @@ import { personalMarkContextForSession } from "@/lib/execution/personal-marks"
 import { readHostPersonContext, recordPersonalSinkReceipt } from "@/lib/execution/personal-sink"
 import { effectivePersonalMarks } from "@cognia/plugin-contract/types/execution/personal-visibility"
 import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
-import {
-  createSharedAssistantProjector,
-  type SharedToolDetail,
-} from "./shared-assistant-projection"
+import { createSharedAssistantProjector } from "./shared-assistant-projection"
 import { projectSharedPersonalMessages } from "./shared-personal-projection"
 
 type SharedChatConversionClient = { readonly baseUrl?: string } & Pick<

@@ -171,6 +171,7 @@ async function buildPreviewFileEntries(
     sha256: "",
     chunkSize: 1,
     chunkCount: 0,
+    ivPrefix: "",
   }))
   const fromAttachments: ShareFileEntry[] = await Promise.all(
     attachments.map(async (att, index) => {
@@ -185,6 +186,7 @@ async function buildPreviewFileEntries(
         sha256: "",
         chunkSize: 1,
         chunkCount: 0,
+        ivPrefix: "",
       }
     })
   )

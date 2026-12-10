@@ -107,9 +107,9 @@ function sanitizePublicPart(
         PUBLIC_SOURCE_ORIGINS.has(String((item as { origin?: unknown }).origin ?? ""))
     )
     if (publicSources.length === 0) return null
-    return { ...cleaned, sources: publicSources } as StoredMessage["parts"][number]
+    return { ...cleaned, sources: publicSources } as unknown as StoredMessage["parts"][number]
   }
-  return cleaned as StoredMessage["parts"][number]
+  return cleaned as unknown as StoredMessage["parts"][number]
 }
 
 /** Strict session-field whitelist for anonymous public shares. */

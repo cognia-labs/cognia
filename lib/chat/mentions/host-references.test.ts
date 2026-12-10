@@ -68,7 +68,10 @@ afterEach(() => {
   profile = "desktop"
   __resetRuntimeSnapshotForTesting()
   useSettingsStore.setState({
-    settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+    settings: {
+      ...useSettingsStore.getState().settings,
+      mobileRuntimeMode: undefined,
+    } as never,
   })
   __setHostHistoryReferenceClientForTests(null)
 })
@@ -88,13 +91,19 @@ describe("historyReferencesLiveOnHost", () => {
   it("returns false on standalone BYOK mobile even when detectHostProfile reports mobile-companion (#11)", () => {
     profile = "mobile-companion"
     useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: "standalone" },
+      settings: {
+        ...useSettingsStore.getState().settings,
+        mobileRuntimeMode: "standalone",
+      } as never,
     })
     expect(historyReferencesLiveOnHost()).toBe(false)
 
     // Explicit standalone runtime target also stays local.
     useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+      settings: {
+        ...useSettingsStore.getState().settings,
+        mobileRuntimeMode: undefined,
+      } as never,
     })
     setRuntimeSnapshot({
       target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },

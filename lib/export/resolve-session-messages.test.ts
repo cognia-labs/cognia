@@ -130,7 +130,10 @@ describe("resolveAuthoritativeSessionMessages (F1 / F25)", () => {
       connectionState: "offline",
     })
     useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: "standalone" },
+      settings: {
+        ...useSettingsStore.getState().settings,
+        mobileRuntimeMode: "standalone",
+      } as never,
     })
 
     try {
@@ -143,7 +146,10 @@ describe("resolveAuthoritativeSessionMessages (F1 / F25)", () => {
     } finally {
       __resetRuntimeSnapshotForTesting()
       useSettingsStore.setState({
-        settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+        settings: {
+          ...useSettingsStore.getState().settings,
+          mobileRuntimeMode: undefined,
+        } as never,
       })
     }
   })
