@@ -6,6 +6,13 @@ import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/typ
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import {
+  beginOperation,
+  isAbortLikeError,
+  measureOperation,
+  recordOperationDuration,
+  type OperationOutcome,
+} from "@/lib/perf/operation-performance"
+import {
   getCommandDescriptor,
   isLocalOnlyCommand,
   type CommandDescriptor,
@@ -20,6 +27,7 @@ import {
 } from "./companion-contract"
 import { type CompanionConfig, companionStorage } from "./companion-storage"
 import {
+  mintW3cTraceparent,
   traceparentHeaderValue,
   transportCommandTimeoutMs,
   type Transport,
@@ -700,6 +708,10 @@ function mayCarryTraceparent(url: string, deviceId: string): boolean {
 }
 
 /** True when `baseUrl` yields a `wss://` socket — i.e. one with a certificate. */
+function isSelfMonitoredDiagnosticCommand(name: string): boolean {
+  return name.startsWith("perf_") || name.startsWith("telemetry_") || name === "host_turn_observe"
+}
+
 function isTlsBaseUrl(baseUrl: string): boolean {
   try {
     return new URL(baseUrl).protocol === "https:"
@@ -1321,6 +1333,11 @@ export class CompanionTransport implements Transport {
     // One key for every round below: a request the Host refused for quota
     // never ran, and a later round that does run is still the same request.
     const mintedKey = crypto.randomUUID()
+    const observed = !isSelfMonitoredDiagnosticCommand(name)
+    const runRtcAttempt = <R>(run: () => Promise<R>): Promise<R> =>
+      observed ? measureOperation("transport.remote.rtc-attempt", run) : run()
+    const runRelayFallback = <R>(run: () => Promise<R>): Promise<R> =>
+      observed ? measureOperation("transport.remote.fallback.http-to-relay", run) : run()
     const execute = async (): Promise<T> => {
       signal.throwIfAborted()
       // ADR-0021 — route through the WebRTC DataChannel when it is open,
@@ -1340,7 +1357,12 @@ export class CompanionTransport implements Transport {
         (descriptor?.idempotency === "required" && idempotencyKey !== undefined)
       // The caller's span, so the Host's `companion.rpc.execute` span joins the
       // caller's trace instead of starting a disconnected one on every hop.
-      const traceparent = traceparentHeaderValue(options?.traceparent)
+      // Mint a root W3C traceparent for generic Companion RPC calls when the
+      // caller did not thread one, so HTTP (when CORS-permitted) and WebRTC
+      // calls join end-to-end Host traces (F06).
+      const traceparent =
+        traceparentHeaderValue(options?.traceparent) ??
+        (observed ? mintW3cTraceparent() : undefined)
       // A Host this build cannot reach directly (pinned HTTPS that the native
       // stack cannot enforce) is still reachable over the relay data lane,
       // which the pairing's room keys authenticate end to end (ADR-0170). Every
@@ -1356,11 +1378,13 @@ export class CompanionTransport implements Transport {
         const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
         try {
           signal.throwIfAborted()
-          const result = await rtc.call<T>(name, args ?? {}, {
-            idempotencyKey,
-            deadlineAt,
-            traceparent,
-          })
+          const result = await runRtcAttempt(() =>
+            rtc.call<T>(name, args ?? {}, {
+              idempotencyKey,
+              deadlineAt,
+              traceparent,
+            })
+          )
           this.setPlaneHealth({ rpc: "ready" })
           return result
         } catch (err) {
@@ -1369,14 +1393,18 @@ export class CompanionTransport implements Transport {
           throw new CompanionError({ code: "network", message: err.message, retryable: true })
         }
       }
+      let fellBackFromRtc = false
       if (this.preferRtc()) {
         try {
           signal.throwIfAborted()
           const params = args ?? {}
-          return await this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent })
+          return await runRtcAttempt(() =>
+            this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent })
+          )
         } catch (err) {
           if (!(err instanceof RtcCarrierError) || !retryable) throw err
           signal.throwIfAborted()
+          fellBackFromRtc = true
           // Hard-fail on the data channel → fall back to HTTPS. The data
           // channel teardown is handled by its own state listener; we just
           // proceed below and let the existing path run.
@@ -1405,7 +1433,9 @@ export class CompanionTransport implements Transport {
           timeoutMs,
           deadlineAt,
           signal,
-          traceparent
+          traceparent,
+          observed,
+          fellBackFromRtc
         )
       } catch (error) {
         // Fresh pairing negotiates the Host before its signaling controller
@@ -1425,14 +1455,17 @@ export class CompanionTransport implements Transport {
         )
           throw error
         signal.throwIfAborted()
-        const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
+        // Measure relay route negotiation/open under `http-to-relay` without nesting `rtc-attempt` (F04).
+        const rtc = await runRelayFallback(() => this.awaitRelayRoute(config, deadlineAt, signal))
         try {
           signal.throwIfAborted()
-          const result = await rtc.call<T>(name, args ?? {}, {
-            idempotencyKey,
-            deadlineAt,
-            traceparent,
-          })
+          const result = await runRtcAttempt(() =>
+            rtc.call<T>(name, args ?? {}, {
+              idempotencyKey,
+              deadlineAt,
+              traceparent,
+            })
+          )
           this.setPlaneHealth({ rpc: "ready" })
           return result
         } catch (relayError) {
@@ -1461,16 +1494,38 @@ export class CompanionTransport implements Transport {
           const wait = quotaWaitMs(error)
           if (wait === null || round >= QUOTA_MAX_EXTRA_ROUNDS || Date.now() + wait >= deadlineAt)
             throw error
-          await sleep(wait, signal)
+          if (observed) {
+            const waitStart = performance.now()
+            try {
+              await sleep(wait, signal)
+              recordOperationDuration(
+                "transport.remote.retry-wait",
+                performance.now() - waitStart,
+                "success"
+              )
+            } catch (sleepErr) {
+              recordOperationDuration(
+                "transport.remote.retry-wait",
+                performance.now() - waitStart,
+                isAbortLikeError(sleepErr) ? "cancelled" : "error"
+              )
+              throw sleepErr
+            }
+          } else {
+            await sleep(wait, signal)
+          }
         }
       }
     }
-    try {
-      return await Promise.race([executeWithinQuota(), expired])
-    } finally {
-      clearTimeout(timer)
-      this.pendingCalls.delete(controller)
+    const runLogicalCall = async (): Promise<T> => {
+      try {
+        return await Promise.race([executeWithinQuota(), expired])
+      } finally {
+        clearTimeout(timer)
+        this.pendingCalls.delete(controller)
+      }
     }
+    return observed ? measureOperation("transport.remote.call", runLogicalCall) : runLogicalCall()
   }
 
   /**
@@ -1758,6 +1813,7 @@ export class CompanionTransport implements Transport {
     }
     if (this.rtc) {
       this.rtc.updateRtcConfiguration(options.rtcConfiguration)
+      this.rtc.nudgeP2pUpgrade()
       return
     }
     if (this.rtcConnecting) {
@@ -2320,172 +2376,241 @@ export class CompanionTransport implements Transport {
     timeoutMs: number,
     deadlineAt: number,
     signal: AbortSignal,
-    traceparent?: string
+    traceparent?: string,
+    observed = true,
+    fellBackFromRtc = false
   ): Promise<T> {
     let lastError: CompanionError | null = null
     let authRetryUsed = false
     let retryAfterMs: number | null = null
+    let rtcFallbackPending = observed && fellBackFromRtc
+    let finishRtcFallback: ((outcome?: OperationOutcome) => void) | null = null
+    const settleRtcFallback = (outcome: OperationOutcome) => {
+      if (!finishRtcFallback) return
+      const fn = finishRtcFallback
+      finishRtcFallback = null
+      fn(outcome)
+    }
 
-    for (let attempt = 0; attempt < HTTP_MAX_ATTEMPTS; attempt++) {
-      if (attempt > 0) {
-        const ceiling = Math.min(HTTP_BACKOFF_CAP_MS, HTTP_BACKOFF_BASE_MS * 2 ** (attempt - 1))
-        const delay = retryAfterMs ?? Math.floor(backoffRandom() * ceiling)
-        if (delay >= deadlineAt - Date.now() && lastError) throw lastError
-        retryAfterMs = null
-        await sleep(delay, signal)
-      }
+    try {
+      for (let attempt = 0; attempt < HTTP_MAX_ATTEMPTS; attempt++) {
+        if (attempt > 0) {
+          const ceiling = Math.min(HTTP_BACKOFF_CAP_MS, HTTP_BACKOFF_BASE_MS * 2 ** (attempt - 1))
+          const delay = retryAfterMs ?? Math.floor(backoffRandom() * ceiling)
+          if (delay >= deadlineAt - Date.now() && lastError) throw lastError
+          retryAfterMs = null
+          if (observed) {
+            const waitStart = performance.now()
+            try {
+              await sleep(delay, signal)
+              recordOperationDuration(
+                "transport.remote.retry-wait",
+                performance.now() - waitStart,
+                "success"
+              )
+            } catch (sleepErr) {
+              recordOperationDuration(
+                "transport.remote.retry-wait",
+                performance.now() - waitStart,
+                isAbortLikeError(sleepErr) ? "cancelled" : "error"
+              )
+              throw sleepErr
+            }
+          } else {
+            await sleep(delay, signal)
+          }
+        }
 
-      signal.throwIfAborted()
-      // DPoP proofs are single-use replay tokens. Mint authorization headers
-      // for every network attempt while keeping the request body and
-      // Idempotency-Key stable across the logical call.
-      let response: Response
-      try {
-        const headers: Record<string, string> = {
-          ...(await authorizationHeadersProvider(initialConfig, "POST", path)),
-          ...baseHeaders,
-        }
-        // Decided after the authorization, whose device token answer says
-        // which headers this Host's CORS preflight allows.
-        if (traceparent && mayCarryTraceparent(url, initialConfig.deviceId)) {
-          headers.traceparent = traceparent
-        }
         signal.throwIfAborted()
-        // Routed through `pinnedFetch` so Capacitor mobile can use the
-        // native HTTP stack (CapacitorHttp) which knows how to trust the
-        // desktop's self-signed cert. Web / dev builds fall through to
-        // the platform `fetch`. The pinned fingerprint comes from
-        // CompanionConfig.serverFingerprint (set at pair time from the
-        // QR's `cgnp3|<base64>` invitation payload).
-        response = await pinnedFetch(url, {
-          method: "POST",
-          headers,
-          body,
-          signal,
-          serverFingerprint: initialConfig.serverFingerprint,
-          tunnelBaseUrl: initialConfig.tunnelBaseUrl,
-        })
-      } catch (err: unknown) {
-        // Typed issuer refusals retain their identity: the outer routing
-        // boundary distinguishes 401/403 from a direct-plane 502/503/504.
-        if (err instanceof CompanionApiError) {
-          const refused = [401, 403].includes(err.status)
-          if (refused) this.setConnectionState("unauthenticated")
-          this.setPlaneHealth({ rpc: refused ? "unauthenticated" : "unavailable" })
-          throw err
+        // DPoP proofs are single-use replay tokens. Mint authorization headers
+        // for every network attempt while keeping the request body and
+        // Idempotency-Key stable across the logical call.
+        const classifyAbort = (err: unknown): OperationOutcome => {
+          const isTimeout =
+            (err instanceof CompanionError && err.code === "timeout") ||
+            (signal.reason instanceof CompanionError && signal.reason.code === "timeout")
+          return isAbortError(err) && !isTimeout ? "cancelled" : "error"
         }
-        if (isAbortError(err)) {
-          this.setPlaneHealth({ rpc: "unavailable" })
-          lastError = new CompanionError({
-            code: "timeout",
-            message: `request timed out after ${timeoutMs}ms (${url})`,
-            retryable: true,
+        let finishAttempt: ((outcome?: OperationOutcome) => void) | null = null
+        const settleAttempt = (outcome: OperationOutcome, keepRtcFallback = false) => {
+          finishAttempt?.(outcome)
+          finishAttempt = null
+          if (!keepRtcFallback) settleRtcFallback(outcome)
+        }
+        let response: Response
+        try {
+          const headers: Record<string, string> = {
+            ...(await authorizationHeadersProvider(initialConfig, "POST", path)),
+            ...baseHeaders,
+          }
+          // Decided after the authorization, whose device token answer says
+          // which headers this Host's CORS preflight allows.
+          if (traceparent && mayCarryTraceparent(url, initialConfig.deviceId)) {
+            headers.traceparent = traceparent
+          }
+          signal.throwIfAborted()
+          // Start HTTP attempt timing after auth preparation & abort check, and keep
+          // it open through response body parsing (F04). Start `rtc-to-http` once
+          // across any 401 token refresh retry.
+          if (rtcFallbackPending) {
+            rtcFallbackPending = false
+            finishRtcFallback = beginOperation("transport.remote.fallback.rtc-to-http")
+          }
+          finishAttempt = observed ? beginOperation("transport.remote.http-attempt") : null
+          // Routed through `pinnedFetch` so Capacitor mobile can use the
+          // native HTTP stack (CapacitorHttp) which knows how to trust the
+          // desktop's self-signed cert. Web / dev builds fall through to
+          // the platform `fetch`. The pinned fingerprint comes from
+          // CompanionConfig.serverFingerprint (set at pair time from the
+          // QR's `cgnp3|<base64>` invitation payload).
+          response = await pinnedFetch(url, {
+            method: "POST",
+            headers,
+            body,
+            signal,
+            serverFingerprint: initialConfig.serverFingerprint,
+            tunnelBaseUrl: initialConfig.tunnelBaseUrl,
           })
-          // Timeout is not retried.
+        } catch (err: unknown) {
+          settleAttempt(classifyAbort(err))
+          // Typed issuer refusals retain their identity: the outer routing
+          // boundary distinguishes 401/403 from a direct-plane 502/503/504.
+          if (err instanceof CompanionApiError) {
+            const refused = [401, 403].includes(err.status)
+            if (refused) this.setConnectionState("unauthenticated")
+            this.setPlaneHealth({ rpc: refused ? "unauthenticated" : "unavailable" })
+            throw err
+          }
+          if (isAbortError(err)) {
+            this.setPlaneHealth({ rpc: "unavailable" })
+            lastError = new CompanionError({
+              code: "timeout",
+              message: `request timed out after ${timeoutMs}ms (${url})`,
+              retryable: true,
+            })
+            // Timeout is not retried.
+            throw lastError
+          }
+          // Network error — retryable, unless the native stack refused to pin.
+          lastError = networkFailure(err)
+          this.setPlaneHealth({ rpc: "unavailable" })
+          if (!lastError.retryable) throw lastError
+          if (canRetryRequest && attempt + 1 < HTTP_MAX_ATTEMPTS) {
+            continue
+          }
           throw lastError
         }
-        // Network error — retryable, unless the native stack refused to pin.
-        lastError = networkFailure(err)
-        this.setPlaneHealth({ rpc: "unavailable" })
-        if (!lastError.retryable) throw lastError
+
+        if (signal.aborted) {
+          settleAttempt(classifyAbort(signal.reason))
+          signal.throwIfAborted()
+        }
+        if (response.ok) {
+          this.setPlaneHealth({ rpc: "ready" })
+          let envelope: unknown
+          try {
+            envelope = (await response.json()) as unknown
+          } catch (bodyErr) {
+            settleAttempt(classifyAbort(bodyErr))
+            throw bodyErr
+          }
+          settleAttempt("success")
+          // 202 is the Operation document of a long-running command (ADR-0175
+          // B3). It is the answer, not an envelope around one: the caller reads
+          // `done`, polls the operation route, and finds `result` or `error`
+          // there. `isOperation` in companion-paging.ts recognises it.
+          if (response.status === 202) return envelope as T
+          return (
+            envelope !== null && typeof envelope === "object" && Object.hasOwn(envelope, "result")
+              ? (envelope as Record<string, unknown>).result
+              : envelope
+          ) as T
+        }
+
+        if (response.status === 401) {
+          if (!authRetryUsed && initialConfig.devicePrivateKeyJwk) {
+            settleAttempt("error", true)
+            authRetryUsed = true
+            invalidateCompanionAccessToken(initialConfig.deviceId)
+            attempt--
+            continue
+          }
+          // Device revoked / invalid after one refresh — surface as unauthenticated.
+          this.setConnectionState("unauthenticated")
+          this.setPlaneHealth({ rpc: "unauthenticated" })
+          const body = await safeJson(response)
+          settleAttempt("error")
+          const detail = nestedError(body)
+          throw new CompanionError({
+            code: detail?.code ?? "unauthenticated",
+            message: detail?.message ?? "device unauthenticated",
+            retryable: false,
+          })
+        }
+
+        if (
+          response.status >= 400 &&
+          response.status < 500 &&
+          ![408, 429].includes(response.status)
+        ) {
+          // 4xx — not retried.
+          this.setPlaneHealth({ rpc: "ready" })
+          const body = await safeJson(response)
+          settleAttempt("error")
+          const detail = nestedError(body)
+          throw new CompanionError({
+            code: detail?.code ?? `http_${response.status}`,
+            message: detail?.message ?? `HTTP ${response.status}`,
+            retryable: false,
+          })
+        }
+
+        // 408, 429 and 5xx are retryable only when the manifest permits it.
+        const errBody = await safeJson(response)
+        settleAttempt("error")
+        const detail = nestedError(errBody)
+        // Prefer the host's own answer. A 503 covers both "still booting, try
+        // again" and "this host will never serve that command"
+        // (`headless_host_required`), and the status code alone cannot tell them
+        // apart — retrying the latter just burns the attempt budget.
+        const hostSaysRetryable = detail?.retryable
+        const hostRetryAfterMs =
+          parseRetryAfterMs(response.headers?.get("retry-after") ?? null) ??
+          retryAfterMsFromErrorMessage(detail?.message)
+        lastError = new CompanionError({
+          code:
+            detail?.code ?? (response.status >= 500 ? "server_error" : `http_${response.status}`),
+          message: detail?.message ?? `HTTP ${response.status}`,
+          retryable: hostSaysRetryable ?? true,
+          ...(hostRetryAfterMs === null ? {} : { retryAfterMs: hostRetryAfterMs }),
+        })
+        // A 503 the Host itself declares unretryable is its answer about this
+        // one command (`execution_isolation_unavailable` on a multi-tenant
+        // Host), from a plane that is up. Reading it as an outage sent the boot
+        // provider into recover → resync → refused again, with the whole client
+        // pinned on "Reconnecting".
+        this.setPlaneHealth({
+          rpc:
+            (response.status === 503 || response.status === 504) && hostSaysRetryable !== false
+              ? "unavailable"
+              : "ready",
+        })
+        if (hostSaysRetryable === false) throw lastError
         if (canRetryRequest && attempt + 1 < HTTP_MAX_ATTEMPTS) {
+          retryAfterMs = hostRetryAfterMs
           continue
         }
         throw lastError
       }
 
-      signal.throwIfAborted()
-      if (response.ok) {
-        this.setPlaneHealth({ rpc: "ready" })
-        const envelope = (await response.json()) as unknown
-        // 202 is the Operation document of a long-running command (ADR-0175
-        // B3). It is the answer, not an envelope around one: the caller reads
-        // `done`, polls the operation route, and finds `result` or `error`
-        // there. `isOperation` in companion-paging.ts recognises it.
-        if (response.status === 202) return envelope as T
-        return (
-          envelope !== null && typeof envelope === "object" && Object.hasOwn(envelope, "result")
-            ? (envelope as Record<string, unknown>).result
-            : envelope
-        ) as T
-      }
-
-      if (response.status === 401) {
-        if (!authRetryUsed && initialConfig.devicePrivateKeyJwk) {
-          authRetryUsed = true
-          invalidateCompanionAccessToken(initialConfig.deviceId)
-          attempt--
-          continue
-        }
-        // Device revoked / invalid after one refresh — surface as unauthenticated.
-        this.setConnectionState("unauthenticated")
-        this.setPlaneHealth({ rpc: "unauthenticated" })
-        const body = await safeJson(response)
-        const detail = nestedError(body)
-        throw new CompanionError({
-          code: detail?.code ?? "unauthenticated",
-          message: detail?.message ?? "device unauthenticated",
-          retryable: false,
-        })
-      }
-
-      if (
-        response.status >= 400 &&
-        response.status < 500 &&
-        ![408, 429].includes(response.status)
-      ) {
-        // 4xx — not retried.
-        this.setPlaneHealth({ rpc: "ready" })
-        const body = await safeJson(response)
-        const detail = nestedError(body)
-        throw new CompanionError({
-          code: detail?.code ?? `http_${response.status}`,
-          message: detail?.message ?? `HTTP ${response.status}`,
-          retryable: false,
-        })
-      }
-
-      // 408, 429 and 5xx are retryable only when the manifest permits it.
-      const errBody = await safeJson(response)
-      const detail = nestedError(errBody)
-      // Prefer the host's own answer. A 503 covers both "still booting, try
-      // again" and "this host will never serve that command"
-      // (`headless_host_required`), and the status code alone cannot tell them
-      // apart — retrying the latter just burns the attempt budget.
-      const hostSaysRetryable = detail?.retryable
-      const hostRetryAfterMs =
-        parseRetryAfterMs(response.headers?.get("retry-after") ?? null) ??
-        retryAfterMsFromErrorMessage(detail?.message)
-      lastError = new CompanionError({
-        code: detail?.code ?? (response.status >= 500 ? "server_error" : `http_${response.status}`),
-        message: detail?.message ?? `HTTP ${response.status}`,
-        retryable: hostSaysRetryable ?? true,
-        ...(hostRetryAfterMs === null ? {} : { retryAfterMs: hostRetryAfterMs }),
-      })
-      // A 503 the Host itself declares unretryable is its answer about this
-      // one command (`execution_isolation_unavailable` on a multi-tenant
-      // Host), from a plane that is up. Reading it as an outage sent the boot
-      // provider into recover → resync → refused again, with the whole client
-      // pinned on "Reconnecting".
-      this.setPlaneHealth({
-        rpc:
-          (response.status === 503 || response.status === 504) && hostSaysRetryable !== false
-            ? "unavailable"
-            : "ready",
-      })
-      if (hostSaysRetryable === false) throw lastError
-      if (canRetryRequest && attempt + 1 < HTTP_MAX_ATTEMPTS) {
-        retryAfterMs = hostRetryAfterMs
-        continue
-      }
-      throw lastError
+      // Should never reach here.
+      throw (
+        lastError ??
+        new CompanionError({ code: "network", message: "unknown fetch error", retryable: true })
+      )
+    } finally {
+      settleRtcFallback("error")
     }
-
-    // Should never reach here.
-    throw (
-      lastError ??
-      new CompanionError({ code: "network", message: "unknown fetch error", retryable: true })
-    )
   }
 
   private async fetchBinaryWithRetry(

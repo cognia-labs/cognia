@@ -47,6 +47,10 @@ import { utf8ToBytes } from "@noble/hashes/utils.js"
 import { loggers } from "@cognia/logging"
 
 import {
+  registerHostTurnReportDropCountsProvider,
+  type HostTurnReportDropCounts,
+} from "@/lib/perf/renderer-collector"
+import {
   turnFailureClass,
   type TurnFailureClass,
   type TurnFailureSource,
@@ -73,11 +77,22 @@ export interface HostTurnReport {
    * turn; the Host records a report id once.
    */
   reportId: string
+  /** Matches the early `HostTurnDispatchReport.reportId` when already emitted (F08). */
+  dispatchReportId?: string
   rail: HostTurnRail
   outcome: HostTurnOutcome
   /** Exactly when `outcome` is `failed`. */
   failureClass?: TurnFailureClass
   phases: HostTurnPhases
+}
+
+/** Early dispatch observation emitted immediately on `started()` so the 500 ms dispatch SLI is never delayed (F08). */
+export interface HostTurnDispatchReport {
+  reportId: string
+  rail: HostTurnRail
+  acceptedToAdmittedMs?: number
+  admittedToDispatchedMs?: number
+  acceptedToDispatchedMs: number
 }
 
 /** The phases a send in flight is in, in order (Rust `IN_FLIGHT_PHASES`). */
@@ -168,6 +183,7 @@ interface TrackedSend {
   expectedTurnId?: string
   turnId?: string
   dispatchedAt?: number
+  dispatchReportId?: string
   firstTextAt?: number
 }
 
@@ -175,6 +191,8 @@ export interface HostTurnObserverOptions {
   /** Milliseconds, monotonic. */
   now?: () => number
   report?: (report: HostTurnReport) => void
+  /** Called immediately when a send with an accept timestamp reaches dispatch (F08). */
+  reportDispatch?: (dispatch: HostTurnDispatchReport) => void
   /** Sends kept waiting for their end; the oldest go first past it. */
   maxTracked?: number
 }
@@ -222,9 +240,32 @@ const LOST_MESSAGES = {
   report: "[host-turn] a turn report did not reach the Host; its turn is not counted",
   inFlight:
     "[host-turn] an in-flight snapshot did not reach the Host; its gauges keep the previous one",
+  dispatch:
+    "[host-turn] a turn dispatch report did not reach the Host; dispatch SLI waits for settle",
 } as const
 
-/** A lost report is said, once a minute per kind and reason, and never thrown. */
+export type { HostTurnReportDropCounts }
+
+const dropCounts: HostTurnReportDropCounts = {
+  report: 0,
+  inFlight: 0,
+  dispatch: 0,
+  byReason: {},
+}
+
+/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot (F07). */
+export function hostTurnReportDropCounts(): HostTurnReportDropCounts {
+  return {
+    report: dropCounts.report,
+    inFlight: dropCounts.inFlight,
+    dispatch: dropCounts.dispatch,
+    byReason: { ...dropCounts.byReason },
+  }
+}
+
+registerHostTurnReportDropCountsProvider(hostTurnReportDropCounts)
+
+/** A lost report is counted and logged once a minute per kind and reason, never thrown. */
 function noteReportFailure(kind: keyof typeof LOST_MESSAGES, error: unknown): void {
   const code =
     error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
@@ -232,6 +273,10 @@ function noteReportFailure(kind: keyof typeof LOST_MESSAGES, error: unknown): vo
       : undefined
   const message = error instanceof Error ? error.message : String(error)
   const reason = code ?? message
+  dropCounts[kind] += 1
+  if (Object.keys(dropCounts.byReason).length < 64 || Object.hasOwn(dropCounts.byReason, reason)) {
+    dropCounts.byReason[reason] = (dropCounts.byReason[reason] ?? 0) + 1
+  }
   const key = `${kind}\u001f${reason}`
   const at = Date.now()
   const seen = failureLog.get(key)
@@ -294,8 +339,28 @@ export function reportHostTurnInFlight(
     )
 }
 
+/** Fire-and-forget early dispatch report when a turn starts (F08). */
+export function reportHostTurnDispatch(
+  dispatch: HostTurnDispatchReport,
+  transport?: HostTurnReportTransport
+): Promise<void> {
+  return Promise.resolve()
+    .then(async () => transport ?? (await brainHostTransport()))
+    .then((target) =>
+      target.call("host_turn_observe", { dispatch }, { idempotencyKey: dispatch.reportId })
+    )
+    .then(
+      () => undefined,
+      (error: unknown) => noteReportFailure("dispatch", error)
+    )
+}
+
 export function __resetHostTurnReportFailuresForTesting(): void {
   failureLog.clear()
+  dropCounts.report = 0
+  dropCounts.inFlight = 0
+  dropCounts.dispatch = 0
+  dropCounts.byReason = {}
 }
 
 const turnKey = (sessionId: string, turnId: string) => `${sessionId}\u001f${turnId}`
@@ -321,6 +386,13 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
     ((value: HostTurnReport) => {
       void reportHostTurn(value)
     })
+  const reportDispatch: ((dispatch: HostTurnDispatchReport) => void) | null =
+    options.reportDispatch ??
+    (options.report
+      ? null
+      : (value: HostTurnDispatchReport) => {
+          void reportHostTurnDispatch(value)
+        })
   const limit = options.maxTracked ?? MAX_TRACKED_HOST_TURNS
   /** By action id, in the order they were first seen. */
   const sends = new Map<string, TrackedSend>()
@@ -374,9 +446,32 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
   const announce = (actionId: string, dispatch: HostTurnDispatch, sent: boolean) => {
     const send = sends.get(actionId)
     if (!send) return
-    send.rail = dispatch.rail
+    // Lock rail once early dispatch has been emitted so settled reports match it (F08).
+    if (send.dispatchReportId === undefined) send.rail = dispatch.rail
     if (sent) send.sent = true
     if (dispatch.turnId && send.turnId === undefined) send.expectedTurnId = dispatch.turnId
+  }
+
+  const emitEarlyDispatch = (send: TrackedSend) => {
+    if (!reportDispatch) return
+    if (send.dispatchReportId !== undefined) return
+    if (send.acceptedAt === undefined || send.dispatchedAt === undefined) return
+    const accepted = send.acceptedAt
+    const admitted = send.admittedAt !== undefined ? Math.max(accepted, send.admittedAt) : undefined
+    const dispatched = Math.max(admitted ?? accepted, send.dispatchedAt)
+    const dispatchId = hostTurnReportId(`dispatch\u001f${send.actionId}`)
+    send.dispatchReportId = dispatchId
+    reportDispatch({
+      reportId: dispatchId,
+      rail: send.rail ?? "other",
+      ...(admitted !== undefined
+        ? {
+            acceptedToAdmittedMs: admitted - accepted,
+            admittedToDispatchedMs: dispatched - admitted,
+          }
+        : {}),
+      acceptedToDispatchedMs: dispatched - accepted,
+    })
   }
 
   const finish = (
@@ -417,6 +512,7 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
     }
     report({
       reportId: hostTurnReportId(identity),
+      ...(send?.dispatchReportId ? { dispatchReportId: send.dispatchReportId } : {}),
       rail: send?.rail ?? "other",
       outcome,
       ...(outcome === "failed"
@@ -451,7 +547,10 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
       const own = sendOfTurn(sessionId, turnId)
       if (own) {
         // Its first text arrived first: the turn was running by then.
-        if (own.dispatchedAt === undefined) own.dispatchedAt = Math.min(at, own.firstTextAt ?? at)
+        if (own.dispatchedAt === undefined) {
+          own.dispatchedAt = Math.min(at, own.firstTextAt ?? at)
+          emitEarlyDispatch(own)
+        }
         return
       }
       const expecting = sendExpecting(sessionId, turnId)
@@ -465,31 +564,43 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
       if (!bound) return
       bound.turnId = turnId
       bound.dispatchedAt = at
+      emitEarlyDispatch(bound)
     },
 
     text(sessionId, turnId) {
+      const key = turnKey(sessionId, turnId)
       let send = sendOfTurn(sessionId, turnId)
-      if (!send && !reported.has(turnKey(sessionId, turnId))) {
-        // The start may arrive after the text; a send that named the turn
-        // is still its send.
-        send = sendExpecting(sessionId, turnId)
-        if (send) send.turnId = turnId
+      if (!send) {
+        // The start may arrive after the text (including after a restart resend
+        // that reuses `turnId`): a send that explicitly named the turn reopens
+        // its dedupe key and binds immediately (audit UI20).
+        const expecting = sendExpecting(sessionId, turnId)
+        if (expecting) {
+          reported.delete(key)
+          send = expecting
+          send.turnId = turnId
+        }
       }
-      if (send && send.firstTextAt === undefined) send.firstTextAt = now()
+      if (send && send.firstTextAt === undefined) {
+        send.firstTextAt = now()
+        if (send.dispatchedAt === undefined) {
+          send.dispatchedAt = send.firstTextAt
+          emitEarlyDispatch(send)
+        }
+      }
     },
 
     settled(sessionId, turnId, outcome, failure, identity) {
       const key = turnKey(sessionId, turnId)
-      if (reported.has(key)) return
+      const expecting = sendExpecting(sessionId, turnId)
+      // A resent send that explicitly named `turnId` must settle even if an
+      // earlier orphan with the same turn id was already reported, otherwise
+      // the refusal is swallowed and the send leaks into `inFlight` (audit UI20).
+      if (reported.has(key) && !expecting) return
       reported.add(key)
       // A turn that settles without a start (refused before it ran) still
       // ends the send that named it.
-      finish(
-        sendOfTurn(sessionId, turnId) ?? sendExpecting(sessionId, turnId),
-        outcome,
-        failure,
-        identity
-      )
+      finish(sendOfTurn(sessionId, turnId) ?? expecting, outcome, failure, identity)
     },
 
     sendEnded(actionId, failure, identity) {

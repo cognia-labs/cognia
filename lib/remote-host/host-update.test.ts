@@ -6,7 +6,9 @@ import {
   HostUpdateUnsupportedError,
   canInstallHostUpdate,
   configureHostUpdate,
+  HostUpdateVersionCheckUnsupportedError,
   installHostUpdate,
+  installHostUpdateVersion,
   isHostUpdateInFlight,
   readHostUpdateStatus,
   refreshHostUpdate,
@@ -95,5 +97,18 @@ describe("what the status allows", () => {
     expect(canInstallHostUpdate(status({ phase: "rolling-back" }))).toBe(false)
     expect(isHostUpdateInFlight(status({ phase: "idle" }))).toBe(false)
     expect(isHostUpdateInFlight(status({ phase: "available" }))).toBe(false)
+  })
+
+  it("sends expectedVersion and expectedArtifact through host_update_install_checked (HU-04)", async () => {
+    await installHostUpdateVersion(HOST, "2.0.0", { expectedArtifact: "sha256:deadbeef" }, deps())
+    expect(call).toHaveBeenLastCalledWith("host_update_install_checked", {
+      expectedVersion: "2.0.0",
+      expectedArtifact: "sha256:deadbeef",
+    })
+
+    call.mockRejectedValueOnce(Object.assign(new Error("unknown"), { code: "unknown_command" }))
+    await expect(installHostUpdateVersion(HOST, "2.0.0", {}, deps())).rejects.toBeInstanceOf(
+      HostUpdateVersionCheckUnsupportedError
+    )
   })
 })

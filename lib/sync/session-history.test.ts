@@ -25,9 +25,9 @@ import {
 
 function createTransport(call: jest.Mock, capabilities = { version: 1 }): Transport {
   return {
-    call: (async (method: string, args?: Record<string, unknown>) => {
+    call: (async (method: string, args?: Record<string, unknown>, options?: unknown) => {
       if (method === "transcript_capabilities") return capabilities
-      return call(method, args)
+      return options === undefined ? call(method, args) : call(method, args, options)
     }) as Transport["call"],
     subscribe: () => () => {},
   }
@@ -361,7 +361,11 @@ describe("hydrateSessionHistory", () => {
     })
     // One newest turn settles ownership.
     expect(hostCall.mock.calls).toEqual([
-      ["session_timeline", { session_id: "s1", direction: "backward", limit: 1 }],
+      [
+        "session_timeline",
+        { session_id: "s1", direction: "backward", limit: 1 },
+        { traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/) },
+      ],
     ])
   })
 
@@ -421,7 +425,9 @@ describe("hydrateSessionHistory", () => {
     await expect(
       hydrateSessionHistory(createTransport(call as never, { version: 2 }), "s1")
     ).resolves.toBeDefined()
-    expect(call).toHaveBeenCalledWith("session_timeline", expect.anything())
+    expect(call).toHaveBeenCalledWith("session_timeline", expect.anything(), {
+      traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/),
+    })
   })
 })
 
@@ -454,7 +460,8 @@ describe("readCompleteSessionHistory", () => {
     expect(result?.messages[0].workingSetSnapshot?.revision).toBe(1)
     expect(call).toHaveBeenCalledWith(
       "message_get_by_session",
-      expect.objectContaining({ pageToken: "opaque-next" })
+      expect.objectContaining({ pageToken: "opaque-next" }),
+      { traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/) }
     )
     expect(await getDb().messages.count()).toBe(0)
   })

@@ -128,12 +128,24 @@ export interface HostStateChannelRow {
    * here: a resend runs it again under the same id.
    */
   endedTurns?: HostStateEndedTurn[]
+  /**
+   * Host-only, never published or part of `digest`: the `attemptId` of the
+   * currently active turn (`state.activeTurn`), so superseding it records the
+   * exact attempt that was displaced (audit A16).
+   */
+  activeTurnAttemptId?: string
 }
 
 /** One turn the runtime ended, at the runtime's time of that end (epoch ms). */
 export interface HostStateEndedTurn {
   turnId: string
   at: number
+  /** Attempt that ended, when known; distinguishes stale events of the same attempt from a new one. */
+  attemptId?: string
+  /** Sequence number of the terminal event, when known; earlier sequences of the same turn are stale. */
+  endSequence?: number
+  /** True when another turn displaced this one before it emitted its own terminal event. */
+  superseded?: boolean
 }
 
 /** Ended turns a conversation's channel row remembers. */
@@ -143,6 +155,8 @@ export const HOST_STATE_ENDED_TURN_MEMORY = 32
 export interface HostStateRuntimeTurnMemory {
   /** See {@link HostStateChannelRow.endedTurns}. */
   endedTurns: readonly HostStateEndedTurn[]
+  /** Attempt id of `state.activeTurn`, when known. */
+  activeTurnAttemptId?: string
 }
 
 /** What one applied runtime projection teaches the turn memory. */
@@ -151,6 +165,8 @@ export interface HostStateRuntimeTurnMemoryChange {
   ended?: HostStateEndedTurn[]
   /** A turn that runs again under an id it ended with before. */
   resumed?: string
+  /** Updated attempt id of `state.activeTurn` (`null` clears it; `undefined` preserves it). */
+  activeTurnAttemptId?: string | null
 }
 
 /** The turn memory after one applied change, bounded, newest last. */
@@ -161,7 +177,13 @@ export function nextEndedTurns(
   let next = (current ?? []).filter((item) => item.turnId !== change?.resumed)
   for (const ended of change?.ended ?? []) {
     next = next.filter((item) => item.turnId !== ended.turnId)
-    next.push({ turnId: ended.turnId, at: ended.at })
+    next.push({
+      turnId: ended.turnId,
+      at: ended.at,
+      ...(ended.attemptId !== undefined ? { attemptId: ended.attemptId } : {}),
+      ...(ended.endSequence !== undefined ? { endSequence: ended.endSequence } : {}),
+      ...(ended.superseded ? { superseded: true } : {}),
+    })
   }
   return next.slice(-HOST_STATE_ENDED_TURN_MEMORY)
 }
@@ -558,7 +580,8 @@ export interface CommitHostStateRuntimeProjectionInput {
    */
   turnMemory?: (
     before: HostStateChannelState,
-    mutation: HostStateMutation
+    mutation: HostStateMutation,
+    memory: HostStateRuntimeTurnMemory
   ) => HostStateRuntimeTurnMemoryChange | null
   now?: number
 }
@@ -593,15 +616,23 @@ export async function commitHostStateRuntimeProjection(
 
       const current = await getOrCreateChannel(input.channel, meta, db, now)
       const hostSeq = meta.hostSeq + 1
-      const mutation = input.mutation(current.state, {
+      const memory: HostStateRuntimeTurnMemory = {
         endedTurns: current.endedTurns ?? [],
-      })
+        ...(current.activeTurnAttemptId !== undefined
+          ? { activeTurnAttemptId: current.activeTurnAttemptId }
+          : {}),
+      }
+      const mutation = input.mutation(current.state, memory)
       if (!mutation) return { event: null, duplicate: false }
       const state = reduceHostStateMutation(current.state, mutation)
-      const endedTurns = nextEndedTurns(
-        current.endedTurns,
-        input.turnMemory?.(current.state, mutation)
-      )
+      const memoryChange = input.turnMemory?.(current.state, mutation, memory)
+      const endedTurns = nextEndedTurns(current.endedTurns, memoryChange)
+      const activeTurnAttemptId =
+        state.kind === "session" && state.activeTurn
+          ? memoryChange?.activeTurnAttemptId === null
+            ? undefined
+            : (memoryChange?.activeTurnAttemptId ?? current.activeTurnAttemptId)
+          : undefined
       const event: HostStateAppliedAction = {
         channel: input.channel,
         hostId: meta.hostId,
@@ -632,6 +663,7 @@ export async function commitHostStateRuntimeProjection(
           state,
           updatedAt: now,
           ...(endedTurns.length > 0 ? { endedTurns } : {}),
+          ...(activeTurnAttemptId !== undefined ? { activeTurnAttemptId } : {}),
         }),
         db.hostStateActions.put({
           hostGeneration: meta.hostGeneration,
@@ -776,6 +808,9 @@ export async function commitHostStateAction(
         updatedAt: now,
         // A client's action ends no turn; the runtime's memory carries over.
         ...(current.endedTurns?.length ? { endedTurns: current.endedTurns } : {}),
+        ...(current.activeTurnAttemptId !== undefined
+          ? { activeTurnAttemptId: current.activeTurnAttemptId }
+          : {}),
       }
       const nextMeta = { ...meta, hostSeq, updatedAt: now }
       const clearedAsides =
@@ -1637,6 +1672,16 @@ async function persistBusinessProjection(
         title,
         titleAuto: false,
         kind: "direct",
+        ...(handoff?.continuation.model ? { model: handoff.continuation.model } : {}),
+        ...(handoff?.continuation.providerOverride
+          ? { providerOverride: handoff.continuation.providerOverride }
+          : {}),
+        ...(handoff?.continuation.systemPrompt
+          ? { systemPrompt: handoff.continuation.systemPrompt }
+          : {}),
+        ...(handoff?.continuation.characterId
+          ? { characterId: handoff.continuation.characterId }
+          : {}),
         handoffSource: "thread-handoff",
         ...(hasHistoricalState ? { importCanonicalState } : {}),
         transcriptRevision: canonical.turns.length,
@@ -1766,12 +1811,29 @@ async function persistBusinessProjection(
     // whose model changed.
     case "session.model": {
       assertSessionWritable(session, "metadata")
-      const prevFamily = subscriptionAccountProviderFor(session?.providerOverride ?? "anthropic")
-      const nextFamily = subscriptionAccountProviderFor(action.action.provider)
-      const clearStaleAccount = Boolean(session?.accountId && prevFamily !== nextFamily)
+      const nextModel = action.action.model === null ? undefined : action.action.model
+      const nextProvider = action.action.provider === null ? undefined : action.action.provider
+      if (nextModel === undefined || nextModel === "auto") {
+        await db.sessions.update(action.sessionId, {
+          model: nextModel,
+          providerOverride: undefined,
+          ...(session?.accountId ? { accountId: undefined } : {}),
+          updatedAt: now,
+        })
+        return
+      }
+      const settingsRow = session?.providerOverride
+        ? undefined
+        : await db.settings.get("singleton").catch(() => undefined)
+      const prevProvider = session?.providerOverride ?? settingsRow?.defaultProvider ?? "anthropic"
+      const prevFamily = subscriptionAccountProviderFor(prevProvider)
+      const nextFamily = nextProvider ? subscriptionAccountProviderFor(nextProvider) : null
+      const clearStaleAccount = Boolean(
+        session?.accountId && (!prevFamily || prevFamily !== nextFamily)
+      )
       await db.sessions.update(action.sessionId, {
-        model: action.action.model,
-        providerOverride: action.action.provider,
+        model: nextModel,
+        providerOverride: nextProvider,
         ...(clearStaleAccount ? { accountId: undefined } : {}),
         updatedAt: now,
       })

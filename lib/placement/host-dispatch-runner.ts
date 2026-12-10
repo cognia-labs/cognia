@@ -51,93 +51,105 @@ export function createHostDispatchRunner(options: HostDispatchRunnerOptions): Ho
     }
   }
   let active: Promise<void> | null = null
+  let dirty = false
   let stopped = false
 
   const kick = (): Promise<void> => {
     if (stopped) return Promise.resolve()
-    if (active) return active
-    active = (async () => {
-      await recoverStrandedHostDispatch(options.accountId, now(), options.jobId)
-      while (!stopped) {
-        const [job] = await claimDueHostDispatch(
-          options.accountId,
-          now(),
-          1,
-          leaseOwner,
-          undefined,
-          options.jobId
-        )
-        if (!job) break
-        const lease: HostDispatchLeaseFence | undefined =
-          job.leaseOwner !== undefined && job.leaseEpoch !== undefined
-            ? { leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch }
-            : undefined
-        if (now() >= job.expiresAt) {
-          const at = now()
-          const applied = await terminateHostDispatch(
-            job.id,
-            "host dispatch deadline expired",
-            "timeout",
-            at,
-            lease
-          )
-          if (applied) {
-            await audit(job, {
-              kind: "failed",
-              code: "timeout",
-              error: "host dispatch deadline expired",
-              at,
-            })
-          }
-          continue
-        }
-        try {
-          const outcome = await deliver(job)
-          if (outcome === "awaiting-result") {
-            await markHostDispatchAwaitingResult(job.id, now(), lease)
-          } else {
-            await completeHostDispatch(job.id, now(), lease)
-          }
-        } catch (error) {
-          const at = now()
-          if (error instanceof HostDispatchDeliveryError && !error.retryable) {
-            const applied = await terminateHostDispatch(
-              job.id,
-              error.message,
-              error.code,
-              at,
-              lease
+    if (active) {
+      dirty = true
+      return active
+    }
+    let run: Promise<void> | null = null
+    run = (async () => {
+      try {
+        do {
+          dirty = false
+          await recoverStrandedHostDispatch(options.accountId, now(), options.jobId)
+          while (!stopped) {
+            const [job] = await claimDueHostDispatch(
+              options.accountId,
+              now(),
+              1,
+              leaseOwner,
+              undefined,
+              options.jobId
             )
-            if (applied) {
-              await audit(job, { kind: "failed", code: error.code, error: error.message, at })
-            }
-          } else {
-            const message = error instanceof Error ? error.message : String(error)
-            const { applied, status } = await failHostDispatchFenced(job.id, message, at, lease)
-            // Only the attempt that exhausts the budget is terminal; the
-            // retries before it are noise a human must not be paged for.
-            if (applied && status === "deadletter") {
-              const code =
-                error instanceof HostDispatchDeliveryError ? error.code : "delivery_failed"
-              await audit(
-                { ...job, attempts: job.attempts + 1 },
-                { kind: "deadletter", code, error: message, at }
+            if (!job) break
+            const lease: HostDispatchLeaseFence | undefined =
+              job.leaseOwner !== undefined && job.leaseEpoch !== undefined
+                ? { leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch }
+                : undefined
+            if (now() >= job.expiresAt) {
+              const at = now()
+              const applied = await terminateHostDispatch(
+                job.id,
+                "host dispatch deadline expired",
+                "timeout",
+                at,
+                lease
               )
+              if (applied) {
+                await audit(job, {
+                  kind: "failed",
+                  code: "timeout",
+                  error: "host dispatch deadline expired",
+                  at,
+                })
+              }
+              continue
+            }
+            try {
+              const outcome = await deliver(job)
+              if (outcome === "awaiting-result") {
+                await markHostDispatchAwaitingResult(job.id, now(), lease)
+              } else {
+                await completeHostDispatch(job.id, now(), lease)
+              }
+            } catch (error) {
+              const at = now()
+              if (error instanceof HostDispatchDeliveryError && !error.retryable) {
+                const applied = await terminateHostDispatch(
+                  job.id,
+                  error.message,
+                  error.code,
+                  at,
+                  lease
+                )
+                if (applied) {
+                  await audit(job, { kind: "failed", code: error.code, error: error.message, at })
+                }
+              } else {
+                const message = error instanceof Error ? error.message : String(error)
+                const { applied, status } = await failHostDispatchFenced(job.id, message, at, lease)
+                // Only the attempt that exhausts the budget is terminal; the
+                // retries before it are noise a human must not be paged for.
+                if (applied && status === "deadletter") {
+                  const code =
+                    error instanceof HostDispatchDeliveryError ? error.code : "delivery_failed"
+                  await audit(
+                    { ...job, attempts: job.attempts + 1 },
+                    { kind: "deadletter", code, error: message, at }
+                  )
+                }
+              }
             }
           }
-        }
+        } while (!stopped && dirty)
+      } finally {
+        if (active === run) active = null
       }
-    })().finally(() => {
-      active = null
-    })
-    return active
+    })()
+    active = run
+    return run
   }
 
   return {
     kick,
     async stop() {
       stopped = true
-      await active
+      dirty = false
+      await active?.catch(() => undefined)
     },
     isDraining: () => active !== null,
   }

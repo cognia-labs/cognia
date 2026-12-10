@@ -16,8 +16,14 @@
 
 import { hostWorkspaceRegistrations } from "@/lib/files/allowed-roots-sync"
 import { isTauri, transport } from "@/lib/tauri"
-import { callHostAdmin } from "@/lib/tauri/host-admin-target"
+import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
+import {
+  callHostAdmin,
+  hostAdminTransport,
+  type HostAdminTarget,
+} from "@/lib/tauri/host-admin-target"
 import { withInteractiveApproval } from "@/lib/tauri/interactive-approval"
+import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export const WORKSPACE_CAPABILITIES = ["files.read", "files.write", "sessions.read"] as const
@@ -44,9 +50,13 @@ export interface GrantableWorkspace {
  * on the desktop Host, its own project roots, as it registers them; from a
  * paired owner device, the Host's list (`git_workspace_list`).
  */
-export async function listGrantableWorkspaces(): Promise<GrantableWorkspace[]> {
+export async function listGrantableWorkspaces(
+  target: HostAdminTarget = "self"
+): Promise<GrantableWorkspace[]> {
   const workspaces = isTauri()
-    ? hostWorkspaceRegistrations(useProjectStore.getState().projects)
+    ? target === "execution" && isRemoteHostActive()
+      ? await callHostAdmin<GrantableWorkspace[]>("execution", "git_workspace_list", {})
+      : hostWorkspaceRegistrations(useProjectStore.getState().projects)
     : await transport.call<GrantableWorkspace[]>("git_workspace_list", {})
   return workspaces.map(({ workspaceId, displayName }) => ({ workspaceId, displayName }))
 }
@@ -125,39 +135,50 @@ export interface RestrictedInvitationIssue {
   relayUnavailable?: string | null
 }
 
-export async function createRestrictedInvitation(): Promise<RestrictedInvitationIssue> {
+export async function createRestrictedInvitation(
+  target: HostAdminTarget = "self"
+): Promise<RestrictedInvitationIssue> {
   return callHostAdmin<RestrictedInvitationIssue>(
-    "self",
+    target,
     "companion_create_restricted_invitation",
     {}
   )
 }
 
-export async function listWorkspaceGrants(deviceId?: string): Promise<WorkspaceGrantRecord[]> {
+export async function listWorkspaceGrants(
+  deviceId?: string,
+  target: HostAdminTarget = "self"
+): Promise<WorkspaceGrantRecord[]> {
   return callHostAdmin<WorkspaceGrantRecord[]>(
-    "self",
+    target,
     "companion_workspace_grants_list",
     deviceId ? { deviceId } : {}
   )
 }
 
-export async function grantWorkspaceCapability(input: {
-  deviceId: string
-  workspaceId: string
-  capability: WorkspaceCapability
-  /** Unix seconds; omit for a standing grant. Granting again renews it. */
-  expiresAt?: number
-}): Promise<WorkspaceGrantRecord> {
-  return callHostAdmin<WorkspaceGrantRecord>("self", "companion_workspace_grant_set", input)
+export async function grantWorkspaceCapability(
+  input: {
+    deviceId: string
+    workspaceId: string
+    capability: WorkspaceCapability
+    /** Unix seconds; omit for a standing grant. Granting again renews it. */
+    expiresAt?: number
+  },
+  target: HostAdminTarget = "self"
+): Promise<WorkspaceGrantRecord> {
+  return callHostAdmin<WorkspaceGrantRecord>(target, "companion_workspace_grant_set", input)
 }
 
-export async function revokeWorkspaceCapability(input: {
-  deviceId: string
-  workspaceId: string
-  capability: WorkspaceCapability
-}): Promise<boolean> {
+export async function revokeWorkspaceCapability(
+  input: {
+    deviceId: string
+    workspaceId: string
+    capability: WorkspaceCapability
+  },
+  target: HostAdminTarget = "self"
+): Promise<boolean> {
   const result = await callHostAdmin<{ revoked: boolean }>(
-    "self",
+    target,
     "companion_workspace_grant_revoke",
     input
   )
@@ -182,14 +203,24 @@ export interface DeviceClassChange {
  * for an admin lease minted for this click (`approval: interactive`); the
  * desktop's own IPC needs none.
  */
-export async function promoteRestrictedDevice(deviceId: string): Promise<DeviceClassChange> {
+export async function promoteRestrictedDevice(
+  deviceId: string,
+  target: HostAdminTarget = "self"
+): Promise<DeviceClassChange> {
   const command = "companion_device_promote"
+  // Capture the target transport once so lease minting and the command itself
+  // always address the exact same Host even if the user switches Hosts mid-flow.
+  const host = hostAdminTransport(target)
+  const remote = isTauri() ? target === "execution" && isRemoteHostActive() : undefined
   const args = await withInteractiveApproval(
     command,
     { deviceId },
-    isTauri() ? { isRemote: () => false } : {}
+    {
+      ...(remote !== undefined ? { isRemote: () => remote } : {}),
+      issue: (operations) => issueHostAdminLease(operations, undefined, host),
+    }
   )
-  return callHostAdmin<DeviceClassChange>("self", command, args)
+  return host.call<DeviceClassChange>(command, args)
 }
 
 /** Group flat grant rows by `workspaceId` -> set of granted capabilities. */

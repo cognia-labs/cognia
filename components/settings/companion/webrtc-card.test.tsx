@@ -36,7 +36,13 @@ import {
   type FormState,
   type MintedSecrets,
 } from "./webrtc-card"
-import { __setProviderSecretStore } from "@/lib/credentials/turn-provisioning"
+import { __setProviderSecretStore, provisionIceServers } from "@/lib/credentials/turn-provisioning"
+import { notifyProvisionedTurnRenewed } from "@/lib/signaling/desktop-controller"
+import {
+  getProvisionedTurnSnapshot,
+  publishProvisionedTurnServers,
+  resetProvisionedTurnServersForTests,
+} from "@/lib/signaling/provisioned-turn-state"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   KEYRING_CREDENTIAL_PREFIX,
@@ -48,6 +54,28 @@ import { saveSettings, getSettings } from "@/lib/db/settings"
 
 // The real settings module, with `saveSettings` behind a jest.fn so a test can
 // make one save fail after the card has written its keyring entries.
+jest.mock("@/lib/credentials/turn-provisioning", () => {
+  const actual = jest.requireActual("@/lib/credentials/turn-provisioning")
+  const provisionIceServersMock = jest.fn((...args: unknown[]) =>
+    actual.provisionIceServers(...args)
+  )
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === "provisionIceServers") return provisionIceServersMock
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+})
+jest.mock("@/lib/signaling/desktop-controller", () => {
+  const actual = jest.requireActual("@/lib/signaling/desktop-controller")
+  const notifyMock = jest.fn((...args: unknown[]) => actual.notifyProvisionedTurnRenewed(...args))
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === "notifyProvisionedTurnRenewed") return notifyMock
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+})
 jest.mock("@/lib/db/settings", () => {
   const actual = jest.requireActual("@/lib/db/settings")
   const saveSettingsMock = jest.fn((...args: unknown[]) => actual.saveSettings(...args))
@@ -1236,5 +1264,39 @@ describe("WebRtcCard — TURN provider secret lifecycle", () => {
     await userEvent.click(screen.getByTestId("webrtc-save"))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect([...ps.map.keys()]).toEqual(["p-old"])
+  })
+
+  it("shows an expired TURN relay warning banner when renewal failed and credentials expired (F26)", async () => {
+    publishProvisionedTurnServers([], Date.now(), null, true)
+    try {
+      renderCard()
+      const url = await screen.findByLabelText(/Signaling server/i)
+      await waitFor(() => expect(url).toHaveValue(MARKER_URL))
+      expect(screen.getByTestId("webrtc-turn-expired")).toBeInTheDocument()
+      expect(screen.getByTestId("webrtc-turn-renew")).toBeInTheDocument()
+      expect(getProvisionedTurnSnapshot().expired).toBe(true)
+
+      const renewedExpiresAt = Date.now() + 3_600_000
+      const provisionMock = jest.mocked(provisionIceServers)
+      const notifyMock = jest.mocked(notifyProvisionedTurnRenewed)
+      provisionMock.mockResolvedValueOnce({
+        iceServers: [{ urls: "turn:renewed.example", username: "u", credential: "c" }],
+        expiresAt: renewedExpiresAt,
+      })
+      notifyMock.mockClear()
+      await userEvent.click(screen.getByTestId("webrtc-turn-renew"))
+      await waitFor(() =>
+        expect(notifyMock).toHaveBeenCalledWith(
+          [{ urls: "turn:renewed.example", username: "u", credential: "c" }],
+          renewedExpiresAt
+        )
+      )
+      await waitFor(() =>
+        expect(screen.queryByTestId("webrtc-turn-expired")).not.toBeInTheDocument()
+      )
+      expect(getProvisionedTurnSnapshot().expired).toBe(false)
+    } finally {
+      resetProvisionedTurnServersForTests()
+    }
   })
 })

@@ -54,6 +54,8 @@ import {
   TRANSCRIPT_LIVE_INTERVAL_MS,
   type TranscriptLiveFrame,
 } from "@/lib/chat/transcript/live-frames"
+import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
+import { buildCompletedRunMetadata } from "@/lib/chat/message-run-metadata"
 
 /** How long a member's agent process may sit idle before it is stopped. */
 export const PERSON_AGENT_IDLE_MS = 15 * 60_000
@@ -532,6 +534,7 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
   ): Promise<PersonAgentSettleOutcome> {
     const sessionId = request.session.id
     const turnId = `${request.actionId}`
+    const startedAt = deps.now()
     let sequence = 3
     let parts: Part[] = []
     let dirty = false
@@ -692,7 +695,6 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
     } else {
       await sendLive(liveReply.reset())
     }
-    const final = message()
     // Whatever became of the reply, the tokens were spent. A figure the agent
     // left at zero is the gateway's count for the turn (ADR-0253 §10).
     const reported = usage?.tokens
@@ -700,6 +702,25 @@ export function createPersonAgentRunner(deps: PersonAgentRunnerDeps): PersonAgen
       !reported || !(reported.promptTokens > 0) || !(reported.completionTokens > 0)
         ? gatewayCorrectedUsage(reported, await gatewayTurnTokens(agent, turn))
         : reported
+    const final: UIMessage = {
+      ...message(),
+      metadata: {
+        run: buildCompletedRunMetadata({
+          // Preserve `providerId: "external"` for agent-owned compaction/handoff gates.
+          providerId: "external",
+          modelId: request.model,
+          startedAt,
+          completedAt: deps.now(),
+          reportedDurationMs: usage?.durationMs,
+          ...(outcome === "failed" ? { finishReason: errorCode ?? "turn_error" } : {}),
+          externalAgent: {
+            agentId: request.runtimeId,
+            route: `cognia:${request.provider}/${request.model}`,
+          },
+        }),
+        ...(tokens ? { usage: externalTokenUsageToUsageInfo(tokens) } : {}),
+      },
+    }
     if (tokens) {
       await deps
         .recordUsage({

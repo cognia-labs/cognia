@@ -10,6 +10,7 @@ import {
   MANAGEMENT_CHANNEL_IDLE_MS,
 } from "./management-channel"
 import {
+  HOST_BACKGROUND_LIVENESS_INTERVAL_MS,
   HOST_LIVENESS_INTERVAL_MS,
   HOST_LIVENESS_MAX_BACKOFF_MS,
   hostsToProbe,
@@ -150,6 +151,8 @@ describe("nextProbeDelay", () => {
     expect(nextProbeDelay(1)).toBe(HOST_LIVENESS_INTERVAL_MS * 2)
     expect(nextProbeDelay(2)).toBe(HOST_LIVENESS_INTERVAL_MS * 4)
     expect(nextProbeDelay(20)).toBe(HOST_LIVENESS_MAX_BACKOFF_MS)
+    expect(nextProbeDelay(0, { alwaysOn: false })).toBe(HOST_BACKGROUND_LIVENESS_INTERVAL_MS)
+    expect(nextProbeDelay(0, { alwaysOn: false })).toBeGreaterThan(MANAGEMENT_CHANNEL_IDLE_MS)
   })
 })
 

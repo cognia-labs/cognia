@@ -84,6 +84,7 @@ import {
   ownedSessionSeed,
   validateHostStateBusinessAction,
   type HostStateActionRow,
+  type HostStateEndedTurn,
   type HostStateRuntimeTurnMemory,
   type HostStateRuntimeTurnMemoryChange,
 } from "./host-state-store"
@@ -695,6 +696,19 @@ export function createAgentRpcHostStateDispatcher(
                   // Handed to the runtime now: from here a start it does not
                   // name may be this send's turn (never while it assembles).
                   turnObserver.sending(action.actionId, dispatchedAs)
+                  // Keep desktop renderer's `lastSendBySession` in sync with Host-dispatched
+                  // turns so `agent-chat-events` stamps the actual turn model instead of a
+                  // stale pre-switch desktop send.
+                  try {
+                    const { useChatStore } = await import("@/stores/chat")
+                    useChatStore.getState().setLastSend(sessionId, {
+                      content: prompt.content,
+                      options: prepared,
+                      attemptIndex: 0,
+                    })
+                  } catch {
+                    // Headless/non-renderer Host has no chat store.
+                  }
                   await sendPrompt(sessionId, prompt.content, prepared, {
                     commandId: refreshed ? `${action.actionId}:ticket-refresh` : action.actionId,
                     transcriptRuntime: "prepared",
@@ -2268,7 +2282,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         envelopeDigest: hostStateDigest(envelope),
         mutation: (state, memory) =>
           mutationForRuntimeEnvelope(state, envelope, memory, sendOfTurn),
-        turnMemory: (before, mutation) => runtimeTurnMemoryChange(before, mutation, envelope),
+        turnMemory: (before, mutation, memory) =>
+          runtimeTurnMemoryChange(before, mutation, envelope, memory),
         now: now(),
       })
       // The late end of a superseded turn: nothing to record or broadcast.
@@ -3326,13 +3341,13 @@ function mutationForRuntimeEnvelope(
   const revision = state.revision + 1
   const event = envelope.event
   const at = parseRuntimeTimestamp(envelope.timestamp)
-  const endedAt = memory.endedTurns.find((item) => item.turnId === envelope.turnId)?.at
-  // An event the runtime made before it ended this turn: a late copy, not a
-  // new turn under the same id (an id can repeat: a send without a turn id of
-  // its own runs as the same one each time).
-  const beforeItsEnd = endedAt !== undefined && at < endedAt
+  const ended = memory.endedTurns.find((item) => item.turnId === envelope.turnId)
+  // An event from a turn the runtime already ended: a late copy, not a new
+  // turn under the same id (an id can repeat: a send without a turn id of its
+  // own runs as the same one each time).
+  const staleEndedStart = isStaleEndedTurnStart(state, envelope, ended, at)
   if (isTerminalRuntimeEvent(event)) {
-    const end = endOfTurn(state, envelope, endedAt !== undefined)
+    const end = endOfTurn(state, envelope, ended !== undefined)
     if (end === "ignore") return null
     if (end === "unstarted" && event.kind === "failure") {
       // A turn refused before it started: the send that asked for it ends
@@ -3356,7 +3371,7 @@ function mutationForRuntimeEnvelope(
   switch (event.kind) {
     case "lifecycle":
       if (event.phase === "started") {
-        if (beforeItsEnd && state.activeTurn?.turnId !== envelope.turnId) return null
+        if (staleEndedStart && state.activeTurn?.turnId !== envelope.turnId) return null
         return { kind: "turn.started", turnId: envelope.turnId, startedAt: at, revision }
       }
       // `ended` AND `interrupted` both close exactly one turn, and neither ends
@@ -3452,7 +3467,7 @@ function mutationForRuntimeEnvelope(
           revision,
         }
       }
-      if (beforeItsEnd) return null
+      if (staleEndedStart) return null
       return { kind: "turn.started", turnId: envelope.turnId, startedAt: at, revision }
     case "failure":
       // The runtime already knows whether trying again could work. Collapsing
@@ -3510,10 +3525,75 @@ function endOfTurn(
  * turn a settle or a refusal ended, the active turn another start superseded,
  * and a turn that starts again under its old id (a resend after a restart).
  */
+/**
+ * Whether a `lifecycle: started` or `session-state: running` envelope belongs
+ * to an already-ended turn rather than a fresh turn reusing the same id
+ * (audit A16).
+ *
+ * Wall-clock timestamps alone miss two real cases: a fast turn whose `running`
+ * and `ended` share one millisecond (`at === ended.at`), and clock jitter on a
+ * late frame whose `sequence` is strictly earlier than the terminal event's.
+ * While a different turn is actively running, an ended turn's same-ms or
+ * same-attempt start/running frame must never preempt it.
+ */
+function isStaleEndedTurnStart(
+  state: Extract<HostStateChannelState, { kind: "session" }>,
+  envelope: AgentEventEnvelope,
+  ended: HostStateEndedTurn | undefined,
+  at: number
+): boolean {
+  if (!ended) return false
+  if (at < ended.at) return true
+  const hasBothAttempts = ended.attemptId !== undefined && Boolean(envelope.attemptId)
+  const differentAttempt = hasBothAttempts && envelope.attemptId !== ended.attemptId
+  const beforeEndSequence =
+    ended.endSequence !== undefined &&
+    Number.isFinite(envelope.sequence) &&
+    envelope.sequence < ended.endSequence
+  const otherTurnActive = Boolean(state.activeTurn && state.activeTurn.turnId !== envelope.turnId)
+
+  if (at === ended.at) {
+    // A genuinely distinct retry attempt in the same millisecond is allowed when
+    // idle, never when another turn is actively running.
+    if (differentAttempt) return otherTurnActive
+    if (otherTurnActive) return true
+    if (beforeEndSequence) return true
+    if (ended.superseded) return true
+    return false
+  }
+
+  // `at > ended.at`:
+  // - While another turn is active, only a demonstrably new attempt may
+  //   preempt it — never the same ended/superseded attempt or a legacy
+  //   attempt-less ended record.
+  if (otherTurnActive) return !differentAttempt
+  // - While idle, a superseded turn's old loop (same attempt or attempt-less)
+  //   must not reopen the conversation after the replacement finished; a
+  //   cleanly settled turn reused at a strictly later millisecond (e.g.
+  //   unstamped sends or person-agent where `started` is at sequence >= 1)
+  //   starts normally.
+  if (ended.superseded && !differentAttempt) return true
+  return false
+}
+
+function endedTurnFromEnvelope(
+  turnId: string,
+  at: number,
+  envelope: AgentEventEnvelope
+): HostStateEndedTurn {
+  return {
+    turnId,
+    at,
+    ...(envelope.attemptId ? { attemptId: envelope.attemptId } : {}),
+    ...(Number.isFinite(envelope.sequence) ? { endSequence: envelope.sequence } : {}),
+  }
+}
+
 function runtimeTurnMemoryChange(
   before: HostStateChannelState,
   mutation: HostStateMutation,
-  envelope: AgentEventEnvelope
+  envelope: AgentEventEnvelope,
+  memory: HostStateRuntimeTurnMemory = { endedTurns: [] }
 ): HostStateRuntimeTurnMemoryChange | null {
   if (before.kind !== "session") return null
   const at = parseRuntimeTimestamp(envelope.timestamp)
@@ -3521,16 +3601,33 @@ function runtimeTurnMemoryChange(
     case "turn.started":
       return {
         resumed: mutation.turnId,
+        activeTurnAttemptId: envelope.attemptId ?? null,
         ...(before.activeTurn && before.activeTurn.turnId !== mutation.turnId
-          ? { ended: [{ turnId: before.activeTurn.turnId, at }] }
+          ? {
+              ended: [
+                {
+                  turnId: before.activeTurn.turnId,
+                  at,
+                  ...(memory.activeTurnAttemptId !== undefined
+                    ? { attemptId: memory.activeTurnAttemptId }
+                    : {}),
+                  superseded: true,
+                },
+              ],
+            }
           : {}),
       }
     case "turn.settled":
-      return { ended: [{ turnId: before.activeTurn?.turnId ?? envelope.turnId, at }] }
+      return {
+        activeTurnAttemptId: null,
+        ended: [endedTurnFromEnvelope(before.activeTurn?.turnId ?? envelope.turnId, at, envelope)],
+      }
     case "message.dropped":
       // Only the refusal above ends a turn with a drop; a runtime's own queue
       // drop is about a message, and its envelope may name the running turn.
-      return envelope.event.kind === "failure" ? { ended: [{ turnId: envelope.turnId, at }] } : null
+      return envelope.event.kind === "failure"
+        ? { ended: [endedTurnFromEnvelope(envelope.turnId, at, envelope)] }
+        : null
     default:
       return null
   }

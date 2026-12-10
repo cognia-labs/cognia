@@ -155,6 +155,22 @@ describe("waitForHostManifest", () => {
     expect(outcome).toEqual({ kind: "cancelled" })
     expect(load).toHaveBeenCalledTimes(1)
   })
+
+  it("returns cancelled when cancellation happens while load() is in flight and resolves", async () => {
+    let cancelled = false
+    let resolveLoad!: (value: string) => void
+    const waiting = waitForHostManifest({
+      load: () =>
+        new Promise<string>((resolve) => {
+          resolveLoad = resolve
+        }),
+      isCancelled: () => cancelled,
+      sleep: instantSleep,
+    })
+    cancelled = true
+    resolveLoad("stale-manifest")
+    await expect(waiting).resolves.toEqual({ kind: "cancelled" })
+  })
 })
 
 describe("createWakeableSleep", () => {

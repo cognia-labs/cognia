@@ -3,7 +3,7 @@ import { TRANSCRIPT_PROTOCOL_VERSION } from "@cognia/agent-config-types"
 
 import { getDb } from "@/lib/db/schema"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
-import type { Transport } from "@/lib/tauri/transport-types"
+import { mintW3cTraceparent, type Transport } from "@/lib/tauri/transport-types"
 import { collectPages, isPage } from "@/lib/tauri/companion-paging"
 
 const MAX_PAGE_SIZE = 500
@@ -269,11 +269,15 @@ async function negotiateTimelineOwnership(
 ): Promise<SessionHistoryHydration> {
   try {
     assertCurrent()
-    await transport.call("session_timeline", {
-      session_id: sessionId,
-      direction: "backward",
-      limit: 1,
-    })
+    await transport.call(
+      "session_timeline",
+      {
+        session_id: sessionId,
+        direction: "backward",
+        limit: 1,
+      },
+      { traceparent: mintW3cTraceparent() }
+    )
   } catch (error) {
     assertCurrent()
     if (!isSessionNotFound(error)) throw error
@@ -302,11 +306,16 @@ export async function readCompleteSessionHistory(
     assertTransportBinding(transport)
   }
   assertCurrent()
+  const historyTraceparent = mintW3cTraceparent()
   const limits = { maxPages: options.maxPages ?? MAX_PAGES, requireComplete: true }
   const readSession = async () => {
     const sessions = await collectPages<ChatSession>(async (pageToken) => {
       assertCurrent()
-      const page = await transport.call("session_list", { pageSize: MAX_PAGE_SIZE, pageToken })
+      const page = await transport.call(
+        "session_list",
+        { pageSize: MAX_PAGE_SIZE, pageToken },
+        { traceparent: historyTraceparent }
+      )
       assertCurrent()
       if (!isPage(page)) throw new Error("invalid session history metadata page")
       if (
@@ -334,11 +343,15 @@ export async function readCompleteSessionHistory(
   let expectedTotal: number | undefined
   const messages = await collectPages<StoredMessage>(async (pageToken) => {
     assertCurrent()
-    const page = await transport.call("message_get_by_session", {
-      session_id: sessionId,
-      pageSize: MAX_PAGE_SIZE,
-      pageToken,
-    })
+    const page = await transport.call(
+      "message_get_by_session",
+      {
+        session_id: sessionId,
+        pageSize: MAX_PAGE_SIZE,
+        pageToken,
+      },
+      { traceparent: historyTraceparent }
+    )
     assertCurrent()
     if (!isPage(page)) throw new Error("invalid session history page")
     const total = (page as { total?: number }).total

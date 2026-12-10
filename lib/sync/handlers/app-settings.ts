@@ -12,6 +12,7 @@ import {
   type TurnServerWithExpiry,
 } from "@/lib/credentials/turn-credentials"
 import { resolveLocalePreference } from "@/lib/i18n/locale-preference"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler, type SyncApplyHold } from "./base"
@@ -147,9 +148,15 @@ async function applySettingsRows(
         // An incoming host locale is not a manual choice on a fresh phone.
         languageMode: resolveLocalePreference(current).languageMode,
       }
+      const incomingExternalMarker =
+        typeof incoming.defaultProvider === "string" &&
+        isExternalAgentProviderId(incoming.defaultProvider)
       let held = false
       for (const key of CROSS_PLATFORM_SETTING_KEYS) {
         if (!Object.hasOwn(incoming, key)) continue
+        if (incomingExternalMarker && (key === "defaultModel" || key === "defaultProvider")) {
+          continue
+        }
         const value =
           key === "turnServers" && sealedTurn !== null ? sealedTurn.sealed : incoming[key]
         if (inFlight.has(key)) {

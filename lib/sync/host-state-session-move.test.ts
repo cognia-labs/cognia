@@ -219,4 +219,68 @@ describe("relinkMovedSessionRoster", () => {
     expect(order).toEqual(["load", "link"])
     expect(rosters()).toEqual({ "p-a": ["s2"], "p-b": ["s1"] })
   })
+
+  it("refuses moving a session into a workspace holding an active cross-process removal lease (F27 / X11)", async () => {
+    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+    const { planHostSessionMove } = await import("./host-state-session-move")
+    const removing = {
+      id: "p-removing",
+      name: "Removing",
+      roots: [],
+      metadata: metadataWithRemovalMarker(undefined, {
+        mode: "detach",
+        startedAt: 100,
+        done: [],
+        schedules: [],
+        residue: [],
+        lease: { ownerId: "other-brain", expiresAt: 10_000 },
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const fakeDb = {
+      projects: { get: async (id: string) => (id === "p-removing" ? removing : undefined) },
+      sessionFolders: { get: async () => undefined },
+    }
+    const plan = await planHostSessionMove(fakeDb as never, {
+      session: { id: "s1", projectId: "p-a" } as never,
+      projectId: "p-removing",
+      now: 5_000,
+    })
+    expect(plan).toEqual({ ok: false, reason: "unknown-workspace" })
+  })
+
+  it("refuses moving a session out of a source workspace holding an active removal lease (F27 / X11)", async () => {
+    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+    const { planHostSessionMove } = await import("./host-state-session-move")
+    const sourceRemoving = {
+      id: "p-a",
+      name: "Removing Source",
+      roots: [],
+      metadata: metadataWithRemovalMarker(undefined, {
+        mode: "delete-data",
+        startedAt: 100,
+        done: [],
+        schedules: [],
+        residue: [],
+        lease: { ownerId: "other-brain", expiresAt: 10_000 },
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const dest = { id: "p-b", name: "B", roots: [], createdAt: 1, updatedAt: 1 }
+    const fakeDb = {
+      projects: {
+        get: async (id: string) =>
+          id === "p-a" ? sourceRemoving : id === "p-b" ? dest : undefined,
+      },
+      sessionFolders: { get: async () => undefined },
+    }
+    const plan = await planHostSessionMove(fakeDb as never, {
+      session: { id: "s1", projectId: "p-a" } as never,
+      projectId: "p-b",
+      now: 5_000,
+    })
+    expect(plan).toEqual({ ok: false, reason: "unknown-workspace" })
+  })
 })

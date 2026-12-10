@@ -41,6 +41,8 @@ export interface CapacitorHttpRequest {
   /** Connect timeout in ms. */
   connectTimeout?: number
   responseType?: "text" | "json" | "blob" | "arraybuffer" | "document"
+  /** Disable automatic native HTTP redirects (supported by CapacitorHttp). */
+  disableRedirects?: boolean
 }
 
 /**

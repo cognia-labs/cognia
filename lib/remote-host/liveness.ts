@@ -30,6 +30,12 @@ import {
 
 /** Inside `DEFAULT_LIVENESS_TTL_MS` (90 s), so a healthy host never lapses. */
 export const HOST_LIVENESS_INTERVAL_MS = 60_000
+/**
+ * Cadence for non-`alwaysOn` paired hosts (5 min > `MANAGEMENT_CHANNEL_IDLE_MS`
+ * of 150 s) so background hosts let their relay management channel idle-close
+ * instead of pinning relay rooms open 24/7.
+ */
+export const HOST_BACKGROUND_LIVENESS_INTERVAL_MS = 5 * 60_000
 /** Ceiling of the backoff for a host that keeps not answering. */
 export const HOST_LIVENESS_MAX_BACKOFF_MS = 10 * 60_000
 /**
@@ -102,12 +108,14 @@ export function hostsToProbe(state: Pick<RemoteHostState, "hosts" | "activeHostI
  * When a host is next due: a minute after a good answer, then doubling after
  * each consecutive miss up to the ceiling.
  */
-export function nextProbeDelay(consecutiveFailures: number): number {
-  if (consecutiveFailures <= 0) return HOST_LIVENESS_INTERVAL_MS
-  return Math.min(
-    HOST_LIVENESS_INTERVAL_MS * 2 ** consecutiveFailures,
-    HOST_LIVENESS_MAX_BACKOFF_MS
-  )
+export function nextProbeDelay(
+  consecutiveFailures: number,
+  options: { alwaysOn?: boolean } = {}
+): number {
+  const base =
+    options.alwaysOn === false ? HOST_BACKGROUND_LIVENESS_INTERVAL_MS : HOST_LIVENESS_INTERVAL_MS
+  if (consecutiveFailures <= 0) return base
+  return Math.min(base * 2 ** consecutiveFailures, HOST_LIVENESS_MAX_BACKOFF_MS)
 }
 
 export interface HostLivenessLoopDeps extends HostLivenessDeps {
@@ -133,6 +141,7 @@ export function startHostLivenessLoop(deps: HostLivenessLoopDeps = {}): () => vo
 
   const tick = () => {
     if (stopped) return
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
     closeStaleManagementChannels(deps.channel)
     const due = hostsToProbe(useRemoteHostStore.getState())
     const present = new Set(due.map((host) => host.id))
@@ -146,11 +155,17 @@ export function startHostLivenessLoop(deps: HostLivenessLoopDeps = {}): () => vo
       void probe(host.id)
         .then((result) => {
           const failures = result && !result.ok ? entry.failures + 1 : 0
-          schedule.set(host.id, { dueAt: now() + nextProbeDelay(failures), failures })
+          schedule.set(host.id, {
+            dueAt: now() + nextProbeDelay(failures, { alwaysOn: host.alwaysOn }),
+            failures,
+          })
         })
         .catch(() => {
           const failures = entry.failures + 1
-          schedule.set(host.id, { dueAt: now() + nextProbeDelay(failures), failures })
+          schedule.set(host.id, {
+            dueAt: now() + nextProbeDelay(failures, { alwaysOn: host.alwaysOn }),
+            failures,
+          })
         })
         .finally(() => inFlight.delete(host.id))
     }

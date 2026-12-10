@@ -97,16 +97,19 @@ describe("RoutingTransport", () => {
     }
   })
 
-  it.each(["perf_snapshot", "perf_lease_snapshot", "perf_hotspots", "telemetry_otlp_export"])(
-    "excludes diagnostic polling and telemetry command %s",
-    async (name) => {
-      const local = fakeTransport("local")
-      const routing = new RoutingTransport(local.transport)
-      await routing.call(name)
-      expect(local.transport.call).toHaveBeenCalledWith(name, undefined, undefined)
-      expect(measureOperation).not.toHaveBeenCalled()
-    }
-  )
+  it.each([
+    "perf_snapshot",
+    "perf_lease_snapshot",
+    "perf_hotspots",
+    "telemetry_otlp_export",
+    "host_turn_observe",
+  ])("excludes diagnostic polling and telemetry command %s", async (name) => {
+    const local = fakeTransport("local")
+    const routing = new RoutingTransport(local.transport)
+    await routing.call(name)
+    expect(local.transport.call).toHaveBeenCalledWith(name, undefined, undefined)
+    expect(measureOperation).not.toHaveBeenCalled()
+  })
 
   it("preserves promise, result, arguments and call option identity", async () => {
     const local = fakeTransport("local")

@@ -5164,6 +5164,123 @@ describe("HostStateService", () => {
       }
     })
 
+    it("ignores a same-ms late running event of a settled turn so the active replacement finishes", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("first")
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 0, { kind: "lifecycle", phase: "started" })
+        )
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 2, { kind: "lifecycle", phase: "ended" })
+        )
+        await m.send("second", 2)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("second", 0, { kind: "lifecycle", phase: "started" })
+        )
+        // Late same-ms running frame from the already-ended turn (sequence 1 < 2):
+        // must neither hijack activeTurn nor drop the replacement turn's end (audit A16).
+        const stale = await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 1, { kind: "session-state", state: "running" })
+        )
+        expect(stale).toBeNull()
+        const secondEnd = await m.service.projectRuntimeEnvelope(
+          turnEnvelope("second", 1, { kind: "lifecycle", phase: "ended" })
+        )
+        expect(secondEnd?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+        expect((await m.service.snapshot({ ...scope, channel })).state).toMatchObject({
+          turn: "completed",
+          activeTurn: null,
+        })
+        expect(m.reports).toHaveLength(2)
+        expect(m.turnObserver.tracked()).toBe(0)
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it("allows a same-ms retry with a new attemptId and a later turn starting at sequence >= 1", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("first")
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 0, { kind: "lifecycle", phase: "started" })
+        )
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 2, { kind: "lifecycle", phase: "ended" })
+        )
+        // Same-ms retry with a distinct attemptId must start and settle (A16-1).
+        const retryStart = await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 0, { kind: "lifecycle", phase: "started" }),
+          attemptId: "attempt-first-2",
+          eventId: "session-1:first:attempt-first-2:0",
+        })
+        expect(retryStart?.mutation).toMatchObject({ kind: "turn.started", turnId: "first" })
+        const retryEnd = await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 5, { kind: "lifecycle", phase: "ended" }),
+          attemptId: "attempt-first-2",
+          eventId: "session-1:first:attempt-first-2:5",
+        })
+        expect(retryEnd?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+
+        // Later unstamped/person-agent turn reusing (turnId, attemptId) with
+        // started/running at sequence >= 1 must not be falsely dropped (A16-2).
+        const nextTurnStart = await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 2, { kind: "session-state", state: "running" }),
+          attemptId: "attempt-first-2",
+          timestamp: "2026-08-14T00:00:01.000Z",
+          eventId: "session-1:first:next-turn-seq2:2",
+        })
+        expect(nextTurnStart?.mutation).toMatchObject({ kind: "turn.started", turnId: "first" })
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it("blocks a superseded turn's late running event even at a later timestamp (A16-3)", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("first")
+        await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 0, { kind: "lifecycle", phase: "started" }),
+          timestamp: "2026-08-14T00:00:00.001Z",
+        })
+        // Second turn supersedes first before first settles.
+        await m.send("second", 2)
+        await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("second", 0, { kind: "lifecycle", phase: "started" }),
+          timestamp: "2026-08-14T00:00:00.002Z",
+        })
+        // Old loop emits a late running frame with a later timestamp while second is active.
+        const hijack = await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 1, { kind: "session-state", state: "running" }),
+          timestamp: "2026-08-14T00:00:00.003Z",
+          eventId: "session-1:first:late-after-supersede:1",
+        })
+        expect(hijack).toBeNull()
+        expect((await m.service.snapshot({ ...scope, channel })).state).toMatchObject({
+          activeTurn: { turnId: "second" },
+        })
+        // Second finishes normally; another late frame from the superseded first loop stays ignored.
+        await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("second", 1, { kind: "lifecycle", phase: "ended" }),
+          timestamp: "2026-08-14T00:00:00.004Z",
+        })
+        const reopen = await m.service.projectRuntimeEnvelope({
+          ...turnEnvelope("first", 2, { kind: "session-state", state: "running" }),
+          timestamp: "2026-08-14T00:00:00.005Z",
+          eventId: "session-1:first:late-after-idle:2",
+        })
+        expect(reopen).toBeNull()
+        expect((await m.service.snapshot({ ...scope, channel })).state).toMatchObject({
+          turn: "completed",
+          activeTurn: null,
+        })
+      } finally {
+        await m.service.stop()
+      }
+    })
+
     it.each<[string, AgentEventEnvelope["event"]]>([
       ["a member's agent (lifecycle start)", { kind: "lifecycle", phase: "started" }],
       ["the built-in rail (running state)", { kind: "session-state", state: "running" }],

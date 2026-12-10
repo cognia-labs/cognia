@@ -695,6 +695,12 @@ describe("HostState durable store", () => {
     ])
     expect(nextEndedTurns([{ turnId: "a", at: 1 }], { resumed: "a" })).toEqual([])
     expect(nextEndedTurns(undefined, null)).toEqual([])
+    // Preserves optional attemptId and endSequence without polluting entries that omit them.
+    expect(
+      nextEndedTurns([], {
+        ended: [{ turnId: "a", at: 10, attemptId: "attempt-a", endSequence: 2 }],
+      })
+    ).toEqual([{ turnId: "a", at: 10, attemptId: "attempt-a", endSequence: 2 }])
   })
 
   it("refreshes restarted projections from session rows while retaining live channel state", async () => {
@@ -2204,5 +2210,47 @@ describe("HostState draft replacement and template bindings", () => {
         refreshed.state.sessions.find((s) => s.sessionId === "gone-remotely")?.tombstone
       ).toBeDefined()
     }
+  })
+})
+
+describe("session.model reset/auto and session.import continuation model persistence", () => {
+  it("applies session.model reset (null, null) and auto (null, auto) clearing stale providerOverride and accountId", async () => {
+    await acquireWritableLease()
+    const db = getDb()
+    await db.sessions.put({
+      id: "session-1",
+      title: "Pinned",
+      model: "gpt-5.4",
+      providerOverride: "openai",
+      accountId: "acct-openai",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "a-reset-1",
+        clientSeq: 10,
+        baseRevision: undefined,
+        action: { kind: "session.model", provider: null, model: null },
+      }),
+      now: 1000,
+    })
+    let row = await db.sessions.get("session-1")
+    expect(row?.model).toBeUndefined()
+    expect(row?.providerOverride).toBeUndefined()
+    expect(row?.accountId).toBeUndefined()
+
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "a-auto-1",
+        clientSeq: 11,
+        baseRevision: undefined,
+        action: { kind: "session.model", provider: null, model: "auto" },
+      }),
+      now: 1100,
+    })
+    row = await db.sessions.get("session-1")
+    expect(row?.model).toBe("auto")
+    expect(row?.providerOverride).toBeUndefined()
   })
 })

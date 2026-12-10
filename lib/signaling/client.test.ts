@@ -13,6 +13,7 @@ import {
   type SubscribeProof,
   type SignalingKeyPair,
 } from "./crypto"
+import { peekBinaryDataHeader } from "./binary-data"
 import { SignalingClient } from "./client"
 import type { ClientFrame, ServerFrame } from "./types"
 
@@ -25,6 +26,7 @@ class FakeWebSocket {
   readonly url: string
   readyState = FakeWebSocket.CONNECTING
   sent: string[] = []
+  sentBinary: Uint8Array[] = []
   bufferedAmount = 0
   onopen: (() => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
@@ -45,8 +47,14 @@ class FakeWebSocket {
     this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }))
   }
 
-  send(text: string): void {
-    this.sent.push(text)
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (typeof data === "string") {
+      this.sent.push(data)
+    } else if (data instanceof ArrayBuffer) {
+      this.sentBinary.push(new Uint8Array(data))
+    } else {
+      this.sentBinary.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+    }
   }
 
   close(): void {
@@ -707,5 +715,139 @@ describe("SignalingClient", () => {
     await waitForState(value.client, "rejected")
     expect(value.client.getState()).toBe("rejected")
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+
+  it("serializes concurrent sendBinaryData calls in strict FIFO monotonic seq order", async () => {
+    const value = await fixture()
+    value.client.connect()
+    const socket = instances[0]!
+    socket.open()
+    const challenge = "concurrent-binary-chal"
+    socket.push({
+      kind: "challenge",
+      challenge,
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 5000,
+    })
+    await flush()
+    const desktopProof = await buildSubscribeProof({
+      roomId: value.descriptor.roomId,
+      role: "desktop",
+      sessionId: "desktop-bin-sess",
+      epoch: "desktop-bin-epoch",
+      challenge,
+      ecdhPublicKey: value.desktopEcdh.encodedPublicKey,
+      signingPrivateKey: value.desktopIdentity.privateKey,
+    })
+    socket.push({
+      kind: "subscribed",
+      rendezvousId: value.descriptor.roomId,
+      peers: [{ proof: desktopProof, joinedAtMs: Date.now() }],
+    })
+    await waitForState(value.client, "subscribed")
+
+    // Fire a large compressible text frame followed immediately by small binary frames concurrently.
+    const bigText = new TextEncoder().encode(JSON.stringify({ msg: "compress-me-".repeat(400) }))
+    const small1 = new Uint8Array([1, 2, 3, 4])
+    const small2 = new Uint8Array([5, 6, 7, 8])
+    await Promise.all([
+      value.client.sendBinaryData("text", bigText, { allowCompression: true }),
+      value.client.sendBinaryData("mux", small1),
+      value.client.sendBinaryData("mux", small2),
+    ])
+
+    expect(socket.sentBinary).toHaveLength(3)
+    const seqs = socket.sentBinary.map((frame) => peekBinaryDataHeader(frame)?.seq)
+    expect(seqs).toEqual([BigInt(1), BigInt(2), BigInt(3)])
+
+    // Duplicate PeerJoined for the active peer must NEVER reset outboundBinarySeq (prevents AES-GCM nonce reuse).
+    socket.push({
+      kind: "peerJoined",
+      rendezvousId: value.descriptor.roomId,
+      peer: { proof: desktopProof, joinedAtMs: Date.now() },
+    })
+    await flush()
+    await value.client.sendBinaryData("mux", new Uint8Array([9, 9, 9]))
+    expect(peekBinaryDataHeader(socket.sentBinary[3]!)?.seq).toBe(BigInt(4))
+  })
+
+  it("drops stale async acceptPeer completions after socket close without resurrecting subscribed state", async () => {
+    const value = await fixture()
+    value.client.connect()
+    const socket = instances[0]!
+    socket.open()
+    const challenge = "stale-accept-chal"
+    socket.push({
+      kind: "challenge",
+      challenge,
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 5000,
+    })
+    await flush()
+    socket.push({ kind: "subscribed", rendezvousId: value.descriptor.roomId, peers: [] })
+    await waitForState(value.client, "awaiting-peer")
+
+    const desktopProof = await buildSubscribeProof({
+      roomId: value.descriptor.roomId,
+      role: "desktop",
+      sessionId: "desktop-stale-sess",
+      epoch: "desktop-stale-epoch",
+      challenge,
+      ecdhPublicKey: value.desktopEcdh.encodedPublicKey,
+      signingPrivateKey: value.desktopIdentity.privateKey,
+    })
+    socket.push({
+      kind: "peerJoined",
+      rendezvousId: value.descriptor.roomId,
+      peer: { proof: desktopProof, joinedAtMs: Date.now() },
+    })
+    await Promise.resolve()
+    // Close socket while acceptPeer WebCrypto is still in flight.
+    socket.close()
+    await flush()
+    await flush()
+    expect(value.client.getState()).toBe("reconnecting")
+    expect(value.client.isBinaryDataLaneReady()).toBe(false)
+  })
+
+  it("rejects queued sendBinaryData promises promptly when socket disconnects mid-backpressure sleep", async () => {
+    const value = await fixture()
+    value.client.connect()
+    const socket = instances[0]!
+    socket.open()
+    const challenge = "binary-cancel-chal"
+    socket.push({
+      kind: "challenge",
+      challenge,
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 5000,
+    })
+    await flush()
+    const desktopProof = await buildSubscribeProof({
+      roomId: value.descriptor.roomId,
+      role: "desktop",
+      sessionId: "desktop-cancel-sess",
+      epoch: "desktop-cancel-epoch",
+      challenge,
+      ecdhPublicKey: value.desktopEcdh.encodedPublicKey,
+      signingPrivateKey: value.desktopIdentity.privateKey,
+    })
+    socket.push({
+      kind: "subscribed",
+      rendezvousId: value.descriptor.roomId,
+      peers: [{ proof: desktopProof, joinedAtMs: Date.now() }],
+    })
+    await waitForState(value.client, "subscribed")
+
+    // Trigger socket backpressure sleep inside waitForBinaryBudget.
+    socket.bufferedAmount = 2 * 1024 * 1024
+    const p1 = value.client.sendBinaryData("mux", new Uint8Array([1, 2, 3]))
+    const p2 = value.client.sendBinaryData("mux", new Uint8Array([4, 5, 6]))
+    await flush()
+
+    // Disconnect while waitForBinaryBudget is awaiting sleepSessionMs.
+    socket.close()
+    await expect(p1).rejects.toThrow(/connection changed before binary send/)
+    await expect(p2).rejects.toThrow(/connection changed before binary send/)
   })
 })

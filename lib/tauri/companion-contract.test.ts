@@ -171,6 +171,7 @@ describe("version-independent commands (ADR-0224 A10)", () => {
     expect([...VERSION_INDEPENDENT_COMMANDS].sort()).toEqual([
       "host_update_configure",
       "host_update_install",
+      "host_update_install_checked",
       "host_update_refresh",
       "host_update_status",
     ])

@@ -365,3 +365,53 @@ it("seals synced TURN credentials into secure storage instead of writing plainte
     __setTurnCredentialBackend(null)
   }
 })
+
+describe("defaultModel / defaultProvider coherence in syncAppSettings", () => {
+  it("applies defaultProvider together with defaultModel and rejects legacy external-agent markers", async () => {
+    await getDb().settings.put({
+      id: "singleton",
+      defaultModel: "claude-sonnet-4-6",
+      defaultProvider: "anthropic",
+      updatedAt: 1,
+    } as never)
+
+    await syncAppSettings(
+      makeTransport({
+        rows: [
+          {
+            id: "singleton",
+            defaultModel: "gpt-5.4",
+            defaultProvider: "openai",
+            updatedAt: 10,
+          } as never,
+        ],
+        deleted_ids: [],
+        next_since: 10,
+      }),
+      { since: 1 }
+    )
+    const synced = await getSettings()
+    expect(synced.defaultModel).toBe("gpt-5.4")
+    expect(synced.defaultProvider).toBe("openai")
+
+    // Legacy external-agent marker must never overwrite local built-in default pair
+    await syncAppSettings(
+      makeTransport({
+        rows: [
+          {
+            id: "singleton",
+            defaultModel: "commandcode/x",
+            defaultProvider: "cognia:external-agent:pi-local",
+            updatedAt: 20,
+          } as never,
+        ],
+        deleted_ids: [],
+        next_since: 20,
+      }),
+      { since: 10 }
+    )
+    const afterMarker = await getSettings()
+    expect(afterMarker.defaultModel).toBe("gpt-5.4")
+    expect(afterMarker.defaultProvider).toBe("openai")
+  })
+})

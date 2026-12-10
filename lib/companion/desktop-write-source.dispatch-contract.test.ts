@@ -496,8 +496,17 @@ describe("dispatchCommand: settings + backup", () => {
     )
   })
 
-  it("backup_export builds a package with secrets excluded", async () => {
+  it("backup_export requires owner authority and builds a package with secrets excluded (A1)", async () => {
+    await expect(
+      dispatchCommand("backup_export", { plaintextConfirmed: true, pairedReader: "member" })
+    ).rejects.toThrow(/paired_reader_not_owner/)
+    await expect(dispatchCommand("backup_export", { plaintextConfirmed: true })).rejects.toThrow(
+      /paired_reader_not_owner/
+    )
+    expect(buildPkg.buildBackupPackage).not.toHaveBeenCalled()
+
     const res = (await dispatchCommand("backup_export", {
+      pairedReader: "owner",
       plaintextConfirmed: true,
       options: { includeSessions: true },
     })) as {
@@ -507,13 +516,25 @@ describe("dispatchCommand: settings + backup", () => {
       expect.objectContaining({ includeApiKey: false, includeSessions: true })
     )
     expect(res.package.schemaVersion).toBe(3)
-    await expect(dispatchCommand("backup_export", {})).rejects.toThrow(
+    await expect(dispatchCommand("backup_export", { pairedReader: "owner" })).rejects.toThrow(
       /explicit plaintext confirmation/
     )
   })
 
-  it("backup_import applies a package and requires one", async () => {
+  it("backup_import requires owner authority and a package (A1)", async () => {
+    await expect(
+      dispatchCommand("backup_import", {
+        pairedReader: "member",
+        package: { schemaVersion: 3 },
+      })
+    ).rejects.toThrow(/paired_reader_not_owner/)
+    await expect(
+      dispatchCommand("backup_import", { package: { schemaVersion: 3 } })
+    ).rejects.toThrow(/paired_reader_not_owner/)
+    expect(applyPkg.applyBackupPackage).not.toHaveBeenCalled()
+
     const res = (await dispatchCommand("backup_import", {
+      pairedReader: "owner",
       package: { schemaVersion: 3 },
       options: { mergeStrategy: "overwrite", retrievalDekPassphrase: "backup-passphrase" },
     })) as { summary: unknown }
@@ -526,7 +547,9 @@ describe("dispatchCommand: settings + backup", () => {
       })
     )
     expect(res.summary).toEqual({ applied: true })
-    await expect(dispatchCommand("backup_import", {})).rejects.toThrow(/package is required/)
+    await expect(dispatchCommand("backup_import", { pairedReader: "owner" })).rejects.toThrow(
+      /package is required/
+    )
   })
 })
 

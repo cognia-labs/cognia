@@ -12,7 +12,7 @@ describe("relayHealthUrl", () => {
     expect(relayHealthUrl("wss://signaling.cognia.cn/signaling")).toBe(
       "https://signaling.cognia.cn/healthz"
     )
-    expect(relayHealthUrl("wss://signaling.cognia.cn/v2/signaling?rid=x#y")).toBe(
+    expect(relayHealthUrl("wss://signaling.cognia.cn/signaling?rid=x#y")).toBe(
       "https://signaling.cognia.cn/healthz"
     )
     expect(relayHealthUrl("ws://127.0.0.1:7892/signaling")).toBe("http://127.0.0.1:7892/healthz")

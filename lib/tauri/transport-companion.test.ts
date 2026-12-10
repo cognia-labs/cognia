@@ -1072,6 +1072,13 @@ describe("call() — idempotency key", () => {
     await transport.call("agent_send", { session_id: "s1", prompt: "hi" }, { traceparent })
     const [, sameOrigin] = fetchSpy.mock.calls[0] as [string, RequestInit]
     expect((sameOrigin.headers as Record<string, string>).traceparent).toBe(traceparent)
+
+    // R07a: generic calls without explicit traceparent auto-mint a valid W3C root traceparent.
+    await transport.call("session_list", {})
+    const [, genericCall] = fetchSpy.mock.calls[1] as [string, RequestInit]
+    expect((genericCall.headers as Record<string, string>).traceparent).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/
+    )
   })
 
   it("withholds traceparent from a cross-origin browser call an older Host's CORS would refuse", async () => {
@@ -5161,5 +5168,94 @@ describe("relay-only route when the native stack cannot pin", () => {
       })
     )
     expect(rtcCall).not.toHaveBeenCalled()
+  })
+
+  it("attributes logical call, http-attempt body completion, and http-to-relay fallback (F04)", async () => {
+    const { getOperationPerformanceRecorder } = await import("@/lib/perf/operation-performance")
+    const recorder = getOperationPerformanceRecorder()
+    recorder.updateSettings({ enabled: true, groups: { transport: true } })
+    recorder.clear()
+    try {
+      await setConfig(relayConfig)
+      __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+      // Direct HTTPS returns 502 on every attempt -> falls back to relay without nesting rtc-attempt into fallback.
+      fetchSpy
+        .mockResolvedValueOnce(mockResponse({}, 502))
+        .mockResolvedValueOnce(mockResponse({}, 502))
+        .mockResolvedValueOnce(mockResponse({}, 502))
+      transport = new CompanionTransport()
+      await expect(transport.call("claude_sidecar_status")).resolves.toEqual({ via: "relay" })
+
+      const rows = recorder.getSnapshot().rows
+      expect(rows.find((r) => r.name === "transport.remote.call")).toMatchObject({
+        count: 1,
+        errors: 0,
+        inFlight: 0,
+      })
+      expect(
+        rows.find((r) => r.name === "transport.remote.http-attempt")?.errors
+      ).toBeGreaterThanOrEqual(1)
+      expect(rows.find((r) => r.name === "transport.remote.fallback.http-to-relay")).toMatchObject({
+        count: 1,
+        errors: 0,
+        inFlight: 0,
+      })
+      expect(rows.find((r) => r.name === "transport.remote.rtc-attempt")).toMatchObject({
+        count: 1,
+        errors: 0,
+        inFlight: 0,
+      })
+    } finally {
+      recorder.setEnabled(false)
+      recorder.clear()
+    }
+  })
+
+  it("records transport.remote.fallback.rtc-to-http exactly once across a 401 token refresh (R04)", async () => {
+    const { getOperationPerformanceRecorder } = await import("@/lib/perf/operation-performance")
+    const recorder = getOperationPerformanceRecorder()
+    recorder.updateSettings({ enabled: true, groups: { transport: true } })
+    recorder.clear()
+    try {
+      const configWithKey: CompanionConfig = {
+        ...relayConfig,
+        devicePrivateKeyJwk: { kty: "OKP", crv: "Ed25519", x: "test", d: "test" } as JsonWebKey,
+      }
+      await setConfig(configWithKey)
+      __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+      transport = new CompanionTransport()
+      // Attach a live RTC carrier that hard-fails once so CompanionTransport falls back to HTTPS.
+      ;(transport as unknown as { rtc: { call: jest.Mock; isOpen: () => boolean } }).rtc = {
+        isOpen: () => true,
+        call: jest.fn(async () => {
+          throw new RtcCarrierError("channel dropped")
+        }),
+      }
+      ;(transport as unknown as { preferRtc: () => boolean }).preferRtc = () => true
+      fetchSpy
+        .mockResolvedValueOnce(mockResponse({ error: { code: "unauthorized" } }, 401))
+        .mockResolvedValueOnce(mockResponse({ result: { recovered: true } }, 200))
+
+      await expect(transport.call("claude_sidecar_status")).resolves.toEqual({ recovered: true })
+
+      const rows = recorder.getSnapshot().rows
+      expect(rows.find((r) => r.name === "transport.remote.rtc-attempt")).toMatchObject({
+        count: 1,
+        errors: 1,
+      })
+      expect(rows.find((r) => r.name === "transport.remote.http-attempt")).toMatchObject({
+        count: 2,
+        errors: 1,
+      })
+      // Single fallback event despite the 401 auth refresh resetting attempt index to 0.
+      expect(rows.find((r) => r.name === "transport.remote.fallback.rtc-to-http")).toMatchObject({
+        count: 1,
+        errors: 0,
+        inFlight: 0,
+      })
+    } finally {
+      recorder.setEnabled(false)
+      recorder.clear()
+    }
   })
 })

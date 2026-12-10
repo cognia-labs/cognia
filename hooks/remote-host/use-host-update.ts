@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react"
 
 import {
   HostUpdateUnsupportedError,
+  HostUpdateVersionCheckUnsupportedError,
   configureHostUpdate,
   installHostUpdate,
+  installHostUpdateVersion,
   isHostUpdateInFlight,
   readHostUpdateStatus,
   refreshHostUpdate,
@@ -22,6 +24,7 @@ export interface UseHostUpdateDeps {
   read?: (hostId: string) => Promise<HostUpdateStatus>
   refresh?: (hostId: string) => Promise<HostUpdateStatus>
   install?: (hostId: string) => Promise<HostUpdateStatus>
+  installLegacy?: (hostId: string) => Promise<HostUpdateStatus>
   configure?: (
     hostId: string,
     patch: { channel?: HostUpdateChannel; autoUpdate?: boolean }
@@ -34,6 +37,8 @@ export interface UseHostUpdateResult {
   status: HostUpdateStatus | null
   /** The host predates self-update. */
   unsupported: boolean
+  /** The host supports self-update but predates version-checked install (HU-04). */
+  versionCheckUnsupported: boolean
   /** Why the last read failed, if it did. */
   error: string | null
   /** The action under way, so its control can show it. */
@@ -42,6 +47,9 @@ export interface UseHostUpdateResult {
   /** Each resolves to an error message, or null when the host took it. */
   refresh: () => Promise<string | null>
   install: () => Promise<string | null>
+  /** Explicit user-confirmed legacy install for older hosts lacking checked install (HU-04). */
+  installLegacy: () => Promise<string | null>
+  dismissVersionCheckWarning: () => void
   configure: (patch: {
     channel?: HostUpdateChannel
     autoUpdate?: boolean
@@ -65,15 +73,30 @@ export function useHostUpdate(
   const pollMs = deps.pollMs ?? HOST_UPDATE_POLL_MS
   const [status, setStatus] = useState<HostUpdateStatus | null>(null)
   const [unsupported, setUnsupported] = useState(false)
+  const [versionCheckUnsupportedHostId, setVersionCheckUnsupportedHostId] = useState<string | null>(
+    null
+  )
   const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState<HostUpdateAction | null>(null)
-  // Only the newest read may land.
+  const [pendingState, setPendingState] = useState<{
+    hostId: string
+    action: HostUpdateAction
+  } | null>(null)
+  // Separate read generation from action generation so focus/poll reloads
+  // never swallow an in-flight action or leave pending stuck.
   const generation = useRef(0)
+  const actionGeneration = useRef(0)
+  const activeHostIdRef = useRef(hostId)
+  useEffect(() => {
+    activeHostIdRef.current = hostId
+  }, [hostId])
+  const versionCheckUnsupported = hostId !== null && versionCheckUnsupportedHostId === hostId
+  const pending = pendingState && pendingState.hostId === hostId ? pendingState.action : null
 
   const reload = useCallback(async () => {
     const ticket = ++generation.current
     if (!hostId) {
       setStatus(null)
+      setVersionCheckUnsupportedHostId(null)
       return
     }
     try {
@@ -107,18 +130,35 @@ export function useHostUpdate(
   const act = useCallback(
     async (action: HostUpdateAction, run: (hostId: string) => Promise<HostUpdateStatus>) => {
       if (!hostId) return null
-      setPending(action)
+      const targetHostId = hostId
+      const actionTicket = ++actionGeneration.current
+      setPendingState({ hostId: targetHostId, action })
       try {
-        const next = await run(hostId)
+        const next = await run(targetHostId)
+        if (activeHostIdRef.current !== targetHostId || actionTicket !== actionGeneration.current) {
+          return null
+        }
         generation.current += 1
         setStatus(next)
+        setVersionCheckUnsupportedHostId(null)
         setError(null)
         return null
       } catch (cause) {
+        if (activeHostIdRef.current !== targetHostId || actionTicket !== actionGeneration.current) {
+          return null
+        }
+        if (cause instanceof HostUpdateVersionCheckUnsupportedError) {
+          setVersionCheckUnsupportedHostId(targetHostId)
+          return null
+        }
         if (cause instanceof HostUpdateUnsupportedError) setUnsupported(true)
         return messageOf(cause)
       } finally {
-        setPending(null)
+        setPendingState((current) =>
+          current?.hostId === targetHostId && actionTicket === actionGeneration.current
+            ? null
+            : current
+        )
       }
     },
     [hostId]
@@ -128,10 +168,27 @@ export function useHostUpdate(
     () => act("refresh", deps.refresh ?? refreshHostUpdate),
     [act, deps.refresh]
   )
+  const availableVersion = status?.available?.version
+  const availableArtifact = status?.available?.artifactId
   const install = useCallback(
-    () => act("install", deps.install ?? installHostUpdate),
-    [act, deps.install]
+    () =>
+      act(
+        "install",
+        deps.install ??
+          ((id) =>
+            availableVersion
+              ? installHostUpdateVersion(id, availableVersion, {
+                  expectedArtifact: availableArtifact,
+                })
+              : installHostUpdate(id))
+      ),
+    [act, availableArtifact, availableVersion, deps.install]
   )
+  const installLegacy = useCallback(
+    () => act("install", deps.installLegacy ?? deps.install ?? installHostUpdate),
+    [act, deps.install, deps.installLegacy]
+  )
+  const dismissVersionCheckWarning = useCallback(() => setVersionCheckUnsupportedHostId(null), [])
   const configureDep = deps.configure
   const configure = useCallback(
     (patch: { channel?: HostUpdateChannel; autoUpdate?: boolean }) =>
@@ -139,5 +196,17 @@ export function useHostUpdate(
     [act, configureDep]
   )
 
-  return { status, unsupported, error, pending, reload, refresh, install, configure }
+  return {
+    status,
+    unsupported,
+    versionCheckUnsupported,
+    error,
+    pending,
+    reload,
+    refresh,
+    install,
+    installLegacy,
+    dismissVersionCheckWarning,
+    configure,
+  }
 }

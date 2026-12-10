@@ -61,6 +61,7 @@ import { sha256String } from "@/lib/utils/hash"
 import { PAGED_SYNC_TABLES, type SyncDelta, type SyncableTable } from "./types"
 import { excludeLiveKeys, finalizeDelta, type UpdatedAtRow } from "./delta"
 import { portableExecutionContext } from "@/lib/task-workspace/managed-workspace"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { serveModuleSyncTable } from "./module-handlers"
 import { projectGoalEventForSync } from "./handlers/goals"
 import type { GoalEvent } from "@/types/goal"
@@ -387,10 +388,13 @@ async function projectSessionsForCompanion(
   rawRows: ChatSession[],
   pairedReader?: unknown
 ): Promise<ChatSession[]> {
-  const projected = rawRows.map(({ hostBinding: _hostBinding, ...row }) =>
-    row.executionContext
-      ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
-      : row
+  // `hostBinding` and `externalAgentModels` reference device-local targets/agent ids;
+  // strip both so a Host delta neither leaks local ids nor wipes a client's picks.
+  const projected = rawRows.map(
+    ({ hostBinding: _hostBinding, externalAgentModels: _externalAgentModels, ...row }) =>
+      row.executionContext
+        ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
+        : row
   )
   return Promise.all(
     projected.map((session) => projectPersonalSessionHistory(session, pairedReader))
@@ -1769,7 +1773,12 @@ async function projectMirroredSettings(
   // Every mirrored key, `null` for an unset one: a key the Host cleared (an
   // appearance reset drops the optional colour preset) has to reach the client
   // as a value, or JSON drops it and the client keeps the old one.
+  const externalAgentDefault = isExternalAgentProviderId(row.defaultProvider)
   for (const key of CROSS_PLATFORM_SETTING_KEYS) {
+    if (externalAgentDefault && (key === "defaultModel" || key === "defaultProvider")) {
+      projected[key] = null
+      continue
+    }
     projected[key] = row[key] === undefined ? null : row[key]
   }
   const staticTurnServers = row.turnServers

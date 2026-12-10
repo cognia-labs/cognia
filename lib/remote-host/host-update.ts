@@ -100,6 +100,7 @@ export interface HostUpdateStatus {
     criticality: string
     releasedAt?: string
     releaseNotes?: string
+    artifactId?: string
     vulnerabilityScan?: HostUpdateVulnerabilityScan
   }
   installRequested: boolean
@@ -167,7 +168,46 @@ export function configureHostUpdate(
   return call(hostId, "host_update_configure", patch, deps)
 }
 
-/** Install the available release as soon as the host is idle. */
+/**
+ * The host supports self-update, but predates version-checked installation
+ * (`host_update_install_checked`). Callers must not silently fall back to an
+ * unverified install without explicit user confirmation (HU-04).
+ */
+export class HostUpdateVersionCheckUnsupportedError extends Error {
+  readonly code = "host_update_version_check_unsupported"
+
+  constructor() {
+    super("this host cannot verify the confirmed update version before installing")
+    this.name = "HostUpdateVersionCheckUnsupportedError"
+  }
+}
+
+/** Install a specific user-confirmed version (and optional artifact digest) once idle (HU-04). */
+export async function installHostUpdateVersion(
+  hostId: string,
+  expectedVersion: string,
+  options: { expectedArtifact?: string } = {},
+  deps: HostUpdateDeps = {}
+): Promise<HostUpdateStatus> {
+  try {
+    return await call(
+      hostId,
+      "host_update_install_checked",
+      {
+        expectedVersion,
+        ...(options.expectedArtifact ? { expectedArtifact: options.expectedArtifact } : {}),
+      },
+      deps
+    )
+  } catch (error) {
+    if (error instanceof HostUpdateUnsupportedError) {
+      throw new HostUpdateVersionCheckUnsupportedError()
+    }
+    throw error
+  }
+}
+
+/** Install the available release as soon as the host is idle (legacy compatibility). */
 export function installHostUpdate(hostId: string, deps: HostUpdateDeps = {}) {
   return call(hostId, "host_update_install", {}, deps)
 }

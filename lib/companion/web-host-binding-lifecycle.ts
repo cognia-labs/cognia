@@ -5,21 +5,26 @@ let pendingRestart:
       reject: (error: unknown) => void
     }
   | undefined
-let ownerRegistered = false
+const NOT_MOUNTED_ERROR = "The Web Host binding provider is not mounted."
+
+let activeOwner: symbol | null = null
 
 export function registerWebHostBindingOwner(): () => void {
-  ownerRegistered = true
+  const owner = Symbol("web-host-binding-owner")
+  activeOwner = owner
   return () => {
-    ownerRegistered = false
+    if (activeOwner !== owner) return
+    activeOwner = null
+    notifyWebHostBindingsFailed(new Error(NOT_MOUNTED_ERROR))
   }
 }
 
 /** Request the mounted Web provider to rebuild Host-scoped subscriptions. */
 export function restartWebHostBindings(): Promise<void> {
-  if (pendingRestart) return pendingRestart.promise
-  if (!ownerRegistered) {
-    return Promise.reject(new Error("The Web Host binding provider is not mounted."))
+  if (!activeOwner) {
+    return Promise.reject(new Error(NOT_MOUNTED_ERROR))
   }
+  if (pendingRestart) return pendingRestart.promise
   let resolve!: () => void
   let reject!: (error: unknown) => void
   const promise = new Promise<void>((resolvePromise, rejectPromise) => {

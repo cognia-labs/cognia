@@ -104,6 +104,26 @@ describe("pinnedFetch", () => {
     expect(await response.json()).toBe("denied")
   })
 
+  it("forwards redirect: manual as disableRedirects and preserves the native response url", async () => {
+    const request = jest.fn(async () => ({
+      status: 302,
+      url: "https://test.trycloudflare.com/redirected",
+      headers: { Location: "https://other.example/next" },
+      data: "",
+    }))
+    ;(globalThis as unknown as { Capacitor: unknown }).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: { CapacitorHttp: { request } },
+    }
+    const response = await pinnedFetch("https://test.trycloudflare.com/start", {
+      redirect: "manual",
+    })
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ disableRedirects: true }))
+    expect(response.status).toBe(302)
+    expect(response.url).toBe("https://test.trycloudflare.com/redirected")
+    expect(response.headers.get("location")).toBe("https://other.example/next")
+  })
+
   it("does not decode a forbidden response body on a 204", async () => {
     const request = jest.fn(async () => ({ status: 204, headers: {}, data: "not base64" }))
     ;(globalThis as unknown as { Capacitor: unknown }).Capacitor = {

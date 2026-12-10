@@ -9,6 +9,7 @@ import {
   parseRelayQuotaRetryAfterMs,
   RELAY_QUOTA_EXCEEDED_CODE,
   RtcRelayQuotaError,
+  P2P_RETRY_BACKOFF_MS,
   RECONNECT_BACKOFF_MS,
   RTC_CLOSE_REASON_RESTART_WITHOUT_PEER,
   RtcCarrierError,
@@ -3264,5 +3265,25 @@ describe("atomic CLI event replay", () => {
     })
     expect(handler).toHaveBeenCalledTimes(1)
     expect(rtc.getChannelSeq("notification://remote")).toBe(6)
+  })
+
+  it("uses long-tail P2P retry backoff capped at 15 min and wakes immediately on nudgeP2pUpgrade()", async () => {
+    expect(P2P_RETRY_BACKOFF_MS[P2P_RETRY_BACKOFF_MS.length - 1]).toBe(900_000)
+    const { rtc, sig, pcs } = makeRtc({
+      negotiationTimeoutMs: 5_000,
+      reconnectRandom: () => 0.99,
+    })
+    const connectPromise = rtc.connect()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    sig.emitEnvelope(envelope("hello", { relay: true, relayMux: true }))
+    await connectPromise
+    expect(rtc.getCarrier()).toBe("relay")
+    const beforePcs = pcs.length
+    sig.emitEnvelope(envelope("rtc:close", { reason: "ice_failed" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(rtc.nudgeP2pUpgrade()).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(pcs.length).toBeGreaterThan(beforePcs)
+    rtc.close()
   })
 })

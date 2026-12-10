@@ -107,17 +107,28 @@ export function createInteractiveApprovalScope(
       const gated =
         remote && (allowed.has(name) || getCommandDescriptor(name)?.approval === "interactive")
       if (gated && (!allowed.has(name) || !lease || lease.expiresAt <= now())) {
-        clear()
+        // Drop only a locally expired lease without bumping `revision`: a
+        // blocked call must not abort an in-flight `authorize()` or wipe a
+        // valid lease held for other allowed operations.
+        if (lease && lease.expiresAt <= now()) lease = null
         throw new InteractiveApprovalRequiredError()
       }
+      const usedLease = gated ? lease : null
+      const usedRevision = revision
       try {
-        return await target.call<T>(name, gated ? { ...args, adminLease: lease!.token } : args)
+        return await target.call<T>(
+          name,
+          usedLease ? { ...args, adminLease: usedLease.token } : args
+        )
       } catch (error) {
         if (
           error &&
           typeof error === "object" &&
           "code" in error &&
-          error.code === "interactive_approval_required"
+          error.code === "interactive_approval_required" &&
+          usedLease !== null &&
+          lease === usedLease &&
+          revision === usedRevision
         )
           clear()
         throw error

@@ -24,6 +24,7 @@ import {
   shutdownBehaviorEventExporters,
   type BehaviorEventExporter,
 } from "@/lib/telemetry/events/track-event"
+import { readOtlpExportOutcome } from "@/lib/logging/transports/otlp-export-core"
 import { buildPostHogProductExporters } from "@/lib/telemetry/posthog-product"
 import { registerHeadlessRuntime } from "../registry"
 
@@ -66,17 +67,28 @@ function buildOtlpExporter(environment: Env): BehaviorEventExporter | null {
   const endpoint =
     logsEndpoint || (baseEndpoint ? `${baseEndpoint.replace(/\/$/, "")}/v1/logs` : "")
   if (!endpoint) return null
-  return createOtlpBehaviorEventExporter(async (body) => {
+  return createOtlpBehaviorEventExporter(async (body, signal) => {
     const configuredHeaders = parseOtlpHeaders(
       environment?.OTEL_EXPORTER_OTLP_LOGS_HEADERS ?? environment?.OTEL_EXPORTER_OTLP_HEADERS ?? ""
     )
     const response = await fetch(endpoint, {
+      signal,
       method: "POST",
       headers: { ...configuredHeaders, "content-type": "application/json" },
       body,
     })
     if (!response.ok) {
       throw new Error(`OTLP logs export failed with ${response.status}`)
+    }
+    const outcome = await readOtlpExportOutcome(response, "logs")
+    if (outcome.kind !== "accepted") {
+      const detail =
+        outcome.kind === "partial"
+          ? `partial rejection (${outcome.rejected} rejected${outcome.message ? `: ${outcome.message}` : ""})`
+          : outcome.kind === "permanent"
+            ? outcome.message || `status ${outcome.status}`
+            : `status ${outcome.status}`
+      throw new Error(`OTLP logs export failed: ${detail}`)
     }
   })
 }

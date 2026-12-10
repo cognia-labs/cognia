@@ -947,9 +947,9 @@ export async function dispatchCommand(
       return externalAgentResolveDecision(payload)
     // App-data backup.
     case "backup_export":
-      return backupExport(payload)
+      return backupExport(payload, partition)
     case "backup_import":
-      return backupImport(payload)
+      return backupImport(payload, partition)
     default:
       throw new Error(`unknown desktop-write command: ${command}`)
   }
@@ -3776,8 +3776,12 @@ function isAcpPermissionMode(value: unknown): value is AcpPermissionMode {
 // ---------------------------------------------------------------------------
 
 async function backupExport(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  partition = false
 ): Promise<{ package: BackupPackageV3 }> {
+  if (resolvePairedMemoryReader(payload, partition) !== "owner") {
+    throw new Error("paired_reader_not_owner: backup export requires owner authority")
+  }
   if (payload.plaintextConfirmed !== true) {
     throw new Error("backup_export requires explicit plaintext confirmation")
   }
@@ -3792,7 +3796,13 @@ async function backupExport(
   return { package: pkg }
 }
 
-async function backupImport(payload: Record<string, unknown>): Promise<{ summary: unknown }> {
+async function backupImport(
+  payload: Record<string, unknown>,
+  partition = false
+): Promise<{ summary: unknown }> {
+  if (resolvePairedMemoryReader(payload, partition) !== "owner") {
+    throw new Error("paired_reader_not_owner: backup import requires owner authority")
+  }
   const pkg = payload.package as BackupPackageV3 | undefined
   if (!pkg || typeof pkg !== "object") {
     throw new Error("backup_import.package is required")

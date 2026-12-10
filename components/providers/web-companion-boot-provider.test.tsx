@@ -1036,4 +1036,30 @@ describe("WebCompanionBootProvider", () => {
     expect(transportCallMock).toHaveBeenCalledTimes(3)
     expect(runSyncDownMock).toHaveBeenCalledTimes(4)
   })
+
+  it("rejects a pending restart instead of hanging when unpairing leaves standalone mode", async () => {
+    delete process.env[ENV_KEY]
+    render(
+      <WebCompanionBootProvider>
+        <div />
+      </WebCompanionBootProvider>
+    )
+    expect(getRuntimeSnapshot().target).toMatchObject({ kind: "standalone" })
+
+    let restarting!: Promise<void>
+    act(() => {
+      restarting = restartWebHostBindings()
+    })
+    await expect(restarting).rejects.toThrow("No Web Host companion target is configured.")
+  })
+
+  it("does not register Web Host binding ownership on non-web platforms", async () => {
+    platformValue = "desktop"
+    render(
+      <WebCompanionBootProvider>
+        <div />
+      </WebCompanionBootProvider>
+    )
+    await expect(restartWebHostBindings()).rejects.toThrow("not mounted")
+  })
 })

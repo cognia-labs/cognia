@@ -96,7 +96,9 @@ import { createDesktopAdapter } from "@/lib/updates/adapters/desktop-adapter"
 
 import {
   checkForUpdate,
+  DesktopActiveWorkError,
   downloadAndInstallUpdate,
+  registerDesktopActiveWorkGuard,
   downloadUpdate,
   getInstalledVersionAwaitingRestart,
   getUpdateCheckOptions,
@@ -1059,5 +1061,73 @@ describe("downloadAndInstallUpdate", () => {
     })
     await expect(downloadAndInstallUpdate()).rejects.toThrow("disk full")
     expect(relaunchMock).not.toHaveBeenCalled()
+  })
+
+  it("refuses a cached handle from another channel/signature and re-checks with expectedPolicy (HU-06)", async () => {
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.0",
+      signature: "sig-beta",
+      downloadUrl: "https://update.cognia.cn/beta.exe",
+      download: jest.fn(async () => {}),
+      install: jest.fn(async () => {}),
+    })
+    await checkForUpdate({ channel: "beta", rolloutBucket: 10, manual: false })
+
+    // Now download with expectedPolicy=stable and expectedSignature=sig-stable -> must re-check on stable.
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.0",
+      signature: "sig-wrong",
+      downloadUrl: "https://update.cognia.cn/stable.exe",
+      download: jest.fn(async () => {}),
+      install: jest.fn(async () => {}),
+    })
+    const mismatch = await downloadUpdate(undefined, {
+      expectedVersion: "2.0.0",
+      expectedPolicy: { channel: "stable", rolloutBucket: 50, manual: true },
+      expectedSignature: "sig-stable",
+    })
+    expect(mismatch).toBe("versionMismatch")
+    expect(checkMock).toHaveBeenLastCalledWith(
+      "desktop_update_check",
+      expect.objectContaining({ channel: "stable", bucket: 0 })
+    )
+  })
+
+  it("blocks irreversible install and relaunch while active work is running unless confirmed (HU-05)", async () => {
+    const download = jest.fn(async () => {})
+    const install = jest.fn(async () => {})
+    checkMock.mockResolvedValueOnce({ version: "2.0.0", download, install })
+    registerDesktopActiveWorkGuard(() => ({
+      activeChats: 1,
+      runningTerminals: 0,
+      unsavedSkillFiles: 0,
+      hasActiveWork: true,
+    }))
+    try {
+      await expect(downloadAndInstallUpdate()).rejects.toBeInstanceOf(DesktopActiveWorkError)
+      expect(install).not.toHaveBeenCalled()
+      expect(relaunchMock).not.toHaveBeenCalled()
+
+      await expect(
+        downloadAndInstallUpdate(undefined, { allowInterruptActiveWork: true })
+      ).resolves.toBe("relaunching")
+      expect(install).toHaveBeenCalledTimes(1)
+      expect(relaunchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      registerDesktopActiveWorkGuard(null)
+    }
+  })
+
+  it("rejects a native handle missing signature metadata when expectedSignature is pinned (HU-06)", async () => {
+    checkMock.mockResolvedValueOnce({
+      version: "2.0.0",
+      download: jest.fn(async () => {}),
+      install: jest.fn(async () => {}),
+    })
+    const result = await downloadUpdate(undefined, {
+      expectedVersion: "2.0.0",
+      expectedSignature: "sig-required",
+    })
+    expect(result).toBe("versionMismatch")
   })
 })

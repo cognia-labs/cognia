@@ -124,7 +124,9 @@ export async function waitForHostManifest<T>(
   let attempt = 0
   while (!isCancelled()) {
     try {
-      return { kind: "loaded", value: await load() }
+      const value = await load()
+      if (isCancelled()) return { kind: "cancelled" }
+      return { kind: "loaded", value }
     } catch (error) {
       if (isCancelled()) return { kind: "cancelled" }
       const refusal = hostRefusal(error)

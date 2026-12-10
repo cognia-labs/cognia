@@ -1,7 +1,11 @@
 /** @jest-environment jsdom */
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { HostUpdateUnsupportedError, type HostUpdateStatus } from "@/lib/remote-host/host-update"
+import {
+  HostUpdateUnsupportedError,
+  HostUpdateVersionCheckUnsupportedError,
+  type HostUpdateStatus,
+} from "@/lib/remote-host/host-update"
 
 import { useHostUpdate } from "./use-host-update"
 
@@ -97,5 +101,78 @@ describe("useHostUpdate", () => {
       expect(await result.current.refresh()).toMatch(/no catalog/)
     })
     expect(result.current.pending).toBeNull()
+  })
+
+  it("flags versionCheckUnsupported instead of failing silently and supports explicit installLegacy (HU-04)", async () => {
+    const read = async () => status()
+    const install = jest.fn(async () => {
+      throw new HostUpdateVersionCheckUnsupportedError()
+    })
+    const installLegacy = jest.fn(async () =>
+      status({ installRequested: true, phase: "waiting-for-idle" })
+    )
+    const { result } = renderHook(() => useHostUpdate("mini", { read, install, installLegacy }))
+    await waitFor(() => expect(result.current.status).not.toBeNull())
+    await act(async () => {
+      expect(await result.current.install()).toBeNull()
+    })
+    expect(result.current.versionCheckUnsupported).toBe(true)
+
+    await act(async () => {
+      expect(await result.current.installLegacy()).toBeNull()
+    })
+    expect(installLegacy).toHaveBeenCalledWith("mini")
+    expect(result.current.versionCheckUnsupported).toBe(false)
+    expect(result.current.status?.phase).toBe("waiting-for-idle")
+  })
+
+  it("clears versionCheckUnsupported when switching to another hostId (HU-04)", async () => {
+    const read = async () => status()
+    const install = jest.fn(async () => {
+      throw new HostUpdateVersionCheckUnsupportedError()
+    })
+    const { result, rerender } = renderHook(({ id }) => useHostUpdate(id, { read, install }), {
+      initialProps: { id: "host-a" as string | null },
+    })
+    await waitFor(() => expect(result.current.status).not.toBeNull())
+    await act(async () => {
+      await result.current.install()
+    })
+    expect(result.current.versionCheckUnsupported).toBe(true)
+
+    rerender({ id: "host-b" })
+    await waitFor(() => expect(result.current.versionCheckUnsupported).toBe(false))
+  })
+
+  it("does not swallow an in-flight install or stick pending when focus triggers reload (HU-04)", async () => {
+    let finishInstall!: (next: HostUpdateStatus) => void
+    const read = jest.fn(async () => status())
+    const install = jest.fn(
+      () =>
+        new Promise<HostUpdateStatus>((resolve) => {
+          finishInstall = resolve
+        })
+    )
+    const { result } = renderHook(() => useHostUpdate("mini", { read, install }))
+    await waitFor(() => expect(result.current.status).not.toBeNull())
+
+    let installPromise!: Promise<string | null>
+    act(() => {
+      installPromise = result.current.install()
+    })
+    expect(result.current.pending).toBe("install")
+
+    // Focus triggers reload() while install is in flight.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"))
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      finishInstall(status({ installRequested: true, phase: "waiting-for-idle" }))
+      expect(await installPromise).toBeNull()
+    })
+    expect(result.current.pending).toBeNull()
+    expect(result.current.status?.phase).toBe("waiting-for-idle")
   })
 })

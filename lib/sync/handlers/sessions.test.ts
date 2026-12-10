@@ -379,3 +379,30 @@ it("rejects cancellation after asynchronous merge preparation", async () => {
     write.mockRestore()
   }
 })
+
+it("preserves local externalAgentModels across Host session deltas and ignores Host externalAgentModels", async () => {
+  await getDb().sessions.put({
+    id: "ext-model-keep",
+    title: "Local",
+    createdAt: 1,
+    updatedAt: 10,
+    runtimeRef: { kind: "external", agentId: "codex" },
+    externalAgentModels: { codex: { kind: "native", modelId: "o4-mini" } },
+  })
+  await syncSessions(
+    transportFor([
+      {
+        id: "ext-model-keep",
+        title: "Host Title",
+        createdAt: 1,
+        updatedAt: 20,
+        externalAgentModels: { "foreign-host-agent": { kind: "native", modelId: "foreign" } },
+      },
+    ]),
+    { since: 0 }
+  )
+  const row = await getDb().sessions.get("ext-model-keep")
+  expect(row?.title).toBe("Host Title")
+  expect(row?.runtimeRef).toEqual({ kind: "external", agentId: "codex" })
+  expect(row?.externalAgentModels).toEqual({ codex: { kind: "native", modelId: "o4-mini" } })
+})

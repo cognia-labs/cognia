@@ -67,3 +67,22 @@ it("waits for a task shell command's whole hour plus its runtime preparation", (
   expect(transportCommandTimeoutMs("environment_task_shell_exec")).toBeGreaterThan(3_600_000)
   expect(transportCommandTimeoutMs("environment_task_shell_release")).toBe(30_000)
 })
+
+describe("W3C traceparent validation and minting (F06)", () => {
+  it("mints valid lowercase version-00 traceparents and rejects malformed/all-zero/uppercase values", async () => {
+    const { mintW3cTraceparent, traceparentHeaderValue } = await import("./transport-types")
+    const minted = mintW3cTraceparent()
+    expect(traceparentHeaderValue(minted)).toBe(minted)
+    // Reject non-00 version, uppercase hex, all-zero trace-id, and all-zero parent-id.
+    expect(
+      traceparentHeaderValue("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    ).toBeUndefined()
+    expect(
+      traceparentHeaderValue("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01")
+    ).toBeUndefined()
+    expect(traceparentHeaderValue(`00-${"0".repeat(32)}-00f067aa0ba902b7-01`)).toBeUndefined()
+    expect(
+      traceparentHeaderValue(`00-4bf92f3577b34da6a3ce929d0e0e4736-${"0".repeat(16)}-01`)
+    ).toBeUndefined()
+  })
+})

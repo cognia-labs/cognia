@@ -10,6 +10,14 @@ import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
 
 import { WorkspaceGrantsSection } from "./workspace-grants-section"
 
+const defaultListGrantsMock = jest.fn()
+const defaultListWorkspacesMock = jest.fn()
+jest.mock("@/lib/devices/workspace-grants", () => ({
+  ...jest.requireActual("@/lib/devices/workspace-grants"),
+  listWorkspaceGrants: (...args: unknown[]) => defaultListGrantsMock(...args),
+  listGrantableWorkspaces: (...args: unknown[]) => defaultListWorkspacesMock(...args),
+}))
+
 // eslint-disable-next-line no-var -- jest.mock factories hoist above this body.
 var mockHostProfile: string
 jest.mock("@/hooks/use-host-profile", () => ({
@@ -332,5 +340,24 @@ describe("WorkspaceGrantsSection (ADR-0245)", () => {
     await waitFor(() => expect(listGrants).toHaveBeenCalled())
     expect(getNativeSelect(screen.getByTestId("workspace-grant-workspace-select"))).toBeDisabled()
     expect(screen.getByTestId("workspace-grant-add-button")).toBeDisabled()
+  })
+
+  it("auto-loads grants on a paired mobile/web Owner client without manual Refresh (F15)", async () => {
+    mockHostProfile = "cloud-companion"
+    defaultListGrantsMock.mockReset().mockResolvedValueOnce([
+      {
+        id: "g-mobile",
+        deviceId: "d1",
+        workspaceId: "ws-alpha",
+        capability: "files.read",
+        createdAt: 1000,
+      },
+    ])
+    defaultListWorkspacesMock.mockReset().mockResolvedValueOnce(HOST_WORKSPACES)
+    // Omit `listGrants` prop so the default `shouldAutoLoad` path runs under `!isTauri()`.
+    render(<WorkspaceGrantsSection deviceId="d1" />)
+    expect(await screen.findByTestId("workspace-grant-row-ws-alpha")).toBeInTheDocument()
+    expect(defaultListGrantsMock).toHaveBeenCalledWith("d1")
+    expect(defaultListWorkspacesMock).toHaveBeenCalled()
   })
 })

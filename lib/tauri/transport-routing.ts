@@ -23,6 +23,7 @@
  */
 
 import { measureOperation } from "@/lib/perf/operation-performance"
+import { CompanionTransport } from "./transport-companion"
 
 import type {
   Transport,
@@ -261,7 +262,12 @@ export class RoutingTransport implements Transport {
     options?: TransportCallOptions
   ): Promise<T> {
     // Observing the performance panel must not manufacture its own activity.
-    if (name.startsWith("perf_") || name.startsWith("telemetry_")) {
+    if (name.startsWith("perf_") || name.startsWith("telemetry_") || name === "host_turn_observe") {
+      return target.call<T>(name, args, options)
+    }
+    // CompanionTransport measures `transport.remote.call` internally so direct
+    // Browser/Mobile/Headless callers are covered without double-wrapping here (F04).
+    if (target instanceof CompanionTransport) {
       return target.call<T>(name, args, options)
     }
     return measureOperation(

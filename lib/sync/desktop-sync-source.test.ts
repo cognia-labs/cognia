@@ -373,6 +373,82 @@ describe("readDexieDelta", () => {
     expect(incremental.deleted_ids).toContain("mem-allowed-public")
   })
 
+  it("emits deleted_ids on incremental pull for an unrestricted member when older rows are personal or newly marked personal (N2)", async () => {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ])
+    const { saveSettings } = await import("@/lib/db/settings")
+    await saveSettings({ memory: { enabled: true } } as never, { mirrorToHost: false })
+    await getDb().messages.bulkPut([
+      {
+        id: "msg-shared",
+        sessionId: "sess-n2",
+        role: "user",
+        createdAt: 1,
+        parts: [{ type: "text", text: "shared fact" }],
+        metadata: { personalMarkVersion: 1 },
+      },
+      {
+        id: "msg-marked-later",
+        sessionId: "sess-n2",
+        role: "user",
+        createdAt: 2,
+        parts: [{ type: "text", text: "became private" }],
+        metadata: {
+          personalMarkVersion: 1,
+          personalMarks: [{ person: { kind: "local-person" }, source: "test", markedAt: 20 }],
+        },
+      },
+    ] as never)
+    await getDb().memories.bulkPut([
+      {
+        id: "mem-shared-old",
+        scope: "workspace",
+        projectId: "p1",
+        type: "semantic",
+        text: "shared workspace memory",
+        tags: [],
+        importance: 5,
+        createdAt: 1,
+        updatedAt: 5,
+        lastAccessedAt: 5,
+        accessCount: 0,
+        version: 1,
+        status: "active",
+        pinned: false,
+        provenance: "external",
+        sourceMessageId: "msg-shared",
+      },
+      {
+        id: "mem-personal-old",
+        scope: "global",
+        type: "semantic",
+        text: "owner private fact synced before demotion",
+        tags: [],
+        importance: 5,
+        createdAt: 1,
+        updatedAt: 6,
+        lastAccessedAt: 6,
+        accessCount: 0,
+        version: 1,
+        status: "active",
+        pinned: false,
+        provenance: "user",
+        sourceMessageId: "msg-marked-later",
+      },
+    ])
+
+    const deps = {
+      getMemoryDek: async () => ({ profileId: "memory-shared", keyId: "dek-1", key }),
+    }
+    // No principalGrants narrowing; since=10 is AFTER both rows' updatedAt (5, 6).
+    const incremental = await readDexieDelta("memories", 10, 1, deps, undefined, "member", "dev-1")
+    expect(incremental.rows).toEqual([])
+    expect(incremental.deleted_ids).toContain("mem-personal-old")
+    expect(incremental.deleted_ids).not.toContain("mem-shared-old")
+  })
+
   it("returns characters whose updatedAt > since", async () => {
     const db = getDb()
     await db.characters.bulkPut([

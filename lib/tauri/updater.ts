@@ -58,6 +58,59 @@ export interface AvailableUpdate {
   version: string
   body?: string
   date?: string
+  downloadUrl?: string
+  signature?: string
+  /** True when the signed catalog was unreachable and this offer came from the native fallback (HU-10). */
+  catalogDegraded?: boolean
+  /** True when the signed catalog offered this version while the native feed reported a different one (HU-10). */
+  catalogMismatch?: boolean
+}
+
+/** Summary of active desktop work that an immediate install or restart would cut off (HU-05). */
+export interface DesktopActiveWorkSummary {
+  activeChats: number
+  runningTerminals: number
+  unsavedSkillFiles: number
+  runningWorkflows?: number
+  pendingDraftWrites?: number
+  hasActiveWork: boolean
+}
+
+export class DesktopActiveWorkError extends Error {
+  readonly code = "active_work_in_progress"
+
+  constructor(readonly summary: DesktopActiveWorkSummary) {
+    super("Active desktop work is in progress; confirm before installing or restarting")
+    this.name = "DesktopActiveWorkError"
+  }
+}
+
+let activeWorkProbe: (() => DesktopActiveWorkSummary) | null = null
+let pendingDraftFlusher: (() => Promise<void>) | null = null
+
+/** Register a runtime probe that reports live chats, terminals, or unsaved drafts. */
+export function registerDesktopActiveWorkGuard(
+  probe: (() => DesktopActiveWorkSummary) | null,
+  flushDrafts?: (() => Promise<void>) | null
+): void {
+  activeWorkProbe = probe
+  if (flushDrafts !== undefined) pendingDraftFlusher = flushDrafts
+  else if (probe === null) pendingDraftFlusher = null
+}
+
+async function flushPendingDraftsBestEffort(): Promise<void> {
+  if (!pendingDraftFlusher) return
+  try {
+    await pendingDraftFlusher()
+  } catch {
+    // Best-effort draft flush before install/relaunch.
+  }
+}
+
+function assertNoBlockingActiveWork(allowInterruptActiveWork?: boolean): void {
+  if (allowInterruptActiveWork || !activeWorkProbe) return
+  const summary = activeWorkProbe()
+  if (summary.hasActiveWork) throw new DesktopActiveWorkError(summary)
 }
 
 type DownloadEvent =
@@ -76,6 +129,7 @@ interface UpdateHandle {
   version: string
   body?: string
   date?: string
+  rawJson?: Record<string, unknown>
   download: (onEvent?: (event: DownloadEvent) => void, options?: DownloadOptions) => Promise<void>
   install: () => Promise<void>
   close?: () => Promise<void>
@@ -128,6 +182,13 @@ const MAX_REQUEST_TIMEOUT_SECONDS = 5 * 60
 let pendingUpdate: UpdateHandle | null = null
 let pendingUpdateAt = 0
 let pendingPolicy: string | null = null
+let pendingSignature: string | null = null
+let pendingUrl: string | null = null
+let installedArtifact: {
+  policy: string | null
+  signature: string | null
+  downloadUrl: string | null
+} | null = null
 let checkPolicy: string | null = null
 let lastCheckOptions: UpdateCheckOptions | undefined
 let pendingDownloaded = false
@@ -221,9 +282,41 @@ function requestOptions(): { check: CheckOptions; download: DownloadOptions } {
   return { check: { timeout }, download: { timeout } }
 }
 
+function extractArtifactIdentity(
+  metadata: {
+    downloadUrl?: unknown
+    signature?: unknown
+    rawJson?: Record<string, unknown>
+  } | null
+): { downloadUrl: string | null; signature: string | null } {
+  if (!metadata) return { downloadUrl: null, signature: null }
+  const raw =
+    metadata.rawJson && typeof metadata.rawJson === "object" ? metadata.rawJson : undefined
+  const downloadUrl =
+    typeof metadata.downloadUrl === "string" && metadata.downloadUrl.length > 0
+      ? metadata.downloadUrl
+      : typeof raw?.url === "string" && raw.url.length > 0
+        ? raw.url
+        : null
+  const signature =
+    typeof metadata.signature === "string" && metadata.signature.length > 0
+      ? metadata.signature
+      : typeof raw?.signature === "string" && raw.signature.length > 0
+        ? raw.signature
+        : null
+  return { downloadUrl, signature }
+}
+
 function availableFromHandle(handle: UpdateHandle | null): AvailableUpdate | null {
   if (!handle) return null
-  return { version: handle.version, body: handle.body, date: handle.date }
+  const extra =
+    pendingUpdate === handle
+      ? {
+          ...(pendingUrl ? { downloadUrl: pendingUrl } : {}),
+          ...(pendingSignature ? { signature: pendingSignature } : {}),
+        }
+      : {}
+  return { version: handle.version, body: handle.body, date: handle.date, ...extra }
 }
 
 async function closeHandle(handle: UpdateHandle | null): Promise<void> {
@@ -237,11 +330,17 @@ async function closeHandle(handle: UpdateHandle | null): Promise<void> {
 
 async function replacePendingUpdate(
   handle: UpdateHandle | null,
-  policy: string | null = null
+  policy: string | null = null,
+  artifact: { downloadUrl: string | null; signature: string | null } = {
+    downloadUrl: null,
+    signature: null,
+  }
 ): Promise<void> {
   const previous = pendingUpdate
   pendingUpdate = handle
   pendingPolicy = handle ? policy : null
+  pendingUrl = handle ? artifact.downloadUrl : null
+  pendingSignature = handle ? artifact.signature : null
   pendingUpdateAt = handle ? Date.now() : 0
   pendingDownloaded = false
   if (previous && previous !== handle) await closeHandle(previous)
@@ -317,27 +416,32 @@ function startCheck(options: UpdateCheckOptions): Promise<AvailableUpdate | null
       // Native bestRolling only admits state=rolling; inRollout refuses rollout<=0.
       // Bucket zero bypasses positive percentages for manual Check, never a pause
       // or revocation. Keep the persisted device cohort unchanged.
-      const metadata = await invoke<ConstructorParameters<typeof Update>[0] | null>(
-        "desktop_update_check",
-        {
-          channel: options.channel,
-          bucket: options.manual ? 0 : options.rolloutBucket,
-          timeoutMs: timeout,
-        }
-      )
+      type DesktopUpdateMeta = ConstructorParameters<typeof Update>[0] & {
+        downloadUrl?: string
+        signature?: string
+      }
+      const metadata = await invoke<DesktopUpdateMeta | null>("desktop_update_check", {
+        channel: options.channel,
+        bucket: options.manual ? 0 : options.rolloutBucket,
+        timeoutMs: timeout,
+      })
+      const artifact = extractArtifactIdentity(metadata)
       const update: UpdateHandle | null = metadata ? new Update(metadata) : null
       if (
         pendingUpdate &&
         pendingPolicy === policy &&
         (downloadInFlight ||
           installInFlight ||
-          (pendingDownloaded && update?.version === pendingUpdate.version))
+          (pendingDownloaded &&
+            update?.version === pendingUpdate.version &&
+            artifact.signature === pendingSignature &&
+            artifact.downloadUrl === pendingUrl))
       ) {
         const kept = pendingUpdate
         if (update !== kept) await closeHandle(update)
         return availableFromHandle(kept)
       }
-      await replacePendingUpdate(update, policy)
+      await replacePendingUpdate(update, policy, artifact)
       return availableFromHandle(update)
     } catch (error) {
       throw classifyError(error, "check")
@@ -369,7 +473,31 @@ export function checkForUpdate(options?: UpdateCheckOptions): Promise<AvailableU
   return startCheck(options)
 }
 
-async function ensurePendingUpdate(expectedVersion?: string): Promise<UpdateHandle | null> {
+function artifactMatches(
+  version: string | undefined | null,
+  options: UpdateTargetOptions,
+  artifact: { policy?: string | null; signature?: string | null; downloadUrl?: string | null } = {}
+): boolean {
+  if (options.expectedVersion && version !== options.expectedVersion) return false
+  if (
+    options.expectedPolicy &&
+    artifact.policy !== undefined &&
+    artifact.policy !== policyKey(options.expectedPolicy)
+  ) {
+    return false
+  }
+  if (options.expectedSignature && artifact.signature !== options.expectedSignature) {
+    return false
+  }
+  if (options.expectedUrl && artifact.downloadUrl !== options.expectedUrl) {
+    return false
+  }
+  return true
+}
+
+async function ensurePendingUpdate(
+  options: UpdateTargetOptions = {}
+): Promise<UpdateHandle | null> {
   // A check that started just before a download/install owns pendingUpdate.
   // Let it finish before reading the handle so it cannot replace and close a
   // resource while that resource is being downloaded or installed.
@@ -377,7 +505,11 @@ async function ensurePendingUpdate(expectedVersion?: string): Promise<UpdateHand
   if (installedVersionAwaitingRestart) return null
   if (
     pendingUpdate &&
-    (!expectedVersion || pendingUpdate.version === expectedVersion) &&
+    artifactMatches(pendingUpdate.version, options, {
+      policy: pendingPolicy,
+      signature: pendingSignature,
+      downloadUrl: pendingUrl,
+    }) &&
     (pendingDownloaded || Date.now() - pendingUpdateAt <= PENDING_UPDATE_TTL_MS)
   ) {
     return pendingUpdate
@@ -386,7 +518,8 @@ async function ensurePendingUpdate(expectedVersion?: string): Promise<UpdateHand
   // This check is part of the download operation itself. Calling the public
   // function here would mistake our own `downloadInFlight` lock for a
   // competing download and skip the required fetch when the cache is empty.
-  await startCheck(lastCheckOptions ?? getUpdateCheckOptions())
+  // Prefer the candidate's reviewed policy over whichever global check ran last (HU-06).
+  await startCheck(options.expectedPolicy ?? lastCheckOptions ?? getUpdateCheckOptions())
   return pendingUpdate
 }
 
@@ -414,10 +547,12 @@ function progressListener(onProgress?: UpdateProgressHandler): (event: DownloadE
 export interface UpdateTargetOptions {
   /** Exact version the caller offered; another release requires a new offer. */
   expectedVersion?: string
-}
-
-function versionMatches(version: string | undefined | null, options: UpdateTargetOptions): boolean {
-  return !options.expectedVersion || version === options.expectedVersion
+  /** Reviewed channel/rollout policy to verify against cache & re-check with (HU-06). */
+  expectedPolicy?: UpdateCheckOptions
+  /** Reviewed detached minisign signature from the signed catalog, when present (HU-06). */
+  expectedSignature?: string
+  /** Reviewed artifact download URL from the signed catalog, when present (HU-06). */
+  expectedUrl?: string
 }
 
 export type DownloadUpdateResult = "downloaded" | "noLongerAvailable" | "versionMismatch" | "web"
@@ -432,16 +567,30 @@ export function downloadUpdate(
   if (downloadInFlight)
     return downloadInFlight.then((result) =>
       result === "downloaded" &&
-      !versionMatches(pendingUpdate?.version ?? installedVersionAwaitingRestart, options)
+      !artifactMatches(
+        pendingUpdate?.version ?? installedVersionAwaitingRestart,
+        options,
+        pendingUpdate
+          ? { policy: pendingPolicy, signature: pendingSignature, downloadUrl: pendingUrl }
+          : (installedArtifact ?? {})
+      )
         ? "versionMismatch"
         : result
     )
 
   const task = (async () => {
     try {
-      const handle = await ensurePendingUpdate(options.expectedVersion)
+      const handle = await ensurePendingUpdate(options)
       if (!handle) return "noLongerAvailable" as const
-      if (!versionMatches(handle.version, options)) return "versionMismatch" as const
+      if (
+        !artifactMatches(handle.version, options, {
+          policy: pendingPolicy,
+          signature: pendingSignature,
+          downloadUrl: pendingUrl,
+        })
+      ) {
+        return "versionMismatch" as const
+      }
       if (pendingDownloaded) return "downloaded" as const
       await handle.download(progressListener(onProgress), requestOptions().download)
       if (pendingUpdate === handle) pendingDownloaded = true
@@ -462,6 +611,8 @@ export type InstallUpdateResult =
 export interface InstallUpdateOptions extends UpdateTargetOptions {
   /** Defaults to the persisted `updates.relaunchAfterInstall` preference. */
   relaunch?: boolean
+  /** Explicit user confirmation to interrupt live chats, terminals, or unsaved drafts (HU-05). */
+  allowInterruptActiveWork?: boolean
 }
 
 /**
@@ -471,9 +622,13 @@ export interface InstallUpdateOptions extends UpdateTargetOptions {
  * only be cleared by a restart, and DevTools offers that as an action rather
  * than as a sentence telling the user to do it themselves.
  */
-export async function relaunchApp(): Promise<void> {
+export async function relaunchApp(
+  options: { allowInterruptActiveWork?: boolean } = {}
+): Promise<void> {
   if (!isTauri()) return
+  assertNoBlockingActiveWork(options.allowInterruptActiveWork)
   try {
+    await flushPendingDraftsBestEffort()
     try {
       const { saveWindowState, StateFlags } = await import("@tauri-apps/plugin-window-state")
       await saveWindowState(
@@ -497,13 +652,15 @@ export function installUpdate(options: InstallUpdateOptions = {}): Promise<Insta
   if (installInFlight)
     return installInFlight.then((result) =>
       (result === "installed" || result === "relaunching") &&
-      !versionMatches(installedVersionAwaitingRestart, options)
+      !artifactMatches(installedVersionAwaitingRestart, options, installedArtifact ?? {})
         ? "versionMismatch"
         : result
     )
   if (installedVersionAwaitingRestart)
     return Promise.resolve(
-      versionMatches(installedVersionAwaitingRestart, options) ? "installed" : "versionMismatch"
+      artifactMatches(installedVersionAwaitingRestart, options, installedArtifact ?? {})
+        ? "installed"
+        : "versionMismatch"
     )
 
   const task = (async () => {
@@ -513,7 +670,19 @@ export function installUpdate(options: InstallUpdateOptions = {}): Promise<Insta
     if (checkInFlight) await checkInFlight
     const handle = pendingUpdate
     if (!handle) return "noLongerAvailable" as const
-    if (!versionMatches(handle.version, options)) return "versionMismatch" as const
+    if (
+      !artifactMatches(handle.version, options, {
+        policy: pendingPolicy,
+        signature: pendingSignature,
+        downloadUrl: pendingUrl,
+      })
+    ) {
+      return "versionMismatch" as const
+    }
+    // Guard against cutting off live chats, terminals, or unsaved edits before
+    // handing control to an installer that may terminate this process (HU-05).
+    assertNoBlockingActiveWork(options.allowInterruptActiveWork)
+    if (pendingDraftFlusher) await flushPendingDraftsBestEffort()
 
     // The Windows NSIS installer terminates this process as part of the
     // install, so anything after `await install()` may simply never run. Mark
@@ -522,23 +691,40 @@ export function installUpdate(options: InstallUpdateOptions = {}): Promise<Insta
     // error. Relying on the post-await line is how a successful Windows
     // install came back looking like it never happened.
     const previousMarker = installedVersionAwaitingRestart
+    const previousArtifact = installedArtifact
+    installedArtifact = {
+      policy: pendingPolicy,
+      signature: pendingSignature,
+      downloadUrl: pendingUrl,
+    }
     setInstalledVersionAwaitingRestart(handle.version)
     try {
       await handle.install()
     } catch (error) {
+      installedArtifact = previousArtifact
       setInstalledVersionAwaitingRestart(previousMarker)
       throw classifyError(error, "install")
     }
 
     pendingUpdate = null
     pendingPolicy = null
+    pendingUrl = null
+    pendingSignature = null
     pendingUpdateAt = 0
     pendingDownloaded = false
     await closeHandle(handle)
 
     const shouldRelaunch = options.relaunch ?? currentUpdateSettings().relaunchAfterInstall
     if (!shouldRelaunch) return "installed" as const
-    await relaunchAfterUpdate()
+    try {
+      await relaunchAfterUpdate({ allowInterruptActiveWork: options.allowInterruptActiveWork })
+    } catch (error) {
+      if (error instanceof DesktopActiveWorkError) {
+        // Installation already completed; rest in awaiting-restart instead of reporting install failure (HU-05).
+        return "installed" as const
+      }
+      throw error
+    }
     return "relaunching" as const
   })().finally(() => {
     installInFlight = null
@@ -554,7 +740,7 @@ export async function downloadAndInstallUpdate(
 ): Promise<InstallUpdateResult> {
   if (installInFlight) return installUpdate(options)
   if (installedVersionAwaitingRestart)
-    return versionMatches(installedVersionAwaitingRestart, options)
+    return artifactMatches(installedVersionAwaitingRestart, options, installedArtifact ?? {})
       ? "installed"
       : "versionMismatch"
   const downloadResult = await downloadUpdate(onProgress, options)
@@ -567,8 +753,11 @@ export function __resetPendingUpdate(): void {
   const handle = pendingUpdate
   pendingUpdate = null
   pendingPolicy = null
+  pendingUrl = null
+  pendingSignature = null
   pendingUpdateAt = 0
   pendingDownloaded = false
+  installedArtifact = null
   setInstalledVersionAwaitingRestart(null)
   checkInFlight = null
   checkPolicy = null
@@ -579,6 +768,8 @@ export function __resetPendingUpdate(): void {
 }
 
 /** Relaunch after a previously installed update. */
-export async function relaunchAfterUpdate(): Promise<void> {
-  return relaunchApp()
+export async function relaunchAfterUpdate(
+  options: { allowInterruptActiveWork?: boolean } = {}
+): Promise<void> {
+  return relaunchApp(options)
 }

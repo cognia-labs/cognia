@@ -39,7 +39,6 @@ import {
   type WorkspaceGrantDuration,
   type WorkspaceGrantRecord,
 } from "@/lib/devices/workspace-grants"
-import { isTauri } from "@/lib/tauri"
 
 /**
  * A grant row as the Host lists it: with whether it is in effect on the
@@ -126,9 +125,9 @@ export function WorkspaceGrantsSection({
   }, [deviceId, listFn, listWorkspacesFn, reach.available])
 
   useEffect(() => {
-    // Auto-load on live Tauri desktop or when an explicit loader seam is injected.
-    const shouldAutoLoad =
-      Boolean(deviceId) && reach.available && (Boolean(listGrantsProp) || isTauri())
+    // Auto-load whenever the Host is reachable (desktop Tauri or paired Owner
+    // mobile/web client) or when an explicit loader seam is injected (F15).
+    const shouldAutoLoad = Boolean(deviceId) && reach.available
     if (!shouldAutoLoad) return
     let cancelled = false
     void Promise.resolve()

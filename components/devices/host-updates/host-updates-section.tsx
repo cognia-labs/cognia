@@ -24,6 +24,16 @@ import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -118,10 +128,18 @@ export function HostUpdatesSection({ row, deps }: { row: DeviceRow; deps?: UseHo
   const t = useTranslations("devices.hostUpdates")
   const format = useFormatter()
   const hostId = managementRefOf(row)
-  const { status, unsupported, error, pending, refresh, install, configure } = useHostUpdate(
-    hostId,
-    deps
-  )
+  const {
+    status,
+    unsupported,
+    versionCheckUnsupported,
+    error,
+    pending,
+    refresh,
+    install,
+    installLegacy,
+    dismissVersionCheckWarning,
+    configure,
+  } = useHostUpdate(hostId, deps)
 
   const report = (refusal: string | null) => {
     if (refusal) toast.error(t("actionFailed", { error: refusal }))
@@ -271,6 +289,35 @@ export function HostUpdatesSection({ row, deps }: { row: DeviceRow; deps?: UseHo
           </>
         )}
       </div>
+      <AlertDialog
+        open={versionCheckUnsupported}
+        onOpenChange={(open) => !open && dismissVersionCheckWarning()}
+      >
+        <AlertDialogContent data-testid="host-updates-legacy-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("legacyInstallDialog.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("legacyInstallDialog.description", {
+                version: status?.available?.version ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="host-updates-legacy-cancel">
+              {t("legacyInstallDialog.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="host-updates-legacy-confirm"
+              onClick={() => {
+                dismissVersionCheckWarning()
+                void installLegacy().then(report)
+              }}
+            >
+              {t("legacyInstallDialog.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </DeviceSection>
   )
 }

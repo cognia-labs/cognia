@@ -19,6 +19,7 @@ import {
   buildSignalingConfigPatch,
   installDesktopSignalingController,
   normalizeServers,
+  notifyProvisionedTurnRenewed,
   selectSignalingDevices,
 } from "./desktop-controller"
 import type { PairedDeviceRow } from "@/types/mobile/paired-device"
@@ -599,5 +600,58 @@ describe("installDesktopSignalingController — remote runtime Host active", () 
 
     uninstall()
     warn.mockRestore()
+  })
+})
+
+describe("notifyProvisionedTurnRenewed (F26)", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 10))
+
+  beforeEach(() => {
+    mockCall.mockClear()
+    mockCall.mockImplementation(async () => undefined)
+    resetProvisionedTurnServersForTests()
+  })
+
+  it("publishes renewed servers and re-pushes companion_signaling_configure to the active hub", async () => {
+    const uninstall = installDesktopSignalingController({
+      isTauriOverride: true,
+      listPairedDevicesOverride: async () => [],
+      getSettingsOverride: async () =>
+        settings({
+          webrtcEnabled: true,
+          turnProvider: { kind: "cloudflare-calls", cloudflareKeyId: "k", secretRef: "kr:s" },
+        }),
+      startTurnProvisionerOverride: () => ({
+        current: () => [],
+        expiresAt: () => null,
+        stop: jest.fn(),
+      }),
+    })
+    await settle()
+    mockCall.mockClear()
+
+    const newExpiry = Date.now() + 3_600_000
+    await notifyProvisionedTurnRenewed(
+      [{ urls: "turn:renewed.example:3478", username: "u2", credential: "c2" }],
+      newExpiry
+    )
+
+    expect(getProvisionedTurnSnapshot()).toMatchObject({
+      servers: [{ urls: "turn:renewed.example:3478", username: "u2", credential: "c2" }],
+      expiresAt: newExpiry,
+      expired: false,
+    })
+    const configure = mockCall.mock.calls.find((c) => c[0] === "companion_signaling_configure")
+    expect(configure).toBeDefined()
+    expect(configure![1].patch.turnServers).toEqual([
+      { urls: ["turn:renewed.example:3478"], username: "u2", credential: "c2" },
+    ])
+
+    // Once uninstalled, manual renewal still updates snapshot without pushing to the stopped hub.
+    uninstall()
+    mockCall.mockClear()
+    await notifyProvisionedTurnRenewed([{ urls: "turn:after-stop.example" }], newExpiry + 1000)
+    expect(mockCall.mock.calls.filter((c) => c[0] === "companion_signaling_configure")).toEqual([])
+    expect(getProvisionedTurnSnapshot().servers).toEqual([{ urls: "turn:after-stop.example" }])
   })
 })

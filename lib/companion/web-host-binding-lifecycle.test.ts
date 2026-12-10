@@ -34,3 +34,25 @@ it("rejects the pending target transition when binding fails", async () => {
 it("fails immediately when no Web provider owns Host bindings", async () => {
   await expect(restartWebHostBindings()).rejects.toThrow("not mounted")
 })
+
+it("rejects a pending restart on owner unmount and rejects later unmounted calls", async () => {
+  const unregister = registerWebHostBindingOwner()
+  const restarting = restartWebHostBindings()
+
+  unregister()
+
+  await expect(restarting).rejects.toThrow("not mounted")
+  await expect(restartWebHostBindings()).rejects.toThrow("not mounted")
+})
+
+it("ignores a stale unregister callback after a newer owner mounts", async () => {
+  const unregisterOld = registerWebHostBindingOwner()
+  const unregisterNew = registerWebHostBindingOwner()
+
+  unregisterOld()
+  const restarting = restartWebHostBindings()
+  notifyWebHostBindingsReady()
+
+  await expect(restarting).resolves.toBeUndefined()
+  unregisterNew()
+})

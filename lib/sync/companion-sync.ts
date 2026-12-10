@@ -1013,6 +1013,15 @@ function noteQuotaRefusal(failure: SyncFailure): void {
  * were any.
  */
 export const SYNC_MAX_CONCURRENT_PULLS = 6
+/** Tighter pull concurrency over the Signaling Relay tier so background sync never saturates interactive RPCs/RFB. */
+export const SYNC_RELAY_CONCURRENT_PULLS = 2
+
+function maxConcurrentPullsFor(t: Transport): number {
+  const maybeTiered = t as { getTier?: () => string }
+  return maybeTiered.getTier?.() === "relay"
+    ? SYNC_RELAY_CONCURRENT_PULLS
+    : SYNC_MAX_CONCURRENT_PULLS
+}
 
 interface PullBudget {
   active: number
@@ -1037,7 +1046,7 @@ async function withPullBudget<T>(
     budget = { active: 0, waiting: [] }
     hosts.set(host, budget)
   }
-  if (budget.active >= SYNC_MAX_CONCURRENT_PULLS) {
+  if (budget.active >= maxConcurrentPullsFor(transport)) {
     const admitted = await new Promise<boolean>((resolve) => {
       const begin = () => {
         signal?.removeEventListener("abort", cancel)
@@ -1444,6 +1453,12 @@ export const FOREGROUND_SYNC_MIN_AWAY_MS = 5_000
 
 /** Floor between two foreground pulls, however often the app is re-entered. */
 export const FOREGROUND_SYNC_COOLDOWN_MS = 30_000
+/**
+ * Wider floor between foreground 47-table pulls while the active transport is
+ * running over the Signaling Relay tier (`tier === "relay"`), preventing rapid
+ * app switches from triggering repeated 47-RPC storms through the relay DO.
+ */
+export const FOREGROUND_SYNC_RELAY_COOLDOWN_MS = 120_000
 
 /**
  * Returning to the app is only worth a pull if the app was actually away.
@@ -1477,11 +1492,22 @@ let lastForegroundSync = 0
  * it, or the first return after install) counts as away: the cooldown is what
  * keeps that from being a hole.
  */
-function claimForegroundSync(now: number): boolean {
+function foregroundCooldownMs(t: RunSyncDownOptions["transport"]): number {
+  const active = t ?? transport
+  const maybeTiered = active as { getTier?: () => string } | undefined
+  return maybeTiered?.getTier?.() === "relay"
+    ? FOREGROUND_SYNC_RELAY_COOLDOWN_MS
+    : FOREGROUND_SYNC_COOLDOWN_MS
+}
+
+function claimForegroundSync(
+  now: number,
+  cooldownMs: number = FOREGROUND_SYNC_COOLDOWN_MS
+): boolean {
   const awayFor = foregroundHiddenSince === null ? Infinity : now - foregroundHiddenSince
   foregroundHiddenSince = null
   if (awayFor < FOREGROUND_SYNC_MIN_AWAY_MS) return false
-  if (now - lastForegroundSync < FOREGROUND_SYNC_COOLDOWN_MS) return false
+  if (now - lastForegroundSync < cooldownMs) return false
   lastForegroundSync = now
   return true
 }
@@ -1502,7 +1528,7 @@ export function installForegroundSync(
       foregroundHiddenSince ??= now()
       return
     }
-    if (claimForegroundSync(now())) void runSyncDown(opts)
+    if (claimForegroundSync(now(), foregroundCooldownMs(opts.transport))) void runSyncDown(opts)
   }
   document.addEventListener("visibilitychange", handler)
   return () => document.removeEventListener("visibilitychange", handler)
@@ -1664,7 +1690,7 @@ export function installResumeSync(
   now: () => number = Date.now
 ): Promise<() => void> {
   return subscribeResume(() => {
-    if (claimForegroundSync(now())) void runSyncDown(opts)
+    if (claimForegroundSync(now(), foregroundCooldownMs(opts.transport))) void runSyncDown(opts)
   })
 }
 

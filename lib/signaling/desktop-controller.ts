@@ -113,6 +113,25 @@ export interface DesktopSignalingControllerOptions {
  * live-queries. Idempotent: subsequent calls without prior uninstall
  * still install new subscriptions; the caller is responsible for cleanup.
  */
+let activeManualTurnRenewalHandler:
+  ((iceServers: RTCIceServer[], expiresAt: number | null) => Promise<void>) | null = null
+
+/**
+ * Publish freshly provisioned TURN servers after a manual renewal in the UI
+ * and re-push the Rust signaling hub configuration while the desktop
+ * controller is installed (F26).
+ */
+export async function notifyProvisionedTurnRenewed(
+  iceServers: RTCIceServer[],
+  expiresAt: number | null
+): Promise<void> {
+  if (activeManualTurnRenewalHandler) {
+    await activeManualTurnRenewalHandler(iceServers, expiresAt)
+    return
+  }
+  publishProvisionedTurnServers(iceServers, Date.now(), expiresAt, false)
+}
+
 export function installDesktopSignalingController(
   options: DesktopSignalingControllerOptions = {}
 ): () => void {
@@ -194,6 +213,7 @@ export function installDesktopSignalingController(
   // and mints independent ephemeral credentials (TURN allocations are
   // per-credential, so the peers don't share secrets).
   let provisioner: ProvisionerHandle | null = null
+  let manualRenewedServers: { servers: RTCIceServer[]; expiresAt: number | null } | null = null
   let lastProviderKey: string | null = null
   let lastSettings: AppSettings | null = null
   let providerGeneration = 0
@@ -231,6 +251,18 @@ export function installDesktopSignalingController(
     if (generation === configurationGeneration) lastPushedPatch = serialized
   }
 
+  const currentProviderServers = (): RTCIceServer[] => {
+    const fromProvisioner = provisioner?.current() ?? []
+    if (fromProvisioner.length > 0) return fromProvisioner
+    if (
+      manualRenewedServers &&
+      (manualRenewedServers.expiresAt === null || Date.now() < manualRenewedServers.expiresAt)
+    ) {
+      return manualRenewedServers.servers
+    }
+    return []
+  }
+
   const manageProvisioner = (settings: AppSettings): void => {
     lastSettings = settings
     const tp = settings.turnProvider
@@ -240,12 +272,16 @@ export function installDesktopSignalingController(
     const generation = ++providerGeneration
     provisioner?.stop()
     provisioner = null
+    manualRenewedServers = null
     publishProvisionedTurnServers([])
     if (key && tp) {
       provisioner = startProvisioner({
         provider: tp,
         onRefresh: (iceServers, meta) => {
           if (generation !== providerGeneration || !lastSettings) return
+          if (meta?.expired !== true && iceServers.length > 0) {
+            manualRenewedServers = null
+          }
           publishProvisionedTurnServers(
             iceServers,
             Date.now(),
@@ -265,10 +301,26 @@ export function installDesktopSignalingController(
     }
   }
 
+  const handleManualTurnRenewal = async (
+    iceServers: RTCIceServer[],
+    expiresAt: number | null
+  ): Promise<void> => {
+    manualRenewedServers = { servers: iceServers, expiresAt }
+    publishProvisionedTurnServers(iceServers, Date.now(), expiresAt, false)
+    if (!lastSettings) return
+    const configureGeneration = ++configurationGeneration
+    try {
+      await pushConfigure(lastSettings, iceServers, configureGeneration)
+    } catch (err) {
+      console.warn("desktop-signaling-controller: manual renewal re-push failed", err)
+    }
+  }
+  activeManualTurnRenewalHandler = handleManualTurnRenewal
+
   const handleSettings = (settings: AppSettings): void => {
     manageProvisioner(settings)
     const generation = ++configurationGeneration
-    void pushConfigure(settings, provisioner?.current() ?? [], generation).catch((err) => {
+    void pushConfigure(settings, currentProviderServers(), generation).catch((err) => {
       console.warn("companion_signaling_configure failed", err)
     })
   }
@@ -291,12 +343,16 @@ export function installDesktopSignalingController(
   })
 
   return () => {
+    if (activeManualTurnRenewalHandler === handleManualTurnRenewal) {
+      activeManualTurnRenewalHandler = null
+    }
     devicesSub.unsubscribe()
     settingsSub.unsubscribe()
     unsubscribeWake()
     providerGeneration += 1
     configurationGeneration += 1
     lastPushedPatch = null
+    manualRenewedServers = null
     provisioner?.stop()
     publishProvisionedTurnServers([])
   }

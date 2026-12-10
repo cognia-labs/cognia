@@ -12,8 +12,10 @@ import "fake-indexeddb/auto"
 import { waitFor } from "@testing-library/react"
 import {
   announceDevicePaired,
+  DEVICE_SEEN_PERSIST_INTERVAL_MS,
   installCompanionEventBridge,
   PAIRING_ALERT_WINDOW_MS,
+  resetDeviceSeenPersistThrottle,
 } from "./event-bridge"
 import { transport } from "@/lib/tauri"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
@@ -92,6 +94,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(async () => {
+  resetDeviceSeenPersistThrottle()
   await getDb().delete()
   __resetDbForTesting()
   getDb()
@@ -576,5 +579,43 @@ describe("announceDevicePaired", () => {
     })
     await waitFor(() => expect(mockNotify).toHaveBeenCalledTimes(1))
     expect((await listPairedDevices()).map((row) => row.deviceId)).toContain("dev-live")
+  })
+})
+
+describe("device-seen Dexie persistence throttle (R18)", () => {
+  it("coalesces repeated Dexie touchPairedDevice writes within 60 s while updating in-memory presence", async () => {
+    const { handlers } = captureHandlers()
+    installCompanionEventBridge()
+    const pairedHandler = handlers.get("companion://device-paired")!
+    const seenHandler = handlers.get("companion://device-seen")!
+
+    pairedHandler({
+      device_id: "dev-throttled",
+      label: "Phone",
+      platform: "ios",
+      pubkey: "k",
+      paired_at_ms: 1_000,
+      app_version: "1.0.0",
+      account_id: "local_acct_a",
+    })
+    await flushMicrotasks()
+
+    seenHandler({ device_id: "dev-throttled", account_id: "local_acct_a", seen_at_ms: 10_000 })
+    await flushMicrotasks()
+    seenHandler({ device_id: "dev-throttled", account_id: "local_acct_a", seen_at_ms: 25_000 })
+    await flushMicrotasks()
+    let rows = await listPairedDevices()
+    expect(rows.find((r) => r.deviceId === "dev-throttled")?.lastSeenAt).toBe(10_000)
+
+    seenHandler({
+      device_id: "dev-throttled",
+      account_id: "local_acct_a",
+      seen_at_ms: 10_000 + DEVICE_SEEN_PERSIST_INTERVAL_MS,
+    })
+    await flushMicrotasks()
+    rows = await listPairedDevices()
+    expect(rows.find((r) => r.deviceId === "dev-throttled")?.lastSeenAt).toBe(
+      10_000 + DEVICE_SEEN_PERSIST_INTERVAL_MS
+    )
   })
 })

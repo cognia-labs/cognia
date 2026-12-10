@@ -252,4 +252,88 @@ describe("createHostDispatchRunner", () => {
       status: "failed",
     })
   })
+
+  it("re-scans when kick() arrives while an empty claim is finishing", async () => {
+    const db = getDb()
+    let markEmptyClaimEntered!: () => void
+    const emptyClaimEntered = new Promise<void>((resolve) => {
+      markEmptyClaimEntered = resolve
+    })
+    let releaseEmptyClaim!: () => void
+    const realTx = db.transaction.bind(db)
+    let txCalls = 0
+    // Call 1 = recoverStrandedHostDispatch, Call 2 = first (empty) claimDueHostDispatch.
+    const txSpy = jest.spyOn(db, "transaction").mockImplementation(((...args: unknown[]) => {
+      txCalls += 1
+      if (txCalls === 2) {
+        markEmptyClaimEntered()
+        return new Promise<unknown[]>((resolve) => {
+          releaseEmptyClaim = () => resolve([])
+        })
+      }
+      return (realTx as (...inner: unknown[]) => unknown)(...args)
+    }) as typeof db.transaction)
+    try {
+      const delivered: string[] = []
+      const runner = createHostDispatchRunner({
+        accountId: "acct",
+        now: () => NOW + 10,
+        deliver: async (job) => {
+          delivered.push(job.id)
+          return "succeeded" as const
+        },
+      })
+
+      const draining = runner.kick()
+      await emptyClaimEntered
+
+      // A new due job arrives and kicks while the initial empty claim is still in flight.
+      const late = await enqueueHostDispatch({
+        accountId: "acct",
+        domain: "mobile-step",
+        targetRef: "phone",
+        kind: "camera",
+        payload: {},
+        idempotencyKey: "tail-late",
+        now: NOW,
+      })
+      const secondKick = runner.kick()
+      releaseEmptyClaim()
+      await Promise.all([draining, secondKick])
+
+      expect(delivered).toEqual([late.id])
+      await expect(getDb().hostDispatchQueue.get(late.id)).resolves.toMatchObject({
+        status: "succeeded",
+      })
+    } finally {
+      txSpy.mockRestore()
+    }
+  })
+
+  it("swallows active drain rejection inside stop() so runtime teardown still runs", async () => {
+    const db = getDb()
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let rejectTx!: (error: Error) => void
+    const txSpy = jest.spyOn(db, "transaction").mockImplementationOnce((() => {
+      markEntered()
+      return new Promise((_, reject) => {
+        rejectTx = reject
+      })
+    }) as unknown as typeof db.transaction)
+    try {
+      const runner = createHostDispatchRunner({ accountId: "acct", now: () => NOW })
+      const kicking = runner.kick()
+      void kicking.catch(() => undefined)
+      await entered
+      const stopping = runner.stop()
+      rejectTx(new Error("DatabaseClosedError"))
+      await expect(stopping).resolves.toBeUndefined()
+      await expect(kicking).rejects.toThrow("DatabaseClosedError")
+    } finally {
+      txSpy.mockRestore()
+    }
+  })
 })

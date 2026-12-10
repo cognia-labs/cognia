@@ -214,12 +214,35 @@ export async function announceDevicePaired(
   }
 }
 
+/**
+ * Minimum spacing between durable Dexie `touchPairedDevice` writes for the
+ * same device (60 s). Keeps `noteDeviceSeen` real-time in memory while
+ * preventing per-request `Dexie.liveQuery` -> `companion_signaling_sync_devices`
+ * IPC churn.
+ */
+export const DEVICE_SEEN_PERSIST_INTERVAL_MS = 60_000
+const lastPersistedSeenAt = new Map<string, number>()
+
+/** Test seam: clear the per-device `device-seen` Dexie write throttle. */
+export function resetDeviceSeenPersistThrottle(): void {
+  lastPersistedSeenAt.clear()
+}
+
 async function handleDeviceSeen(payload: DeviceSeenPayload): Promise<void> {
   try {
     assertPayloadAccountMatchesActiveAccount(payload.account_id)
     // Feeds the presence label. Durable last-seen goes to Dexie below; this is
     // the in-memory half the paired-devices view reads for "recently active".
     noteDeviceSeen(payload.device_id, payload.seen_at_ms)
+    const throttleKey = `${payload.account_id ?? ""}\u0000${payload.device_id}`
+    const prev = lastPersistedSeenAt.get(throttleKey)
+    if (
+      prev !== undefined &&
+      Math.abs(payload.seen_at_ms - prev) < DEVICE_SEEN_PERSIST_INTERVAL_MS
+    ) {
+      return
+    }
+    lastPersistedSeenAt.set(throttleKey, payload.seen_at_ms)
     await touchPairedDevice(payload.device_id, payload.seen_at_ms)
   } catch (err) {
     console.warn("companion event-bridge: touchPairedDevice failed", err)

@@ -98,4 +98,40 @@ describe("RTC DataChannel framing", () => {
       bytes: payload,
     })
   })
+
+  it("handles fast-path ordinary messages and payloads mentioning chunk/ safely", () => {
+    const reassembler = new RtcChunkReassembler()
+    const ordinary = JSON.stringify({ kind: "event", event: "claude://message", text: "hello" })
+    const r1 = reassembler.accept(ordinary)
+    expect(r1.kind).toBe("message")
+    if (r1.kind === "message") expect(reassembler.decode(r1)).toBe(ordinary)
+
+    const mentionsChunk = JSON.stringify({ kind: "event", path: "docs/chunk/readme.md" })
+    const r2 = reassembler.accept(mentionsChunk)
+    expect(r2.kind).toBe("message")
+    if (r2.kind === "message") expect(reassembler.decode(r2)).toBe(mentionsChunk)
+
+    // Unbounded totalChunks and empty chunk/data payloads are rejected.
+    expect(
+      reassembler.accept(
+        JSON.stringify({
+          kind: "chunk/start",
+          messageId: "dos",
+          totalBytes: 1024,
+          totalChunks: 100_000,
+        })
+      )
+    ).toEqual({ kind: "cancel", messageId: "dos", reason: "invalid_start" })
+
+    expect(
+      reassembler.accept(
+        JSON.stringify({ kind: "chunk/start", messageId: "empty", totalBytes: 4, totalChunks: 2 })
+      )
+    ).toEqual({ kind: "partial" })
+    expect(
+      reassembler.accept(
+        JSON.stringify({ kind: "chunk/data", messageId: "empty", index: 0, data: "" })
+      )
+    ).toEqual({ kind: "cancel", messageId: "empty", reason: "invalid_chunk" })
+  })
 })

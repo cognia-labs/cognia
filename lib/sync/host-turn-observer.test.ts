@@ -631,3 +631,182 @@ describe("reportHostTurnInFlight", () => {
     warn.mockRestore()
   })
 })
+
+describe("early dispatch reporting and drop accounting (F07, F08)", () => {
+  it("emits dispatch report immediately upon started() without waiting for settled()", () => {
+    let clock = 0
+    const reports: unknown[] = []
+    const dispatches: Array<{ reportId: string; rail: string; acceptedToDispatchedMs: number }> = []
+    const observer = createHostTurnObserver({
+      now: () => clock,
+      report: (r) => reports.push(r),
+      reportDispatch: (d) => dispatches.push(d),
+    })
+
+    observer.accepted("a-slow", "s1")
+    clock = 100
+    observer.admitted("a-slow", "s1")
+    observer.sending("a-slow", { rail: "builtin", turnId: "t-slow" })
+    clock = 600
+    observer.started("s1", "t-slow")
+
+    // Turn is still running at t=10_000 ms; dispatch SLI has ALREADY been reported at 600 ms.
+    clock = 10_000
+    expect(reports).toHaveLength(0)
+    expect(dispatches).toHaveLength(1)
+    expect(dispatches[0]).toMatchObject({
+      rail: "builtin",
+      acceptedToDispatchedMs: 600,
+    })
+
+    // When settled later, the settled report carries the same dispatchReportId for deduplication.
+    observer.settled("s1", "t-slow", "completed", undefined, "settle-slow")
+    expect(reports).toHaveLength(1)
+    expect((reports[0] as { dispatchReportId?: string }).dispatchReportId).toBe(
+      dispatches[0].reportId
+    )
+  })
+
+  it("emits early dispatch immediately on text() before/without started() and locks rail (F08)", () => {
+    let clock = 0
+    const reports: HostTurnReport[] = []
+    const dispatches: Array<{ reportId: string; rail: string; acceptedToDispatchedMs: number }> = []
+    const observer = createHostTurnObserver({
+      now: () => clock,
+      report: (r) => reports.push(r),
+      reportDispatch: (d) => dispatches.push(d),
+    })
+
+    observer.accepted("a-text-first", "s1")
+    clock = 50
+    observer.admitted("a-text-first", "s1")
+    observer.dispatching("a-text-first", { rail: "member-chat", turnId: "t-text-first" })
+    clock = 180
+    observer.text("s1", "t-text-first")
+
+    expect(dispatches).toHaveLength(1)
+    expect(dispatches[0]).toMatchObject({
+      rail: "member-chat",
+      acceptedToDispatchedMs: 180,
+    })
+
+    // Late announce after early dispatch must not drift the rail away from the emitted dispatch.
+    observer.sending("a-text-first", { rail: "builtin", turnId: "t-text-first" })
+    clock = 400
+    observer.settled("s1", "t-text-first", "completed", undefined, "settle-text-first")
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({
+      rail: "member-chat",
+      dispatchReportId: dispatches[0].reportId,
+      phases: {
+        acceptedToAdmittedMs: 50,
+        admittedToDispatchedMs: 130,
+        acceptedToDispatchedMs: 180,
+        acceptedToFirstTextMs: 180,
+        acceptedToSettledMs: 400,
+      },
+    })
+  })
+
+  it("counts failed deliveries by kind and reason via hostTurnReportDropCounts (F07)", async () => {
+    const {
+      reportHostTurn,
+      reportHostTurnDispatch,
+      hostTurnReportDropCounts,
+      __resetHostTurnReportFailuresForTesting,
+      hostTurnReportId,
+    } = await import("./host-turn-observer")
+    __resetHostTurnReportFailuresForTesting()
+    const failingTransport = {
+      call: jest.fn(async () => {
+        const err = new Error("transport_down")
+        ;(err as Error & { code?: string }).code = "network"
+        throw err
+      }),
+    }
+    await reportHostTurn(
+      { reportId: hostTurnReportId("fail-1"), rail: "builtin", outcome: "completed", phases: {} },
+      failingTransport
+    )
+    await reportHostTurnDispatch(
+      {
+        reportId: hostTurnReportId("dispatch-fail-1"),
+        rail: "builtin",
+        acceptedToDispatchedMs: 120,
+      },
+      failingTransport
+    )
+    expect(hostTurnReportDropCounts()).toEqual({
+      report: 1,
+      inFlight: 0,
+      dispatch: 1,
+      byReason: { network: 2 },
+    })
+  })
+})
+
+describe("HostTurnObserver restart-resend edge cases (audit UI20)", () => {
+  it("settles a resent turn refused before started() without leaking tracked/inFlight state", () => {
+    let clock = 0
+    const reports: HostTurnReport[] = []
+    const observer = createHostTurnObserver({
+      now: () => clock,
+      report: (r) => reports.push(r),
+    })
+    observer.settled(
+      "s1",
+      "hoststate:resume",
+      "failed",
+      { from: "cognia", code: "host_state_host_restarted" },
+      "orphan-1"
+    )
+    clock = 50
+    observer.admitted("resume", "s1")
+    observer.dispatching("resume", { rail: "member-chat", turnId: "hoststate:resume" })
+    observer.sending("resume", { rail: "member-chat", turnId: "hoststate:resume" })
+    clock = 80
+    observer.settled(
+      "s1",
+      "hoststate:resume",
+      "failed",
+      { from: "provider", errorClass: "rate-limit" },
+      "resend-refused-1"
+    )
+    expect(reports).toHaveLength(2)
+    expect(reports[1]).toMatchObject({
+      rail: "member-chat",
+      outcome: "failed",
+      failureClass: "provider",
+    })
+    expect(observer.tracked()).toBe(0)
+    expect(observer.inFlight().phases).toEqual({})
+  })
+
+  it("keeps firstTextAt when a resent turn's text() arrives before started()", () => {
+    let clock = 100
+    const reports: HostTurnReport[] = []
+    const observer = createHostTurnObserver({
+      now: () => clock,
+      report: (r) => reports.push(r),
+    })
+    observer.settled(
+      "s1",
+      "hoststate:resume",
+      "failed",
+      { from: "cognia", code: "host_state_host_restarted" },
+      "orphan-2"
+    )
+    clock = 200
+    observer.admitted("resume", "s1")
+    observer.sending("resume", { rail: "member-chat", turnId: "hoststate:resume" })
+    clock = 210
+    observer.text("s1", "hoststate:resume")
+    clock = 220
+    observer.started("s1", "hoststate:resume")
+    clock = 250
+    observer.settled("s1", "hoststate:resume", "completed", undefined, "resend-ok-2")
+    expect(reports).toHaveLength(2)
+    expect(reports[1].phases.admittedToDispatchedMs).toBe(10)
+    expect(observer.tracked()).toBe(0)
+  })
+})

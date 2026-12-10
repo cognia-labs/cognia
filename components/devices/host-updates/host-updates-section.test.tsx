@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 const toastError = jest.fn()
@@ -8,7 +8,11 @@ jest.mock("sonner", () => ({
 
 import type { UseHostUpdateDeps } from "@/hooks/remote-host/use-host-update"
 import type { DeviceRow } from "@/lib/devices/types"
-import { HostUpdateUnsupportedError, type HostUpdateStatus } from "@/lib/remote-host/host-update"
+import {
+  HostUpdateUnsupportedError,
+  HostUpdateVersionCheckUnsupportedError,
+  type HostUpdateStatus,
+} from "@/lib/remote-host/host-update"
 
 import { HostUpdatesSection } from "./host-updates-section"
 
@@ -204,5 +208,24 @@ describe("HostUpdatesSection", () => {
     }
     render(<HostUpdatesSection row={row} deps={{ read: tooOld }} />)
     expect(await screen.findByTestId("host-updates-unsupported")).toBeInTheDocument()
+  })
+
+  it("prompts for explicit confirmation before falling back to legacy host install (HU-04)", async () => {
+    const install = jest.fn(async () => {
+      throw new HostUpdateVersionCheckUnsupportedError()
+    })
+    const installLegacy = jest.fn(async () =>
+      status({ installRequested: true, phase: "waiting-for-idle" })
+    )
+    render(
+      <HostUpdatesSection row={row} deps={{ read: async () => status(), install, installLegacy }} />
+    )
+    const btn = await screen.findByTestId("host-updates-install")
+    fireEvent.click(btn)
+    expect(await screen.findByTestId("host-updates-legacy-dialog")).toBeInTheDocument()
+    expect(installLegacy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("host-updates-legacy-confirm"))
+    await waitFor(() => expect(installLegacy).toHaveBeenCalledWith("mini"))
   })
 })

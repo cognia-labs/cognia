@@ -29,7 +29,7 @@ export function decodeRtcBinaryResourceChunk(data: ArrayBuffer): RtcBinaryResour
     throw new Error("invalid_binary_resource_frame")
   }
   const requestId = TEXT_DECODER.decode(
-    bytes.slice(
+    bytes.subarray(
       BINARY_RESOURCE_MAGIC.byteLength,
       BINARY_RESOURCE_MAGIC.byteLength + BINARY_RESOURCE_ID_BYTES
     )
@@ -51,7 +51,7 @@ export function decodeRtcBinaryResourceChunk(data: ArrayBuffer): RtcBinaryResour
     requestId,
     index,
     totalChunks,
-    bytes: bytes.slice(RTC_BINARY_RESOURCE_HEADER_BYTES),
+    bytes: bytes.subarray(RTC_BINARY_RESOURCE_HEADER_BYTES),
   }
 }
 
@@ -67,7 +67,7 @@ type ChunkFrame =
   | { kind: "chunk/cancel"; messageId: string; reason: string }
 
 export type ReassemblyResult =
-  | { kind: "message"; bytes: Uint8Array; messageId?: string }
+  | { kind: "message"; bytes?: Uint8Array; text?: string; messageId?: string }
   | { kind: "ack"; messageId: string }
   | { kind: "cancel"; messageId: string; reason: string }
   | { kind: "partial" }
@@ -127,24 +127,31 @@ export class RtcChunkReassembler {
 
   accept(raw: string, nowMs = Date.now()): ReassemblyResult {
     this.expire(nowMs)
-    if (TEXT_ENCODER.encode(raw).byteLength > RTC_MAX_FRAME_BYTES) {
+    // UTF-8 expands a UTF-16 code unit to at most 3 bytes; skip TextEncoder when guaranteed <= cap.
+    if (
+      raw.length * 3 > RTC_MAX_FRAME_BYTES &&
+      TEXT_ENCODER.encode(raw).byteLength > RTC_MAX_FRAME_BYTES
+    ) {
       return { kind: "cancel", messageId: "", reason: "frame_too_large" }
     }
     const frame = parseChunkFrame(raw)
-    if (!frame) return { kind: "message", bytes: TEXT_ENCODER.encode(raw) }
+    if (!frame) return { kind: "message", text: raw }
     if (frame.kind === "chunk/ack") return { kind: "ack", messageId: frame.messageId }
     if (frame.kind === "chunk/cancel") {
       this.remove(frame.messageId)
       return { kind: "cancel", messageId: frame.messageId, reason: frame.reason }
     }
     if (frame.kind === "chunk/start") {
+      const maxChunks = Math.ceil(RTC_MAX_MESSAGE_BYTES / CHUNK_DATA_BYTES) + 16
       if (
         !frame.messageId ||
         !Number.isSafeInteger(frame.totalBytes) ||
         frame.totalBytes < 1 ||
         frame.totalBytes > RTC_MAX_MESSAGE_BYTES ||
         !Number.isSafeInteger(frame.totalChunks) ||
-        frame.totalChunks < 1
+        frame.totalChunks < 1 ||
+        frame.totalChunks > maxChunks ||
+        frame.totalChunks > frame.totalBytes
       ) {
         return { kind: "cancel", messageId: frame.messageId, reason: "invalid_start" }
       }
@@ -185,6 +192,10 @@ export class RtcChunkReassembler {
       this.remove(frame.messageId)
       return { kind: "cancel", messageId: frame.messageId, reason: "invalid_chunk" }
     }
+    if (chunk.byteLength === 0) {
+      this.remove(frame.messageId)
+      return { kind: "cancel", messageId: frame.messageId, reason: "invalid_chunk" }
+    }
     pending.chunks.set(frame.index, chunk)
     pending.receivedBytes += chunk.byteLength
     if (pending.receivedBytes > pending.totalBytes) {
@@ -212,7 +223,8 @@ export class RtcChunkReassembler {
   }
 
   decode(result: Extract<ReassemblyResult, { kind: "message" }>): string {
-    return TEXT_DECODER.decode(result.bytes)
+    if (result.text !== undefined) return result.text
+    return result.bytes ? TEXT_DECODER.decode(result.bytes) : ""
   }
 
   private expire(nowMs: number): void {
@@ -230,6 +242,8 @@ export class RtcChunkReassembler {
 }
 
 function parseChunkFrame(raw: string): ChunkFrame | null {
+  // Fast-path: 99.9% of inbound frames are ordinary RPC/event JSON without chunking.
+  if (!raw.includes("chunk/") && !raw.includes("chunk\\/")) return null
   let value: unknown
   try {
     value = JSON.parse(raw)
@@ -237,25 +251,45 @@ function parseChunkFrame(raw: string): ChunkFrame | null {
     return null
   }
   if (!value || typeof value !== "object") return null
-  const kind = (value as { kind?: unknown }).kind
-  if (!["chunk/start", "chunk/data", "chunk/ack", "chunk/cancel"].includes(String(kind))) {
+  const rec = value as Record<string, unknown>
+  const kind = rec.kind
+  if (
+    kind !== "chunk/start" &&
+    kind !== "chunk/data" &&
+    kind !== "chunk/ack" &&
+    kind !== "chunk/cancel"
+  ) {
     return null
   }
+  if (typeof rec.messageId !== "string") return null
+  if (kind === "chunk/data" && typeof rec.data !== "string") return null
+  if (kind === "chunk/cancel" && typeof rec.reason !== "string") return null
   return value as ChunkFrame
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, "")
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url")
+  }
+  const CHUNK = 0x8000
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)))
+  }
+  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, "")
 }
 
 function base64UrlToBytes(value: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]*$/u.test(value)) throw new Error("invalid base64url")
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(value, "base64url"))
+  }
   const padded = value
     .replace(/-/g, "+")
     .replace(/_/g, "/")
     .padEnd(Math.ceil(value.length / 4) * 4, "=")
   const binary = atob(padded)
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i)
+  return out
 }

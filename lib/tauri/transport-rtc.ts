@@ -40,6 +40,7 @@
 // → @/lib/signaling → desktop-controller → @/lib/tauri/transport-*` cycle
 // and trip TDZ on the `transport` binding.
 import { SignalingClient } from "@/lib/signaling/client"
+import { encodeBinaryMuxFrame, isSensitiveJsonPayload } from "@/lib/signaling/binary-data"
 import type { RoomDescriptor } from "@/lib/signaling/crypto"
 import {
   decodeRtcBinaryResourceChunk,
@@ -57,6 +58,7 @@ import type { CommandDescriptor } from "@/lib/tauri/command-descriptors"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import {
   RelayMuxHub,
+  ensureRelayMuxFrameJsonB64,
   type RelayMuxFrame,
   type RelayMuxVirtualChannel,
 } from "@/lib/connectivity/relay-mux"
@@ -112,6 +114,15 @@ export type RtcState =
  * so the desktop and mobile retry at compatible cadences.
  */
 export const RECONNECT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
+/**
+ * Long-tail backoff for background P2P upgrade retries while the Relay lane is
+ * already carrying the session. Caps at 15 min so symmetric-NAT peers stop
+ * hammering the signaling DO every ~20 s while still recovering if a transient
+ * network glitch clears (and waking immediately via `nudgeP2pUpgrade()`).
+ */
+export const P2P_RETRY_BACKOFF_MS: readonly number[] = [
+  2_000, 5_000, 15_000, 60_000, 300_000, 900_000,
+]
 
 /**
  * Minimum spacing between two manual `reconnectNow()` invocations from
@@ -402,6 +413,7 @@ type Pending = {
 // Eight concurrent 10MiB resources may queue behind the paced relay. Allow
 // their bounded aggregate transfer, then use a 30s idle timeout after metadata.
 const BINARY_RESOURCE_DEADLINE_MS = 120_000
+const RELAY_TEXT_ENCODER = new TextEncoder()
 
 type PendingBinary = {
   /** The data channel the request went out on; `null` when it took the relay. */
@@ -529,6 +541,7 @@ export class TransportRtc {
   private p2pRetryTimer: ReturnType<typeof setTimeout> | null = null
   /** Index into the backoff schedule for background P2P attempts. */
   private p2pRetryAttempt = 0
+  private readonly p2pRetryBackoffMs: readonly number[]
   private pc: RTCPeerConnection | null = null
   private dc: RTCDataChannel | null = null
   private terminalDc: RTCDataChannel | null = null
@@ -650,6 +663,7 @@ export class TransportRtc {
       persistEventCursor: opts.persistEventCursor ?? true,
       relayHandshakeTimeoutMs: opts.relayHandshakeTimeoutMs ?? 8_000,
     }
+    this.p2pRetryBackoffMs = opts.reconnectBackoffMs ?? P2P_RETRY_BACKOFF_MS
     this.eventCursor = opts.initialEventCursor ?? this.loadEventCursor()
     this.watchHasCursor = opts.initialEventCursor !== undefined
   }
@@ -779,10 +793,30 @@ export class TransportRtc {
    * servers are consumed by the next ICE restart or negotiation cycle.
    */
   updateRtcConfiguration(configuration: RTCConfiguration | undefined): void {
+    const prevKey = JSON.stringify(this.opts.rtcConfiguration?.iceServers ?? [])
+    const nextKey = JSON.stringify(configuration?.iceServers ?? [])
     this.opts.rtcConfiguration = configuration
     if (this.pc && configuration) {
       this.pc.setConfiguration(configuration)
+    } else if (!this.pc && prevKey !== nextKey) {
+      this.nudgeP2pUpgrade()
     }
+  }
+
+  /**
+   * Immediately retry a P2P DataChannel upgrade while the session is open on
+   * the Relay lane (called on network change, app resume, TURN refresh, or
+   * opposite peer rejoin). Returns `true` when a negotiation was triggered.
+   */
+  nudgeP2pUpgrade(): boolean {
+    if (!this.opts.p2p || this.state !== "open" || !this.relayOpen || !this.signaling) {
+      return false
+    }
+    if (this.pc || this.negotiationKickedOff) return false
+    this.cancelP2pRetry()
+    this.p2pRetryAttempt = 0
+    void this.beginNegotiation()
+    return true
   }
 
   /**
@@ -1136,7 +1170,7 @@ export class TransportRtc {
 
   private scheduleP2pRetry(): void {
     if (!this.opts.p2p || this.p2pRetryTimer) return
-    const schedule = this.opts.reconnectBackoffMs
+    const schedule = this.p2pRetryBackoffMs
     const delay = schedule[Math.min(this.p2pRetryAttempt, schedule.length - 1)]
     this.p2pRetryAttempt += 1
     const jitter = Math.min(0.999_999, Math.max(0, this.opts.reconnectRandom()))
@@ -1181,7 +1215,13 @@ export class TransportRtc {
           if (!this.relayUsable() || !signaling) {
             throw new RtcCarrierError("TransportRtc: relay unavailable for mux frame")
           }
-          await signaling.send("data", { mux: frame } satisfies DataBody)
+          if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+            await signaling.sendBinaryData("mux", encodeBinaryMuxFrame(frame))
+          } else {
+            await signaling.send("data", {
+              mux: ensureRelayMuxFrameJsonB64(frame),
+            } satisfies DataBody)
+          }
         })
       }
     }
@@ -1951,7 +1991,7 @@ export class TransportRtc {
   }
 
   /** One `data` envelope from the Host: exactly one DataChannel frame. */
-  private handleRelayData(body: DataBody | null | undefined): void {
+  private handleRelayData(body: (DataBody & { raw?: Uint8Array }) | null | undefined): void {
     if (!body || typeof body !== "object") return
     if (body.mux && typeof body.mux === "object") {
       this.relayMuxHub?.handleInbound(body.mux as RelayMuxFrame)
@@ -1959,6 +1999,16 @@ export class TransportRtc {
     }
     if (typeof body.text === "string") {
       this.handleDataChannelMessage(body.text)
+      return
+    }
+    if (body.raw instanceof Uint8Array) {
+      const buf =
+        body.raw.byteOffset === 0 &&
+        body.raw.byteLength === body.raw.buffer.byteLength &&
+        body.raw.buffer instanceof ArrayBuffer
+          ? body.raw.buffer
+          : body.raw.buffer.slice(body.raw.byteOffset, body.raw.byteOffset + body.raw.byteLength)
+      this.handleBinaryDataChannelMessage(buf as ArrayBuffer)
       return
     }
     if (typeof body.b64 === "string") {
@@ -1988,13 +2038,25 @@ export class TransportRtc {
     }
     const signaling = this.signaling
     if (this.relayUsable() && signaling) {
-      const body: DataBody =
-        typeof frame === "string"
-          ? { text: frame }
-          : { b64: bytesToBase64Url(new Uint8Array(frame)) }
-      void signaling.send("data", body).catch((error) => {
-        console.warn("TransportRtc: relay frame send failed", error)
-      })
+      if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+        const sendPromise =
+          typeof frame === "string"
+            ? signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), {
+                allowCompression: !isSensitiveJsonPayload(frame),
+              })
+            : signaling.sendBinaryData("binary", new Uint8Array(frame))
+        void sendPromise.catch((error) => {
+          console.warn("TransportRtc: relay binary frame send failed", error)
+        })
+      } else {
+        const body: DataBody =
+          typeof frame === "string"
+            ? { text: frame }
+            : { b64: bytesToBase64Url(new Uint8Array(frame)) }
+        void signaling.send("data", body).catch((error) => {
+          console.warn("TransportRtc: relay frame send failed", error)
+        })
+      }
     }
   }
 
@@ -2081,12 +2143,20 @@ export class TransportRtc {
     // Same chunking as the DataChannel, one frame per `data` envelope, so
     // the Host's single reassembler sees identical input from both paths.
     // `send` awaits the socket write, which is the relay's backpressure.
+    // Evaluate BREACH sensitivity on the unchunked logical payload BEFORE Base64 chunking.
+    const allowCompression = !isSensitiveJsonPayload(text)
     for (const frame of encodeRtcLogicalMessage(text)) {
       if (!this.relayOpen || this.signaling !== signaling) {
         throw new RtcCarrierError("TransportRtc: relay changed during send")
       }
       try {
-        await signaling.send("data", { text: frame } satisfies DataBody)
+        if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+          await signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), {
+            allowCompression,
+          })
+        } else {
+          await signaling.send("data", { text: frame } satisfies DataBody)
+        }
       } catch (error) {
         if (
           error &&
@@ -2493,16 +2563,19 @@ export class TransportRtc {
       }
       return
     }
-    if (reassembled.messageId) {
-      this.sendRawFrame(encodeRtcChunkAck(reassembled.messageId))
-    }
-    raw = this.reassembler.decode(reassembled)
     let frame: unknown
     try {
+      raw = this.reassembler.decode(reassembled)
       frame = JSON.parse(raw)
     } catch {
-      console.warn("TransportRtc: dropped non-JSON DC frame")
+      if (reassembled.messageId) {
+        this.sendRawFrame(encodeRtcChunkCancel(reassembled.messageId, "invalid_utf8"))
+      }
+      console.warn("TransportRtc: dropped invalid/non-JSON DC frame")
       return
+    }
+    if (reassembled.messageId) {
+      this.sendRawFrame(encodeRtcChunkAck(reassembled.messageId))
     }
     if (!frame || typeof frame !== "object") return
 

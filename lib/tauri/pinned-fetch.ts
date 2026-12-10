@@ -336,7 +336,8 @@ async function desktopPinnedFetch(
   return buildResponseLike(
     resp.status,
     headerMap,
-    init.binaryResponse ? rawBytes : new TextDecoder().decode(rawBytes)
+    init.binaryResponse ? rawBytes : new TextDecoder().decode(rawBytes),
+    url
   )
 }
 
@@ -399,6 +400,7 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     }
   )
 
+  const disableRedirects = init.redirect === "manual" || init.redirect === "error"
   const resp = await requestCapacitorHttp(
     cap,
     {
@@ -407,6 +409,7 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
       ...body,
       serverTrustMode: trustMode,
       ...(trustMode === "pinned" ? { serverFingerprint: init.serverFingerprint } : {}),
+      ...(disableRedirects ? { disableRedirects: true } : {}),
       responseType: init.binaryResponse ? "blob" : "text",
       connectTimeout: 30_000,
       readTimeout: 30_000,
@@ -414,10 +417,15 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     { signal: init.signal, timeoutMs: 30_000 }
   )
 
+  if (init.redirect === "error" && resp.status >= 300 && resp.status < 400) {
+    throw new TypeError("Redirect not allowed")
+  }
+
   return buildResponseLike(
     resp.status,
     resp.headers,
-    decodeCapacitorResponseBody(resp, init.binaryResponse, method)
+    decodeCapacitorResponseBody(resp, init.binaryResponse, method),
+    resp.url || url
   )
 }
 
@@ -430,7 +438,8 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
 function buildResponseLike(
   status: number,
   headers: Record<string, string>,
-  data: unknown
+  data: unknown,
+  url = ""
 ): Response {
   const text =
     data === null
@@ -440,12 +449,18 @@ function buildResponseLike(
         : typeof data === "string"
           ? data
           : JSON.stringify(data)
-  const bytes =
-    data instanceof ArrayBuffer
-      ? data
-      : ArrayBuffer.isView(data)
-        ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
-        : new TextEncoder().encode(text).buffer
+  let cachedBytes: ArrayBuffer | undefined
+  const readBytes = (): ArrayBuffer => {
+    if (!cachedBytes) {
+      cachedBytes =
+        data instanceof ArrayBuffer
+          ? data
+          : ArrayBuffer.isView(data)
+            ? (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer)
+            : new TextEncoder().encode(text).buffer
+    }
+    return cachedBytes
+  }
   const lowerHeaders: Record<string, string> = {}
   for (const [k, v] of Object.entries(headers)) {
     lowerHeaders[k.toLowerCase()] = v
@@ -454,6 +469,7 @@ function buildResponseLike(
     ok: status >= 200 && status < 300,
     status,
     statusText: "",
+    url,
     headers: {
       get(name: string): string | null {
         return lowerHeaders[name.toLowerCase()] ?? null
@@ -461,7 +477,7 @@ function buildResponseLike(
     },
     text: async () => text,
     json: async () => JSON.parse(text),
-    arrayBuffer: async () => bytes,
+    arrayBuffer: async () => readBytes(),
   }
   return responseLike as unknown as Response
 }

@@ -1,3 +1,8 @@
+const mockRemoteActive = jest.fn(() => false)
+jest.mock("@/lib/tauri/transport-routing", () => ({
+  isRemoteHostActive: () => mockRemoteActive(),
+}))
+
 const mockCall = jest.fn()
 const mockIsTauri = jest.fn(() => false)
 jest.mock("@/lib/tauri", () => ({
@@ -7,14 +12,33 @@ jest.mock("@/lib/tauri", () => ({
 
 const mockAdminCall = jest.fn()
 const mockAdminTargets: string[] = []
+const mockHostTransports: Array<{ target: string; call: (...args: unknown[]) => unknown }> = []
 jest.mock("@/lib/tauri/host-admin-target", () => ({
   callHostAdmin: (target: string, ...args: unknown[]) => {
     mockAdminTargets.push(target)
     return mockAdminCall(...args)
   },
+  hostAdminTransport: (target: string) => {
+    const host = {
+      target,
+      call: (...args: unknown[]) => {
+        mockAdminTargets.push(target)
+        return mockAdminCall(...args)
+      },
+    }
+    mockHostTransports.push(host)
+    return host
+  },
 }))
 
-const mockIssueLease = jest.fn(async (_operations: string[]) => ({ token: "lease-1" }))
+const mockIssueLease = jest.fn(
+  async (_operations: string[], _ttl?: number, _transport?: unknown) => ({ token: "lease-1" })
+)
+jest.mock("@/lib/tauri/admin-lease", () => ({
+  issueHostAdminLease: (operations: string[], ttl?: number, hostTransport?: unknown) =>
+    mockIssueLease(operations, ttl, hostTransport),
+}))
+
 let mockRemoteTarget = false
 jest.mock("@/lib/tauri/interactive-approval", () => {
   const actual = jest.requireActual("@/lib/tauri/interactive-approval")
@@ -23,11 +47,14 @@ jest.mock("@/lib/tauri/interactive-approval", () => {
     withInteractiveApproval: (
       command: string,
       args: Record<string, unknown>,
-      deps: { isRemote?: () => boolean } = {}
+      deps: {
+        isRemote?: () => boolean
+        issue?: (operations: string[]) => Promise<{ token: string }>
+      } = {}
     ) =>
       actual.withInteractiveApproval(command, args, {
         isRemote: deps.isRemote ?? (() => mockRemoteTarget),
-        issue: (operations: string[]) => mockIssueLease(operations),
+        issue: deps.issue ?? ((operations: string[]) => mockIssueLease(operations)),
       }),
   }
 })
@@ -56,7 +83,9 @@ beforeEach(() => {
   mockCall.mockReset()
   mockAdminCall.mockReset()
   mockAdminTargets.length = 0
+  mockHostTransports.length = 0
   mockIsTauri.mockReturnValue(false)
+  mockRemoteActive.mockReturnValue(false)
   mockProjects.projects = []
   mockRemoteTarget = false
   mockIssueLease.mockClear()
@@ -106,11 +135,15 @@ describe("restricted device class change (ADR-0245 §1)", () => {
     expect(mockIssueLease).not.toHaveBeenCalled()
   })
 
-  it("carries an admin lease minted for the click from a paired device", async () => {
+  it("carries an admin lease minted against the captured target transport from a paired device", async () => {
     mockRemoteTarget = true
     mockAdminCall.mockResolvedValueOnce({ deviceId: "dev-1", role: "owner" })
     await promoteRestrictedDevice("dev-1")
-    expect(mockIssueLease).toHaveBeenCalledWith(["companion_device_promote"])
+    expect(mockIssueLease).toHaveBeenCalledWith(
+      ["companion_device_promote"],
+      undefined,
+      mockHostTransports[0]
+    )
     expect(mockAdminCall).toHaveBeenCalledWith("companion_device_promote", {
       deviceId: "dev-1",
       adminLease: "lease-1",
@@ -236,5 +269,28 @@ describe("workspace-grants client (ADR-0245 / D2.2)", () => {
       },
     ])
     expect([...(grouped.get("ws-1") ?? [])]).toEqual(["files.read", "sessions.read"])
+  })
+
+  it("supports explicitly targeting the selected execution Host from the desktop (A05)", async () => {
+    mockIsTauri.mockReturnValue(true)
+    mockRemoteActive.mockReturnValue(true)
+    mockAdminCall.mockResolvedValueOnce([{ workspaceId: "remote-ws", displayName: "Remote Repo" }])
+    await expect(listGrantableWorkspaces("execution")).resolves.toEqual([
+      { workspaceId: "remote-ws", displayName: "Remote Repo" },
+    ])
+
+    mockAdminCall.mockResolvedValueOnce({ deviceId: "dev-r", role: "owner" })
+    await promoteRestrictedDevice("dev-r", "execution")
+    expect(mockIssueLease).toHaveBeenCalledWith(
+      ["companion_device_promote"],
+      undefined,
+      mockHostTransports[0]
+    )
+    expect(mockHostTransports[0]?.target).toBe("execution")
+    expect(mockAdminCall).toHaveBeenLastCalledWith("companion_device_promote", {
+      deviceId: "dev-r",
+      adminLease: "lease-1",
+    })
+    expect(mockAdminTargets).toEqual(["execution", "execution"])
   })
 })

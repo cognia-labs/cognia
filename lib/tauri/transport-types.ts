@@ -27,15 +27,40 @@ export interface TransportCallOptions {
   traceparent?: string
 }
 
+const ZERO_TRACE_ID = "0".repeat(32)
+const ZERO_PARENT_ID = "0".repeat(16)
+const W3C_TRACEPARENT_V00_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/
+
 /**
- * Whether `value` has the W3C version-00 `traceparent` shape (2-32-16-2 hex),
- * which is also what makes it a safe header value. Version and all-zero ids are
- * the Host's `validate_traceparent` to judge.
+ * Validate a strict W3C Trace Context version-00 `traceparent` header value:
+ * lowercase hex, version `00`, and non-zero trace-id and parent-id (F06).
  */
 export function traceparentHeaderValue(value: string | undefined): string | undefined {
   if (typeof value !== "string") return undefined
   const trimmed = value.trim()
-  return /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i.test(trimmed) ? trimmed : undefined
+  const match = W3C_TRACEPARENT_V00_RE.exec(trimmed)
+  if (!match) return undefined
+  if (match[1] === ZERO_TRACE_ID || match[2] === ZERO_PARENT_ID) return undefined
+  return trimmed
+}
+
+function randomHexBytes(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount)
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < byteCount; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  // Ensure non-zero per W3C Trace Context spec.
+  if (bytes.every((b) => b === 0)) bytes[byteCount - 1] = 1
+  let hex = ""
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0")
+  return hex
+}
+
+/** Mint a sampled W3C Trace Context version-00 `traceparent` (F06). */
+export function mintW3cTraceparent(): string {
+  return `00-${randomHexBytes(16)}-${randomHexBytes(8)}-01`
 }
 
 /** Keep command deadlines identical across HTTPS, WebRTC and encrypted relay. */

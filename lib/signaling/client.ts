@@ -22,6 +22,18 @@ import {
   type SignalingKeyPair,
 } from "./crypto"
 import {
+  BinaryDataReplayWindow,
+  computeSessionEpochTag,
+  decodeBinaryMuxFrame,
+  decryptBinaryDataFrame,
+  deriveBinaryDataDirectionMaterial,
+  encryptBinaryDataFrame,
+  isBinaryDataFrame,
+  peekBinaryDataHeader,
+  type BinaryDataKind,
+  type BinaryDataDirectionMaterial,
+} from "./binary-data"
+import {
   SIGNALING_BACKOFF_MS,
   SIGNALING_PING_INTERVAL_MS,
   SIGNALING_PROTOCOL_VERSION,
@@ -50,9 +62,12 @@ const DATA_OUTBOUND_QUEUE_CAPACITY = 1024
 // the separately budgeted signaling lane, even when a large transfer queues.
 const DATA_RATE_CAPACITY = 256
 const DATA_RATE_PER_MS = 64 / 1_000
+const DATA_BYTE_RATE_CAPACITY = 4 * 1024 * 1024
+const DATA_BYTE_RATE_PER_MS = (2 * 1024 * 1024) / 1_000
 const SOCKET_BUFFER_HIGH_WATER = 1024 * 1024
 const SOCKET_CAPACITY_POLL_MS = 25
 const SOCKET_CAPACITY_TIMEOUT_MS = 15_000
+const BINARY_TEXT_DECODER = new TextDecoder()
 
 export type SignalingState =
   "idle" | "connecting" | "subscribed" | "awaiting-peer" | "reconnecting" | "rejected" | "closed"
@@ -90,6 +105,10 @@ interface PeerCrypto {
   proof: SubscribeProof
   outboundKey: CryptoKey
   inboundKey: CryptoKey
+  outboundData: BinaryDataDirectionMaterial
+  inboundData: BinaryDataDirectionMaterial
+  ownDataTag: bigint
+  peerDataTag: bigint
 }
 
 interface QueuedEnvelope {
@@ -109,8 +128,14 @@ interface OutboundSession {
   running: boolean
   wakeTimer: ReturnType<typeof setTimeout> | null
   dataTokens: number
+  dataByteTokens: number
   lastRefill: number
   blockedSince: number | null
+  binarySendTail: Promise<void>
+  binaryQueued: number
+  binaryWakeTimer: ReturnType<typeof setTimeout> | null
+  binaryWakeResolve: (() => void) | null
+  cancelled: boolean
 }
 
 export class SignalingClient {
@@ -131,7 +156,10 @@ export class SignalingClient {
   private ws: WebSocket | null = null
   private state: SignalingState = "idle"
   private outboundSeq = 1
+  private outboundBinarySeq = BigInt(1)
   private replay = new StrictReplayWindow()
+  private binaryReplay = new BinaryDataReplayWindow()
+
   private ephemeral: SignalingKeyPair | null = null
   private ownProof: SubscribeProof | null = null
   private peerCrypto: PeerCrypto | null = null
@@ -145,6 +173,7 @@ export class SignalingClient {
   private rejected = false
   private outboundSession: OutboundSession | null = null
   private inboundTail: Promise<void> = Promise.resolve()
+  private seenPeerSessions = new Set<string>()
 
   private readonly listeners: {
     [K in keyof SignalingEventMap]: Set<SignalingListener<K>>
@@ -240,11 +269,7 @@ export class SignalingClient {
     try {
       while (this.outboundSession === session && (session.signal.length || session.data.length)) {
         const now = performance.now()
-        session.dataTokens = Math.min(
-          DATA_RATE_CAPACITY,
-          session.dataTokens + Math.max(0, now - session.lastRefill) * DATA_RATE_PER_MS
-        )
-        session.lastRefill = now
+        this.refillDataBuckets(session, now)
         let delay = 0
         if (session.socket.bufferedAmount > SOCKET_BUFFER_HIGH_WATER) {
           session.blockedSince ??= now
@@ -300,7 +325,11 @@ export class SignalingClient {
             payload: JSON.stringify(envelope),
             ...(lane === "data" ? { lane } : {}),
           }
-          session.socket.send(JSON.stringify(frame))
+          const wireText = JSON.stringify(frame)
+          if (lane === "data") {
+            session.dataByteTokens = Math.max(0, session.dataByteTokens - wireText.length)
+          }
+          session.socket.send(wireText)
           item.resolve()
         } catch (error) {
           item.reject(error instanceof Error ? error : new Error(String(error)))
@@ -313,16 +342,180 @@ export class SignalingClient {
     }
   }
 
+  private refillDataBuckets(session: OutboundSession, now: number): void {
+    const elapsed = Math.max(0, now - session.lastRefill)
+    if (elapsed > 0) {
+      session.dataTokens = Math.min(
+        DATA_RATE_CAPACITY,
+        session.dataTokens + elapsed * DATA_RATE_PER_MS
+      )
+      session.dataByteTokens = Math.min(
+        DATA_BYTE_RATE_CAPACITY,
+        session.dataByteTokens + elapsed * DATA_BYTE_RATE_PER_MS
+      )
+    }
+    session.lastRefill = now
+  }
+
   private cancelOutbound(socket: WebSocket | null): void {
     const session = this.outboundSession
     if (!session || session.socket !== socket) return
     this.outboundSession = null
+    session.cancelled = true
     if (session.wakeTimer !== null) this.opts.scheduler.clearTimeout(session.wakeTimer)
+    if (session.binaryWakeTimer !== null) {
+      this.opts.scheduler.clearTimeout(session.binaryWakeTimer)
+      session.binaryWakeTimer = null
+    }
+    const binaryWakeResolve = session.binaryWakeResolve
+    session.binaryWakeResolve = null
+    binaryWakeResolve?.()
     const error = new Error("signaling: connection changed before send")
     session.active?.reject(error)
     for (const item of [...session.signal, ...session.data]) item.reject(error)
     session.signal.length = 0
     session.data.length = 0
+  }
+
+  /** Whether the authenticated binary data lane is ready for outbound frames. */
+  isBinaryDataLaneReady(): boolean {
+    return (
+      this.ws?.readyState === WebSocket.OPEN && this.peerCrypto !== null && this.ownProof !== null
+    )
+  }
+
+  private sleepSessionMs(session: OutboundSession, ms: number): Promise<void> {
+    if (session.cancelled) return Promise.resolve()
+    return new Promise((resolve) => {
+      session.binaryWakeResolve = resolve
+      session.binaryWakeTimer = this.opts.scheduler.setTimeout(() => {
+        session.binaryWakeTimer = null
+        session.binaryWakeResolve = null
+        resolve()
+      }, ms)
+    })
+  }
+
+  private async waitForBinaryBudget(
+    session: OutboundSession,
+    socket: WebSocket,
+    peer: PeerCrypto,
+    bytes: number
+  ): Promise<void> {
+    let blockedSince: number | null = null
+    while (
+      !session.cancelled &&
+      this.outboundSession === session &&
+      this.ws === socket &&
+      this.peerCrypto === peer &&
+      socket.readyState === WebSocket.OPEN
+    ) {
+      const now = performance.now()
+      this.refillDataBuckets(session, now)
+      if (socket.bufferedAmount > SOCKET_BUFFER_HIGH_WATER) {
+        blockedSince ??= now
+        if (now - blockedSince >= SOCKET_CAPACITY_TIMEOUT_MS) {
+          this.failSocket("outbound_backpressure_timeout")
+          throw new Error("signaling: outbound binary backpressure timeout")
+        }
+        await this.sleepSessionMs(session, SOCKET_CAPACITY_POLL_MS)
+        continue
+      }
+      blockedSince = null
+      const cost = Math.max(1, bytes)
+      // Enforce BOTH server buckets: 256-frame/64fps frame bucket AND 4MiB/2MiB/s byte bucket.
+      if (session.dataTokens >= 1 && session.dataByteTokens >= cost) {
+        session.dataTokens -= 1
+        session.dataByteTokens -= cost
+        return
+      }
+      const frameWait =
+        session.dataTokens < 1 ? Math.ceil((1 - session.dataTokens) / DATA_RATE_PER_MS) : 0
+      const byteWait =
+        session.dataByteTokens < cost
+          ? Math.ceil((cost - session.dataByteTokens) / DATA_BYTE_RATE_PER_MS)
+          : 0
+      await this.sleepSessionMs(session, Math.max(1, frameWait, byteWait))
+    }
+  }
+
+  /**
+   * Send one compact binary relay data frame (zero JSON / zero Base64 / zero per-frame ECDSA).
+   * Bound to the enqueue-time `(session, socket, peer, proof)` and serialized FIFO per
+   * connection so reconnects never leak frames across sockets or reorder sequence numbers.
+   */
+  sendBinaryData(
+    kind: BinaryDataKind,
+    payload: Uint8Array,
+    options: { allowCompression?: boolean } = {}
+  ): Promise<void> {
+    const session = this.outboundSession
+    const socket = this.ws
+    const peer = this.peerCrypto
+    const proof = this.ownProof
+    if (
+      !this.isBinaryDataLaneReady() ||
+      !session ||
+      session.cancelled ||
+      session.socket !== socket ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      !peer ||
+      !proof
+    ) {
+      return Promise.reject(new Error("signaling: binary data lane is not ready"))
+    }
+    if (session.binaryQueued >= DATA_OUTBOUND_QUEUE_CAPACITY) {
+      return Promise.reject(
+        Object.assign(new Error("signaling: outbound binary signaling queue is full"), {
+          code: "signaling_queue_full",
+        })
+      )
+    }
+    session.binaryQueued += 1
+    const task = session.binarySendTail.then(async () => {
+      try {
+        if (
+          session.cancelled ||
+          this.outboundSession !== session ||
+          this.ws !== socket ||
+          this.peerCrypto !== peer ||
+          this.ownProof !== proof ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          throw new Error("signaling: connection changed before binary send")
+        }
+        const seq = this.outboundBinarySeq
+        this.outboundBinarySeq += BigInt(1)
+        const wire = await encryptBinaryDataFrame({
+          roomId: this.opts.descriptor.roomId,
+          senderRole: this.opts.role,
+          sessionId: proof.sessionId,
+          epoch: proof.epoch,
+          sessionEpochTag: peer.ownDataTag,
+          seq,
+          kind,
+          payload,
+          material: peer.outboundData,
+          allowCompression: options.allowCompression,
+        })
+        await this.waitForBinaryBudget(session, socket, peer, wire.byteLength)
+        if (
+          session.cancelled ||
+          this.outboundSession !== session ||
+          this.ws !== socket ||
+          this.peerCrypto !== peer ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          throw new Error("signaling: connection changed before binary send")
+        }
+        socket.send(wire)
+      } finally {
+        session.binaryQueued = Math.max(0, session.binaryQueued - 1)
+      }
+    })
+    session.binarySendTail = task.catch(() => undefined)
+    return task
   }
 
   close(): void {
@@ -347,6 +540,11 @@ export class SignalingClient {
     this.inboundTail = Promise.resolve()
     this.setState(this.reconnectAttempt > 0 ? "reconnecting" : "connecting")
     const socket = this.opts.webSocketFactory(this.connectUrl())
+    try {
+      socket.binaryType = "arraybuffer"
+    } catch {
+      // Test stubs may not implement writable binaryType.
+    }
     this.ws = socket
     this.outboundSession = {
       socket,
@@ -356,8 +554,14 @@ export class SignalingClient {
       running: false,
       wakeTimer: null,
       dataTokens: DATA_RATE_CAPACITY,
+      dataByteTokens: DATA_BYTE_RATE_CAPACITY,
       lastRefill: performance.now(),
       blockedSince: null,
+      binarySendTail: Promise.resolve(),
+      binaryQueued: 0,
+      binaryWakeTimer: null,
+      binaryWakeResolve: null,
+      cancelled: false,
     }
     this.armDeadline(CONNECT_DEADLINE_MS, "connect_timeout")
 
@@ -367,10 +571,43 @@ export class SignalingClient {
     }
     socket.onmessage = (event: MessageEvent) => {
       if (this.ws !== socket) return
-      const text = String(event.data)
+      const raw = event.data
+      if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+        const bytes =
+          raw instanceof ArrayBuffer
+            ? new Uint8Array(raw)
+            : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+        this.inboundTail = this.inboundTail
+          .then(async () => {
+            if (this.ws === socket) await this.handleBinary(socket, bytes)
+          })
+          .catch((error) => {
+            this.emit("error", {
+              code: "frame_processing",
+              message: error instanceof Error ? error.message : String(error),
+            })
+          })
+        return
+      }
+      if (typeof Blob !== "undefined" && raw instanceof Blob) {
+        this.inboundTail = this.inboundTail
+          .then(async () => {
+            if (this.ws !== socket) return
+            const buf = await raw.arrayBuffer()
+            if (this.ws === socket) await this.handleBinary(socket, new Uint8Array(buf))
+          })
+          .catch((error) => {
+            this.emit("error", {
+              code: "frame_processing",
+              message: error instanceof Error ? error.message : String(error),
+            })
+          })
+        return
+      }
+      const text = String(raw)
       this.inboundTail = this.inboundTail
         .then(async () => {
-          if (this.ws === socket) await this.handleRaw(text)
+          if (this.ws === socket) await this.handleRaw(socket, text)
         })
         .catch((error) => {
           this.emit("error", {
@@ -392,7 +629,7 @@ export class SignalingClient {
     }
   }
 
-  private async handleRaw(text: string): Promise<void> {
+  private async handleRaw(socket: WebSocket, text: string): Promise<void> {
     let frame: ServerFrame
     try {
       frame = JSON.parse(text) as ServerFrame
@@ -405,14 +642,17 @@ export class SignalingClient {
         await this.handleChallenge(frame)
         break
       case "subscribed":
-        await this.handleSubscribed(frame.peers ?? [])
+        await this.handleSubscribed(socket, frame.peers ?? [])
         break
-      case "peerJoined":
-        await this.acceptPeer(frame.peer)
-        this.emit("peerJoined", frame.peer.proof.role)
+      case "peerJoined": {
+        const accepted = await this.acceptPeer(socket, frame.peer)
+        if (accepted && this.ws === socket && !this.destroyed && !this.rejected) {
+          this.emit("peerJoined", frame.peer.proof.role)
+        }
         break
+      }
       case "peerLeft":
-        if (this.peerCrypto?.proof.sessionId === frame.sessionId) {
+        if (this.ws === socket && this.peerCrypto?.proof.sessionId === frame.sessionId) {
           this.peerCrypto = null
           this.replay = new StrictReplayWindow()
           this.setState("awaiting-peer")
@@ -420,7 +660,7 @@ export class SignalingClient {
         }
         break
       case "relay":
-        await this.handleRelay(frame)
+        await this.handleRelay(socket, frame)
         break
       case "pong":
         this.clearPongDeadline()
@@ -469,60 +709,186 @@ export class SignalingClient {
     }
   }
 
-  private async handleSubscribed(peers: PeerSnapshot[]): Promise<void> {
+  private async handleSubscribed(socket: WebSocket, peers: PeerSnapshot[]): Promise<void> {
+    if (this.ws !== socket || this.destroyed || this.rejected) return
     this.clearDeadline()
     this.startPing()
     this.armHealthyReset()
     const opposite = peers.find((peer) => peer.proof.role !== this.opts.role)
-    if (opposite) await this.acceptPeer(opposite)
+    if (opposite) await this.acceptPeer(socket, opposite)
+    if (this.ws !== socket || this.destroyed || this.rejected) return
     this.setState(this.peerCrypto ? "subscribed" : "awaiting-peer")
     this.emit("subscribed", { peers })
   }
 
-  private async acceptPeer(peer: PeerSnapshot): Promise<void> {
+  private async acceptPeer(socket: WebSocket, peer: PeerSnapshot): Promise<boolean> {
+    if (this.ws !== socket || this.destroyed || this.rejected) return false
     if (peer.proof.role === this.opts.role) {
       this.emit("error", {
         code: "peer_role",
         message: "relay returned a peer with our own role",
       })
-      return
+      return false
     }
     const ephemeral = this.ephemeral
     const ownProof = this.ownProof
-    if (!ephemeral || !ownProof) return
+    if (!ephemeral || !ownProof) return false
     try {
       await verifyPeerSessionProof(this.opts.descriptor, peer.proof)
+      if (
+        this.ws !== socket ||
+        this.ephemeral !== ephemeral ||
+        this.ownProof !== ownProof ||
+        this.destroyed ||
+        this.rejected
+      ) {
+        return false
+      }
+      const sessionKey = `${peer.proof.sessionId}|${peer.proof.epoch}`
+      if (this.seenPeerSessions.has(sessionKey)) {
+        if (
+          this.peerCrypto &&
+          this.peerCrypto.proof.sessionId === peer.proof.sessionId &&
+          this.peerCrypto.proof.epoch === peer.proof.epoch &&
+          this.peerCrypto.proof.ecdhPublicKey === peer.proof.ecdhPublicKey
+        ) {
+          // Idempotent duplicate for active peer: preserve replay windows & monotonic seq.
+          return true
+        }
+        throw new Error("replayed retired peer session proof")
+      }
       const peerPublicKey = await importEcdhPublicKey(peer.proof.ecdhPublicKey)
-      const [outboundKey, inboundKey] = await Promise.all([
-        deriveDirectionKey({
-          privateKey: ephemeral.privateKey,
-          peerPublicKey,
-          roomId: this.opts.descriptor.roomId,
-          senderRole: this.opts.role,
-          epoch: ownProof.epoch,
-        }),
-        deriveDirectionKey({
-          privateKey: ephemeral.privateKey,
-          peerPublicKey,
+      const [outboundKey, inboundKey, outboundData, inboundData, ownDataTag, peerDataTag] =
+        await Promise.all([
+          deriveDirectionKey({
+            privateKey: ephemeral.privateKey,
+            peerPublicKey,
+            roomId: this.opts.descriptor.roomId,
+            senderRole: this.opts.role,
+            epoch: ownProof.epoch,
+          }),
+          deriveDirectionKey({
+            privateKey: ephemeral.privateKey,
+            peerPublicKey,
+            roomId: this.opts.descriptor.roomId,
+            senderRole: peer.proof.role,
+            epoch: peer.proof.epoch,
+          }),
+          deriveBinaryDataDirectionMaterial({
+            ownEcdhPrivateKey: ephemeral.privateKey,
+            peerEcdhPublicKey: peerPublicKey,
+            roomId: this.opts.descriptor.roomId,
+            senderRole: this.opts.role,
+            epoch: ownProof.epoch,
+          }),
+          deriveBinaryDataDirectionMaterial({
+            ownEcdhPrivateKey: ephemeral.privateKey,
+            peerEcdhPublicKey: peerPublicKey,
+            roomId: this.opts.descriptor.roomId,
+            senderRole: peer.proof.role,
+            epoch: peer.proof.epoch,
+          }),
+          computeSessionEpochTag(ownProof.sessionId, ownProof.epoch),
+          computeSessionEpochTag(peer.proof.sessionId, peer.proof.epoch),
+        ])
+      // Guard against socket close or reconnect occurring while WebCrypto awaited.
+      if (
+        this.ws !== socket ||
+        this.ephemeral !== ephemeral ||
+        this.ownProof !== ownProof ||
+        this.destroyed ||
+        this.rejected
+      ) {
+        return false
+      }
+      this.seenPeerSessions.add(sessionKey)
+      this.peerCrypto = {
+        proof: peer.proof,
+        outboundKey,
+        inboundKey,
+        outboundData,
+        inboundData,
+        ownDataTag,
+        peerDataTag,
+      }
+      this.replay = new StrictReplayWindow()
+      this.binaryReplay.reset()
+      // NEVER reset `this.outboundBinarySeq` here: local `ephemeral` & `ownProof.epoch`
+      // are unchanged on this WebSocket, so keeping `outboundBinarySeq` strictly
+      // monotonic prevents AES-256-GCM nonce reuse even across PeerJoined replays.
+      this.setState("subscribed")
+      return true
+    } catch (error) {
+      if (this.ws === socket && !this.destroyed && !this.rejected) {
+        this.emit("error", {
+          code: "peer_auth_failed",
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return false
+    }
+  }
+
+  private async handleBinary(socket: WebSocket, bytes: Uint8Array): Promise<void> {
+    if (!isBinaryDataFrame(bytes)) return
+    const peer = this.peerCrypto
+    if (!peer || this.ws !== socket) return
+    const peek = peekBinaryDataHeader(bytes)
+    if (!peek || peek.sessionEpochTag !== peer.peerDataTag) {
+      // Stale in-flight binary frame from a superseded peer session/epoch: drop quietly.
+      return
+    }
+    try {
+      const decoded = await decryptBinaryDataFrame({
+        wire: bytes,
+        roomId: this.opts.descriptor.roomId,
+        expectedSenderRole: peer.proof.role,
+        expectedSessionId: peer.proof.sessionId,
+        expectedEpoch: peer.proof.epoch,
+        expectedSessionEpochTag: peer.peerDataTag,
+        material: peer.inboundData,
+      })
+      if (this.ws !== socket || this.peerCrypto !== peer || this.destroyed || this.rejected) {
+        return
+      }
+      this.binaryReplay.observe(decoded.seq)
+      let body: unknown
+      if (decoded.kind === "text") {
+        body = { text: BINARY_TEXT_DECODER.decode(decoded.payload) }
+      } else if (decoded.kind === "mux") {
+        body = { mux: decodeBinaryMuxFrame(decoded.payload) }
+      } else {
+        body = { raw: decoded.payload }
+      }
+      this.emit("envelope", {
+        fromRole: peer.proof.role,
+        envelope: {
+          ver: SIGNALING_PROTOCOL_VERSION,
           roomId: this.opts.descriptor.roomId,
           senderRole: peer.proof.role,
+          sessionId: peer.proof.sessionId,
           epoch: peer.proof.epoch,
-        }),
-      ])
-      this.peerCrypto = { proof: peer.proof, outboundKey, inboundKey }
-      this.replay = new StrictReplayWindow()
-      this.setState("subscribed")
+          seq: Number(decoded.seq),
+          issuedAt: Date.now(),
+          kind: "data",
+          body,
+        },
+      })
     } catch (error) {
       this.emit("error", {
-        code: "peer_auth_failed",
+        code: "relay_auth_failed",
         message: error instanceof Error ? error.message : String(error),
       })
     }
   }
 
-  private async handleRelay(frame: Extract<ServerFrame, { kind: "relay" }>): Promise<void> {
+  private async handleRelay(
+    socket: WebSocket,
+    frame: Extract<ServerFrame, { kind: "relay" }>
+  ): Promise<void> {
     const peer = this.peerCrypto
     if (
+      this.ws !== socket ||
       !peer ||
       frame.fromRole !== peer.proof.role ||
       frame.fromSessionId !== peer.proof.sessionId
@@ -548,6 +914,9 @@ export class SignalingClient {
         signingPublicKey: await this.peerSigningPublicKey(peer.proof.role),
         encryptionKey: peer.inboundKey,
       })
+      if (this.ws !== socket || this.peerCrypto !== peer || this.destroyed || this.rejected) {
+        return
+      }
       if (!this.replay.observe(raw.epoch, raw.seq)) {
         this.emit("error", {
           code: "replayed",
@@ -612,6 +981,7 @@ export class SignalingClient {
     const socket = this.ws
     this.ws = null
     this.cancelOutbound(socket)
+    this.resetSessionCrypto()
     if (socket) {
       try {
         socket.close()
@@ -625,8 +995,11 @@ export class SignalingClient {
     this.ephemeral = null
     this.ownProof = null
     this.peerCrypto = null
+    this.seenPeerSessions.clear()
     this.outboundSeq = 1
+    this.outboundBinarySeq = BigInt(1)
     this.replay = new StrictReplayWindow()
+    this.binaryReplay.reset()
   }
 
   private scheduleReconnect(): void {

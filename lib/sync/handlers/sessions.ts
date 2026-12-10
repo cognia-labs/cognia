@@ -24,28 +24,37 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
           )
           assertCurrent()
           await table.bulkPut(
-            rows.map(({ hostBinding: _untrustedBinding, ...row }) => {
-              const local = existing.get(row.id)
-              // Only the binding is this device's own. Everything else on the
-              // row (working dir, SDK resume ids, execution context) is the
-              // source Host's truth and must not be frozen at a local copy.
-              const merged = row.executionContext
-                ? {
-                    ...row,
-                    executionContext: mergePortableManagedContext(
-                      row.executionContext,
-                      local?.executionContext
-                    ),
-                  }
-                : row
-              const { runtimeRef: incomingLane, ...rest } = merged
-              const lane = deviceLane(incomingLane, local?.runtimeRef)
-              return {
-                ...rest,
-                ...(lane ? { runtimeRef: lane } : {}),
-                ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
+            rows.map(
+              ({
+                hostBinding: _untrustedBinding,
+                externalAgentModels: _hostAgentModels,
+                ...row
+              }) => {
+                const local = existing.get(row.id)
+                // Device-local binding, non-builtin lane and per-agent model picks stay
+                // with this device. Everything else on the row (working dir, SDK resume
+                // ids, execution context) is the source Host's truth.
+                const merged = row.executionContext
+                  ? {
+                      ...row,
+                      executionContext: mergePortableManagedContext(
+                        row.executionContext,
+                        local?.executionContext
+                      ),
+                    }
+                  : row
+                const { runtimeRef: incomingLane, ...rest } = merged
+                const lane = deviceLane(incomingLane, local?.runtimeRef)
+                return {
+                  ...rest,
+                  ...(lane ? { runtimeRef: lane } : {}),
+                  ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
+                  ...(local?.externalAgentModels
+                    ? { externalAgentModels: local.externalAgentModels }
+                    : {}),
+                }
               }
-            })
+            )
           )
         })
       },

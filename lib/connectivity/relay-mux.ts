@@ -10,27 +10,41 @@
  */
 
 export const RELAY_MUX_MAX_STREAMS = 16
-export const RELAY_MUX_MAX_CHUNK_BYTES = 16 * 1024
-export const RELAY_MUX_INITIAL_WINDOW_BYTES = 128 * 1024
+export const RELAY_MUX_MAX_CHUNK_BYTES = 32 * 1024
+export const RELAY_MUX_INITIAL_WINDOW_BYTES = 256 * 1024
 export const RELAY_MUX_RFB_FPS_CAP = 4
+export const RELAY_MUX_CREDIT_FLUSH_MS = 100
 
 export type RelayMuxChannelLabel = "cognia.terminal" | "cognia.worker" | "cognia.rfb"
 
 export type RelayMuxFrame =
   | { op: "open"; streamId: number; channel: RelayMuxChannelLabel; window?: number }
-  | { op: "data"; streamId: number; seq: number; text?: boolean; b64: string }
+  | { op: "data"; streamId: number; seq: number; text?: boolean; b64?: string; raw?: Uint8Array }
   | { op: "credit"; streamId: number; bytes: number }
   | { op: "close"; streamId: number; reason?: string }
 
+/** Populate `b64` from `raw` only when serializing over a legacy JSON fallback. */
+export function ensureRelayMuxFrameJsonB64(frame: RelayMuxFrame): RelayMuxFrame {
+  if (frame.op !== "data" || frame.b64 !== undefined || !frame.raw) return frame
+  return {
+    op: "data",
+    streamId: frame.streamId,
+    seq: frame.seq,
+    ...(frame.text ? { text: true } : {}),
+    b64: bytesToBase64Url(frame.raw),
+  }
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64url")
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url")
   }
-  let binary = ""
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]!)
+  const CHUNK = 0x8000
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)))
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
 function base64UrlToBytes(b64: string): Uint8Array {
@@ -73,11 +87,16 @@ export class RelayMuxVirtualChannel {
   private readonly listeners = new Map<string, Set<(ev: Event) => void>>()
   private readonly sendFrame: (frame: RelayMuxFrame) => Promise<void>
   private readonly onDispose: () => void
+  private readonly initialWindow: number
+  private readonly maxChunkBytes: number
   private sendWindow: number
   private nextSeq = 0
   private pendingQueue: Array<{ isText: boolean; bytes: Uint8Array }> = []
   private flushing = false
   private _bufferedAmount = 0
+  private readonly creditThreshold: number
+  private pendingCredit = 0
+  private creditFlushTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: {
     streamId: number
@@ -86,11 +105,18 @@ export class RelayMuxVirtualChannel {
     sendFrame: (frame: RelayMuxFrame) => Promise<void>
     onDispose: () => void
   }) {
+    const safeWindow =
+      Number.isFinite(options.initialWindow) && options.initialWindow >= 1
+        ? Math.floor(options.initialWindow)
+        : RELAY_MUX_INITIAL_WINDOW_BYTES
     this.streamId = options.streamId
     this.label = options.label
     this.degradedRfb = options.label === "cognia.rfb"
     this.rfbFpsCap = this.degradedRfb ? RELAY_MUX_RFB_FPS_CAP : null
-    this.sendWindow = options.initialWindow
+    this.initialWindow = safeWindow
+    this.maxChunkBytes = Math.max(1, Math.min(RELAY_MUX_MAX_CHUNK_BYTES, safeWindow))
+    this.sendWindow = safeWindow
+    this.creditThreshold = Math.max(1, Math.floor(safeWindow / 2))
     this.sendFrame = options.sendFrame
     this.onDispose = options.onDispose
   }
@@ -127,8 +153,8 @@ export class RelayMuxVirtualChannel {
     if (raw.byteLength === 0) {
       this.pendingQueue.push({ isText, bytes: raw })
     } else {
-      for (let offset = 0; offset < raw.byteLength; offset += RELAY_MUX_MAX_CHUNK_BYTES) {
-        const chunk = raw.slice(offset, offset + RELAY_MUX_MAX_CHUNK_BYTES)
+      for (let offset = 0; offset < raw.byteLength; offset += this.maxChunkBytes) {
+        const chunk = raw.slice(offset, offset + this.maxChunkBytes)
         this.pendingQueue.push({ isText, bytes: chunk })
         this._bufferedAmount += chunk.byteLength
       }
@@ -139,6 +165,8 @@ export class RelayMuxVirtualChannel {
   close(reason?: string): void {
     if (this.readyState === "closed") return
     this.readyState = "closed"
+    this.clearCreditTimer()
+    this.pendingCredit = 0
     this.pendingQueue = []
     this._bufferedAmount = 0
     this.onDispose()
@@ -151,30 +179,76 @@ export class RelayMuxVirtualChannel {
   }
 
   /** @internal */
-  deliverInboundData(b64: string, isText: boolean): void {
+  deliverInboundData(payload: string | Uint8Array, isText: boolean): void {
     if (this.readyState !== "open") return
     let bytes: Uint8Array
-    try {
-      bytes = base64UrlToBytes(b64)
-    } catch {
-      return
-    }
-    if (bytes.byteLength > 0) {
-      void this.sendFrame({
-        op: "credit",
-        streamId: this.streamId,
-        bytes: bytes.byteLength,
-      }).catch(() => undefined)
+    if (payload instanceof Uint8Array) {
+      bytes = payload
+    } else {
+      try {
+        bytes = base64UrlToBytes(payload)
+      } catch {
+        return
+      }
     }
     const data = isText
       ? textDecoder.decode(bytes)
-      : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-    this.emit("message", new MessageEvent("message", { data }))
+      : bytes.byteOffset === 0 &&
+          bytes.byteLength === bytes.buffer.byteLength &&
+          bytes.buffer instanceof ArrayBuffer
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    try {
+      this.emit("message", new MessageEvent("message", { data }))
+    } finally {
+      if (bytes.byteLength > 0 && this.readyState === "open") {
+        this.pendingCredit += bytes.byteLength
+        if (this.pendingCredit >= this.creditThreshold) {
+          this.flushCredit()
+        } else if (this.creditFlushTimer === null) {
+          this.creditFlushTimer = setTimeout(() => {
+            this.creditFlushTimer = null
+            this.flushCredit()
+          }, RELAY_MUX_CREDIT_FLUSH_MS)
+        }
+      }
+    }
+  }
+
+  private clearCreditTimer(): void {
+    if (this.creditFlushTimer !== null) {
+      clearTimeout(this.creditFlushTimer)
+      this.creditFlushTimer = null
+    }
+  }
+
+  private flushCredit(): void {
+    this.clearCreditTimer()
+    if (this.readyState !== "open" || this.pendingCredit <= 0) return
+    const amount = this.pendingCredit
+    this.pendingCredit = 0
+    void this.sendFrame({
+      op: "credit",
+      streamId: this.streamId,
+      bytes: amount,
+    }).catch(() => {
+      if (this.readyState !== "open") return
+      // Restore un-sent credit so flow control can never permanently stall.
+      this.pendingCredit += amount
+      if (this.creditFlushTimer === null) {
+        this.creditFlushTimer = setTimeout(() => {
+          this.creditFlushTimer = null
+          this.flushCredit()
+        }, RELAY_MUX_CREDIT_FLUSH_MS)
+      }
+    })
   }
 
   /** @internal */
   deliverCredit(bytes: number): void {
-    this.sendWindow = Math.min(this.sendWindow + bytes, RELAY_MUX_INITIAL_WINDOW_BYTES * 2)
+    if (!Number.isFinite(bytes) || bytes <= 0) return
+    const cap = Math.max(this.initialWindow * 2, RELAY_MUX_INITIAL_WINDOW_BYTES * 2)
+    this.sendWindow = Math.min(this.sendWindow + Math.floor(bytes), cap)
     void this.flush()
   }
 
@@ -182,6 +256,8 @@ export class RelayMuxVirtualChannel {
   deliverRemoteClose(): void {
     if (this.readyState === "closed") return
     this.readyState = "closed"
+    this.clearCreditTimer()
+    this.pendingCredit = 0
     this.pendingQueue = []
     this._bufferedAmount = 0
     this.onDispose()
@@ -207,7 +283,7 @@ export class RelayMuxVirtualChannel {
           streamId: this.streamId,
           seq,
           ...(head.isText ? { text: true } : {}),
-          b64: bytesToBase64Url(head.bytes),
+          raw: head.bytes,
         })
         if (
           before > this.bufferedAmountLowThreshold &&
@@ -225,11 +301,15 @@ export class RelayMuxVirtualChannel {
   }
 
   private emit(type: string, event: Event): void {
-    if (type === "open") this.onopen?.(event)
-    else if (type === "message") this.onmessage?.(event as MessageEvent)
-    else if (type === "close") this.onclose?.(event)
-    else if (type === "error") this.onerror?.(event)
-    else if (type === "bufferedamountlow") this.onbufferedamountlow?.(event)
+    try {
+      if (type === "open") this.onopen?.(event)
+      else if (type === "message") this.onmessage?.(event as MessageEvent)
+      else if (type === "close") this.onclose?.(event)
+      else if (type === "error") this.onerror?.(event)
+      else if (type === "bufferedamountlow") this.onbufferedamountlow?.(event)
+    } catch {
+      // isolate callback errors so flow-control credit accounting never stalls
+    }
     const set = this.listeners.get(type)
     if (set) {
       for (const listener of [...set]) {
@@ -268,8 +348,11 @@ export class RelayMuxHub {
     if (this.streams.size >= RELAY_MUX_MAX_STREAMS) {
       throw new Error(`Relay mux stream limit (${RELAY_MUX_MAX_STREAMS}) reached`)
     }
-    const streamId = this.nextStreamId
-    this.nextStreamId += 2
+    let streamId = this.nextStreamId
+    while (this.streams.has(streamId)) {
+      streamId += 2
+    }
+    this.nextStreamId = streamId + 2
     const channel = new RelayMuxVirtualChannel({
       streamId,
       label,
@@ -289,7 +372,11 @@ export class RelayMuxHub {
   handleInbound(frame: RelayMuxFrame): void {
     switch (frame.op) {
       case "open": {
-        if (this.streams.has(frame.streamId) || this.streams.size >= RELAY_MUX_MAX_STREAMS) {
+        // Ignore duplicate Open for an already-live stream instead of killing it with Close.
+        if (this.streams.has(frame.streamId)) {
+          return
+        }
+        if (this.streams.size >= RELAY_MUX_MAX_STREAMS) {
           void this.sendFrame({
             op: "close",
             streamId: frame.streamId,
@@ -297,10 +384,27 @@ export class RelayMuxHub {
           }).catch(() => undefined)
           return
         }
+        if (frame.window !== undefined && (!Number.isFinite(frame.window) || frame.window <= 0)) {
+          void this.sendFrame({
+            op: "close",
+            streamId: frame.streamId,
+            reason: "invalid_window",
+          }).catch(() => undefined)
+          return
+        }
+        // Clamp peer-advertised window to [32 KiB, 512 KiB] to prevent 1-byte
+        // amplification DoS and unbounded window inflation.
+        const negotiatedWindow =
+          frame.window === undefined
+            ? RELAY_MUX_INITIAL_WINDOW_BYTES
+            : Math.min(
+                RELAY_MUX_INITIAL_WINDOW_BYTES * 2,
+                Math.max(RELAY_MUX_MAX_CHUNK_BYTES, Math.floor(frame.window))
+              )
         const channel = new RelayMuxVirtualChannel({
           streamId: frame.streamId,
           label: frame.channel,
-          initialWindow: frame.window ?? RELAY_MUX_INITIAL_WINDOW_BYTES,
+          initialWindow: negotiatedWindow,
           sendFrame: this.sendFrame,
           onDispose: () => {
             this.streams.delete(frame.streamId)
@@ -311,7 +415,9 @@ export class RelayMuxHub {
         return
       }
       case "data": {
-        this.streams.get(frame.streamId)?.deliverInboundData(frame.b64, frame.text === true)
+        this.streams
+          .get(frame.streamId)
+          ?.deliverInboundData(frame.raw ?? frame.b64 ?? "", frame.text === true)
         return
       }
       case "credit": {

@@ -74,6 +74,7 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
   const [configRevision, setConfigRevision] = useState(0)
 
   useEffect(() => {
+    if (platform !== "web") return
     const unregisterOwner = registerWebHostBindingOwner()
     const onConfigChanged = () => setConfigRevision((revision) => revision + 1)
     window.addEventListener("cognia:companion-config-changed", onConfigChanged)
@@ -81,7 +82,7 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
       window.removeEventListener("cognia:companion-config-changed", onConfigChanged)
       unregisterOwner()
     }
-  }, [])
+  }, [platform])
 
   useEffect(() => {
     if (platform !== "web") return
@@ -100,6 +101,7 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         vaultState: vaultUnlocked ? "unlocked" : "locked",
         connectionState: "online",
       })
+      notifyWebHostBindingsFailed(new Error("No Web Host companion target is configured."))
       return
     }
 

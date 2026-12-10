@@ -45,6 +45,8 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { getSettings, saveSettings } from "@/lib/db/settings"
+import { notifyProvisionedTurnRenewed } from "@/lib/signaling/desktop-controller"
+import { getProvisionedTurnSnapshot } from "@/lib/signaling/provisioned-turn-state"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { isTauri, localTransport as transport } from "@/lib/tauri"
 import {
@@ -140,6 +142,9 @@ export function WebRtcCard() {
   const [devices, setDevices] = useState<DeviceTierEntry[] | null>(null)
   const [pollFailureCount, setPollFailureCount] = useState(0)
   const [pollFailureMessage, setPollFailureMessage] = useState<string | null>(null)
+  const [turnExpired, setTurnExpired] = useState<boolean>(
+    () => getProvisionedTurnSnapshot().expired
+  )
   // The static TURN entries the stored config holds, with their resolved
   // credentials, so a save reuses the keyring entry of an unchanged line
   // instead of minting a new one each time.
@@ -209,6 +214,7 @@ export function WebRtcCard() {
         setDevices(deviceRows)
         setPollFailureCount(0)
         setPollFailureMessage(null)
+        setTurnExpired(getProvisionedTurnSnapshot().expired)
       } catch (err) {
         if (cancelled) return
         setPollFailureCount((n) => n + 1)
@@ -327,39 +333,51 @@ export function WebRtcCard() {
     }
   }, [form, hydrating, storedTurn, t])
 
-  const onTestProvider = useCallback(async () => {
-    if (hydrating) return
-    const kind = form.turnProviderKind
-    if (kind === "none") return
-    const token = form.turnProviderToken.trim()
-    const provider: TurnProviderConfig = {
-      kind,
-      ttlSeconds: parseTtl(form.turnProviderTtl),
-      cloudflareKeyId:
-        kind === "cloudflare-calls" ? form.turnProviderKeyId.trim() || undefined : undefined,
-      twilioAccountSid: kind === "twilio" ? form.turnProviderSid.trim() || undefined : undefined,
-      // Use the freshly-entered token if present (test before save); else
-      // fall back to the already-stored keyring secret.
-      secretRef: token ? undefined : form.turnProviderSecretRef || undefined,
-    }
-    setBusy(true)
-    try {
-      const res = await provisionIceServers(
-        provider,
-        token ? { loadSecret: async () => secretFor(kind, token) } : undefined
-      )
-      toast.success(
-        t("turnTestSuccess", {
-          count: res.iceServers.length,
-          expiresAt: new Date(res.expiresAt).toLocaleTimeString(),
-        })
-      )
-    } catch (err) {
-      toast.error(t("turnTestFailed", { reason: err instanceof Error ? err.message : String(err) }))
-    } finally {
-      setBusy(false)
-    }
-  }, [form, hydrating, t])
+  const runProviderProvision = useCallback(
+    async (publishOnSuccess: boolean) => {
+      if (hydrating) return
+      const kind = form.turnProviderKind
+      if (kind === "none") return
+      const token = form.turnProviderToken.trim()
+      const provider: TurnProviderConfig = {
+        kind,
+        ttlSeconds: parseTtl(form.turnProviderTtl),
+        cloudflareKeyId:
+          kind === "cloudflare-calls" ? form.turnProviderKeyId.trim() || undefined : undefined,
+        twilioAccountSid: kind === "twilio" ? form.turnProviderSid.trim() || undefined : undefined,
+        // Use the freshly-entered token if present (test before save); else
+        // fall back to the already-stored keyring secret.
+        secretRef: token ? undefined : form.turnProviderSecretRef || undefined,
+      }
+      setBusy(true)
+      try {
+        const res = await provisionIceServers(
+          provider,
+          token ? { loadSecret: async () => secretFor(kind, token) } : undefined
+        )
+        if (publishOnSuccess && !token) {
+          await notifyProvisionedTurnRenewed(res.iceServers, res.expiresAt)
+          setTurnExpired(false)
+        }
+        toast.success(
+          t("turnTestSuccess", {
+            count: res.iceServers.length,
+            expiresAt: new Date(res.expiresAt).toLocaleTimeString(),
+          })
+        )
+      } catch (err) {
+        toast.error(
+          t("turnTestFailed", { reason: err instanceof Error ? err.message : String(err) })
+        )
+      } finally {
+        setBusy(false)
+      }
+    },
+    [form, hydrating, t]
+  )
+
+  const onTestProvider = useCallback(() => runProviderProvision(false), [runProviderProvision])
+  const onRenewProvider = useCallback(() => runProviderProvision(true), [runProviderProvision])
 
   const showPollBanner = pollFailureCount >= POLL_FAILURE_BANNER_THRESHOLD
 
@@ -525,6 +543,24 @@ export function WebRtcCard() {
             >
               {t("turnTestButton")}
             </Button>
+            {turnExpired ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
+                data-testid="webrtc-turn-expired"
+                role="alert"
+              >
+                <span>{t("turnExpiredWarning")}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onRenewProvider}
+                  disabled={busy || hydrating}
+                  data-testid="webrtc-turn-renew"
+                >
+                  {t("turnRenewButton")}
+                </Button>
+              </div>
+            ) : null}
           </>
         ) : null}
       </div>

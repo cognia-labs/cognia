@@ -50,6 +50,7 @@ export const VERSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set([
   "host_update_refresh",
   "host_update_configure",
   "host_update_install",
+  "host_update_install_checked",
 ])
 
 export function isVersionIndependentCommand(name: string): boolean {

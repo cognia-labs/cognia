@@ -183,4 +183,104 @@ describe("explicit approval scope", () => {
     expect(issue).not.toHaveBeenCalled()
     expect(call).toHaveBeenCalledWith("browser_navigate", { url: "https://example.com" })
   })
+
+  it("does not abort an in-flight authorize when a concurrent gated call is rejected locally", async () => {
+    const { scope, call, issue } = setup()
+    let resolveAuth!: (value: { token: string; expiresAt: number }) => void
+    issue.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAuth = resolve
+        })
+    )
+
+    const authorizing = scope.authorize()
+    await expect(scope.call("browser_navigate", {})).rejects.toMatchObject({
+      code: "interactive_approval_required",
+    })
+    resolveAuth({ token: "lease-1", expiresAt: 601_000 })
+    await expect(authorizing).resolves.toBeUndefined()
+
+    await scope.call("browser_navigate", { url: "https://example.com" })
+    expect(call).toHaveBeenCalledWith("browser_navigate", {
+      url: "https://example.com",
+      adminLease: "lease-1",
+    })
+  })
+
+  it("does not wipe a freshly minted lease when an older in-flight call is refused", async () => {
+    const { scope, call, issue } = setup()
+    let rejectFirstCall!: (error: unknown) => void
+    issue
+      .mockResolvedValueOnce({ token: "lease-1", expiresAt: 601_000 })
+      .mockResolvedValueOnce({ token: "lease-2", expiresAt: 602_000 })
+    call
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirstCall = reject
+          })
+      )
+      .mockResolvedValueOnce({ ok: true })
+
+    await scope.authorize()
+    const staleCall = scope.call("browser_navigate", { url: "https://old.example" })
+    await scope.authorize()
+
+    rejectFirstCall(
+      Object.assign(new Error("old lease"), { code: "interactive_approval_required" })
+    )
+    await expect(staleCall).rejects.toThrow("old lease")
+
+    await scope.call("browser_navigate", { url: "https://new.example" })
+    expect(call).toHaveBeenLastCalledWith("browser_navigate", {
+      url: "https://new.example",
+      adminLease: "lease-2",
+    })
+  })
+
+  it("does not abort an in-flight re-authorization when an older in-flight call is refused", async () => {
+    const { scope, call, issue } = setup()
+    let rejectFirstCall!: (error: unknown) => void
+    let resolveSecondAuth!: (value: { token: string; expiresAt: number }) => void
+    issue.mockResolvedValueOnce({ token: "lease-1", expiresAt: 601_000 }).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondAuth = resolve
+        })
+    )
+    call
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirstCall = reject
+          })
+      )
+      .mockResolvedValueOnce({ ok: true })
+
+    await scope.authorize()
+    const staleCall = scope.call("browser_navigate", {})
+    const reauthorizing = scope.authorize()
+
+    rejectFirstCall(
+      Object.assign(new Error("old lease"), { code: "interactive_approval_required" })
+    )
+    await expect(staleCall).rejects.toThrow("old lease")
+
+    resolveSecondAuth({ token: "lease-2", expiresAt: 602_000 })
+    await expect(reauthorizing).resolves.toBeUndefined()
+
+    await scope.call("browser_navigate", {})
+    expect(call).toHaveBeenLastCalledWith("browser_navigate", { adminLease: "lease-2" })
+  })
+
+  it("does not wipe a valid lease when an unlisted interactive command is rejected", async () => {
+    const { scope, call } = setup()
+    await scope.authorize()
+    await expect(scope.call("bot_trigger_set_armed", {})).rejects.toMatchObject({
+      code: "interactive_approval_required",
+    })
+    await scope.call("browser_navigate", {})
+    expect(call).toHaveBeenCalledWith("browser_navigate", { adminLease: "browser-lease" })
+  })
 })

@@ -26,6 +26,7 @@ import {
   type MoveSessionPlan,
   type MoveSessionRefusal,
 } from "@/lib/chat/move-session-workspace"
+import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 import type { getDb } from "@/lib/db/schema"
 import { getExecutionBroker } from "@/lib/execution/broker"
@@ -75,15 +76,27 @@ export async function planHostSessionMove(
   input: PlanHostSessionMoveInput
 ): Promise<MoveSessionPlan> {
   const { session } = input
-  const [target, folder] = await Promise.all([
+  const [target, source, folder] = await Promise.all([
     db.projects.get(input.projectId),
+    session.projectId ? db.projects.get(session.projectId) : Promise.resolve(undefined),
     session.folderId ? db.sessionFolders.get(session.folderId) : Promise.resolve(undefined),
   ])
+  const sourceRemoving = Boolean(
+    session.projectId &&
+    (isWorkspaceBeingRemoved(session.projectId) || hasActiveRemovalLease(source, input.now))
+  )
   return planSessionMove({
     session,
     folder: folder ?? null,
-    // Nor one whose removal is running here (F27).
-    target: target && !target.isArchived && !isWorkspaceBeingRemoved(target.id) ? target : null,
+    // Nor one whose removal is running here or in another process (F27 / X11).
+    target:
+      target &&
+      !target.isArchived &&
+      !sourceRemoving &&
+      !isWorkspaceBeingRemoved(target.id) &&
+      !hasActiveRemovalLease(target, input.now)
+        ? target
+        : null,
     running:
       getExecutionBroker().hasActiveSession(session.id) ||
       (input.turn !== undefined && TURN_IN_FLIGHT.has(input.turn)),
