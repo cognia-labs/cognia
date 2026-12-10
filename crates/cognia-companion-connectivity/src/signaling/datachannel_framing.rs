@@ -85,7 +85,19 @@ impl ChunkReassembler {
                 reason: "frame_too_large",
             };
         }
-        let Ok(frame) = serde_json::from_slice::<ChunkFrame>(raw) else {
+        let maybe_chunk = raw.windows(6).any(|w| w == b"chunk/")
+            || raw.windows(7).any(|w| w == br"chunk\/");
+        let frame = if maybe_chunk {
+            match serde_json::from_slice::<ChunkFrame>(raw) {
+                Ok(frame) => frame,
+                Err(_) => {
+                    return ReassemblyResult::Message {
+                        bytes: raw.to_vec(),
+                        message_id: None,
+                    };
+                }
+            }
+        } else {
             return ReassemblyResult::Message {
                 bytes: raw.to_vec(),
                 message_id: None,
@@ -102,10 +114,13 @@ impl ChunkReassembler {
                 total_bytes,
                 total_chunks,
             } => {
+                let max_chunks = MAX_MESSAGE_BYTES.div_ceil(CHUNK_DATA_BYTES) + 16;
                 if message_id.is_empty()
                     || total_bytes == 0
                     || total_bytes > MAX_MESSAGE_BYTES
                     || total_chunks == 0
+                    || total_chunks > max_chunks
+                    || total_chunks > total_bytes
                     || self.pending.contains_key(&message_id)
                 {
                     return ReassemblyResult::Cancel {
@@ -161,6 +176,13 @@ impl ChunkReassembler {
                         reason: "invalid_chunk",
                     };
                 };
+                if bytes.is_empty() {
+                    self.remove(&message_id);
+                    return ReassemblyResult::Cancel {
+                        message_id,
+                        reason: "invalid_chunk",
+                    };
+                }
                 pending.received_bytes = pending.received_bytes.saturating_add(bytes.len());
                 if pending.received_bytes > pending.total_bytes {
                     self.remove(&message_id);

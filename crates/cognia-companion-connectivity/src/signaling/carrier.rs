@@ -23,7 +23,6 @@ use tokio::sync::{mpsc, RwLock};
 
 use super::datachannel_framing::{
     encode_binary_resource_chunk, encode_message, BINARY_RESOURCE_CHUNK_BYTES,
-    BINARY_RESOURCE_HEADER_BYTES,
 };
 use super::peer::{PeerSendError, PeerSession};
 use super::relay_mux::RelayMuxFrame;
@@ -33,6 +32,9 @@ use super::relay_mux::RelayMuxFrame;
 pub enum RelayFrame {
     /// A JSON or chunk frame: what would have been a text DataChannel message.
     Text(Vec<u8>),
+    /// A sensitive JSON or chunk frame that MUST NOT be compressed (BREACH defense
+    /// evaluated on the unchunked logical message before Base64 chunking).
+    SensitiveText(Vec<u8>),
     /// A raw binary-resource chunk (`CGM1` header + payload): what would
     /// have been a binary DataChannel message.
     Binary(Vec<u8>),
@@ -41,12 +43,11 @@ pub enum RelayFrame {
     Mux(RelayMuxFrame),
 }
 
-/// Payload bytes per binary-resource chunk on the relay. Smaller than the
-/// DataChannel's 32 KiB so a chunk still fits the data lane's 64 KiB frame
-/// cap after base64 inside AES-GCM inside JSON (21 KiB grows to roughly
-/// 39 KiB), and large enough that a 10 MiB resource (the dispatcher's
-/// ceiling) stays under the peer's 512 `totalChunks` limit.
-pub const RELAY_BINARY_RESOURCE_CHUNK_BYTES: usize = 21 * 1024 - BINARY_RESOURCE_HEADER_BYTES;
+/// Payload bytes per binary-resource chunk on the binary relay data lane.
+/// Matches the DataChannel's full 32 KiB frame ceiling (32,720 B payload ->
+/// 32,803 B total wire frame with 35 B binary AEAD overhead, zero Base64),
+/// cutting 10 MiB resource chunks from 490 down to 321.
+pub const RELAY_BINARY_RESOURCE_CHUNK_BYTES: usize = BINARY_RESOURCE_CHUNK_BYTES;
 
 /// Bounded queue from the dispatcher to the session loop. Sized for one
 /// full 1 MiB logical message (32 chunks) plus a media resource in flight.
@@ -203,11 +204,17 @@ impl DataCarrier {
         let Some(tx) = self.relay_tx.as_ref().filter(|_| self.relay_data_usable()) else {
             return Err(PeerSendError::ChannelClosed);
         };
+        let sensitive = super::binary_data::is_sensitive_json_payload(&bytes);
         let message_id = uuid::Uuid::new_v4().to_string();
         let frames = encode_message(&bytes, &message_id)
             .map_err(|error| PeerSendError::Webrtc(error.to_string()))?;
         for frame in frames {
-            tx.send(RelayFrame::Text(frame))
+            let outbound = if sensitive {
+                RelayFrame::SensitiveText(frame)
+            } else {
+                RelayFrame::Text(frame)
+            };
+            tx.send(outbound)
                 .await
                 .map_err(|_| PeerSendError::ChannelClosed)?;
         }

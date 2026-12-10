@@ -7,8 +7,10 @@
 //! `TLS_FINGERPRINT` idiom) so the RPC handler / middleware / WS paths can
 //! bump them without threading state.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
@@ -30,39 +32,90 @@ static WORKFLOW_APP_SSE_ACTIVE: AtomicI64 = AtomicI64::new(0);
 static WORKFLOW_APP_CHALLENGES_ISSUED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static WORKFLOW_APP_CHALLENGES_SOLVED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
-const RPC_DURATION_BUCKETS_SECONDS: [f64; 8] = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 10.0];
+/// Extended finite buckets up to 120s so slow RPC tails are not truncated at 10s (F16).
+pub const RPC_DURATION_BUCKETS_SECONDS: [f64; 12] = [
+    0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0,
+];
 
-/// One latency distribution. Its count is the request count for its outcome.
-struct LatencyHistogram {
-    buckets: [AtomicU64; RPC_DURATION_BUCKETS_SECONDS.len() + 1],
-    count: AtomicU64,
-    sum_micros: AtomicU64,
+#[derive(Clone, Copy, Debug)]
+struct LatencyHistogramSnapshot {
+    buckets: [u64; RPC_DURATION_BUCKETS_SECONDS.len() + 1],
+    count: u64,
+    sum_micros: u64,
+    overflow_count: u64,
 }
 
-impl Default for LatencyHistogram {
+impl Default for LatencyHistogramSnapshot {
     fn default() -> Self {
         Self {
-            buckets: std::array::from_fn(|_| AtomicU64::new(0)),
-            count: AtomicU64::new(0),
-            sum_micros: AtomicU64::new(0),
+            buckets: [0; RPC_DURATION_BUCKETS_SECONDS.len() + 1],
+            count: 0,
+            sum_micros: 0,
+            overflow_count: 0,
         }
     }
 }
 
-impl LatencyHistogram {
-    fn record(&self, elapsed: std::time::Duration) {
+impl LatencyHistogramSnapshot {
+    fn observe(&mut self, elapsed: Duration) {
         let elapsed_seconds = elapsed.as_secs_f64();
+        let micros = elapsed.as_micros().min(u64::MAX as u128) as u64;
         for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
             if elapsed_seconds <= *boundary {
-                self.buckets[index].fetch_add(1, Ordering::Relaxed);
+                self.buckets[index] += 1;
             }
         }
-        self.buckets[RPC_DURATION_BUCKETS_SECONDS.len()].fetch_add(1, Ordering::Relaxed);
-        self.count.fetch_add(1, Ordering::Relaxed);
-        self.sum_micros.fetch_add(
-            elapsed.as_micros().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
+        if elapsed_seconds > *RPC_DURATION_BUCKETS_SECONDS.last().unwrap() {
+            self.overflow_count += 1;
+        }
+        self.buckets[RPC_DURATION_BUCKETS_SECONDS.len()] += 1;
+        self.count += 1;
+        self.sum_micros = self.sum_micros.saturating_add(micros);
+    }
+
+    fn render(&self, metric_name: &str, labels: &str, out: &mut String) {
+        for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
+            out.push_str(&format!(
+                "{metric_name}_bucket{{{labels},le=\"{boundary}\"}} {}\n",
+                self.buckets[index]
+            ));
+        }
+        out.push_str(&format!(
+            "{metric_name}_bucket{{{labels},le=\"+Inf\"}} {}\n",
+            self.buckets[RPC_DURATION_BUCKETS_SECONDS.len()]
+        ));
+        out.push_str(&format!(
+            "{metric_name}_sum{{{labels}}} {:.6}\n",
+            self.sum_micros as f64 / 1_000_000.0
+        ));
+        out.push_str(&format!(
+            "{metric_name}_count{{{labels}}} {}\n",
+            self.count
+        ));
+    }
+}
+
+/// One latency distribution protected by a single lock so concurrent scrapes
+/// always observe monotonic cumulative buckets and `+Inf == _count` (F16).
+#[derive(Default)]
+struct LatencyHistogram {
+    inner: Mutex<LatencyHistogramSnapshot>,
+}
+
+impl LatencyHistogram {
+    fn record(&self, elapsed: Duration) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.observe(elapsed);
+    }
+
+    fn snapshot(&self) -> LatencyHistogramSnapshot {
+        *self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -79,6 +132,7 @@ struct RpcPlaneMetrics {
 
 static PUBLIC_RPC_METRICS: Lazy<RpcPlaneMetrics> = Lazy::new(RpcPlaneMetrics::default);
 static INTERNAL_RPC_METRICS: Lazy<RpcPlaneMetrics> = Lazy::new(RpcPlaneMetrics::default);
+static WEBRTC_RPC_METRICS: Lazy<RpcPlaneMetrics> = Lazy::new(RpcPlaneMetrics::default);
 static CONTRACT_INPUT_VIOLATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static CONTRACT_OUTPUT_VIOLATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static CONTRACT_MISMATCHES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +141,7 @@ static CONTRACT_MISMATCHES_TOTAL: AtomicU64 = AtomicU64::new(0);
 pub enum RpcPlane {
     Public,
     Internal,
+    WebRtc,
 }
 
 impl RpcPlane {
@@ -94,6 +149,7 @@ impl RpcPlane {
         match self {
             Self::Public => "public",
             Self::Internal => "internal",
+            Self::WebRtc => "webrtc",
         }
     }
 
@@ -101,12 +157,113 @@ impl RpcPlane {
         match self {
             Self::Public => &PUBLIC_RPC_METRICS,
             Self::Internal => &INTERNAL_RPC_METRICS,
+            Self::WebRtc => &WEBRTC_RPC_METRICS,
         }
     }
 }
 
-const RPC_OUTCOME_LABELS: [&str; 3] = ["completed", "accepted", "error"];
-const RPC_REJECTION_LABELS: [&str; 3] = ["capacity", "rate_limited", "unavailable"];
+const RPC_OUTCOME_LABELS: [&str; 4] = ["completed", "accepted", "error", "replayed_error"];
+const RPC_REJECTION_LABELS: [&str; 4] = [
+    "capacity",
+    "rate_limited",
+    "quota_exceeded",
+    "unavailable",
+];
+
+/// Closed allowlist of critical Host RPC methods tracked individually; every
+/// other method folds into `_OTHER` so series cardinality remains strictly bounded (F03).
+const TRACKED_RPC_METHODS: [&str; 17] = [
+    "host_state_submit",
+    "host_state_snapshot",
+    "host_state_tail",
+    "agent_send",
+    "claude_send_prompt",
+    "claude_session_messages",
+    "claude_sessions_list",
+    "session_timeline",
+    "session_list",
+    "message_get_by_session",
+    "file_read",
+    "file_write",
+    "terminal_exec",
+    "terminal_create",
+    "git_status",
+    "git_diff",
+    "browser_navigate",
+];
+
+pub fn normalize_rpc_method(name: &str) -> &'static str {
+    TRACKED_RPC_METHODS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == name)
+        .unwrap_or("_OTHER")
+}
+
+/// Cross-carrier execution metrics keyed by `(rpc_method, transport, outcome)` (F03).
+#[derive(Default)]
+struct RpcMethodMetrics {
+    series: Mutex<BTreeMap<(&'static str, &'static str, &'static str), LatencyHistogramSnapshot>>,
+}
+
+static RPC_METHOD_METRICS: Lazy<RpcMethodMetrics> = Lazy::new(RpcMethodMetrics::default);
+
+pub fn record_rpc_method_execution(
+    method_name: &str,
+    transport: &'static str,
+    outcome: &'static str,
+    elapsed: Duration,
+) {
+    // Exclude Host turn metric self-reporting from business RPC distributions (F07).
+    if method_name == "host_turn_observe" {
+        return;
+    }
+    let method = normalize_rpc_method(method_name);
+    let mut map = RPC_METHOD_METRICS
+        .series
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.entry((method, transport, outcome))
+        .or_default()
+        .observe(elapsed);
+}
+
+/// Outer HTTP RPC ingress metrics covering pre-handler admission, auth, body
+/// parsing and response construction (F03).
+#[derive(Default)]
+struct HttpIngressMetrics {
+    series: Mutex<BTreeMap<(&'static str, &'static str), LatencyHistogramSnapshot>>,
+}
+
+static HTTP_RPC_INGRESS_METRICS: Lazy<HttpIngressMetrics> = Lazy::new(HttpIngressMetrics::default);
+
+fn status_class(status: axum::http::StatusCode) -> &'static str {
+    match status.as_u16() {
+        202 => "202",
+        200..=299 => "2xx",
+        401 => "401",
+        403 => "403",
+        413 => "413",
+        429 => "429",
+        400..=499 => "4xx",
+        500..=599 => "5xx",
+        _ => "other",
+    }
+}
+
+pub fn record_http_rpc_ingress(
+    plane: RpcPlane,
+    status: axum::http::StatusCode,
+    elapsed: Duration,
+) {
+    let mut map = HTTP_RPC_INGRESS_METRICS
+        .series
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.entry((plane.label(), status_class(status)))
+        .or_default()
+        .observe(elapsed);
+}
 
 /// How a request ended. `Accepted` is the 202 a caller gets while the same
 /// idempotent request is still running elsewhere: an acknowledgement, not the
@@ -116,6 +273,9 @@ pub enum RpcOutcome {
     Completed,
     Accepted,
     Error { rejection: Option<RpcRejection> },
+    /// Replayed persisted failure receipt (F19): distinct from a fresh error
+    /// and never counted as a new rejection.
+    ReplayedError,
 }
 
 impl RpcOutcome {
@@ -124,6 +284,7 @@ impl RpcOutcome {
             Self::Completed => 0,
             Self::Accepted => 1,
             Self::Error { .. } => 2,
+            Self::ReplayedError => 3,
         }
     }
 }
@@ -135,8 +296,10 @@ impl RpcOutcome {
 pub enum RpcRejection {
     /// The brain bridge's in-flight, queue or byte budget was full.
     Capacity,
-    /// The device outran its own rate-limit bucket (429).
+    /// The device outran its own request-rate bucket (429).
     RateLimited,
+    /// A resource or concurrency quota (such as browser session limit) was reached (429, F20).
+    QuotaExceeded,
     /// Anything else answered 503: the contract catalog, the security store
     /// or the brain is unavailable, or the command is not served here.
     Unavailable,
@@ -147,14 +310,33 @@ impl RpcRejection {
         match self {
             Self::Capacity => 0,
             Self::RateLimited => 1,
-            Self::Unavailable => 2,
+            Self::QuotaExceeded => 2,
+            Self::Unavailable => 3,
         }
     }
 
-    /// The rejection an error answer stands for, if it is one.
-    pub fn classify(status: axum::http::StatusCode, detail: &str) -> Option<Self> {
+    /// Classify a rejection using both HTTP status and stable Problem code (F20).
+    pub fn classify_problem(
+        status: axum::http::StatusCode,
+        code: Option<&str>,
+        detail: &str,
+    ) -> Option<Self> {
         match status {
-            axum::http::StatusCode::TOO_MANY_REQUESTS => Some(Self::RateLimited),
+            axum::http::StatusCode::TOO_MANY_REQUESTS => {
+                if let Some(code) = code {
+                    if matches!(
+                        code,
+                        "browser_session_quota_exceeded"
+                            | "quota_exceeded"
+                            | "session_limit_exceeded"
+                            | "concurrency_limit_exceeded"
+                    ) || code.ends_with("_quota_exceeded")
+                    {
+                        return Some(Self::QuotaExceeded);
+                    }
+                }
+                Some(Self::RateLimited)
+            }
             axum::http::StatusCode::SERVICE_UNAVAILABLE
                 if detail.starts_with(super::rpc_error::BRAIN_BRIDGE_OVERLOADED) =>
             {
@@ -163,6 +345,11 @@ impl RpcRejection {
             axum::http::StatusCode::SERVICE_UNAVAILABLE => Some(Self::Unavailable),
             _ => None,
         }
+    }
+
+    /// Backward-compatible wrapper when no Problem code is available.
+    pub fn classify(status: axum::http::StatusCode, detail: &str) -> Option<Self> {
+        Self::classify_problem(status, None, detail)
     }
 }
 
@@ -194,6 +381,13 @@ impl RpcObservation {
     }
 }
 
+struct RpcPlaneSnapshot {
+    label: &'static str,
+    in_flight: i64,
+    durations: [LatencyHistogramSnapshot; RPC_OUTCOME_LABELS.len()],
+    rejections: [u64; RPC_REJECTION_LABELS.len()],
+}
+
 impl RpcPlaneMetrics {
     fn record(&self, outcome: RpcOutcome, elapsed: std::time::Duration) {
         if let RpcOutcome::Error {
@@ -205,42 +399,80 @@ impl RpcPlaneMetrics {
         self.durations[outcome.index()].record(elapsed);
     }
 
-    fn render(&self, label: &str, out: &mut String) {
-        for (outcome, histogram) in RPC_OUTCOME_LABELS.iter().zip(&self.durations) {
+    fn snapshot(&self, label: &'static str) -> RpcPlaneSnapshot {
+        RpcPlaneSnapshot {
+            label,
+            in_flight: self.in_flight.load(Ordering::Relaxed).max(0),
+            durations: std::array::from_fn(|i| self.durations[i].snapshot()),
+            rejections: std::array::from_fn(|i| self.rejections[i].load(Ordering::Relaxed)),
+        }
+    }
+
+    #[cfg(test)]
+    fn render(&self, label: &'static str, out: &mut String) {
+        render_rpc_plane_snapshots(&[self.snapshot(label)], out);
+    }
+}
+
+fn render_rpc_plane_snapshots(planes: &[RpcPlaneSnapshot], out: &mut String) {
+    out.push_str("# HELP cognia_rpc_requests_total Canonical RPC requests by plane and outcome.\n");
+    out.push_str("# TYPE cognia_rpc_requests_total counter\n");
+    for plane in planes {
+        for (outcome, snap) in RPC_OUTCOME_LABELS.iter().zip(&plane.durations) {
             out.push_str(&format!(
-                "cognia_rpc_requests_total{{plane=\"{label}\",outcome=\"{outcome}\"}} {}\n",
-                histogram.count.load(Ordering::Relaxed)
+                "cognia_rpc_requests_total{{plane=\"{}\",outcome=\"{outcome}\"}} {}\n",
+                plane.label, snap.count
             ));
         }
-        for (reason, counter) in RPC_REJECTION_LABELS.iter().zip(&self.rejections) {
+    }
+
+    out.push_str(
+        "# HELP cognia_rpc_rejections_total RPC requests refused before running, by reason: \
+         capacity (the brain bridge's in-flight or queue limit; the saturation signal), \
+         rate_limited (a device over its request-rate bucket), \
+         quota_exceeded (a resource or session quota such as browser session limit), \
+         unavailable (a dependency is down or the command is not served here).\n",
+    );
+    out.push_str("# TYPE cognia_rpc_rejections_total counter\n");
+    for plane in planes {
+        for (reason, count) in RPC_REJECTION_LABELS.iter().zip(&plane.rejections) {
             out.push_str(&format!(
-                "cognia_rpc_rejections_total{{plane=\"{label}\",reason=\"{reason}\"}} {}\n",
-                counter.load(Ordering::Relaxed)
+                "cognia_rpc_rejections_total{{plane=\"{}\",reason=\"{reason}\"}} {count}\n",
+                plane.label
             ));
         }
+    }
+
+    out.push_str("# HELP cognia_rpc_in_flight RPC requests currently executing.\n");
+    out.push_str("# TYPE cognia_rpc_in_flight gauge\n");
+    for plane in planes {
         out.push_str(&format!(
-            "cognia_rpc_in_flight{{plane=\"{label}\"}} {}\n",
-            self.in_flight.load(Ordering::Relaxed).max(0)
+            "cognia_rpc_in_flight{{plane=\"{}\"}} {}\n",
+            plane.label, plane.in_flight
         ));
-        for (outcome, histogram) in RPC_OUTCOME_LABELS.iter().zip(&self.durations) {
-            let series = format!("plane=\"{label}\",outcome=\"{outcome}\"");
-            for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
-                out.push_str(&format!(
-                    "cognia_rpc_duration_seconds_bucket{{{series},le=\"{boundary}\"}} {}\n",
-                    histogram.buckets[index].load(Ordering::Relaxed)
-                ));
-            }
+    }
+
+    out.push_str(
+        "# HELP cognia_rpc_duration_seconds Canonical RPC request latency by outcome: \
+         completed work, the 202 acknowledging a request already running, fresh errors, and replayed error receipts.\n",
+    );
+    out.push_str("# TYPE cognia_rpc_duration_seconds histogram\n");
+    for plane in planes {
+        for (outcome, snap) in RPC_OUTCOME_LABELS.iter().zip(&plane.durations) {
+            let series = format!("plane=\"{}\",outcome=\"{outcome}\"", plane.label);
+            snap.render("cognia_rpc_duration_seconds", &series, out);
+        }
+    }
+
+    out.push_str(
+        "# HELP cognia_rpc_duration_overflow_total RPC observations exceeding the highest finite duration bucket (120s).\n",
+    );
+    out.push_str("# TYPE cognia_rpc_duration_overflow_total counter\n");
+    for plane in planes {
+        for (outcome, snap) in RPC_OUTCOME_LABELS.iter().zip(&plane.durations) {
             out.push_str(&format!(
-                "cognia_rpc_duration_seconds_bucket{{{series},le=\"+Inf\"}} {}\n",
-                histogram.buckets[RPC_DURATION_BUCKETS_SECONDS.len()].load(Ordering::Relaxed)
-            ));
-            out.push_str(&format!(
-                "cognia_rpc_duration_seconds_sum{{{series}}} {:.6}\n",
-                histogram.sum_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0
-            ));
-            out.push_str(&format!(
-                "cognia_rpc_duration_seconds_count{{{series}}} {}\n",
-                histogram.count.load(Ordering::Relaxed)
+                "cognia_rpc_duration_overflow_total{{plane=\"{}\",outcome=\"{outcome}\"}} {}\n",
+                plane.label, snap.overflow_count
             ));
         }
     }
@@ -556,24 +788,65 @@ pub fn render_prometheus() -> String {
         WORKFLOW_APP_CHALLENGES_SOLVED_TOTAL.load(Ordering::Relaxed),
     );
 
-    out.push_str("# HELP cognia_rpc_requests_total Canonical RPC requests by plane and outcome.\n");
-    out.push_str("# TYPE cognia_rpc_requests_total counter\n");
-    out.push_str(
-        "# HELP cognia_rpc_rejections_total RPC requests refused before running, by reason: \
-         capacity (the brain bridge's in-flight or queue limit; the saturation signal), \
-         rate_limited (a device over its quota), unavailable (a dependency is down or the \
-         command is not served here).\n",
-    );
-    out.push_str("# TYPE cognia_rpc_rejections_total counter\n");
-    out.push_str("# HELP cognia_rpc_in_flight RPC requests currently executing.\n");
-    out.push_str("# TYPE cognia_rpc_in_flight gauge\n");
-    out.push_str(
-        "# HELP cognia_rpc_duration_seconds Canonical RPC request latency by outcome: \
-         completed work, the 202 acknowledging a request already running, and errors.\n",
-    );
-    out.push_str("# TYPE cognia_rpc_duration_seconds histogram\n");
-    for plane in [RpcPlane::Public, RpcPlane::Internal] {
-        plane.metrics().render(plane.label(), &mut out);
+    let plane_snapshots = [
+        RpcPlane::Public.metrics().snapshot(RpcPlane::Public.label()),
+        RpcPlane::Internal.metrics().snapshot(RpcPlane::Internal.label()),
+        RpcPlane::WebRtc.metrics().snapshot(RpcPlane::WebRtc.label()),
+    ];
+    render_rpc_plane_snapshots(&plane_snapshots, &mut out);
+    // Cross-carrier allowlisted per-method execution metrics (F03).
+    {
+        let methods = RPC_METHOD_METRICS
+            .series
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        out.push_str(
+            "# HELP cognia_rpc_method_duration_seconds Cross-carrier RPC execution latency by allowlisted method (_OTHER for remaining), transport, and outcome.\n",
+        );
+        out.push_str("# TYPE cognia_rpc_method_duration_seconds histogram\n");
+        for ((method, transport, outcome), snap) in &methods {
+            let labels = format!(
+                "rpc_method=\"{method}\",transport=\"{transport}\",outcome=\"{outcome}\""
+            );
+            snap.render("cognia_rpc_method_duration_seconds", &labels, &mut out);
+        }
+        out.push_str(
+            "# HELP cognia_rpc_method_duration_overflow_total Per-method RPC observations exceeding the highest finite duration bucket (120s).\n",
+        );
+        out.push_str("# TYPE cognia_rpc_method_duration_overflow_total counter\n");
+        for ((method, transport, outcome), snap) in &methods {
+            out.push_str(&format!(
+                "cognia_rpc_method_duration_overflow_total{{rpc_method=\"{method}\",transport=\"{transport}\",outcome=\"{outcome}\"}} {}\n",
+                snap.overflow_count
+            ));
+        }
+    }
+    // Outer HTTP RPC ingress metrics covering pre-handler admission, auth, and response construction (F03).
+    {
+        let ingress = HTTP_RPC_INGRESS_METRICS
+            .series
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        out.push_str(
+            "# HELP cognia_http_rpc_ingress_duration_seconds End-to-end HTTP RPC duration from ingress before auth/admission through response construction.\n",
+        );
+        out.push_str("# TYPE cognia_http_rpc_ingress_duration_seconds histogram\n");
+        for ((plane, status), snap) in &ingress {
+            let labels = format!("plane=\"{plane}\",status_class=\"{status}\"");
+            snap.render("cognia_http_rpc_ingress_duration_seconds", &labels, &mut out);
+        }
+        out.push_str(
+            "# HELP cognia_http_rpc_ingress_duration_overflow_total HTTP RPC ingress observations exceeding the highest finite duration bucket (120s).\n",
+        );
+        out.push_str("# TYPE cognia_http_rpc_ingress_duration_overflow_total counter\n");
+        for ((plane, status), snap) in &ingress {
+            out.push_str(&format!(
+                "cognia_http_rpc_ingress_duration_overflow_total{{plane=\"{plane}\",status_class=\"{status}\"}} {}\n",
+                snap.overflow_count
+            ));
+        }
     }
     out.push_str("# HELP cognia_rpc_operations_total Durable operation lifecycle outcomes.\n");
     out.push_str("# TYPE cognia_rpc_operations_total counter\n");
@@ -763,6 +1036,7 @@ pub fn render_prometheus() -> String {
         }
     }
     turns::render(&mut out);
+    cognia_gateway::metrics::render_prometheus(&mut out);
     push_sandbox_metrics(&mut out);
     out
 }
@@ -1078,6 +1352,140 @@ mod tests {
             "cognia_lark_message_import_denied_total",
         ] {
             assert!(text.contains(name), "missing series {name}");
+        }
+    }
+
+    #[test]
+    fn f20_quota_exceeded_429_is_distinct_from_rate_limited() {
+        use axum::http::StatusCode;
+        assert_eq!(
+            RpcRejection::classify_problem(
+                StatusCode::TOO_MANY_REQUESTS,
+                Some("browser_session_quota_exceeded"),
+                "workspace browser session limit reached"
+            ),
+            Some(RpcRejection::QuotaExceeded)
+        );
+        assert_eq!(
+            RpcRejection::classify_problem(
+                StatusCode::TOO_MANY_REQUESTS,
+                Some("rate_limited"),
+                "retry_after_seconds=2"
+            ),
+            Some(RpcRejection::RateLimited)
+        );
+    }
+
+    #[test]
+    fn f16_rpc_histogram_preserves_slow_tail_and_snapshot_consistency() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hist = Arc::new(LatencyHistogram::default());
+        hist.record(Duration::from_secs(20));
+        hist.record(Duration::from_secs(60));
+        hist.record(Duration::from_secs(180));
+        let snap = hist.snapshot();
+        // 20s falls in <=30s, 60s falls in <=60s, 180s overflows 120s.
+        let idx_10 = RPC_DURATION_BUCKETS_SECONDS
+            .iter()
+            .position(|b| *b == 10.0)
+            .unwrap();
+        let idx_30 = RPC_DURATION_BUCKETS_SECONDS
+            .iter()
+            .position(|b| *b == 30.0)
+            .unwrap();
+        let idx_60 = RPC_DURATION_BUCKETS_SECONDS
+            .iter()
+            .position(|b| *b == 60.0)
+            .unwrap();
+        assert_eq!(snap.buckets[idx_10], 0);
+        assert_eq!(snap.buckets[idx_30], 1);
+        assert_eq!(snap.buckets[idx_60], 2);
+        assert_eq!(snap.buckets[RPC_DURATION_BUCKETS_SECONDS.len()], 3);
+        assert_eq!(snap.count, 3);
+        assert_eq!(snap.overflow_count, 1);
+
+        // Concurrent recording and snapshotting must never tear bucket monotonicity or +Inf == count.
+        let writer_hist = Arc::clone(&hist);
+        let writer = std::thread::spawn(move || {
+            for i in 0..500u64 {
+                writer_hist.record(Duration::from_millis((i % 200) * 100));
+            }
+        });
+        for _ in 0..200 {
+            let s = hist.snapshot();
+            for pair in s.buckets.windows(2) {
+                assert!(pair[0] <= pair[1], "non-monotonic buckets: {:?}", s.buckets);
+            }
+            assert_eq!(s.buckets[RPC_DURATION_BUCKETS_SECONDS.len()], s.count);
+        }
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn f03_and_f07_and_f19_method_ingress_webrtc_and_failed_operation_metrics() {
+        use axum::http::StatusCode;
+        use std::time::Duration;
+
+        record_rpc_method_execution("host_state_submit", "webrtc", "completed", Duration::from_millis(45));
+        record_rpc_method_execution("unlisted_custom_cmd", "http", "error", Duration::from_millis(12));
+        record_rpc_method_execution("host_turn_observe", "internal", "completed", Duration::from_millis(5));
+        record_http_rpc_ingress(RpcPlane::Public, StatusCode::UNAUTHORIZED, Duration::from_millis(3));
+        RpcObservation::start(RpcPlane::WebRtc).finish(RpcOutcome::Completed);
+        record_operation(OperationOutcome::Failed);
+
+        let text = render_prometheus();
+        assert!(text.contains("cognia_rpc_method_duration_seconds_count{rpc_method=\"host_state_submit\",transport=\"webrtc\",outcome=\"completed\"}"));
+        assert!(text.contains("cognia_rpc_method_duration_seconds_count{rpc_method=\"_OTHER\",transport=\"http\",outcome=\"error\"}"));
+        assert!(!text.contains("rpc_method=\"host_turn_observe\""));
+        assert!(text.contains("cognia_http_rpc_ingress_duration_seconds_count{plane=\"public\",status_class=\"401\"}"));
+        assert!(text.contains("cognia_rpc_requests_total{plane=\"webrtc\",outcome=\"completed\"}"));
+        assert!(text.contains("cognia_rpc_operations_total{outcome=\"failed\"}"));
+        assert!(text.contains("cognia_rpc_method_duration_overflow_total{rpc_method=\"host_state_submit\",transport=\"webrtc\",outcome=\"completed\"}"));
+        assert!(text.contains("cognia_http_rpc_ingress_duration_overflow_total{plane=\"public\",status_class=\"401\"}"));
+        assert!(text.contains("quota_exceeded"));
+    }
+
+    #[test]
+    fn prometheus_exposition_groups_each_metric_family_contiguously_and_separates_replayed_errors() {
+        let metrics = RpcPlaneMetrics::default();
+        metrics.record(RpcOutcome::ReplayedError, Duration::from_millis(4));
+        let mut plane_text = String::new();
+        metrics.render("public", &mut plane_text);
+        assert!(plane_text.contains("cognia_rpc_requests_total{plane=\"public\",outcome=\"replayed_error\"} 1"));
+        assert!(plane_text.contains("cognia_rpc_requests_total{plane=\"public\",outcome=\"error\"} 0"));
+        for reason in RPC_REJECTION_LABELS {
+            assert!(
+                plane_text.contains(&format!(
+                    "cognia_rpc_rejections_total{{plane=\"public\",reason=\"{reason}\"}} 0"
+                )),
+                "replayed_error must not bump rejections: {plane_text}"
+            );
+        }
+
+        // Verify Prometheus 0.0.4: once a metric family ends, it must never be re-entered later.
+        let full = render_prometheus();
+        let mut seen_families = std::collections::HashSet::new();
+        let mut active_family: Option<String> = None;
+        for line in full.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let raw_name = line.split(['{', ' ']).next().unwrap_or("");
+            let family = raw_name
+                .strip_suffix("_bucket")
+                .or_else(|| raw_name.strip_suffix("_sum"))
+                .or_else(|| raw_name.strip_suffix("_count"))
+                .unwrap_or(raw_name)
+                .to_string();
+            if active_family.as_deref() != Some(family.as_str()) {
+                assert!(
+                    seen_families.insert(family.clone()),
+                    "metric family `{family}` was interleaved/re-entered in Prometheus exposition"
+                );
+                active_family = Some(family);
+            }
         }
     }
 }

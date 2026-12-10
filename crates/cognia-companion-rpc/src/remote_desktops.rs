@@ -32,8 +32,8 @@ pub use cognia_remote_desktop::commands::COMMANDS;
 /// `Principal::admitted` separately requires that device to be active, not a
 /// worker, and granted the view capability. This is a blocking store query;
 /// callers run it off the async runtime.
-pub fn sandbox_frame_admission() -> cognia_automation::cua_sandbox::frame_source::SandboxFrameAdmission
-{
+pub fn sandbox_frame_admission(
+) -> cognia_automation::cua_sandbox::frame_source::SandboxFrameAdmission {
     std::sync::Arc::new(|principal, _connection_id| {
         if principal.is_local() {
             return true;
@@ -71,7 +71,11 @@ pub type LeaseCheck<'a> = &'a (dyn Fn(&str, &str, Option<&str>) -> bool + Send +
 pub type Admission<'a> = &'a (dyn Fn(&str, SessionMode) -> bool + Send + Sync);
 
 /// Run one remote desktop command for a paired device.
-pub async fn dispatch(name: &str, args: Value, caller: Caller<'_>) -> Result<Value, RemoteDesktopError> {
+pub async fn dispatch(
+    name: &str,
+    args: Value,
+    caller: Caller<'_>,
+) -> Result<Value, RemoteDesktopError> {
     let state = installed()?;
     let principal = device_principal(caller.tenant_id.map(str::to_owned), caller.device_id);
     dispatch_with(
@@ -119,7 +123,9 @@ async fn dispatch_with(
         return Err(RemoteDesktopError::new("remote_desktop_forbidden"));
     }
     if admin && !lease_valid(caller.device_id, name, lease.as_deref()) {
-        return Err(RemoteDesktopError::new("remote_desktop_admin_lease_required"));
+        return Err(RemoteDesktopError::new(
+            "remote_desktop_admin_lease_required",
+        ));
     }
     commands::dispatch(state, &principal, name, args).await
 }
@@ -138,7 +144,8 @@ mod tests {
         let store = SecurityStore::in_memory().unwrap();
         install_security_store(Some(store.clone()));
         let binding =
-            cognia_companion::host_identity::bind_local_account("acct-sandbox", "digest-sandbox").unwrap();
+            cognia_companion::host_identity::bind_local_account("acct-sandbox", "digest-sandbox")
+                .unwrap();
         let now = 1_700_000_000;
         let register = |tenant: &str, device: &str, role: &str| {
             let challenge = store.issue_challenge(tenant, now, 600).unwrap();
@@ -195,9 +202,17 @@ mod tests {
         lease_ok: bool,
         admitted: Admission<'_>,
     ) -> Result<Value, &'static str> {
-        dispatch_with(state, name, args, caller, &|_, _, _| lease_ok, admitted, principal())
-            .await
-            .map_err(|error| error.code)
+        dispatch_with(
+            state,
+            name,
+            args,
+            caller,
+            &|_, _, _| lease_ok,
+            admitted,
+            principal(),
+        )
+        .await
+        .map_err(|error| error.code)
     }
 
     #[tokio::test]
@@ -209,12 +224,28 @@ mod tests {
             ..device()
         };
         assert_eq!(
-            run(&state, "remote_desktop_target_list", json!({}), service, true, &|_, _| true).await,
+            run(
+                &state,
+                "remote_desktop_target_list",
+                json!({}),
+                service,
+                true,
+                &|_, _| true
+            )
+            .await,
             Err("remote_desktop_forbidden")
         );
         // A worker device fails admission whatever it asks for.
         assert_eq!(
-            run(&state, "remote_desktop_target_list", json!({}), device(), true, &|_, _| false).await,
+            run(
+                &state,
+                "remote_desktop_target_list",
+                json!({}),
+                device(),
+                true,
+                &|_, _| false
+            )
+            .await,
             Err("remote_desktop_forbidden")
         );
     }
@@ -225,7 +256,15 @@ mod tests {
         let state = RemoteDesktopState::open(dir.path());
         let observer: Admission = &|_, mode| mode == SessionMode::View;
         assert_eq!(
-            run(&state, "remote_desktop_target_list", json!({}), device(), false, observer).await,
+            run(
+                &state,
+                "remote_desktop_target_list",
+                json!({}),
+                device(),
+                false,
+                observer
+            )
+            .await,
             Ok(json!({"items": []}))
         );
         // A control open asks for the admin grant before anything else.
@@ -268,8 +307,15 @@ mod tests {
             Err("remote_desktop_binding_not_found")
         );
         assert_eq!(
-            run(&state, "remote_desktop_target_delete", json!({"targetId": "t"}), device(), false, &|_, _| true)
-                .await,
+            run(
+                &state,
+                "remote_desktop_target_delete",
+                json!({"targetId": "t"}),
+                device(),
+                false,
+                &|_, _| true
+            )
+            .await,
             Err("remote_desktop_admin_lease_required")
         );
     }
@@ -281,11 +327,27 @@ mod tests {
         let args = json!({"targetId": "t", "bindingId": "b"});
         let observer: Admission = &|_, mode| mode == SessionMode::View;
         assert_eq!(
-            run(&state, "remote_desktop_binding_launch", args.clone(), device(), true, observer).await,
+            run(
+                &state,
+                "remote_desktop_binding_launch",
+                args.clone(),
+                device(),
+                true,
+                observer
+            )
+            .await,
             Err("remote_desktop_forbidden")
         );
         assert_eq!(
-            run(&state, "remote_desktop_binding_launch", args.clone(), device(), false, &|_, _| true).await,
+            run(
+                &state,
+                "remote_desktop_binding_launch",
+                args.clone(),
+                device(),
+                false,
+                &|_, _| true
+            )
+            .await,
             Err("remote_desktop_admin_lease_required")
         );
         assert_eq!(
@@ -313,7 +375,11 @@ mod tests {
             json!({"targetId": "missing", "adminLease": "lease-1"}),
             device(),
             &|device, operation, token| {
-                *seen.lock().unwrap() = Some((device.to_owned(), operation.to_owned(), token.map(str::to_owned)));
+                *seen.lock().unwrap() = Some((
+                    device.to_owned(),
+                    operation.to_owned(),
+                    token.map(str::to_owned),
+                ));
                 true
             },
             &|_, _| true,
@@ -331,7 +397,15 @@ mod tests {
             ))
         );
         assert_eq!(
-            run(&state, "remote_desktop_secret_read", json!({}), device(), true, &|_, _| true).await,
+            run(
+                &state,
+                "remote_desktop_secret_read",
+                json!({}),
+                device(),
+                true,
+                &|_, _| true
+            )
+            .await,
             Err("remote_desktop_unknown_command")
         );
     }

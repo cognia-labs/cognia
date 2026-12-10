@@ -80,6 +80,20 @@ pub const PHASES: [&str; 5] = [
 /// ≤ 500 ms, and the 100 ms render budget the client SLI shares the table
 /// with. Every one is a bucket bound, so an SLI is an exact bucket ratio.
 pub const SLO_THRESHOLDS_SECONDS: [f64; 2] = [0.1, 0.5];
+/// ADR-0259 §7 dispatch latency budget (500 ms).
+pub const DISPATCH_SLO_THRESHOLD_MS: f64 = 500.0;
+/// Closed status set for `cognia_turn_dispatch_sli_total{rail,status}` so
+/// eligible turns, undispatched failures, cancellations and non-accepted turns
+/// reconcile with `cognia_turns_total` (F08).
+pub const DISPATCH_SLI_STATUSES: [&str; 6] = [
+    "within_slo",
+    "over_slo",
+    "failed_before_dispatch",
+    "cancelled_before_dispatch",
+    "excluded_no_accept",
+    "unknown_dispatch",
+];
+pub const REJECTED_REPORT_KINDS: [&str; 4] = ["report", "in_flight", "dispatch", "envelope"];
 
 /// A short list: the SLO thresholds, then enough above them to read a
 /// provider's first text (seconds to minutes) and a long agent turn.
@@ -279,6 +293,10 @@ impl InFlightReporters {
 pub struct TurnReport {
     /// A UUID naming the durable change that ended the turn.
     pub report_id: String,
+    /// Optional UUID of the early dispatch report already emitted when this turn
+    /// started, so `accepted_to_dispatched` is never double-counted at settle (F08).
+    #[serde(default)]
+    pub dispatch_report_id: Option<String>,
     pub rail: String,
     pub outcome: String,
     /// Present exactly when `outcome` is `failed`.
@@ -288,6 +306,29 @@ pub struct TurnReport {
     /// (a turn orphaned by a restart has no accept time) is absent.
     #[serde(default)]
     pub phases: TurnPhases,
+}
+
+/// Early dispatch observation emitted immediately when a turn starts running,
+/// so the 500 ms dispatch SLI is never delayed by long-running turns (F08).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnDispatchReport {
+    pub report_id: String,
+    pub rail: String,
+    #[serde(default)]
+    pub accepted_to_admitted_ms: Option<f64>,
+    #[serde(default)]
+    pub admitted_to_dispatched_ms: Option<f64>,
+    pub accepted_to_dispatched_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CheckedDispatchReport {
+    id: String,
+    rail: usize,
+    accepted_to_admitted_ms: Option<f64>,
+    admitted_to_dispatched_ms: Option<f64>,
+    accepted_to_dispatched_ms: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -322,6 +363,7 @@ impl TurnPhases {
 #[derive(Debug, Clone, PartialEq)]
 struct CheckedReport {
     id: String,
+    dispatch_id: Option<String>,
     rail: usize,
     outcome: usize,
     failure_class: usize,
@@ -406,13 +448,55 @@ fn check(report: &TurnReport) -> Result<CheckedReport, String> {
             }
         }
     }
+    let dispatch_id = report
+        .dispatch_report_id
+        .as_deref()
+        .map(|raw| {
+            uuid::Uuid::parse_str(raw)
+                .map_err(|_| "turn_report_invalid: dispatchReportId must be a UUID".to_string())
+                .map(|value| value.hyphenated().to_string())
+        })
+        .transpose()?;
     check_phase_relations(&phases)?;
     Ok(CheckedReport {
         id,
+        dispatch_id,
         rail,
         outcome,
         failure_class,
         phases,
+    })
+}
+
+fn check_dispatch(report: &TurnDispatchReport) -> Result<CheckedDispatchReport, String> {
+    let id = uuid::Uuid::parse_str(&report.report_id)
+        .map_err(|_| "turn_dispatch_invalid: reportId must be a UUID".to_string())?
+        .hyphenated()
+        .to_string();
+    let rail = index_of(&RAILS, &report.rail, "rail")?;
+    let phases = [
+        report.accepted_to_admitted_ms,
+        report.admitted_to_dispatched_ms,
+        Some(report.accepted_to_dispatched_ms),
+        None,
+        None,
+    ];
+    for (name, value) in PHASES.iter().zip(phases) {
+        if let Some(ms) = value {
+            if !ms.is_finite() || ms < 0.0 || ms > MAX_PHASE_MS {
+                return Err(format!(
+                    "turn_dispatch_invalid: {name} {ms} ms is out of range"
+                ));
+            }
+        }
+    }
+    check_phase_relations(&phases)?;
+    Ok(CheckedDispatchReport {
+        id,
+        rail,
+        accepted_to_admitted_ms: report.accepted_to_admitted_ms,
+        admitted_to_dispatched_ms: report.admitted_to_dispatched_ms,
+        accepted_to_dispatched_ms: report.accepted_to_dispatched_ms,
     })
 }
 
@@ -421,6 +505,7 @@ struct PhaseHistogram {
     buckets: [u64; PHASE_BUCKETS_SECONDS.len() + 1],
     count: u64,
     sum_micros: u64,
+    overflow_count: u64,
 }
 
 impl PhaseHistogram {
@@ -429,6 +514,7 @@ impl PhaseHistogram {
             buckets: [0; PHASE_BUCKETS_SECONDS.len() + 1],
             count: 0,
             sum_micros: 0,
+            overflow_count: 0,
         }
     }
 
@@ -438,6 +524,9 @@ impl PhaseHistogram {
             if seconds <= *bound {
                 self.buckets[index] += 1;
             }
+        }
+        if seconds > *PHASE_BUCKETS_SECONDS.last().unwrap() {
+            self.overflow_count += 1;
         }
         self.buckets[PHASE_BUCKETS_SECONDS.len()] += 1;
         self.count += 1;
@@ -480,8 +569,13 @@ impl SeenReports {
 struct TurnMetrics {
     /// `[rail][outcome][failure_class]`.
     turns: [[[u64; FAILURE_CLASSES.len()]; OUTCOMES.len()]; RAILS.len()],
+    /// `[rail][dispatch_sli_status]` (F08).
+    dispatch_sli: [[u64; DISPATCH_SLI_STATUSES.len()]; RAILS.len()],
+    /// Rejected `host_turn_observe` payloads by kind (F07).
+    rejected: [u64; REJECTED_REPORT_KINDS.len()],
     phases: [PhaseHistogram; PHASES.len()],
     seen: SeenReports,
+    seen_dispatches: SeenReports,
     in_flight: InFlightReporters,
 }
 
@@ -493,10 +587,34 @@ impl TurnMetrics {
     fn with_memory(limit: usize) -> Self {
         Self {
             turns: [[[0; FAILURE_CLASSES.len()]; OUTCOMES.len()]; RAILS.len()],
+            dispatch_sli: [[0; DISPATCH_SLI_STATUSES.len()]; RAILS.len()],
+            rejected: [0; REJECTED_REPORT_KINDS.len()],
             phases: std::array::from_fn(|_| PhaseHistogram::new()),
             seen: SeenReports::new(limit),
+            seen_dispatches: SeenReports::new(limit),
             in_flight: InFlightReporters::new(MAX_IN_FLIGHT_REPORTERS),
         }
+    }
+
+    /// Immediately settles dispatch-phase latency & SLI upon `turn.started` (F08).
+    fn record_dispatch(&mut self, report: CheckedDispatchReport) -> bool {
+        if !self.seen_dispatches.insert(&report.id) {
+            return false;
+        }
+        if let Some(ms) = report.accepted_to_admitted_ms {
+            self.phases[0].record_ms(ms);
+        }
+        if let Some(ms) = report.admitted_to_dispatched_ms {
+            self.phases[1].record_ms(ms);
+        }
+        self.phases[2].record_ms(report.accepted_to_dispatched_ms);
+        let status_index = if report.accepted_to_dispatched_ms <= DISPATCH_SLO_THRESHOLD_MS {
+            0 // within_slo
+        } else {
+            1 // over_slo
+        };
+        self.dispatch_sli[report.rail][status_index] += 1;
+        true
     }
 
     /// Counts the report; false (and nothing counted) for a repeated id.
@@ -505,12 +623,51 @@ impl TurnMetrics {
             return false;
         }
         self.turns[report.rail][report.outcome][report.failure_class] += 1;
-        for (histogram, value) in self.phases.iter_mut().zip(report.phases) {
+        let dispatch_already_recorded = report
+            .dispatch_id
+            .as_deref()
+            .is_some_and(|id| !self.seen_dispatches.insert(id));
+        for (index, (histogram, value)) in self.phases.iter_mut().zip(report.phases).enumerate() {
+            if dispatch_already_recorded && index <= 2 {
+                continue;
+            }
             if let Some(ms) = value {
                 histogram.record_ms(ms);
             }
         }
+        if !dispatch_already_recorded {
+            match report.phases[2] {
+                Some(ms) => {
+                    let status_index = if ms <= DISPATCH_SLO_THRESHOLD_MS { 0 } else { 1 };
+                    self.dispatch_sli[report.rail][status_index] += 1;
+                }
+                None => {
+                    // Distinguish accepted sends that failed/cancelled before dispatch
+                    // from turns this brain never accepted, and never misclassify a
+                    // completed turn missing `accepted_to_dispatched` as a failure (F08).
+                    let status_index = if report.phases[4].is_some() {
+                        match OUTCOMES[report.outcome] {
+                            "cancelled" => 3, // cancelled_before_dispatch
+                            "failed" => 2,    // failed_before_dispatch
+                            "completed" => match report.phases[3] {
+                                Some(first_text_ms) if first_text_ms <= DISPATCH_SLO_THRESHOLD_MS => 0,
+                                Some(_) => 1,
+                                None => 5, // unknown_dispatch
+                            },
+                            _ => 5,
+                        }
+                    } else {
+                        4 // excluded_no_accept
+                    };
+                    self.dispatch_sli[report.rail][status_index] += 1;
+                }
+            }
+        }
         true
+    }
+
+    fn note_rejected(&mut self, kind_index: usize) {
+        self.rejected[kind_index] += 1;
     }
 
     fn render(&self, out: &mut String) {
@@ -563,6 +720,16 @@ impl TurnMetrics {
                 histogram.count
             ));
         }
+        out.push_str(
+            "# HELP cognia_turn_phase_overflow_total Chat turn phase observations exceeding the highest finite bucket (300s) (F16).\n",
+        );
+        out.push_str("# TYPE cognia_turn_phase_overflow_total counter\n");
+        for (phase, histogram) in PHASES.iter().zip(&self.phases) {
+            out.push_str(&format!(
+                "cognia_turn_phase_overflow_total{{phase=\"{phase}\"}} {}\n",
+                histogram.overflow_count
+            ));
+        }
         let totals = self.in_flight.totals(now);
         out.push_str(
             "# HELP cognia_turns_in_flight Sends the Host's brains hold in each phase now: accepted \
@@ -583,6 +750,28 @@ impl TurnMetrics {
             out.push_str(&format!(
                 "cognia_turns_in_flight_oldest_seconds{{phase=\"{phase}\"}} {:.3}\n",
                 oldest_ms / 1000.0
+            ));
+        }
+        out.push_str(
+            "# HELP cognia_turn_dispatch_sli_total Dispatch SLI outcomes settled at dispatch or pre-dispatch terminal, enabling exact denominator reconciliation (F08).\n",
+        );
+        out.push_str("# TYPE cognia_turn_dispatch_sli_total counter\n");
+        for (rail_index, rail) in RAILS.iter().enumerate() {
+            for (status_index, status) in DISPATCH_SLI_STATUSES.iter().enumerate() {
+                out.push_str(&format!(
+                    "cognia_turn_dispatch_sli_total{{rail=\"{rail}\",status=\"{status}\"}} {}\n",
+                    self.dispatch_sli[rail_index][status_index]
+                ));
+            }
+        }
+        out.push_str(
+            "# HELP cognia_turn_reports_rejected_total Malformed host_turn_observe payloads refused by kind (F07).\n",
+        );
+        out.push_str("# TYPE cognia_turn_reports_rejected_total counter\n");
+        for (kind_index, kind) in REJECTED_REPORT_KINDS.iter().enumerate() {
+            out.push_str(&format!(
+                "cognia_turn_reports_rejected_total{{kind=\"{kind}\"}} {}\n",
+                self.rejected[kind_index]
             ));
         }
     }
@@ -619,51 +808,135 @@ pub fn record_in_flight(snapshot: &InFlightSnapshot) -> Result<(), String> {
     Ok(())
 }
 
-/// Exactly one of a settled turn's report and an in-flight snapshot.
+pub fn record_dispatch(report: &TurnDispatchReport) -> Result<(), String> {
+    let checked = check_dispatch(report)?;
+    metrics().record_dispatch(checked);
+    Ok(())
+}
+
+/// Record a `host_turn_observe` rejection that occurred before the RPC handler
+/// (e.g. HTTP JSON parse 400 or schema contract 422) so malformed telemetry never
+/// disappears silently (F07).
+pub fn record_rejected(kind: &str) {
+    let index = match kind {
+        "report" => 0,
+        "in_flight" => 1,
+        "dispatch" => 2,
+        _ => 3,
+    };
+    metrics().note_rejected(index);
+}
+
+/// Classify the rejected payload kind from a raw `host_turn_observe` JSON body.
+pub fn rejected_kind_for_args(args: &Value) -> &'static str {
+    let Some(obj) = args.as_object() else {
+        return "envelope";
+    };
+    let has_report = obj.get("report").is_some_and(|v| !v.is_null());
+    let has_in_flight = obj.get("inFlight").is_some_and(|v| !v.is_null());
+    let has_dispatch = obj.get("dispatch").is_some_and(|v| !v.is_null());
+    match (has_report, has_in_flight, has_dispatch) {
+        (true, false, false) => "report",
+        (false, true, false) => "in_flight",
+        (false, false, true) => "dispatch",
+        _ => "envelope",
+    }
+}
+
+/// Exactly one of a settled turn's report, an in-flight snapshot, or an early dispatch report.
 fn observe(
     report: Option<TurnReport>,
     in_flight: Option<InFlightSnapshot>,
+    dispatch: Option<TurnDispatchReport>,
 ) -> Result<Value, String> {
-    match (report, in_flight) {
-        (Some(report), None) => record_turn(&report)?,
-        (None, Some(snapshot)) => record_in_flight(&snapshot)?,
-        (None, None) => return Err("turn_report_invalid: report is required".into()),
-        (Some(_), Some(_)) => {
+    match (report, in_flight, dispatch) {
+        (Some(report), None, None) => {
+            if let Err(err) = record_turn(&report) {
+                metrics().note_rejected(0);
+                return Err(err);
+            }
+        }
+        (None, Some(snapshot), None) => {
+            if let Err(err) = record_in_flight(&snapshot) {
+                metrics().note_rejected(1);
+                return Err(err);
+            }
+        }
+        (None, None, Some(dispatch)) => {
+            if let Err(err) = record_dispatch(&dispatch) {
+                metrics().note_rejected(2);
+                return Err(err);
+            }
+        }
+        (None, None, None) => {
+            metrics().note_rejected(3);
+            return Err("turn_report_invalid: report is required".into());
+        }
+        _ => {
+            metrics().note_rejected(3);
             return Err(
-                "turn_report_invalid: send a report or an inFlight snapshot, not both".into(),
-            )
+                "turn_report_invalid: send a report, inFlight snapshot, or dispatch, not both"
+                    .into(),
+            );
         }
     }
     Ok(json!({ "ok": true }))
 }
 
-/// `host_turn_observe` on the service plane: `{ "report": TurnReport }` or
-/// `{ "inFlight": InFlightSnapshot }`.
-pub fn rpc_turn_observe(args: &Value) -> Result<Value, String> {
-    let report = args
-        .get("report")
-        .map(|value| {
-            serde_json::from_value::<TurnReport>(value.clone())
-                .map_err(|error| format!("turn_report_invalid: {error}"))
-        })
-        .transpose()?;
-    let in_flight = args
-        .get("inFlight")
-        .map(|value| {
-            serde_json::from_value::<InFlightSnapshot>(value.clone())
-                .map_err(|error| format!("turn_in_flight_invalid: {error}"))
-        })
-        .transpose()?;
-    observe(report, in_flight)
+fn observe_raw(
+    report: Option<Value>,
+    in_flight: Option<Value>,
+    dispatch: Option<Value>,
+) -> Result<Value, String> {
+    let report = match report {
+        Some(value) if !value.is_null() => Some(serde_json::from_value::<TurnReport>(value).map_err(
+            |error| {
+                metrics().note_rejected(0);
+                format!("turn_report_invalid: {error}")
+            },
+        )?),
+        _ => None,
+    };
+    let in_flight = match in_flight {
+        Some(value) if !value.is_null() => Some(
+            serde_json::from_value::<InFlightSnapshot>(value).map_err(|error| {
+                metrics().note_rejected(1);
+                format!("turn_in_flight_invalid: {error}")
+            })?,
+        ),
+        _ => None,
+    };
+    let dispatch = match dispatch {
+        Some(value) if !value.is_null() => Some(
+            serde_json::from_value::<TurnDispatchReport>(value).map_err(|error| {
+                metrics().note_rejected(2);
+                format!("turn_dispatch_invalid: {error}")
+            })?,
+        ),
+        _ => None,
+    };
+    observe(report, in_flight, dispatch)
 }
 
-/// `host_turn_observe` over desktop IPC: the same payloads, the same checks.
+/// `host_turn_observe` on the service plane: `{ "report": TurnReport }`,
+/// `{ "inFlight": InFlightSnapshot }`, or `{ "dispatch": TurnDispatchReport }`.
+pub fn rpc_turn_observe(args: &Value) -> Result<Value, String> {
+    observe_raw(
+        args.get("report").cloned(),
+        args.get("inFlight").cloned(),
+        args.get("dispatch").cloned(),
+    )
+}
+
+/// `host_turn_observe` over desktop IPC: accepts raw JSON values so malformed
+/// desktop IPC payloads are also counted in `cognia_turn_reports_rejected_total` (F07).
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn host_turn_observe(
-    report: Option<TurnReport>,
-    in_flight: Option<InFlightSnapshot>,
+    report: Option<Value>,
+    in_flight: Option<Value>,
+    dispatch: Option<Value>,
 ) -> Result<Value, String> {
-    observe(report, in_flight)
+    observe_raw(report, in_flight, dispatch)
 }
 
 #[cfg(test)]
@@ -960,9 +1233,8 @@ mod tests {
         // The IPC path shares the record: the same id is acknowledged, not counted again.
         assert_eq!(
             host_turn_observe(
-                Some(report(
-                    json!({ "reportId": id(900), "rail": "builtin", "outcome": "completed" })
-                )),
+                Some(json!({ "reportId": id(900), "rail": "builtin", "outcome": "completed" })),
+                None,
                 None
             ),
             Ok(json!({ "ok": true }))
@@ -981,10 +1253,15 @@ mod tests {
         .unwrap_err()
         .starts_with("turn_report_invalid"));
         assert!(host_turn_observe(
-            Some(report(json!({ "rail": "x", "outcome": "completed" }))),
+            Some(json!({ "reportId": id(909), "rail": "x", "outcome": "completed" })),
+            None,
             None
         )
         .is_err());
+        // Malformed IPC payload missing required fields is also refused & counted (F07).
+        assert!(host_turn_observe(Some(json!({ "rail": "builtin" })), None, None)
+            .unwrap_err()
+            .starts_with("turn_report_invalid"));
     }
 
     fn snapshot(value: Value) -> CheckedInFlight {
@@ -1243,11 +1520,8 @@ mod tests {
             rpc_turn_observe(&json!({ "inFlight": { "reporterId": reporter, "sequence": 1 } })),
             Ok(json!({ "ok": true }))
         );
-        let ipc: InFlightSnapshot =
-            serde_json::from_value(json!({ "reporterId": reporter, "sequence": 2 }))
-                .expect("snapshot parses");
         assert_eq!(
-            host_turn_observe(None, Some(ipc)),
+            host_turn_observe(None, Some(json!({ "reporterId": reporter, "sequence": 2 })), None),
             Ok(json!({ "ok": true }))
         );
         assert_eq!(metrics().in_flight.by_reporter[reporter].sequence, 2);
@@ -1262,10 +1536,152 @@ mod tests {
         }))
         .unwrap_err()
         .contains("not both"));
-        assert!(host_turn_observe(None, None)
+        assert!(host_turn_observe(None, None, None)
             .unwrap_err()
             .contains("report is required"));
         // Refused before anything was recorded: the report id is still unseen.
         assert!(metrics().seen.insert(&id(902)));
+    }
+
+    #[test]
+    fn f08_early_dispatch_settles_immediately_dedupes_on_settle_and_counts_undispatched_failures() {
+        let mut m = TurnMetrics::new();
+
+        // 1. Slow dispatch (600 ms > 500 ms budget) settles immediately before turn ends.
+        let dispatch = check_dispatch(&TurnDispatchReport {
+            report_id: id(701),
+            rail: "builtin".into(),
+            accepted_to_admitted_ms: Some(100.0),
+            admitted_to_dispatched_ms: Some(500.0),
+            accepted_to_dispatched_ms: 600.0,
+        })
+        .unwrap();
+        assert!(m.record_dispatch(dispatch.clone()));
+        assert!(!m.record_dispatch(dispatch)); // idempotent
+
+        let mid = rendered(&m);
+        assert_eq!(
+            line_value(&mid, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"over_slo\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&mid, "cognia_turn_phase_seconds_count{phase=\"accepted_to_dispatched\"}"),
+            1
+        );
+
+        // 2. When that turn eventually settles with matching dispatchReportId, dispatch is NOT double-counted.
+        let settled = check(&report(json!({
+            "reportId": id(702),
+            "dispatchReportId": id(701),
+            "rail": "builtin",
+            "outcome": "completed",
+            "phases": {
+                "acceptedToAdmittedMs": 100,
+                "admittedToDispatchedMs": 500,
+                "acceptedToDispatchedMs": 600,
+                "acceptedToSettledMs": 10000
+            }
+        })))
+        .unwrap();
+        assert!(m.record(settled));
+
+        // 3. An accepted send that fails before dispatch enters failed_before_dispatch (denominator reconciled!).
+        let undispatched_fail = check(&report(json!({
+            "reportId": id(703),
+            "rail": "builtin",
+            "outcome": "failed",
+            "failureClass": "app",
+            "phases": {
+                "acceptedToSettledMs": 80
+            }
+        })))
+        .unwrap();
+        assert!(m.record(undispatched_fail));
+
+        // 4. A desktop turn with no accept time enters excluded_no_accept.
+        let desktop = check(&report(json!({
+            "reportId": id(704),
+            "rail": "other",
+            "outcome": "completed",
+            "phases": {}
+        })))
+        .unwrap();
+        assert!(m.record(desktop));
+
+        let final_out = rendered(&m);
+        assert_eq!(
+            line_value(&final_out, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"over_slo\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&final_out, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"failed_before_dispatch\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&final_out, "cognia_turn_dispatch_sli_total{rail=\"other\",status=\"excluded_no_accept\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&final_out, "cognia_turn_phase_seconds_count{phase=\"accepted_to_dispatched\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&final_out, "cognia_turn_phase_seconds_count{phase=\"accepted_to_settled\"}"),
+            2
+        );
+    }
+
+    #[test]
+    fn f08_and_f16_completed_without_dispatch_never_counts_as_failed_and_overflow_renders() {
+        let mut m = TurnMetrics::new();
+        // Completed turn with acceptedToSettledMs > 300s (overflow) and NO acceptedToDispatchedMs.
+        let completed_no_dispatch = check(&report(json!({
+            "reportId": id(720),
+            "rail": "builtin",
+            "outcome": "completed",
+            "phases": {
+                "acceptedToAdmittedMs": 20.0,
+                "acceptedToSettledMs": 400_000.0
+            }
+        })))
+        .unwrap();
+        assert!(m.record(completed_no_dispatch));
+
+        // Completed turn missing acceptedToDispatchedMs but having acceptedToFirstTextMs (<= 500ms).
+        let completed_first_text = check(&report(json!({
+            "reportId": id(721),
+            "rail": "builtin",
+            "outcome": "completed",
+            "phases": {
+                "acceptedToAdmittedMs": 10.0,
+                "acceptedToFirstTextMs": 200.0,
+                "acceptedToSettledMs": 900.0
+            }
+        })))
+        .unwrap();
+        assert!(m.record(completed_first_text));
+
+        m.note_rejected(3); // envelope
+        let out = rendered(&m);
+        assert_eq!(
+            line_value(&out, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"failed_before_dispatch\"}"),
+            0
+        );
+        assert_eq!(
+            line_value(&out, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"unknown_dispatch\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&out, "cognia_turn_dispatch_sli_total{rail=\"builtin\",status=\"within_slo\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&out, "cognia_turn_phase_overflow_total{phase=\"accepted_to_settled\"}"),
+            1
+        );
+        assert_eq!(
+            line_value(&out, "cognia_turn_reports_rejected_total{kind=\"envelope\"}"),
+            1
+        );
     }
 }

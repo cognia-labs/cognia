@@ -147,7 +147,9 @@ pub async fn acp_handler(
     Query(query): Query<AcpTicketQuery>,
     ws: WebSocketUpgrade,
     State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    let origin = crate::web_origin::cross_origin_header(&headers);
     let Some(store) = super::super::security_store::security_store() else {
         return super::super::api::public_error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -203,6 +205,7 @@ pub async fn acp_handler(
                 Some(identity.tenant_id),
                 Some(workspace_scope),
                 Some(capabilities),
+                origin,
             )
         })
 }
@@ -1528,7 +1531,20 @@ async fn handle_acp_socket(
     account_id: Option<String>,
     scope: Option<String>,
     authorization_capabilities: Option<Vec<String>>,
+    origin: Option<String>,
 ) {
+    // Subscribe BEFORE checking live origin and attaching to the event bus so
+    // an origin removal during upgrade cannot slip through (B08).
+    let mut closures = crate::standing::authority().closures();
+    if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+        let _ = socket
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "browser_origin_removed".into(),
+            })))
+            .await;
+        return;
+    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1569,10 +1585,35 @@ async fn handle_acp_socket(
         .account_id
         .clone()
         .map(|tenant| (tenant, conn.device_id.clone()));
+    let mut closures_open = origin.is_some();
 
     loop {
         tokio::select! {
+            closure = closures.recv(), if closures_open => {
+                if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    closures_open = false;
+                } else if crate::web_origin::origin_closure_triggered(closure, origin.as_deref()) {
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "browser_origin_removed".into(),
+                        })))
+                        .await;
+                    conn.cleanup().await;
+                    return;
+                }
+            }
             _ = authorization.tick() => {
+                if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "browser_origin_removed".into(),
+                        })))
+                        .await;
+                    conn.cleanup().await;
+                    return;
+                }
                 // A connection with no tenant is the loopback service
                 // principal, which has no device row to suspend.
                 if let Some((tenant_id, device_id)) = lifecycle_identity.as_ref() {

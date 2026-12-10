@@ -2165,6 +2165,7 @@ dependencies = [
  "cognia-net",
  "cognia-secrets",
  "cognia-signaling-core",
+ "flate2",
  "hex",
  "hkdf 0.13.0",
  "local-ip-address",

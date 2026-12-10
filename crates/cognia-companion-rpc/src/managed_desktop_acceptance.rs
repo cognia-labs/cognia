@@ -161,8 +161,7 @@ impl AcceptanceRuntime {
                     && provisioning_service.acceptance_provisioning_live(&provisioning_id)
             });
             let check: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                current().is_ok()
-                    && handoff_rpc::resolve(&root, &principal, &prepare).is_ok()
+                current().is_ok() && handoff_rpc::resolve(&root, &principal, &prepare).is_ok()
             });
             let (cancel_source, cancelled_source) = tokio::sync::watch::channel(false);
             let authority = RunAuthority {
@@ -729,7 +728,10 @@ pub(crate) async fn tools(
         )
         .await?;
         if let Err(error) = reconcile_locked(directory, &runtime.service, &runtime.events).await {
-            log::warn!("managed desktop acceptance post-complete cleanup: {}", error.code);
+            log::warn!(
+                "managed desktop acceptance post-complete cleanup: {}",
+                error.code
+            );
         }
         Ok(value)
     }

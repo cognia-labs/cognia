@@ -42,7 +42,9 @@ pub async fn ws_terminal_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<TerminalSocketQuery>,
     State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    let origin = super::web_origin::cross_origin_header(&headers);
     let remote_access_enabled =
         cognia_terminal::terminal_host_service::terminal_remote_access_enabled().await;
     let Some(store) = super::security_store::security_store() else {
@@ -84,7 +86,7 @@ pub async fn ws_terminal_handler(
     }
     ws.max_message_size(MAX_WS_FRAME_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| proxy_terminal_socket(socket, binding.device_id, state))
+        .on_upgrade(move |socket| proxy_terminal_socket(socket, binding.device_id, state, origin))
 }
 
 fn unix_time_secs() -> i64 {
@@ -143,18 +145,40 @@ fn spawn_terminal_dc_writer<C: TerminalDataChannel + ?Sized + 'static>(
         tokio::sync::mpsc::channel::<Vec<u8>>(TERMINAL_DC_QUEUE_CAPACITY);
     let (writer_done_tx, writer_done_rx) = tokio::sync::mpsc::channel::<()>(1);
     let writer_pump = tokio::spawn(async move {
-        while let Some(bytes) = outbound_rx.recv().await {
-            let send = channel.send(bytes::BytesMut::from(bytes.as_slice()));
-            match tokio::time::timeout(timeout, send).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    log::warn!("terminal data channel send failed: {error}");
-                    break;
+        let max_chunk =
+            cognia_companion_connectivity::signaling::relay_mux::RELAY_MUX_MAX_CHUNK_BYTES;
+        while let Some(first) = outbound_rx.recv().await {
+            let mut batch = vec![first];
+            while batch.len() < 32 {
+                match outbound_rx.try_recv() {
+                    Ok(next) => batch.push(next),
+                    Err(_) => break,
                 }
-                Err(_) => {
-                    log::warn!("terminal data channel send timed out");
-                    break;
+            }
+            let frames = if batch.len() > 1 {
+                coalesce_stdout_frames(batch, max_chunk)
+            } else {
+                batch
+            };
+            let mut failed = false;
+            for bytes in frames {
+                let send = channel.send(bytes::BytesMut::from(bytes.as_slice()));
+                match tokio::time::timeout(timeout, send).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        log::warn!("terminal data channel send failed: {error}");
+                        failed = true;
+                        break;
+                    }
+                    Err(_) => {
+                        log::warn!("terminal data channel send timed out");
+                        failed = true;
+                        break;
+                    }
                 }
+            }
+            if failed {
+                break;
             }
         }
         close_terminal_data_channel(channel.as_ref()).await;
@@ -236,7 +260,24 @@ async fn refuse_terminal_data_channel<C: TerminalDataChannel + ?Sized>(
     await_terminal_channel_close(channel).await;
 }
 
-async fn proxy_terminal_socket(mut socket: WebSocket, device_id: String, state: SharedState) {
+async fn proxy_terminal_socket(
+    mut socket: WebSocket,
+    device_id: String,
+    state: SharedState,
+    origin: Option<String>,
+) {
+    // Subscribe BEFORE checking live origin & connecting to the terminal host
+    // so an origin removal during upgrade cannot be missed (B08).
+    let mut closures = super::standing::authority().closures();
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        let _ = send_protocol_error(
+            &mut socket,
+            TerminalErrorCode::PermissionDenied,
+            "browser origin was removed from Browser Access",
+        )
+        .await;
+        return;
+    }
     let identity =
         ClientIdentity::remote(format!("companion:{device_id}"), device_id.clone(), true);
     let resource_dir = state
@@ -256,13 +297,43 @@ async fn proxy_terminal_socket(mut socket: WebSocket, device_id: String, state: 
             return;
         }
     };
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        let _ = send_protocol_error(
+            &mut socket,
+            TerminalErrorCode::PermissionDenied,
+            "browser origin was removed from Browser Access",
+        )
+        .await;
+        return;
+    }
     let (mut host_reader, mut host_writer) = tokio::io::split(host_stream);
     let mut authorization_check = tokio::time::interval(Duration::from_secs(1));
     authorization_check.tick().await;
+    let mut closures_open = origin.is_some();
 
     loop {
         tokio::select! {
+            closure = closures.recv(), if closures_open => {
+                if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    closures_open = false;
+                } else if super::web_origin::origin_closure_triggered(closure, origin.as_deref()) {
+                    let _ = send_protocol_error(
+                        &mut socket,
+                        TerminalErrorCode::PermissionDenied,
+                        "browser origin was removed from Browser Access",
+                    ).await;
+                    break;
+                }
+            }
             _ = authorization_check.tick() => {
+                if !super::web_origin::allows_live_origin(origin.as_deref()) {
+                    let _ = send_protocol_error(
+                        &mut socket,
+                        TerminalErrorCode::PermissionDenied,
+                        "browser origin was removed from Browser Access",
+                    ).await;
+                    break;
+                }
                 if !terminal_remote_client_authorized(&device_id).await {
                     let _ = send_protocol_error(
                         &mut socket,
@@ -377,38 +448,166 @@ pub(crate) async fn proxy_terminal_relay_mux(
         stream_id: u16::try_from(stream.stream_id).ok(),
         handle: usize::try_from(stream.stream_id).unwrap_or(0),
     };
-    let adapter = std::sync::Arc::new(RelayMuxTerminalChannel(stream));
+    let adapter = std::sync::Arc::new(RelayMuxTerminalChannel::new(stream));
     proxy_terminal_channel_impl(adapter, tag, device_id, state).await;
 }
 
-struct RelayMuxTerminalChannel(
-    std::sync::Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
-);
+/// Header length of a `CGTH` [`TerminalFrame`] (`cognia_terminal::protocol::FRAME_HEADER_BYTES`).
+const TERMINAL_FRAME_HEADER_BYTES: usize = 35;
+
+/// Split an oversized `Stdout`/`Stdin` [`TerminalFrame`] so every encoded wire
+/// frame fits inside `max_wire_bytes` (e.g. `RELAY_MUX_MAX_CHUNK_BYTES`). This
+/// prevents `RelayMuxStream::send` from slicing a single `TerminalFrame` across
+/// two client `onmessage` events (which trips `terminal frame payload is truncated`).
+fn split_terminal_frame_bytes(data: &[u8], max_wire_bytes: usize) -> Vec<Vec<u8>> {
+    if data.len() <= max_wire_bytes || max_wire_bytes <= TERMINAL_FRAME_HEADER_BYTES {
+        return vec![data.to_vec()];
+    }
+    let Ok(frame) = TerminalFrame::decode(data) else {
+        return vec![data.to_vec()];
+    };
+    if !matches!(
+        frame.kind,
+        cognia_terminal::protocol::FrameKind::Stdout | cognia_terminal::protocol::FrameKind::Stdin
+    ) {
+        return vec![data.to_vec()];
+    }
+    let max_payload = max_wire_bytes - TERMINAL_FRAME_HEADER_BYTES;
+    let total = frame.payload.len();
+    if total <= max_payload {
+        return vec![data.to_vec()];
+    }
+    let mut out = Vec::with_capacity(total.div_ceil(max_payload));
+    let mut offset = 0;
+    while offset < total {
+        let end = (offset + max_payload).min(total);
+        let is_last = end == total;
+        let piece = TerminalFrame {
+            kind: frame.kind,
+            flags: if is_last {
+                frame.flags
+            } else {
+                cognia_terminal::protocol::FrameFlags::NONE
+            },
+            session_id: frame.session_id,
+            sequence: frame.sequence,
+            payload: frame.payload[offset..end].to_vec(),
+        };
+        if let Ok(encoded) = piece.encode() {
+            out.push(encoded);
+        }
+        offset = end;
+    }
+    out
+}
+
+/// Coalesce consecutive same-`session_id` `Stdout` frames bounded by
+/// `max_wire_bytes`, flushing immediately on any non-`Stdout` frame (such as
+/// OSC 633 `Integration` or control frames) to preserve exact stream ordering.
+fn coalesce_stdout_frames(frames: Vec<Vec<u8>>, max_wire_bytes: usize) -> Vec<Vec<u8>> {
+    if frames.len() <= 1 || max_wire_bytes <= TERMINAL_FRAME_HEADER_BYTES {
+        return frames
+            .into_iter()
+            .flat_map(|f| split_terminal_frame_bytes(&f, max_wire_bytes))
+            .collect();
+    }
+    let max_payload = max_wire_bytes - TERMINAL_FRAME_HEADER_BYTES;
+    let mut out: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
+    let mut acc: Option<TerminalFrame> = None;
+
+    let flush_acc = |acc: &mut Option<TerminalFrame>, out: &mut Vec<Vec<u8>>| {
+        if let Some(merged) = acc.take() {
+            if let Ok(encoded) = merged.encode() {
+                out.extend(split_terminal_frame_bytes(&encoded, max_wire_bytes));
+            }
+        }
+    };
+
+    for raw in frames {
+        let Ok(decoded) = TerminalFrame::decode(&raw) else {
+            flush_acc(&mut acc, &mut out);
+            out.push(raw);
+            continue;
+        };
+        if decoded.kind != cognia_terminal::protocol::FrameKind::Stdout {
+            flush_acc(&mut acc, &mut out);
+            out.extend(split_terminal_frame_bytes(&raw, max_wire_bytes));
+            continue;
+        }
+        if let Some(current) = acc.as_mut() {
+            if current.session_id == decoded.session_id
+                && current.payload.len() + decoded.payload.len() <= max_payload
+            {
+                current.payload.extend_from_slice(&decoded.payload);
+                current.sequence = decoded.sequence;
+                current.flags = decoded.flags;
+                continue;
+            }
+            flush_acc(&mut acc, &mut out);
+        }
+        if decoded.payload.len() <= max_payload {
+            acc = Some(decoded);
+        } else {
+            out.extend(split_terminal_frame_bytes(&raw, max_wire_bytes));
+        }
+    }
+    flush_acc(&mut acc, &mut out);
+    out
+}
+
+struct RelayMuxTerminalChannel {
+    stream: std::sync::Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+    closed_emitted: std::sync::atomic::AtomicBool,
+}
+
+impl RelayMuxTerminalChannel {
+    fn new(
+        stream: std::sync::Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+    ) -> Self {
+        Self {
+            stream,
+            closed_emitted: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl TerminalDataChannel for RelayMuxTerminalChannel {
     async fn send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
-        self.0
-            .send(&data, false, TERMINAL_DC_SEND_TIMEOUT)
-            .await
-            .map_err(|error| webrtc::error::Error::Other(error.to_string()))
+        let max_chunk = self.stream.max_chunk_bytes();
+        for piece in split_terminal_frame_bytes(&data, max_chunk) {
+            self.stream
+                .send(&piece, false, TERMINAL_DC_SEND_TIMEOUT)
+                .await
+                .map_err(|error| webrtc::error::Error::Other(error.to_string()))?;
+        }
+        Ok(())
     }
     async fn try_send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
         self.send(data).await
     }
     async fn poll(&self) -> Option<DataChannelEvent> {
-        match self.0.recv().await {
+        match self.stream.recv().await {
             Some(msg) => Some(DataChannelEvent::OnMessage(
                 webrtc::data_channel::RTCDataChannelMessage {
                     is_string: msg.is_text,
                     data: bytes::BytesMut::from(msg.bytes.as_slice()),
                 },
             )),
-            None => Some(DataChannelEvent::OnClose),
+            None => {
+                if self
+                    .closed_emitted
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    None
+                } else {
+                    Some(DataChannelEvent::OnClose)
+                }
+            }
         }
     }
     async fn close(&self) -> webrtc::error::Result<()> {
-        self.0.close(None).await;
+        self.stream.close(None).await;
         Ok(())
     }
 }
@@ -789,5 +988,54 @@ mod tests {
             .expect("event pump must fail closed on overflow")
             .expect("event pump join");
         assert!(channel.closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn splits_oversized_stdout_terminal_frames_to_relay_mux_chunk_ceiling() {
+        let session_id = uuid::Uuid::new_v4();
+        let big = TerminalFrame::command(
+            cognia_terminal::protocol::FrameKind::Stdout,
+            session_id,
+            42,
+            vec![b'A'; 40_000],
+        );
+        let encoded = big.encode().unwrap();
+        let pieces = split_terminal_frame_bytes(&encoded, 16 * 1024);
+        assert_eq!(pieces.len(), 3);
+        let mut reassembled = Vec::new();
+        for (idx, piece) in pieces.iter().enumerate() {
+            assert!(piece.len() <= 16 * 1024);
+            let decoded = TerminalFrame::decode(piece).unwrap();
+            assert_eq!(decoded.session_id, session_id);
+            assert_eq!(decoded.sequence, 42);
+            assert_eq!(
+                decoded.flags == cognia_terminal::protocol::FrameFlags::END_OF_MESSAGE,
+                idx + 1 == pieces.len()
+            );
+            reassembled.extend_from_slice(&decoded.payload);
+        }
+        assert_eq!(reassembled.len(), 40_000);
+    }
+
+    #[test]
+    fn coalesces_same_session_stdout_and_flushes_around_integration_boundaries() {
+        let s1 = uuid::Uuid::new_v4();
+        let s2 = uuid::Uuid::new_v4();
+        let f1 = TerminalFrame::command(cognia_terminal::protocol::FrameKind::Stdout, s1, 1, b"hello ".to_vec()).encode().unwrap();
+        let f2 = TerminalFrame::command(cognia_terminal::protocol::FrameKind::Stdout, s1, 2, b"world".to_vec()).encode().unwrap();
+        let osc = TerminalFrame::command(cognia_terminal::protocol::FrameKind::Integration, s1, 3, b"{}".to_vec()).encode().unwrap();
+        let f3 = TerminalFrame::command(cognia_terminal::protocol::FrameKind::Stdout, s2, 4, b"other".to_vec()).encode().unwrap();
+
+        let merged = coalesce_stdout_frames(vec![f1, f2, osc, f3], 16 * 1024);
+        assert_eq!(merged.len(), 3);
+        let d0 = TerminalFrame::decode(&merged[0]).unwrap();
+        assert_eq!(d0.kind, cognia_terminal::protocol::FrameKind::Stdout);
+        assert_eq!(d0.payload, b"hello world");
+        assert_eq!(d0.sequence, 2);
+        let d1 = TerminalFrame::decode(&merged[1]).unwrap();
+        assert_eq!(d1.kind, cognia_terminal::protocol::FrameKind::Integration);
+        let d2 = TerminalFrame::decode(&merged[2]).unwrap();
+        assert_eq!(d2.session_id, s2);
+        assert_eq!(d2.payload, b"other");
     }
 }

@@ -758,7 +758,8 @@ pub async fn project_environment_cancel(
 
 /// Value-free listing of project secrets stored on this Host (F3).
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn project_environment_secret_list() -> Result<Vec<cognia_secrets::project_secrets::ProjectSecretEntry>, String> {
+pub async fn project_environment_secret_list(
+) -> Result<Vec<cognia_secrets::project_secrets::ProjectSecretEntry>, String> {
     tokio::task::spawn_blocking(cognia_secrets::project_secrets::list)
         .await
         .map_err(|error| error.to_string())?
@@ -1264,9 +1265,7 @@ mod tests {
             None,
             ExecutionHost::Cloud,
             |_| async { Ok(None) },
-            |_cmd, _policy| async {
-                panic!("unauthorized workspace must not spawn")
-            },
+            |_cmd, _policy| async { panic!("unauthorized workspace must not spawn") },
         )
         .await
         .unwrap_err();

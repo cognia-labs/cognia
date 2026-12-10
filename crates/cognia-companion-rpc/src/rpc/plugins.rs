@@ -596,11 +596,14 @@ pub(super) async fn dispatch(
             let plugin_runtime = std::sync::Arc::clone(&services.plugin_runtime);
             let plugin_id: String = required_aliased(&args, "plugin_id", "pluginId")?;
             let status: String = required(&args, "status")?;
+            let allowed_external_schemes: Option<Vec<String>> =
+                optional_aliased(&args, "allowed_external_schemes", "allowedExternalSchemes")?;
             tokio::task::spawn_blocking(move || {
-                cognia_plugin_runtime::lifecycle::plugin_set_status_for_state(
+                cognia_plugin_runtime::lifecycle::plugin_set_status_with_schemes_for_state(
                     plugin_runtime.as_ref(),
                     plugin_id,
                     status,
+                    allowed_external_schemes,
                 )
             })
             .await
@@ -1349,7 +1352,8 @@ pub(super) async fn dispatch(
             if cognia_companion::jwt::is_service_scope(scope) {
                 ensure_system_lsp_host_for_state(host.vscode_plugins()).await
             } else {
-                let tenant = tenant_id.ok_or_else(|| RpcError::forbidden("device tenant required"))?;
+                let tenant =
+                    tenant_id.ok_or_else(|| RpcError::forbidden("device tenant required"))?;
                 let bus = Arc::downgrade(&state.event_bus);
                 let recipient = device_id.to_owned();
                 let event_tenant = tenant.to_owned();
@@ -1361,15 +1365,27 @@ pub(super) async fn dispatch(
                         if let (Some(bus), Ok(Value::Object(mut payload))) =
                             (bus.upgrade(), serde_json::from_str::<Value>(&frame))
                         {
-                            let rpc = payload.get("rawFrame").and_then(Value::as_str)
+                            let rpc = payload
+                                .get("rawFrame")
+                                .and_then(Value::as_str)
                                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-                            let allowed = rpc.as_ref().and_then(|rpc| rpc.get("method"))
-                                .and_then(Value::as_str).is_some_and(|method| matches!(
-                                    method,
-                                    "lsp:publishDiagnostics" | "lsp:state" | "lsp:serverRequest"
-                                        | "lsp:serverNotification" | "lsp:installProgress"
-                                        | "protocol:message" | "protocol:state" | "protocol:log"
-                                ));
+                            let allowed = rpc
+                                .as_ref()
+                                .and_then(|rpc| rpc.get("method"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|method| {
+                                    matches!(
+                                        method,
+                                        "lsp:publishDiagnostics"
+                                            | "lsp:state"
+                                            | "lsp:serverRequest"
+                                            | "lsp:serverNotification"
+                                            | "lsp:installProgress"
+                                            | "protocol:message"
+                                            | "protocol:state"
+                                            | "protocol:log"
+                                    )
+                                });
                             if !allowed {
                                 return;
                             }
@@ -1408,7 +1424,8 @@ pub(super) async fn dispatch(
                 )
                 .await
             } else {
-                let tenant = tenant_id.ok_or_else(|| RpcError::forbidden("device tenant required"))?;
+                let tenant =
+                    tenant_id.ok_or_else(|| RpcError::forbidden("device tenant required"))?;
                 let payload = serde_json::from_str(&payload_json)
                     .map_err(|_| RpcError::malformed("invalid LSP payload JSON".into()))?;
                 cognia_plugin_runtime::vscode::commands::invoke_device_lsp_host(
@@ -1830,9 +1847,13 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
 });
 "#,
         ).expect("write fixture sidecar");
-        host.vscode_plugins.configure_host(script, None, Arc::new(|_, _| {
-            panic!("device events must never use the local sink");
-        }));
+        host.vscode_plugins.configure_host(
+            script,
+            None,
+            Arc::new(|_, _| {
+                panic!("device events must never use the local sink");
+            }),
+        );
 
         let SubscribeResult::Ok { mut receiver, .. } = state.event_bus.subscribe(None, 0) else {
             panic!("fixture subscription failed");
@@ -1841,17 +1862,34 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
         // capabilities. Drive the inner RPC with already authenticated IDs.
         macro_rules! call {
             ($tenant:expr, $device:expr, $command:expr, $args:expr) => {
-                dispatch($command, $args, &state, &host, $device, Some($tenant), None, ExecutionPlane::Network).await
+                dispatch(
+                    $command,
+                    $args,
+                    &state,
+                    &host,
+                    $device,
+                    Some($tenant),
+                    None,
+                    ExecutionPlane::Network,
+                )
+                .await
             };
         }
-        for (tenant, device) in [("tenant-a", "browser-a"), ("tenant-a", "browser-b"), ("tenant-b", "browser-a")] {
-            call!(tenant, device, "lsp_host_ensure", json!({"deviceId": "forged", "tenantId": "forged"}))
-                .expect("ensure private LSP host");
+        for (tenant, device) in [
+            ("tenant-a", "browser-a"),
+            ("tenant-a", "browser-b"),
+            ("tenant-b", "browser-a"),
+        ] {
+            call!(
+                tenant,
+                device,
+                "lsp_host_ensure",
+                json!({"deviceId": "forged", "tenantId": "forged"})
+            )
+            .expect("ensure private LSP host");
         }
         assert!(host.vscode_plugins.sidecars.read().is_empty());
-        let request = |method: &str, payload: Value| {
-            json!({"method": method, "payloadJson": payload.to_string()})
-        };
+        let request = |method: &str, payload: Value| json!({"method": method, "payloadJson": payload.to_string()});
         call!(
             "tenant-a",
             "browser-a",
@@ -1862,14 +1900,17 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
         ).expect("open fixture document");
         for method in ["lsp:publishDiagnostics", "lsp:serverRequest"] {
             let frame = tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv())
-                .await.expect("receive live LSP frame").expect("event bus open");
+                .await
+                .expect("receive live LSP frame")
+                .expect("event bus open");
             assert_eq!(frame.event_type, DEVICE_LSP_EVENT);
             assert!(frame.visible_to_connection("browser-a", ConnectionScope::Device));
             assert!(!frame.visible_to_connection("browser-b", ConnectionScope::Device));
             assert!(!frame.visible_to_connection("brain-local", ConnectionScope::Service));
             assert!(frame.visible_to_tenant(Some("tenant-a")));
             assert!(!frame.visible_to_tenant(Some("tenant-b")));
-            let rpc: Value = serde_json::from_str(frame.payload["rawFrame"].as_str().unwrap()).unwrap();
+            let rpc: Value =
+                serde_json::from_str(frame.payload["rawFrame"].as_str().unwrap()).unwrap();
             assert_eq!(rpc["method"], method);
         }
         for (tenant, device, accepted) in [
@@ -1882,14 +1923,17 @@ readline.createInterface({input: process.stdin}).on("line", (line) => {
                 device,
                 "lsp_host_request",
                 request("lsp:serverResponse", json!({"requestId": "callback-a"}))
-            ).expect("answer fixture callback");
+            )
+            .expect("answer fixture callback");
             let response: Value = serde_json::from_str(response.as_str().unwrap()).unwrap();
             assert_eq!(response, json!({"accepted": accepted}));
         }
         let SubscribeResult::Ok { replay, .. } = state.event_bus.subscribe(Some(0), 0) else {
             panic!("fixture replay failed");
         };
-        assert!(replay.iter().all(|frame| frame.event_type != DEVICE_LSP_EVENT));
+        assert!(replay
+            .iter()
+            .all(|frame| frame.event_type != DEVICE_LSP_EVENT));
     }
 
     #[test]

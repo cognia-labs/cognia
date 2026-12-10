@@ -40,11 +40,22 @@ impl CompanionRuntime for RpcRuntime {
         (self.resolve)(state)?.remote_spawn_policy().ok()
     }
 
-    async fn prune_execution_bindings(&self, state: &SharedState) -> Result<(), cognia_problem::Problem> {
-        let Some(host) = (self.resolve)(state) else { return Ok(()); };
-        let directory = host.cognia_data_dir().map_err(|_| cognia_problem::Problem::with_status(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE, "execution_binding_store_unavailable", "Host directory unavailable"))?;
-        cognia_companion::host_surface_gate::prune_execution_records(directory, host.exec_backend()).await
+    async fn prune_execution_bindings(
+        &self,
+        state: &SharedState,
+    ) -> Result<(), cognia_problem::Problem> {
+        let Some(host) = (self.resolve)(state) else {
+            return Ok(());
+        };
+        let directory = host.cognia_data_dir().map_err(|_| {
+            cognia_problem::Problem::with_status(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "execution_binding_store_unavailable",
+                "Host directory unavailable",
+            )
+        })?;
+        cognia_companion::host_surface_gate::prune_execution_records(directory, host.exec_backend())
+            .await
     }
 
     fn can_dispatch(&self, state: &SharedState) -> bool {
@@ -144,7 +155,11 @@ mod tests {
         let with_host = state.runtime.can_dispatch(&state);
         let kind = headless_host(&state).map(|host| host.kind());
         let binding_root = state.runtime.execution_binding_root(&state);
-        state.runtime.prune_execution_bindings(&state).await.unwrap();
+        state
+            .runtime
+            .prune_execution_bindings(&state)
+            .await
+            .unwrap();
         crate::headless::install_headless_services(None);
         assert!(with_host);
         assert_eq!(kind, Some("headless"));

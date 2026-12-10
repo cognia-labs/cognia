@@ -36,7 +36,10 @@ pub fn describe_expiry(expires_at_ms: i64, now_ms: i64) -> String {
         return format!("expired at {at}");
     }
     let left = if left_secs < 60 {
-        format!("{left_secs} second{}", if left_secs == 1 { "" } else { "s" })
+        format!(
+            "{left_secs} second{}",
+            if left_secs == 1 { "" } else { "s" }
+        )
     } else {
         let minutes = (left_secs + 30) / 60;
         format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
@@ -50,7 +53,8 @@ mod tests {
 
     #[test]
     fn the_qr_code_is_square_half_block_art_with_a_quiet_zone() {
-        let art = render_terminal_qr("cgnp4|eyJiYXNlIjoiaHR0cHM6Ly8xMjcuMC4wLjE6Mjc4OTAifQ").expect("qr");
+        let art =
+            render_terminal_qr("cgnp4|eyJiYXNlIjoiaHR0cHM6Ly8xMjcuMC4wLjE6Mjc4OTAifQ").expect("qr");
         let lines: Vec<&str> = art.lines().collect();
         let width = lines[0].chars().count();
         assert!(lines.iter().all(|line| line.chars().count() == width));
@@ -59,8 +63,12 @@ mod tests {
         // Version 1 is 21 modules; with the 4-module quiet zone on each side.
         assert!(width >= 29);
         // The quiet zone is blank: the first row holds no dark module.
-        assert!(lines[0].chars().all(|c| c == lines[0].chars().next().unwrap()));
-        assert!(art.chars().all(|c| c == '\n' || matches!(c, ' ' | '█' | '▀' | '▄')));
+        assert!(lines[0]
+            .chars()
+            .all(|c| c == lines[0].chars().next().unwrap()));
+        assert!(art
+            .chars()
+            .all(|c| c == '\n' || matches!(c, ' ' | '█' | '▀' | '▄')));
     }
 
     #[test]

@@ -500,18 +500,29 @@ impl InstallHome {
         if self.current_version().as_deref() != Some(pending.to.as_str())
             || running_version != pending.to
         {
-            // The switch never took (or was undone): the old version is what
-            // runs, and the marker only describes a failed attempt.
+            // Point `current` back to `pending.from` BEFORE recording `RolledBack`
+            // and clearing `pending.json` (HU-16). If repointing fails, record
+            // `RollbackFailed` and keep `pending.json` so the next boot does not
+            // mistake an unrolled-back target for `Steady`.
+            if self.current_version().as_deref() != Some(pending.from.as_str()) {
+                if let Err(error) = self.point_current_at(&pending.from) {
+                    let _ = self.record_rollback_failed(
+                        &pending,
+                        format!("{} did not start; rollback failed: {error}", pending.to),
+                        now_ms,
+                    );
+                    return Err(error);
+                }
+            }
             let outcome = self.finish(
                 &pending,
                 UpdateResult::RolledBack,
                 Some(format!("{} did not start", pending.to)),
                 now_ms,
             )?;
-            if self.current_version().as_deref() != Some(pending.from.as_str()) {
-                self.point_current_at(&pending.from)?;
+            if running_version != pending.from {
+                return Ok(BootDecision::RolledBack(outcome));
             }
-            let _ = outcome;
             return Ok(BootDecision::Steady);
         }
         pending.boots += 1;
@@ -522,8 +533,8 @@ impl InstallHome {
                 "it kept exiting before it became healthy"
             };
             return self
-                .roll_back(reason, now_ms)
-                .map(|outcome| BootDecision::RolledBack(outcome.expect("pending")));
+                .roll_back_pending(&pending, reason, now_ms)
+                .map(BootDecision::RolledBack);
         }
         write_json(&self.root.join(PENDING_FILE), &pending)?;
         Ok(BootDecision::Trial(pending))
@@ -549,14 +560,47 @@ impl InstallHome {
         let Some(pending) = self.pending() else {
             return Ok(None);
         };
-        self.point_current_at(&pending.from)?;
+        self.roll_back_pending(&pending, reason, now_ms).map(Some)
+    }
+
+    fn roll_back_pending(
+        &self,
+        pending: &PendingUpdate,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<UpdateOutcome, InstallHomeError> {
+        if let Err(error) = self.point_current_at(&pending.from) {
+            let _ = self.record_rollback_failed(
+                pending,
+                format!("{reason}; rollback failed: {error}"),
+                now_ms,
+            );
+            return Err(error);
+        }
         self.finish(
-            &pending,
+            pending,
             UpdateResult::RolledBack,
             Some(reason.to_owned()),
             now_ms,
         )
-        .map(Some)
+    }
+
+    fn record_rollback_failed(
+        &self,
+        pending: &PendingUpdate,
+        reason: String,
+        now_ms: i64,
+    ) -> Result<UpdateOutcome, InstallHomeError> {
+        let outcome = UpdateOutcome {
+            attempt_id: pending.attempt_id.clone(),
+            from: pending.from.clone(),
+            to: pending.to.clone(),
+            result: UpdateResult::RollbackFailed,
+            reason: Some(reason),
+            at_ms: now_ms,
+        };
+        self.record(&outcome)?;
+        Ok(outcome)
     }
 
     fn finish(
@@ -576,7 +620,11 @@ impl InstallHome {
         };
         self.record(&outcome)?;
         let path = self.root.join(PENDING_FILE);
-        std::fs::remove_file(&path).map_err(io_error(format!("remove {}", path.display())))?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io_error(format!("remove {}", path.display()))(err)),
+        }
         Ok(outcome)
     }
 
@@ -610,7 +658,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), InstallHomeErr
     let temp = parent.join(format!(".{}.tmp", rand::random::<u64>()));
     let body = serde_json::to_vec_pretty(value).map_err(|error| invalid(error.to_string()))?;
     std::fs::write(&temp, body).map_err(io_error(format!("write {}", temp.display())))?;
-    std::fs::rename(&temp, path).map_err(io_error(format!("write {}", path.display())))
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(io_error(format!("write {}", path.display()))(err));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1026,6 +1078,66 @@ mod tests {
         assert!(home.begin_switch(VERSION_A, 0, 1, Vec::new()).is_err());
         assert!(home.begin_switch(VERSION_B, 0, 1, Vec::new()).is_err());
         assert!(home.point_current_at("../escape").is_err());
+        assert_eq!(home.pending(), None);
+    }
+
+    #[test]
+    fn failed_repoint_on_unexpected_binary_never_records_rolled_back_or_clears_pending() {
+        let (tmp, home) = adopted();
+        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
+        home.stage_archive(&archive, &expected(VERSION_B, sha))
+            .unwrap();
+        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
+            .unwrap();
+        // Remove previous version so pointing `current` back to VERSION_A fails (HU-16).
+        std::fs::remove_dir_all(home.version_dir(VERSION_A)).unwrap();
+
+        assert!(home.boot(VERSION_A, 2_000).is_err());
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
+        assert!(home.pending().is_some());
+        assert_eq!(
+            home.last_outcome().unwrap().result,
+            UpdateResult::RollbackFailed
+        );
+
+        // Next boot on VERSION_B must NOT treat the update as Steady.
+        assert!(matches!(
+            home.boot(VERSION_B, 3_000).unwrap(),
+            BootDecision::Trial(_)
+        ));
+    }
+
+    #[test]
+    fn failed_rollback_on_expired_trial_records_rollback_failed_and_keeps_pending() {
+        let (tmp, home) = adopted();
+        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
+        home.stage_archive(&archive, &expected(VERSION_B, sha))
+            .unwrap();
+        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
+            .unwrap();
+        std::fs::remove_dir_all(home.version_dir(VERSION_A)).unwrap();
+
+        assert!(home.boot(VERSION_B, 80_000).is_err());
+        assert_eq!(home.current_version().as_deref(), Some(VERSION_B));
+        assert!(home.pending().is_some());
+        assert_eq!(
+            home.last_outcome().unwrap().result,
+            UpdateResult::RollbackFailed
+        );
+    }
+
+    #[test]
+    fn running_new_binary_after_current_repointed_to_old_forces_rollback_restart() {
+        let (tmp, home) = adopted();
+        let (archive, sha) = write_archive(tmp.path(), VERSION_B, |_| {});
+        home.stage_archive(&archive, &expected(VERSION_B, sha))
+            .unwrap();
+        home.begin_switch(VERSION_B, 1_000, 60_000, Vec::new())
+            .unwrap();
+        // Disk pointer already returned to VERSION_A, but process booted VERSION_B.
+        home.point_current_at(VERSION_A).unwrap();
+        let decision = home.boot(VERSION_B, 2_000).unwrap();
+        assert!(matches!(decision, BootDecision::RolledBack(o) if o.result == UpdateResult::RolledBack));
         assert_eq!(home.pending(), None);
     }
 }

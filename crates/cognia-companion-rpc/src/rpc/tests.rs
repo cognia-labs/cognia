@@ -9,9 +9,7 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use cognia_companion::{
-    deny_list::DenyList, idempotency::IdempotencyCache, CompanionState,
-};
+use cognia_companion::{deny_list::DenyList, idempotency::IdempotencyCache, CompanionState};
 use parking_lot::RwLock;
 use serde_json::json;
 use std::sync::Arc;
@@ -5584,7 +5582,10 @@ fn memory_operation_in_flight_is_retryable_only_for_exact_command_sentinels() {
         ("memory_store", "memory_mutate: operation still in flight"),
         ("memory_mutate", "memory_store: operation still in flight"),
         ("memory_update", "memory_mutate: operation still in flight"),
-        ("twin_source_create", "memory_store: operation still in flight"),
+        (
+            "twin_source_create",
+            "memory_store: operation still in flight",
+        ),
         (
             "memory_store",
             "wrapped: memory_store: operation still in flight",

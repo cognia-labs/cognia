@@ -82,6 +82,43 @@ pub fn apply_saved_config(config: &super::browser_access::BrowserAccessConfig) -
     }
 }
 
+/// The cross-origin browser `Origin` header on a WebSocket upgrade, if any.
+/// Native clients send no `Origin`, and same-origin upgrades are not governed
+/// by the Browser Access allowlist.
+pub(crate) fn cross_origin_header(headers: &HeaderMap) -> Option<String> {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())?;
+    if request_origin(headers).as_deref() == Some(origin) {
+        return None;
+    }
+    Some(origin.to_owned())
+}
+
+/// Whether `origin` is still permitted by the running listener's live origin
+/// policy. Returns `true` for native/same-origin sockets (`None`) or when no
+/// browser-access policy is installed.
+pub(crate) fn allows_live_origin(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    LIVE_POLICY
+        .read()
+        .as_ref()
+        .is_none_or(|policy| policy.allows_origin(origin))
+}
+
+/// Whether a broadcast closure notification requires closing a WebSocket opened
+/// from cross-origin `origin` (B08).
+pub(crate) fn origin_closure_triggered(
+    received: Result<crate::standing::SocketClosure, tokio::sync::broadcast::error::RecvError>,
+    origin: Option<&str>,
+) -> bool {
+    match received {
+        Ok(closure) => closure.closes_origin(origin),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => !allows_live_origin(origin),
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+    }
+}
+
 impl WebOriginPolicy {
     pub fn from_env() -> Self {
         Self::from_values(
@@ -912,5 +949,151 @@ mod tests {
                 enabled == "true"
             );
         }
+    }
+
+    static LIVE_POLICY_TEST_LOCK: once_cell::sync::Lazy<parking_lot::Mutex<()>> =
+        once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(()));
+
+    struct LivePolicyTestGuard<'a> {
+        _lock: parking_lot::MutexGuard<'a, ()>,
+    }
+
+    impl<'a> LivePolicyTestGuard<'a> {
+        fn lock() -> Self {
+            let guard = LIVE_POLICY_TEST_LOCK.lock();
+            install_live(None);
+            Self { _lock: guard }
+        }
+    }
+
+    impl Drop for LivePolicyTestGuard<'_> {
+        fn drop(&mut self) {
+            install_live(None);
+        }
+    }
+
+    #[test]
+    fn cross_origin_header_and_closure_match_removed_origins() {
+        let _policy_guard = LivePolicyTestGuard::lock();
+        let mut cross = HeaderMap::new();
+        cross.insert(header::HOST, HeaderValue::from_static("127.0.0.1:4319"));
+        cross.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:3000"));
+        assert_eq!(
+            cross_origin_header(&cross).as_deref(),
+            Some("http://localhost:3000")
+        );
+
+        let mut same = HeaderMap::new();
+        same.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        same.insert(header::ORIGIN, HeaderValue::from_static("https://app.example.com"));
+        assert_eq!(cross_origin_header(&same), None);
+
+        let mut same_http = HeaderMap::new();
+        same_http.insert(header::HOST, HeaderValue::from_static("localhost:3000"));
+        same_http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        same_http.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:3000"));
+        assert_eq!(cross_origin_header(&same_http), None);
+
+        let native = HeaderMap::new();
+        assert_eq!(cross_origin_header(&native), None);
+
+        assert!(origin_closure_triggered(
+            Ok(crate::standing::SocketClosure::Origin(
+                "http://localhost:3000".into()
+            )),
+            Some("http://localhost:3000")
+        ));
+        assert!(!origin_closure_triggered(
+            Ok(crate::standing::SocketClosure::Origin(
+                "http://localhost:3000".into()
+            )),
+            Some("http://localhost:3001")
+        ));
+        assert!(!origin_closure_triggered(
+            Ok(crate::standing::SocketClosure::Origin(
+                "http://localhost:3000".into()
+            )),
+            None
+        ));
+
+        let policy = WebOriginPolicy::from_env_and_config(
+            &crate::browser_access::BrowserAccessConfig {
+                enabled: true,
+                port: 4319,
+                allowed_origins: vec!["http://localhost:3000".into()],
+            },
+        );
+        install_live(Some(&policy));
+        assert!(allows_live_origin(Some("http://localhost:3000")));
+        let removed = apply_saved_config(&crate::browser_access::BrowserAccessConfig {
+            enabled: true,
+            port: 4319,
+            allowed_origins: vec!["http://localhost:3001".into()],
+        });
+        assert_eq!(removed, vec!["http://localhost:3000".to_string()]);
+        assert!(!allows_live_origin(Some("http://localhost:3000")));
+        assert!(origin_closure_triggered(
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(4)),
+            Some("http://localhost:3000")
+        ));
+        assert!(!origin_closure_triggered(
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(4)),
+            Some("http://localhost:3001")
+        ));
+        install_live(None);
+    }
+
+    #[tokio::test]
+    async fn f15_preflight_and_cross_origin_post_allow_traceparent_header() {
+        let policy = WebOriginPolicy::from_env_and_config(
+            &crate::browser_access::BrowserAccessConfig {
+                enabled: true,
+                port: 4319,
+                allowed_origins: vec!["http://localhost:3000".into()],
+            },
+        );
+        let app = Router::new()
+            .route(
+                "/api/_rpc/session_list",
+                axum::routing::post(|| async { StatusCode::OK }),
+            )
+            .layer(axum::middleware::from_fn_with_state(policy, enforce));
+
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/_rpc/session_list")
+            .header(header::ORIGIN, "http://localhost:3000")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(
+                header::ACCESS_CONTROL_REQUEST_HEADERS,
+                "authorization, dpop, idempotency-key, traceparent",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let preflight_res = app.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(preflight_res.status(), StatusCode::NO_CONTENT);
+        let allow_headers = preflight_res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            allow_headers.contains("traceparent"),
+            "expected traceparent in allow-headers: {allow_headers}"
+        );
+
+        let actual = Request::builder()
+            .method(Method::POST)
+            .uri("/api/_rpc/session_list")
+            .header(header::ORIGIN, "http://localhost:3000")
+            .header(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let actual_res = app.oneshot(actual).await.unwrap();
+        assert_eq!(actual_res.status(), StatusCode::OK);
     }
 }

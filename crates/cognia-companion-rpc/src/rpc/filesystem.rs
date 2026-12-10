@@ -99,7 +99,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "task_workspace_export_resource_manifest",
     "task_workspace_get_resource",
     "task_workspace_get_patch_set",
+    "task_workspace_session_net_changes",
     "task_resource_read_diff",
+    "task_resource_read_session_net_diff",
     "task_resource_read_text",
     "task_resource_download_open",
     "task_resource_download_read_chunk",
@@ -253,9 +255,10 @@ fn restricted_workspace_roots(
     device_id: &str,
     account_id: Option<&str>,
 ) -> Result<Option<cognia_files::files::WorkspaceRootsReport>, (StatusCode, Json<RpcError>)> {
-    let (Some(account_id), Some(store)) =
-        (account_id, cognia_companion::security_store::security_store())
-    else {
+    let (Some(account_id), Some(store)) = (
+        account_id,
+        cognia_companion::security_store::security_store(),
+    ) else {
         return Ok(None);
     };
     if !store
@@ -393,7 +396,13 @@ pub(super) fn confirm_grant_binds_root(
     let resource_key =
         cognia_files::files::workspace_root_identity(root).map_err(RpcError::forbidden)?;
     if store
-        .workspace_grant_bound(tenant_id, device_id, workspace_id.trim(), capability, &resource_key)
+        .workspace_grant_bound(
+            tenant_id,
+            device_id,
+            workspace_id.trim(),
+            capability,
+            &resource_key,
+        )
         .map_err(|error| RpcError::internal(error.to_string()))?
     {
         Ok(())
@@ -818,14 +827,17 @@ pub(super) async fn dispatch(
                 Some(raw) if !raw.trim().is_empty() => Some(authorize_workspace_root(host, raw)?),
                 _ => None,
             };
-            let writer = (!device_id.is_empty()).then(|| cognia_secrets::host_secrets::SecretWriter {
-                device_id: device_id.to_string(),
-                label: None,
-            });
-            crate::project_environment::project_environment_secret_set_with_writer(name, value, cwd, writer)
-                .await
-                .map_err(RpcError::internal)
-                .and_then(to_json)
+            let writer =
+                (!device_id.is_empty()).then(|| cognia_secrets::host_secrets::SecretWriter {
+                    device_id: device_id.to_string(),
+                    label: None,
+                });
+            crate::project_environment::project_environment_secret_set_with_writer(
+                name, value, cwd, writer,
+            )
+            .await
+            .map_err(RpcError::internal)
+            .and_then(to_json)
         }
         "project_environment_secret_grant" => {
             let name: String = required(&args, "name")?;
@@ -1294,10 +1306,11 @@ pub(super) async fn dispatch(
         }
         "task_workspace_changeset_get" => {
             let changeset_id: String = required(&args, "changesetId")?;
-            let found =
-                cognia_task_workspace_host::host_surface::task_workspace_changeset_get(changeset_id)
-                    .await
-                    .map_err(scm_command_error)?;
+            let found = cognia_task_workspace_host::host_surface::task_workspace_changeset_get(
+                changeset_id,
+            )
+            .await
+            .map_err(scm_command_error)?;
             if cognia_companion::jwt::is_service_scope(scope) {
                 to_json(found)
             } else {
@@ -1306,8 +1319,8 @@ pub(super) async fn dispatch(
                         "paired changeset access requires an account-bound device token",
                     ));
                 };
-                let workspaces = super::source_control::GitWorkspaceSource::for_host(host)
-                    .list(account_id);
+                let workspaces =
+                    super::source_control::GitWorkspaceSource::for_host(host).list(account_id);
                 let scoped = found.and_then(|item| scope_changeset_for_device(item, &workspaces));
                 to_json(scoped)
             }
@@ -1769,6 +1782,40 @@ pub(super) async fn dispatch(
                 .map(Value::String)
                 .map_err(RpcError::internal)
         }
+        "task_workspace_session_net_changes" => {
+            let session_id: String = required(&args, "sessionId")?;
+            tokio::task::spawn_blocking(move || {
+                cognia_task_workspace_host::host_surface::service()?
+                    .session_net_changes(&session_id)
+            })
+            .await
+            .map_err(|error| RpcError::internal(error.to_string()))?
+            .map_err(RpcError::internal)
+            .and_then(to_json)
+        }
+        "task_resource_read_session_net_diff" => {
+            let session_id: String = required(&args, "sessionId")?;
+            let workspace_root: String = required(&args, "workspaceRoot")?;
+            let path: String = required(&args, "path")?;
+            let requested_sensitive: Option<bool> = optional(&args, "allowSensitive")?;
+            let allow_sensitive = authorize_sensitive_resource(
+                requested_sensitive.unwrap_or(false),
+                device_id,
+                scope,
+            )?;
+            tokio::task::spawn_blocking(move || {
+                cognia_task_workspace_host::host_surface::service()?.read_session_net_diff(
+                    &session_id,
+                    &workspace_root,
+                    &path,
+                    allow_sensitive,
+                )
+            })
+            .await
+            .map_err(|error| RpcError::internal(error.to_string()))?
+            .map(Value::String)
+            .map_err(RpcError::internal)
+        }
         "task_resource_read_text" => {
             let run_id: String = required(&args, "runId")?;
             let rel_path: String = required(&args, "relPath")?;
@@ -1837,7 +1884,7 @@ pub(super) async fn dispatch(
             let expected_size: u64 = required(&args, "expectedSize")?;
             let expected_hash: String = required(&args, "expectedHash")?;
             let allow_sensitive: Option<bool> = optional(&args, "allowSensitive")?;
-            run_transfer_io(move || {
+            let opened = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?.open_resource_upload(
                     &run_id,
                     &rel_path,
@@ -1846,11 +1893,23 @@ pub(super) async fn dispatch(
                     allow_sensitive.unwrap_or(false),
                 )
             })
-            .await
-            .and_then(to_json)
+            .await?;
+            record_upload_handle_owner(
+                &opened.handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::TaskResource,
+            );
+            to_json(opened)
         }
         "task_resource_upload_write_chunk" => {
             let handle_id: String = required(&args, "handleId")?;
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::TaskResource,
+            )?;
             let offset: u64 = required(&args, "offset")?;
             let data_base64: String = required(&args, "dataBase64")?;
             let chunk_hash: String = required(&args, "chunkHash")?;
@@ -1867,25 +1926,46 @@ pub(super) async fn dispatch(
         }
         "task_resource_upload_commit" => {
             let handle_id: String = required(&args, "handleId")?;
-            run_transfer_io(move || {
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::TaskResource,
+            )?;
+            let handle_for_cleanup = handle_id.clone();
+            let result = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?
                     .commit_resource_upload(&handle_id)
             })
             .await
-            .and_then(to_json)
+            .and_then(to_json);
+            release_upload_handle_owner(&handle_for_cleanup);
+            result
         }
         "task_resource_upload_abort" => {
             let handle_id: String = required(&args, "handleId")?;
-            run_transfer_io(move || {
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::TaskResource,
+            )?;
+            let handle_for_cleanup = handle_id.clone();
+            let result = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?
                     .abort_resource_upload(&handle_id)
             })
             .await
-            .map(|_| Value::Null)
+            .map(|_| Value::Null);
+            release_upload_handle_owner(&handle_for_cleanup);
+            result
         }
         // ADR-0262 S6. The same verified transfer as a task resource upload,
         // into a root this Host authorizes (as `fs_write_workspace_file`)
         // rather than a task run's root, and recorded in no run's ledger.
+        // Each opened handle is bound to the (tenant, device, kind) that opened
+        // it so another paired device or command family cannot write, commit,
+        // or abort its upload.
         "fs_workspace_file_upload_open" => {
             let root = authorize_workspace_root(host, required(&args, "root")?)?;
             let rel_path: String = required(&args, "relPath")?;
@@ -1893,7 +1973,7 @@ pub(super) async fn dispatch(
             let expected_hash: String = required(&args, "expectedHash")?;
             let allow_sensitive: Option<bool> = optional(&args, "allowSensitive")?;
             let replace: Option<bool> = optional(&args, "replace")?;
-            run_transfer_io(move || {
+            let opened = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?.open_workspace_upload(
                     &root,
                     &rel_path,
@@ -1903,11 +1983,23 @@ pub(super) async fn dispatch(
                     replace.unwrap_or(false),
                 )
             })
-            .await
-            .and_then(to_json)
+            .await?;
+            record_upload_handle_owner(
+                &opened.handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::Workspace,
+            );
+            to_json(opened)
         }
         "fs_workspace_file_upload_write_chunk" => {
             let handle_id: String = required(&args, "handleId")?;
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::Workspace,
+            )?;
             let offset: u64 = required(&args, "offset")?;
             let data_base64: String = required(&args, "dataBase64")?;
             let chunk_hash: String = required(&args, "chunkHash")?;
@@ -1924,21 +2016,41 @@ pub(super) async fn dispatch(
         }
         "fs_workspace_file_upload_commit" => {
             let handle_id: String = required(&args, "handleId")?;
-            run_transfer_io(move || {
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::Workspace,
+            )?;
+            let handle_for_cleanup = handle_id.clone();
+            let result = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?
                     .commit_workspace_upload(&handle_id)
             })
             .await
-            .and_then(to_json)
+            .and_then(to_json);
+            // TransferRegistry::commit_upload removes the handle whether it
+            // succeeds or fails, so always drop the owner record too.
+            release_upload_handle_owner(&handle_for_cleanup);
+            result
         }
         "fs_workspace_file_upload_abort" => {
             let handle_id: String = required(&args, "handleId")?;
-            run_transfer_io(move || {
+            verify_upload_handle_owner(
+                &handle_id,
+                account_id,
+                device_id,
+                UploadHandleKind::Workspace,
+            )?;
+            let handle_for_cleanup = handle_id.clone();
+            let result = run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?
                     .abort_resource_upload(&handle_id)
             })
             .await
-            .map(|_| Value::Null)
+            .map(|_| Value::Null);
+            release_upload_handle_owner(&handle_for_cleanup);
+            result
         }
         // ADR-0224 A11b. A device continuing a conversation here hands over
         // its working copy: what this host accepts, a chunked upload into a
@@ -2251,6 +2363,110 @@ pub(super) async fn dispatch(
         unknown => Err(RpcError::unknown_command(unknown)),
     };
     result
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UploadHandleKind {
+    Workspace,
+    TaskResource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UploadHandleOwner {
+    tenant_id: Option<String>,
+    device_id: String,
+    kind: UploadHandleKind,
+    expires_at: std::time::Instant,
+}
+
+const UPLOAD_HANDLE_OWNER_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+static UPLOAD_HANDLE_OWNERS: once_cell::sync::Lazy<
+    parking_lot::RwLock<std::collections::HashMap<String, UploadHandleOwner>>,
+> = once_cell::sync::Lazy::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
+
+fn record_upload_handle_owner_in(
+    owners: &mut std::collections::HashMap<String, UploadHandleOwner>,
+    handle_id: &str,
+    tenant_id: Option<&str>,
+    device_id: &str,
+    kind: UploadHandleKind,
+    now: std::time::Instant,
+) {
+    owners.retain(|_, owner| owner.expires_at > now);
+    owners.insert(
+        handle_id.to_string(),
+        UploadHandleOwner {
+            tenant_id: tenant_id.map(str::to_owned),
+            device_id: device_id.to_string(),
+            kind,
+            expires_at: now + UPLOAD_HANDLE_OWNER_TTL,
+        },
+    );
+}
+
+fn record_upload_handle_owner(
+    handle_id: &str,
+    tenant_id: Option<&str>,
+    device_id: &str,
+    kind: UploadHandleKind,
+) {
+    record_upload_handle_owner_in(
+        &mut UPLOAD_HANDLE_OWNERS.write(),
+        handle_id,
+        tenant_id,
+        device_id,
+        kind,
+        std::time::Instant::now(),
+    );
+}
+
+fn verify_upload_handle_owner_in(
+    owners: &mut std::collections::HashMap<String, UploadHandleOwner>,
+    handle_id: &str,
+    tenant_id: Option<&str>,
+    device_id: &str,
+    expected_kind: UploadHandleKind,
+    now: std::time::Instant,
+) -> Result<(), (StatusCode, Json<RpcError>)> {
+    owners.retain(|_, owner| owner.expires_at > now);
+    let Some(owner) = owners.get_mut(handle_id) else {
+        return Err(RpcError::forbidden(
+            "upload handle is unknown or not owned by this device".to_string(),
+        ));
+    };
+    if owner.kind != expected_kind {
+        return Err(RpcError::forbidden(
+            "upload handle does not match this upload command family".to_string(),
+        ));
+    }
+    if owner.device_id != device_id || owner.tenant_id.as_deref() != tenant_id {
+        return Err(RpcError::forbidden(
+            "upload handle belongs to another device or tenant".to_string(),
+        ));
+    }
+    owner.expires_at = now + UPLOAD_HANDLE_OWNER_TTL;
+    Ok(())
+}
+
+fn verify_upload_handle_owner(
+    handle_id: &str,
+    tenant_id: Option<&str>,
+    device_id: &str,
+    expected_kind: UploadHandleKind,
+) -> Result<(), (StatusCode, Json<RpcError>)> {
+    verify_upload_handle_owner_in(
+        &mut UPLOAD_HANDLE_OWNERS.write(),
+        handle_id,
+        tenant_id,
+        device_id,
+        expected_kind,
+        std::time::Instant::now(),
+    )
+}
+
+fn release_upload_handle_owner(handle_id: &str) {
+    UPLOAD_HANDLE_OWNERS.write().remove(handle_id);
 }
 
 #[cfg(test)]
@@ -2774,6 +2990,122 @@ mod tests {
         );
 
         let outside = tempfile::TempDir::new().unwrap();
-        assert!(opaque_target_for_host_path(&outside.path().to_string_lossy(), &workspaces).is_none());
+        assert!(
+            opaque_target_for_host_path(&outside.path().to_string_lossy(), &workspaces).is_none()
+        );
+    }
+
+    #[test]
+    fn upload_handles_enforce_device_tenant_kind_and_ttl() {
+        let mut owners = std::collections::HashMap::new();
+        let now = std::time::Instant::now();
+        let ws_handle = "upload-handle-ownership-ws";
+        let task_handle = "upload-handle-ownership-task";
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_err());
+
+        record_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now,
+        );
+        record_upload_handle_owner_in(
+            &mut owners,
+            task_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::TaskResource,
+            now,
+        );
+
+        // Matching device, tenant, and command family succeed.
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_ok());
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            task_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::TaskResource,
+            now
+        )
+        .is_ok());
+
+        // Cross-device, cross-tenant, and cross-command-family access are rejected.
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-2",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_err());
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-b"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_err());
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            None,
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_err());
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::TaskResource,
+            now
+        )
+        .is_err());
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            task_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            now
+        )
+        .is_err());
+
+        // Expired handles are swept lazily and rejected after TTL.
+        let after_ttl = now + UPLOAD_HANDLE_OWNER_TTL + std::time::Duration::from_secs(1);
+        assert!(verify_upload_handle_owner_in(
+            &mut owners,
+            ws_handle,
+            Some("tenant-a"),
+            "dev-1",
+            UploadHandleKind::Workspace,
+            after_ttl
+        )
+        .is_err());
+        assert!(owners.is_empty());
     }
 }

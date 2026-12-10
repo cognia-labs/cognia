@@ -616,7 +616,10 @@ pub(super) mod tests {
             self.resources.lock().await.insert(id, resource.clone());
             Ok(CreatedDesktop {
                 resource,
-                secrets: DesktopSecrets { traffic_token:Some("test-traffic".into()), ..secrets.clone() },
+                secrets: DesktopSecrets {
+                    traffic_token: Some("test-traffic".into()),
+                    ..secrets.clone()
+                },
             })
         }
         async fn inspect(

@@ -1530,13 +1530,6 @@ async fn list_invitations(
 ) -> Result<Json<Vec<Invitation>>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
     let scoped = claims.workspace_id.clone();
-    let manages_org = scoped.is_none()
-        && state
-            .store
-            .membership(&org_id, claims.user_id.as_str(), None)
-            .await?
-            .org_role
-            .is_some_and(|role| matches!(role, OrgRole::Owner | OrgRole::Admin));
     let before = match (params.before_created_at, params.before_id) {
         (Some(at), Some(id)) => Some((at, id)),
         (None, None) => None,
@@ -1545,9 +1538,25 @@ async fn list_invitations(
     if scoped.is_some() && params.workspace_id.is_some() && params.workspace_id != scoped {
         return Err(Failure::Auth(AuthError::Forbidden));
     }
+    // F22/F37: require live standing in the org (and scoped workspace) before
+    // listing invitations; an offboarded or removed user must not keep reading
+    // invitations they previously minted while an older grant is unexpired.
+    let scope = readable_scope(state.store.as_ref(), &claims).await?;
+    let (manages_org, visible_workspaces) = match scope {
+        WorkspaceScope::All => (true, None),
+        WorkspaceScope::Only(visible) => {
+            if let Some(requested_ws) = params.workspace_id.as_deref() {
+                if !visible.iter().any(|id| id == requested_ws) {
+                    return Err(Failure::Auth(AuthError::Forbidden));
+                }
+            }
+            (false, Some(visible))
+        }
+    };
     let query = crate::store::InvitationQuery {
         created_by: if manages_org { params.created_by } else { Some(claims.user_id.to_string()) },
         workspace_id: scoped.or(params.workspace_id),
+        visible_workspaces,
         state: params.state,
         now: (state.now)(),
         before,
@@ -1562,6 +1571,7 @@ async fn get_invitation(
     headers: HeaderMap,
 ) -> Result<Json<Invitation>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+    let _ = readable_scope(state.store.as_ref(), &claims).await?;
     let invitation = state
         .store
         .get_invitation(&org_id, &invitation_id)
@@ -1584,6 +1594,7 @@ async fn revoke_invitation(
     headers: HeaderMap,
 ) -> Result<Json<Invitation>, Failure> {
     let claims = verify_grant(&state.signer, authorization(&headers), &org_id).await?;
+    let _ = readable_scope(state.store.as_ref(), &claims).await?;
     let invitation = state
         .store
         .get_invitation(&org_id, &invitation_id)
@@ -3953,6 +3964,7 @@ mod tests {
     }
 
     fn app(store: InMemoryStore) -> Router {
+        store.set_default_now(1_000);
         let mut state = AppState::new(
             Arc::new(store),
             signer(),
@@ -5728,6 +5740,7 @@ mod tests {
     const CREDENTIAL: &str = "first-owner-secret";
 
     fn account_app(store: InMemoryStore, logto: Arc<FakeLogtoManagement>) -> Router {
+        store.set_default_now(1_000);
         let mut state = AppState::new(
             Arc::new(store),
             signer(),
@@ -7672,6 +7685,253 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = call(app(store), put_expiry(&cat(), &token_for(&ada()), serde_json::json!({"expiresAt": ends, "reason": "r"}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_expired_workspace_seat_is_refused_immediately_before_the_sweeper_runs() {
+        let store = InMemoryStore::new();
+        store.add_user(bob().as_str(), "Bob");
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Member, 2_000);
+
+        // Before expiry: guest can list their workspace and read its roster.
+        store.set_now(1_500);
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob()))).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // At/after expiry, BEFORE `sweep_lapsed_seats` runs: admission refuses immediately.
+        store.set_now(2_000);
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(app(store.clone()), get(&format!("/v1/orgs/{ORG}/workspaces"), &token_for(&bob()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn list_invitations_refuses_removed_workspace_members_and_offboarded_users() {
+        let store = seeded();
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Member);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace(ORG, "proj-2", "Venus");
+        store.add_workspace_member(ORG, "proj-1", bob().as_str(), WorkspaceRole::Maintainer);
+        store.add_workspace_member(ORG, "proj-2", bob().as_str(), WorkspaceRole::Member);
+
+        let mint_req = json_post(
+            &format!("/v1/orgs/{ORG}/invitations"),
+            &token_for(&bob()),
+            serde_json::json!({ "workspaceId": "proj-1", "workspaceRole": "member", "reason": "recruit" }),
+        );
+        let (status, _) = call(app(store.clone()), mint_req).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Mint grants BEFORE bob loses standing.
+        let ws_claims = GrantClaims::issue(
+            bob(),
+            OrgId::parse(ORG).unwrap(),
+            Some("proj-1".to_owned()),
+            Duration::from_secs(300),
+        )
+        .unwrap();
+        let ws_grant = format!("Bearer {}", signer().sign(&ws_claims).unwrap());
+        let org_grant = token_for(&bob());
+
+        // Remove bob from proj-1 (bob still belongs to org & proj-2).
+        let (status, _) = call(
+            app(store.clone()),
+            request_with_body(
+                "DELETE",
+                &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
+                &token_for(&ada()),
+                serde_json::json!({ "reason": "removed" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        // Workspace-scoped grant for proj-1 is immediately refused (403).
+        let (status, _) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations"), &ws_grant),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Org-scoped grant explicitly asking for proj-1 is refused (403).
+        let (status, _) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations?workspaceId=proj-1"), &org_grant),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Org-scoped grant listing across org hides invitations of workspaces bob lost.
+        let (status, rows) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations"), &org_grant),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows.as_array().unwrap().len(), 0);
+
+        // Offboard bob completely: org-scoped grant is now refused with 403 (and get/revoke refuse before 404).
+        let (status, _) = call(
+            app(store.clone()),
+            request_with_body(
+                "DELETE",
+                &format!("/v1/orgs/{ORG}/members/{}", bob().as_str()),
+                &token_for(&ada()),
+                serde_json::json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations"), &org_grant),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/invitations/inv_nonexistent"), &org_grant),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn re_inviting_or_re_adding_an_expired_unswept_seat_restores_access_immediately() {
+        let store = InMemoryStore::new();
+        store.add_org(ORG, "Acme");
+        store.link_org_to_logto(ORG, LOGTO_ORG);
+        store.add_user(ada().as_str(), "Ada");
+        store.add_user(bob().as_str(), "Bob");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.link_external_identity(ORG, "logto", Some(LOGTO_ORG), TEST_SUBJECT, bob().as_str());
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Viewer, 2_000);
+
+        // Advance clock past expiry WITHOUT running the sweeper.
+        store.set_now(3_000);
+        let (status, _) = call(
+            app(store.clone()),
+            get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // 1. Re-invite bob via generic /v1/invitations/accept with a fresh member seat & new expiry.
+        let logto = Arc::new(FakeLogtoManagement::default());
+        let mut state_app_now = AppState::new(
+            Arc::new(store.clone()),
+            signer(),
+            Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
+        )
+        .with_logto_management(logto)
+        .with_account_control(AccountControlConfig {
+            enabled: true,
+            ..AccountControlConfig::default()
+        });
+        state_app_now.now = Arc::new(|| 3_000);
+        let router_now = router(state_app_now);
+        let (status, minted) = call(
+            router_now.clone(),
+            json_post(
+                &format!("/v1/orgs/{ORG}/invitations"),
+                &token_for(&ada()),
+                serde_json::json!({
+                    "workspaceId": "proj-1",
+                    "workspaceRole": "member",
+                    "expiresInDays": 1,
+                    "seatExpiresInDays": 7,
+                    "reason": "renew guest via invite"
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{minted}");
+        let token = minted["token"].as_str().unwrap().to_owned();
+
+        let (status, accepted) = call(
+            router_now.clone(),
+            json_post(
+                "/v1/invitations/accept",
+                &oidc_token(LOGTO_ORG),
+                serde_json::json!({ "operationId": "op-renew-expired-1", "token": token }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{accepted}");
+        // Seat is now active with the new role (`member`) and future expiry.
+        let (status, _) = call(
+            router_now.clone(),
+            get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Member)
+        );
+
+        // 2. Expire again (before sweep) and re-add via set_workspace_member: stale expiry must be cleared.
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Viewer, 2_500);
+        let (status, _) = call(
+            router_now.clone(),
+            get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            router_now.clone(),
+            request_with_body(
+                "PATCH",
+                &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", bob().as_str()),
+                &token_for(&ada()),
+                serde_json::json!({ "role": "member", "reason": "restore standing" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            router_now,
+            get(&format!("/v1/orgs/{ORG}/workspaces/proj-1/members"), &token_for(&bob())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn leaving_with_a_time_limited_maintainer_successor_clears_their_seat_expiry() {
+        let store = InMemoryStore::new();
+        store.add_user(ada().as_str(), "Ada");
+        store.add_user(bob().as_str(), "Bob");
+        store.add_org_member(ORG, ada().as_str(), OrgRole::Member);
+        store.add_org_member(ORG, bob().as_str(), OrgRole::Member);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.add_workspace_member(ORG, "proj-1", ada().as_str(), WorkspaceRole::Maintainer);
+        store.add_workspace_member_until(ORG, "proj-1", bob().as_str(), WorkspaceRole::Maintainer, 5_000);
+        store.set_now(1_000);
+
+        let (status, body) = call(
+            app(store.clone()),
+            request_with_body(
+                "DELETE",
+                &format!("/v1/orgs/{ORG}/workspaces/proj-1/members/me?successorUserId={}", bob().as_str()),
+                &token_for(&ada()),
+                serde_json::json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        // Past the successor's old expiry: bob remains an active standing maintainer.
+        store.set_now(6_000);
+        assert_eq!(
+            store.membership(ORG, bob().as_str(), Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Maintainer)
+        );
     }
 
     // ── F01: shared-workspace lifecycle ─────────────────────────────────────

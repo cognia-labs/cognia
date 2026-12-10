@@ -145,7 +145,10 @@ fn require_org_server(kind: &str) -> Result<(), (StatusCode, Json<RpcError>)> {
         Ok(())
     } else {
         let problem = cognia_companion::org_policy::org_scope_unavailable();
-        Err((problem.status_code(), Json(RpcError::new(problem.code, problem.detail))))
+        Err((
+            problem.status_code(),
+            Json(RpcError::new(problem.code, problem.detail)),
+        ))
     }
 }
 
@@ -534,10 +537,17 @@ fn person_watchdog_with_interval(
                 });
             if let Some(code) = violation {
                 cognia_companion::host_surface_gate::person_execution_lease_revoke(&id, &binding);
-                if code == cognia_companion::standing::REVOKED_DURING_RUN && reason.read().is_none() {
-                    cognia_companion::audit::record_async("person_run_revoked", &format!("brain-{}", person.account_id),
-                        "person-brain", "deny", serde_json::json!({"accountId":person.account_id,"agentId":id,
-                            "kind":"sandboxed","code":code})).await;
+                if code == cognia_companion::standing::REVOKED_DURING_RUN && reason.read().is_none()
+                {
+                    cognia_companion::audit::record_async(
+                        "person_run_revoked",
+                        &format!("brain-{}", person.account_id),
+                        "person-brain",
+                        "deny",
+                        serde_json::json!({"accountId":person.account_id,"agentId":id,
+                            "kind":"sandboxed","code":code}),
+                    )
+                    .await;
                 }
                 *reason.write() = Some(code.clone());
                 emitter.emit(
@@ -2796,8 +2806,9 @@ pub(super) async fn dispatch(
                         .map(|info| info.public_url)
                         .or_else(|| server_state.tunnel.named_public_url())
                         .or_else(|| {
-                            dir.as_deref()
-                                .and_then(|d| cognia_companion::tunnel_ingress::load(d).published_url)
+                            dir.as_deref().and_then(|d| {
+                                cognia_companion::tunnel_ingress::load(d).published_url
+                            })
                         });
                     let bind_lan = server_state
                         .bind_mode()
@@ -3984,10 +3995,17 @@ mod tests {
         );
         tokio::task::yield_now().await;
         standing.refuse("person_not_member");
-        let departed = gate::Person { org: person.org_id.clone(), user: person.user_id.clone() };
+        let departed = gate::Person {
+            org: person.org_id.clone(),
+            user: person.user_id.clone(),
+        };
         assert_eq!(
             cognia_companion::standing::authority()
-                .actions(&departed, None, cognia_companion::standing::Freshness::Fresh)
+                .actions(
+                    &departed,
+                    None,
+                    cognia_companion::standing::Freshness::Fresh
+                )
                 .await
                 .unwrap_err()
                 .code,

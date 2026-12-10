@@ -122,7 +122,7 @@ pub(super) async fn dispatch(
             ensure_terminal_rpc_authorized(device_id).await?;
             let port: u16 = required(&args, "port")?;
             // netstat/lsof + kill shell out — keep them off the async runtime.
-            tokio::task::spawn_blocking(move || cognia_terminal::commands::terminal_kill_port(port))
+            tokio::task::spawn_blocking(move || cognia_terminal::commands::kill_port_blocking(port))
                 .await
                 .map_err(|e| RpcError::internal(e.to_string()))?
                 .map_err(RpcError::internal)

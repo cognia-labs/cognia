@@ -2,9 +2,11 @@
 //! seats whose end has passed, through the same store path a removal takes:
 //! a standing change (ADR-0253), the holder's shared-conversation standing
 //! recomputed, a `workspace.member.expired` audit row, their tickets revoked
-//! and membership frames published. A seat therefore lasts until at most one
-//! [`SWEEP_INTERVAL`] past its end; renewing it before then keeps it, because
-//! each removal re-checks the end under the store's lock.
+//! and membership frames published. Live admission reads (`membership` /
+//! `list_workspace_memberships`) already refuse a seat once `expires_at <= now`;
+//! this sweeper deletes the row, writes the expiry audit, revokes live tickets
+//! and broadcasts membership frames, re-checking under the store's lock so a
+//! renewed seat is kept.
 
 use std::time::Duration;
 
@@ -98,6 +100,11 @@ mod tests {
         store.add_workspace_member(ORG, "proj-1", "usr_stay", WorkspaceRole::Member);
         store.add_workspace_member_until(ORG, "proj-1", "usr_later", WorkspaceRole::Viewer, 5_000);
 
+        store.set_now(2_000);
+        // F06: admission reads refuse the expired seat immediately, before the sweeper runs.
+        assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
+        assert!(store.list_workspace_memberships(ORG, "usr_guest").await.unwrap().is_empty());
+        assert_eq!(store.membership(ORG, "usr_later", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Viewer));
         let removed = sweep_lapsed_seats(&state(store.clone(), 2_000)).await.unwrap();
         assert_eq!(removed, 1);
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
@@ -126,12 +133,103 @@ mod tests {
         let store = InMemoryStore::new();
         store.add_user("usr_guest", "Guest");
         store.add_workspace(ORG, "proj-1", "Mercury");
+        store.set_now(2_000);
         store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 1_000);
+        assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
         let lapsed = store.lapsed_seats(2_000, 10).await.unwrap();
         assert_eq!(lapsed.len(), 1);
         // Renewed between the finder and the removal.
         store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 9_000);
         assert_eq!(store.expire_workspace_seat(&lapsed[0], 2_000).await.unwrap(), None);
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
+    }
+
+    #[tokio::test]
+    async fn expired_seats_are_immediately_refused_across_direct_membership_auth_paths() {
+        let store = InMemoryStore::new();
+        store.add_user("usr_guest", "Guest");
+        store.add_user("usr_maint_live", "Live Maintainer");
+        store.add_user("usr_maint_exp", "Expired Maintainer");
+        store.add_org_member(ORG, "usr_maint_live", OrgRole::Member);
+        store.add_org_member(ORG, "usr_maint_exp", OrgRole::Member);
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        store.link_external_identity(ORG, "logto", None, "sub-guest", "usr_guest");
+        store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Maintainer, 1_000);
+        store.add_workspace_member(ORG, "proj-1", "usr_maint_live", WorkspaceRole::Maintainer);
+        store.add_workspace_member_until(ORG, "proj-1", "usr_maint_exp", WorkspaceRole::Maintainer, 1_000);
+
+        store.set_now(2_000);
+        // Direct membership & account discovery queries immediately ignore lapsed seats.
+        assert!(!store.human_is_workspace_member(ORG, "proj-1", "usr_guest").await.unwrap());
+        let subject = crate::store::SubjectRef {
+            provider: "logto".into(),
+            tenant: None,
+            subject: "sub-guest".into(),
+        };
+        assert!(store.list_account_memberships(&subject).await.unwrap().is_empty());
+
+        // An expired maintainer does NOT count as a remaining managing maintainer on leave_workspace.
+        let leave_err = store
+            .leave_workspace(
+                ORG,
+                "proj-1",
+                "usr_maint_live",
+                None,
+                crate::store::AuthorizationContext {
+                    actor_user_id: "usr_maint_live".into(),
+                    reason: "leave".into(),
+                    request_id: "req-leave-1".into(),
+                    grant_id: None,
+                    source: serde_json::json!({}),
+                    now: 2_000,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(leave_err, crate::store::StoreError::Refused(_)));
+
+        // An expired Maintainer cannot leave with a successor to promote another user,
+        // nor mutate or extend another member's workspace seat (F06).
+        store.add_user("usr_ally", "Ally");
+        store.add_org_member(ORG, "usr_ally", OrgRole::Member);
+        store.add_workspace_member(ORG, "proj-1", "usr_ally", WorkspaceRole::Viewer);
+        let expired_leave_ctx = crate::store::AuthorizationContext {
+            actor_user_id: "usr_maint_exp".into(),
+            reason: "handover".into(),
+            request_id: "req-exp-leave".into(),
+            grant_id: None,
+            source: serde_json::json!({}),
+            now: 2_000,
+        };
+        assert!(matches!(
+            store
+                .leave_workspace(ORG, "proj-1", "usr_maint_exp", Some("usr_ally"), expired_leave_ctx.clone())
+                .await,
+            Err(crate::store::StoreError::NotFound)
+        ));
+        // Ally stays a Viewer — never promoted to Maintainer.
+        assert_eq!(
+            store.membership(ORG, "usr_ally", Some("proj-1")).await.unwrap().workspace_role,
+            Some(WorkspaceRole::Viewer)
+        );
+        // Expired Maintainer cannot promote or remove another member or set seat expiry.
+        assert!(matches!(
+            store
+                .set_workspace_member(ORG, "proj-1", "usr_ally", WorkspaceRole::Member, expired_leave_ctx.clone())
+                .await,
+            Err(crate::store::StoreError::Forbidden)
+        ));
+        assert!(matches!(
+            store
+                .remove_workspace_member(ORG, "proj-1", "usr_ally", expired_leave_ctx.clone())
+                .await,
+            Err(crate::store::StoreError::Forbidden)
+        ));
+        assert!(matches!(
+            store
+                .set_workspace_seat_expiry(ORG, "proj-1", "usr_ally", Some(9_000), expired_leave_ctx)
+                .await,
+            Err(crate::store::StoreError::Forbidden)
+        ));
     }
 }

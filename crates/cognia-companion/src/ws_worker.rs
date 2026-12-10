@@ -278,7 +278,19 @@ pub async fn ws_worker_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<WorkerSocketQuery>,
     State(state): State<super::SharedState>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    let origin = super::web_origin::cross_origin_header(&headers);
+    let closures = super::standing::authority().closures();
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        return super::api::public_error_response(
+            StatusCode::FORBIDDEN,
+            "browser_origin_removed",
+            "browser origin was removed from Browser Access",
+            false,
+            serde_json::json!({}),
+        );
+    }
     let Some(store) = super::security_store::security_store() else {
         return super::api::public_error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -331,6 +343,8 @@ pub async fn ws_worker_handler(
                 binding.device_id,
                 state,
                 worker_authorization,
+                origin,
+                closures,
             )
         })
         .into_response()
@@ -766,7 +780,13 @@ async fn handle_worker_socket(
     device_id: String,
     state: super::SharedState,
     worker_authorization: Arc<WorkerAuthorization>,
+    origin: Option<String>,
+    mut closures: tokio::sync::broadcast::Receiver<super::standing::SocketClosure>,
 ) {
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        close_with(&mut socket, CLOSE_POLICY_VIOLATION, "browser_origin_removed").await;
+        return;
+    }
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, receive_worker_hello(&mut socket)).await {
         Ok(Ok(hello)) => hello,
         Ok(Err(reason)) => {
@@ -783,6 +803,10 @@ async fn handle_worker_socket(
             return;
         }
     };
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        close_with(&mut socket, CLOSE_POLICY_VIOLATION, "browser_origin_removed").await;
+        return;
+    }
     if let Err((_, reason)) = worker_authorization.check(false) {
         close_revoked_worker(&mut socket, reason).await;
         return;
@@ -846,9 +870,21 @@ async fn handle_worker_socket(
     let idle_timeout = Duration::from_secs(IDLE_TIMEOUT_SECS);
     let mut last_activity = Instant::now();
     let mut detach_reason = "socket_closed";
+    let mut closures_open = origin.is_some();
 
     loop {
         tokio::select! {
+            closure = closures.recv(), if closures_open => {
+                if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    closures_open = false;
+                } else if super::web_origin::origin_closure_triggered(closure, origin.as_deref()) {
+                    detach_reason = "browser_origin_removed";
+                    outgoing.close();
+                    while outgoing.try_recv().is_ok() {}
+                    close_revoked_worker(&mut socket, "browser_origin_removed").await;
+                    break;
+                }
+            }
             next_outgoing = outgoing.recv() => {
                 match next_outgoing {
                     Some(queued) => {
@@ -934,6 +970,13 @@ async fn handle_worker_socket(
                 }
             }
             _ = authorization.tick() => {
+                if !super::web_origin::allows_live_origin(origin.as_deref()) {
+                    detach_reason = "browser_origin_removed";
+                    outgoing.close();
+                    while outgoing.try_recv().is_ok() {}
+                    close_revoked_worker(&mut socket, "browser_origin_removed").await;
+                    break;
+                }
                 if let Err((reason, message)) = worker_authorization.check(true) {
                     detach_reason = reason;
                     outgoing.close();

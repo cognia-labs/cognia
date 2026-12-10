@@ -28,10 +28,18 @@ pub struct OperatorArgs {
 }
 
 pub fn parse_args(args: &[String]) -> Result<OperatorArgs> {
-    let Some(command) = args
-        .first()
-        .filter(|s| matches!(s.as_str(), "store-key" | "smoke" | "control-smoke" | "handoff-smoke" | "workload-smoke" | "authority-smoke" | "complete-qualification"))
-    else {
+    let Some(command) = args.first().filter(|s| {
+        matches!(
+            s.as_str(),
+            "store-key"
+                | "smoke"
+                | "control-smoke"
+                | "handoff-smoke"
+                | "workload-smoke"
+                | "authority-smoke"
+                | "complete-qualification"
+        )
+    }) else {
         return Err(refused("managed_desktop_operator_usage"));
     };
     let mut directory = None;
@@ -65,7 +73,16 @@ pub fn parse_args(args: &[String]) -> Result<OperatorArgs> {
             _ => return Err(refused("managed_desktop_operator_usage")),
         }
     }
-    if matches!(command.as_str(), "smoke" | "control-smoke" | "handoff-smoke" | "workload-smoke" | "authority-smoke" | "complete-qualification") != permit {
+    if matches!(
+        command.as_str(),
+        "smoke"
+            | "control-smoke"
+            | "handoff-smoke"
+            | "workload-smoke"
+            | "authority-smoke"
+            | "complete-qualification"
+    ) != permit
+    {
         return Err(refused(
             "managed_desktop_smoke_explicit_permission_required",
         ));
@@ -300,10 +317,16 @@ mod tests {
         assert!(parse_args(&control).is_err());
         control.push(PERMIT.into());
         assert!(parse_args(&control).is_ok());
-        for command in ["workload-smoke", "authority-smoke", "complete-qualification"] {
-            let mut input=base.clone();input[0]=command.into();
+        for command in [
+            "workload-smoke",
+            "authority-smoke",
+            "complete-qualification",
+        ] {
+            let mut input = base.clone();
+            input[0] = command.into();
             assert!(parse_args(&input).is_err());
-            input.push(PERMIT.into());assert!(parse_args(&input).is_ok());
+            input.push(PERMIT.into());
+            assert!(parse_args(&input).is_ok());
             input.extend(args(&["--receipt", "/tmp/untrusted.json"]));
             assert!(parse_args(&input).is_err());
         }
@@ -325,7 +348,15 @@ mod tests {
     }
     #[test]
     fn handoff_smoke_requires_private_request_and_explicit_paid_permission() {
-        let base = args(&["handoff-smoke", "--host-kind", "headless", "--data-dir", "/tmp/host", "--config", "e2b"]);
+        let base = args(&[
+            "handoff-smoke",
+            "--host-kind",
+            "headless",
+            "--data-dir",
+            "/tmp/host",
+            "--config",
+            "e2b",
+        ]);
         assert!(parse_args(&base).is_err());
         let mut input = base;
         input.extend(args(&["--handoff-request", "/tmp/request.json"]));

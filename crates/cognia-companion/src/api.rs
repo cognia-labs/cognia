@@ -1278,31 +1278,26 @@ pub async fn rpc_handler(
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
     );
-    let response = match super::remote_execution::execute(&state, request).await {
+    let (outcome, response) = match super::remote_execution::execute_observed(&state, request).await
+    {
         Ok(super::remote_execution::ExecutionOutcome::Completed {
             request_id,
             operation_id,
             result,
-            replayed,
-        }) => {
-            if replayed {
-                super::metrics::record_operation(super::metrics::OperationOutcome::Replayed);
-            } else if operation_id.is_some() {
-                super::metrics::record_operation(super::metrics::OperationOutcome::Completed);
-            }
-            observation.finish(super::metrics::RpcOutcome::Completed);
+            ..
+        }) => (
+            super::metrics::RpcOutcome::Completed,
             (
                 StatusCode::OK,
                 Json(completed_rpc_response(request_id, operation_id, result)),
             )
-                .into_response()
-        }
+                .into_response(),
+        ),
         Ok(super::remote_execution::ExecutionOutcome::Accepted {
             request_id,
             operation_id,
-        }) => {
-            super::metrics::record_operation(super::metrics::OperationOutcome::Accepted);
-            observation.finish(super::metrics::RpcOutcome::Accepted);
+        }) => (
+            super::metrics::RpcOutcome::Accepted,
             (
                 StatusCode::ACCEPTED,
                 Json(super::operations::Operation::running(
@@ -1310,19 +1305,27 @@ pub async fn rpc_handler(
                     request_id,
                 )),
             )
-                .into_response()
-        }
+                .into_response(),
+        ),
+        Err(error) if error.replayed => (
+            super::metrics::RpcOutcome::ReplayedError,
+            error.problem.into_response(),
+        ),
         Err(error) => {
-            observation.finish(super::metrics::RpcOutcome::Error {
-                rejection: super::metrics::RpcRejection::classify(
-                    error.status_code(),
-                    &error.detail,
-                ),
-            });
-            error.into_response()
+            let rejection = super::metrics::RpcRejection::classify_problem(
+                error.problem.status_code(),
+                Some(error.problem.code.as_str()),
+                &error.problem.detail,
+            );
+            (
+                super::metrics::RpcOutcome::Error { rejection },
+                error.problem.into_response(),
+            )
         }
     };
-    private_evidence_response(private_evidence, response)
+    let response = private_evidence_response(private_evidence, response);
+    observation.finish(outcome);
+    response
 }
 
 /// Loopback Headless RPC adapter. Authentication is provided by
@@ -1335,12 +1338,20 @@ pub async fn internal_rpc_handler(
     State(state): State<SharedState>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    let observation = super::metrics::RpcObservation::start(super::metrics::RpcPlane::Internal);
+    // Exclude Host turn metric self-reporting from internal business RPC distributions (F07).
+    let observation = (name != "host_turn_observe")
+        .then(|| super::metrics::RpcObservation::start(super::metrics::RpcPlane::Internal));
     let Json(args) = match body {
         Ok(body) => body,
         Err(rejection) => {
-            observation.finish(super::metrics::RpcOutcome::Error { rejection: None });
-            return json_rejection_problem(rejection).into_response();
+            if name == "host_turn_observe" {
+                super::metrics::turns::record_rejected("envelope");
+            }
+            let response = json_rejection_problem(rejection).into_response();
+            if let Some(observation) = observation {
+                observation.finish(super::metrics::RpcOutcome::Error { rejection: None });
+            }
+            return response;
         }
     };
     let idempotency_key = headers
@@ -1361,27 +1372,17 @@ pub async fn internal_rpc_handler(
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
     );
-    let response = match super::remote_execution::execute(&state, request).await {
-        Ok(super::remote_execution::ExecutionOutcome::Completed {
-            operation_id,
-            result,
-            replayed,
-            ..
-        }) => {
-            if replayed {
-                super::metrics::record_operation(super::metrics::OperationOutcome::Replayed);
-            } else if operation_id.is_some() {
-                super::metrics::record_operation(super::metrics::OperationOutcome::Completed);
-            }
-            observation.finish(super::metrics::RpcOutcome::Completed);
-            (StatusCode::OK, Json(result)).into_response()
-        }
+    let (outcome, response) = match super::remote_execution::execute_observed(&state, request).await
+    {
+        Ok(super::remote_execution::ExecutionOutcome::Completed { result, .. }) => (
+            super::metrics::RpcOutcome::Completed,
+            (StatusCode::OK, Json(result)).into_response(),
+        ),
         Ok(super::remote_execution::ExecutionOutcome::Accepted {
             request_id,
             operation_id,
-        }) => {
-            super::metrics::record_operation(super::metrics::OperationOutcome::Accepted);
-            observation.finish(super::metrics::RpcOutcome::Accepted);
+        }) => (
+            super::metrics::RpcOutcome::Accepted,
             (
                 StatusCode::ACCEPTED,
                 Json(super::operations::Operation::running(
@@ -1389,19 +1390,29 @@ pub async fn internal_rpc_handler(
                     request_id,
                 )),
             )
-                .into_response()
-        }
+                .into_response(),
+        ),
+        Err(error) if error.replayed => (
+            super::metrics::RpcOutcome::ReplayedError,
+            error.problem.into_response(),
+        ),
         Err(error) => {
-            observation.finish(super::metrics::RpcOutcome::Error {
-                rejection: super::metrics::RpcRejection::classify(
-                    error.status_code(),
-                    &error.detail,
-                ),
-            });
-            error.into_response()
+            let rejection = super::metrics::RpcRejection::classify_problem(
+                error.problem.status_code(),
+                Some(error.problem.code.as_str()),
+                &error.problem.detail,
+            );
+            (
+                super::metrics::RpcOutcome::Error { rejection },
+                error.problem.into_response(),
+            )
         }
     };
-    private_evidence_response(private_evidence, response)
+    let response = private_evidence_response(private_evidence, response);
+    if let Some(observation) = observation {
+        observation.finish(outcome);
+    }
+    response
 }
 
 fn completed_rpc_response(

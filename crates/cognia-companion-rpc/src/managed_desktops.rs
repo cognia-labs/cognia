@@ -1,5 +1,9 @@
 //! Authenticated Host routing for ADR-0233. Caller identity is never RPC data.
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use cognia_automation::automation::{
@@ -29,7 +33,6 @@ pub const COMMANDS: &[&str] = &[
     "managed_desktop_results_prepare_delete",
     "managed_desktop_results_commit_delete",
     "managed_desktop_results_abort_delete",
-
     "managed_desktop_handoff_source_host",
     "managed_desktop_handoff_deliveries",
     "managed_desktop_handoff_prepare",
@@ -213,9 +216,11 @@ impl ManagedDesktopSecrets for HostSecrets {
     async fn has_provider_key(&self, config: &ManagedDesktopConfig) -> Result<bool> {
         let reference = config.secret_ref();
         secret_io(move || {
-            Ok(cognia_secrets::secret_store::get(SECRET_SERVICE, &reference)
-                .map_err(|_| refused("managed_desktop_secret_unavailable"))?
-                .is_some_and(|key| !key.is_empty()))
+            Ok(
+                cognia_secrets::secret_store::get(SECRET_SERVICE, &reference)
+                    .map_err(|_| refused("managed_desktop_secret_unavailable"))?
+                    .is_some_and(|key| !key.is_empty()),
+            )
         })
         .await
     }
@@ -284,9 +289,7 @@ fn install_delegation_runtime(service: &ManagedDesktopService, events: Option<Ho
         Arc::new(|owner| {
             host_identity::current()
                 .ok()
-                .and_then(|binding| {
-                    host_identity::namespace_for_tenant(&binding.remote_tenant_id)
-                })
+                .and_then(|binding| host_identity::namespace_for_tenant(&binding.remote_tenant_id))
                 .is_some_and(|current| current == owner)
         }),
         Arc::new(host_identity::account_binding_epoch),
@@ -315,7 +318,9 @@ struct DelegationRevokeArgs {
 }
 fn delegation_json(grant: &ManagedDesktopDelegation) -> Value {
     let grantee = match &grant.grantee {
-        ManagedDesktopGrantee::Acceptance { acceptance_id, .. } => serde_json::json!({"kind":"acceptance","acceptanceId":acceptance_id}),
+        ManagedDesktopGrantee::Acceptance { acceptance_id, .. } => {
+            serde_json::json!({"kind":"acceptance","acceptanceId":acceptance_id})
+        }
         _ => serde_json::json!(grant.grantee),
     };
     serde_json::json!({
@@ -342,10 +347,8 @@ pub async fn install(
     let installed_directory = directory.clone();
     let identity = host_id.to_owned();
     let (service, release_status) = tokio::task::spawn_blocking(move || {
-        let loaded = crate::managed_desktop_release::load_installed(
-            &directory,
-            bundled_release.as_deref(),
-        );
+        let loaded =
+            crate::managed_desktop_release::load_installed(&directory, bundled_release.as_deref());
         let release_status = crate::managed_desktop_release::ReleaseStatus::of(&loaded);
         let release = match loaded {
             Ok(release) => release.map(|(release, _)| release),
@@ -370,10 +373,19 @@ pub async fn install(
     .map_err(|_| refused("managed_desktop_storage_unavailable"))??;
     install_delegation_runtime(&service, events.clone());
     cognia_automation::cua_sandbox::registry::install_managed_agent_service(Some(&service));
-    let qualification = Arc::new(qualification::QualificationRuntime::new(service.clone(), events.clone()));
-    let acceptance = Arc::new(crate::managed_desktop_acceptance::AcceptanceRuntime::new(service.clone(), events.clone()));
+    let qualification = Arc::new(qualification::QualificationRuntime::new(
+        service.clone(),
+        events.clone(),
+    ));
+    let acceptance = Arc::new(crate::managed_desktop_acceptance::AcceptanceRuntime::new(
+        service.clone(),
+        events.clone(),
+    ));
     if let Err(error) = acceptance.reconcile(&installed_directory).await {
-        log::warn!("managed desktop acceptance startup reconciliation: {}", error.code);
+        log::warn!(
+            "managed desktop acceptance startup reconciliation: {}",
+            error.code
+        );
     }
     let acceptance_worker = acceptance.clone();
     let input_events = events.clone();
@@ -390,14 +402,28 @@ pub async fn install(
             if let Err(error) = acceptance_worker.reconcile(&evidence_directory).await {
                 log::warn!("managed desktop acceptance reconciliation: {}", error.code);
             }
-            if let Err(error) = crate::managed_desktop_results::reconcile(&evidence_directory, &service, &evidence_host).await {
+            if let Err(error) = crate::managed_desktop_results::reconcile(
+                &evidence_directory,
+                &service,
+                &evidence_host,
+            )
+            .await
+            {
                 log::warn!("managed desktop evidence reconciliation: {}", error.code);
             }
-            if let Err(error) = qualification::reconcile_handoffs(&evidence_directory, &service).await {
-                log::warn!("managed desktop qualification handoff cleanup: {}", error.code);
+            if let Err(error) =
+                qualification::reconcile_handoffs(&evidence_directory, &service).await
+            {
+                log::warn!(
+                    "managed desktop qualification handoff cleanup: {}",
+                    error.code
+                );
             }
             if let Err(error) = qualification::reconcile_devices(&service).await {
-                log::warn!("managed desktop qualification device cleanup: {}", error.code);
+                log::warn!(
+                    "managed desktop qualification device cleanup: {}",
+                    error.code
+                );
             }
             if let Err(error) = service.reconcile().await {
                 log::warn!("managed desktop reconciliation: {}", error.code);
@@ -430,7 +456,13 @@ pub async fn install(
 /// person needs to be told about.
 fn monitor_signature(
     monitors: &std::collections::BTreeMap<String, ManagedDesktopMonitor>,
-) -> Vec<(String, u32, Option<i64>, Option<i64>, Vec<ManagedDesktopAlert>)> {
+) -> Vec<(
+    String,
+    u32,
+    Option<i64>,
+    Option<i64>,
+    Vec<ManagedDesktopAlert>,
+)> {
     monitors
         .iter()
         .map(|(owner, m)| {
@@ -486,7 +518,10 @@ pub fn register_native_frames() -> Result<()> {
         .and_then(|host| {
             host.register_native_frames(
                 "managed-desktop",
-                Arc::new(ManagedNativeFrameProvider::new(service, Arc::new(native_frame_context))),
+                Arc::new(ManagedNativeFrameProvider::new(
+                    service,
+                    Arc::new(native_frame_context),
+                )),
             )
         })
         .map_err(|_| refused("managed_desktop_frames_unavailable"))
@@ -607,9 +642,11 @@ impl ManagedControlAuthority for NativeFrameAuthority {
         Arc::new(|| false)
     }
     async fn revalidate(&self, expected: &ManagedDesktopPrincipal) -> Result<()> {
-        if self.checked.lock().is_some_and(|at| {
-            at.elapsed() < cognia_remote_desktop::session::ADMISSION_INTERVAL
-        }) {
+        if self
+            .checked
+            .lock()
+            .is_some_and(|at| at.elapsed() < cognia_remote_desktop::session::ADMISSION_INTERVAL)
+        {
             return Ok(());
         }
         let caller = self.caller.clone();
@@ -710,7 +747,10 @@ async fn execute_native_input_with_delivery(
 }
 
 /// Whether a freshly derived principal is still the one an operation began as.
-fn same_principal(current: &ManagedDesktopPrincipal, expected: &ManagedDesktopPrincipal) -> Result<()> {
+fn same_principal(
+    current: &ManagedDesktopPrincipal,
+    expected: &ManagedDesktopPrincipal,
+) -> Result<()> {
     if current.owner_principal_id != expected.owner_principal_id
         || current.principal_id != expected.principal_id
         || current.host_id != expected.host_id
@@ -762,7 +802,9 @@ impl ManagedControlAuthority for HostAuthority<'_> {
                     .as_ref()
                     .is_some_and(|policy| policy.check().is_err())
             {
-                if let Some(observer) = &observer { observer(false); }
+                if let Some(observer) = &observer {
+                    observer(false);
+                }
                 return false;
             }
             let caller = Caller {
@@ -778,7 +820,9 @@ impl ManagedControlAuthority for HostAuthority<'_> {
                     && current.authority == expected.authority
                     && current.require_human().is_ok()
             });
-            if let Some(observer) = &observer { observer(admitted); }
+            if let Some(observer) = &observer {
+                observer(admitted);
+            }
             admitted
         })
     }
@@ -790,8 +834,10 @@ impl ManagedControlAuthority for HostAuthority<'_> {
         if let Some(check) = &self.admin_check {
             check()?;
         }
-        let current = qualification_principal_check(self.caller,self.host_id,expected);
-        tokio::task::spawn_blocking(move || current()).await.map_err(|_| refused("managed_desktop_forbidden"))?
+        let current = qualification_principal_check(self.caller, self.host_id, expected);
+        tokio::task::spawn_blocking(move || current())
+            .await
+            .map_err(|_| refused("managed_desktop_forbidden"))?
     }
 }
 
@@ -821,11 +867,27 @@ fn authority(
 
 /// The deletion operation holds a live authenticated principal check while its
 /// filesystem work is queued. Persisted cleanup later uses its exact receipt.
-pub fn task_deletion_admission(caller: Caller<'_>, host: String, owner: Option<String>) -> Arc<dyn Fn() -> bool + Send + Sync> {
-    let device_id = caller.device_id.to_owned(); let tenant = caller.tenant_id.map(str::to_owned);
-    let scope = caller.scope.map(str::to_owned); let local = caller.local;
-    Arc::new(move || principal(&Caller { device_id:&device_id,tenant_id:tenant.as_deref(),scope:scope.as_deref(),local }, &host)
-        .is_ok_and(|p| Some(p.owner_principal_id) == owner))
+pub fn task_deletion_admission(
+    caller: Caller<'_>,
+    host: String,
+    owner: Option<String>,
+) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    let device_id = caller.device_id.to_owned();
+    let tenant = caller.tenant_id.map(str::to_owned);
+    let scope = caller.scope.map(str::to_owned);
+    let local = caller.local;
+    Arc::new(move || {
+        principal(
+            &Caller {
+                device_id: &device_id,
+                tenant_id: tenant.as_deref(),
+                scope: scope.as_deref(),
+                local,
+            },
+            &host,
+        )
+        .is_ok_and(|p| Some(p.owner_principal_id) == owner)
+    })
 }
 
 fn principal(caller: &Caller<'_>, host_id: &str) -> Result<ManagedDesktopPrincipal> {
@@ -904,15 +966,19 @@ enum CredentialSourceArgs {
 /// A copied key must name the Host's own E2B code-sandbox provider whose
 /// credential is a secret-store entry; env and file sources are operator
 /// configuration and are not copied (ADR-0233 §1).
-async fn credential_value(directory: &Path, source: CredentialSourceArgs) -> Result<ProviderSecret> {
+async fn credential_value(
+    directory: &Path,
+    source: CredentialSourceArgs,
+) -> Result<ProviderSecret> {
     match source {
         CredentialSourceArgs::Key { key } => ProviderSecret::parse(&key),
         CredentialSourceArgs::RemoteSandbox { provider_id } => {
             let directory = directory.to_owned();
             secret_io(move || {
                 use cognia_sandbox_pool::providers::{CredentialSource, ProviderKind};
-                let settings = cognia_sandbox_pool::desktop::DesktopRemoteSandboxes::load(&directory)
-                    .map_err(|_| refused("managed_desktop_credential_source_unavailable"))?;
+                let settings =
+                    cognia_sandbox_pool::desktop::DesktopRemoteSandboxes::load(&directory)
+                        .map_err(|_| refused("managed_desktop_credential_source_unavailable"))?;
                 let provider = settings
                     .providers
                     .providers
@@ -1286,7 +1352,9 @@ impl Drop for PendingTasks {
 // treating a disappeared pending request as denial/revocation/expiry.
 fn resolve_closed_host_consent(
     broker: &cognia_automation::automation::consent::ConsentBroker,
-    id: &str, device: &str, operations: &[String],
+    id: &str,
+    device: &str,
+    operations: &[String],
 ) {
     let approved = cognia_companion::host_consent::take_approved(device, operations);
     broker.resolve(id, approved, false, None, None);
@@ -1333,7 +1401,10 @@ fn install_host_consent_bridge(
                 }
                 // Denial, expiry, revocation and a racing approval all remove
                 // the pending ask. Recheck approval before resolving it closed.
-                if !cognia_companion::host_consent::pending().iter().any(|request| request.id == request_id) {
+                if !cognia_companion::host_consent::pending()
+                    .iter()
+                    .any(|request| request.id == request_id)
+                {
                     resolve_closed_host_consent(&broker, &id, &device_id, &operations);
                     return;
                 }
@@ -1644,7 +1715,12 @@ pub async fn dispatch(
     runtime: Option<ManagedControlRuntime>,
     admin_check: Option<AdminAuthorityCheck>,
 ) -> Result<Value> {
-    if matches!(name, "managed_desktop_delegate" | "managed_desktop_delegation_revoke" | "managed_desktop_delegation_list") {
+    if matches!(
+        name,
+        "managed_desktop_delegate"
+            | "managed_desktop_delegation_revoke"
+            | "managed_desktop_delegation_list"
+    ) {
         delegation_deployment(cognia_companion::deployment::deployment_mode())?;
     }
     if !COMMANDS.contains(&name) {
@@ -1667,13 +1743,20 @@ pub async fn dispatch(
     let scope = caller.scope.map(str::to_owned);
     let local = caller.local;
     let host = host_id.clone();
-    let principal = match tokio::task::spawn_blocking(move || principal(&Caller {
-        device_id: &device,
-        tenant_id: tenant.as_deref(),
-        scope: scope.as_deref(),
-        local,
-    }, &host)).await.map_err(|_| refused("managed_desktop_forbidden"))? {
-
+    let principal = match tokio::task::spawn_blocking(move || {
+        principal(
+            &Caller {
+                device_id: &device,
+                tenant_id: tenant.as_deref(),
+                scope: scope.as_deref(),
+                local,
+            },
+            &host,
+        )
+    })
+    .await
+    .map_err(|_| refused("managed_desktop_forbidden"))?
+    {
         Ok(principal) => principal,
         Err(error) => {
             service.revoke_control_principal(caller.device_id).await;
@@ -1770,14 +1853,20 @@ pub async fn dispatch(
         return finish_operation_result(name, &principal, &authority, result).await;
     }
     if crate::managed_desktop_results::COMMANDS.contains(&name) {
-        let value = crate::managed_desktop_results::dispatch(&directory, &service, &principal, &authority, name, args).await?;
+        let value = crate::managed_desktop_results::dispatch(
+            &directory, &service, &principal, &authority, name, args,
+        )
+        .await?;
         if name == "managed_desktop_results_complete" {
             let cleanup = match acceptance_runtime() {
                 Ok(runtime) => runtime.reconcile(&directory).await,
                 Err(error) => Err(error),
             };
             if let Err(error) = cleanup {
-                log::warn!("managed desktop acceptance post-complete cleanup: {}", error.code);
+                log::warn!(
+                    "managed desktop acceptance post-complete cleanup: {}",
+                    error.code
+                );
             }
         }
         return Ok(value);
@@ -1789,25 +1878,44 @@ pub async fn dispatch(
             authority.revalidate(&principal).await?;
             let current = qualification_principal_check(authority.caller, &host_id, &principal);
             let lease = authority.admin_check.clone();
-            let current = Arc::new(move || { if let Some(check) = &lease { check()?; } current() });
-            encode(acceptance_runtime()?.start(directory.clone(), principal.clone(), decode(args)?, current).await?)
+            let current = Arc::new(move || {
+                if let Some(check) = &lease {
+                    check()?;
+                }
+                current()
+            });
+            encode(
+                acceptance_runtime()?
+                    .start(directory.clone(), principal.clone(), decode(args)?, current)
+                    .await?,
+            )
         }
         "managed_desktop_acceptance_attach" => {
             require_acceptance_admin(&authority.caller, &principal)?;
             let a: crate::managed_desktop_acceptance::Attach = decode(args)?;
-            let value = service.acceptance_attach(&principal,&a.acceptance_id,a.session_key,&authority).await?;
+            let value = service
+                .acceptance_attach(&principal, &a.acceptance_id, a.session_key, &authority)
+                .await?;
             acceptance_runtime()?.notify();
             encode(value)
         }
         "managed_desktop_acceptance_cancel" => {
             require_acceptance_admin(&authority.caller, &principal)?;
             let a: crate::managed_desktop_acceptance::RunId = decode(args)?;
-            encode(acceptance_runtime()?.cancel(&directory,&principal,&a.acceptance_id,&authority).await?)
+            encode(
+                acceptance_runtime()?
+                    .cancel(&directory, &principal, &a.acceptance_id, &authority)
+                    .await?,
+            )
         }
         "managed_desktop_acceptance_status" => {
             require_acceptance_admin(&authority.caller, &principal)?;
             let a: crate::managed_desktop_acceptance::RunId = decode(args)?;
-            encode(service.acceptance_status(&principal,&a.acceptance_id).await?)
+            encode(
+                service
+                    .acceptance_status(&principal, &a.acceptance_id)
+                    .await?,
+            )
         }
         "managed_desktop_acceptance_list" => {
             require_acceptance_admin(&authority.caller, &principal)?;
@@ -1815,7 +1923,16 @@ pub async fn dispatch(
             Ok(serde_json::json!({"runs":service.acceptance_list(&principal).await?}))
         }
         "managed_desktop_acceptance_checkpoint" | "managed_desktop_acceptance_complete" => {
-            crate::managed_desktop_acceptance::tools(&directory,acceptance_runtime()?.as_ref(),&principal,&authority,authority.caller.local,name,args).await
+            crate::managed_desktop_acceptance::tools(
+                &directory,
+                acceptance_runtime()?.as_ref(),
+                &principal,
+                &authority,
+                authority.caller.local,
+                name,
+                args,
+            )
+            .await
         }
         "managed_desktop_delegate" => {
             let a: DelegateArgs = decode(args)?;
@@ -1838,14 +1955,21 @@ pub async fn dispatch(
             principal.require_admin()?;
             authority.revalidate(&principal).await?;
             let grant = service
-                .delegation_revoke(&principal, &a.delegation_id, a.expected_revision, &authority)
+                .delegation_revoke(
+                    &principal,
+                    &a.delegation_id,
+                    a.expected_revision,
+                    &authority,
+                )
                 .await?;
             Ok(delegation_json(&grant))
         }
         "managed_desktop_delegation_list" => {
             let _: QualifyEmptyArgs = decode(args)?;
             let grants = service.delegation_list(&principal).await?;
-            Ok(serde_json::json!({"delegations":grants.iter().map(delegation_json).collect::<Vec<_>>()}))
+            Ok(
+                serde_json::json!({"delegations":grants.iter().map(delegation_json).collect::<Vec<_>>()}),
+            )
         }
         "managed_desktop_qualify_start" => {
             let a: QualifyStartArgs = decode(args)?;
@@ -1853,7 +1977,18 @@ pub async fn dispatch(
             authority.revalidate(&principal).await?;
             let runtime = qualification_runtime()?;
             let current = qualification_principal_check(caller, &host_id, &principal);
-            encode(runtime.start(directory.clone(), principal.clone(), a.provider_config_id, a.scope, a.handoff, current).await?)
+            encode(
+                runtime
+                    .start(
+                        directory.clone(),
+                        principal.clone(),
+                        a.provider_config_id,
+                        a.scope,
+                        a.handoff,
+                        current,
+                    )
+                    .await?,
+            )
         }
         "managed_desktop_qualify_status" => {
             let a: QualifyRunArgs = decode(args)?;
@@ -1867,16 +2002,26 @@ pub async fn dispatch(
             let a: QualifyApproveArgs = decode(args)?;
             require_qualification_admin(&principal)?;
             authority.revalidate(&principal).await?;
-            encode(qualification_runtime()?.approve(&principal, &a.run_id, &a.quote_id).await?)
+            encode(
+                qualification_runtime()?
+                    .approve(&principal, &a.run_id, &a.quote_id)
+                    .await?,
+            )
         }
         "managed_desktop_qualify_cancel" => {
             let a: QualifyRunArgs = decode(args)?;
             require_qualification_admin(&principal)?;
             authority.revalidate(&principal).await?;
-            encode(qualification_runtime()?.cancel(&principal, &a.run_id).await?)
+            encode(
+                qualification_runtime()?
+                    .cancel(&principal, &a.run_id)
+                    .await?,
+            )
         }
         "managed_desktop_handoff_source_host" => {
-            if args.as_object().is_none_or(|value| !value.is_empty()) { return Err(refused("managed_desktop_invalid_request")); }
+            if args.as_object().is_none_or(|value| !value.is_empty()) {
+                return Err(refused("managed_desktop_invalid_request"));
+            }
             Ok(serde_json::json!({"hostId": host_id}))
         }
         "managed_desktop_handoff_deliveries" => {
@@ -1889,17 +2034,30 @@ pub async fn dispatch(
             encode(result)
         }
         "managed_desktop_handoff_prepare" => {
-            let result = crate::managed_desktop_handoff::prepare(&directory, &service, &principal, decode(args)?).await?;
+            let result = crate::managed_desktop_handoff::prepare(
+                &directory,
+                &service,
+                &principal,
+                decode(args)?,
+            )
+            .await?;
             authority.revalidate(&principal).await?;
             encode(result)
         }
         "managed_desktop_handoff_revoke_source" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Revoke { conversation_ids: Vec<String> }
+            struct Revoke {
+                conversation_ids: Vec<String>,
+            }
             let request: Revoke = decode(args)?;
             authority.revalidate(&principal).await?;
-            crate::managed_desktop_handoff::revoke(&directory, &principal, request.conversation_ids).await?;
+            crate::managed_desktop_handoff::revoke(
+                &directory,
+                &principal,
+                request.conversation_ids,
+            )
+            .await?;
             Ok(Value::Null)
         }
         "managed_desktop_release_status" => {
@@ -1996,7 +2154,9 @@ pub async fn dispatch(
         "managed_desktop_prepare_template" => {
             let a: CreateManagedDesktop = decode(args)?;
             let id = a.provider_config_id.clone();
-            service.prepare_template_with_authority(&principal, a, &authority).await?;
+            service
+                .prepare_template_with_authority(&principal, a, &authority)
+                .await?;
             let summary = service
                 .list_configs(&principal)
                 .await?
@@ -2005,7 +2165,11 @@ pub async fn dispatch(
                 .ok_or_else(|| refused("managed_desktop_config_missing"))?;
             encode(summary)
         }
-        "managed_desktop_create" => encode(service.create_with_authority(&principal, decode(args)?, &authority).await?),
+        "managed_desktop_create" => encode(
+            service
+                .create_with_authority(&principal, decode(args)?, &authority)
+                .await?,
+        ),
         "managed_desktop_connect" => {
             let a: DesktopArgs = decode(args)?;
             encode(
@@ -2703,15 +2867,35 @@ mod tests {
         let _scope = TestScope::new();
         let store = SecurityStore::in_memory().unwrap();
         install_security_store(Some(store.clone()));
-        let binding = host_identity::bind_local_account("acct-lifecycle", "digest-lifecycle").unwrap();
+        let binding =
+            host_identity::bind_local_account("acct-lifecycle", "digest-lifecycle").unwrap();
         register_device(&store, &binding.remote_tenant_id, "controller", "owner");
         let directory = tempfile::tempdir().unwrap();
         install(directory.path(), None, "host", None).await.unwrap();
-        for command in ["managed_desktop_authorize", "managed_desktop_prepare_template", "managed_desktop_create", "managed_desktop_delete"] {
-            let result = dispatch(command, serde_json::json!({}), Caller {
-                device_id: "controller", tenant_id: Some(&binding.remote_tenant_id), scope: None, local: false,
-            }, None, None).await;
-            assert_eq!(result.unwrap_err().code, "managed_desktop_control_admin_lease_expired", "{command}");
+        for command in [
+            "managed_desktop_authorize",
+            "managed_desktop_prepare_template",
+            "managed_desktop_create",
+            "managed_desktop_delete",
+        ] {
+            let result = dispatch(
+                command,
+                serde_json::json!({}),
+                Caller {
+                    device_id: "controller",
+                    tenant_id: Some(&binding.remote_tenant_id),
+                    scope: None,
+                    local: false,
+                },
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(
+                result.unwrap_err().code,
+                "managed_desktop_control_admin_lease_expired",
+                "{command}"
+            );
         }
     }
 
@@ -2927,12 +3111,24 @@ mod tests {
             let ask = cognia_companion::host_consent::request(&requester, None, operations.clone());
             // Deterministically place Host approval between the bridge's first
             // take_approved and its subsequent pending-state snapshot.
-            assert!(!cognia_companion::host_consent::take_approved(&requester, &operations));
-            cognia_companion::host_consent::resolve(&ask.id, true,
-                cognia_companion::host_consent::Approver::Host).unwrap();
-            assert!(!cognia_companion::host_consent::pending().iter().any(|request| request.id == ask.id));
+            assert!(!cognia_companion::host_consent::take_approved(
+                &requester,
+                &operations
+            ));
+            cognia_companion::host_consent::resolve(
+                &ask.id,
+                true,
+                cognia_companion::host_consent::Approver::Host,
+            )
+            .unwrap();
+            assert!(!cognia_companion::host_consent::pending()
+                .iter()
+                .any(|request| request.id == ask.id));
             resolve_closed_host_consent(&broker, &event.id, &requester, &operations);
-            assert!(!cognia_companion::host_consent::take_approved(&requester, &operations));
+            assert!(!cognia_companion::host_consent::take_approved(
+                &requester,
+                &operations
+            ));
             Ok(())
         }));
         assert!(request_bridge(&enforcement, 1_000).await);
@@ -2947,12 +3143,19 @@ mod tests {
             &mut enforcement,
             Arc::new(|_, value| {
                 cognia_companion::host_consent::resolve(
-                    value["id"].as_str().unwrap(), false,
+                    value["id"].as_str().unwrap(),
+                    false,
                     cognia_companion::host_consent::Approver::Host,
-                ).unwrap();
-            }), device.clone(), None, "desk:generation=2:fence=3".into(), "type",
+                )
+                .unwrap();
+            }),
+            device.clone(),
+            None,
+            "desk:generation=2:fence=3".into(),
+            "type",
         );
-        let result = tokio::time::timeout(Duration::from_secs(1), request_bridge(&enforcement, 5_000)).await;
+        let result =
+            tokio::time::timeout(Duration::from_secs(1), request_bridge(&enforcement, 5_000)).await;
         assert_eq!(result.unwrap(), false);
         drop(tasks);
         cognia_companion::host_consent::forget_device(&device);
@@ -3126,35 +3329,63 @@ mod tests {
         register_device(&store, &binding.remote_tenant_id, "member-phone", "member");
         let directory = tempfile::tempdir().unwrap();
         install(directory.path(), None, "host", None).await.unwrap();
-        let view = |device: &str| Principal::device(device, Arc::new(|mode| mode == SessionMode::View));
+        let view =
+            |device: &str| Principal::device(device, Arc::new(|mode| mode == SessionMode::View));
 
         let local = native_frame_context(Principal::local()).await.unwrap();
-        assert_eq!(local.principal.authority, ManagedDesktopAuthority::Administrator);
+        assert_eq!(
+            local.principal.authority,
+            ManagedDesktopAuthority::Administrator
+        );
         assert_eq!(local.principal.principal_id, LOCAL_DEVICE_ID);
         let owner = native_frame_context(view("owner-phone")).await.unwrap();
         assert_eq!(owner.principal.principal_id, "owner-phone");
-        assert_eq!(owner.principal.authority, ManagedDesktopAuthority::Administrator);
+        assert_eq!(
+            owner.principal.authority,
+            ManagedDesktopAuthority::Administrator
+        );
         let member = native_frame_context(view("member-phone")).await.unwrap();
         assert_eq!(member.principal.authority, ManagedDesktopAuthority::Human);
         // The owner's identity, never the viewer's claim, names the account.
-        assert_eq!(member.principal.owner_principal_id, owner.principal.owner_principal_id);
+        assert_eq!(
+            member.principal.owner_principal_id,
+            owner.principal.owner_principal_id
+        );
         // Unknown devices and malformed principals are refused.
         assert_eq!(
-            native_frame_context(view("stranger")).await.err().unwrap().code,
+            native_frame_context(view("stranger"))
+                .await
+                .err()
+                .unwrap()
+                .code,
             "remote_desktop_forbidden"
         );
         // Observation never admits input. A revoked device keeps its cached
         // authority for at most one admission interval, then is refused.
         assert!(!(owner.authority.input_admission(&owner.principal))());
         owner.authority.revalidate(&owner.principal).await.unwrap();
-        store.revoke_device(&binding.remote_tenant_id, "test-actor", "owner-phone", true, NOW).unwrap();
+        store
+            .revoke_device(
+                &binding.remote_tenant_id,
+                "test-actor",
+                "owner-phone",
+                true,
+                NOW,
+            )
+            .unwrap();
         owner.authority.revalidate(&owner.principal).await.unwrap();
         tokio::time::sleep(
-            cognia_remote_desktop::session::ADMISSION_INTERVAL + std::time::Duration::from_millis(50),
+            cognia_remote_desktop::session::ADMISSION_INTERVAL
+                + std::time::Duration::from_millis(50),
         )
         .await;
         assert_eq!(
-            owner.authority.revalidate(&owner.principal).await.unwrap_err().code,
+            owner
+                .authority
+                .revalidate(&owner.principal)
+                .await
+                .unwrap_err()
+                .code,
             "managed_desktop_forbidden"
         );
     }
@@ -3175,16 +3406,44 @@ mod tests {
             "managed_desktop_config_rotate_credential",
             "managed_desktop_template_delete",
         ] {
-            let result = dispatch(command, serde_json::json!({}), Caller {
-                device_id: "controller", tenant_id: Some(&binding.remote_tenant_id), scope: None, local: false,
-            }, None, None).await;
-            assert_eq!(result.unwrap_err().code, "managed_desktop_control_admin_lease_expired", "{command}");
+            let result = dispatch(
+                command,
+                serde_json::json!({}),
+                Caller {
+                    device_id: "controller",
+                    tenant_id: Some(&binding.remote_tenant_id),
+                    scope: None,
+                    local: false,
+                },
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(
+                result.unwrap_err().code,
+                "managed_desktop_control_admin_lease_expired",
+                "{command}"
+            );
         }
         // Reads stay observe-only and never need the lease.
-        for command in ["managed_desktop_release_status", "managed_desktop_template_list", "managed_desktop_monitor"] {
-            let result = dispatch(command, serde_json::json!({}), Caller {
-                device_id: "controller", tenant_id: Some(&binding.remote_tenant_id), scope: None, local: false,
-            }, None, None).await;
+        for command in [
+            "managed_desktop_release_status",
+            "managed_desktop_template_list",
+            "managed_desktop_monitor",
+        ] {
+            let result = dispatch(
+                command,
+                serde_json::json!({}),
+                Caller {
+                    device_id: "controller",
+                    tenant_id: Some(&binding.remote_tenant_id),
+                    scope: None,
+                    local: false,
+                },
+                None,
+                None,
+            )
+            .await;
             assert!(result.is_ok(), "{command}: {result:?}");
         }
     }
@@ -3193,7 +3452,10 @@ mod tests {
     async fn a_copied_key_comes_only_from_a_stored_e2b_code_sandbox_credential() {
         use cognia_sandbox_pool::{
             desktop::DesktopRemoteSandboxes,
-            providers::{CredentialSource, ProviderConfig, ProviderKind, ProviderLimitsConfig, SandboxProvidersFile},
+            providers::{
+                CredentialSource, ProviderConfig, ProviderKind, ProviderLimitsConfig,
+                SandboxProvidersFile,
+            },
         };
         let _scope = TestScope::new();
         let directory = tempfile::tempdir().unwrap();
@@ -3210,9 +3472,15 @@ mod tests {
             providers: SandboxProvidersFile {
                 version: 1,
                 providers: vec![
-                    provider("main", CredentialSource::SecretId("remote-sandbox:main".into())),
+                    provider(
+                        "main",
+                        CredentialSource::SecretId("remote-sandbox:main".into()),
+                    ),
                     provider("envkey", CredentialSource::Env("E2B_API_KEY".into())),
-                    provider("empty", CredentialSource::SecretId("remote-sandbox:empty".into())),
+                    provider(
+                        "empty",
+                        CredentialSource::SecretId("remote-sandbox:empty".into()),
+                    ),
                 ],
                 default_provider_id: None,
             },
@@ -3227,24 +3495,48 @@ mod tests {
             " e2b_copied ",
         )
         .unwrap();
-        let copy = |id: &str| CredentialSourceArgs::RemoteSandbox { provider_id: id.into() };
-        assert_eq!(credential_value(directory.path(), copy("main")).await.unwrap().0, "e2b_copied");
+        let copy = |id: &str| CredentialSourceArgs::RemoteSandbox {
+            provider_id: id.into(),
+        };
+        assert_eq!(
+            credential_value(directory.path(), copy("main"))
+                .await
+                .unwrap()
+                .0,
+            "e2b_copied"
+        );
         for (id, code) in [
             ("envkey", "managed_desktop_credential_source_unsupported"),
             ("empty", "managed_desktop_credential_source_empty"),
             ("missing", "managed_desktop_credential_source_not_found"),
         ] {
-            assert_eq!(credential_value(directory.path(), copy(id)).await.unwrap_err().code, code, "{id}");
+            assert_eq!(
+                credential_value(directory.path(), copy(id))
+                    .await
+                    .unwrap_err()
+                    .code,
+                code,
+                "{id}"
+            );
         }
         assert_eq!(
-            credential_value(directory.path(), CredentialSourceArgs::Key { key: "two words".into() })
-                .await
-                .unwrap_err()
-                .code,
+            credential_value(
+                directory.path(),
+                CredentialSourceArgs::Key {
+                    key: "two words".into()
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
             "managed_desktop_secret_invalid"
         );
         // The copy never left a trace under the desktop secret service.
-        assert!(cognia_secrets::secret_store::get(SECRET_SERVICE, "remote-sandbox:main").unwrap().is_none());
+        assert!(
+            cognia_secrets::secret_store::get(SECRET_SERVICE, "remote-sandbox:main")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -3253,13 +3545,23 @@ mod tests {
         install_security_store(Some(SecurityStore::in_memory().unwrap()));
         host_identity::bind_local_account("acct-release", "digest-release").unwrap();
         let directory = tempfile::tempdir().unwrap();
-        install(directory.path(), Some(&directory.path().join("absent-bundle")), "host", None)
-            .await
-            .unwrap();
+        install(
+            directory.path(),
+            Some(&directory.path().join("absent-bundle")),
+            "host",
+            None,
+        )
+        .await
+        .unwrap();
         let status = dispatch(
             "managed_desktop_release_status",
             serde_json::json!({}),
-            Caller { device_id: "local", tenant_id: None, scope: None, local: true },
+            Caller {
+                device_id: "local",
+                tenant_id: None,
+                scope: None,
+                local: true,
+            },
             None,
             None,
         )
@@ -3270,7 +3572,12 @@ mod tests {
         assert!(dispatch(
             "managed_desktop_release_status",
             serde_json::json!({"path": "/etc"}),
-            Caller { device_id: "local", tenant_id: None, scope: None, local: true },
+            Caller {
+                device_id: "local",
+                tenant_id: None,
+                scope: None,
+                local: true
+            },
             None,
             None,
         )
@@ -3286,27 +3593,41 @@ mod tests {
     }
     pub(super) async fn qualification_fixture(
         events: Option<HostEventSink>,
-    ) -> (tempfile::TempDir, Arc<ManagedDesktopService>, ManagedDesktopPrincipal) {
+    ) -> (
+        tempfile::TempDir,
+        Arc<ManagedDesktopService>,
+        ManagedDesktopPrincipal,
+    ) {
         qualification_fixture_with_provider(
-            events, Arc::new(E2bDesktopProvider::new(Arc::new(QualificationVerifier))),
-        ).await
+            events,
+            Arc::new(E2bDesktopProvider::new(Arc::new(QualificationVerifier))),
+        )
+        .await
     }
     pub(super) async fn qualification_fixture_with_provider(
         events: Option<HostEventSink>,
         provider: Arc<dyn ManagedDesktopProvider>,
-    ) -> (tempfile::TempDir, Arc<ManagedDesktopService>, ManagedDesktopPrincipal) {
+    ) -> (
+        tempfile::TempDir,
+        Arc<ManagedDesktopService>,
+        ManagedDesktopPrincipal,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let store = SecurityStore::in_memory().unwrap();
         install_security_store(Some(store.clone()));
         let binding = host_identity::bind_local_account("qualification-account", "digest").unwrap();
         register_device(&store, &binding.remote_tenant_id, "owner-device", "owner");
         register_device(&store, &binding.remote_tenant_id, "member-device", "member");
-        let p = principal(&Caller {
-            device_id: LOCAL_DEVICE_ID,
-            tenant_id: None,
-            scope: None,
-            local: true,
-        }, "test-host").unwrap();
+        let p = principal(
+            &Caller {
+                device_id: LOCAL_DEVICE_ID,
+                tenant_id: None,
+                scope: None,
+                local: true,
+            },
+            "test-host",
+        )
+        .unwrap();
         let release = DesktopRelease {
             image: format!("example.test/desktop@sha256:{}", "a".repeat(64)),
             image_digest: format!("sha256:{}", "a".repeat(64)),
@@ -3317,10 +3638,18 @@ mod tests {
             start_command: "sleep infinity".into(),
             ready_command: "test -x /usr/local/bin/cognia-desktop".into(),
         };
-        let vault = Arc::new(FileManagedDesktopSecrets::open(&directory.path().join("vault")).unwrap());
-        let service = Arc::new(ManagedDesktopService::open(
-            directory.path(), "test-host".into(), provider, vault, Some(release),
-        ).unwrap());
+        let vault =
+            Arc::new(FileManagedDesktopSecrets::open(&directory.path().join("vault")).unwrap());
+        let service = Arc::new(
+            ManagedDesktopService::open(
+                directory.path(),
+                "test-host".into(),
+                provider,
+                vault,
+                Some(release),
+            )
+            .unwrap(),
+        );
         let draft: ManagedDesktopConfigDraft = decode(serde_json::json!({
             "id":"e2b","expectedRevision":null,"enabled":true,"shape":{"cpuCount":2,"memoryMb":2048},
             "limits":{"maxConcurrent":2,"maxLifetimeSeconds":3600,"idleTimeoutSeconds":600},
@@ -3330,7 +3659,10 @@ mod tests {
         })).unwrap();
         service.save_config(&p, draft).await.unwrap();
         install_delegation_runtime(&service, events.clone());
-        let qualification = Arc::new(qualification::QualificationRuntime::new(service.clone(), events));
+        let qualification = Arc::new(qualification::QualificationRuntime::new(
+            service.clone(),
+            events,
+        ));
         *INSTALLED.write() = Some(Installed {
             directory: directory.path().to_owned(),
             service: service.clone(),
@@ -3523,47 +3855,92 @@ mod tests {
         let captured = events.clone();
         let (directory, service, p) = qualification_fixture(Some(Arc::new(move |topic, value| {
             captured.lock().push((topic.to_owned(), value));
-        }))).await;
+        })))
+        .await;
         let start = dispatch(
-            "managed_desktop_qualify_start", serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_qualify_start",
+            serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(start["categories"].as_array().unwrap().len(), 4);
         let id = start["runId"].as_str().unwrap();
         let awaiting = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let run = dispatch(
-                    "managed_desktop_qualify_status", serde_json::json!({"runId":id}),
-                    local_qualification_caller(), None, None,
-                ).await.unwrap();
+                    "managed_desktop_qualify_status",
+                    serde_json::json!({"runId":id}),
+                    local_qualification_caller(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
                 if run["state"] == "awaitingApproval" {
                     break run;
                 }
                 assert_eq!(run["state"], "running");
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(awaiting["awaitingApproval"]["purpose"], "prepareTemplate");
         assert_eq!(awaiting["awaitingApproval"]["templateBuildCharges"], true);
-        assert_eq!(dispatch(
-            "managed_desktop_qualify_approve", serde_json::json!({"runId":id,"quoteId":"wrong"}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap_err().code, "managed_desktop_qualification_quote_mismatch");
-        assert_eq!(dispatch(
-            "managed_desktop_qualify_start", serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap_err().code, "managed_desktop_qualification_running");
+        assert_eq!(
+            dispatch(
+                "managed_desktop_qualify_approve",
+                serde_json::json!({"runId":id,"quoteId":"wrong"}),
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "managed_desktop_qualification_quote_mismatch"
+        );
+        assert_eq!(
+            dispatch(
+                "managed_desktop_qualify_start",
+                serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "managed_desktop_qualification_running"
+        );
         let cancelled = dispatch(
-            "managed_desktop_qualify_cancel", serde_json::json!({"runId":id}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_qualify_cancel",
+            serde_json::json!({"runId":id}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(cancelled["state"], "cancelled");
         assert!(service.list(&p).await.unwrap().is_empty());
         assert!(service.list_templates(&p).await.unwrap().is_empty());
-        assert!(journal::JournalStore::open(directory.path()).is_err(), "the installed journal remains exclusively held");
+        assert!(
+            journal::JournalStore::open(directory.path()).is_err(),
+            "the installed journal remains exclusively held"
+        );
         let runs = dispatch(
-            "managed_desktop_qualify_list", serde_json::json!({}), local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_qualify_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
         assert!(events.lock().iter().all(|(topic, value)| {
             topic == QUALIFICATION_CHANGED_TOPIC && *value == serde_json::json!({})
@@ -3575,63 +3952,158 @@ mod tests {
         let _scope = TestScope::new();
         let (_directory, service, p) = qualification_fixture(None).await;
         for terminal in [QualificationRunState::Passed, QualificationRunState::Failed] {
-            let run = service.qualification_start(&p, "e2b", QualificationScope::Gui, None).await.unwrap();
+            let run = service
+                .qualification_start(&p, "e2b", QualificationScope::Gui, None)
+                .await
+                .unwrap();
             let quote = service.quote(&p, "e2b", 120).await.unwrap();
-            service.qualification_await_quote(&p, &run.run_id, quote.clone(), AuthorizationPurpose::Smoke).await.unwrap();
+            service
+                .qualification_await_quote(
+                    &p,
+                    &run.run_id,
+                    quote.clone(),
+                    AuthorizationPurpose::Smoke,
+                )
+                .await
+                .unwrap();
             let approved = dispatch(
-                "managed_desktop_qualify_approve", serde_json::json!({"runId":run.run_id,"quoteId":quote.id}),
-                local_qualification_caller(), None, None,
-            ).await.unwrap();
+                "managed_desktop_qualify_approve",
+                serde_json::json!({"runId":run.run_id,"quoteId":quote.id}),
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(approved["state"], "running");
             assert!(approved["awaitingApproval"].is_null());
-            assert_eq!(dispatch(
-                "managed_desktop_qualify_approve", serde_json::json!({"runId":run.run_id,"quoteId":quote.id}),
-                local_qualification_caller(), None, None,
-            ).await.unwrap_err().code, "managed_desktop_qualification_not_awaiting");
+            assert_eq!(
+                dispatch(
+                    "managed_desktop_qualify_approve",
+                    serde_json::json!({"runId":run.run_id,"quoteId":quote.id}),
+                    local_qualification_caller(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap_err()
+                .code,
+                "managed_desktop_qualification_not_awaiting"
+            );
             for category in &run.categories {
-                service.qualification_category(&p, &run.run_id, category.category, QualificationCategoryState::Running).await.unwrap();
+                service
+                    .qualification_category(
+                        &p,
+                        &run.run_id,
+                        category.category,
+                        QualificationCategoryState::Running,
+                    )
+                    .await
+                    .unwrap();
                 if terminal == QualificationRunState::Failed {
                     break;
                 }
-                service.qualification_category(&p, &run.run_id, category.category, QualificationCategoryState::Passed).await.unwrap();
+                service
+                    .qualification_category(
+                        &p,
+                        &run.run_id,
+                        category.category,
+                        QualificationCategoryState::Passed,
+                    )
+                    .await
+                    .unwrap();
             }
-            service.qualification_finish(
-                &p, &run.run_id, terminal,
-                (terminal == QualificationRunState::Failed).then(|| "managed_desktop_control_smoke_failed".into()),
-            ).await.unwrap();
+            service
+                .qualification_finish(
+                    &p,
+                    &run.run_id,
+                    terminal,
+                    (terminal == QualificationRunState::Failed)
+                        .then(|| "managed_desktop_control_smoke_failed".into()),
+                )
+                .await
+                .unwrap();
             let status = dispatch(
-                "managed_desktop_qualify_status", serde_json::json!({"runId":run.run_id}),
-                local_qualification_caller(), None, None,
-            ).await.unwrap();
+                "managed_desktop_qualify_status",
+                serde_json::json!({"runId":run.run_id}),
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(status["state"], serde_json::to_value(terminal).unwrap());
             assert!(status["finishedAt"].is_i64());
         }
-        assert_eq!(dispatch(
-            "managed_desktop_qualify_status", serde_json::json!({"runId":"missing"}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap_err().code, "managed_desktop_qualification_not_found");
+        assert_eq!(
+            dispatch(
+                "managed_desktop_qualify_status",
+                serde_json::json!({"runId":"missing"}),
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "managed_desktop_qualification_not_found"
+        );
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn qualification_rpc_refuses_unknown_delivery_agents_services_members_and_missing_lease() {
+    async fn qualification_rpc_refuses_unknown_delivery_agents_services_members_and_missing_lease()
+    {
         let _scope = TestScope::new();
         let (_directory, service, p) = qualification_fixture(None).await;
         let args = serde_json::json!({"providerConfigId":"e2b","scope":"acceptance","handoff":{"deliveryId":"unknown","script":"dev"}});
-        assert_eq!(dispatch(
-            "managed_desktop_qualify_start", args, local_qualification_caller(), None, None,
-        ).await.unwrap_err().code, "managed_desktop_handoff_delivery_unknown");
+        assert_eq!(
+            dispatch(
+                "managed_desktop_qualify_start",
+                args,
+                local_qualification_caller(),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "managed_desktop_handoff_delivery_unknown"
+        );
         assert!(service.qualification_list(&p).await.unwrap().is_empty());
         let tenant = host_identity::current().unwrap().remote_tenant_id;
         let store = security_store().unwrap();
         let challenge = store.issue_challenge(&tenant, NOW, 600).unwrap();
-        let enrollment = store.create_worker_enrollment(&tenant, "owner-device", NOW, 600).unwrap();
-        store.register_worker_device(
-            &tenant, &enrollment, &challenge.id, &challenge.nonce, "worker-device", "Worker",
-            "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----", "worker-thumb", NOW,
-        ).unwrap();
+        let enrollment = store
+            .create_worker_enrollment(&tenant, "owner-device", NOW, 600)
+            .unwrap();
+        store
+            .register_worker_device(
+                &tenant,
+                &enrollment,
+                &challenge.id,
+                &challenge.nonce,
+                "worker-device",
+                "Worker",
+                "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
+                "worker-thumb",
+                NOW,
+            )
+            .unwrap();
         for (device, scope, error) in [
-            ("worker-device", None, "managed_desktop_human_authorization_required"),
-            ("service", Some("service"), "managed_desktop_human_authorization_required"),
-            ("member-device", Some("device"), "managed_desktop_admin_required"),
+            (
+                "worker-device",
+                None,
+                "managed_desktop_human_authorization_required",
+            ),
+            (
+                "service",
+                Some("service"),
+                "managed_desktop_human_authorization_required",
+            ),
+            (
+                "member-device",
+                Some("device"),
+                "managed_desktop_admin_required",
+            ),
         ] {
             let caller = Caller {
                 device_id: device,
@@ -3639,10 +4111,19 @@ mod tests {
                 scope,
                 local: false,
             };
-            assert_eq!(dispatch(
-                "managed_desktop_qualify_start", serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
-                caller, None, Some(Arc::new(|| Ok(()))),
-            ).await.unwrap_err().code, error);
+            assert_eq!(
+                dispatch(
+                    "managed_desktop_qualify_start",
+                    serde_json::json!({"providerConfigId":"e2b","scope":"gui"}),
+                    caller,
+                    None,
+                    Some(Arc::new(|| Ok(()))),
+                )
+                .await
+                .unwrap_err()
+                .code,
+                error
+            );
         }
         let caller = Caller {
             device_id: "owner-device",
@@ -3651,15 +4132,25 @@ mod tests {
             local: false,
         };
         for command in [
-            "managed_desktop_qualify_start", "managed_desktop_qualify_approve", "managed_desktop_qualify_cancel",
+            "managed_desktop_qualify_start",
+            "managed_desktop_qualify_approve",
+            "managed_desktop_qualify_cancel",
         ] {
-            assert_eq!(dispatch(command, serde_json::json!({}), caller, None, None).await.unwrap_err().code,
-                "managed_desktop_control_admin_lease_expired");
+            assert_eq!(
+                dispatch(command, serde_json::json!({}), caller, None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "managed_desktop_control_admin_lease_expired"
+            );
         }
         let mut agent = p.clone();
         agent.authority = ManagedDesktopAuthority::Agent;
         assert!(require_qualification_admin(&agent).is_err());
-        assert!(decode::<QualifyStartArgs>(serde_json::json!({"providerConfigId":"e2b","scope":"gui","confirmed":true})).is_err());
+        assert!(decode::<QualifyStartArgs>(
+            serde_json::json!({"providerConfigId":"e2b","scope":"gui","confirmed":true})
+        )
+        .is_err());
     }
 
     #[test]
@@ -3673,7 +4164,9 @@ mod tests {
             desktop_id: "desktop".into(),
             desktop_generation: 2,
             provider_config_id: "e2b".into(),
-            grantee: ManagedDesktopGrantee::Character { character_id: "character".into() },
+            grantee: ManagedDesktopGrantee::Character {
+                character_id: "character".into(),
+            },
             mode: ManagedDesktopDelegationMode::ComputerUse,
             state: ManagedDesktopDelegationState::Live,
             end_reason: None,
@@ -3692,8 +4185,12 @@ mod tests {
             })
         );
         for extra in [
-            "ownerPrincipalId", "hostId", "createdByPrincipalId", "mode",
-            "accountBindingEpoch", "accountBindingInstanceId",
+            "ownerPrincipalId",
+            "hostId",
+            "createdByPrincipalId",
+            "mode",
+            "accountBindingEpoch",
+            "accountBindingInstanceId",
         ] {
             let mut args = serde_json::json!({
                 "desktopId":"desktop","generation":2,
@@ -3705,8 +4202,11 @@ mod tests {
         assert!(decode::<DelegateArgs>(serde_json::json!({
             "desktopId":"desktop","generation":2,
             "grantee":{"kind":"session","sessionKey":"s","characterId":"c"},
-        })).is_err());
-        assert!(decode::<DelegationRevokeArgs>(serde_json::json!({"delegationId":"grant"})).is_err());
+        }))
+        .is_err());
+        assert!(
+            decode::<DelegationRevokeArgs>(serde_json::json!({"delegationId":"grant"})).is_err()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3716,28 +4216,55 @@ mod tests {
         let tenant = host_identity::current().unwrap().remote_tenant_id;
         let store = security_store().unwrap();
         let challenge = store.issue_challenge(&tenant, NOW, 600).unwrap();
-        let enrollment = store.create_worker_enrollment(&tenant, "owner-device", NOW, 600).unwrap();
-        store.register_worker_device(
-            &tenant,
-            &enrollment,
-            &challenge.id,
-            &challenge.nonce,
-            "worker-device",
-            "Worker",
-            "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
-            "worker-thumb",
-            NOW,
-        ).unwrap();
-        for command in ["managed_desktop_delegate", "managed_desktop_delegation_revoke"] {
+        let enrollment = store
+            .create_worker_enrollment(&tenant, "owner-device", NOW, 600)
+            .unwrap();
+        store
+            .register_worker_device(
+                &tenant,
+                &enrollment,
+                &challenge.id,
+                &challenge.nonce,
+                "worker-device",
+                "Worker",
+                "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
+                "worker-thumb",
+                NOW,
+            )
+            .unwrap();
+        for command in [
+            "managed_desktop_delegate",
+            "managed_desktop_delegation_revoke",
+        ] {
             assert_eq!(
-                dispatch(command, serde_json::json!({}), local_qualification_caller(), None, None)
-                    .await.unwrap_err().code,
+                dispatch(
+                    command,
+                    serde_json::json!({}),
+                    local_qualification_caller(),
+                    None,
+                    None
+                )
+                .await
+                .unwrap_err()
+                .code,
                 "managed_desktop_invalid_request"
             );
             for (device, scope, error) in [
-                ("worker-device", None, "managed_desktop_human_authorization_required"),
-                ("service", Some("service"), "managed_desktop_human_authorization_required"),
-                ("member-device", Some("device"), "managed_desktop_admin_required"),
+                (
+                    "worker-device",
+                    None,
+                    "managed_desktop_human_authorization_required",
+                ),
+                (
+                    "service",
+                    Some("service"),
+                    "managed_desktop_human_authorization_required",
+                ),
+                (
+                    "member-device",
+                    Some("device"),
+                    "managed_desktop_admin_required",
+                ),
             ] {
                 let args = if command == "managed_desktop_delegate" {
                     serde_json::json!({
@@ -3755,14 +4282,15 @@ mod tests {
                 };
                 assert_eq!(
                     dispatch(command, args, caller, None, Some(Arc::new(|| Ok(()))))
-                        .await.unwrap_err().code,
+                        .await
+                        .unwrap_err()
+                        .code,
                     error
                 );
             }
         }
-        let expired: AdminAuthorityCheck = Arc::new(|| {
-            Err(refused("managed_desktop_control_admin_lease_expired"))
-        });
+        let expired: AdminAuthorityCheck =
+            Arc::new(|| Err(refused("managed_desktop_control_admin_lease_expired")));
         assert_eq!(
             dispatch(
                 "managed_desktop_delegate",
@@ -3770,8 +4298,13 @@ mod tests {
                     "desktopId":"unknown","generation":1,
                     "grantee":{"kind":"session","sessionKey":"s"},
                 }),
-                local_qualification_caller(), None, Some(expired),
-            ).await.unwrap_err().code,
+                local_qualification_caller(),
+                None,
+                Some(expired),
+            )
+            .await
+            .unwrap_err()
+            .code,
             "managed_desktop_control_admin_lease_expired"
         );
         let member = Caller {
@@ -3781,67 +4314,115 @@ mod tests {
             local: false,
         };
         assert_eq!(
-            dispatch("managed_desktop_delegation_list", serde_json::json!({}), member, None, None)
-                .await.unwrap_err().code,
+            dispatch(
+                "managed_desktop_delegation_list",
+                serde_json::json!({}),
+                member,
+                None,
+                None
+            )
+            .await
+            .unwrap_err()
+            .code,
             "managed_desktop_admin_required"
         );
         for (device, scope) in [("worker-device", None), ("service", Some("service"))] {
-            assert_eq!(dispatch("managed_desktop_delegation_list", serde_json::json!({}), Caller {
-                device_id: device, tenant_id: Some(&tenant), scope, local: false,
-            }, None, None).await.unwrap_err().code, "managed_desktop_admin_required");
+            assert_eq!(
+                dispatch(
+                    "managed_desktop_delegation_list",
+                    serde_json::json!({}),
+                    Caller {
+                        device_id: device,
+                        tenant_id: Some(&tenant),
+                        scope,
+                        local: false,
+                    },
+                    None,
+                    None
+                )
+                .await
+                .unwrap_err()
+                .code,
+                "managed_desktop_admin_required"
+            );
         }
-        let remote = Caller { device_id: "owner-device", tenant_id: Some(&tenant), scope: Some("device"), local: false };
-        for command in ["managed_desktop_delegate", "managed_desktop_delegation_revoke"] {
-            assert_eq!(dispatch(command, serde_json::json!({}), remote, None, None).await.unwrap_err().code,
-                "managed_desktop_control_admin_lease_expired");
+        let remote = Caller {
+            device_id: "owner-device",
+            tenant_id: Some(&tenant),
+            scope: Some("device"),
+            local: false,
+        };
+        for command in [
+            "managed_desktop_delegate",
+            "managed_desktop_delegation_revoke",
+        ] {
+            assert_eq!(
+                dispatch(command, serde_json::json!({}), remote, None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "managed_desktop_control_admin_lease_expired"
+            );
         }
     }
 
     #[test]
     fn delegation_refuses_multi_tenant_with_a_dedicated_deployment_code() {
-        assert_eq!(delegation_deployment(cognia_companion::deployment::DeploymentMode::MultiTenant).unwrap_err().code,
-            "managed_desktop_delegation_unsupported_deployment");
+        assert_eq!(
+            delegation_deployment(cognia_companion::deployment::DeploymentMode::MultiTenant)
+                .unwrap_err()
+                .code,
+            "managed_desktop_delegation_unsupported_deployment"
+        );
         delegation_deployment(cognia_companion::deployment::DeploymentMode::SingleUser).unwrap();
     }
 
     type DelegationTestEvents = Arc<parking_lot::Mutex<Vec<(String, Value)>>>;
     fn delegation_test_workload(desktop: Value) -> Value {
         use serde_json::json;
-        let process = |boundary: &Value, pid, executable| json!({
-            "pid":pid,"startTime":1,"executable":executable,"status":boundary["status"],
-            "namespaces":boundary["namespaces"],"descriptors":desktop["descriptors"],
-        });
-        let probe = |boundary: &Value, pid| json!({
-            "process":process(boundary, pid, "/usr/local/bin/cognia-desktop-guest"),
-            "sockets":(["1.1.1.1","10.0.0.1","172.16.0.1","192.168.0.1","100.64.0.1","169.254.0.1",
-                "169.254.169.254","2606:4700:4700::1111","fd00:ec2::254","169.254.170.2","100.100.100.200",
-                "::ffff:169.254.169.254","fd00::1","fe80::1","::ffff:10.0.0.1"].into_iter().flat_map(|target| {
-                    [("tcp",80),("tcp",443),("udp",443)].into_iter().map(move |(transport,port)|
-                        json!({"target":target,"transport":transport,"port":port,"result":-1,"errno":101}))
-                }).collect::<Vec<_>>()),
-            "escapes":[{"operation":"unshareUser","result":-1,"errno":1},{"operation":"setuidRoot","result":-1,"errno":22}],
-            "paths":(["/run/cognia-desktop/control.sock","/run/cognia-desktop/state.json","/run/cognia-desktop/relay.sock",
-                "/run/envd.sock","/root/.e2b","/var/lib/cognia-desktop"].into_iter().map(|operation|
-                    json!({"operation":operation,"result":-1,"errno":2})).collect::<Vec<_>>()),
-            "hostnames":(["example.com","metadata.google.internal"].into_iter().map(|operation|
-                json!({"operation":operation,"result":-3,"errno":-3})).collect::<Vec<_>>()),
-            "localHelpers":(["127.0.0.1:49983","127.0.0.1:8000"].into_iter().map(|operation|
-                json!({"operation":operation,"result":-1,"errno":111})).collect::<Vec<_>>()),
-        });
+        let process = |boundary: &Value, pid, executable| {
+            json!({
+                "pid":pid,"startTime":1,"executable":executable,"status":boundary["status"],
+                "namespaces":boundary["namespaces"],"descriptors":desktop["descriptors"],
+            })
+        };
+        let probe = |boundary: &Value, pid| {
+            json!({
+                "process":process(boundary, pid, "/usr/local/bin/cognia-desktop-guest"),
+                "sockets":(["1.1.1.1","10.0.0.1","172.16.0.1","192.168.0.1","100.64.0.1","169.254.0.1",
+                    "169.254.169.254","2606:4700:4700::1111","fd00:ec2::254","169.254.170.2","100.100.100.200",
+                    "::ffff:169.254.169.254","fd00::1","fe80::1","::ffff:10.0.0.1"].into_iter().flat_map(|target| {
+                        [("tcp",80),("tcp",443),("udp",443)].into_iter().map(move |(transport,port)|
+                            json!({"target":target,"transport":transport,"port":port,"result":-1,"errno":101}))
+                    }).collect::<Vec<_>>()),
+                "escapes":[{"operation":"unshareUser","result":-1,"errno":1},{"operation":"setuidRoot","result":-1,"errno":22}],
+                "paths":(["/run/cognia-desktop/control.sock","/run/cognia-desktop/state.json","/run/cognia-desktop/relay.sock",
+                    "/run/envd.sock","/root/.e2b","/var/lib/cognia-desktop"].into_iter().map(|operation|
+                        json!({"operation":operation,"result":-1,"errno":2})).collect::<Vec<_>>()),
+                "hostnames":(["example.com","metadata.google.internal"].into_iter().map(|operation|
+                    json!({"operation":operation,"result":-3,"errno":-3})).collect::<Vec<_>>()),
+                "localHelpers":(["127.0.0.1:49983","127.0.0.1:8000"].into_iter().map(|operation|
+                    json!({"operation":operation,"result":-1,"errno":111})).collect::<Vec<_>>()),
+            })
+        };
         let mut acceptance = desktop.clone();
         acceptance["phase"] = json!("acceptanceAdmission");
-        for fd in [3,4] {
-            acceptance["descriptors"][fd.to_string()] = json!({"target":format!("pipe:[{fd}]"),"flags":0o2000000,"socketScope":null});
+        for fd in [3, 4] {
+            acceptance["descriptors"][fd.to_string()] =
+                json!({"target":format!("pipe:[{fd}]"),"flags":0o2000000,"socketScope":null});
         }
         let mut importer = desktop.clone();
         importer["phase"] = json!("importerAdmission");
         importer["status"] = json!(desktop["status"].as_str().unwrap().replace("1000", "1001"));
-        for ns in ["user","mnt","net","pid","ipc","uts"] {
+        for ns in ["user", "mnt", "net", "pid", "ipc", "uts"] {
             importer["namespaces"][ns] = json!(format!("{ns}:[3]"));
         }
         importer["descriptors"]["0"]["target"] = json!("pipe:[42]");
         let mut weak = importer.clone();
-        weak["status"] = json!(importer["status"].as_str().unwrap().replace("Seccomp:2", "Seccomp:0"));
+        weak["status"] = json!(importer["status"]
+            .as_str()
+            .unwrap()
+            .replace("Seccomp:2", "Seccomp:0"));
         let mut negative = process(&desktop, 30, "/usr/local/bin/cognia-desktop-guest");
         negative["namespaces"] = desktop["providerNamespaces"].clone();
         negative["status"] = json!("Uid:0 0 0 0");
@@ -3872,18 +4453,39 @@ mod tests {
             "supervisorPid":60,"supervisorStartTime":1,"ingressErrno":111,"desktop":desktop,
         })
     }
-    fn qualify_delegation_test_journal(state: &mut journal::ManagedDesktopJournal, config: &ManagedDesktopConfig, now: i64) {
+    fn qualify_delegation_test_journal(
+        state: &mut journal::ManagedDesktopJournal,
+        config: &ManagedDesktopConfig,
+        now: i64,
+    ) {
         use serde_json::json;
         let base = state.desktops["desktop"].clone();
         let template = base.template.clone();
         let digest = config.binding_digest();
-        state.templates.insert("template-record".into(), TemplateRecord {
-            id:"template-record".into(), authorization_id:"authorization".into(), quote_id:"quote".into(),
-            config:config.clone(), binding_digest:digest.clone(), state:TemplateState::Ready, identity:Some(template.clone()),
-            created_at:now, updated_at:now, error_code:None, deletion_requested_at:None, cleanup_attempts:0, next_retry_at:now,
-        });
-        let namespaces = |suffix| ["user","mnt","net","pid","ipc","uts"].into_iter()
-            .map(|ns| (ns.to_owned(), json!(format!("{ns}:[{suffix}]")))).collect::<serde_json::Map<_,_>>();
+        state.templates.insert(
+            "template-record".into(),
+            TemplateRecord {
+                id: "template-record".into(),
+                authorization_id: "authorization".into(),
+                quote_id: "quote".into(),
+                config: config.clone(),
+                binding_digest: digest.clone(),
+                state: TemplateState::Ready,
+                identity: Some(template.clone()),
+                created_at: now,
+                updated_at: now,
+                error_code: None,
+                deletion_requested_at: None,
+                cleanup_attempts: 0,
+                next_retry_at: now,
+            },
+        );
+        let namespaces = |suffix| {
+            ["user", "mnt", "net", "pid", "ipc", "uts"]
+                .into_iter()
+                .map(|ns| (ns.to_owned(), json!(format!("{ns}:[{suffix}]"))))
+                .collect::<serde_json::Map<_, _>>()
+        };
         let observation = json!({
             "reportVersion":1,"workloadIsolationRevision":1,"phase":"desktopLive",
             "boundaryGeneration":"6a370d8e-2d69-40fb-9586-786b7424365a",
@@ -3901,31 +4503,66 @@ mod tests {
             row.smoke = true;
             row.resource_id = Some(format!("resource-{id}"));
             let binding = HostBoundaryBinding {
-                binding_digest:digest.clone(), owner_principal_id:config.owner_principal_id.clone(), host_id:config.host_id.clone(),
-                desktop_id:id.clone(), desktop_generation:1, resource_id:row.resource_id.clone().unwrap(),
-                template:template.clone(), observed_at:now, observation:serde_json::from_value(observation.clone()).unwrap(),
+                binding_digest: digest.clone(),
+                owner_principal_id: config.owner_principal_id.clone(),
+                host_id: config.host_id.clone(),
+                desktop_id: id.clone(),
+                desktop_generation: 1,
+                resource_id: row.resource_id.clone().unwrap(),
+                template: template.clone(),
+                observed_at: now,
+                observation: serde_json::from_value(observation.clone()).unwrap(),
             };
             assert!(binding.matches_record(&row));
             state.workload_boundaries.insert(id.clone(), binding);
             state.desktops.insert(id.clone(), row);
         }
-        state.lifecycle_diagnostics.insert(digest.clone(), QualificationReceipt {
-            evidence_version:2, workload_evidence:None, provider_root_observation:None, binding_digest:digest.clone(),
-            template:template.clone(), observed_at:now, smoke_desktop_ids:ids[..2].to_vec(), native_expiry_killed:true,
-            no_auto_resume:true, ingress_denied:true, guest_auth_denied:true, decoded_frame_verified:true, protocol_verified:true,
-            restart_deadline_verified:true, delete_retry_verified:true, private_egress_probe_no_response:false, egress_policy_verified:true,
-        });
+        state.lifecycle_diagnostics.insert(
+            digest.clone(),
+            QualificationReceipt {
+                evidence_version: 2,
+                workload_evidence: None,
+                provider_root_observation: None,
+                binding_digest: digest.clone(),
+                template: template.clone(),
+                observed_at: now,
+                smoke_desktop_ids: ids[..2].to_vec(),
+                native_expiry_killed: true,
+                no_auto_resume: true,
+                ingress_denied: true,
+                guest_auth_denied: true,
+                decoded_frame_verified: true,
+                protocol_verified: true,
+                restart_deadline_verified: true,
+                delete_retry_verified: true,
+                private_egress_probe_no_response: false,
+                egress_policy_verified: true,
+            },
+        );
         let mut assertions = serde_json::to_value(
             cognia_automation::cua_sandbox::managed::service::control::ControlQualificationAssertions::default(),
         ).unwrap();
-        for value in assertions.as_object_mut().unwrap().values_mut() { *value = json!(true); }
-        state.control_qualifications.insert(digest.clone(), ControlQualificationReceipt {
-            binding_digest:digest.clone(), template:template.clone(), smoke_desktop_id:ids[2].clone(), smoke_desktop_generation:1,
-            observed_at:now, protocol_revision:1, evidence_version:2, assertions:serde_json::from_value(assertions).unwrap(),
-        });
+        for value in assertions.as_object_mut().unwrap().values_mut() {
+            *value = json!(true);
+        }
+        state.control_qualifications.insert(
+            digest.clone(),
+            ControlQualificationReceipt {
+                binding_digest: digest.clone(),
+                template: template.clone(),
+                smoke_desktop_id: ids[2].clone(),
+                smoke_desktop_generation: 1,
+                observed_at: now,
+                protocol_revision: 1,
+                evidence_version: 2,
+                assertions: serde_json::from_value(assertions).unwrap(),
+            },
+        );
         let mut evidence = serde_json::to_value(HostAuthoritySmokeEvidence::default()).unwrap();
         for value in evidence.as_object_mut().unwrap().values_mut() {
-            if value.is_boolean() { *value = json!(true); }
+            if value.is_boolean() {
+                *value = json!(true);
+            }
         }
         evidence["evidenceVersion"] = json!(1);
         evidence["smokeDesktopId"] = json!(ids[3]);
@@ -3935,9 +4572,14 @@ mod tests {
         evidence["positiveAdmittedCommands"] = json!(1);
         evidence["compoundAdmittedCommands"] = json!(1);
         evidence["compoundDeniedCommands"] = json!(1);
-        state.authority_diagnostics.insert(digest.clone(), NativeAuthorityDiagnostic {
-            boundary:state.workload_boundaries[&ids[3]].clone(), evidence:serde_json::from_value(evidence).unwrap(), recorded_at:now,
-        });
+        state.authority_diagnostics.insert(
+            digest.clone(),
+            NativeAuthorityDiagnostic {
+                boundary: state.workload_boundaries[&ids[3]].clone(),
+                evidence: serde_json::from_value(evidence).unwrap(),
+                recorded_at: now,
+            },
+        );
         let diagnostic: NativeWorkloadDiagnostic = serde_json::from_value(json!({
             "boundary":state.workload_boundaries[&ids[4]],"report":delegation_test_workload(observation),"recordedAt":now,
         })).unwrap();
@@ -3945,11 +4587,17 @@ mod tests {
         state.workload_diagnostics.insert(digest, diagnostic);
     }
     async fn delegation_rpc_fixture() -> (
-        tempfile::TempDir, Arc<ManagedDesktopService>, DelegationTestEvents,
+        tempfile::TempDir,
+        Arc<ManagedDesktopService>,
+        DelegationTestEvents,
     ) {
         delegation_rpc_fixture_qualified(false).await
     }
-    fn qualify_acceptance_test_journal(state: &mut journal::ManagedDesktopJournal, config: &ManagedDesktopConfig, now: i64) {
+    fn qualify_acceptance_test_journal(
+        state: &mut journal::ManagedDesktopJournal,
+        config: &ManagedDesktopConfig,
+        now: i64,
+    ) {
         let digest = config.binding_digest();
         let mut bindings = Vec::new();
         let mut hashes = Vec::new();
@@ -3958,31 +4606,59 @@ mod tests {
             let id = format!("handoff-evidence-{index}");
             let mut desktop = state.desktops["evidence-3"].clone();
             let mut binding = state.workload_boundaries["evidence-3"].clone();
-            desktop.desktop.id = id.clone(); desktop.source_id = Some(format!("handoff:{operation}"));
+            desktop.desktop.id = id.clone();
+            desktop.source_id = Some(format!("handoff:{operation}"));
             desktop.resource_id = Some(format!("resource-{id}"));
-            binding.desktop_id = id.clone(); binding.resource_id = desktop.resource_id.clone().unwrap();
-            let hash = index.to_string().repeat(64); hashes.push(hash.clone()); bindings.push(binding.clone());
-            state.handoff_diagnostics.insert(operation.clone(), NativeHandoffDiagnostic { evidence_version:1,mode:mode.into(),operation_id:operation,
-                boundary:binding.clone(),receipt_sha256:hash,source_tree_sha256:"c".repeat(64),recorded_at:now });
-            state.workload_boundaries.insert(id.clone(),binding); state.desktops.insert(id,desktop);
+            binding.desktop_id = id.clone();
+            binding.resource_id = desktop.resource_id.clone().unwrap();
+            let hash = index.to_string().repeat(64);
+            hashes.push(hash.clone());
+            bindings.push(binding.clone());
+            state.handoff_diagnostics.insert(
+                operation.clone(),
+                NativeHandoffDiagnostic {
+                    evidence_version: 1,
+                    mode: mode.into(),
+                    operation_id: operation,
+                    boundary: binding.clone(),
+                    receipt_sha256: hash,
+                    source_tree_sha256: "c".repeat(64),
+                    recorded_at: now,
+                },
+            );
+            state.workload_boundaries.insert(id.clone(), binding);
+            state.desktops.insert(id, desktop);
         }
         bindings.push(state.workload_diagnostics[&digest].boundary.clone());
         bindings.push(state.authority_diagnostics[&digest].boundary.clone());
         let mut receipt = state.lifecycle_diagnostics[&digest].clone();
-        receipt.workload_evidence = Some(WorkloadQualificationEvidence { workload_isolation_revision:1,enforcement:"provider-and-guest-kernel".into(),boundaries:bindings,
-            launch_paths_verified:vec!["desktop".into(),"importer".into(),"acceptance".into()],workload_egress_verified:true,escape_resistance_verified:true,native_handoff_receipt_sha256:hashes });
-        state.qualifications.insert(digest,receipt);
+        receipt.workload_evidence = Some(WorkloadQualificationEvidence {
+            workload_isolation_revision: 1,
+            enforcement: "provider-and-guest-kernel".into(),
+            boundaries: bindings,
+            launch_paths_verified: vec!["desktop".into(), "importer".into(), "acceptance".into()],
+            workload_egress_verified: true,
+            escape_resistance_verified: true,
+            native_handoff_receipt_sha256: hashes,
+        });
+        state.qualifications.insert(digest, receipt);
     }
-    async fn delegation_rpc_fixture_qualified(qualified: bool) -> (
-
+    async fn delegation_rpc_fixture_qualified(
+        qualified: bool,
+    ) -> (
         tempfile::TempDir,
         Arc<ManagedDesktopService>,
         DelegationTestEvents,
     ) {
         delegation_rpc_fixture_kind(qualified, false).await
     }
-    async fn delegation_rpc_fixture_kind(qualified: bool, acceptance: bool) -> (
-        tempfile::TempDir, Arc<ManagedDesktopService>, DelegationTestEvents,
+    async fn delegation_rpc_fixture_kind(
+        qualified: bool,
+        acceptance: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<ManagedDesktopService>,
+        DelegationTestEvents,
     ) {
         let events_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let observed = events_seen.clone();
@@ -3990,8 +4666,14 @@ mod tests {
             observed.lock().push((topic.to_owned(), data));
         });
         let (directory, service, p) = if acceptance {
-            qualification_fixture_with_provider(None, Arc::new(qualification::tests::FakeProvider::default())).await
-        } else { qualification_fixture(None).await };
+            qualification_fixture_with_provider(
+                None,
+                Arc::new(qualification::tests::FakeProvider::default()),
+            )
+            .await
+        } else {
+            qualification_fixture(None).await
+        };
         let provider = service.diagnostic_provider();
         shutdown();
         drop(service);
@@ -4003,74 +4685,89 @@ mod tests {
         let config = registry.providers.remove(0);
         let now = chrono::Utc::now().timestamp_millis();
         let mut state = store.load("test-host").unwrap();
-        state.desktops.insert("desktop".into(), DesktopRecord {
-            desktop: ManagedDesktop {
-                id: "desktop".into(),
-                provider_config_id: config.id.clone(),
-                generation: 1,
-                state: ManagedDesktopState::Running,
-                deadline_at: now + 60_000,
-                idle_timeout_seconds: 600,
-                created_at: now,
-                updated_at: now,
-                last_error_code: None,
-                cleanup_attempts: 0,
-                qualification: "dormant".into(),
+        state.desktops.insert(
+            "desktop".into(),
+            DesktopRecord {
+                desktop: ManagedDesktop {
+                    id: "desktop".into(),
+                    provider_config_id: config.id.clone(),
+                    generation: 1,
+                    state: ManagedDesktopState::Running,
+                    deadline_at: now + 60_000,
+                    idle_timeout_seconds: 600,
+                    created_at: now,
+                    updated_at: now,
+                    last_error_code: None,
+                    cleanup_attempts: 0,
+                    qualification: "dormant".into(),
+                },
+                config: config.clone(),
+                template: TemplateIdentity {
+                    template_id: "template".into(),
+                    build_id: "build".into(),
+                    image_digest: config.release.image_digest.clone(),
+                    recipe_revision: config.release.recipe_revision.clone(),
+                    protocol: config.release.protocol.clone(),
+                },
+                operation_id: "operation".into(),
+                authorization_id: "authorization".into(),
+                quote_id: "quote".into(),
+                principal_id: p.principal_id.clone(),
+                source_id: None,
+                resource_id: None,
+                last_activity_at: now,
+                next_retry_at: now,
+                delete_requested: false,
+                smoke: false,
+                bootstrap_started: true,
+                bootstrap_completed: true,
+                cleanup_requested_at: None,
             },
-            config: config.clone(),
-            template: TemplateIdentity {
-                template_id: "template".into(),
-                build_id: "build".into(),
-                image_digest: config.release.image_digest.clone(),
-                recipe_revision: config.release.recipe_revision.clone(),
-                protocol: config.release.protocol.clone(),
-            },
-            operation_id: "operation".into(),
-            authorization_id: "authorization".into(),
-            quote_id: "quote".into(),
-            principal_id: p.principal_id.clone(),
-            source_id: None,
-            resource_id: None,
-            last_activity_at: now,
-            next_retry_at: now,
-            delete_requested: false,
-            smoke: false,
-            bootstrap_started: true,
-            bootstrap_completed: true,
-            cleanup_requested_at: None,
-        });
+        );
         if qualified {
             qualify_delegation_test_journal(&mut state, &config, now);
         }
-        if acceptance { qualify_acceptance_test_journal(&mut state, &config, now); }
-        state.delegations.insert("grant".into(), ManagedDesktopDelegation {
-            id: "grant".into(),
-            account_binding_epoch: Some(host_identity::account_binding_epoch()),
-            account_binding_instance_id: Some(host_identity::account_binding_instance_id().into()),
-            owner_principal_id: p.owner_principal_id.clone(),
-            host_id: p.host_id.clone(),
-            desktop_id: "desktop".into(),
-            desktop_generation: 1,
-            provider_config_id: config.id.clone(),
-            grantee: ManagedDesktopGrantee::Session { session_key: "session".into() },
-            mode: ManagedDesktopDelegationMode::ComputerUse,
-            state: ManagedDesktopDelegationState::Live,
-            end_reason: None,
-            expires_at: now + 60_000,
-            revision: 1,
-            created_at: now,
-            created_by_principal_id: p.principal_id.clone(),
-            ended_at: None,
-        });
+        if acceptance {
+            qualify_acceptance_test_journal(&mut state, &config, now);
+        }
+        state.delegations.insert(
+            "grant".into(),
+            ManagedDesktopDelegation {
+                id: "grant".into(),
+                account_binding_epoch: Some(host_identity::account_binding_epoch()),
+                account_binding_instance_id: Some(
+                    host_identity::account_binding_instance_id().into(),
+                ),
+                owner_principal_id: p.owner_principal_id.clone(),
+                host_id: p.host_id.clone(),
+                desktop_id: "desktop".into(),
+                desktop_generation: 1,
+                provider_config_id: config.id.clone(),
+                grantee: ManagedDesktopGrantee::Session {
+                    session_key: "session".into(),
+                },
+                mode: ManagedDesktopDelegationMode::ComputerUse,
+                state: ManagedDesktopDelegationState::Live,
+                end_reason: None,
+                expires_at: now + 60_000,
+                revision: 1,
+                created_at: now,
+                created_by_principal_id: p.principal_id.clone(),
+                ended_at: None,
+            },
+        );
         store.save(&state).unwrap();
         drop(store);
-        let service = Arc::new(ManagedDesktopService::open(
-            directory.path(),
-            "test-host".into(),
-            provider,
-            Arc::new(FileManagedDesktopSecrets::open(&directory.path().join("vault")).unwrap()),
-            Some(config.release),
-        ).unwrap());
+        let service = Arc::new(
+            ManagedDesktopService::open(
+                directory.path(),
+                "test-host".into(),
+                provider,
+                Arc::new(FileManagedDesktopSecrets::open(&directory.path().join("vault")).unwrap()),
+                Some(config.release),
+            )
+            .unwrap(),
+        );
         install_delegation_runtime(&service, Some(events.clone()));
         *INSTALLED.write() = Some(Installed {
             directory: directory.path().to_owned(),
@@ -4099,130 +4796,480 @@ mod tests {
         let expiry = chrono::Utc::now().timestamp_millis() + 10_000;
         let args = serde_json::json!({"desktopId":"desktop","generation":1,
             "grantee":{"kind":"character","characterId":"local-character"},"expiresAt":expiry});
-        let grant = dispatch("managed_desktop_delegate", args, local_qualification_caller(), None, None).await.unwrap();
+        let grant = dispatch(
+            "managed_desktop_delegate",
+            args,
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(grant["expiresAt"], expiry);
         assert_eq!(grant["state"], "live");
         let repeated = dispatch("managed_desktop_delegate", serde_json::json!({
             "desktopId":"desktop","generation":1,"grantee":{"kind":"character","characterId":"local-character"},
         }), local_qualification_caller(), None, None).await.unwrap();
         assert_eq!(grant, repeated);
-        let revoked = dispatch("managed_desktop_delegation_revoke", serde_json::json!({
-            "delegationId":grant["id"],"expectedRevision":grant["revision"],
-        }), local_qualification_caller(), None, None).await.unwrap();
+        let revoked = dispatch(
+            "managed_desktop_delegation_revoke",
+            serde_json::json!({
+                "delegationId":grant["id"],"expectedRevision":grant["revision"],
+            }),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(revoked["endReason"], "revoked");
-        assert_eq!(events.lock().iter().filter(|(topic, _)| topic == DELEGATION_CHANGED_TOPIC).count(), 2);
-        assert!(events.lock().iter().all(|(_, data)| *data == serde_json::json!({})));
+        assert_eq!(
+            events
+                .lock()
+                .iter()
+                .filter(|(topic, _)| topic == DELEGATION_CHANGED_TOPIC)
+                .count(),
+            2
+        );
+        assert!(events
+            .lock()
+            .iter()
+            .all(|(_, data)| *data == serde_json::json!({})));
     }
 
-    async fn acceptance_input(directory: &Path, service: &ManagedDesktopService, p: &ManagedDesktopPrincipal) -> AcceptanceStartInput {
+    async fn acceptance_input(
+        directory: &Path,
+        service: &ManagedDesktopService,
+        p: &ManagedDesktopPrincipal,
+    ) -> AcceptanceStartInput {
         use cognia_external_agent::spawn_authority::DeliverySourceDeclaration;
-        use cognia_sandbox_pool::{provenance::SourceStore, delivery::{TaskDeliveryRecord, PublishState, DELIVERY_DIR}};
-        let source = SourceStore::new(directory).admit(&p.owner_principal_id,&p.host_id,"task","device",
-            DeliverySourceDeclaration { conversation_id:"chat".into(),origin_run_ref:"original-run".into() },
-            "https://example.com/repo.git","main","branch",None).unwrap();
-        let mut delivery = TaskDeliveryRecord::running("delivery".into(),"agent".into(),Some("task".into()),"provider".into(),"instance".into(),"branch".into());
-        delivery.source_id = Some(source.id); delivery.revision = 1; delivery.commit = Some("a".repeat(40)); delivery.publish_state = PublishState::Pushed;
+        use cognia_sandbox_pool::{
+            delivery::{PublishState, TaskDeliveryRecord, DELIVERY_DIR},
+            provenance::SourceStore,
+        };
+        let source = SourceStore::new(directory)
+            .admit(
+                &p.owner_principal_id,
+                &p.host_id,
+                "task",
+                "device",
+                DeliverySourceDeclaration {
+                    conversation_id: "chat".into(),
+                    origin_run_ref: "original-run".into(),
+                },
+                "https://example.com/repo.git",
+                "main",
+                "branch",
+                None,
+            )
+            .unwrap();
+        let mut delivery = TaskDeliveryRecord::running(
+            "delivery".into(),
+            "agent".into(),
+            Some("task".into()),
+            "provider".into(),
+            "instance".into(),
+            "branch".into(),
+        );
+        delivery.source_id = Some(source.id);
+        delivery.revision = 1;
+        delivery.commit = Some("a".repeat(40));
+        delivery.publish_state = PublishState::Pushed;
         std::fs::create_dir_all(directory.join(DELIVERY_DIR)).unwrap();
-        std::fs::write(directory.join(DELIVERY_DIR).join("delivery.json"),serde_json::to_vec(&delivery).unwrap()).unwrap();
-        AcceptanceStartInput { delivery_id:"delivery".into(),delivery_revision:1,mode:AcceptanceTransferMode::Commit,provider_config_id:"e2b".into(),lifetime_seconds:120,
-            criteria:vec![handoff::AcceptanceCriterionInput { description:"Page loads".into(),screenshot_required:false }],acceptance_files:vec![],argv:vec![],
-            quote_id:service.quote(p,"e2b",120).await.unwrap().id,idempotency_key:"acceptance-start".into() }
+        std::fs::write(
+            directory.join(DELIVERY_DIR).join("delivery.json"),
+            serde_json::to_vec(&delivery).unwrap(),
+        )
+        .unwrap();
+        AcceptanceStartInput {
+            delivery_id: "delivery".into(),
+            delivery_revision: 1,
+            mode: AcceptanceTransferMode::Commit,
+            provider_config_id: "e2b".into(),
+            lifetime_seconds: 120,
+            criteria: vec![handoff::AcceptanceCriterionInput {
+                description: "Page loads".into(),
+                screenshot_required: false,
+            }],
+            acceptance_files: vec![],
+            argv: vec![],
+            quote_id: service.quote(p, "e2b", 120).await.unwrap().id,
+            idempotency_key: "acceptance-start".into(),
+        }
     }
-    async fn attached_acceptance(directory: &Path, service: &ManagedDesktopService) -> (ManagedDesktopPrincipal,AcceptanceRunRecord) {
-        let p = principal(&local_qualification_caller(),"test-host").unwrap();
-        let input = acceptance_input(directory,service,&p).await;
-        let (_,source) = crate::managed_desktop_handoff::resolve(directory,&p,&crate::managed_desktop_handoff::PrepareHandoff {
-            delivery_id:input.delivery_id.clone(),delivery_revision:1,mode:input.mode,provider_config_id:"e2b".into(),lifetime_seconds:120,
-            criteria:input.criteria.clone(),acceptance_files:vec![],argv:vec![],
-        }).unwrap();
-        let authority = HostAuthority { caller:local_qualification_caller(),host_id:"test-host",admin_check:None,input_policy:None,admission_observer:None };
-        let (row,_) = service.acceptance_begin(&p,input,source.id,AcceptanceRunSource { session_id:source.conversation_id,task_id:Some(source.task_id),parent_run_id:Some(source.coding_run_id) },source.origin_run_ref,"a".repeat(40),&authority).await.unwrap();
-        let registry: journal::ManagedDesktopRegistry = serde_json::from_slice(&std::fs::read(directory.join("managed-desktops.json")).unwrap()).unwrap();
-        FileManagedDesktopSecrets::open(&directory.join("vault")).unwrap().set_provider_key(&registry.providers[0],"test-key").unwrap();
-        let auth = service.authorize(&p,"e2b",&row.request.quote_id,AuthorizationPurpose::Create,Some(format!("acceptance:{}",row.run.acceptance_id))).await.unwrap();
-        let desktop = service.create(&p,CreateManagedDesktop { provider_config_id:"e2b".into(),quote_id:row.request.quote_id.clone(),authorization_id:auth.id,idempotency_key:row.run.acceptance_id.clone() }).await.unwrap();
-        assert_eq!(service.acceptance_status(&p,&row.run.acceptance_id).await.unwrap().state,AcceptanceRunState::Provisioning,"desktop: {desktop:?}");
-        let binding = crate::managed_desktop_acceptance::production_binding(&row,&desktop,&"b".repeat(64)).unwrap();
-        let owner = p.owner_principal_id.clone(); let host = p.host_id.clone();
-        crate::managed_desktop_results::disk(directory,move |s| s.register(&owner,&host,binding)).await.unwrap();
-        service.acceptance_await_session(&p,&row.run.acceptance_id,&authority).await.unwrap();
-        dispatch("managed_desktop_acceptance_attach",serde_json::json!({"acceptanceId":row.run.acceptance_id,"sessionKey":"child"}),local_qualification_caller(),None,None).await.unwrap();
-        let row = service.acceptance_record(&p,&row.run.acceptance_id).await.unwrap();
-        (p,row)
+    async fn attached_acceptance(
+        directory: &Path,
+        service: &ManagedDesktopService,
+    ) -> (ManagedDesktopPrincipal, AcceptanceRunRecord) {
+        let p = principal(&local_qualification_caller(), "test-host").unwrap();
+        let input = acceptance_input(directory, service, &p).await;
+        let (_, source) = crate::managed_desktop_handoff::resolve(
+            directory,
+            &p,
+            &crate::managed_desktop_handoff::PrepareHandoff {
+                delivery_id: input.delivery_id.clone(),
+                delivery_revision: 1,
+                mode: input.mode,
+                provider_config_id: "e2b".into(),
+                lifetime_seconds: 120,
+                criteria: input.criteria.clone(),
+                acceptance_files: vec![],
+                argv: vec![],
+            },
+        )
+        .unwrap();
+        let authority = HostAuthority {
+            caller: local_qualification_caller(),
+            host_id: "test-host",
+            admin_check: None,
+            input_policy: None,
+            admission_observer: None,
+        };
+        let (row, _) = service
+            .acceptance_begin(
+                &p,
+                input,
+                source.id,
+                AcceptanceRunSource {
+                    session_id: source.conversation_id,
+                    task_id: Some(source.task_id),
+                    parent_run_id: Some(source.coding_run_id),
+                },
+                source.origin_run_ref,
+                "a".repeat(40),
+                &authority,
+            )
+            .await
+            .unwrap();
+        let registry: journal::ManagedDesktopRegistry = serde_json::from_slice(
+            &std::fs::read(directory.join("managed-desktops.json")).unwrap(),
+        )
+        .unwrap();
+        FileManagedDesktopSecrets::open(&directory.join("vault"))
+            .unwrap()
+            .set_provider_key(&registry.providers[0], "test-key")
+            .unwrap();
+        let auth = service
+            .authorize(
+                &p,
+                "e2b",
+                &row.request.quote_id,
+                AuthorizationPurpose::Create,
+                Some(format!("acceptance:{}", row.run.acceptance_id)),
+            )
+            .await
+            .unwrap();
+        let desktop = service
+            .create(
+                &p,
+                CreateManagedDesktop {
+                    provider_config_id: "e2b".into(),
+                    quote_id: row.request.quote_id.clone(),
+                    authorization_id: auth.id,
+                    idempotency_key: row.run.acceptance_id.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .acceptance_status(&p, &row.run.acceptance_id)
+                .await
+                .unwrap()
+                .state,
+            AcceptanceRunState::Provisioning,
+            "desktop: {desktop:?}"
+        );
+        let binding =
+            crate::managed_desktop_acceptance::production_binding(&row, &desktop, &"b".repeat(64))
+                .unwrap();
+        let owner = p.owner_principal_id.clone();
+        let host = p.host_id.clone();
+        crate::managed_desktop_results::disk(directory, move |s| {
+            s.register(&owner, &host, binding)
+        })
+        .await
+        .unwrap();
+        service
+            .acceptance_await_session(&p, &row.run.acceptance_id, &authority)
+            .await
+            .unwrap();
+        dispatch(
+            "managed_desktop_acceptance_attach",
+            serde_json::json!({"acceptanceId":row.run.acceptance_id,"sessionKey":"child"}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let row = service
+            .acceptance_record(&p, &row.run.acceptance_id)
+            .await
+            .unwrap();
+        (p, row)
     }
     #[tokio::test(flavor = "current_thread")]
     async fn acceptance_rpc_start_is_async_idempotent_admin_only_and_does_not_change_delivery() {
         let _scope = TestScope::new();
-        let (directory,service,events) = delegation_rpc_fixture_kind(true,true).await;
-        let p = principal(&local_qualification_caller(),"test-host").unwrap();
-        let input = acceptance_input(directory.path(),&service,&p).await;
-        let path = directory.path().join(cognia_sandbox_pool::delivery::DELIVERY_DIR).join("delivery.json");
+        let (directory, service, events) = delegation_rpc_fixture_kind(true, true).await;
+        let p = principal(&local_qualification_caller(), "test-host").unwrap();
+        let input = acceptance_input(directory.path(), &service, &p).await;
+        let path = directory
+            .path()
+            .join(cognia_sandbox_pool::delivery::DELIVERY_DIR)
+            .join("delivery.json");
         let original = std::fs::read(&path).unwrap();
         let tenant = host_identity::current().unwrap().remote_tenant_id;
         let store = security_store().unwrap();
-        let challenge = store.issue_challenge(&tenant,NOW,600).unwrap();
-        let enrollment = store.create_worker_enrollment(&tenant,"owner-device",NOW,600).unwrap();
-        store.register_worker_device(&tenant,&enrollment,&challenge.id,&challenge.nonce,"worker-device","Worker",
-            "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----","worker-thumb",NOW).unwrap();
-        for (device,scope) in [("member-device",Some("device")),("service",Some("service")),("worker-device",None)] {
-            assert!(dispatch("managed_desktop_acceptance_start",serde_json::to_value(&input).unwrap(),Caller { device_id:device,tenant_id:Some(&tenant),scope,local:false },None,
-                Some(Arc::new(|| Ok(())))).await.is_err());
+        let challenge = store.issue_challenge(&tenant, NOW, 600).unwrap();
+        let enrollment = store
+            .create_worker_enrollment(&tenant, "owner-device", NOW, 600)
+            .unwrap();
+        store
+            .register_worker_device(
+                &tenant,
+                &enrollment,
+                &challenge.id,
+                &challenge.nonce,
+                "worker-device",
+                "Worker",
+                "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
+                "worker-thumb",
+                NOW,
+            )
+            .unwrap();
+        for (device, scope) in [
+            ("member-device", Some("device")),
+            ("service", Some("service")),
+            ("worker-device", None),
+        ] {
+            assert!(dispatch(
+                "managed_desktop_acceptance_start",
+                serde_json::to_value(&input).unwrap(),
+                Caller {
+                    device_id: device,
+                    tenant_id: Some(&tenant),
+                    scope,
+                    local: false
+                },
+                None,
+                Some(Arc::new(|| Ok(())))
+            )
+            .await
+            .is_err());
         }
         assert!(service.acceptance_list(&p).await.unwrap().is_empty());
-        for command in ["managed_desktop_acceptance_start","managed_desktop_acceptance_attach","managed_desktop_acceptance_cancel"] {
-            assert_eq!(dispatch(command,serde_json::json!({}),Caller { device_id:"owner-device",tenant_id:Some(&tenant),scope:Some("device"),local:false },None,None).await.unwrap_err().code,
-                "managed_desktop_control_admin_lease_expired");
+        for command in [
+            "managed_desktop_acceptance_start",
+            "managed_desktop_acceptance_attach",
+            "managed_desktop_acceptance_cancel",
+        ] {
+            assert_eq!(
+                dispatch(
+                    command,
+                    serde_json::json!({}),
+                    Caller {
+                        device_id: "owner-device",
+                        tenant_id: Some(&tenant),
+                        scope: Some("device"),
+                        local: false
+                    },
+                    None,
+                    None
+                )
+                .await
+                .unwrap_err()
+                .code,
+                "managed_desktop_control_admin_lease_expired"
+            );
         }
-        let first = dispatch("managed_desktop_acceptance_start",serde_json::to_value(&input).unwrap(),local_qualification_caller(),None,None).await.unwrap();
-        assert_eq!(first["state"],"provisioning");
-        let second = dispatch("managed_desktop_acceptance_start",serde_json::to_value(&input).unwrap(),local_qualification_caller(),None,None).await.unwrap();
-        assert_eq!(first["acceptanceId"],second["acceptanceId"]);
-        dispatch("managed_desktop_acceptance_cancel",serde_json::json!({"acceptanceId":first["acceptanceId"]}),local_qualification_caller(),None,None).await.unwrap();
-        assert_eq!(std::fs::read(path).unwrap(),original);
-        assert!(events.lock().iter().any(|(topic,value)| topic == ACCEPTANCE_CHANGED_TOPIC && value == &serde_json::json!({})));
+        let first = dispatch(
+            "managed_desktop_acceptance_start",
+            serde_json::to_value(&input).unwrap(),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["state"], "provisioning");
+        let second = dispatch(
+            "managed_desktop_acceptance_start",
+            serde_json::to_value(&input).unwrap(),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["acceptanceId"], second["acceptanceId"]);
+        dispatch(
+            "managed_desktop_acceptance_cancel",
+            serde_json::json!({"acceptanceId":first["acceptanceId"]}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(events
+            .lock()
+            .iter()
+            .any(|(topic, value)| topic == ACCEPTANCE_CHANGED_TOPIC
+                && value == &serde_json::json!({})));
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn acceptance_tools_require_live_attached_local_session_and_correct_agent_then_complete_destroys() {
+    async fn acceptance_tools_require_live_attached_local_session_and_correct_agent_then_complete_destroys(
+    ) {
         let _scope = TestScope::new();
-        let (directory,service,_) = delegation_rpc_fixture_kind(true,true).await;
-        let (p,row) = attached_acceptance(directory.path(),&service).await;
+        let (directory, service, _) = delegation_rpc_fixture_kind(true, true).await;
+        let (p, row) = attached_acceptance(directory.path(), &service).await;
         let id = &row.run.acceptance_id;
         let status = dispatch(
-            "managed_desktop_acceptance_status", serde_json::json!({"acceptanceId":id}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_acceptance_status",
+            serde_json::json!({"acceptanceId":id}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(status["childAttached"], true);
         assert!(status.get("childSessionKey").is_none());
         let listed = dispatch(
-            "managed_desktop_acceptance_list", serde_json::json!({}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_acceptance_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(listed["runs"][0], status);
-        assert!(dispatch("managed_desktop_acceptance_attach",serde_json::json!({"acceptanceId":id,"sessionKey":"child"}),local_qualification_caller(),None,None).await.is_err());
+        assert!(dispatch(
+            "managed_desktop_acceptance_attach",
+            serde_json::json!({"acceptanceId":id,"sessionKey":"child"}),
+            local_qualification_caller(),
+            None,
+            None
+        )
+        .await
+        .is_err());
         let checkpoint = serde_json::json!({"acceptanceId":id,"sessionKey":"child","criterionId":"criterion-0","idempotencyKey":"checkpoint"});
         let complete = serde_json::json!({"acceptanceId":id,"sessionKey":"child","idempotencyKey":"complete","outcome":"passed",
             "criteria":[{"criterionId":"criterion-0","outcome":"passed","artifactIds":[]}],"summary":"Page loads"});
         let tenant = host_identity::current().unwrap().remote_tenant_id;
-        for (command,args) in [("managed_desktop_acceptance_checkpoint",checkpoint.clone()),("managed_desktop_acceptance_complete",complete.clone())] {
-            assert_eq!(dispatch(command,args.clone(),Caller { device_id:"owner-device",tenant_id:Some(&tenant),scope:Some("device"),local:false },None,None).await.unwrap_err().code,"managed_desktop_acceptance_local_only");
-            let mut wrong = args; wrong["sessionKey"] = serde_json::json!("other-child");
-            assert_eq!(dispatch(command,wrong,local_qualification_caller(),None,None).await.unwrap_err().code,"managed_desktop_acceptance_delegation_required");
+        for (command, args) in [
+            ("managed_desktop_acceptance_checkpoint", checkpoint.clone()),
+            ("managed_desktop_acceptance_complete", complete.clone()),
+        ] {
+            assert_eq!(
+                dispatch(
+                    command,
+                    args.clone(),
+                    Caller {
+                        device_id: "owner-device",
+                        tenant_id: Some(&tenant),
+                        scope: Some("device"),
+                        local: false
+                    },
+                    None,
+                    None
+                )
+                .await
+                .unwrap_err()
+                .code,
+                "managed_desktop_acceptance_local_only"
+            );
+            let mut wrong = args;
+            wrong["sessionKey"] = serde_json::json!("other-child");
+            assert_eq!(
+                dispatch(command, wrong, local_qualification_caller(), None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "managed_desktop_acceptance_delegation_required"
+            );
         }
-        let mut wrong = p.clone(); wrong.authority = ManagedDesktopAuthority::Agent; wrong.principal_id = "wrong-agent".into();
-        assert!(!service.acceptance_session_live(&wrong,id,"child"));
-        let owner = p.owner_principal_id.clone(); let host = p.host_id.clone(); let acceptance = id.clone();
-        assert_eq!(crate::managed_desktop_results::disk(directory.path(),move |s| s.complete(&owner,&host,&acceptance,evidence::AgentVerdictInput {
-            idempotency_key:"wrong".into(),principal_id:"wrong-agent".into(),outcome:evidence::AcceptanceOutcome::Passed,criteria:vec![],summary:"forged".into(),
-        })).await.unwrap_err().code,"acceptance_agent_authority_required");
-        let result = dispatch("managed_desktop_acceptance_complete",complete.clone(),local_qualification_caller(),None,None).await.unwrap();
-        assert_eq!(result["agentVerdict"]["input"]["principalId"],format!("acceptance:{id}"));
-        let status = service.acceptance_status(&p,id).await.unwrap(); assert_eq!(status.state,AcceptanceRunState::Completed);
-        let grant = service.delegation_list(&p).await.unwrap().into_iter().find(|g| Some(&g.id) == status.delegation_id.as_ref()).unwrap();
-        assert_eq!(grant.end_reason,Some(ManagedDesktopDelegationEndReason::Completed));
-        assert_eq!(delegation_json(&grant)["grantee"],serde_json::json!({"kind":"acceptance","acceptanceId":id}));
-        assert_eq!(service.list(&p).await.unwrap().into_iter().find(|d| Some(&d.id) == status.desktop_id.as_ref()).unwrap().state,ManagedDesktopState::Destroyed);
-        for (command,args) in [("managed_desktop_acceptance_checkpoint",checkpoint),("managed_desktop_acceptance_complete",complete)] {
-            assert_eq!(dispatch(command,args,local_qualification_caller(),None,None).await.unwrap_err().code,"managed_desktop_acceptance_delegation_required");
+        let mut wrong = p.clone();
+        wrong.authority = ManagedDesktopAuthority::Agent;
+        wrong.principal_id = "wrong-agent".into();
+        assert!(!service.acceptance_session_live(&wrong, id, "child"));
+        let owner = p.owner_principal_id.clone();
+        let host = p.host_id.clone();
+        let acceptance = id.clone();
+        assert_eq!(
+            crate::managed_desktop_results::disk(directory.path(), move |s| s.complete(
+                &owner,
+                &host,
+                &acceptance,
+                evidence::AgentVerdictInput {
+                    idempotency_key: "wrong".into(),
+                    principal_id: "wrong-agent".into(),
+                    outcome: evidence::AcceptanceOutcome::Passed,
+                    criteria: vec![],
+                    summary: "forged".into(),
+                }
+            ))
+            .await
+            .unwrap_err()
+            .code,
+            "acceptance_agent_authority_required"
+        );
+        let result = dispatch(
+            "managed_desktop_acceptance_complete",
+            complete.clone(),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result["agentVerdict"]["input"]["principalId"],
+            format!("acceptance:{id}")
+        );
+        let status = service.acceptance_status(&p, id).await.unwrap();
+        assert_eq!(status.state, AcceptanceRunState::Completed);
+        let grant = service
+            .delegation_list(&p)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|g| Some(&g.id) == status.delegation_id.as_ref())
+            .unwrap();
+        assert_eq!(
+            grant.end_reason,
+            Some(ManagedDesktopDelegationEndReason::Completed)
+        );
+        assert_eq!(
+            delegation_json(&grant)["grantee"],
+            serde_json::json!({"kind":"acceptance","acceptanceId":id})
+        );
+        assert_eq!(
+            service
+                .list(&p)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| Some(&d.id) == status.desktop_id.as_ref())
+                .unwrap()
+                .state,
+            ManagedDesktopState::Destroyed
+        );
+        for (command, args) in [
+            ("managed_desktop_acceptance_checkpoint", checkpoint),
+            ("managed_desktop_acceptance_complete", complete),
+        ] {
+            assert_eq!(
+                dispatch(command, args, local_qualification_caller(), None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "managed_desktop_acceptance_delegation_required"
+            );
         }
     }
     #[tokio::test(flavor = "current_thread")]
@@ -4232,19 +5279,24 @@ mod tests {
         let (directory, service, _) = delegation_rpc_fixture_kind(true, true).await;
         let (p, row) = attached_acceptance(directory.path(), &service).await;
         let index = directory.path().join("managed-desktop-evidence/index.enc");
-        let retained = directory.path().join("managed-desktop-evidence/index.retained");
+        let retained = directory
+            .path()
+            .join("managed-desktop-evidence/index.retained");
         let unavailable = index.clone();
         let durable = retained.clone();
         let injected = Arc::new(AtomicBool::new(false));
         let failed = injected.clone();
         // Grant termination occurs after the verdict has been durably written.
         // Temporarily refuse subsequent evidence reads while retaining its bytes.
-        install_delegation_runtime(&service, Some(Arc::new(move |_, _| {
-            if !failed.swap(true, Ordering::SeqCst) {
-                std::fs::rename(&unavailable, &durable).unwrap();
-                std::fs::create_dir(&unavailable).unwrap();
-            }
-        })));
+        install_delegation_runtime(
+            &service,
+            Some(Arc::new(move |_, _| {
+                if !failed.swap(true, Ordering::SeqCst) {
+                    std::fs::rename(&unavailable, &durable).unwrap();
+                    std::fs::create_dir(&unavailable).unwrap();
+                }
+            })),
+        );
         let result = dispatch(
             "managed_desktop_acceptance_complete",
             serde_json::json!({
@@ -4261,10 +5313,24 @@ mod tests {
         let owner = p.owner_principal_id.clone();
         let host = p.host_id.clone();
         let id = row.run.acceptance_id.clone();
-        let persisted = crate::managed_desktop_results::disk(directory.path(), move |s| s.get(&owner, &host, &id)).await.unwrap();
+        let persisted = crate::managed_desktop_results::disk(directory.path(), move |s| {
+            s.get(&owner, &host, &id)
+        })
+        .await
+        .unwrap();
         assert!(persisted.agent_verdict.is_some());
-        acceptance_runtime().unwrap().reconcile(directory.path()).await.unwrap();
-        assert!(!service.acceptance_record(&p, &row.run.acceptance_id).await.unwrap().cleanup_pending);
+        acceptance_runtime()
+            .unwrap()
+            .reconcile(directory.path())
+            .await
+            .unwrap();
+        assert!(
+            !service
+                .acceptance_record(&p, &row.run.acceptance_id)
+                .await
+                .unwrap()
+                .cleanup_pending
+        );
     }
     #[tokio::test(flavor = "current_thread")]
     async fn acceptance_switch_does_not_admit_paired_worker_or_service_frames() {
@@ -4277,66 +5343,172 @@ mod tests {
         let tenant = host_identity::current().unwrap().remote_tenant_id;
         let store = security_store().unwrap();
         let challenge = store.issue_challenge(&tenant, NOW, 600).unwrap();
-        let enrollment = store.create_worker_enrollment(&tenant, "owner-device", NOW, 600).unwrap();
-        store.register_worker_device(
-            &tenant, &enrollment, &challenge.id, &challenge.nonce, "worker-device", "Worker",
-            "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----", "worker-thumb", NOW,
-        ).unwrap();
+        let enrollment = store
+            .create_worker_enrollment(&tenant, "owner-device", NOW, 600)
+            .unwrap();
+        store
+            .register_worker_device(
+                &tenant,
+                &enrollment,
+                &challenge.id,
+                &challenge.nonce,
+                "worker-device",
+                "Worker",
+                "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
+                "worker-thumb",
+                NOW,
+            )
+            .unwrap();
         for (device, scope) in [("worker-device", None), ("service", Some("service"))] {
-            let caller = Caller { device_id: device, tenant_id: Some(&tenant), scope, local: false };
-            assert_eq!(principal(&caller, "test-host").unwrap().authority, ManagedDesktopAuthority::Agent);
+            let caller = Caller {
+                device_id: device,
+                tenant_id: Some(&tenant),
+                scope,
+                local: false,
+            };
+            assert_eq!(
+                principal(&caller, "test-host").unwrap().authority,
+                ManagedDesktopAuthority::Agent
+            );
             let error = dispatch(
-                "managed_desktop_control_frame", serde_json::json!({"desktopId":"desktop","generation":1}),
-                caller, None, None,
-            ).await.unwrap_err();
+                "managed_desktop_control_frame",
+                serde_json::json!({"desktopId":"desktop","generation":1}),
+                caller,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.code, "managed_desktop_control_unqualified");
         }
     }
     #[tokio::test(flavor = "current_thread")]
     async fn acceptance_cancel_records_system_outcome_revokes_and_destroys() {
         let _scope = TestScope::new();
-        let (directory,service,_) = delegation_rpc_fixture_kind(true,true).await;
-        let (p,row) = attached_acceptance(directory.path(),&service).await;
-        let result = dispatch("managed_desktop_acceptance_cancel",serde_json::json!({"acceptanceId":row.run.acceptance_id}),local_qualification_caller(),None,None).await.unwrap();
-        assert_eq!(result["state"],"cancelled");
-        let owner = p.owner_principal_id.clone(); let host = p.host_id.clone(); let id = row.run.acceptance_id;
-        let result = crate::managed_desktop_results::disk(directory.path(),move |s| s.get(&owner,&host,&id)).await.unwrap();
-        assert_eq!(result.system_outcome.unwrap().outcome,evidence::AcceptanceOutcome::Cancelled);
+        let (directory, service, _) = delegation_rpc_fixture_kind(true, true).await;
+        let (p, row) = attached_acceptance(directory.path(), &service).await;
+        let result = dispatch(
+            "managed_desktop_acceptance_cancel",
+            serde_json::json!({"acceptanceId":row.run.acceptance_id}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["state"], "cancelled");
+        let owner = p.owner_principal_id.clone();
+        let host = p.host_id.clone();
+        let id = row.run.acceptance_id;
+        let result = crate::managed_desktop_results::disk(directory.path(), move |s| {
+            s.get(&owner, &host, &id)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.system_outcome.unwrap().outcome,
+            evidence::AcceptanceOutcome::Cancelled
+        );
         assert!(!result.cleanup_pending);
-        assert_eq!(service.list(&p).await.unwrap().into_iter().find(|d| Some(&d.id) == row.run.desktop_id.as_ref()).unwrap().state,ManagedDesktopState::Destroyed);
+        assert_eq!(
+            service
+                .list(&p)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| Some(&d.id) == row.run.desktop_id.as_ref())
+                .unwrap()
+                .state,
+            ManagedDesktopState::Destroyed
+        );
     }
     #[tokio::test(flavor = "current_thread")]
     async fn acceptance_revoke_destroy_and_account_change_record_inconclusive_and_cleanup() {
         let _scope = TestScope::new();
-        for reason in ["revoke","destroy","account"] {
-            let (directory,service,_) = delegation_rpc_fixture_kind(true,true).await;
-            let (p,row) = attached_acceptance(directory.path(),&service).await;
+        for reason in ["revoke", "destroy", "account"] {
+            let (directory, service, _) = delegation_rpc_fixture_kind(true, true).await;
+            let (p, row) = attached_acceptance(directory.path(), &service).await;
             match reason {
                 "revoke" => {
-                    let grant = service.delegation_list(&p).await.unwrap().into_iter().find(|g| Some(&g.id) == row.run.delegation_id.as_ref()).unwrap();
+                    let grant = service
+                        .delegation_list(&p)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .find(|g| Some(&g.id) == row.run.delegation_id.as_ref())
+                        .unwrap();
                     dispatch("managed_desktop_delegation_revoke",serde_json::json!({"delegationId":grant.id,"expectedRevision":grant.revision}),local_qualification_caller(),None,None).await.unwrap();
                 }
-                "destroy" => { service.delete(&p,row.run.desktop_id.as_deref().unwrap(),row.run.desktop_generation.unwrap()).await.unwrap(); }
-                _ => { host_identity::bind_local_account("other-account","other-digest").unwrap(); }
+                "destroy" => {
+                    service
+                        .delete(
+                            &p,
+                            row.run.desktop_id.as_deref().unwrap(),
+                            row.run.desktop_generation.unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    host_identity::bind_local_account("other-account", "other-digest").unwrap();
+                }
             }
-            acceptance_runtime().unwrap().reconcile(directory.path()).await.unwrap();
-            let owner = p.owner_principal_id.clone(); let host = p.host_id.clone(); let id = row.run.acceptance_id.clone();
-            let result = crate::managed_desktop_results::disk(directory.path(),move |s| s.get(&owner,&host,&id)).await.unwrap();
-            assert_eq!(result.system_outcome.unwrap().outcome,evidence::AcceptanceOutcome::Inconclusive,"{reason}");
-            assert!(!result.cleanup_pending,"{reason}");
-            assert_eq!(service.acceptance_status(&p,&row.run.acceptance_id).await.unwrap().state,AcceptanceRunState::Failed);
-            assert_eq!(service.list(&p).await.unwrap().into_iter().find(|d| Some(&d.id) == row.run.desktop_id.as_ref()).unwrap().state,ManagedDesktopState::Destroyed,"{reason}");
+            acceptance_runtime()
+                .unwrap()
+                .reconcile(directory.path())
+                .await
+                .unwrap();
+            let owner = p.owner_principal_id.clone();
+            let host = p.host_id.clone();
+            let id = row.run.acceptance_id.clone();
+            let result = crate::managed_desktop_results::disk(directory.path(), move |s| {
+                s.get(&owner, &host, &id)
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                result.system_outcome.unwrap().outcome,
+                evidence::AcceptanceOutcome::Inconclusive,
+                "{reason}"
+            );
+            assert!(!result.cleanup_pending, "{reason}");
+            assert_eq!(
+                service
+                    .acceptance_status(&p, &row.run.acceptance_id)
+                    .await
+                    .unwrap()
+                    .state,
+                AcceptanceRunState::Failed
+            );
+            assert_eq!(
+                service
+                    .list(&p)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|d| Some(&d.id) == row.run.desktop_id.as_ref())
+                    .unwrap()
+                    .state,
+                ManagedDesktopState::Destroyed,
+                "{reason}"
+            );
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn delegation_rpc_lists_revokes_emits_data_free_events_and_refuses_unqualified_creation() {
+    async fn delegation_rpc_lists_revokes_emits_data_free_events_and_refuses_unqualified_creation()
+    {
         let _scope = TestScope::new();
         let (_directory, _service, events_seen) = delegation_rpc_fixture().await;
         let listed = dispatch(
-            "managed_desktop_delegation_list", serde_json::json!({}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_delegation_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(listed["delegations"][0]["state"], "live");
         assert!(listed["delegations"][0].get("ownerPrincipalId").is_none());
         assert!(events_seen.lock().is_empty());
@@ -4345,15 +5517,27 @@ mod tests {
             "grantee":{"kind":"session","sessionKey":"session"},
         });
         assert_eq!(
-            dispatch("managed_desktop_delegate", args, local_qualification_caller(), None, None)
-                .await.unwrap_err().code,
+            dispatch(
+                "managed_desktop_delegate",
+                args,
+                local_qualification_caller(),
+                None,
+                None
+            )
+            .await
+            .unwrap_err()
+            .code,
             "managed_desktop_agent_control_unqualified"
         );
         let revoked = dispatch(
             "managed_desktop_delegation_revoke",
             serde_json::json!({"delegationId":"grant","expectedRevision":1}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(revoked["state"], "ended");
         assert_eq!(revoked["endReason"], "revoked");
         assert_eq!(revoked["revision"], 2);
@@ -4363,9 +5547,14 @@ mod tests {
             vec![(DELEGATION_CHANGED_TOPIC.to_owned(), serde_json::json!({}))]
         );
         let listed = dispatch(
-            "managed_desktop_delegation_list", serde_json::json!({}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_delegation_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(listed["delegations"][0], revoked);
     }
 
@@ -4380,9 +5569,14 @@ mod tests {
         host_identity::bind_local_account("qualification-account", "digest").unwrap();
         assert!(host_identity::account_binding_epoch() > epoch);
         let listed = dispatch(
-            "managed_desktop_delegation_list", serde_json::json!({}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_delegation_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(listed["delegations"][0]["state"], "ended");
         assert_eq!(listed["delegations"][0]["endReason"], "accountChanged");
         assert_eq!(
@@ -4390,12 +5584,16 @@ mod tests {
             vec![(DELEGATION_CHANGED_TOPIC.to_owned(), serde_json::json!({}))]
         );
         let listed_again = dispatch(
-            "managed_desktop_delegation_list", serde_json::json!({}),
-            local_qualification_caller(), None, None,
-        ).await.unwrap();
+            "managed_desktop_delegation_list",
+            serde_json::json!({}),
+            local_qualification_caller(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(listed, listed_again);
     }
-
 }
 
 // Kept below this module so native smoke reuses private Host authority and consent.
@@ -4437,11 +5635,17 @@ fn require_acceptance_admin(caller: &Caller<'_>, p: &ManagedDesktopPrincipal) ->
     p.require_admin()
 }
 fn acceptance_runtime() -> Result<Arc<crate::managed_desktop_acceptance::AcceptanceRuntime>> {
-    INSTALLED.read().as_ref().map(|i| i.acceptance.clone())
+    INSTALLED
+        .read()
+        .as_ref()
+        .map(|i| i.acceptance.clone())
         .ok_or_else(|| refused("managed_desktop_host_unavailable"))
 }
 fn qualification_runtime() -> Result<Arc<qualification::QualificationRuntime>> {
-    INSTALLED.read().as_ref().map(|i| i.qualification.clone())
+    INSTALLED
+        .read()
+        .as_ref()
+        .map(|i| i.qualification.clone())
         .ok_or_else(|| refused("managed_desktop_host_unavailable"))
 }
 fn qualification_principal_check(
@@ -4455,10 +5659,18 @@ fn qualification_principal_check(
     let local = caller.local;
     let host = host.to_owned();
     let expected = expected.clone();
-    Arc::new(move || same_principal(&principal(&Caller {
-        device_id: &device,
-        tenant_id: tenant.as_deref(),
-        scope: scope.as_deref(),
-        local,
-    }, &host)?, &expected))
+    Arc::new(move || {
+        same_principal(
+            &principal(
+                &Caller {
+                    device_id: &device,
+                    tenant_id: tenant.as_deref(),
+                    scope: scope.as_deref(),
+                    local,
+                },
+                &host,
+            )?,
+            &expected,
+        )
+    })
 }

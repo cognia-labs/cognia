@@ -242,14 +242,37 @@ mod tests {
     #[test]
     fn p6c_headless_sidecar_stamps_partition_before_replay() {
         let bus = EventBus::new();
-        let person = cognia_companion::person_partition::PersonPartition::new("org_p6c_sidecar".into(), "usr_p6c_sidecar".into());
-        cognia_companion::person_chat::PERSON_SESSIONS.bind("p6c-sidecar-emitter", Some(&person)).unwrap();
+        let person = cognia_companion::person_partition::PersonPartition::new(
+            "org_p6c_sidecar".into(),
+            "usr_p6c_sidecar".into(),
+        );
+        cognia_companion::person_chat::PERSON_SESSIONS
+            .bind("p6c-sidecar-emitter", Some(&person))
+            .unwrap();
         let host = HeadlessSidecarHost::new("unused".into(), bus.clone(), ApiKeyState::new());
-        host.emit("claude://message", &serde_json::json!({"sessionId":"p6c-sidecar-emitter","text":"private"}));
-        let cognia_companion::event_bus::SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(0), 0) else { panic!("replay"); };
+        host.emit(
+            "claude://message",
+            &serde_json::json!({"sessionId":"p6c-sidecar-emitter","text":"private"}),
+        );
+        let cognia_companion::event_bus::SubscribeResult::Ok { replay, .. } =
+            bus.subscribe(Some(0), 0)
+        else {
+            panic!("replay");
+        };
         assert!(!replay.is_empty());
-        assert!(replay.iter().all(|frame| frame.partition_account_id.as_deref() == Some(person.account_id.as_str())));
-        assert!(replay.iter().all(|frame| !cognia_companion::person_chat::person_connection_visible(frame, "__service__", Some("operator"))));
+        assert!(
+            replay
+                .iter()
+                .all(|frame| frame.partition_account_id.as_deref()
+                    == Some(person.account_id.as_str()))
+        );
+        assert!(replay.iter().all(|frame| {
+            !cognia_companion::person_chat::person_connection_visible(
+                frame,
+                "__service__",
+                Some("operator"),
+            )
+        }));
     }
 
     #[test]

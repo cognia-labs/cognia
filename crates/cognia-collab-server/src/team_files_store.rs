@@ -1239,14 +1239,7 @@ fn verify_commit_auth_memory(
         .org_memberships
         .get(&(org_id.to_owned(), auth.actor_user_id.clone()))
         .copied();
-    let ws_role = tables
-        .workspace_memberships
-        .get(&(
-            org_id.to_owned(),
-            workspace_id.to_owned(),
-            auth.actor_user_id.clone(),
-        ))
-        .copied();
+    let ws_role = tables.active_workspace_role(org_id, workspace_id, &auth.actor_user_id, now);
     let access = resolve_workspace_access(org_role, ws_role);
     if access.is_none() && org_role.is_none() {
         return Err(StoreError::NotFound);
@@ -3393,8 +3386,8 @@ impl PgStore {
             .transpose()?;
         let ws_role = tx
             .query_opt(
-                "SELECT role FROM workspace_memberships WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3",
-                &[&org, &ws, &auth.actor_user_id],
+                "SELECT role FROM workspace_memberships WHERE org_id = $1 AND workspace_id = $2 AND user_id = $3 AND (expires_at IS NULL OR expires_at > $4)",
+                &[&org, &ws, &auth.actor_user_id, &now],
             )
             .await
             .map_err(db)?

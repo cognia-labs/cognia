@@ -87,8 +87,9 @@ impl GitWorkspaceSource {
     ) -> Result<(cognia_files::files::RemoteGitWorkspace, std::path::PathBuf), String> {
         match self {
             Self::DesktopRegistry => cognia_files::files::resolve_remote_git_workspace_path(
-                &desktop_registry_account(tenant_id)
-                    .ok_or_else(|| "Git workspace is not authorized for this account".to_string())?,
+                &desktop_registry_account(tenant_id).ok_or_else(|| {
+                    "Git workspace is not authorized for this account".to_string()
+                })?,
                 workspace_id,
                 Some(relative_path),
             ),
@@ -309,11 +310,11 @@ fn authorize_discovered_repository(
 ) -> Result<(), (StatusCode, Json<RpcError>)> {
     let bounds = cognia_git::read::repository_boundaries(&target.resolved_path.to_string_lossy())
         .map_err(|error| {
-            let (status, Json(mut err)) = git_error_to_rpc(error);
-            err.message = sanitize_text(&err.message, target);
-            err.details = err.details.map(|v| sanitize_value(v, target));
-            (status, Json(err))
-        })?;
+        let (status, Json(mut err)) = git_error_to_rpc(error);
+        err.message = sanitize_text(&err.message, target);
+        err.details = err.details.map(|v| sanitize_value(v, target));
+        (status, Json(err))
+    })?;
     let root = std::path::Path::new(&target.workspace.path)
         .canonicalize()
         .map_err(|_| RpcError::forbidden("authorized Git workspace is no longer available"))?;
@@ -346,9 +347,8 @@ fn git_error_to_rpc(error: cognia_git::error::GitError) -> (StatusCode, Json<Rpc
         | GitError::AuthRequired(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    let serialized = serde_json::to_value(&error).unwrap_or_else(|_| {
-        json!({ "kind": "commandFailed", "detail": error.to_string() })
-    });
+    let serialized = serde_json::to_value(&error)
+        .unwrap_or_else(|_| json!({ "kind": "commandFailed", "detail": error.to_string() }));
     let kind = serialized
         .get("kind")
         .and_then(Value::as_str)
@@ -393,9 +393,9 @@ fn local_remote_path(url: &str, repo_dir: &std::path::Path) -> Option<std::path:
     }
     if !trimmed.starts_with('.')
         && !trimmed.starts_with('/')
-        && trimmed.split_once(':').is_some_and(|(host, rest)| {
-            !host.is_empty() && !host.contains('/') && !rest.is_empty()
-        })
+        && trimmed
+            .split_once(':')
+            .is_some_and(|(host, rest)| !host.is_empty() && !host.contains('/') && !rest.is_empty())
     {
         return None;
     }
@@ -441,7 +441,9 @@ fn authorize_remote_url_for_target(
             .canonicalize()
             .map_err(|_| RpcError::forbidden("authorized Git workspace is no longer available"))?;
         let canonical = canonicalize_nearest(&local_path).ok_or_else(|| {
-            RpcError::forbidden("remote repository path cannot be verified inside authorized workspace")
+            RpcError::forbidden(
+                "remote repository path cannot be verified inside authorized workspace",
+            )
         })?;
         if !canonical.starts_with(&root) {
             return Err(RpcError::forbidden(
@@ -470,9 +472,11 @@ fn authorize_configured_remotes(
             return Ok(());
         }
         // Not a configured remote name: also reject raw URLs/paths escaping root.
-        return Err(git_error_to_rpc(cognia_git::error::GitError::InvalidArgument(
-            format!("unknown configured remote: {name}").into(),
-        )));
+        return Err(git_error_to_rpc(
+            cognia_git::error::GitError::InvalidArgument(
+                format!("unknown configured remote: {name}").into(),
+            ),
+        ));
     }
     // Check default / all configured remotes when no specific remote was named.
     let _ = repo;
@@ -1571,12 +1575,18 @@ mod tests {
             let guard = cognia_companion::security_store::test_guard();
             let store = cognia_companion::security_store::SecurityStore::in_memory().unwrap();
             cognia_companion::security_store::install_security_store(Some(store.clone()));
-            Self { store, _guard: guard }
+            Self {
+                store,
+                _guard: guard,
+            }
         }
 
         /// The tenant this Host serves `account` under.
         fn tenant(&self, account: &str) -> String {
-            self.store.bind_host_account(account, None, 1).unwrap().tenant_id
+            self.store
+                .bind_host_account(account, None, 1)
+                .unwrap()
+                .tenant_id
         }
     }
 
@@ -1624,18 +1634,30 @@ mod tests {
                     .into_owned()
             )
         );
-        assert_eq!(resolve(Some(&tenant_a), json!({ "root": "/r" })).unwrap(), None);
+        assert_eq!(
+            resolve(Some(&tenant_a), json!({ "root": "/r" })).unwrap(),
+            None
+        );
         // Another tenant, an unknown id, no tenant, a root beside the id, or
         // the account id itself presented as a tenant never resolve.
         for (tenant, args) in [
-            (Some(tenant_b.as_str()), json!({ "workspaceId": "workspace-a" })),
-            (Some(tenant_a.as_str()), json!({ "workspaceId": "workspace-b" })),
+            (
+                Some(tenant_b.as_str()),
+                json!({ "workspaceId": "workspace-a" }),
+            ),
+            (
+                Some(tenant_a.as_str()),
+                json!({ "workspaceId": "workspace-b" }),
+            ),
             (None, json!({ "workspaceId": "workspace-a" })),
             (
                 Some(tenant_a.as_str()),
                 json!({ "workspaceId": "workspace-a", "root": "/elsewhere" }),
             ),
-            (Some("acct-files-a"), json!({ "workspaceId": "workspace-a" })),
+            (
+                Some("acct-files-a"),
+                json!({ "workspaceId": "workspace-a" }),
+            ),
         ] {
             assert!(resolve(tenant, args).is_err());
         }
@@ -1651,7 +1673,10 @@ mod tests {
         let _roots = lock_roots();
         let accounts = Accounts::new();
         let tenant = accounts.tenant("acct-a06");
-        assert_ne!(tenant, "acct-a06", "the two id spaces differ on a real Host");
+        assert_ne!(
+            tenant, "acct-a06",
+            "the two id spaces differ on a real Host"
+        );
         let root = tempfile::TempDir::new().unwrap();
         register_workspace("acct-a06", "workspace-a06", root.path());
         let source = GitWorkspaceSource::DesktopRegistry;
@@ -1664,7 +1689,9 @@ mod tests {
         assert!(source.resolve(&tenant, "workspace-a06", "").is_ok());
         // An unbound tenant has no account, so no workspaces.
         assert!(source.list("tenant-nobody-bound").is_empty());
-        assert!(source.resolve("tenant-nobody-bound", "workspace-a06", "").is_err());
+        assert!(source
+            .resolve("tenant-nobody-bound", "workspace-a06", "")
+            .is_err());
     }
 
     #[test]
@@ -1695,18 +1722,19 @@ mod tests {
         let identity = |root: &std::path::Path| {
             Some(cognia_files::files::workspace_root_identity(&root.to_string_lossy()).unwrap())
         };
-        let grant = |workspace: &str, capability: &str, revoked: Option<i64>, key: Option<String>| {
-            cognia_companion::security_store::WorkspaceGrantRecord {
-                id: format!("{workspace}-{capability}"),
-                device_id: "device-a".into(),
-                workspace_id: workspace.into(),
-                capability: capability.into(),
-                created_at: 1,
-                revoked_at: revoked,
-                resource_key: key,
-                expires_at: None,
-            }
-        };
+        let grant =
+            |workspace: &str, capability: &str, revoked: Option<i64>, key: Option<String>| {
+                cognia_companion::security_store::WorkspaceGrantRecord {
+                    id: format!("{workspace}-{capability}"),
+                    device_id: "device-a".into(),
+                    workspace_id: workspace.into(),
+                    capability: capability.into(),
+                    created_at: 1,
+                    revoked_at: revoked,
+                    resource_key: key,
+                    expires_at: None,
+                }
+            };
         let workspaces = super::super::filesystem::granted_workspaces(
             &GitWorkspaceSource::DesktopRegistry,
             &tenant,
@@ -1804,7 +1832,11 @@ mod tests {
         )
         .unwrap();
         let canonical = |dir: &tempfile::TempDir| {
-            dir.path().canonicalize().unwrap().to_string_lossy().into_owned()
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
         };
         let confirm = |root: &str| {
             super::super::filesystem::confirm_grant_binds_root(
@@ -1821,7 +1853,9 @@ mod tests {
             super::super::host_admin::workspace_grant_listing_in(
                 &source,
                 &tenant,
-                store.list_workspace_grants(&tenant, Some("guest-a07")).unwrap(),
+                store
+                    .list_workspace_grants(&tenant, Some("guest-a07"))
+                    .unwrap(),
             )
             .into_iter()
             .map(|grant| grant["resourceState"].as_str().unwrap().to_string())
@@ -1862,7 +1896,10 @@ mod tests {
 
         // A temporary grant past its expiry reads `expired` before the sweep
         // revokes it (and authorizes nothing meanwhile).
-        let mut lapsed = accounts.store.list_workspace_grants(&tenant, Some("guest-a07")).unwrap();
+        let mut lapsed = accounts
+            .store
+            .list_workspace_grants(&tenant, Some("guest-a07"))
+            .unwrap();
         lapsed[0].expires_at = Some(1);
         assert_eq!(
             super::super::host_admin::workspace_grant_listing_in(&source, &tenant, lapsed)[0]
@@ -1918,14 +1955,18 @@ mod tests {
                 .unwrap();
         assert_eq!(change.role, "owner");
         assert!(!change.restricted);
-        assert!(change.capabilities.iter().any(|capability| capability == "host.admin"));
+        assert!(change
+            .capabilities
+            .iter()
+            .any(|capability| capability == "host.admin"));
         let (status, Json(error)) =
             super::super::host_admin::device_promote(&tenant, "guest-promote", "owner-device")
                 .unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(error.code, "device_not_restricted");
         let (status, _) =
-            super::super::host_admin::device_promote(&tenant, "nobody", "owner-device").unwrap_err();
+            super::super::host_admin::device_promote(&tenant, "nobody", "owner-device")
+                .unwrap_err();
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(super::super::host_admin::device_promote(&tenant, " ", "owner-device").is_err());
     }
@@ -1961,26 +2002,22 @@ mod tests {
             Value::String(root.path().join("nested").to_string_lossy().to_string())
         );
         assert_eq!(target.unwrap().workspace.workspace_id, "workspace-a");
-        assert!(
-            prepare_remote_args(
-                &GitWorkspaceSource::DesktopRegistry,
-                "git_repo_state",
-                json!({ "workspaceId": "workspace-a", "relativePath": "../escape" }),
-                Some(&tenant_a),
-                None,
-            )
-            .is_err()
-        );
-        assert!(
-            prepare_remote_args(
-                &GitWorkspaceSource::DesktopRegistry,
-                "git_repo_state",
-                json!({ "workspaceId": "workspace-a" }),
-                Some(&tenant_b),
-                None,
-            )
-            .is_err()
-        );
+        assert!(prepare_remote_args(
+            &GitWorkspaceSource::DesktopRegistry,
+            "git_repo_state",
+            json!({ "workspaceId": "workspace-a", "relativePath": "../escape" }),
+            Some(&tenant_a),
+            None,
+        )
+        .is_err());
+        assert!(prepare_remote_args(
+            &GitWorkspaceSource::DesktopRegistry,
+            "git_repo_state",
+            json!({ "workspaceId": "workspace-a" }),
+            Some(&tenant_b),
+            None,
+        )
+        .is_err());
     }
 
     #[tokio::test]
@@ -1999,32 +2036,28 @@ mod tests {
         std::fs::create_dir_all(&granted_child).unwrap();
         register_workspace("acct-upward", "workspace-upward", &granted_child);
 
-        assert!(
-            prepare_remote_args(
-                &GitWorkspaceSource::DesktopRegistry,
-                "git_status",
-                json!({ "workspaceId": "workspace-upward" }),
-                Some(&tenant),
-                None,
-            )
-            .is_err()
-        );
+        assert!(prepare_remote_args(
+            &GitWorkspaceSource::DesktopRegistry,
+            "git_status",
+            json!({ "workspaceId": "workspace-upward" }),
+            Some(&tenant),
+            None,
+        )
+        .is_err());
 
         let nested = granted_child.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         cognia_git::repo::init(&nested.to_string_lossy())
             .await
             .unwrap();
-        assert!(
-            prepare_remote_args(
-                &GitWorkspaceSource::DesktopRegistry,
-                "git_status",
-                json!({ "workspaceId": "workspace-upward", "relativePath": "nested" }),
-                Some(&tenant),
-                None,
-            )
-            .is_ok()
-        );
+        assert!(prepare_remote_args(
+            &GitWorkspaceSource::DesktopRegistry,
+            "git_status",
+            json!({ "workspaceId": "workspace-upward", "relativePath": "nested" }),
+            Some(&tenant),
+            None,
+        )
+        .is_ok());
     }
 
     #[tokio::test]
@@ -2172,16 +2205,14 @@ mod tests {
         assert_eq!(target.unwrap().workspace.display_name, "alpha");
 
         // The desktop registry never sees headless ids, and vice versa.
-        assert!(
-            prepare_remote_args(
-                &GitWorkspaceSource::DesktopRegistry,
-                "git_repo_state",
-                json!({ "workspaceId": "alpha", "relativePath": "" }),
-                Some("acct"),
-                None,
-            )
-            .is_err()
-        );
+        assert!(prepare_remote_args(
+            &GitWorkspaceSource::DesktopRegistry,
+            "git_repo_state",
+            json!({ "workspaceId": "alpha", "relativePath": "" }),
+            Some("acct"),
+            None,
+        )
+        .is_err());
     }
 
     #[test]
@@ -2324,8 +2355,9 @@ mod tests {
 
     #[test]
     fn git_error_to_rpc_preserves_structured_kind_and_detail() {
-        let (status, Json(err)) =
-            git_error_to_rpc(cognia_git::error::GitError::IdentityRequired("who are you".into()));
+        let (status, Json(err)) = git_error_to_rpc(cognia_git::error::GitError::IdentityRequired(
+            "who are you".into(),
+        ));
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(err.code, "git:identityRequired");
         assert_eq!(err.message, "who are you");

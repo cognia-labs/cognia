@@ -46,6 +46,12 @@ use tokio_tungstenite::{
 use webrtc::peer_connection::{RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionState};
 
 use super::carrier::{DataCarrier, RelayFrame, RELAY_OUTBOUND_QUEUE};
+use cognia_companion_connectivity::signaling::binary_data::{
+    compute_session_epoch_tag, decode_binary_mux_frame, decrypt_binary_data_frame,
+    derive_binary_data_direction_material, encode_binary_mux_frame, encrypt_binary_data_frame,
+    is_binary_data_frame, is_sensitive_json_payload, BinaryDataKind, BinaryDataDirectionMaterial,
+    BinaryDataReplayWindow,
+};
 use cognia_companion_connectivity::signaling::relay_mux::{
     RelayMuxChannel, RelayMuxFrame, RelayMuxHub,
 };
@@ -406,9 +412,14 @@ impl DataBody {
 
 fn relay_frame_body(frame: RelayFrame) -> Value {
     match frame {
-        RelayFrame::Text(bytes) => json!({ "text": String::from_utf8_lossy(&bytes) }),
+        RelayFrame::Text(bytes) | RelayFrame::SensitiveText(bytes) => {
+            json!({ "text": String::from_utf8_lossy(&bytes) })
+        }
         RelayFrame::Binary(bytes) => json!({ "b64": URL_SAFE_NO_PAD.encode(bytes) }),
-        RelayFrame::Mux(mux) => json!({ "mux": mux }),
+        RelayFrame::Mux(mut mux) => {
+            mux.ensure_json_b64();
+            json!({ "mux": mux })
+        }
     }
 }
 
@@ -416,6 +427,7 @@ fn relay_frame_body(frame: RelayFrame) -> Value {
 fn hello_wants_relay(body: &Value) -> bool {
     body.get("relay").and_then(Value::as_bool).unwrap_or(false)
 }
+
 
 // ---------------------------------------------------------------------------
 // Reconnect loop
@@ -661,6 +673,10 @@ struct PeerCrypto {
     proof: SubscribeProof,
     inbound_key: [u8; 32],
     outbound_key: [u8; 32],
+    inbound_data: BinaryDataDirectionMaterial,
+    outbound_data: BinaryDataDirectionMaterial,
+    own_data_tag: u64,
+    peer_data_tag: u64,
 }
 
 struct SessionCrypto {
@@ -668,7 +684,10 @@ struct SessionCrypto {
     ephemeral: EphemeralKey,
     own_proof: SubscribeProof,
     peer: Option<PeerCrypto>,
+    seen_peer_sessions: std::collections::HashSet<(String, String)>,
     replay: StrictReplayWindow,
+    data_replay: BinaryDataReplayWindow,
+    next_data_seq: u64,
 }
 
 impl SessionCrypto {
@@ -684,6 +703,20 @@ impl SessionCrypto {
         }
         verify_peer_session_proof(descriptor, &snapshot.proof, now_ms())
         .map_err(|error| SessionError::Protocol(format!("peer proof: {error}")))?;
+        let key = (snapshot.proof.session_id.clone(), snapshot.proof.epoch.clone());
+        if self.seen_peer_sessions.contains(&key) {
+            if self.peer.as_ref().is_some_and(|cur| {
+                cur.proof.session_id == snapshot.proof.session_id
+                    && cur.proof.epoch == snapshot.proof.epoch
+                    && cur.proof.ecdh_public_key == snapshot.proof.ecdh_public_key
+            }) {
+                // Idempotent duplicate for currently active session: preserve replay windows.
+                return Ok(());
+            }
+            return Err(SessionError::Protocol(
+                "replayed retired peer session proof".into(),
+            ));
+        }
         let inbound_key = self
             .ephemeral
             .derive_direction_key(
@@ -702,12 +735,39 @@ impl SessionCrypto {
                 &self.own_proof.epoch,
             )
             .map_err(envelope_err)?;
+        let inbound_data = derive_binary_data_direction_material(
+            &self.ephemeral,
+            &snapshot.proof.ecdh_public_key,
+            &descriptor.room_id,
+            PeerRole::Mobile,
+            &snapshot.proof.epoch,
+        )
+        .map_err(envelope_err)?;
+        let outbound_data = derive_binary_data_direction_material(
+            &self.ephemeral,
+            &snapshot.proof.ecdh_public_key,
+            &descriptor.room_id,
+            PeerRole::Desktop,
+            &self.own_proof.epoch,
+        )
+        .map_err(envelope_err)?;
+        let own_data_tag = compute_session_epoch_tag(&self.own_proof.session_id, &self.own_proof.epoch);
+        let peer_data_tag = compute_session_epoch_tag(&snapshot.proof.session_id, &snapshot.proof.epoch);
+        self.seen_peer_sessions.insert(key);
         self.peer = Some(PeerCrypto {
             proof: snapshot.proof.clone(),
             inbound_key,
             outbound_key,
+            inbound_data,
+            outbound_data,
+            own_data_tag,
+            peer_data_tag,
         });
         self.replay = StrictReplayWindow::default();
+        self.data_replay.reset();
+        // NEVER reset `next_data_seq` here: our local ephemeral key & own_proof.epoch
+        // stay constant for the lifetime of this WebSocket, so keeping `next_data_seq`
+        // strictly monotonic prevents AES-256-GCM nonce reuse across PeerJoined replays.
         Ok(())
     }
 
@@ -889,7 +949,10 @@ async fn run_one_session(
         ephemeral,
         own_proof,
         peer: None,
+        seen_peer_sessions: std::collections::HashSet::new(),
         replay: StrictReplayWindow::default(),
+        data_replay: BinaryDataReplayWindow::default(),
+        next_data_seq: 1,
     };
 
     // A separate bounded writer owns the sink. The session must never await
@@ -945,15 +1008,44 @@ async fn run_one_session(
                     None => std::future::pending().await,
                 }
             } => {
-                let body = relay_frame_body(frame);
-                let env = crypto.build_outbound(
+                let peer = crypto
+                    .peer
+                    .as_ref()
+                    .ok_or_else(|| SessionError::Protocol("mobile peer is not authenticated".into()))?;
+                let (kind, payload, allow_compression) = match frame {
+                    RelayFrame::Text(bytes) => {
+                        let allow = !is_sensitive_json_payload(&bytes);
+                        (BinaryDataKind::Text, bytes, allow)
+                    }
+                    RelayFrame::SensitiveText(bytes) => (BinaryDataKind::Text, bytes, false),
+                    RelayFrame::Binary(bytes) => (BinaryDataKind::Binary, bytes, false),
+                    RelayFrame::Mux(mux) => (
+                        BinaryDataKind::Mux,
+                        encode_binary_mux_frame(&mux).map_err(envelope_err)?,
+                        false,
+                    ),
+                };
+                let seq = crypto.next_data_seq;
+                let wire = encrypt_binary_data_frame(
                     &config.rendezvous_id,
-                    next_seq,
-                    EnvelopeKind::Data,
-                    &body,
-                )?;
-                next_seq += 1;
-                push_relay(&out_tx, &config.rendezvous_id, &env, RelayLane::Data).await?;
+                    PeerRole::Desktop,
+                    &crypto.own_proof.session_id,
+                    &crypto.own_proof.epoch,
+                    peer.own_data_tag,
+                    seq,
+                    kind,
+                    &payload,
+                    &peer.outbound_data,
+                    allow_compression,
+                )
+                .map_err(envelope_err)?;
+                crypto.next_data_seq = crypto.next_data_seq.saturating_add(1);
+                enqueue_socket_write(
+                    &out_tx,
+                    Message::Binary(wire.into()),
+                    Some(RelayLane::Data),
+                )
+                .await?;
             }
 
 
@@ -1062,12 +1154,11 @@ async fn run_one_session(
                                 {
                                     crypto.accept_peer(&config.room_descriptor, peer)?;
                                     config.tier_writer.set(DeviceTier::Negotiating);
+                                } else {
+                                    // WSS is up and we're in the rendezvous —
+                                    // sit at `Awaiting` until a mobile peer joins.
+                                    config.tier_writer.set(DeviceTier::Awaiting);
                                 }
-                                // WSS is up and we're in the rendezvous —
-                                // sit at `Awaiting` until a mobile peer
-                                // joins (or `PeerJoined` for an already-
-                                // present mobile fires immediately after).
-                                config.tier_writer.set(DeviceTier::Awaiting);
                             }
                             ServerFrame::PeerJoined { peer, .. } => {
                                 log::info!(
@@ -1168,7 +1259,83 @@ async fn run_one_session(
                     Message::Ping(buf) => {
                         enqueue_socket_write(&out_tx, Message::Pong(buf), None).await?;
                     }
-                    Message::Pong(_) | Message::Frame(_) | Message::Binary(_) => {}
+                    Message::Binary(raw) => {
+                        if is_binary_data_frame(&raw) {
+                            if let Some(peer) = crypto.peer.as_ref() {
+                                match decrypt_binary_data_frame(
+                                    &raw,
+                                    &config.rendezvous_id,
+                                    PeerRole::Mobile,
+                                    &peer.proof.session_id,
+                                    &peer.proof.epoch,
+                                    peer.peer_data_tag,
+                                    &peer.inbound_data,
+                                ) {
+                                    Ok(decoded) => {
+                                        if crypto.data_replay.observe(decoded.seq).is_err() {
+                                            log::warn!(
+                                                "signaling::client[{}]: dropped replayed binary data frame",
+                                                config.device_id
+                                            );
+                                            continue;
+                                        }
+                                        if let Some(room) = config.pairing.as_ref() {
+                                            if decoded.kind == BinaryDataKind::Text {
+                                                if let Ok(text) = String::from_utf8(decoded.payload) {
+                                                    handle_pairing_envelope(
+                                                        room,
+                                                        EnvelopeKind::Data,
+                                                        json!({ "text": text }),
+                                                        config,
+                                                        &state,
+                                                        &out_tx,
+                                                        &mut next_seq,
+                                                        &mut crypto,
+                                                    )
+                                                    .await?;
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        match decoded.kind {
+                                            BinaryDataKind::Mux => {
+                                                match decode_binary_mux_frame(&decoded.payload) {
+                                                    Ok(mux_frame) => {
+                                                        dispatch_inbound_relay_mux(
+                                                            mux_frame, config, &state, &ps,
+                                                        );
+                                                    }
+                                                    Err(error) => {
+                                                        log::warn!(
+                                                            "signaling::client[{}]: invalid binary mux payload: {error}",
+                                                            config.device_id
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            BinaryDataKind::Text | BinaryDataKind::Binary => {
+                                                if let Some(data_tx) = ps.relay_data_tx.as_ref() {
+                                                    if data_tx.send(decoded.payload).await.is_err() {
+                                                        log::warn!(
+                                                            "signaling::client[{}]: dispatcher is gone; dropping binary data frame",
+                                                            config.device_id
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        log::debug!(
+                                            "signaling::client[{}]: ignored binary data frame ({error})",
+                                            config.device_id
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Message::Pong(_) | Message::Frame(_) => {}
                 }
             }
         }
@@ -1206,6 +1373,46 @@ async fn enqueue_socket_write(
     .map_err(|_| SessionError::Websocket("outbound writer closed".into()))
 }
 
+/// Mirrors `cognia-signaling-core::limits::LaneBuckets::try_take_data_bytes`
+/// so the Host never trips the server's 4 MiB burst / 2 MiB/s byte-rate cap
+/// when transferring >4 MiB binary resources at 32 KiB per frame.
+struct DataByteBucket {
+    capacity: f64,
+    tokens: f64,
+    refill_per_sec: f64,
+    last_ms: f64,
+}
+
+impl DataByteBucket {
+    const CAPACITY_BYTES: f64 = (4 * 1024 * 1024) as f64;
+    const REFILL_BYTES_PER_SEC: f64 = (2 * 1024 * 1024) as f64;
+
+    fn new() -> Self {
+        Self {
+            capacity: Self::CAPACITY_BYTES,
+            tokens: Self::CAPACITY_BYTES,
+            refill_per_sec: Self::REFILL_BYTES_PER_SEC,
+            last_ms: 0.0,
+        }
+    }
+
+    fn try_take(&mut self, bytes: usize, now_ms: f64) -> Option<Duration> {
+        let elapsed = (now_ms - self.last_ms).max(0.0) / 1000.0;
+        if elapsed > 0.0 {
+            self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+            self.last_ms = now_ms;
+        }
+        let cost = (bytes.max(1)) as f64;
+        if self.tokens >= cost {
+            self.tokens -= cost;
+            None
+        } else {
+            let wait_secs = (cost - self.tokens) / self.refill_per_sec;
+            Some(Duration::from_secs_f64(wait_secs.max(0.001)))
+        }
+    }
+}
+
 async fn run_socket_writer<W>(
     mut sink: W,
     mut receiver: mpsc::Receiver<SocketWrite>,
@@ -1214,17 +1421,85 @@ where
     W: futures_util::Sink<Message> + Unpin,
     W::Error: std::fmt::Display,
 {
+    const MAX_BATCH_FRAMES: usize = 16;
+    const MAX_BATCH_BYTES: usize = 512 * 1024;
     let started = tokio::time::Instant::now();
     let mut data_budget = TokenBucket::new(DATA_RATE_CAPACITY, DATA_RATE_REFILL_PER_SEC);
-    while let Some(frame) = receiver.recv().await {
-        if frame.lane == Some(RelayLane::Data) {
-            // Ceil(1000/64): at most one refill interval of oversleep, never
-            // exceeds the server's sustained rate or its 256-frame burst.
-            while !data_budget.try_take(started.elapsed().as_secs_f64() * 1000.0) {
-                tokio::time::sleep(Duration::from_millis(16)).await;
+    let mut byte_budget = DataByteBucket::new();
+    let mut pending: Option<SocketWrite> = None;
+
+    let try_admit_data = |frame_len: usize,
+                          now_ms: f64,
+                          frames: &mut TokenBucket,
+                          bytes: &mut DataByteBucket|
+     -> Option<Duration> {
+        if let Some(wait) = bytes.try_take(frame_len, now_ms) {
+            return Some(wait);
+        }
+        if !frames.try_take(now_ms) {
+            // Refund byte tokens so repeated retries don't double-charge bytes.
+            bytes.tokens = (bytes.tokens + (frame_len.max(1)) as f64).min(bytes.capacity);
+            return Some(Duration::from_millis(16));
+        }
+        None
+    };
+
+    loop {
+        let first = match pending.take() {
+            Some(frame) => frame,
+            None => match receiver.recv().await {
+                Some(frame) => frame,
+                None => break,
+            },
+        };
+        if first.lane == Some(RelayLane::Data) {
+            loop {
+                let now_ms = started.elapsed().as_secs_f64() * 1000.0;
+                match try_admit_data(first.message.len(), now_ms, &mut data_budget, &mut byte_budget)
+                {
+                    None => break,
+                    Some(wait) => tokio::time::sleep(wait).await,
+                }
             }
         }
-        tokio::time::timeout(Duration::from_secs(10), sink.send(frame.message))
+        let mut batch_frames = 1usize;
+        let mut batch_bytes = first.message.len();
+        tokio::time::timeout(Duration::from_secs(10), sink.feed(first.message))
+            .await
+            .map_err(|_| SessionError::Websocket("outbound socket stalled".into()))?
+            .map_err(|error| SessionError::Websocket(error.to_string()))?;
+
+        // Coalesce immediately available queued frames that already have budget
+        // into a single TCP flush to cut write syscalls during multi-chunk bursts.
+        while batch_frames < MAX_BATCH_FRAMES && batch_bytes < MAX_BATCH_BYTES {
+            match receiver.try_recv() {
+                Ok(next) => {
+                    if next.lane == Some(RelayLane::Data) {
+                        let now_ms = started.elapsed().as_secs_f64() * 1000.0;
+                        if try_admit_data(
+                            next.message.len(),
+                            now_ms,
+                            &mut data_budget,
+                            &mut byte_budget,
+                        )
+                        .is_some()
+                        {
+                            pending = Some(next);
+                            break;
+                        }
+                    }
+                    batch_frames += 1;
+                    batch_bytes += next.message.len();
+                    tokio::time::timeout(Duration::from_secs(10), sink.feed(next.message))
+                        .await
+                        .map_err(|_| SessionError::Websocket("outbound socket stalled".into()))?
+                        .map_err(|error| SessionError::Websocket(error.to_string()))?;
+                }
+                Err(_) => break,
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(10), sink.flush())
             .await
             .map_err(|_| SessionError::Websocket("outbound socket stalled".into()))?
             .map_err(|error| SessionError::Websocket(error.to_string()))?;
@@ -1310,6 +1585,70 @@ fn fresh_id() -> String {
 /// the relay data lane (on a `hello` that asks for it), or tear down an
 /// existing peer (on `rtc:close`).
 #[allow(clippy::too_many_arguments)]
+
+fn dispatch_inbound_relay_mux(
+    mux_frame: RelayMuxFrame,
+    config: &ClientConfig,
+    state: &SharedState,
+    ps: &PeerState,
+) {
+    let Some(mux_hub) = ps.relay_mux.as_ref().cloned() else {
+        log::warn!(
+            "signaling::client[{}]: mux envelope before the relay lane was opened",
+            config.device_id
+        );
+        return;
+    };
+    match mux_hub.handle_inbound(mux_frame) {
+        Ok(Some(incoming)) => {
+            let stream = incoming.stream;
+            let device_id = config.device_id.clone();
+            let state = Arc::clone(state);
+            tokio::spawn(async move {
+                let label = stream.channel.label();
+                match stream.channel {
+                    RelayMuxChannel::Terminal | RelayMuxChannel::Rfb => {
+                        if let Err(error) = authorize_datachannel(label, &device_id).await {
+                            log::warn!(
+                                "signaling::client: relay mux {label} refused: {}",
+                                error.code
+                            );
+                            stream.close(Some(error.code.to_string())).await;
+                            return;
+                        }
+                        match stream.channel {
+                            RelayMuxChannel::Terminal => {
+                                crate::ws_terminal::proxy_terminal_relay_mux(
+                                    stream, device_id, state,
+                                )
+                                .await;
+                            }
+                            RelayMuxChannel::Rfb => {
+                                crate::ws_remote_desktop::proxy_rfb_relay_mux(stream, device_id)
+                                    .await;
+                            }
+                            RelayMuxChannel::Worker => unreachable!(),
+                        }
+                    }
+                    RelayMuxChannel::Worker => {
+                        log::info!(
+                            "signaling::client[{device_id}]: relay mux worker stream {} opened",
+                            stream.stream_id
+                        );
+                    }
+                }
+            });
+        }
+        Ok(None) => {}
+        Err(error) => {
+            log::warn!(
+                "signaling::client[{}]: dropped invalid relay mux frame: {error}",
+                config.device_id
+            );
+        }
+    }
+}
+
 async fn handle_relay(
     from_role: PeerRole,
     from_session_id: &str,
@@ -1412,65 +1751,7 @@ async fn handle_relay(
             let parsed = serde_json::from_value::<DataBody>(body)
                 .map_err(|e| SessionError::Protocol(format!("data envelope: {e}")))?;
             if let Some(mux_frame) = parsed.mux {
-                let Some(mux_hub) = ps.relay_mux.as_ref().cloned() else {
-                    log::warn!(
-                        "signaling::client[{}]: mux envelope before the relay lane was opened",
-                        config.device_id
-                    );
-                    return Ok(());
-                };
-                match mux_hub.handle_inbound(mux_frame) {
-                    Ok(Some(incoming)) => {
-                        let stream = incoming.stream;
-                        let device_id = config.device_id.clone();
-                        let state = Arc::clone(state);
-                        tokio::spawn(async move {
-                            let label = stream.channel.label();
-                            match stream.channel {
-                                RelayMuxChannel::Terminal | RelayMuxChannel::Rfb => {
-                                    if let Err(error) = authorize_datachannel(label, &device_id).await {
-                                        log::warn!(
-                                            "signaling::client: relay mux {label} refused: {}",
-                                            error.code
-                                        );
-                                        stream.close(Some(error.code.to_string())).await;
-                                        return;
-                                    }
-                                    match stream.channel {
-                                        RelayMuxChannel::Terminal => {
-                                            crate::ws_terminal::proxy_terminal_relay_mux(
-                                                stream, device_id, state,
-                                            )
-                                            .await;
-                                        }
-                                        RelayMuxChannel::Rfb => {
-                                            crate::ws_remote_desktop::proxy_rfb_relay_mux(
-                                                stream, device_id,
-                                            )
-                                            .await;
-                                        }
-                                        RelayMuxChannel::Worker => unreachable!(),
-                                    }
-                                }
-                                RelayMuxChannel::Worker => {
-                                    // Worker streams require explicit worker authorization;
-                                    // close cleanly until a worker dispatcher binds.
-                                    log::info!(
-                                        "signaling::client[{device_id}]: relay mux worker stream {} opened",
-                                        stream.stream_id
-                                    );
-                                }
-                            }
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        log::warn!(
-                            "signaling::client[{}]: dropped invalid relay mux frame: {error}",
-                            config.device_id
-                        );
-                    }
-                }
+                dispatch_inbound_relay_mux(mux_frame, config, state, ps);
                 return Ok(());
             }
             let Some(data_tx) = ps.relay_data_tx.as_ref() else {

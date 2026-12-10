@@ -1248,6 +1248,19 @@ pub(super) async fn dispatch(
             {
                 return Err(RpcError::browser_submissions_disabled());
             }
+            if matches!(
+                name,
+                "backup_export" | "backup_import" | "retrieval_profile_dek_export"
+            ) && paired_reader != cognia_companion::data_plane::PairedReader::Owner
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(RpcError::new(
+                        "paired_reader_not_owner",
+                        "paired_reader_not_owner: backup and DEK export commands require owner authority",
+                    )),
+                ));
+            }
             // ADR-0060: some TS dispatch arms must know the authenticated
             // caller device. Injected server-side (overwriting any
             // client-sent value) so a device can never spoof another's id.
@@ -1261,6 +1274,8 @@ pub(super) async fn dispatch(
                     | "memory_forget"
                     | "memory_mutate"
                     | "retrieval_profile_dek_export"
+                    | "backup_export"
+                    | "backup_import"
                     | "session_history_search"
                     | "session_message_find"
             ) {
@@ -1729,18 +1744,14 @@ mod tests {
             "stamp": { "configId": "agent", "revision": "rev", "lifecycleGeneration": 1 },
             "prompt": "continue"
         });
-        assert!(
-            contract
-                .validate_input("external_agent_run_turn", &args)
-                .is_ok()
-        );
+        assert!(contract
+            .validate_input("external_agent_run_turn", &args)
+            .is_ok());
         for reset in [serde_json::json!(true), serde_json::json!(false)] {
             args["resetExternalSession"] = reset;
-            assert!(
-                contract
-                    .validate_input("external_agent_run_turn", &args)
-                    .is_ok()
-            );
+            assert!(contract
+                .validate_input("external_agent_run_turn", &args)
+                .is_ok());
         }
         for reset in [
             serde_json::json!("true"),
@@ -1748,19 +1759,15 @@ mod tests {
             serde_json::json!(1),
         ] {
             args["resetExternalSession"] = reset;
-            assert!(
-                contract
-                    .validate_input("external_agent_run_turn", &args)
-                    .is_err()
-            );
+            assert!(contract
+                .validate_input("external_agent_run_turn", &args)
+                .is_err());
         }
         args["resetExternalSession"] = serde_json::json!(true);
         args["unknownField"] = serde_json::json!(true);
-        assert!(
-            contract
-                .validate_input("external_agent_run_turn", &args)
-                .is_err()
-        );
+        assert!(contract
+            .validate_input("external_agent_run_turn", &args)
+            .is_err());
     }
 
     #[test]
@@ -1984,6 +1991,141 @@ mod tests {
         assert!(error.message.contains("protocol v1"));
         assert!(validate_content_protocol("memories", Some(1)).is_ok());
         assert!(validate_content_protocol("sessions", None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn backup_export_and_import_enforce_owner_authority_and_stamp_reader() {
+        use cognia_companion::ws_bridge::{self, test_support};
+
+        let _slot = test_support::lock_slot().await;
+        let _security = cognia_companion::security_store::test_guard();
+        let store = cognia_companion::security_store::SecurityStore::in_memory().unwrap();
+        let owner_challenge = store.issue_challenge("tenant-a1", 100, 60).unwrap();
+        let owner_invite = store
+            .create_owner_invitation("tenant-a1", "local-trust-root", 100, 60)
+            .unwrap();
+        store
+            .register_owner_device(
+                "tenant-a1",
+                &owner_invite,
+                &owner_challenge.id,
+                &owner_challenge.nonce,
+                "dev-owner",
+                "Owner Mac",
+                "pem",
+                "thumb-owner",
+                101,
+            )
+            .unwrap();
+        let member_challenge = store.issue_challenge("tenant-a1", 100, 60).unwrap();
+        let member_enroll = store
+            .create_worker_enrollment("tenant-a1", "local-trust-root", 100, 60)
+            .unwrap();
+        store
+            .register_worker_device(
+                "tenant-a1",
+                &member_enroll,
+                &member_challenge.id,
+                &member_challenge.nonce,
+                "dev-member",
+                "Member Phone",
+                "pem",
+                "thumb-member",
+                101,
+            )
+            .unwrap();
+        cognia_companion::security_store::install_security_store(Some(store));
+        test_support::clear_socket_for_testing();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                test_support::clear_socket_for_testing();
+                cognia_companion::security_store::install_security_store(None);
+            }
+        }
+        let _cleanup = Cleanup;
+
+        let state = super::super::tests::test_state();
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let mut socket = test_support::install_socket_for_testing(&state);
+
+        // 1. Registered member (even granted host.admin) is refused with machine code paired_reader_not_owner.
+        for command in [
+            "backup_export",
+            "backup_import",
+            "retrieval_profile_dek_export",
+        ] {
+            let (status, Json(error)) = dispatch(
+                command,
+                serde_json::json!({
+                    "pairedReader": "owner",
+                    "plaintextConfirmed": true,
+                    "package": { "schemaVersion": 3 },
+                    "profileId": "memory-shared",
+                    "contentProtocolVersion": 1
+                }),
+                &state,
+                &host,
+                "dev-member",
+                Some("tenant-a1"),
+                Some("device"),
+            )
+            .await
+            .expect_err("member device must be refused before bridging");
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(error.code, "paired_reader_not_owner");
+        }
+        assert!(socket.try_recv().is_err(), "member calls must never hit bridge");
+
+        // 2. Registered owner and service callers pass through with Host-stamped pairedReader = "owner".
+        for (device_id, scope) in [("dev-owner", Some("device")), ("service-1", Some("service"))] {
+            for command in ["backup_export", "backup_import"] {
+                let args = serde_json::json!({
+                    "pairedReader": "member",
+                    "paired_reader": "member",
+                    "plaintextConfirmed": true,
+                    "package": { "schemaVersion": 3 }
+                });
+                let receive = async {
+                    let frame = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        socket.recv(),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    let axum::extract::ws::Message::Text(text) = frame else {
+                        panic!("expected bridge text frame");
+                    };
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let request = &frame["payload"];
+                    assert_eq!(request["command"], command);
+                    let payload = &request["payload"];
+                    assert_eq!(payload["pairedReader"], "owner");
+                    assert!(payload.get("paired_reader").is_none());
+                    ws_bridge::writes_bridge(&state).resolve(
+                        cognia_companion::desktop_writes_bridge::DesktopWriteResponse {
+                            request_id: request["requestId"].as_str().unwrap().to_string(),
+                            result: Some(serde_json::json!({ "ok": true })),
+                            error: None,
+                        },
+                    );
+                };
+                let (result, _) = tokio::join!(
+                    dispatch(
+                        command,
+                        args,
+                        &state,
+                        &host,
+                        device_id,
+                        Some("tenant-a1"),
+                        scope
+                    ),
+                    receive
+                );
+                assert_eq!(result.unwrap(), serde_json::json!({ "ok": true }));
+            }
+        }
     }
 }
 

@@ -292,6 +292,7 @@ pub fn status_for_code(code: &str) -> Option<u16> {
         | "service_scope_required"
         | "operator_identity_required"
         | "browser_submissions_disabled"
+        | "paired_reader_not_owner"
         // A grant the target device's class refuses (ADR-0154). Raised by the
         // Owner route and the RPC plane for the same store error, so it is
         // listed here rather than left to each arm.

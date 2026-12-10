@@ -239,6 +239,9 @@ pub struct AvailableRelease {
     pub released_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
+    /// Artifact identity pinned by the signed catalog (archive sha256 or image digest).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
     /// An image release: the vulnerability scan its signer admitted it with
     /// (ADR-0265 §3). A host never scans; its owner sees what was signed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -383,9 +386,13 @@ struct Inner {
     available: Option<HostRelease>,
     /// `Some(manual)` once an install of `available` is wanted.
     install_requested: Option<bool>,
+    /// User-confirmed `(expected_version, expected_artifact)` from `request_install_checked` (HU-04).
+    expected_install: Option<(String, Option<String>)>,
+    /// True when boot or trial rollback failed and requires supervision/repair (HU-15).
+    rollback_failed: bool,
     waiting_for: Option<IdleReport>,
     /// A version already staged on disk, so waiting does not re-download.
-    staged: Option<String>,
+    staged: Option<(String, String)>,
     last_checked_at: Option<i64>,
     last_error: Option<String>,
     /// The deploy agent's coded refusal, with the exact error it became: the
@@ -468,8 +475,11 @@ impl HostUpdater {
         };
         let agent = inner.agent.as_ref();
         let agent_phase = agent.map_or(AgentPhase::Idle, |agent| agent.phase);
-        let phase = inner.phase.unwrap_or(
-            if inner.trial.is_some() || agent_phase == AgentPhase::Trial {
+        let phase = if inner.rollback_failed {
+            UpdatePhase::RollingBack
+        } else {
+            inner.phase.unwrap_or(
+                if inner.trial.is_some() || agent_phase == AgentPhase::Trial {
                 UpdatePhase::Trial
             } else if agent_phase == AgentPhase::RollingBack {
                 UpdatePhase::RollingBack
@@ -479,10 +489,11 @@ impl HostUpdater {
                 UpdatePhase::Installing
             } else if inner.available.is_some() {
                 UpdatePhase::Available
-            } else {
-                UpdatePhase::Idle
-            },
-        );
+                } else {
+                    UpdatePhase::Idle
+                },
+            )
+        };
         // A prepared attempt is not a trial yet; one being switched, proved
         // or rolled back is.
         let agent_switching = matches!(
@@ -503,6 +514,7 @@ impl HostUpdater {
                 criticality: release.criticality.clone(),
                 released_at: release.released_at.clone(),
                 release_notes: release.release_notes.clone(),
+                artifact_id: Some(release_artifact_id(release)),
                 vulnerability_scan: match &release.artifact {
                     HostArtifact::Image {
                         vulnerability_scan, ..
@@ -601,6 +613,7 @@ impl HostUpdater {
             let mut inner = self.inner.lock();
             if inner.install_requested == Some(false) {
                 inner.install_requested = None;
+                inner.expected_install = None;
                 inner.waiting_for = None;
                 if inner.phase == Some(UpdatePhase::WaitingForIdle) {
                     inner.phase = None;
@@ -611,6 +624,7 @@ impl HostUpdater {
             let mut inner = self.inner.lock();
             inner.available = None;
             inner.install_requested = None;
+            inner.expected_install = None;
             inner.waiting_for = None;
             inner.next_check_at = self.now();
         }
@@ -620,6 +634,12 @@ impl HostUpdater {
 
     fn begin(&self, phase: UpdatePhase) -> Result<BusyGuard<'_>, String> {
         let mut inner = self.inner.lock();
+        if inner.rollback_failed {
+            return Err(
+                "previous update rollback did not finish; repair the host install before updating"
+                    .into(),
+            );
+        }
         if inner.trial.is_some() {
             return Err("an update is being verified; try again once it settles".into());
         }
@@ -670,10 +690,16 @@ impl HostUpdater {
             inner.last_checked_at = Some(self.now());
             match &result {
                 Ok(available) => {
-                    if inner.available.as_ref().map(|r| &r.version)
-                        != available.as_ref().map(|r| &r.version)
-                    {
+                    let prev_id = inner
+                        .available
+                        .as_ref()
+                        .map(|r| (r.version.as_str(), release_artifact_id(r)));
+                    let next_id = available
+                        .as_ref()
+                        .map(|r| (r.version.as_str(), release_artifact_id(r)));
+                    if prev_id != next_id {
                         inner.install_requested = None;
+                        inner.expected_install = None;
                         inner.waiting_for = None;
                     }
                     inner.available = available.clone();
@@ -713,8 +739,42 @@ impl HostUpdater {
         .await
     }
 
+    /// Record a boot-time rollback failure so the host stays visibly supervised
+    /// in a maintenance/rolling-back state rather than running unsupervised (HU-15).
+    pub fn record_boot_rollback_failure(&self, pending: Option<PendingUpdate>, error: String) {
+        let mut inner = self.inner.lock();
+        inner.rollback_failed = true;
+        inner.trial = pending;
+        inner.phase = Some(UpdatePhase::RollingBack);
+        inner.last_error = Some(error);
+    }
+
+    /// Install a specific user-confirmed version (and optional artifact digest)
+    /// as soon as the host is idle, refusing candidate drift (HU-04).
+    pub async fn request_install_checked(
+        &self,
+        expected_version: &str,
+        expected_artifact: Option<&str>,
+    ) -> Result<HostUpdateStatus, String> {
+        self.request_install_inner(Some((expected_version, expected_artifact)))
+            .await
+    }
+
     /// Install the available release as soon as the host is idle.
     pub async fn request_install(&self) -> Result<HostUpdateStatus, String> {
+        self.request_install_inner(None).await
+    }
+
+    async fn request_install_inner(
+        &self,
+        expected: Option<(&str, Option<&str>)>,
+    ) -> Result<HostUpdateStatus, String> {
+        if self.inner.lock().rollback_failed {
+            return Err(
+                "previous update rollback did not finish; repair the host install before updating"
+                    .into(),
+            );
+        }
         if let InstallKind::Unmanaged(reason) = self.install.kind {
             return Err(match reason {
                 UnmanagedReason::DesktopApp => {
@@ -736,10 +796,29 @@ impl HostUpdater {
         }
         {
             let mut inner = self.inner.lock();
-            if inner.available.is_none() {
+            let Some(release) = inner.available.as_ref() else {
                 return Err("this host is up to date".into());
+            };
+            if let Some((expected_version, expected_artifact)) = expected {
+                if release.version != expected_version {
+                    return Err(format!(
+                        "candidate_changed: available release is {}, not {}",
+                        release.version, expected_version
+                    ));
+                }
+                if let Some(expected_art) = expected_artifact {
+                    let actual_art = release_artifact_id(release);
+                    if actual_art != expected_art {
+                        return Err(format!(
+                            "candidate_changed: available artifact for {} changed",
+                            release.version
+                        ));
+                    }
+                }
             }
             inner.install_requested = Some(true);
+            inner.expected_install =
+                expected.map(|(v, a)| (v.to_owned(), a.map(str::to_owned)));
         }
         self.wake.notify_one();
         Ok(self.status())
@@ -751,18 +830,44 @@ impl HostUpdater {
             return;
         }
         let (release, manual) = {
-            let inner = self.inner.lock();
-            if inner.busy || inner.trial.is_some() {
+            let mut inner = self.inner.lock();
+            if inner.busy || inner.trial.is_some() || inner.rollback_failed {
                 return;
             }
-            match (&inner.available, inner.install_requested) {
+            let (release, manual) = match (&inner.available, inner.install_requested) {
                 (Some(release), Some(manual)) => (release.clone(), manual),
                 _ => return,
+            };
+            if let Some((expected_version, expected_artifact)) = &inner.expected_install {
+                let version_mismatch = release.version != *expected_version;
+                let artifact_mismatch = expected_artifact
+                    .as_deref()
+                    .is_some_and(|exp| release_artifact_id(&release) != exp);
+                if version_mismatch || artifact_mismatch {
+                    inner.last_error = Some(if version_mismatch {
+                        format!(
+                            "candidate_changed: available release is {}, not {}",
+                            release.version, expected_version
+                        )
+                    } else {
+                        format!(
+                            "candidate_changed: available artifact for {} changed",
+                            release.version
+                        )
+                    });
+                    inner.install_requested = None;
+                    inner.expected_install = None;
+                    inner.waiting_for = None;
+                    inner.phase = None;
+                    return;
+                }
             }
+            (release, manual)
         };
         if !self.still_wanted(manual) {
             let mut inner = self.inner.lock();
             inner.install_requested = None;
+            inner.expected_install = None;
             inner.waiting_for = None;
             inner.phase = None;
             return;
@@ -785,6 +890,7 @@ impl HostUpdater {
             let mut inner = self.inner.lock();
             inner.last_error = Some(error);
             inner.install_requested = None;
+            inner.expected_install = None;
             inner.phase = None;
         }
     }
@@ -911,6 +1017,7 @@ impl HostUpdater {
                 let mut inner = self.inner.lock();
                 inner.phase = Some(UpdatePhase::Restarting);
                 inner.install_requested = None;
+                inner.expected_install = None;
                 inner.available = None;
                 inner.activation_deadline = Some(self.now() + ACTIVATION_GRACE.as_millis() as i64);
                 inner.held_writes = Some(HeldWrites(writes));
@@ -985,7 +1092,8 @@ impl HostUpdater {
         let guard = self.begin(UpdatePhase::Downloading)?;
         self.inner.lock().waiting_for = None;
         let staged = self.inner.lock().staged.clone();
-        if staged.as_deref() != Some(release.version.as_str())
+        let expected_staged = (release.version.clone(), sha256.clone());
+        if staged.as_ref() != Some(&expected_staged)
             || !home.version_dir(&release.version).is_dir()
         {
             let downloads = home.root().join("downloads");
@@ -1022,7 +1130,7 @@ impl HostUpdater {
             .map_err(|error| error.to_string())?;
             let _ = std::fs::remove_file(&file);
             staged.map_err(|error| error.to_string())?;
-            self.inner.lock().staged = Some(release.version.clone());
+            self.inner.lock().staged = Some((release.version.clone(), sha256.clone()));
         }
 
         // The last gate: still wanted, still idle, writes held off, then switch.
@@ -1087,7 +1195,7 @@ impl HostUpdater {
             let settings = self.store.load();
             let due = {
                 let inner = self.inner.lock();
-                settings.auto_update && inner.trial.is_none() && now >= inner.next_check_at
+                settings.auto_update && inner.trial.is_none() && !inner.rollback_failed && now >= inner.next_check_at
             };
             if due {
                 match self.check(false).await {
@@ -1167,9 +1275,9 @@ impl HostUpdater {
             Ok(()) => home.commit(now),
             Err(reason) => home.roll_back(reason, now),
         };
-        self.inner.lock().trial = None;
         match outcome {
             Ok(Some(outcome)) => {
+                self.inner.lock().trial = None;
                 if result.is_err() {
                     log::error!(
                         "host update: {} rolled back to {}: {}",
@@ -1189,22 +1297,58 @@ impl HostUpdater {
                     _ => "the pending update marker is gone".to_owned(),
                 };
                 log::error!("host update: could not finish the trial: {error}");
-                // The marker stays (or is gone); the restart's boot decides
-                // again. Whatever happened, nothing was proved rolled back.
-                (self.deps.restart)();
+                let remaining_pending = home.pending();
+                let attempt_id = remaining_pending
+                    .as_ref()
+                    .map(|p| p.attempt_id.clone())
+                    .unwrap_or_default();
+                let from = remaining_pending
+                    .as_ref()
+                    .map(|p| p.from.clone())
+                    .unwrap_or_default();
+                let enter_rollback_failed = result.is_err() || remaining_pending.is_some();
+                {
+                    let mut inner = self.inner.lock();
+                    if enter_rollback_failed {
+                        inner.rollback_failed = true;
+                        inner.trial = remaining_pending;
+                        inner.phase = Some(UpdatePhase::RollingBack);
+                        inner.last_error = Some(error.clone());
+                    } else {
+                        inner.trial = None;
+                    }
+                }
+                // Only restart when `current` clearly resolved to another version;
+                // a missing/broken symlink (`None`) stays in maintenance rather than
+                // crash-looping (HU-15).
+                if home
+                    .current_version()
+                    .as_deref()
+                    .is_some_and(|v| v != self.install.version.as_str())
+                {
+                    (self.deps.restart)();
+                }
                 UpdateOutcome {
-                    attempt_id: String::new(),
-                    from: String::new(),
+                    attempt_id,
+                    from,
                     to: self.install.version.clone(),
-                    result: match result {
-                        Ok(()) => cognia_host_service::install_home::UpdateResult::Installed,
-                        Err(_) => cognia_host_service::install_home::UpdateResult::RollbackFailed,
+                    result: if enter_rollback_failed {
+                        cognia_host_service::install_home::UpdateResult::RollbackFailed
+                    } else {
+                        cognia_host_service::install_home::UpdateResult::Installed
                     },
                     reason: Some(error),
                     at_ms: now,
                 }
             }
         }
+    }
+}
+
+fn release_artifact_id(release: &HostRelease) -> String {
+    match &release.artifact {
+        HostArtifact::Archive { sha256, .. } => sha256.clone(),
+        HostArtifact::Image { digest, .. } => digest.clone(),
     }
 }
 
@@ -2516,5 +2660,116 @@ mod tests {
             .last_error
             .unwrap()
             .contains("deploy agent"));
+    }
+
+    #[tokio::test]
+    async fn request_install_checked_refuses_drifted_version_and_accepts_confirmed_version() {
+        let h = harness();
+        h.updater.check(true).await.unwrap();
+
+        // Client confirmed 1.4.5, but host has 1.5.0 available (HU-04).
+        let err = h
+            .updater
+            .request_install_checked("1.4.5", None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("candidate_changed"), "{err}");
+        assert!(!h.updater.status().install_requested);
+
+        // Matching version + artifact digest succeeds.
+        let artifact = h
+            .updater
+            .status()
+            .available
+            .and_then(|a| a.artifact_id)
+            .expect("artifact id");
+        assert_eq!(artifact, h.archive_sha);
+        let status = h
+            .updater
+            .request_install_checked("1.5.0", Some(&artifact))
+            .await
+            .unwrap();
+        assert!(status.install_requested);
+
+        // Wrong artifact digest for the same version is also refused.
+        let wrong_art = h
+            .updater
+            .request_install_checked("1.5.0", Some("0000"))
+            .await
+            .unwrap_err();
+        assert!(wrong_art.contains("candidate_changed"), "{wrong_art}");
+    }
+
+    #[tokio::test]
+    async fn boot_rollback_failure_keeps_supervision_and_blocks_new_updates() {
+        let h = harness();
+        h.updater
+            .record_boot_rollback_failure(None, "previous version dir missing".into());
+        let status = h.updater.status();
+        assert_eq!(status.phase, UpdatePhase::RollingBack);
+        assert!(status
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("previous version dir missing"));
+        let err = h.updater.request_install().await.unwrap_err();
+        assert!(err.contains("rollback did not finish"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn waiting_for_idle_refuses_to_install_if_available_drifts_past_confirmed_version() {
+        let h = harness();
+        h.idle.set(vec![IdleReport {
+            jobs: 1,
+            ..quiet()
+        }]);
+        h.updater.check(true).await.unwrap();
+        let artifact = h
+            .updater
+            .status()
+            .available
+            .and_then(|a| a.artifact_id)
+            .expect("artifact id");
+        h.updater
+            .request_install_checked("1.5.0", Some(&artifact))
+            .await
+            .unwrap();
+        h.updater.tick().await;
+        assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
+
+        // Simulate candidate drift before idle arrives (HU-04).
+        {
+            let mut inner = h.updater.inner.lock();
+            if let Some(release) = inner.available.as_mut() {
+                release.version = "1.6.0".into();
+            }
+        }
+        h.idle.set(vec![quiet()]);
+        h.updater.tick().await;
+        assert_eq!(h.home.current_version().as_deref(), Some("1.4.0"));
+        assert!(!h.updater.status().install_requested);
+        assert!(h
+            .updater
+            .status()
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("candidate_changed"));
+    }
+
+    #[tokio::test]
+    async fn check_cannot_clear_rollback_failed_maintenance_when_trial_is_none() {
+        let h = harness();
+        h.updater
+            .record_boot_rollback_failure(None, "previous version dir missing".into());
+        let err = h.updater.check(true).await.unwrap_err();
+        assert!(err.contains("rollback did not finish"), "{err}");
+        let status = h.updater.status();
+        assert_eq!(status.phase, UpdatePhase::RollingBack);
+        assert!(status
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("previous version dir missing"));
     }
 }

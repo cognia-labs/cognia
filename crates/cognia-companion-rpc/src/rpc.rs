@@ -165,6 +165,12 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
             return refusal;
         }
     }
+    if detail.starts_with("paired_reader_not_owner:") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(RpcError::new("paired_reader_not_owner", detail)),
+        );
+    }
     if matches!(
         (command, detail.as_str()),
         ("memory_store", "memory_store: operation still in flight")
@@ -389,6 +395,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "host_update_refresh",
     "host_update_configure",
     "host_update_install",
+    "host_update_install_checked",
     // ADR-0059 W2 — the brain's headless runtimes.
     "host_runtime_status",
     "host_runtime_restart",
@@ -1095,7 +1102,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "task_workspace_record_tool_event",
     "task_workspace_get_resource",
     "task_workspace_get_patch_set",
+    "task_workspace_session_net_changes",
     "task_resource_read_diff",
+    "task_resource_read_session_net_diff",
     "task_resource_read_text",
     "task_resource_download_open",
     "task_resource_download_read_chunk",
@@ -1795,7 +1804,9 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "task_workspace_export_resource_manifest",
     "task_workspace_get_resource",
     "task_workspace_get_patch_set",
+    "task_workspace_session_net_changes",
     "task_resource_read_diff",
+    "task_resource_read_session_net_diff",
     "task_resource_read_text",
     "task_resource_download_open",
     "task_resource_download_read_chunk",

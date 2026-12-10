@@ -206,13 +206,52 @@ fn problem(
     Problem::with_status(status, code, detail).with_request_id(request_id)
 }
 
-/// The single remote command authority. Wire adapters authenticate their
-/// protocol, construct an `ExecutionRequest`, and delegate all governance and
-/// dispatch behavior here.
-pub async fn execute(
+/// Execution failure enriched with whether it was served by replaying a
+/// persisted failed idempotency receipt rather than a fresh failure (F19).
+#[derive(Debug, Clone)]
+pub struct ExecutionProblem {
+    pub problem: Problem,
+    pub replayed: bool,
+}
+
+impl ExecutionProblem {
+    pub fn fresh(problem: Problem) -> Self {
+        Self {
+            problem,
+            replayed: false,
+        }
+    }
+
+    pub fn replayed(problem: Problem) -> Self {
+        Self {
+            problem,
+            replayed: true,
+        }
+    }
+}
+
+impl From<Problem> for ExecutionProblem {
+    fn from(problem: Problem) -> Self {
+        Self::fresh(problem)
+    }
+}
+
+impl std::ops::Deref for ExecutionProblem {
+    type Target = Problem;
+
+    fn deref(&self) -> &Self::Target {
+        &self.problem
+    }
+}
+
+/// The single remote command authority with explicit replay metadata on errors (F19).
+pub async fn execute_observed(
     state: &SharedState,
     request: ExecutionRequest,
-) -> Result<ExecutionOutcome, Problem> {
+) -> Result<ExecutionOutcome, ExecutionProblem> {
+    let started = std::time::Instant::now();
+    let command_name = request.command.clone();
+    let transport_label = request.transport.label();
     let target = super::command_manifest::descriptor(&request.command)
         .map(|descriptor| format!("{:?}", descriptor.target).to_ascii_lowercase())
         .unwrap_or_else(|| "unknown".to_string());
@@ -220,36 +259,63 @@ pub async fn execute(
         "companion.rpc.execute",
         rpc.command = %request.command,
         rpc.target = %target,
-        rpc.transport = request.transport.label(),
+        rpc.transport = transport_label,
         rpc.outcome = tracing::field::Empty,
         request.id = %request.request_id,
         operation.id = tracing::field::Empty,
     );
     cognia_observability::trace_context::set_parent(&span, request.traceparent.as_deref());
     let result = execute_inner(state, request).instrument(span.clone()).await;
-    match &result {
+    let outcome_label = match &result {
         Ok(ExecutionOutcome::Completed {
             operation_id,
             replayed,
             ..
         }) => {
-            span.record(
-                "rpc.outcome",
-                if *replayed { "replayed" } else { "completed" },
-            );
+            let label = if *replayed { "replayed" } else { "completed" };
+            span.record("rpc.outcome", label);
             if let Some(operation_id) = operation_id {
                 span.record("operation.id", operation_id.as_str());
             }
+            label
         }
         Ok(ExecutionOutcome::Accepted { operation_id, .. }) => {
             span.record("rpc.outcome", "accepted");
             span.record("operation.id", operation_id.as_str());
+            "accepted"
         }
-        Err(_) => {
-            span.record("rpc.outcome", "error");
+        Err(err) => {
+            let label = if err.replayed {
+                "replayed_error"
+            } else {
+                "error"
+            };
+            span.record("rpc.outcome", label);
+            if let Some(operation_id) = err.problem.operation_id.as_deref() {
+                span.record("operation.id", operation_id);
+            }
+            label
         }
-    }
+    };
+    super::metrics::record_rpc_method_execution(
+        &command_name,
+        transport_label,
+        outcome_label,
+        started.elapsed(),
+    );
     result
+}
+
+/// The single remote command authority. Wire adapters authenticate their
+/// protocol, construct an `ExecutionRequest`, and delegate all governance and
+/// dispatch behavior here.
+pub async fn execute(
+    state: &SharedState,
+    request: ExecutionRequest,
+) -> Result<ExecutionOutcome, Problem> {
+    execute_observed(state, request)
+        .await
+        .map_err(|err| err.problem)
 }
 
 /// The 429 a device gets when it outruns its bucket.
@@ -362,7 +428,7 @@ fn missing_command_problem(request_id: &str) -> Problem {
 async fn execute_inner(
     state: &SharedState,
     request: ExecutionRequest,
-) -> Result<ExecutionOutcome, Problem> {
+) -> Result<ExecutionOutcome, ExecutionProblem> {
     if request.principal.scope == "person-brain" {
         if request.transport != ExecutionTransport::Internal {
             return Err(problem(
@@ -370,7 +436,8 @@ async fn execute_inner(
                 StatusCode::FORBIDDEN,
                 "host_surface_forbidden",
                 "host_surface_forbidden",
-            ));
+            )
+            .into());
         }
         super::person_chat::person_caller(&request.principal, &request.command)?;
     }
@@ -426,7 +493,7 @@ async fn execute_with_admission(
     request: ExecutionRequest,
     descriptor: &CommandDescriptor,
     admission: Option<cognia_external_agent::spawn_authority::ExecutionAdmission>,
-) -> Result<ExecutionOutcome, Problem> {
+) -> Result<ExecutionOutcome, ExecutionProblem> {
     cognia_external_agent::spawn_authority::with_execution_admission(
         admission,
         execute_admitted(state, request, descriptor),
@@ -438,7 +505,7 @@ async fn execute_admitted(
     state: &SharedState,
     request: ExecutionRequest,
     descriptor: &CommandDescriptor,
-) -> Result<ExecutionOutcome, Problem> {
+) -> Result<ExecutionOutcome, ExecutionProblem> {
     authorize_transport(&request, descriptor)?;
     if let Err(error) = authorize_capability(&request, descriptor) {
         super::audit::record_async(
@@ -452,7 +519,7 @@ async fn execute_admitted(
             }),
         )
         .await;
-        return Err(error);
+        return Err(error.into());
     }
     if descriptor.capability == super::org_policy::CAPABILITY {
         super::org_policy::authorize_request(state, &request).await?;
@@ -460,13 +527,21 @@ async fn execute_admitted(
         authorize_approval(&request, descriptor)?;
     }
     let (input, plane) = partition_unleased_input(&request, descriptor);
-    validate_contract_value(
+    if let Err(error) = validate_contract_value(
         &request.request_id,
         &request.command,
         input.as_ref().unwrap_or(&request.args),
         cognia_headless_contract::ContractDirection::Input,
         plane,
-    )?;
+    ) {
+        if request.command == "host_turn_observe" {
+            let kind = super::metrics::turns::rejected_kind_for_args(
+                input.as_ref().unwrap_or(&request.args),
+            );
+            super::metrics::turns::record_rejected(kind);
+        }
+        return Err(error.into());
+    }
 
     if !crate::jwt::is_service_scope(Some(request.principal.scope.as_ref())) {
         // Which bucket this call is charged to is the same question as whether
@@ -486,7 +561,7 @@ async fn execute_admitted(
             .rate_limiter
             .check_class(&request.principal.device_id, class)
         {
-            return Err(rate_limited_error(&request.request_id, retry_after));
+            return Err(rate_limited_error(&request.request_id, retry_after).into());
         }
     }
 
@@ -521,7 +596,8 @@ async fn execute_admitted(
             StatusCode::BAD_REQUEST,
             "idempotency_key_required",
             "a UUID Idempotency-Key is required for this command",
-        ));
+        )
+        .into());
     }
 
     let store = security_store().ok_or_else(|| store_unavailable(&request.request_id))?;
@@ -547,7 +623,8 @@ async fn execute_admitted(
             now,
             dispatch(state, &request),
         )
-        .await;
+        .await
+        .map_err(ExecutionProblem::fresh);
     }
     execute_receipted_request(
         &store,
@@ -582,7 +659,12 @@ async fn execute_receipted_request(
     request_hash: &str,
     now: i64,
     dispatch: impl std::future::Future<Output = Result<Value, Problem>>,
-) -> Result<ExecutionOutcome, Problem> {
+) -> Result<ExecutionOutcome, ExecutionProblem> {
+    let record_op = |outcome: super::metrics::OperationOutcome| {
+        if request.command != "host_turn_observe" {
+            super::metrics::record_operation(outcome);
+        }
+    };
     let idempotency_key = receipt_idempotency_key(request)?;
     let operation_id = match store
         .begin_idempotent_operation(
@@ -596,6 +678,7 @@ async fn execute_receipted_request(
         .map_err(|error| map_store_error(&request.request_id, error))?
     {
         IdempotencyDecision::InProgress { operation_id } => {
+            record_op(super::metrics::OperationOutcome::Accepted);
             return Ok(ExecutionOutcome::Accepted {
                 request_id: request.request_id.clone(),
                 operation_id,
@@ -604,7 +687,11 @@ async fn execute_receipted_request(
         IdempotencyDecision::Completed {
             operation_id,
             receipt_json,
-        } => return replay_receipt(&request.request_id, operation_id, &receipt_json),
+        } => {
+            record_op(super::metrics::OperationOutcome::Replayed);
+            return replay_receipt(&request.request_id, operation_id, &receipt_json)
+                .map_err(ExecutionProblem::replayed);
+        }
         IdempotencyDecision::Started { operation_id } => operation_id,
     };
     store
@@ -631,8 +718,9 @@ async fn execute_receipted_request(
                         unix_time_secs(),
                     )
                     .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
+                record_op(super::metrics::OperationOutcome::Failed);
                 error.operation_id = Some(operation_id);
-                return Err(error);
+                return Err(ExecutionProblem::fresh(error));
             }
             let receipt = json!({ "httpStatus": 200, "result": result });
             store
@@ -645,6 +733,7 @@ async fn execute_receipted_request(
                     unix_time_secs(),
                 )
                 .map_err(|error| map_store_error(&request.request_id, error))?;
+            record_op(super::metrics::OperationOutcome::Completed);
             Ok(ExecutionOutcome::Completed {
                 request_id: request.request_id.clone(),
                 operation_id: Some(operation_id),
@@ -665,7 +754,7 @@ async fn execute_receipted_request(
                 )
                 .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
             error.operation_id = Some(operation_id);
-            Err(error)
+            Err(ExecutionProblem::fresh(error))
         }
         Err(mut error) => {
             let receipt = json!({ "httpStatus": error.status, "error": error });
@@ -679,8 +768,9 @@ async fn execute_receipted_request(
                     unix_time_secs(),
                 )
                 .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
+            record_op(super::metrics::OperationOutcome::Failed);
             error.operation_id = Some(operation_id);
-            Err(error)
+            Err(ExecutionProblem::fresh(error))
         }
     }
 }
@@ -1845,11 +1935,39 @@ mod tests {
                 panic!("a completed failure replays")
             })
             .await;
+        assert!(!first.replayed);
         assert!(
-            matches!(&replayed, Err(problem) if problem.code == "SESSION_NOT_FOUND"
-                && problem.operation_id == first.operation_id),
-            "a completed failure replays as the same refusal: {replayed:?}"
+            matches!(&replayed, Err(err) if err.replayed
+                && err.code == "SESSION_NOT_FOUND"
+                && err.operation_id == first.operation_id),
+            "a completed failure replays as the same refusal with replayed=true: {replayed:?}"
         );
+
+        // F07: host_turn_observe receipts must never bump durable cognia_rpc_operations_total.
+        let op_count = |outcome: &str| -> u64 {
+            crate::operations::operation_counts()
+                .into_iter()
+                .find(|(k, _)| *k == outcome)
+                .map(|(_, v)| v)
+                .unwrap_or(0)
+        };
+        let before_completed = op_count("completed");
+        let before_replayed = op_count("replayed");
+        let mut obs_req = execution_request("service", None);
+        obs_req.command = "host_turn_observe".into();
+        obs_req.idempotency_key = Some(Uuid::new_v4().to_string());
+        let _ = execute_receipted_request(&store, &obs_req, "obs-hash", unix_time_secs(), async {
+            Ok(json!({ "ok": true }))
+        })
+        .await
+        .unwrap();
+        let _ = execute_receipted_request(&store, &obs_req, "obs-hash", unix_time_secs(), async {
+            panic!("should replay")
+        })
+        .await
+        .unwrap();
+        assert_eq!(op_count("completed"), before_completed);
+        assert_eq!(op_count("replayed"), before_replayed);
     }
 
     #[tokio::test]
@@ -3408,6 +3526,8 @@ mod tests {
                 cwd_tracking: true,
                 degraded_reason: None,
             },
+            integration_ready: true,
+            shell_generation: 0,
             replay: HostReplayBounds {
                 first_sequence: 0,
                 last_sequence: 9,

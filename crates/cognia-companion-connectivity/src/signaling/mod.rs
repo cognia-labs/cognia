@@ -12,6 +12,7 @@
 //! companion state, so they stay in the desktop's `companion_api::signaling`,
 //! which re-exports these modules and the wire shapes below.
 
+pub mod binary_data;
 pub mod carrier;
 pub mod datachannel_framing;
 pub mod envelope;

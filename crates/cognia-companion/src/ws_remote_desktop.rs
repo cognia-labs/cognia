@@ -144,7 +144,9 @@ pub async fn ws_remote_desktop_handler(
     ws: WebSocketUpgrade,
     Path(session_id): Path<String>,
     Query(query): Query<RemoteDesktopSocketQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    let origin = crate::web_origin::cross_origin_header(&headers);
     if !valid_session_id(&session_id) {
         return crate::api::public_error_response(
             StatusCode::NOT_FOUND,
@@ -180,10 +182,24 @@ pub async fn ws_remote_desktop_handler(
             );
         }
     };
+    let tenant_id = binding.tenant_id.clone();
+    let device_id = binding.device_id.clone();
     let principal = device_principal(Some(binding.tenant_id), &binding.device_id);
     let native_frames = installed()
         .and_then(|state| state.host()?.native_frame_session(&principal, &session_id))
         .unwrap_or(false);
+    // Subscribe BEFORE checking live origin and attaching to the host so an
+    // origin removal during upgrade cannot slip through (B08).
+    let closures = crate::standing::authority().closures();
+    if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+        return crate::api::public_error_response(
+            StatusCode::FORBIDDEN,
+            "browser_origin_removed",
+            "browser origin was removed from Browser Access",
+            false,
+            serde_json::json!({}),
+        );
+    }
     let (viewer, host_end) = tokio::io::duplex(PIPE_BYTES);
     if let Err(error) = attach_to_host(&principal, &session_id, Box::new(host_end)) {
         return crate::api::public_error_response(
@@ -197,63 +213,135 @@ pub async fn ws_remote_desktop_handler(
     ws.protocols(["binary"])
         .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| pump_socket(socket, viewer, native_frames))
+        .on_upgrade(move |socket| {
+            pump_socket(socket, viewer, native_frames, tenant_id, device_id, origin, closures)
+        })
 }
 
 /// Binary WebSocket frames ⇄ the bridge's pipe. A text frame is a protocol
 /// violation for an RFB viewer and ends the stream.
-async fn pump_socket(socket: WebSocket, io: DuplexStream, native_frames: bool) {
+async fn pump_socket(
+    socket: WebSocket,
+    io: DuplexStream,
+    native_frames: bool,
+    tenant_id: String,
+    device_id: String,
+    origin: Option<String>,
+    mut closures: tokio::sync::broadcast::Receiver<crate::standing::SocketClosure>,
+) {
     let (mut sink, mut stream) = socket.split();
+    if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+        let _ = sink
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "browser_origin_removed".into(),
+            })))
+            .await;
+        return;
+    }
     let (mut reader, mut writer) = tokio::io::split(io);
-    let inbound = async {
-        while let Some(Ok(message)) = stream.next().await {
-            match message {
-                Message::Binary(bytes) => {
-                    if writer.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                }
-                Message::Close(_) | Message::Text(_) => break,
-                Message::Ping(_) | Message::Pong(_) => {}
-            }
-        }
-    };
-    let outbound = async {
-        let mut buffer = vec![0; PIPE_BYTES];
-        loop {
-            if native_frames {
-                match cognia_remote_desktop::frames::read_frame(&mut reader).await {
-                    Ok(frame) =>
-                        if sink.send(Message::Binary(frame.into())).await.is_err() {
+    let close_reason: Option<&'static str> = {
+        let inbound = async {
+            while let Some(Ok(message)) = stream.next().await {
+                match message {
+                    Message::Binary(bytes) => {
+                        if writer.write_all(&bytes).await.is_err() {
                             break;
-                        },
-                    Err(_) => {
-                        let _ = sink.send(Message::Close(None)).await;
-                        break;
+                        }
                     }
-                }
-                continue;
-            }
-            match reader.read(&mut buffer).await {
-                Ok(0) | Err(_) => {
-                    let _ = sink.send(Message::Close(None)).await;
-                    break;
-                }
-                Ok(read) => {
-                    if sink
-                        .send(Message::Binary(buffer[..read].to_vec().into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                    Message::Close(_) | Message::Text(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
+        };
+        let sink_ref = &mut sink;
+        let outbound = async {
+            let mut buffer = vec![0; PIPE_BYTES];
+            loop {
+                if native_frames {
+                    match cognia_remote_desktop::frames::read_frame(&mut reader).await {
+                        Ok(frame) => {
+                            if sink_ref.send(Message::Binary(frame.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = sink_ref.send(Message::Close(None)).await;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                match reader.read(&mut buffer).await {
+                    Ok(0) | Err(_) => {
+                        let _ = sink_ref.send(Message::Close(None)).await;
+                        break;
+                    }
+                    Ok(read) => {
+                        if sink_ref
+                            .send(Message::Binary(buffer[..read].to_vec().into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        let revoked = async {
+            let mut authorization = tokio::time::interval(std::time::Duration::from_secs(1));
+            authorization.tick().await;
+            let mut closures_open = true;
+            loop {
+                tokio::select! {
+                    closure = closures.recv(), if closures_open => {
+                        match closure {
+                            Ok(closure) => {
+                                if closure.closes_origin(origin.as_deref()) {
+                                    break "browser_origin_removed";
+                                }
+                                if closure.closes(&device_id, None) {
+                                    break crate::device_lifecycle::close_reason(&tenant_id, &device_id);
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+                                    break "browser_origin_removed";
+                                }
+                                if !crate::device_lifecycle::still_authorized(&tenant_id, &device_id) {
+                                    break crate::device_lifecycle::close_reason(&tenant_id, &device_id);
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                closures_open = false;
+                            }
+                        }
+                    }
+                    _ = authorization.tick() => {
+                        if !crate::web_origin::allows_live_origin(origin.as_deref()) {
+                            break "browser_origin_removed";
+                        }
+                        if !crate::device_lifecycle::still_authorized(&tenant_id, &device_id) {
+                            break crate::device_lifecycle::close_reason(&tenant_id, &device_id);
+                        }
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            _ = inbound => None,
+            _ = outbound => None,
+            reason = revoked => Some(reason),
         }
     };
-    tokio::select! {
-        _ = inbound => {}
-        _ = outbound => {}
+    if let Some(reason) = close_reason {
+        let _ = sink
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: reason.into(),
+            })))
+            .await;
     }
 }
 
@@ -272,6 +360,9 @@ trait RfbChannel: Send + Sync {
     async fn send_text(&self, text: &str) -> webrtc::error::Result<()>;
     async fn poll(&self) -> Option<DataChannelEvent>;
     async fn close(&self) -> webrtc::error::Result<()>;
+    fn max_chunk_bytes(&self) -> usize {
+        DC_CHUNK_BYTES
+    }
 }
 
 #[async_trait::async_trait]
@@ -320,7 +411,7 @@ pub(crate) async fn proxy_rfb_relay_mux(
         stream_id: u16::try_from(stream.stream_id).ok(),
         handle: usize::try_from(stream.stream_id).unwrap_or(0),
     };
-    let adapter = Arc::new(RelayMuxRfbChannel(stream));
+    let adapter = Arc::new(RelayMuxRfbChannel::new(stream));
     let principal = device_principal(None, &device_id);
     serve_rfb_channel(adapter, &tag, ATTACH_TIMEOUT, move |session_id, host_stream| {
         attach_to_host(&principal, session_id, host_stream)
@@ -328,37 +419,59 @@ pub(crate) async fn proxy_rfb_relay_mux(
     .await;
 }
 
-struct RelayMuxRfbChannel(
-    Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
-);
+struct RelayMuxRfbChannel {
+    stream: Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>,
+    closed_emitted: std::sync::atomic::AtomicBool,
+}
+
+impl RelayMuxRfbChannel {
+    fn new(stream: Arc<cognia_companion_connectivity::signaling::relay_mux::RelayMuxStream>) -> Self {
+        Self {
+            stream,
+            closed_emitted: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl RfbChannel for RelayMuxRfbChannel {
+    fn max_chunk_bytes(&self) -> usize {
+        self.stream.max_chunk_bytes()
+    }
     async fn send(&self, data: bytes::BytesMut) -> webrtc::error::Result<()> {
-        self.0
+        self.stream
             .send(&data, false, DC_SEND_TIMEOUT)
             .await
             .map_err(|error| webrtc::error::Error::Other(error.to_string()))
     }
     async fn send_text(&self, text: &str) -> webrtc::error::Result<()> {
-        self.0
+        self.stream
             .send(text.as_bytes(), true, DC_SEND_TIMEOUT)
             .await
             .map_err(|error| webrtc::error::Error::Other(error.to_string()))
     }
     async fn poll(&self) -> Option<DataChannelEvent> {
-        match self.0.recv().await {
+        match self.stream.recv().await {
             Some(msg) => Some(DataChannelEvent::OnMessage(
                 webrtc::data_channel::RTCDataChannelMessage {
                     is_string: msg.is_text,
                     data: bytes::BytesMut::from(msg.bytes.as_slice()),
                 },
             )),
-            None => Some(DataChannelEvent::OnClose),
+            None => {
+                if self
+                    .closed_emitted
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    None
+                } else {
+                    Some(DataChannelEvent::OnClose)
+                }
+            }
         }
     }
     async fn close(&self) -> webrtc::error::Result<()> {
-        self.0.close(None).await;
+        self.stream.close(None).await;
         Ok(())
     }
 }
@@ -412,6 +525,7 @@ where
     let sender = Arc::clone(&channel);
     // Awaited sends: the channel's send buffer pushes back through the pipe
     // and the bridge to the server, instead of queueing frames without bound.
+    let max_chunk_bytes = sender.max_chunk_bytes().max(1);
     let downstream = async move {
         let mut buffer = vec![0; PIPE_BYTES];
         loop {
@@ -419,7 +533,7 @@ where
                 Ok(0) | Err(_) => return,
                 Ok(read) => read,
             };
-            for chunk in buffer[..read].chunks(DC_CHUNK_BYTES) {
+            for chunk in buffer[..read].chunks(max_chunk_bytes) {
                 let send = sender.send(bytes::BytesMut::from(chunk));
                 match tokio::time::timeout(DC_SEND_TIMEOUT, send).await {
                     Ok(Ok(())) => {}

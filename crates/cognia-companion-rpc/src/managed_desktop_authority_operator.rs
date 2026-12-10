@@ -42,7 +42,11 @@ pub(super) fn clean_device(store: &SecurityStore, tenant: &str, device: &str) ->
     admin_lease::revoke_device(device);
     host_consent::forget_device(device);
     let now = chrono::Utc::now().timestamp();
-    if store.device_state(tenant, device).map_err(|_| refused(FAILED))?.is_none() {
+    if store
+        .device_state(tenant, device)
+        .map_err(|_| refused(FAILED))?
+        .is_none()
+    {
         return Ok(());
     }
     // Revocation is idempotent here: the diagnostic's final assertion may
@@ -50,7 +54,13 @@ pub(super) fn clean_device(store: &SecurityStore, tenant: &str, device: &str) ->
     let _ = store.revoke_device(tenant, "local-trust-root", device, true, now);
     match store.forget_revoked_device(tenant, "local-trust-root", device, now) {
         Ok(()) => Ok(()),
-        Err(_) if store.device_state(tenant, device).is_ok_and(|state| state.is_none()) => Ok(()),
+        Err(_)
+            if store
+                .device_state(tenant, device)
+                .is_ok_and(|state| state.is_none()) =>
+        {
+            Ok(())
+        }
         Err(_) => Err(refused(FAILED)),
     }
 }
@@ -60,7 +70,8 @@ impl IdentityScope {
         let tenant = self.tenant.clone();
         let device = self.device.clone();
         tokio::task::spawn_blocking(move || clean_device(&store, &tenant, &device))
-            .await.map_err(|_| refused(FAILED))??;
+            .await
+            .map_err(|_| refused(FAILED))??;
         self.armed = false;
         if self.isolated {
             host_identity::unbind_local_account();
@@ -92,20 +103,25 @@ impl Drop for IdentityScope {
 }
 pub(super) fn enroll(store: &SecurityStore, tenant: &str, device: &str) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
-    let challenge = store.issue_challenge(tenant, now, 600).map_err(|_| refused(FAILED))?;
-    let invitation = store.create_owner_invitation(tenant, "local-trust-root", now, 600)
+    let challenge = store
+        .issue_challenge(tenant, now, 600)
         .map_err(|_| refused(FAILED))?;
-    store.register_owner_device(
-        tenant,
-        &invitation,
-        &challenge.id,
-        &challenge.nonce,
-        device,
-        "Qualification device",
-        "-----BEGIN PUBLIC KEY-----\nnative-smoke\n-----END PUBLIC KEY-----",
-        &format!("native-{device}"),
-        now,
-    ).map_err(|_| refused(FAILED))
+    let invitation = store
+        .create_owner_invitation(tenant, "local-trust-root", now, 600)
+        .map_err(|_| refused(FAILED))?;
+    store
+        .register_owner_device(
+            tenant,
+            &invitation,
+            &challenge.id,
+            &challenge.nonce,
+            device,
+            "Qualification device",
+            "-----BEGIN PUBLIC KEY-----\nnative-smoke\n-----END PUBLIC KEY-----",
+            &format!("native-{device}"),
+            now,
+        )
+        .map_err(|_| refused(FAILED))
 }
 fn check(value: bool) -> Result<()> {
     if value {
@@ -198,7 +214,17 @@ async fn renewed_frame(
     permit: &ExplicitPaidSmokeAuthorization,
 ) -> Result<(ManagedControlLease, ManagedControlFrame)> {
     let lease = service
-        .control_renew_smoke(p, &desktop.id, desktop.generation, cognia_automation::cua_sandbox::managed::ManagedControlLeaseRef { token: &lease.token, fence: lease.fence }, authority, permit)
+        .control_renew_smoke(
+            p,
+            &desktop.id,
+            desktop.generation,
+            cognia_automation::cua_sandbox::managed::ManagedControlLeaseRef {
+                token: &lease.token,
+                fence: lease.fence,
+            },
+            authority,
+            permit,
+        )
         .await?;
     let frame = service
         .control_frame_smoke(p, &desktop.id, desktop.generation, authority, permit)
@@ -267,7 +293,11 @@ pub(super) async fn enrollment_scope(device: &str) -> Result<EnrollmentScope> {
     let gate = Arc::new(tokio::sync::Semaphore::new(1));
     let enrollment = EnrollmentScope {
         device: device.into(),
-        _permit: gate.clone().acquire_owned().await.map_err(|_| refused(FAILED))?,
+        _permit: gate
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| refused(FAILED))?,
     };
     ENROLLMENTS.lock().insert(device.into(), gate);
     Ok(enrollment)
@@ -286,8 +316,13 @@ pub async fn run_installed(
 ) -> Result<HostAuthoritySmokeEvidence> {
     p.require_admin()?;
     let store = security_store().ok_or_else(|| refused(FAILED))?;
-    let tenant = host_identity::current().map_err(|_| refused(FAILED))?.remote_tenant_id;
-    check(host_identity::namespace_for_tenant(&tenant).as_deref() == Some(p.owner_principal_id.as_str()))?;
+    let tenant = host_identity::current()
+        .map_err(|_| refused(FAILED))?
+        .remote_tenant_id;
+    check(
+        host_identity::namespace_for_tenant(&tenant).as_deref()
+            == Some(p.owner_principal_id.as_str()),
+    )?;
     let device = format!("qualification-{}", uuid::Uuid::new_v4());
     let identity = IdentityScope {
         device: device.clone(),
@@ -302,12 +337,16 @@ pub async fn run_installed(
     // Register before publishing the durable pointer. Reconciliation must wait
     // for this enrollment even if cancellation finishes the run at that await.
     let enrollment = enrollment_scope(&device).await?;
-    service.qualification_device(p, run_id, Some((tenant.clone(), device.clone()))).await?;
+    service
+        .qualification_device(p, run_id, Some((tenant.clone(), device.clone())))
+        .await?;
     let mut identity = tokio::task::spawn_blocking(move || {
         let _enrollment = enrollment;
         enroll(&enrollment_store, &enrollment_tenant, &enrollment_device)?;
         Ok::<_, ManagedDesktopError>(identity)
-    }).await.map_err(|_| refused(FAILED))??;
+    })
+    .await
+    .map_err(|_| refused(FAILED))??;
     let outcome = run_with_device(host, p, config_id, permit, store, tenant, device).await;
     identity.finish().await?;
     service.qualification_device(p, run_id, None).await?;
@@ -691,7 +730,7 @@ async fn run_with_device(
     // The exclusively opened private journal cannot admit another operator.
     // Include a row persisted before create returned an error, not only its ID.
     let cleanup: Result<()> = async {
-        service.cleanup_diagnostic_source(p,&source).await?;
+        service.cleanup_diagnostic_source(p, &source).await?;
         Ok(())
     }
     .await;
@@ -718,8 +757,12 @@ mod tests {
         let binding = host_identity::bind_local_account("qualification-owner", "digest").unwrap();
         let tenant = binding.remote_tenant_id.clone();
         enroll(&store, &tenant, "existing-owner").unwrap();
-        let before = store.list_devices(&tenant).unwrap().into_iter()
-            .map(|d| (d.device_id, d.status)).collect::<Vec<_>>();
+        let before = store
+            .list_devices(&tenant)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.device_id, d.status))
+            .collect::<Vec<_>>();
         for exit in ["normal", "cancelled", "panic"] {
             let device = format!("temporary-{exit}");
             enroll(&store, &tenant, &device).unwrap();
@@ -755,17 +798,32 @@ mod tests {
                     let device = device.clone();
                     if tokio::task::spawn_blocking(move || {
                         copied.device_state(&tenant, &device).unwrap().is_none()
-                    }).await.unwrap() {
+                    })
+                    .await
+                    .unwrap()
+                    {
                         break;
                     }
                     tokio::task::yield_now().await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             assert!(Arc::ptr_eq(&security_store().unwrap(), &store));
             assert_eq!(host_identity::current().unwrap(), binding);
-            assert_eq!(store.list_devices(&tenant).unwrap().into_iter()
-                .map(|d| (d.device_id, d.status)).collect::<Vec<_>>(), before);
-            assert!(enroll(&store, &tenant, &device).is_err(), "revocation tombstone prevents reenrollment");
+            assert_eq!(
+                store
+                    .list_devices(&tenant)
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| (d.device_id, d.status))
+                    .collect::<Vec<_>>(),
+                before
+            );
+            assert!(
+                enroll(&store, &tenant, &device).is_err(),
+                "revocation tombstone prevents reenrollment"
+            );
         }
     }
 
@@ -800,7 +858,9 @@ mod tests {
                 wait.recv().unwrap();
                 enroll(&identity.store, &identity.tenant, &identity.device).unwrap();
                 identity
-            }).await.unwrap()
+            })
+            .await
+            .unwrap()
         });
         entered.notified().await;
         enrolling.abort();
@@ -810,7 +870,10 @@ mod tests {
         let d = device.clone();
         let cleanup = tokio::spawn(async move {
             wait_for_enrollment(&d).await.unwrap();
-            tokio::task::spawn_blocking(move || clean_device(&copied, &t, &d)).await.unwrap().unwrap();
+            tokio::task::spawn_blocking(move || clean_device(&copied, &t, &d))
+                .await
+                .unwrap()
+                .unwrap();
         });
         tokio::task::yield_now().await;
         assert!(!cleanup.is_finished());

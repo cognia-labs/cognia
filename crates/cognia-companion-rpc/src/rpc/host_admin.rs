@@ -39,6 +39,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "host_update_refresh",
     "host_update_configure",
     "host_update_install",
+    "host_update_install_checked",
     "host_runtime_status",
     "host_runtime_restart",
     "workspace_trust_status",
@@ -421,6 +422,23 @@ pub(super) async fn dispatch(
             .map_err(update_refused)
             .and_then(to_json),
 
+        "host_update_install_checked" => {
+            let expected_version: String =
+                required_aliased(&args, "expected_version", "expectedVersion")?;
+            if expected_version.trim().is_empty() {
+                return Err(RpcError::malformed(
+                    "host_update_install_checked: expectedVersion must not be empty".into(),
+                ));
+            }
+            let expected_artifact: Option<String> =
+                optional_aliased(&args, "expected_artifact", "expectedArtifact")?;
+            host_updater(name)?
+                .request_install_checked(&expected_version, expected_artifact.as_deref())
+                .await
+                .map_err(update_refused)
+                .and_then(to_json)
+        }
+
         // ── Headless runtimes (ADR-0059 W2) ────────────────────────────────
         "host_runtime_status" => {
             brain_runtimes(
@@ -537,8 +555,7 @@ pub(super) async fn dispatch(
         }
 
         "companion_tunnel_route_set" => {
-            let published_url: String =
-                required_aliased(&args, "published_url", "publishedUrl")?;
+            let published_url: String = required_aliased(&args, "published_url", "publishedUrl")?;
             let enable_ingress: Option<bool> =
                 optional_aliased(&args, "enable_ingress", "enableIngress")?;
             let port: Option<u16> = optional(&args, "port")?;
@@ -560,10 +577,9 @@ pub(super) async fn dispatch(
 
         "companion_tunnel_route_clear" => {
             let data_dir = host.data_dir().map_err(RpcError::internal)?;
-            let saved = cognia_companion::tunnel_ingress::set_published_url(
-                &data_dir, None, None, None,
-            )
-            .map_err(RpcError::internal)?;
+            let saved =
+                cognia_companion::tunnel_ingress::set_published_url(&data_dir, None, None, None)
+                    .map_err(RpcError::internal)?;
             log::info!("companion_tunnel_route_clear: route cleared by device {device_id}");
             to_json(saved)
         }
@@ -571,12 +587,15 @@ pub(super) async fn dispatch(
         // ADR-0245: Per-workspace grants (`files.read`, `files.write`,
         // `sessions.read`) for restricted paired devices.
         "companion_workspace_grants_list" => {
-            let target_device: Option<String> =
-                optional_aliased(&args, "device_id", "deviceId")?;
+            let target_device: Option<String> = optional_aliased(&args, "device_id", "deviceId")?;
             let resolved_tenant = tenant_id
                 .map(str::to_string)
                 .unwrap_or_else(crate::command_services::paired_tenant_id);
-            to_json(workspace_grants_list(host, &resolved_tenant, target_device.as_deref())?)
+            to_json(workspace_grants_list(
+                host,
+                &resolved_tenant,
+                target_device.as_deref(),
+            )?)
         }
 
         "companion_workspace_grant_set" => {
@@ -839,15 +858,14 @@ pub(super) fn workspace_grant_listing_in(
     tenant_id: &str,
     grants: Vec<cognia_companion::security_store::WorkspaceGrantRecord>,
 ) -> Vec<Value> {
-    let identities: std::collections::HashMap<String, Option<String>> =
-        source
-            .list(tenant_id)
-            .into_iter()
-            .map(|workspace| {
-                let identity = cognia_files::files::workspace_root_identity(&workspace.path).ok();
-                (workspace.workspace_id, identity)
-            })
-            .collect();
+    let identities: std::collections::HashMap<String, Option<String>> = source
+        .list(tenant_id)
+        .into_iter()
+        .map(|workspace| {
+            let identity = cognia_files::files::workspace_root_identity(&workspace.path).ok();
+            (workspace.workspace_id, identity)
+        })
+        .collect();
     let now = crate::command_services::unix_time_secs();
     grants
         .into_iter()
@@ -856,7 +874,9 @@ pub(super) fn workspace_grant_listing_in(
             let state = match identities.get(&grant.workspace_id) {
                 _ if lapsed => "expired",
                 None | Some(None) => "missing",
-                Some(Some(identity)) if grant.resource_key.as_deref() == Some(identity.as_str()) => {
+                Some(Some(identity))
+                    if grant.resource_key.as_deref() == Some(identity.as_str()) =>
+                {
                     "current"
                 }
                 Some(Some(_)) => "stale",
@@ -936,7 +956,7 @@ mod tests {
         .await
         .expect_err("no headless runtime in tests");
         assert_eq!(err.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.1.0.code, "headless_host_required");
+        assert_eq!(err.1 .0.code, "headless_host_required");
 
         for (code, status) in [
             ("invalid_argument", StatusCode::BAD_REQUEST),
@@ -966,7 +986,7 @@ mod tests {
             .err()
             .expect("no hub in tests");
         assert_eq!(err.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.1.0.code, "signaling_unavailable");
+        assert_eq!(err.1 .0.code, "signaling_unavailable");
     }
 
     /// The headless binary publishes the browser plane's bound port through a

@@ -489,6 +489,7 @@ async fn relay_upstream(
             let outbound = async {
                 let mut pixels: Option<Vec<u8>> = None;
                 let mut sent_pixels = false;
+                let mut last_sent_fence: Option<u64> = None;
                 loop {
                     let mut frame = frames.next().await?.as_ref().clone();
                     let mut header = crate::frames::FrameHeader::decode(&frame)?;
@@ -504,6 +505,17 @@ async fn relay_upstream(
                     {
                         continue;
                     }
+                    // View-only sessions (`target.input.is_none()`) do not need
+                    // single-use 5 s frame-proof refreshes while pixels and
+                    // fence are static; skipping redundant `UNCHANGED` headers
+                    // avoids idle relay churn while preserving control proofs.
+                    if sent_pixels
+                        && target.input.is_none()
+                        && header.encoding == crate::frames::UNCHANGED
+                        && last_sent_fence == Some(header.fence)
+                    {
+                        continue;
+                    }
                     if !sent_pixels && header.encoding == crate::frames::UNCHANGED {
                         let jpeg = pixels.as_ref().ok_or_else(crate::frames::invalid)?;
                         header.encoding = crate::frames::JPEG;
@@ -515,6 +527,7 @@ async fn relay_upstream(
                         return Ok(());
                     }
                     sent_pixels = true;
+                    last_sent_fence = Some(header.fence);
                 }
             };
             tokio::select! { result = inbound => result, result = outbound => result, result = released => result }
@@ -854,6 +867,41 @@ mod tests {
         assert_eq!(header.fence, 2);
         assert_eq!(header.encoding, crate::frames::JPEG);
         assert!(header.payload_bytes > 0);
+        bridge.close();
+    }
+    #[tokio::test]
+    async fn view_only_session_suppresses_redundant_unchanged_frames_while_control_preserves_them() {
+        // View-only (`input: None`): receives first JPEG, then suppresses identical UNCHANGED ticks.
+        let bridge = Bridge::start_frames(
+            FramesTarget {
+                hub: Arc::new(crate::frames::FrameHub::default()),
+                target_id: "sandbox:view-only".into(),
+                principal: "local-owner".into(),
+                source: test_source(),
+                input: None,
+            },
+            Attachment::Remote,
+            TICKET_TTL,
+        )
+        .await
+        .unwrap();
+        let (mut viewer, pipe) = tokio::io::duplex(64 * 1024);
+        bridge.attach_handle().attach(Box::new(pipe)).unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(3), crate::frames::read_frame(&mut viewer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crate::frames::FrameHeader::decode(&first).unwrap().encoding,
+            crate::frames::JPEG
+        );
+        // Second identical tick (500 ms observer interval) must NOT arrive for view-only.
+        let second = tokio::time::timeout(
+            Duration::from_millis(750),
+            crate::frames::read_frame(&mut viewer),
+        )
+        .await;
+        assert!(second.is_err(), "view-only must suppress redundant UNCHANGED headers");
         bridge.close();
     }
     #[tokio::test(start_paused = true)]

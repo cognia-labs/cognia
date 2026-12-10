@@ -406,7 +406,10 @@ mod tests {
         assert_eq!(ReleaseStatus::of(&Ok(None)).state, "absent");
         let invalid = ReleaseStatus::of(&Err(refused("managed_desktop_release_invalid")));
         assert_eq!(invalid.state, "invalid");
-        assert_eq!(invalid.error.as_deref(), Some("managed_desktop_release_invalid"));
+        assert_eq!(
+            invalid.error.as_deref(),
+            Some("managed_desktop_release_invalid")
+        );
     }
 
     #[test]
@@ -414,7 +417,10 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let bundled = tempfile::tempdir().unwrap();
         assert_eq!(load_installed(data.path(), None).unwrap(), None);
-        assert_eq!(load_installed(data.path(), Some(bundled.path())).unwrap(), None);
+        assert_eq!(
+            load_installed(data.path(), Some(bundled.path())).unwrap(),
+            None
+        );
         let mut mismatched = release();
         mismatched.protocol = "computer-server-0.3.45".into();
         write(bundled.path(), &mismatched);
@@ -450,7 +456,10 @@ mod tests {
         assert_eq!(RECIPE, "8");
         let mut old = release();
         old.recipe_revision = "7".into();
-        assert_eq!(validate_release(&old).unwrap_err().code, "managed_desktop_release_mismatch");
+        assert_eq!(
+            validate_release(&old).unwrap_err().code,
+            "managed_desktop_release_mismatch"
+        );
         assert!(validate_release(&release()).is_ok());
     }
 }

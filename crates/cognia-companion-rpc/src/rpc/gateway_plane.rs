@@ -382,9 +382,18 @@ pub(super) async fn dispatch(
                 gateway.status().account_generation
             })?;
             request.upstream_client = Some(
-                cognia_gateway::task_lease::validate_public_upstreams(&std::iter::once(request.provider.base_url.clone()).chain(request.provider_overrides.iter().map(|provider| provider.base_url.clone())).collect::<Vec<_>>())
-                    .await
-                    .map_err(RpcError::validation_failed)?,
+                cognia_gateway::task_lease::validate_public_upstreams(
+                    &std::iter::once(request.provider.base_url.clone())
+                        .chain(
+                            request
+                                .provider_overrides
+                                .iter()
+                                .map(|provider| provider.base_url.clone()),
+                        )
+                        .collect::<Vec<_>>(),
+                )
+                .await
+                .map_err(RpcError::validation_failed)?,
             );
             let deny_list = Arc::clone(&state.deny_list);
             let authority_tenant = tenant.to_owned();

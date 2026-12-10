@@ -108,6 +108,34 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
     }
 }
 
+/// Outermost HTTP RPC ingress observer (F03): sits outside CORS, route boundary,
+/// drain rejection, body-limit, auth, and bare-error conversion so every HTTP RPC
+/// duration captures pre-handler admission and response construction. Skips CORS
+/// `OPTIONS` preflights and internal `host_turn_observe` self-reporting (F07).
+async fn observe_http_rpc_ingress(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if request.method() == axum::http::Method::OPTIONS {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let plane = if path.starts_with("/api/_rpc/") {
+        Some(super::metrics::RpcPlane::Public)
+    } else if path.starts_with("/internal/_rpc/") && path != "/internal/_rpc/host_turn_observe" {
+        Some(super::metrics::RpcPlane::Internal)
+    } else {
+        None
+    };
+    let Some(plane) = plane else {
+        return next.run(request).await;
+    };
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    super::metrics::record_http_rpc_ingress(plane, response.status(), started.elapsed());
+    response
+}
+
 async fn harden_internal_response(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response
@@ -1057,7 +1085,8 @@ fn build_router_for_mode(
                 origin_policy,
                 super::web_origin::enforce,
             ))
-            .layer(from_fn(problem_for_bare_errors));
+            .layer(from_fn(problem_for_bare_errors))
+            .layer(from_fn(observe_http_rpc_ingress));
     };
     // Raw broker content deliberately sits outside the default JSON/webhook
     // body limit. It has its own 64 MiB cap and requires the same loopback-only
@@ -1080,6 +1109,7 @@ fn build_router_for_mode(
             super::web_origin::enforce,
         ))
         .layer(from_fn(problem_for_bare_errors))
+        .layer(from_fn(observe_http_rpc_ingress))
 }
 
 /// The largest bare error body this layer will read to use as `detail`.
@@ -2305,5 +2335,70 @@ mod tests {
             assert!(code.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
         }
         assert_eq!(bare_error_code(StatusCode::IM_A_TEAPOT), "http_418");
+    }
+
+    #[tokio::test]
+    async fn outermost_http_rpc_ingress_skips_options_and_observes_pre_auth_rejections() {
+        use tower::ServiceExt;
+        let count_for = |status_class: &str| -> u64 {
+            let text = crate::metrics::render_prometheus();
+            let prefix = format!(
+                "cognia_http_rpc_ingress_duration_seconds_count{{plane=\"public\",status_class=\"{status_class}\"}}"
+            );
+            text.lines()
+                .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        let policy = crate::web_origin::WebOriginPolicy::from_env_and_config(
+            &crate::browser_access::BrowserAccessConfig {
+                enabled: true,
+                port: 4319,
+                allowed_origins: vec!["http://localhost:3000".into()],
+            },
+        );
+        let router = build_router_with_origin_policy(test_state(), policy);
+
+        let before_2xx = count_for("2xx");
+        let before_403 = count_for("403");
+        let before_401 = count_for("401");
+
+        // 1. CORS OPTIONS preflight must be skipped by ingress RPC histogram.
+        let options_req = axum::http::Request::builder()
+            .method(axum::http::Method::OPTIONS)
+            .uri("/api/_rpc/session_list")
+            .header(header::ORIGIN, "http://localhost:3000")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(
+                header::ACCESS_CONTROL_REQUEST_HEADERS,
+                "authorization, dpop, traceparent",
+            )
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let options_res = router.clone().oneshot(options_req).await.unwrap();
+        assert_eq!(options_res.status(), StatusCode::NO_CONTENT);
+        assert_eq!(count_for("2xx"), before_2xx);
+
+        // 2. Disallowed-origin POST refused by outermost web_origin::enforce MUST be timed (403).
+        let forbidden_req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/_rpc/session_list")
+            .header(header::ORIGIN, "https://evil.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let forbidden_res = router.clone().oneshot(forbidden_req).await.unwrap();
+        assert_eq!(forbidden_res.status(), StatusCode::FORBIDDEN);
+        assert!(count_for("403") > before_403);
+
+        // 3. Unauthenticated POST refused by require_device_access MUST be timed (401).
+        let unauth_req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/_rpc/session_list")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let unauth_res = router.oneshot(unauth_req).await.unwrap();
+        assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+        assert!(count_for("401") > before_401);
     }
 }

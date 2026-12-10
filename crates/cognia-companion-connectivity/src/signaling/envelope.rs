@@ -153,6 +153,10 @@ impl EphemeralKey {
         URL_SAFE_NO_PAD.encode(self.public_key.to_sec1_point(false).as_bytes())
     }
 
+    pub(super) fn diffie_hellman_raw(&self, peer: &PublicKey) -> Vec<u8> {
+        self.secret.diffie_hellman(peer).raw_secret_bytes().to_vec()
+    }
+
     pub fn derive_direction_key(
         &self,
         peer_public_key: &str,
@@ -419,7 +423,7 @@ fn signature_bytes(envelope: &SignalingEnvelope, ciphertext: &[u8]) -> Vec<u8> {
     encode_fields(&borrowed)
 }
 
-fn decode_canonical(value: &str) -> Result<Vec<u8>, EnvelopeError> {
+pub(super) fn decode_canonical(value: &str) -> Result<Vec<u8>, EnvelopeError> {
     let decoded = URL_SAFE_NO_PAD
         .decode(value.as_bytes())
         .map_err(|_| EnvelopeError::InvalidBase64)?;

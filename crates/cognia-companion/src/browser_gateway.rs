@@ -2004,7 +2004,9 @@ pub async fn browser_ws_handler(
     Path(session_id): Path<String>,
     Query(query): Query<StreamQuery>,
     ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
+    let origin = super::web_origin::cross_origin_header(&headers);
     let path = format!("/ws/browser/{session_id}");
     let Some(store) = super::security_store::security_store() else {
         return super::api::public_error_response(
@@ -2034,7 +2036,13 @@ pub async fn browser_ws_handler(
     match gateway().session_for_account(&identity.tenant_id, &session_id) {
         Ok(_) => ws
             .on_upgrade(move |socket| {
-                handle_browser_socket(socket, session_id, identity.tenant_id, identity.device_id)
+                handle_browser_socket(
+                    socket,
+                    session_id,
+                    identity.tenant_id,
+                    identity.device_id,
+                    origin,
+                )
             })
             .into_response(),
         Err(error) => super::api::public_error_response(
@@ -2059,7 +2067,20 @@ async fn handle_browser_socket(
     session_id: String,
     tenant_id: String,
     device_id: String,
+    origin: Option<String>,
 ) {
+    // Subscribe BEFORE checking live origin and entering the viewer pool so an
+    // origin removal during upgrade cannot slip through (B08).
+    let mut closures = super::standing::authority().closures();
+    if !super::web_origin::allows_live_origin(origin.as_deref()) {
+        let _ = socket
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "browser_origin_removed".into(),
+            })))
+            .await;
+        return;
+    }
     let viewer_count = match gateway().enter_viewer(&session_id) {
         Ok(count) => count,
         Err(_) => {
@@ -2112,9 +2133,32 @@ async fn handle_browser_socket(
     // `/ws/terminal` and `/ws/worker` already use.
     let mut authorization = tokio::time::interval(std::time::Duration::from_secs(1));
     authorization.tick().await;
+    let mut closures_open = origin.is_some();
     loop {
         tokio::select! {
+            closure = closures.recv(), if closures_open => {
+                if matches!(closure, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    closures_open = false;
+                } else if super::web_origin::origin_closure_triggered(closure, origin.as_deref()) {
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "browser_origin_removed".into(),
+                        })))
+                        .await;
+                    break;
+                }
+            }
             _ = authorization.tick() => {
+                if !super::web_origin::allows_live_origin(origin.as_deref()) {
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1008,
+                            reason: "browser_origin_removed".into(),
+                        })))
+                        .await;
+                    break;
+                }
                 if !super::device_lifecycle::still_authorized(&tenant_id, &device_id) {
                     let reason = super::device_lifecycle::close_reason(&tenant_id, &device_id);
                     let _ = socket

@@ -731,20 +731,32 @@ async fn handle_inbound(
     let rpc: InboundRpc =
         serde_json::from_value(envelope).map_err(|e| format!("malformed inbound rpc: {e}"))?;
     log::debug!("signaling::dispatch: inbound rpc method={}", rpc.method);
+    // Start WebRTC plane observation right after envelope parse so version/revocation
+    // rejects, security-store unavailability, operation-get, and catalog-get are all observed (F03).
+    let observation = crate::metrics::RpcObservation::start(crate::metrics::RpcPlane::WebRtc);
 
     let request_id = rpc.id.clone();
     if let Some(frame) = protocol_version_reject(rpc.protocol_version, &request_id) {
-        return send_outbound(peer, &frame).await.map_err(|e| e.to_string());
+        let sent = send_outbound(peer, &frame).await.map_err(|e| e.to_string());
+        observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+        return sent;
     }
 
     // Revocation parity with the HTTP path (`middleware.rs` step 4). The
     // DataChannel is bound to authenticated role keys, but unlike the HTTP JWT
     // middleware this path does not otherwise consult the deny list.
     if let Some(frame) = revocation_reject(&state.deny_list, device_id, &request_id) {
-        return send_outbound(peer, &frame).await.map_err(|e| e.to_string());
+        let sent = send_outbound(peer, &frame).await.map_err(|e| e.to_string());
+        observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+        return sent;
     }
 
-    let security = security_store().ok_or_else(|| "security store unavailable".to_string())?;
+    let Some(security) = security_store() else {
+        observation.finish(crate::metrics::RpcOutcome::Error {
+            rejection: Some(crate::metrics::RpcRejection::Unavailable),
+        });
+        return Err("security store unavailable".to_string());
+    };
     let lsp = matches!(rpc.method.as_str(), "lsp_host_ensure" | "lsp_host_request");
     let tenant_id = if lsp || crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant {
         security.unambiguous_device_tenant(device_id)
@@ -768,50 +780,120 @@ async fn handle_inbound(
         } else {
             crate::api::operation_document(&principal, operation_id).await
         };
-        let frame = match result {
-            Ok(value) => ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
-            Err(error) => ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+        let (rpc_outcome, frame) = match result {
+            Ok(value) => (
+                crate::metrics::RpcOutcome::Completed,
+                ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
+            ),
+            Err(error) => {
+                let rejection = crate::metrics::RpcRejection::classify_problem(
+                    error.status_code(),
+                    Some(error.code.as_str()),
+                    &error.detail,
+                );
+                (
+                    crate::metrics::RpcOutcome::Error { rejection },
+                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+                )
+            }
         };
-        return send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
+        let sent = send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
+        if sent.is_ok() {
+            observation.finish(rpc_outcome);
+        } else {
+            observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+        }
+        return sent;
     }
     if catalog_lookup {
-        let frame = match crate::catalog::relay_catalog_page(&principal, &rpc.method, &rpc.params) {
-            Ok(value) => ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
-            Err(error) => ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+        let (rpc_outcome, frame) = match crate::catalog::relay_catalog_page(&principal, &rpc.method, &rpc.params) {
+            Ok(value) => (
+                crate::metrics::RpcOutcome::Completed,
+                ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
+            ),
+            Err(error) => {
+                let rejection = crate::metrics::RpcRejection::classify_problem(
+                    error.status_code(),
+                    Some(error.code.as_str()),
+                    &error.detail,
+                );
+                (
+                    crate::metrics::RpcOutcome::Error { rejection },
+                    ResponseFrame { id: request_id, ok: false, result: None, error: Some(ErrorBody { code: error.code, message: error.detail }) },
+                )
+            }
         };
-        return send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
+        let sent = send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
+        if sent.is_ok() {
+            observation.finish(rpc_outcome);
+        } else {
+            observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+        }
+        return sent;
     }
     let execution_request = rpc_execution_request(rpc, principal);
 
-    let outbound = match remote_execution::execute(state, execution_request).await {
-        Ok(ExecutionOutcome::Completed { result, .. }) => OutboundFrame::Response(ResponseFrame {
-            id: request_id,
-            ok: true,
-            result: Some(result),
-            error: None,
-        }),
-        Ok(ExecutionOutcome::Accepted { operation_id, .. }) => {
+    let (rpc_outcome, outbound) = match remote_execution::execute_observed(state, execution_request).await {
+        Ok(ExecutionOutcome::Completed { result, .. }) => (
+            crate::metrics::RpcOutcome::Completed,
+            OutboundFrame::Response(ResponseFrame {
+                id: request_id,
+                ok: true,
+                result: Some(result),
+                error: None,
+            }),
+        ),
+        Ok(ExecutionOutcome::Accepted { operation_id, .. }) => (
+            crate::metrics::RpcOutcome::Accepted,
             OutboundFrame::Response(ResponseFrame {
                 id: request_id,
                 ok: true,
                 result: Some(json!({ "operationId": operation_id, "status": "running" })),
                 error: None,
-            })
-        }
-        Err(error) => OutboundFrame::Response(ResponseFrame {
-            id: request_id,
-            ok: false,
-            result: None,
-            error: Some(ErrorBody {
-                code: error.code,
-                message: error.detail,
             }),
-        }),
+        ),
+        Err(error) if error.replayed => (
+            crate::metrics::RpcOutcome::ReplayedError,
+            OutboundFrame::Response(ResponseFrame {
+                id: request_id,
+                ok: false,
+                result: None,
+                error: Some(ErrorBody {
+                    code: error.problem.code,
+                    message: error.problem.detail,
+                }),
+            }),
+        ),
+        Err(error) => {
+            let rejection = crate::metrics::RpcRejection::classify_problem(
+                error.problem.status_code(),
+                Some(error.problem.code.as_str()),
+                &error.problem.detail,
+            );
+            (
+                crate::metrics::RpcOutcome::Error { rejection },
+                OutboundFrame::Response(ResponseFrame {
+                    id: request_id,
+                    ok: false,
+                    result: None,
+                    error: Some(ErrorBody {
+                        code: error.problem.code,
+                        message: error.problem.detail,
+                    }),
+                }),
+            )
+        }
     };
 
-    send_outbound(peer, &outbound)
+    let sent = send_outbound(peer, &outbound)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    if sent.is_ok() {
+        observation.finish(rpc_outcome);
+    } else {
+        observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+    }
+    sent
 }
 
 /// The `ExecutionRequest` a DataChannel RPC frame names: the frame's id as the

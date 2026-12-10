@@ -1068,7 +1068,7 @@ fn memory_standing(
     tables: &crate::store::Tables, org_id: &str, workspace_id: &str, user_id: &str,
 ) -> Option<cognia_tenant_auth::membership::EffectiveWorkspaceAccess> {
     let org = tables.org_memberships.get(&(org_id.to_owned(), user_id.to_owned())).copied();
-    let workspace = tables.workspace_memberships.get(&(org_id.to_owned(), workspace_id.to_owned(), user_id.to_owned())).copied();
+    let workspace = tables.active_workspace_role(org_id, workspace_id, user_id, tables.now_ms());
     cognia_tenant_auth::membership::resolve_workspace_access(org, workspace)
 }
 
@@ -1077,7 +1077,8 @@ async fn pg_grant_allowed(
 ) -> Result<bool, StoreError> {
     use cognia_tenant_auth::{OrgRole, WorkspaceRole};
     if guest { return Ok(grant_role_allowed(None, role, true)); }
-    let row = tx.query_opt("SELECT om.role AS org_role, wm.role AS workspace_role FROM chat_sessions s LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=$3 LEFT JOIN workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=$3 WHERE s.org_id=$1 AND s.id=$2", &[&org_id,&session_id,&user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?.ok_or(StoreError::NotFound)?;
+    let now = crate::store::wall_clock_ms();
+    let row = tx.query_opt("SELECT om.role AS org_role, wm.role AS workspace_role FROM chat_sessions s LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=$3 LEFT JOIN workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=$3 AND (wm.expires_at IS NULL OR wm.expires_at > $4) WHERE s.org_id=$1 AND s.id=$2", &[&org_id,&session_id,&user_id,&now]).await.map_err(|e| StoreError::Database(e.to_string()))?.ok_or(StoreError::NotFound)?;
     let org = row.get::<_, Option<String>>("org_role").map(|s| OrgRole::parse(&s).map_err(|e| StoreError::Corrupt(e.to_string()))).transpose()?;
     let workspace = row.get::<_, Option<String>>("workspace_role").map(|s| WorkspaceRole::parse(&s).map_err(|e| StoreError::Corrupt(e.to_string()))).transpose()?;
     Ok(grant_role_allowed(cognia_tenant_auth::membership::resolve_workspace_access(org, workspace), role, false))
@@ -3380,7 +3381,7 @@ fn qualified_session_columns() -> String {
 }
 
 const SESSION_COLUMNS: &str = "id, org_id, workspace_id, title, status, created_by_user_id, created_at, updated_at, revision, policy_revision, contract_version, tool_detail, tool_detail_revision, reply_mode, room_instructions, room_settings_revision";
-pub(crate) const MEMBER_JOINS: &str = "FROM chat_session_memberships m JOIN chat_sessions s ON s.org_id=m.org_id AND s.id=m.session_id LEFT JOIN users u ON u.id=m.user_id LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=m.user_id LEFT JOIN workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=m.user_id";
+pub(crate) const MEMBER_JOINS: &str = "FROM chat_session_memberships m JOIN chat_sessions s ON s.org_id=m.org_id AND s.id=m.session_id LEFT JOIN users u ON u.id=m.user_id LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=m.user_id LEFT JOIN workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=m.user_id AND (wm.expires_at IS NULL OR wm.expires_at > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint)";
 
 pub(crate) fn effective_member_from_row(row: &Row) -> Result<Option<SessionMembership>, StoreError> {
     Ok(crate::chat::cap_session_member(member_from_row(row)?, standing_from_row(row)?))

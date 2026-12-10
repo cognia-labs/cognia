@@ -503,7 +503,11 @@ pub(super) async fn dispatch(
         "write_agent_config" => {
             let agent: String = required(&args, "agent")?;
             let value: Value = required(&args, "value")?;
-            tokio::task::spawn_blocking(move || agent_commands::write_agent_config(agent, value))
+            let expected_raw: Option<String> = optional_aliased(&args, "expected_raw", "expectedRaw")?;
+            let expect_absent: Option<bool> = optional_aliased(&args, "expect_absent", "expectAbsent")?;
+            tokio::task::spawn_blocking(move || {
+                agent_commands::write_agent_config(agent, value, expected_raw, expect_absent)
+            })
                 .await
                 .map_err(|e| RpcError::internal(e.to_string()))?
                 .map_err(RpcError::internal)

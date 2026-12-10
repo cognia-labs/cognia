@@ -160,12 +160,14 @@ fn unix_seconds() -> i64 {
 pub enum OperationOutcome {
     Accepted,
     Completed,
+    Failed,
     Replayed,
     Interrupted,
 }
 
 static OPERATIONS_ACCEPTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static OPERATIONS_COMPLETED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static OPERATIONS_FAILED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static OPERATIONS_REPLAYED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static OPERATIONS_INTERRUPTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
@@ -173,6 +175,7 @@ pub fn record_operation(outcome: OperationOutcome) {
     let counter = match outcome {
         OperationOutcome::Accepted => &OPERATIONS_ACCEPTED_TOTAL,
         OperationOutcome::Completed => &OPERATIONS_COMPLETED_TOTAL,
+        OperationOutcome::Failed => &OPERATIONS_FAILED_TOTAL,
         OperationOutcome::Replayed => &OPERATIONS_REPLAYED_TOTAL,
         OperationOutcome::Interrupted => &OPERATIONS_INTERRUPTED_TOTAL,
     };
@@ -180,7 +183,7 @@ pub fn record_operation(outcome: OperationOutcome) {
 }
 
 /// Every lifecycle counter with its `outcome` label, in exposition order.
-pub fn operation_counts() -> [(&'static str, u64); 4] {
+pub fn operation_counts() -> [(&'static str, u64); 5] {
     [
         (
             "accepted",
@@ -189,6 +192,10 @@ pub fn operation_counts() -> [(&'static str, u64); 4] {
         (
             "completed",
             OPERATIONS_COMPLETED_TOTAL.load(Ordering::Relaxed),
+        ),
+        (
+            "failed",
+            OPERATIONS_FAILED_TOTAL.load(Ordering::Relaxed),
         ),
         (
             "replayed",
@@ -316,12 +323,19 @@ mod tests {
     #[test]
     fn each_outcome_counts_under_its_own_label() {
         let labels: Vec<&str> = operation_counts().iter().map(|(label, _)| *label).collect();
-        assert_eq!(labels, ["accepted", "completed", "replayed", "interrupted"]);
+        assert_eq!(
+            labels,
+            ["accepted", "completed", "failed", "replayed", "interrupted"]
+        );
 
         // Other suites record operations concurrently, so this compares with
         // a floor rather than an exact before/after.
-        let before = operation_counts()[3].1;
+        let before_failed = operation_counts()[2].1;
+        record_operation(OperationOutcome::Failed);
+        assert!(operation_counts()[2].1 > before_failed);
+
+        let before_interrupted = operation_counts()[4].1;
         record_operation(OperationOutcome::Interrupted);
-        assert!(operation_counts()[3].1 > before);
+        assert!(operation_counts()[4].1 > before_interrupted);
     }
 }

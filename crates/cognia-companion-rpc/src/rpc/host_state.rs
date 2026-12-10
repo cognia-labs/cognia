@@ -93,7 +93,7 @@ mod tests {
 
     #[tokio::test]
     async fn p5d_authority_binds_partition_account_and_preserves_legacy_wire() {
-        use cognia_companion::security_store::{SecurityStore, install_security_store, test_guard};
+        use cognia_companion::security_store::{install_security_store, test_guard, SecurityStore};
         let _guard = test_guard();
         install_security_store(Some(SecurityStore::in_memory().unwrap()));
         let binding =
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn tenant_scope_resolves_only_its_bound_local_account() {
-        use cognia_companion::security_store::{SecurityStore, install_security_store, test_guard};
+        use cognia_companion::security_store::{install_security_store, test_guard, SecurityStore};
         let _guard = test_guard();
         struct Cleanup;
         impl Drop for Cleanup {
