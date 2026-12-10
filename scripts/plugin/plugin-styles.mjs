@@ -1,8 +1,9 @@
 /** Compile package-owned utility CSS using an explicit, portable Host style contract. */
-import fs from "node:fs"
-import path from "node:path"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
+import { createPluginStyleContract } from "../build/plugin-style-contract.mjs"
+
+export { createPluginStyleContract }
 
 const require = createRequire(import.meta.url)
 const cssRequire = createRequire(require.resolve("@tailwindcss/postcss"))
@@ -10,24 +11,6 @@ const postcss = cssRequire("postcss")
 const { Scanner } = cssRequire("@tailwindcss/oxide")
 const { compile } = await import(pathToFileURL(cssRequire.resolve("@tailwindcss/node")))
 const { transform } = createRequire(cssRequire.resolve("@tailwindcss/node"))("lightningcss")
-
-export function createPluginStyleContract(root) {
-  const file = path.join(root, "app/globals.css")
-  const sheet = postcss.parse(fs.readFileSync(file, "utf8"))
-  const definitions = sheet.nodes
-    .filter((node) => node.type === "atrule" && ["theme", "custom-variant"].includes(node.name))
-    .map((node) => `${node.toString()}${node.nodes ? "" : ";"}`)
-  const hostVariables = new Set()
-  sheet.walkDecls((declaration) => {
-    if (declaration.prop.startsWith("--")) hostVariables.add(declaration.prop)
-  })
-  return {
-    schema: 1,
-    css: definitions.join("\n"),
-    hostVariables: [...hostVariables].sort(),
-    inputs: [file],
-  }
-}
 
 export async function compilePluginUtilityCss({ root, javascript, contract }) {
   if (

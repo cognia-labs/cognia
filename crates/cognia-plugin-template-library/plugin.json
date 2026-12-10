@@ -1,0 +1,81 @@
+{
+  "id": "cognia-plugin-template-library",
+  "name": "Cognia Plugin Template Library",
+  "version": "1.0.0",
+  "description": "Reusable runtime library plugin template exposing schema-checked RPC methods and a dedicated CJS module factory (ADR-0226).",
+  "type": "frontend",
+  "capabilities": ["library"],
+  "main": "dist/index.js",
+  "author": {
+    "name": "Your Name"
+  },
+  "license": "MIT",
+  "engines": {
+    "cognia": ">=0.2.0"
+  },
+  "permissions": ["ipc:expose"],
+  "permissionJustifications": {
+    "ipc:expose": "Exposes declared library RPC methods to authorized dependent plugins."
+  },
+  "providesServices": {
+    "library.cognia-plugin-template-library": "1.0.0"
+  },
+  "library": {
+    "rpc": {
+      "formatText": {
+        "description": "Trim and optionally uppercase a string value.",
+        "inputSchema": {
+          "type": "array",
+          "items": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "uppercase": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "outputSchema": {
+          "type": "string"
+        },
+        "risk": "read",
+        "requiredPermissions": []
+      }
+    },
+    "modules": {
+      "utils": {
+        "entry": "src/utils.cjs",
+        "description": "Direct JavaScript text helpers instantiated per consumer activation.",
+        "risk": "read",
+        "requiredPermissions": [],
+        "scope": "per-consumer"
+      }
+    }
+  },
+  "runtimeCompatibility": {
+    "browser": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "mobile": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "headless": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    }
+  }
+}

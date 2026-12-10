@@ -27,7 +27,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.characterPacks` | 3 | None | frontend, hybrid | internal |
 | `ctx.chat` | 6 | `session:write`, `extension:ui` | frontend, hybrid, python | internal |
 | `ctx.clipboard` | 7 | `clipboard:write`, `clipboard:read` | frontend, hybrid | sensitive |
-| `ctx.commands` | 7 | `commands:write`, `commands:read` | frontend, hybrid, python | internal |
+| `ctx.commands` | 8 | `commands:write`, `commands:read`, `ipc:call` | frontend, hybrid, python | internal |
 | `ctx.companion` | 10 | `companion:read`, `companion:control` | frontend, hybrid | internal |
 | `ctx.configuration` | 5 | `settings:read`, `settings:write` | frontend, hybrid | internal |
 | `ctx.connectors` | 66 | `connectors:send`, `connectors:manage`, `connectors:read` | frontend, hybrid | sensitive |
@@ -40,9 +40,9 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.dexie` | 2 | None | frontend, hybrid | internal |
 | `ctx.editor` | 9 | `editor:read`, `editor:write` | frontend, hybrid, python | internal |
 | `ctx.eval` | 5 | `tests:run`, `database:read`, `ai:chat`, `database:write` | frontend, hybrid | sensitive |
-| `ctx.events` | 17 | `events:publish`, `events:subscribe`, `ipc:call`, `ipc:expose` | frontend, hybrid, python | internal |
+| `ctx.events` | 19 | `events:publish`, `events:subscribe`, `ipc:call`, `ipc:expose` | frontend, hybrid, python | internal |
 | `ctx.export` | 8 | `export:session`, `export:project` | frontend, hybrid | internal |
-| `ctx.extensions` | 3 | `extension:ui` | frontend, hybrid | internal |
+| `ctx.extensions` | 8 | `extension:ui` | frontend, hybrid | internal |
 | `ctx.externalAgents` | 21 | `agent:external:read`, `agent:external:manage` | frontend, hybrid, python | sensitive |
 | `ctx.fs` | 18 | `filesystem:write`, `filesystem:read` | frontend, hybrid, python | sensitive |
 | `ctx.git` | 33 | `git:read`, `git:write` | frontend, hybrid, python | internal |
@@ -77,7 +77,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.sandbox` | 7 | `session:read`, `native:filesystem`, `native:process`, `native:input` | frontend, hybrid | sensitive |
 | `ctx.scheduler` | 20 | None | frontend, hybrid | internal |
 | `ctx.secrets` | 6 | `secrets:write`, `secrets:read` | frontend, hybrid, python | secret |
-| `ctx.services` | 3 | None | frontend, hybrid | internal |
+| `ctx.services` | 9 | `ipc:call` | frontend, hybrid, python | internal |
 | `ctx.securityScans` | 2 | `terminal:kill`, `database:write` | frontend, hybrid | sensitive |
 | `ctx.session` | 16 | `session:write`, `session:delete`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.settings` | 3 | None | frontend, hybrid | internal |
@@ -93,7 +93,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.theme` | 16 | `theme:write`, `theme:read` | frontend, hybrid | internal |
 | `ctx.toolResult` | 1 | `extension:ui` | frontend, hybrid | internal |
 | `ctx.tray` | 2 | None | frontend, hybrid | internal |
-| `ctx.ui` | 7 | `extension:ui` | frontend, hybrid, python | internal |
+| `ctx.ui` | 8 | `extension:ui` | frontend, hybrid, python | internal |
 | `ctx.userScheduler` | 13 | `agent:control`, `database:write`, `settings:read`, `database:read` | frontend, hybrid, python | sensitive |
 | `ctx.uri` | 1 | None | frontend, hybrid | internal |
 | `ctx.vector` | 13 | `vector:write`, `vector:read` | frontend, hybrid | internal |
@@ -102,7 +102,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.workflow` | 27 | `canvas:write`, `canvas:run`, `workflow:read`, `connectors:send`, `session:read` | frontend, hybrid | internal |
 | `ctx.workspace` | 11 | `filesystem:read`, `network:fetch`, `git:read`, `filesystem:write`, `git:write`, `integrations:execute` | frontend, hybrid, python | internal |
 | `ctx.nodeRuntime` | 5 | `filesystem:read`, `filesystem:write`, `shell:execute`, `network:fetch` | frontend, hybrid, python | internal |
-| `ctx.libraries` | 1 | `ipc:call` | frontend, hybrid | internal |
+| `ctx.libraries` | 6 | `ipc:call` | frontend, hybrid, python | internal |
 | `ctx.files` | 3 | `filesystem:read`, `filesystem:write` | frontend, hybrid | sensitive |
 | `ctx.skills` | 2 | `builtin-skills:invoke` | frontend, hybrid | sensitive |
 | `ctx.plans` | 18 | `plan:read`, `plan:write` | frontend, hybrid | sensitive |
@@ -393,6 +393,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `commands.getCustomCommand` | `commands:read` | low | Yes | frontend, hybrid, python |
 | `commands.saveCustomCommand` | `commands:write` | high | No | frontend, hybrid, python |
 | `commands.deleteCustomCommand` | `commands:write` | high | Yes | frontend, hybrid, python |
+| `commands.executeCommand` | `commands:read`, `ipc:call` | medium | No | frontend, hybrid, python |
 
 ## `ctx.companion`
 
@@ -581,7 +582,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
-| `events.bus.emit` | `events:publish` | low | No | frontend, hybrid |
+| `events.bus.emit` | `events:publish` | low | No | frontend, hybrid, python |
 | `events.bus.getHistory` | `events:subscribe` | low | Yes | frontend, hybrid |
 | `events.bus.off` | None | low | No | frontend, hybrid |
 | `events.bus.offAll` | None | low | No | frontend, hybrid |
@@ -598,6 +599,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `events.off` | None | low | No | frontend, hybrid |
 | `events.on` | None | low | No | frontend, hybrid |
 | `events.once` | None | low | No | frontend, hybrid |
+| `events.ipc.exposeStream` | `ipc:expose` | low | No | frontend, hybrid |
+| `events.ipc.callStream` | `ipc:call` | medium | No | frontend, hybrid |
 
 ## `ctx.export`
 
@@ -619,6 +622,11 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `extensions.getExtensions` | `extension:ui` | medium | Yes | frontend, hybrid |
 | `extensions.hasExtensions` | `extension:ui` | medium | Yes | frontend, hybrid |
 | `extensions.registerExtension` | `extension:ui` | medium | No | frontend, hybrid |
+| `extensions.defineExtensionPoint` | `extension:ui` | low | No | frontend, hybrid |
+| `extensions.contributeToExtensionPoint` | `extension:ui` | low | No | frontend, hybrid |
+| `extensions.getExtensionPointContributions` | `extension:ui` | low | Yes | frontend, hybrid |
+| `extensions.onExtensionPointChange` | `extension:ui` | low | No | frontend, hybrid |
+| `extensions.listExtensionPoints` | `extension:ui` | low | Yes | frontend, hybrid |
 
 ## `ctx.externalAgents`
 
@@ -1171,9 +1179,15 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
-| `services.getProvider` | None | low | Yes | frontend, hybrid |
-| `services.isAvailable` | None | low | Yes | frontend, hybrid |
+| `services.getProvider` | None | low | Yes | frontend, hybrid, python |
+| `services.isAvailable` | None | low | Yes | frontend, hybrid, python |
 | `services.onOptionalServiceChange` | None | low | No | frontend, hybrid |
+| `services.call` | `ipc:call` | medium | No | frontend, hybrid, python |
+| `services.tryCall` | `ipc:call` | medium | No | frontend, hybrid, python |
+| `services.callStream` | `ipc:call` | medium | No | frontend, hybrid |
+| `services.importModule` | `ipc:call` | medium | No | frontend, hybrid |
+| `services.tryImportModule` | `ipc:call` | medium | No | frontend, hybrid |
+| `services.createClient` | `ipc:call` | low | Yes | frontend, hybrid |
 
 ## `ctx.securityScans`
 
@@ -1398,6 +1412,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `ui.showToast` | None | low | Yes | frontend, hybrid, python |
 | `ui.navigate` | None | low | Yes | frontend, hybrid, python |
 | `ui.openViewContainer` | `extension:ui` | medium | Yes | frontend, hybrid, python |
+| `ui.openExternalUrl` | None | medium | No | frontend, hybrid |
 
 ## `ctx.userScheduler`
 
@@ -1519,6 +1534,11 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
 | `libraries.importModule` | `ipc:call` | medium | No | frontend, hybrid |
+| `libraries.tryImportModule` | `ipc:call` | medium | No | frontend, hybrid |
+| `libraries.call` | `ipc:call` | medium | No | frontend, hybrid, python |
+| `libraries.tryCall` | `ipc:call` | medium | No | frontend, hybrid, python |
+| `libraries.callStream` | `ipc:call` | medium | No | frontend, hybrid |
+| `libraries.createClient` | `ipc:call` | low | Yes | frontend, hybrid |
 
 ## `ctx.files`
 

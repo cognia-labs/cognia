@@ -392,10 +392,10 @@ test("refuses self-consistent incompatible metadata and contradictory catalogs b
   }
 })
 
-test("an authoring mismatch names the dependency versions that differ, and malformed dependencies are refused", async (t) => {
+test("an authoring ABI mismatch refuses incompatible react major.minor and malformed dependencies, while allowing compatible patch drift", async (t) => {
   for (const [dependencies, expected] of [
-    [{ react: "19.3.0", zod: "4.6.7" }, /authoring identity mismatch \(react 19\.3\.0 → 19\.3\.1\)/],
-    [{ react: "19.3.1" }, /authoring identity mismatch \(zod \(none\) → 4\.6\.7\)/],
+    [{ react: "19.2.0", zod: "4.6.7" }, /authoring ABI mismatch \(react 19\.2\.0 → 19\.3\.1\)/],
+    [{ zod: "4.6.7" }, /authoring ABI mismatch \(react \(none\) → 19\.3\.1\)/],
     ["react@19.3.1", /invalid authoring dependencies/],
     [{ react: "" }, /invalid authoring dependencies/],
   ]) {
@@ -407,6 +407,116 @@ test("an authoring mismatch names the dependency versions that differ, and malfo
     fs.writeFileSync(manifestPath, JSON.stringify(manifest))
     await assert.rejects(stagePluginArtifacts({ root, from: set, env: {} }), expected)
     assert.deepEqual(fs.readdirSync(root), [])
+  }
+  // Compatible React patch version and additive Host SDK changes pass mechanical verification.
+  const okRoot = tempDir(t, "compat-host-")
+  const okSet = writeSet(tempDir(t, "compat-set-"))
+  const manifestPath = path.join(okSet, PLUGIN_ARTIFACT_MANIFEST)
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+  manifest.authoring = {
+    ...manifest.authoring,
+    contractVersion: "1.1.0",
+    sdkSourceSha256: "e".repeat(64),
+    catalogSha256: "d".repeat(64),
+    dependencies: { react: "19.3.0" },
+  }
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest))
+  const staged = await stagePluginArtifacts({ root: okRoot, from: okSet, env: {} })
+  assert.ok(staged.changed.includes("builtinChunks"))
+  const receipt = JSON.parse(fs.readFileSync(path.join(okRoot, ".cache/plugin-artifact-access/receipt.json"), "utf8"))
+  assert.equal(receipt.mobile, false)
+})
+
+test("rejects host-private imports, undeclared requires, @cognia/plugin-sdk/testing, missing host exports, and unsupported capabilities/permissions", async (t) => {
+  const cases = [
+    [
+      "host-private require",
+      'const x = require("@/lib/secret"); module.exports = x;',
+      [],
+      undefined,
+      {},
+      /host-private import alpha\/@\/lib\/secret/,
+    ],
+    [
+      "undeclared external require",
+      'const R = require("react"); module.exports = R.useState;',
+      [],
+      undefined,
+      {},
+      /undeclared shared module alpha\/react/,
+    ],
+    [
+      "testing subpath banned",
+      'const T = require("@cognia/plugin-sdk/testing"); module.exports = T;',
+      ["@cognia/plugin-sdk/testing"],
+      undefined,
+      {},
+      /shared modules alpha/,
+    ],
+    [
+      "missing host export",
+      'const L = require("lucide-react"); module.exports = L.DeletedIcon;',
+      ["lucide-react"],
+      new Map([["lucide-react", new Set(["AlertCircle"])]]),
+      {},
+      /missing host export alpha\/lucide-react#DeletedIcon/,
+    ],
+    [
+      "unsupported capability",
+      CHUNK,
+      [],
+      undefined,
+      { capabilities: ["compaction-strategy"] },
+      /unsupported capability alpha\/compaction-strategy/,
+    ],
+    [
+      "unsupported permission",
+      CHUNK,
+      [],
+      undefined,
+      { permissions: ["removed:perm"] },
+      /unsupported permission alpha\/removed:perm/,
+    ],
+  ]
+  for (const [label, chunkCode, sharedModules, hostExports, manifestExtra, expected] of cases) {
+    const root = tempDir(t, "mech-host-")
+    const digest = createHash("sha256").update(chunkCode).digest("hex")
+    const chunkPath = `builtin-plugins/alpha/${digest}.cjs`
+    const plugin = { ...ALPHA, ...manifestExtra }
+    const index = JSON.parse(SET_FILES["browser-builtin-assets.json"])
+    index.entries.alpha.manifest = plugin
+    index.entries.alpha.asset = {
+      url: `/_cognia/builtin-plugins/alpha/${digest}.cjs`,
+      sha256: digest,
+      resourcesUrl: "/_cognia/builtin-plugins/alpha/resources/",
+      sharedModules,
+    }
+    const set = writeSet(tempDir(t, "mech-set-"), {
+      [CHUNK_PATH]: null,
+      [chunkPath]: chunkCode,
+      "builtin-plugins/alpha/resources/dist/index.js": chunkCode,
+      "builtin-plugins/alpha/resources/plugin.json": JSON.stringify(plugin),
+      "browser-builtin-assets.json": JSON.stringify(index),
+    })
+    await assert.rejects(
+      stage({
+        root,
+        from: set,
+        env: {},
+        log: () => {},
+        profile: PROFILE,
+        authoring: AUTHORING,
+        hostExports,
+        contractCatalog: {
+          capabilities: [{ id: "tools" }],
+          permissions: ["session:read"],
+          pathFields: [],
+        },
+      }),
+      expected,
+      label
+    )
+    assert.deepEqual(fs.readdirSync(root), [], label)
   }
 })
 
@@ -769,7 +879,7 @@ test("an artifact lease protects compilation and final copying from a second val
   )
 })
 
-test("staging deduplicates byte-identical main resource copies and mobile prunes blocked built-ins", async (t) => {
+test("staging deduplicates byte-identical main resource copies and mobile prunes blocked built-ins", async () => {
   const { filterHostBuiltinChunks } = await import("./stage-plugin-artifacts.mjs")
   const chunks = new Map([
     [`alpha/${CHUNK_DIGEST}.cjs`, Buffer.from(CHUNK)],

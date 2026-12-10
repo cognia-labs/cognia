@@ -282,3 +282,65 @@ describe("createCircuitBreaker — snapshot()", () => {
     expect(cb.state()).toBe("open")
   })
 })
+
+describe("createCircuitBreaker — boundary transitions", () => {
+  it("never trips a closed breaker to open on recordSuccess()", () => {
+    const t = 0
+    const cb = createCircuitBreaker({
+      minEvents: 3,
+      failureThresholdPct: 50,
+      now: () => t,
+    })
+    cb.recordFailure()
+    cb.recordFailure()
+    expect(cb.state()).toBe("closed")
+    // A successful request bringing eventCount to minEvents must not open the breaker.
+    cb.recordSuccess()
+    expect(cb.state()).toBe("closed")
+    expect(cb.canPass()).toBe(true)
+  })
+
+  it("re-opens with a fresh cooldown when recordFailure() arrives after cooldown without prior state() poll", () => {
+    let t = 0
+    const cb = createCircuitBreaker({
+      minEvents: 2,
+      failureThresholdPct: 50,
+      cooldownMs: 1_000,
+      now: () => t,
+    })
+    cb.recordFailure()
+    cb.recordFailure()
+    expect(cb.state()).toBe("open")
+
+    t = 1_500 // cooldown elapsed; do NOT call state() or canPass() first
+    cb.recordFailure()
+
+    expect(cb.state()).toBe("open")
+    expect(cb.canPass()).toBe(false)
+    expect(cb.snapshot().openedAt).toBe(1_500)
+    t = 2_499
+    expect(cb.canPass()).toBe(false)
+    t = 2_500
+    expect(cb.canPass()).toBe(true)
+  })
+
+  it("counts recordSuccess() after cooldown elapsed even without a prior state() poll", () => {
+    let t = 0
+    const cb = createCircuitBreaker({
+      minEvents: 2,
+      failureThresholdPct: 50,
+      cooldownMs: 1_000,
+      closeOnSuccessCount: 1,
+      now: () => t,
+    })
+    cb.recordFailure()
+    cb.recordFailure()
+    expect(cb.state()).toBe("open")
+
+    t = 1_500 // cooldown elapsed; recordSuccess directly without polling state()
+    cb.recordSuccess()
+
+    expect(cb.state()).toBe("closed")
+    expect(cb.canPass()).toBe(true)
+  })
+})

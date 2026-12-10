@@ -145,4 +145,50 @@ describe("evaluatePluginCompatibility", () => {
       ])
     )
   })
+
+  it("supports compound semver ranges, wildcards, and OR ranges consistently with node-semver", () => {
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: ">=0.2.0 <1.0.0" } }), {
+        ...runtime,
+        cogniaVersion: "0.2.0",
+      }).compatible
+    ).toBe(true)
+
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: ">=0.2.0 <1.0.0" } }), {
+        ...runtime,
+        cogniaVersion: "1.0.0",
+      }).compatible
+    ).toBe(false)
+
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: "*" } }), {
+        ...runtime,
+        cogniaVersion: "0.1.0",
+      }).compatible
+    ).toBe(true)
+
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: "^0.1.0 || ^0.2.0" } }), {
+        ...runtime,
+        cogniaVersion: "0.2.3",
+      }).compatible
+    ).toBe(true)
+  })
+
+  it("enforces npm semver 0.x caret semantics instead of matching any minor under major 0", () => {
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: "^0.2.0" } }), {
+        ...runtime,
+        cogniaVersion: "0.2.5",
+      }).compatible
+    ).toBe(true)
+
+    expect(
+      evaluatePluginCompatibility(createManifest({ engines: { cognia: "^0.2.0" } }), {
+        ...runtime,
+        cogniaVersion: "0.9.0",
+      }).compatible
+    ).toBe(false)
+  })
 })

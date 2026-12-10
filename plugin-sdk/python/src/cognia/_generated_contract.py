@@ -7079,6 +7079,21 @@ API_NAMESPACE_CONTRACTS = [
                     "kind": "none",
                 },
             },
+            {
+                "id": "commands.executeCommand",
+                "name": "executeCommand",
+                "requiredPermissions": [
+                    "commands:read",
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
         ],
     },
     {
@@ -9123,6 +9138,7 @@ API_NAMESPACE_CONTRACTS = [
                 "runtimes": [
                     "frontend",
                     "hybrid",
+                    "python",
                 ],
             },
             {
@@ -9387,6 +9403,42 @@ API_NAMESPACE_CONTRACTS = [
                     "hybrid",
                 ],
             },
+            {
+                "id": "events.ipc.exposeStream",
+                "name": "ipc.exposeStream",
+                "requiredPermissions": [
+                    "ipc:expose",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "events.ipc.callStream",
+                "name": "ipc.callStream",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
         ],
     },
     {
@@ -9591,6 +9643,77 @@ API_NAMESPACE_CONTRACTS = [
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "returned-disposer",
+                },
+            },
+            {
+                "id": "extensions.defineExtensionPoint",
+                "name": "defineExtensionPoint",
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "returned-handle",
+                    "disposeMethod": "dispose",
+                },
+            },
+            {
+                "id": "extensions.contributeToExtensionPoint",
+                "name": "contributeToExtensionPoint",
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+            },
+            {
+                "id": "extensions.getExtensionPointContributions",
+                "name": "getExtensionPointContributions",
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "extensions.onExtensionPointChange",
+                "name": "onExtensionPointChange",
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+            },
+            {
+                "id": "extensions.listExtensionPoints",
+                "name": "listExtensionPoints",
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
                 },
             },
         ],
@@ -15590,6 +15713,7 @@ API_NAMESPACE_CONTRACTS = [
         "runtimes": [
             "frontend",
             "hybrid",
+            "python",
         ],
         "platforms": [
             "desktop",
@@ -15641,6 +15765,120 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "services.call",
+                "name": "call",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                    "python",
+                ],
+            },
+            {
+                "id": "services.tryCall",
+                "name": "tryCall",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                    "python",
+                ],
+            },
+            {
+                "id": "services.callStream",
+                "name": "callStream",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "services.importModule",
+                "name": "importModule",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "services.tryImportModule",
+                "name": "tryImportModule",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "services.createClient",
+                "name": "createClient",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
             },
         ],
     },
@@ -18027,6 +18265,22 @@ API_NAMESPACE_CONTRACTS = [
                     "kind": "none",
                 },
             },
+            {
+                "id": "ui.openExternalUrl",
+                "name": "openExternalUrl",
+                "requiredPermissions": [],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
         ],
     },
     {
@@ -19292,6 +19546,7 @@ API_NAMESPACE_CONTRACTS = [
         "runtimes": [
             "frontend",
             "hybrid",
+            "python",
         ],
         "platforms": [
             "desktop",
@@ -19321,6 +19576,102 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "host-owned",
                 },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "libraries.tryImportModule",
+                "name": "tryImportModule",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "libraries.call",
+                "name": "call",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                    "python",
+                ],
+            },
+            {
+                "id": "libraries.tryCall",
+                "name": "tryCall",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                    "python",
+                ],
+            },
+            {
+                "id": "libraries.callStream",
+                "name": "callStream",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+            },
+            {
+                "id": "libraries.createClient",
+                "name": "createClient",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
             },
         ],
     },

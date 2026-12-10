@@ -28,7 +28,7 @@ import { stageBundledPlugins } from "./desktop-plugins.mjs"
 import { execFileSync } from "node:child_process"
 import {
   createProductProfile,
-  readHostAuthoringIdentity,
+  resolveHostAuthoringIdentity,
   valueSha256,
   sha256,
 } from "../../build/plugin-artifact-contract.mjs"
@@ -121,7 +121,7 @@ export async function producePluginArtifacts({
   if (kit) verifyInstalledAuthoringPackages(root, kit.manifest)
   fs.mkdirSync(outDir, { recursive: true })
   profile ??= kit?.profile ?? createProductProfile({ root, pluginsRoot })
-  authoring ??= kit?.authoring ?? readHostAuthoringIdentity(root)
+  authoring ??= kit?.authoring ?? resolveHostAuthoringIdentity(root)
   const manifestPath = path.join(outDir, PLUGIN_ARTIFACT_MANIFEST)
   // A set being rebuilt is not a valid set until its new manifest lands.
   fs.rmSync(manifestPath, { force: true })

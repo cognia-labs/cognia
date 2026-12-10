@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Keep generated plugin inputs leased for a compiler or development watcher. */
+import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
@@ -19,12 +20,34 @@ export async function runWithPluginArtifacts({
     throw new Error(
       "Plugin compilation requires a Node entry so its process family can acquire a lease before imports"
     )
-  const lease = await prepare({
-    root,
-    env,
-    hold: true,
-    ...(env.NEXT_PUBLIC_PLATFORM === "mobile" ? MOBILE_STAGING : {}),
-  })
+  const isMobile = env.NEXT_PUBLIC_PLATFORM === "mobile"
+  const resolvedRoot = path.resolve(root)
+  let inheritedLease = null
+  if (prepare === stagePluginArtifacts && env.COGNIA_PLUGIN_ACTIVE_LEASE) {
+    try {
+      const parsed = JSON.parse(env.COGNIA_PLUGIN_ACTIVE_LEASE)
+      const receiptPath = path.join(resolvedRoot, ".cache/plugin-artifact-access/receipt.json")
+      if (
+        parsed?.root === resolvedRoot &&
+        Boolean(parsed.mobile) === isMobile &&
+        typeof parsed.artifactSha256 === "string" &&
+        fs.existsSync(receiptPath)
+      ) {
+        const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
+        if (receipt.artifactSha256 === parsed.artifactSha256 && Boolean(receipt.mobile) === isMobile) {
+          inheritedLease = { artifactSha256: parsed.artifactSha256, release() {} }
+        }
+      }
+    } catch {}
+  }
+  const lease =
+    inheritedLease ??
+    (await prepare({
+      root,
+      env,
+      hold: true,
+      ...(isMobile ? MOBILE_STAGING : {}),
+    }))
   const signals = new Map()
   try {
     const command = args[0] === "next" || args[0] === "node" ? process.execPath : args[0]
@@ -39,11 +62,19 @@ export async function runWithPluginArtifacts({
       const childEnv = lease.artifactSha256
         ? {
             ...env,
-            NODE_OPTIONS:
-              `${env.NODE_OPTIONS ?? ""} --import=${new URL("./plugin-artifact-child-lease.mjs", import.meta.url).href}`.trim(),
+            NODE_OPTIONS: (() => {
+              const preload = `--import=${new URL("./plugin-artifact-child-lease.mjs", import.meta.url).href}`
+              const current = env.NODE_OPTIONS ?? ""
+              return current.includes(preload) ? current : `${current} ${preload}`.trim()
+            })(),
             COGNIA_PLUGIN_COMPILATION_LEASE: JSON.stringify({
-              root,
+              root: resolvedRoot,
               artifactSha256: lease.artifactSha256,
+            }),
+            COGNIA_PLUGIN_ACTIVE_LEASE: JSON.stringify({
+              root: resolvedRoot,
+              artifactSha256: lease.artifactSha256,
+              mobile: isMobile,
             }),
           }
         : env

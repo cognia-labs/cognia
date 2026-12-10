@@ -47,6 +47,15 @@ export interface AnthropicSubscriptionSettings {
    * account the user is billed on is never something to start doing silently.
    */
   autoFailoverEnabled?: boolean
+  /**
+   * Soft-brake official subscription requests before the 5h or 7d window runs
+   * out so the account does not drop into reserve/throttled mode. Opt-in.
+   */
+  quotaProtectionEnabled?: boolean
+  /** 5-hour utilization percent threshold at which official requests pause (default 95). */
+  quotaProtection5hPct?: number
+  /** 7-day utilization percent threshold at which official requests pause (default 98). */
+  quotaProtection7dPct?: number
 }
 
 export const DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS: AnthropicSubscriptionSettings = {
@@ -55,6 +64,9 @@ export const DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS: AnthropicSubscriptionSetti
   idleIntervalMs: 30 * 60 * 1000,
   warnThresholdPct: 90,
   autoFailoverEnabled: false,
+  quotaProtectionEnabled: false,
+  quotaProtection5hPct: 95,
+  quotaProtection7dPct: 98,
 }
 
 /**
@@ -84,6 +96,15 @@ export interface CodexSubscriptionSettings {
    * read as off. See `AnthropicSubscriptionSettings.autoFailoverEnabled`.
    */
   autoFailoverEnabled?: boolean
+  /**
+   * Soft-brake official ChatGPT/Codex subscription requests before the 5h or
+   * 7d window runs out so Codex does not drop into Reserve mode. Opt-in.
+   */
+  quotaProtectionEnabled?: boolean
+  /** 5-hour utilization percent threshold at which official requests pause (default 95). */
+  quotaProtection5hPct?: number
+  /** 7-day utilization percent threshold at which official requests pause (default 98). */
+  quotaProtection7dPct?: number
 }
 
 export const DEFAULT_CODEX_SUBSCRIPTION_SETTINGS: CodexSubscriptionSettings = {
@@ -93,6 +114,9 @@ export const DEFAULT_CODEX_SUBSCRIPTION_SETTINGS: CodexSubscriptionSettings = {
   idleIntervalMs: 30 * 60 * 1000,
   warnThresholdPct: 90,
   autoFailoverEnabled: false,
+  quotaProtectionEnabled: false,
+  quotaProtection5hPct: 95,
+  quotaProtection7dPct: 98,
 }
 
 // ---------------------------------------------------------------------------

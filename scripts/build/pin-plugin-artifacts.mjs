@@ -27,8 +27,12 @@ import { gunzipSync } from "node:zlib"
 import { PLUGIN_ARTIFACT_SECTIONS } from "./plugin-artifact-format.mjs"
 import {
   AUTHORING_KIT_PIN,
+  readHostAuthoringAbi,
+  readHostRuntimeExports,
   readProductProfile,
   valueSha256,
+  verifyAuthoringCompatibility,
+  verifyPluginArtifactContract,
 } from "./plugin-artifact-contract.mjs"
 import {
   PLUGIN_RELEASE_CACHE,
@@ -110,12 +114,16 @@ export async function pinPluginRelease({
   )
     throw new Error(`${RELEASE_MANIFEST} of ${tag} does not describe the archive the release carries`)
 
-  const kit = JSON.parse(fs.readFileSync(path.join(root, AUTHORING_KIT_PIN), "utf8")).sha256
-  if (release.authoring?.kitSha256 !== kit)
-    throw new Error(
-      `${tag} was built against authoring kit ${String(release.authoring?.kitSha256).slice(0, 12)}, but this checkout pins ${kit.slice(0, 12)}`
-    )
-  const profile = valueSha256(readProductProfile(root))
+  const hostAuthoring = fs.existsSync(path.join(root, "packages/plugin-sdk/package.json"))
+    ? readHostAuthoringAbi(root)
+    : JSON.parse(fs.readFileSync(path.join(root, AUTHORING_KIT_PIN), "utf8")).authoring
+  if (!/^[a-f0-9]{64}$/.test(release.authoring?.kitSha256 ?? ""))
+    throw new Error(`${tag} has no valid authoring kitSha256`)
+  if (hostAuthoring && Object.keys(hostAuthoring).length > 0 && release.authoring?.witSha256) {
+    verifyAuthoringCompatibility({ manifestAuthoring: release.authoring, hostAuthoring })
+  }
+  const productProfile = readProductProfile(root)
+  const profile = valueSha256(productProfile)
   if (release.profile?.sha256 !== profile)
     throw new Error(
       `${tag} was produced for product profile ${String(release.profile?.sha256).slice(0, 12)}, but this checkout ships ${profile.slice(0, 12)}`
@@ -136,17 +144,41 @@ export async function pinPluginRelease({
       files: 200_000,
     },
     set: { manifestSha256: release.set?.manifestSha256 },
-    authoring: { kitSha256: kit },
+    authoring: { kitSha256: release.authoring.kitSha256 },
     profile: { sha256: profile },
   }
   validatePluginReleasePin(pin)
   const { dir } = await fetchPluginArtifacts({ root, pin, env, fetchImpl, verifySet, log })
-  const archive = fs.readFileSync(path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "archive.tar.gz"))
+  const archivePath = path.join(root, PLUGIN_RELEASE_CACHE, pin.archive.sha256, "archive.tar.gz")
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, "plugin-artifacts.json"), "utf8"))
-  pin.archive.unpackedBytes = gunzipSync(archive).length
+  if (fs.existsSync(archivePath)) {
+    pin.archive.unpackedBytes = gunzipSync(fs.readFileSync(archivePath)).length
+  } else {
+    let tarBytes = 1024
+    for (const relative of [...Object.keys(manifest.files), "plugin-artifacts.json"]) {
+      const size = fs.statSync(path.join(dir, ...relative.split("/"))).size
+      tarBytes += 512 + Math.ceil(size / 512) * 512
+    }
+    pin.archive.unpackedBytes = tarBytes
+  }
   // The set's files and its manifest.
   pin.archive.files = Object.keys(manifest.files).length + 1
   validatePluginReleasePin(pin)
+  if (!verifySet && fs.existsSync(path.join(root, "packages/plugin-sdk/package.json"))) {
+    const { readPluginArtifactSet } = await import("./stage-plugin-artifacts.mjs")
+    const sections = readPluginArtifactSet(dir)
+    const contractCatalog = JSON.parse(
+      fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8")
+    )
+    verifyPluginArtifactContract({
+      manifest: sections.manifest,
+      sections,
+      profile: productProfile,
+      authoring: hostAuthoring,
+      contractCatalog,
+      hostExports: readHostRuntimeExports(root),
+    })
+  }
   fs.mkdirSync(path.join(root, path.dirname(PLUGIN_RELEASE_PIN)), { recursive: true })
   fs.writeFileSync(path.join(root, PLUGIN_RELEASE_PIN), `${JSON.stringify(pin, null, 2)}\n`)
   stage ??= (await import("./stage-plugin-artifacts.mjs")).stagePluginArtifacts

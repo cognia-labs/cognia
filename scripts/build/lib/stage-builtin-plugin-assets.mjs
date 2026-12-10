@@ -51,6 +51,10 @@ export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, artifactSh
     throw new Error(`stageBuiltinPluginAssets: no staging receipt at ${RECEIPT_RELATIVE}; prepare the set with prepareBuiltinPluginAssets first`)
   const receipt = JSON.parse(fsImpl.readFileSync(receiptPath, "utf8"))
   if (receipt.artifactSha256 !== artifactSha256) throw new Error("Plugin artifact receipt changed between compilation and resource copy")
+  if (receipt.mobile === true)
+    throw new Error(
+      "stageBuiltinPluginAssets: the staged set was prepared for mobile and omits desktop/CLI built-ins; run `pnpm plugin:builtin:build`"
+    )
   const sourceDir = path.join(root, "public", BUILTIN_PLUGIN_ASSET_DIR)
   if (!receipt.sections?.includes("builtinChunks") || !fsImpl.existsSync(sourceDir)) {
     throw new Error(

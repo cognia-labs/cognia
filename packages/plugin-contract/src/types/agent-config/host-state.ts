@@ -259,7 +259,7 @@ export type AllowedHostStateIntent =
    * org member's partition the Host's org policy still decides at every turn.
    * Each value is bounded like a session seed pick.
    */
-  | { kind: "session.model"; provider: string; model: string }
+  | { kind: "session.model"; provider: string | null; model: string | null }
   /**
    * The engine, the mode composition and the engine mode the conversation's
    * NEXT turn runs under (ADR-0268 §2, §9), written to the Host's `sessions`
@@ -2215,16 +2215,23 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
       // Required: a conversation always belongs to a workspace once moved, and
       // detaching it from every workspace is not something a move does.
       return hasOnlyKeys(value, ["kind", "projectId"]) && nonEmptyString(value.projectId)
-    case "session.model":
-      // Both required: a provider without a model (or the reverse) is half a
-      // pick the next turn cannot run on.
+    case "session.model": {
+      if (!hasOnlyKeys(value, ["kind", "provider", "model"])) return false
+      // Reset to inherited defaults: both fields explicitly null.
+      if (value.provider === null && value.model === null) return true
+      // Auto routing: provider must be null and model strictly "auto".
+      if (value.provider === null && value.model === "auto") return true
+      // Concrete provider + model pick: both required, non-empty, not external-agent marker, not "auto".
       return (
-        hasOnlyKeys(value, ["kind", "provider", "model"]) &&
-        value.provider !== undefined &&
-        value.model !== undefined &&
+        typeof value.provider === "string" &&
+        typeof value.model === "string" &&
         isSeedValue(value.provider) &&
-        isSeedValue(value.model)
+        isSeedValue(value.model) &&
+        value.model !== "auto" &&
+        value.provider !== "cognia:external-agent" &&
+        !value.provider.startsWith("cognia:external-agent:")
       )
+    }
     case "session.runtime":
       // One or more; an engine is a builtin one, a composition a valid one,
       // an engine mode one of the two.

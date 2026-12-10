@@ -72,3 +72,28 @@ it("reports a root that ended instead of asking", async () => {
   host.roots.get(delivery.rootId)!.status = "cancelled"
   expect(await awaitDecision(env, delivery, "plan", () => ask)).toEqual({ status: "root-ended" })
 })
+
+it("marks a revision-bound answer superseded when the subject revision moves during waitForEvent", async () => {
+  const { host, env, delivery } = await setup()
+  let revision = "head-1"
+  ;(env.run.step.waitForEvent as jest.Mock).mockImplementationOnce(async () => {
+    host.answer(`${delivery.id}:acceptance:1`, "approve")
+    revision = "head-2"
+    return { eventId: "answer" }
+  })
+  const result = await awaitDecision(
+    env,
+    delivery,
+    "acceptance",
+    () => ({
+      subject: { kind: "changeset", id: "cs-1" },
+      subjectRevision: revision,
+      title: "Accept head",
+    }),
+    { revisionBound: true }
+  )
+  expect(result).toMatchObject({
+    status: "answered",
+    answer: { outcome: "superseded" },
+  })
+})

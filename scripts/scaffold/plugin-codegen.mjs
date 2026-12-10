@@ -13,6 +13,7 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { generateConfigArtifacts } from "./config-codegen.mjs"
+import { generateLibraryArtifacts } from "./library-codegen.mjs"
 
 /**
  * Read a plugin's manifest, generate its config artifacts, and write them back
@@ -26,7 +27,10 @@ export function runCodegen({ pluginDir, readFile, writeFile, log = () => {} }) {
   } catch (error) {
     throw new Error(`failed to read plugin manifest at ${manifestPath}: ${error.message}`)
   }
-  const artifacts = generateConfigArtifacts(manifest)
+  const artifacts = {
+    ...generateConfigArtifacts(manifest),
+    ...generateLibraryArtifacts(manifest),
+  }
   const written = []
   for (const [rel, content] of Object.entries(artifacts)) {
     const dest = join(pluginDir, rel)

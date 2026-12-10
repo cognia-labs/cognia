@@ -357,8 +357,6 @@ export type WorkflowNodeKind =
   | "ai.extract"
   | "ai.embed"
   | "ai.browserModel"
-  | "ai.council"
-  | "ai.ensemble"
   // Flow control
   | "flow.branch"
   | "flow.switch"
@@ -634,8 +632,6 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "ai.extract",
   "ai.embed",
   "ai.browserModel",
-  "ai.council",
-  "ai.ensemble",
   "flow.branch",
   "flow.switch",
   "flow.split",

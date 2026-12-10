@@ -36,6 +36,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[0],
       definition: {
         name: OFFICE_TOOL_NAMES[0],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Create a native XLSX-ready workbook artifact from deterministic workbook operations. " +
           "Formulas are evaluated on commit (see recalculation). Returns a summary (sheets, used " +
@@ -73,6 +74,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[1],
       definition: {
         name: OFFICE_TOOL_NAMES[1],
+        requiredPermissions: ["artifact:write", "filesystem:read"],
         description:
           "Import an XLSX attachment handle, or open the user file picker when no handle is " +
           "supplied. Returns a summary; read cell contents with office_read_range.",
@@ -98,6 +100,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[2],
       definition: {
         name: OFFICE_TOOL_NAMES[2],
+        requiredPermissions: ["artifact:read"],
         description:
           "Inspect workbook version, sheets (used range, cell/formula/merge counts, filter, " +
           "freeze), and compatibility warnings. Use office_read_range for cell contents.",
@@ -109,6 +112,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[3],
       definition: {
         name: OFFICE_TOOL_NAMES[3],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Atomically apply deterministic workbook operations with optimistic version checking. " +
           "Structural edits (insert/delete rows or columns, rename/delete sheets) rewrite formula " +
@@ -144,6 +148,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[4],
       definition: {
         name: OFFICE_TOOL_NAMES[4],
+        requiredPermissions: ["artifact:read"],
         description:
           "Validate a workbook before export and return actionable error/warning findings.",
         parametersSchema: artifactOnlySchema,
@@ -154,6 +159,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[5],
       definition: {
         name: OFFICE_TOOL_NAMES[5],
+        requiredPermissions: ["artifact:read"],
         description:
           "Open the workbook preview for the user, who can also edit cells there (a human edit " +
           "is a new version: pass the current version as expectedVersion). To see the rendered " +
@@ -171,6 +177,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[6],
       definition: {
         name: OFFICE_TOOL_NAMES[6],
+        requiredPermissions: ["artifact:read", "filesystem:write"],
         description:
           "Validate and save a native XLSX workbook. Desktop shows a save dialog, mobile saves " +
           "to Documents/cognia/exports, web downloads it; relay the returned message to the user.",
@@ -212,6 +219,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[7],
       definition: {
         name: OFFICE_TOOL_NAMES[7],
+        requiredPermissions: ["artifact:read", "builtin-skills:invoke"],
         description:
           "Create a Lark Sheets workbook through the audited built-in Lark skill bridge.",
         parametersSchema: {
@@ -247,6 +255,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[8],
       definition: {
         name: OFFICE_TOOL_NAMES[8],
+        requiredPermissions: ["artifact:read"],
         description:
           "Read workbook cell values under a cell budget. Omit sheet to read every sheet's used " +
           'range; pass sheet (and optionally range) to read one block. format "grid" returns ' +
@@ -293,6 +302,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[9],
       definition: {
         name: OFFICE_TOOL_NAMES[9],
+        requiredPermissions: ["artifact:read"],
         description: "List the saved version history of a workbook artifact.",
         parametersSchema: artifactOnlySchema,
       },
@@ -302,6 +312,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       name: OFFICE_TOOL_NAMES[10],
       definition: {
         name: OFFICE_TOOL_NAMES[10],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Restore a workbook artifact to a saved version (from office_list_versions). The " +
           "restore is itself a new version, so it can be undone the same way.",

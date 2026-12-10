@@ -73,6 +73,15 @@ export interface PluginCommandsAPI {
   unregisterSlashCommand(id: string): boolean
   /** Every command in the unified registry, built-in and plugin alike. */
   listSlashCommands(): PluginSlashCommandSummary[]
+  /**
+   * Execute a registered slash command (builtin or contributed by another plugin)
+   * through the unified registry. Supports lazy `onCommand:<id>` activation.
+   */
+  executeCommand(
+    commandId: string,
+    args?: string,
+    context?: SlashCommandContext
+  ): Promise<SlashCommandResult | null>
   /** The user's markdown command files. */
   listCustomCommands(options?: { cwd?: string }): Promise<PluginCustomCommand[]>
   getCustomCommand(

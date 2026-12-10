@@ -44,7 +44,7 @@ import {
   assertSetRelativePath,
 } from "./plugin-artifact-format.mjs"
 import { writeIfChanged } from "./esbuild-input-cache.mjs"
-import { assertArtifactIdentity, readProductProfile, readHostAuthoringIdentity, verifyPluginArtifactContract } from "./plugin-artifact-contract.mjs"
+import { assertArtifactIdentity, readProductProfile, readHostAuthoringAbi, readHostRuntimeExports, verifyPluginArtifactContract } from "./plugin-artifact-contract.mjs"
 import { activePluginArtifactLeases, createPluginArtifactLease, withPluginArtifactLock } from "./plugin-artifact-lease.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -557,17 +557,48 @@ export async function stagePluginArtifacts({
   profile,
   authoring,
   contractCatalog,
+  hostExports,
   hold = false,
   beforeWrite,
 } = {}) {
   root = path.resolve(root)
+  const activeEnv = env ?? process.env
+  if (!from && !source && !hold && !beforeWrite && activeEnv.COGNIA_PLUGIN_ACTIVE_LEASE) {
+    try {
+      const inherited = JSON.parse(activeEnv.COGNIA_PLUGIN_ACTIVE_LEASE)
+      const receiptPath = path.join(root, ".cache/plugin-artifact-access", RECEIPT)
+      if (
+        inherited?.root === root &&
+        Boolean(inherited.mobile) === Boolean(mobile) &&
+        typeof inherited.artifactSha256 === "string" &&
+        fs.existsSync(receiptPath)
+      ) {
+        const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
+        if (
+          receipt.artifactSha256 === inherited.artifactSha256 &&
+          Boolean(receipt.mobile) === Boolean(mobile) &&
+          only.every((section) => receipt.sections?.includes(section))
+        ) {
+          return {
+            dir: path.join(root, receipt.immutableDir),
+            immutableDir: path.join(root, receipt.immutableDir),
+            source: "inherited",
+            releaseTag: receipt.release ?? null,
+            changed: [],
+            artifactSha256: receipt.artifactSha256,
+          }
+        }
+      }
+    } catch {}
+  }
   const resolved = await resolvePluginArtifactSet({ root, from, env, source, cachedOnly, produce, fetchRelease, log })
   const { dir, sections, pin } = resolved
   const manifest = sections.manifest
   profile ??= readProductProfile(root)
-  authoring ??= readHostAuthoringIdentity(root)
+  authoring ??= readHostAuthoringAbi(root)
   contractCatalog ??= JSON.parse(fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8"))
-  verifyPluginArtifactContract({ manifest, sections, profile, authoring, contractCatalog })
+  if (hostExports === undefined) hostExports = readHostRuntimeExports(root)
+  verifyPluginArtifactContract({ manifest, sections, profile, authoring, contractCatalog, hostExports })
   const artifactSha256 = sha256(sections.manifestBytes)
   const hostFilesBySection = Object.fromEntries(
     Object.keys(PLUGIN_ARTIFACT_SECTIONS).map((name) => [
@@ -632,10 +663,11 @@ export async function stagePluginArtifacts({
     }
     const receiptPath = path.join(accessDirectory, RECEIPT)
     const previous = fs.existsSync(receiptPath) ? JSON.parse(fs.readFileSync(receiptPath, "utf8")) : undefined
-    const stagedSections = [...new Set([...(previous?.artifactSha256 === artifactSha256 ? previous.sections : []), ...only])].sort()
+    const sameReceiptVariant = previous?.artifactSha256 === artifactSha256 && Boolean(previous?.mobile) === Boolean(mobile)
+    const stagedSections = [...new Set([...(sameReceiptVariant ? previous.sections : []), ...only])].sort()
     // Which release this is, or (`release: null`) the sources an unreleased set was built from.
     const { repository, revision, sourceTreeSha256 } = manifest.source ?? {}
-    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/"), release: resolved.release ?? null, source: { repository, revision, sourceTreeSha256 } }) + "\n")
+    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, mobile: Boolean(mobile), sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/"), release: resolved.release ?? null, source: { repository, revision, sourceTreeSha256 } }) + "\n")
     if (!fs.existsSync(receiptPath) || !fs.readFileSync(receiptPath).equals(receipt)) {
       // The receipt lands last, so it never names copies that are not in place.
       prepared.push({ target: receiptPath, staging: `${receiptPath}${STAGING_SUFFIX}` })

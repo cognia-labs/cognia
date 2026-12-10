@@ -82,12 +82,16 @@ test("an edit to plugins/ is refused: plugin changes land in the plugins reposit
   assert.equal(pluginPinProblems(root).length, 1, "an added plugin file changes the tree too")
 })
 
-test("a release for another kit or profile, or a malformed pin, is reported", (t) => {
+test("an invalid authoring kit pin, wrong profile, or malformed release pin is reported, while compatible multi-version kit pins pass", (t) => {
   const { root, write, pin } = checkout(t)
+  // A newer authoring-kit pin does not falsely break a compatible pinned release.
   write(AUTHORING_KIT_PIN, { schema: 1, sha256: "c".repeat(64), authoring: {} })
+  assert.deepEqual(pluginPinProblems(root), [])
+  // A malformed authoring-kit pin IS reported.
+  write(AUTHORING_KIT_PIN, { schema: 1, sha256: "not-a-sha", authoring: {} })
   assert.match(
     pluginPinProblems(root).join("\n"),
-    /was built against authoring kit bbbbbbbbbbbb, but lib\/plugin\/distribution\/authoring-kit\.json pins cccccccccccc/
+    /Invalid lib\/plugin\/distribution\/authoring-kit\.json: sha256/
   )
   write(AUTHORING_KIT_PIN, { schema: 1, sha256: KIT, authoring: {} })
   write(PRODUCT_PROFILE_FILE, { ...PROFILE, name: "other" })

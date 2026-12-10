@@ -4,10 +4,13 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import {
+  analyzePluginChunk,
   createProductProfile,
   readHostAuthoringAbi,
   readHostAuthoringIdentity,
   readProductProfile,
+  resolveHostAuthoringIdentity,
+  verifyAuthoringCompatibility,
   AUTHORING_KIT_PIN,
   PRODUCT_PROFILE_FILE,
   valueSha256,
@@ -68,7 +71,7 @@ function hostLock(edit = (lock) => lock) {
       },
       "packages/plugin-contract": { dependencies: { zustand: entry("5.1.0(react@19.3.1)") } },
       "packages/plugin-ui": { dependencies: { clsx: entry("2.1.1") } },
-      "packages/github-bot-kit": {},
+      "packages/github-bot-kit": { devDependencies: { tsup: entry("8.5.1") } },
       sidecar: { dependencies: { express: entry("5.2.1") } },
     },
   })
@@ -83,8 +86,9 @@ function authoringHost(t) {
     fs.writeFileSync(file, value)
   }
   for (const [file, content] of Object.entries({
-    "packages/plugin-sdk/package.json": '{"version":"0.3.0","exports":{".":"./dist/index.js"}}',
-    "packages/plugin-sdk/src/index.ts": 'export type { Context } from "@cognia/plugin-contract"',
+    "packages/plugin-sdk/package.json": '{"version":"0.3.0","exports":{".":"./dist/index.js","./testing":"./dist/testing.js"}}',
+    "packages/plugin-sdk/src/index.ts": 'export type { Context } from "@cognia/plugin-contract"\nexport { valid } from "semver"',
+    "packages/plugin-sdk/src/testing/index.ts": 'export const fake = true',
     "packages/plugin-ui/package.json": '{"version":"0.1.0"}',
     "packages/plugin-ui/src/index.ts": "export {}",
     "packages/plugin-contract/package.json":
@@ -98,13 +102,13 @@ function authoringHost(t) {
     "plugin-sdk/python/src/cognia/__init__.py": "def tool(fn):\n    return fn\n",
     "lib/plugin/core/shared-modules.ts": "export {}",
     "lib/plugin/core/sdk-subpath-loaders.ts": "export {}",
-    "app/globals.css": "",
+    "app/globals.css": "@theme inline { --color-accent: var(--accent); }\n:root { --accent: #111; }\n.unrelated-app-rule { color: red; }\n",
     "lib/plugin/styles/plugin-stylesheet.ts": "export {}",
     "src-tauri/wit/cognia-plugin.wit": "package cognia:plugin;",
     "packages/github-bot-kit/package.json": '{"version":"0.0.0"}',
     "packages/github-bot-kit/src/index.ts": "export {}",
-    "packages/github-bot-kit/tsup.config.ts": "export default {}",
-    "packages/plugin-contract/src/version.ts": 'export type { SemVer } from "semver"',
+    "packages/github-bot-kit/src/testing.ts": "export const harness = true",
+    "packages/github-bot-kit/tsup.config.ts": 'import { defineConfig } from "tsup"\nexport default defineConfig({})',
     "pnpm-lock.yaml": JSON.stringify(hostLock()),
     "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true}}',
   })) write(file, content)
@@ -175,7 +179,7 @@ test("contract source symlinks cannot bypass authoring identity checks", (t) => 
   assert.throws(() => readHostAuthoringIdentity(root), /symlink in authoring source/)
 })
 
-test("the authoring dependencies are the kit closure, the imported packages, the toolchain and the shared modules", (t) => {
+test("the authoring dependencies include only direct kit runtime deps, imported runtime packages, toolchain and shared modules", (t) => {
   const { initial } = authoringHost(t)
   assert.deepEqual(initial.dependencies, {
     "@tailwindcss/postcss": "4.3.5",
@@ -186,9 +190,11 @@ test("the authoring dependencies are the kit closure, the imported packages, the
     semver: "7.8.6",
     tailwindcss: "4.3.5",
     zod: "4.6.7",
-    zustand: "5.1.0",
   })
   assert.equal("lockfileSha256" in initial, false)
+  assert.equal("zustand" in initial.dependencies, false, "unrelated workspace link deps stay out")
+  assert.equal("tsup" in initial.dependencies, false, "devDependencies stay out")
+  assert.equal(initial.sharedModules.includes("@cognia/plugin-sdk/testing"), false)
 })
 
 test("a lock change outside the kit's dependencies keeps the pin; one inside rejects it and names the package", (t) => {
@@ -210,9 +216,8 @@ test("a lock change outside the kit's dependencies keeps the pin; one inside rej
   assert.equal(readHostAuthoringIdentity(root).kitSha256, "1".repeat(64))
 
   for (const [label, edit, expected] of [
-    ["kit closure", (lock) => void (lock.importers["packages/plugin-sdk"].dependencies.zod = entry("4.6.8")), "zod 4.6.7 → 4.6.8"],
-    ["linked workspace package", (lock) => void (lock.importers["packages/plugin-contract"].dependencies.zustand = entry("5.2.0")), "zustand 5.1.0 → 5.2.0"],
-    ["imported by a contract source", (lock) => void (lock.importers["."].dependencies.semver = entry("7.8.7")), "semver 7.8.6 → 7.8.7"],
+    ["kit direct dependency", (lock) => void (lock.importers["packages/plugin-sdk"].dependencies.zod = entry("4.6.8")), "zod 4.6.7 → 4.6.8"],
+    ["imported by sdk source", (lock) => void (lock.importers["."].dependencies.semver = entry("7.8.7")), "semver 7.8.6 → 7.8.7"],
     ["toolchain", (lock) => void (lock.importers["."].devDependencies.tailwindcss = entry("4.3.6")), "tailwindcss 4.3.5 → 4.3.6"],
     ["shared module", (lock) => void (lock.importers["."].dependencies["lucide-react"] = entry("1.71.0")), "lucide-react 1.70.0 → 1.71.0"],
   ]) {
@@ -227,11 +232,81 @@ test("a lock change outside the kit's dependencies keeps the pin; one inside rej
 
 test("an authoring source that imports a package the Host lock does not resolve is refused", (t) => {
   const { root, write } = authoringHost(t)
-  write("packages/plugin-contract/src/extra.ts", 'export type { Thing } from "not-installed"')
+  write("packages/plugin-sdk/src/extra.ts", 'export type { Thing } from "not-installed"')
   assert.throws(
     () => readHostAuthoringAbi(root),
-    /authoring source packages\/plugin-contract\/src\/extra\.ts imports not-installed, which the Host lock does not resolve/
+    /authoring source packages\/plugin-sdk\/src\/extra\.ts imports not-installed, which the Host lock does not resolve/
   )
-  write("packages/plugin-contract/src/extra.ts", 'import fs from "node:fs"\nexport const read = fs.readFileSync')
+  write("packages/plugin-sdk/src/extra.ts", 'import fs from "node:fs"\nexport const read = fs.readFileSync')
   assert.ok(readHostAuthoringAbi(root).dependencies)
+})
+
+test("unrelated app/globals.css selectors, testing subpaths, and tsup config do not churn ABI", (t) => {
+  const { root, write, initial } = authoringHost(t)
+  write(
+    "app/globals.css",
+    "@theme inline { --color-accent: var(--accent); }\n:root { --accent: #111; }\n.unrelated-app-rule { padding: 24px; }\n"
+  )
+  write("packages/plugin-sdk/src/testing/index.ts", "export const fake = false")
+  write("packages/github-bot-kit/src/testing.ts", "export const harness = false")
+  write("packages/github-bot-kit/tsup.config.ts", "export default { minify: true }")
+  assert.deepEqual(readHostAuthoringAbi(root), initial)
+  assert.equal(resolveHostAuthoringIdentity(root).kitSha256, "1".repeat(64))
+
+  // Changing a real CSS token DOES update styleContractSha256, and resolveHostAuthoringIdentity never forges the old pin.
+  write(
+    "app/globals.css",
+    "@theme inline { --color-accent: var(--accent); }\n:root { --accent: #111; --new-token: 1px; }\n"
+  )
+  const next = readHostAuthoringAbi(root)
+  assert.notEqual(next.styleContractSha256, initial.styleContractSha256)
+  assert.equal(resolveHostAuthoringIdentity(root).kitSha256, valueSha256(next))
+})
+
+test("analyzePluginChunk handles shadowed local vars and extracts real external requires + consumed symbols", () => {
+  const code = `
+    var P = __toESM(require("lucide-react"));
+    const { Button, Badge: B } = require("@cognia/plugin-ui");
+    function render(items) {
+      return items.map((P) => P.map((x) => x));
+    }
+    module.exports = [P.AlertCircle, Button, B, require("@cognia/plugin-sdk").definePlugin];
+  `
+  const { requires, consumed } = analyzePluginChunk(code)
+  assert.deepEqual(requires, ["@cognia/plugin-sdk", "@cognia/plugin-ui", "lucide-react"])
+  assert.deepEqual([...consumed.get("lucide-react")], ["AlertCircle"])
+  assert.deepEqual([...consumed.get("@cognia/plugin-ui")].sort(), ["Badge", "Button"])
+  assert.deepEqual([...consumed.get("@cognia/plugin-sdk")], ["definePlugin"])
+})
+
+test("verifyAuthoringCompatibility enforces hard ABI invariants while allowing additive minor/patch evolution", () => {
+  const base = {
+    witSha256: "a".repeat(64),
+    compilerContractSha256: "b".repeat(64),
+    contractVersion: "1.7.0",
+    dependencies: { react: "19.3.0" },
+  }
+  const host = {
+    witSha256: "a".repeat(64),
+    compilerContractSha256: "b".repeat(64),
+    contractVersion: "1.8.0",
+    dependencies: { react: "19.3.1" },
+  }
+  verifyAuthoringCompatibility({ manifestAuthoring: base, hostAuthoring: host })
+  assert.throws(
+    () => verifyAuthoringCompatibility({ manifestAuthoring: { ...base, witSha256: "c".repeat(64) }, hostAuthoring: host }),
+    /witSha256/
+  )
+  assert.throws(
+    () => verifyAuthoringCompatibility({ manifestAuthoring: { ...base, compilerContractSha256: "c".repeat(64) }, hostAuthoring: host }),
+    /compilerContractSha256/
+  )
+  assert.throws(
+    () => verifyAuthoringCompatibility({ manifestAuthoring: { ...base, contractVersion: "2.0.0" }, hostAuthoring: host }),
+    /contractVersion 2.0.0 → 1.8.0/
+  )
+  assert.throws(
+    () => verifyAuthoringCompatibility({ manifestAuthoring: { ...base, dependencies: { react: "19.2.0" } }, hostAuthoring: host }),
+    /react 19.2.0 → 19.3.1/
+  )
 })

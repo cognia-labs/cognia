@@ -37,4 +37,9 @@ export interface RetrievalTombstoneRow {
   acknowledgedDeviceIds: string[]
   pendingDeviceIds: string[]
   eligiblePurgeAt?: number
+  /**
+   * Epoch ms when historical reply `SourcesPart` excerpts referencing this
+   * deleted memory were verified scrubbed (`N4` crash-recovery watermark).
+   */
+  sourcesScrubbedAt?: number
 }

@@ -133,3 +133,14 @@ test("requires both a root and an out directory", () => {
   assert.throws(() => stageBuiltinPluginAssets({ outDir: "/tmp/x" }), /`root` is required/)
   assert.throws(() => stageBuiltinPluginAssets({ root: "/tmp/x" }), /`outDir` is required/)
 })
+
+test("refuses a mobile-staged receipt when assembling a desktop/CLI host", () => {
+  const root = makeRoot({
+    receipt: { schema: 1, artifactSha256: ARTIFACT, mobile: true, sections: ["builtinChunks", "builtinIndex"] },
+  })
+  const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
+  assert.throws(
+    () => stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }),
+    /prepared for mobile/
+  )
+})

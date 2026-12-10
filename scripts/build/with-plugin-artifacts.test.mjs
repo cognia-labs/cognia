@@ -318,3 +318,32 @@ test("a mobile compiler re-stages exactly what mobile preparation staged", async
   assert.equal(seen[1].mobile, undefined)
   assert.equal(seen[1].sections, undefined)
 })
+
+test("nested wrappers and predev reuse an inherited active lease without re-staging", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "inherited-lease-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const artifactSha256 = "d".repeat(64)
+  const access = path.join(root, ".cache/plugin-artifact-access")
+  fs.mkdirSync(access, { recursive: true })
+  fs.writeFileSync(
+    path.join(access, "receipt.json"),
+    JSON.stringify({
+      schema: 1,
+      artifactSha256,
+      mobile: false,
+      sections: ["builtinChunks", "pluginIcons", "desktopPlugins", "builtinIndex", "prebootManifests", "desktopCatalog"],
+      immutableDir: `.cache/plugin-artifact-sets/${artifactSha256}`,
+      release: null,
+    })
+  )
+  const inheritedEnv = {
+    ...process.env,
+    COGNIA_PLUGIN_ACTIVE_LEASE: JSON.stringify({ root: path.resolve(root), artifactSha256, mobile: false }),
+  }
+  const result = await runWithPluginArtifacts({
+    root,
+    env: inheritedEnv,
+    args: [process.execPath, "-e", "process.exit(0)"],
+  })
+  assert.equal(result.code, 0)
+})

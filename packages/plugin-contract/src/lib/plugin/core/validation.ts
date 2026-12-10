@@ -1665,7 +1665,7 @@ function validateLibraryContract(
       const allowedFields =
         group === "rpc"
           ? ["description", "risk", "requiredPermissions", "inputSchema", "outputSchema", "handler"]
-          : ["description", "risk", "requiredPermissions", "entry"]
+          : ["description", "risk", "requiredPermissions", "entry", "scope"]
       if (Object.keys(entry).some((key) => !allowedFields.includes(key)))
         fail(field, "Unknown library contract field")
       if (typeof entry.description !== "string" || !entry.description.trim())
@@ -1710,11 +1710,84 @@ function validateLibraryContract(
           `${field}.entry`,
           "Library modules require a confined, dedicated bundled .cjs entry distinct from main"
         )
+      } else if (
+        entry.scope !== undefined &&
+        entry.scope !== "per-consumer" &&
+        entry.scope !== "shared"
+      ) {
+        fail(`${field}.scope`, "Library module scope must be per-consumer or shared")
       }
     }
   }
   if (!count) fail("library", "Library must provide at least one method or module")
 }
+
+export const EXTERNAL_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,31}$/
+
+/** Schemes that plugins may never open via `ctx.ui.openExternalUrl` or declare in `manifest.allowedExternalSchemes`. */
+export const FORBIDDEN_EXTERNAL_URL_SCHEMES: ReadonlySet<string> = new Set([
+  "http",
+  "file",
+  "filesystem",
+  "javascript",
+  "jscript",
+  "livescript",
+  "ecmascript",
+  "data",
+  "blob",
+  "vbscript",
+  "about",
+  "view-source",
+  "chrome",
+  "chrome-extension",
+  "moz-extension",
+  "edge",
+  "devtools",
+  "tauri",
+  "ipc",
+  "asset",
+  "cognia",
+  "shell",
+  "cmd",
+  "applescript",
+  "ms-msdt",
+  "ms-appinstaller",
+  "ms-officecmd",
+  "ms-word",
+  "ms-excel",
+  "ms-powerpoint",
+  "ms-visio",
+  "ms-access",
+  "ms-project",
+  "ms-publisher",
+  "ms-settings",
+  "ms-windows-store",
+  "ms-cxh",
+  "search-ms",
+  "mhtml",
+  "its",
+  "mk",
+  "res",
+  "hcp",
+  "smb",
+  "ssh",
+  "telnet",
+  "ftp",
+  "sftp",
+  "ldap",
+  "ldaps",
+  "afp",
+  "nfs",
+  "dav",
+  "davs",
+  "webdav",
+  "rdp",
+  "vnc",
+  "jnlp",
+  "jar",
+  "ws",
+  "wss",
+])
 
 export function validatePluginManifest(
   manifest: unknown,
@@ -2555,6 +2628,31 @@ export function validatePluginManifest(
         "manifest.minAppVersion.invalid",
         'Invalid "minAppVersion" field. Must be semver format (e.g., 0.1.0)'
       )
+    }
+  }
+
+  if (m.allowedExternalSchemes !== undefined) {
+    if (!Array.isArray(m.allowedExternalSchemes)) {
+      pushError(
+        "allowedExternalSchemes",
+        "manifest.allowedExternalSchemes.invalid",
+        '"allowedExternalSchemes" must be an array of scheme strings'
+      )
+    } else {
+      m.allowedExternalSchemes.forEach((raw, idx) => {
+        const scheme = typeof raw === "string" ? raw.trim().replace(/:$/, "").toLowerCase() : ""
+        if (
+          !scheme ||
+          !EXTERNAL_URL_SCHEME_RE.test(scheme) ||
+          FORBIDDEN_EXTERNAL_URL_SCHEMES.has(scheme)
+        ) {
+          pushError(
+            `allowedExternalSchemes[${idx}]`,
+            "manifest.allowedExternalSchemes.invalid",
+            `Disallowed or invalid external URL scheme "${String(raw)}"`
+          )
+        }
+      })
     }
   }
 

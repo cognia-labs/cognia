@@ -9,6 +9,7 @@
  * in the host and is only referenced here by id.
  */
 import type { PluginDexieAPI, PluginDeliveryDecision } from "@cognia/plugin-sdk"
+import type { IssueStatus } from "@cognia/plugin-sdk/api/issues"
 
 import type { DeliveryProfile } from "./config"
 import type { DecisionKind, DeliveryStage } from "./template"
@@ -118,6 +119,12 @@ export interface Delivery {
   pullRequest?: { url: string; number: number; headSha: string; repository: string }
   acceptance?: { decisionId: string; headSha: string; at: number }
   receipt?: { kind: string; ref: string }
+  /**
+   * Issue status immediately before `complete` moved it to `done`, kept until
+   * the obligation closes so a Stop or rival close before settlement can
+   * restore the issue instead of leaving it Done under a stopped delivery.
+   */
+  statusBeforeDone?: IssueStatus
   /** The run advancing it now; a second run leaves it alone while this one lives. */
   lease?: { runId: string; at: number }
   outcome?: { kind: DeliveryOutcomeKind; reason: string; at: number }

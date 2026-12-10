@@ -58,13 +58,66 @@ export function validateApiSurfaceCompatibility(catalog, baseline) {
     for (const method of expected.methods) {
       if (!methods.has(method)) errors.push(`removed method ${method}`)
       else {
-        const effectiveRuntimes = methods.get(method).runtimes ?? current.runtimes
+        const currentMethod = methods.get(method)
+        const effectiveRuntimes = currentMethod.runtimes ?? current.runtimes
         for (const runtime of expected.methodRuntimes?.[method] ?? expected.runtimes) {
           if (!effectiveRuntimes.includes(runtime)) {
             errors.push(`removed runtime ${runtime} from method ${method}`)
           }
         }
+        const baselineEnforcement = expected.methodEnforcement?.[method]
+        if (baselineEnforcement === "shadow" && currentMethod.enforcement === "active") {
+          errors.push(`tightened enforcement on method ${method} from shadow to active`)
+        }
+        const baselinePerms = expected.methodPermissions?.[method]
+        if (Array.isArray(baselinePerms)) {
+          const currentPerms = currentMethod.requiredPermissions ?? []
+          for (const perm of currentPerms) {
+            if (!baselinePerms.includes(perm)) {
+              errors.push(`added required permission ${perm} to method ${method}`)
+            }
+          }
+        }
       }
+    }
+  }
+  if (Array.isArray(baseline.capabilities)) {
+    const currentCaps = new Set(
+      (catalog.capabilities ?? []).map((cap) => (typeof cap === "string" ? cap : cap.id))
+    )
+    for (const cap of baseline.capabilities) {
+      if (!currentCaps.has(cap)) errors.push(`removed capability ${cap}`)
+    }
+  }
+  if (Array.isArray(baseline.permissions)) {
+    const currentPerms = new Set(catalog.permissions ?? [])
+    for (const perm of baseline.permissions) {
+      if (!currentPerms.has(perm)) errors.push(`removed permission ${perm}`)
+    }
+  }
+  if (Array.isArray(baseline.pluginPoints)) {
+    const currentPoints = new Set((catalog.pluginPoints ?? []).map((point) => point.id))
+    for (const point of baseline.pluginPoints) {
+      if (!currentPoints.has(point)) errors.push(`removed plugin point ${point}`)
+    }
+  }
+  if (Array.isArray(baseline.manifestContributions)) {
+    const currentContributions = new Set(
+      (catalog.manifestContributions ?? []).map((entry) =>
+        typeof entry === "string" ? entry : (entry.field ?? entry.id)
+      )
+    )
+    for (const field of baseline.manifestContributions) {
+      if (!currentContributions.has(field)) errors.push(`removed manifest contribution ${field}`)
+    }
+  }
+  if (Array.isArray(baseline.pathFields)) {
+    const currentPathFields = new Map(
+      (catalog.pathFields ?? []).map((field) => [field.path, field])
+    )
+    for (const expectedPath of baseline.pathFields) {
+      const pathKey = typeof expectedPath === "string" ? expectedPath : expectedPath.path
+      if (!currentPathFields.has(pathKey)) errors.push(`removed pathField ${pathKey}`)
     }
   }
   if (errors.length > 0) {

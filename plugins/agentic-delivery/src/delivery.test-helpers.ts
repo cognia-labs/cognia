@@ -183,9 +183,32 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       return true
     },
     acceptCompletion: async (ref: string, input: { rootId: string; decisionId: string }) => {
-      const decision = [...decisions.values()].find((entry) => entry.id === input.decisionId)
+      const root = roots.get(input.rootId)
+      if (
+        !root ||
+        root.status === "completed" ||
+        root.status === "failed" ||
+        root.status === "cancelled" ||
+        root.completionObligation?.closed
+      ) {
+        return { outcome: "refused" as const, reason: "not_accepted" as const }
+      }
+      const decision = [...decisions.values()].find(
+        (entry) => entry.id === input.decisionId && entry.rootId === input.rootId
+      )
       if (!decision || decision.status !== "approved" || decision.kind !== "acceptance") {
         return { outcome: "refused" as const, reason: "not_accepted" as const }
+      }
+      if (decision.subject.kind === "changeset") {
+        const cs = changesets.get(decision.subject.id)
+        if (
+          !cs ||
+          cs.rootId !== input.rootId ||
+          cs.headSha !== decision.subjectRevision ||
+          (cs.pullRequest && cs.pullRequest.headSha !== decision.subjectRevision)
+        ) {
+          return { outcome: "refused" as const, reason: "not_accepted" as const }
+        }
       }
       const hold = holds.get(ref)
       if (!hold || hold.rootId !== input.rootId) {
@@ -201,10 +224,17 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       if (patch.status === "done" && hold && !hold.accepted) {
         return { applied: 0, skipped: 0, failed: 1 }
       }
-      issue.status = patch.status as IssueWire["status"]
-      if (patch.status === "done") {
+      const nextStatus = patch.status as IssueWire["status"]
+      issue.status = nextStatus
+      if (nextStatus === "done") {
         issue.statusCategory = "completed"
         holds.delete(ref)
+      } else if (nextStatus === "canceled") {
+        issue.statusCategory = "canceled"
+      } else if (nextStatus === "in_progress" || nextStatus === "in_review") {
+        issue.statusCategory = "started"
+      } else {
+        issue.statusCategory = "unstarted"
       }
       return { applied: 1, skipped: 0, failed: 0 }
     },

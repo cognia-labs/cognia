@@ -148,6 +148,15 @@ export async function endDelivery(
         }
       })
     }
+    if (delivery.statusBeforeDone) {
+      const restore = delivery.statusBeforeDone
+      await attempt("restore-issue-status", async () => {
+        const live = await ctx.issues.get(delivery.issueId)
+        if (live && live.status === "done") {
+          await ctx.issues.update(delivery.issueId, { status: restore })
+        }
+      })
+    }
     await attempt("release-hold", () =>
       ctx.issues.releaseCompletion(delivery.issueId, delivery.rootId)
     )
@@ -173,6 +182,7 @@ export async function endDelivery(
     status: kind,
     wait: undefined,
     lease: undefined,
+    statusBeforeDone: undefined,
     outcome: { kind, reason, at: now },
     endedAt: now,
   })

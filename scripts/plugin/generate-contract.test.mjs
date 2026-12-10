@@ -313,4 +313,57 @@ describe("plugin contract generator", () => {
       /unknown permission/
     )
   })
+  test("detects removed capabilities, permissions, pluginPoints, pathFields, and enforcement tightening", () => {
+    const baseline = {
+      namespaces: [
+        {
+          id: "team",
+          authorPath: "ctx.team",
+          runtimes: ["frontend"],
+          platforms: ["desktop"],
+          methods: ["team.start"],
+          methodEnforcement: { "team.start": "shadow" },
+          methodPermissions: { "team.start": ["session:read"] },
+        },
+      ],
+      capabilities: ["tools", "compaction-strategy"],
+      permissions: ["session:read", "removed:perm"],
+      pluginPoints: ["chat.input.actions", "chat.compaction-strategy"],
+      manifestContributions: ["commands", "compactionStrategies"],
+      pathFields: ["extensions[].entry", "removedField"],
+    }
+    const mutated = {
+      apiNamespaces: [
+        {
+          id: "team",
+          authorPath: "ctx.team",
+          runtimes: ["frontend"],
+          platforms: ["desktop"],
+          methods: [
+            {
+              id: "team.start",
+              enforcement: "active",
+              requiredPermissions: ["session:read", "session:write"],
+            },
+          ],
+        },
+      ],
+      capabilities: [{ id: "tools" }],
+      permissions: ["session:read"],
+      pluginPoints: [{ id: "chat.input.actions" }],
+      manifestContributions: [{ field: "commands" }],
+      pathFields: [{ path: "extensions[].entry" }],
+    }
+    assert.throws(
+      () => validateApiSurfaceCompatibility(mutated, baseline),
+      (err) =>
+        /tightened enforcement on method team\.start/.test(err.message) &&
+        /added required permission session:write/.test(err.message) &&
+        /removed capability compaction-strategy/.test(err.message) &&
+        /removed permission removed:perm/.test(err.message) &&
+        /removed plugin point chat\.compaction-strategy/.test(err.message) &&
+        /removed manifest contribution compactionStrategies/.test(err.message) &&
+        /removed pathField removedField/.test(err.message)
+    )
+  })
 })

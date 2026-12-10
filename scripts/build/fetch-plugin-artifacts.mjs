@@ -117,7 +117,7 @@ export function releaseAssetUrl({ repository, tag }, name, env = process.env) {
  * Download `url` into `file` (appending to what an earlier attempt left),
  * until it holds exactly `bytes` bytes.
  */
-export async function downloadReleaseArchive({ url, file, bytes, fetchImpl = fetch, timeouts = DOWNLOAD_TIMEOUTS, log = () => {} }) {
+export async function downloadReleaseArchive({ url, file, bytes, env = process.env, fetchImpl = fetch, timeouts = DOWNLOAD_TIMEOUTS, log = () => {} }) {
   const { idleMs, attemptMs, attempts } = { ...DOWNLOAD_TIMEOUTS, ...timeouts }
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -137,10 +137,16 @@ export async function downloadReleaseArchive({ url, file, bytes, fetchImpl = fet
     resetIdle()
     let descriptor
     try {
+      const token = env?.GITHUB_TOKEN || env?.GH_TOKEN
+      const isGitHubHost = /^(?:api\.)?github\.com$/i.test(new URL(url).hostname)
+      const headers = {
+        ...(have > 0 ? { range: `bytes=${have}-` } : {}),
+        ...(token && isGitHubHost ? { authorization: `Bearer ${token}` } : {}),
+      }
       const response = await fetchImpl(url, {
         signal: controller.signal,
         redirect: "follow",
-        headers: have > 0 ? { range: `bytes=${have}-` } : {},
+        headers,
       })
       if (response.status === 206 && have > 0) {
         const start = /^bytes (\d+)-/.exec(response.headers.get("content-range") ?? "")?.[1]
@@ -346,7 +352,7 @@ export async function fetchPluginArtifacts({
         const url = releaseArchiveUrl(pin, env)
         const partial = `${archiveFile}.part`
         log(`downloading ${label} (${(pin.archive.bytes / 1024 / 1024).toFixed(1)} MB) from ${url.origin}`)
-        await downloadReleaseArchive({ url, file: partial, bytes: pin.archive.bytes, fetchImpl, timeouts, log })
+        await downloadReleaseArchive({ url, file: partial, bytes: pin.archive.bytes, env, fetchImpl, timeouts, log })
         const bytes = fs.readFileSync(partial)
         if (sha256(bytes) !== pin.archive.sha256) {
           fs.rmSync(partial, { force: true })
@@ -380,7 +386,11 @@ export async function fetchPluginArtifacts({
       busyError: () => new Error(`Another process has been fetching ${label} for ${FETCH_WAIT_MS / 60_000} minutes`),
     }
   )
-  pointCurrentAt(root, pin.archive.sha256)
+  await withSqliteMutex(
+    path.join(root, ".cache", "plugin-artifact-releases-current.sqlite"),
+    () => pointCurrentAt(root, pin.archive.sha256),
+    { timeoutMs: 30_000 }
+  )
   return fetched
 }
 

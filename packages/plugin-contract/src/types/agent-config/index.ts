@@ -1829,6 +1829,7 @@ export type FeatureCallOperation =
   | "mcp-discover"
   | "mcp-read-resource"
   | "mcp-get-prompt"
+  | "mcp-call-tool"
   | "tool-host-start"
   | "tool-host-stop"
   | "tool-host-reply"
@@ -1927,6 +1928,9 @@ export interface FeatureCallRequest {
   /** `mcp-get-prompt`: prompt name and string arguments for `mcpServer`. */
   mcpPromptName?: string
   mcpPromptArgs?: Record<string, string>
+  /** `mcp-call-tool`: tool name and arguments for `mcpServer` (desktop WebView stdio bridge, A3). */
+  mcpToolName?: string
+  mcpToolArgs?: Record<string, unknown>
   toolHost?: ToolHostControl
   /** Same protocol-adapter descriptor used by ordinary provider execution. */
   protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
@@ -6557,6 +6561,12 @@ export interface BackupAutoSchedule {
   dirPath?: string
   /** Keep this many newest auto-backup files; older ones are deleted. */
   retainCount: number
+  /**
+   * Optional total size ceiling for the auto-backup directory in MiB.
+   * Empty or 0 means unlimited. Oldest backups are pruned until the folder
+   * fits while always keeping the newest / just-written backup.
+   */
+  maxTotalMb?: number
   /**
    * ISO-8601 timestamp of the most recent successful auto-backup. Stored on
    * the singleton settings row so it rides along with backups themselves

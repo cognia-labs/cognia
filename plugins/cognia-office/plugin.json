@@ -23,7 +23,8 @@
     "artifact:write",
     "filesystem:read",
     "filesystem:write",
-    "builtin-skills:invoke"
+    "builtin-skills:invoke",
+    "extension:ui"
   ],
   "builtInSkills": ["lark.sheets.*"],
   "activationEvents": ["startup"],

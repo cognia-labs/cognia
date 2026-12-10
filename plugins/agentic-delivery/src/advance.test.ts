@@ -663,6 +663,72 @@ describe("an acceptance is about one head (audit A01)", () => {
       true
     )
   })
+
+  it("voids head-1 acceptance and asks again when head-2 publishes during holdCompletion", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    const realHold = host.context.issues.holdCompletion
+    host.context.issues.holdCompletion = async (...args) => {
+      host.setHead("head-2")
+      await host.context.changesets.capture({
+        rootId: waiting.rootId,
+        title: "new revision",
+        changesetId: "cs-1",
+      })
+      await host.context.changesets.publish({ changesetId: "cs-1" })
+      return realHold(...args)
+    }
+
+    const { delivery } = await pass(host, waiting, "a-hold-race")
+    expect(host.changesets.get("cs-1")?.pullRequest?.headSha).toBe("head-2")
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(delivery.receipt).toBeUndefined()
+    expect(host.issues.get("issue-1")?.status).not.toBe("done")
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
+    expect(host.pending()).toEqual([
+      expect.objectContaining({ kind: "acceptance", subjectRevision: "head-2" }),
+    ])
+
+    // Approving head-2 completes with head-2's decision.
+    const nextAsk = host.pending()[0]!
+    host.answer(nextAsk.requestKey, "approve")
+    const { delivery: done } = await pass(host, waiting, "a-hold-race-2")
+    expect(done).toMatchObject({ status: "completed", acceptance: { headSha: "head-2" } })
+    expect(host.issues.get("issue-1")?.status).toBe("done")
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toMatchObject({
+      ref: nextAsk.id,
+    })
+  })
+
+  it("voids acceptance and resets the hold when head-2 publishes after acceptCompletion before Done", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    const realAccept = host.context.issues.acceptCompletion
+    host.context.issues.acceptCompletion = async (...args) => {
+      const res = await realAccept(...args)
+      host.setHead("head-2")
+      await host.context.changesets.capture({
+        rootId: waiting.rootId,
+        title: "late revision",
+        changesetId: "cs-1",
+      })
+      await host.context.changesets.publish({ changesetId: "cs-1" })
+      return res
+    }
+
+    const { delivery } = await pass(host, waiting, "a-accept-race")
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(host.issues.get("issue-1")?.status).not.toBe("done")
+    expect(host.holds.get("issue-1")).toMatchObject({ rootId: waiting.rootId })
+    expect(host.holds.get("issue-1")?.accepted).toBeUndefined()
+    expect(host.pending()).toEqual([
+      expect.objectContaining({ kind: "acceptance", subjectRevision: "head-2" }),
+    ])
+  })
 })
 
 describe("completion is what the Host confirmed (audit A02)", () => {
@@ -738,9 +804,12 @@ describe("completion is what the Host confirmed (audit A02)", () => {
       host.roots.get(waiting.rootId)!.status = "cancelled"
       return moved
     }
+    const statusBefore = host.issues.get("issue-1")!.status
     const { delivery } = await pass(host, waiting, "c1")
 
     expect(delivery).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.issues.get("issue-1")!.status).toBe(statusBefore)
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
     expect(host.roots.get(waiting.rootId)!.completionObligation?.closed).toBeUndefined()
   })
 
@@ -752,12 +821,75 @@ describe("completion is what the Host confirmed (audit A02)", () => {
         outcome: "already-closed",
         receipt: { kind: "other-receipt", ref: "someone-else" },
       }) as never
+    const statusBefore = host.issues.get("issue-1")!.status
     const { delivery } = await pass(host, waiting, "c1")
 
     expect(delivery).toMatchObject({
       status: "stopped",
       outcome: { reason: "obligation-closed-other" },
     })
+    expect(host.issues.get("issue-1")!.status).toBe(statusBefore)
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+  })
+
+  it("leaves the issue not Done when the root is stopped after acceptCompletion before writing Done", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const realAccept = host.context.issues.acceptCompletion
+    host.context.issues.acceptCompletion = async (...args) => {
+      const res = await realAccept(...args)
+      host.roots.get(waiting.rootId)!.status = "cancelled"
+      return res
+    }
+
+    const { delivery } = await pass(host, waiting, "c-stop-before-done")
+    expect(delivery).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.issues.get("issue-1")?.status).not.toBe("done")
+    expect(host.holds.get("issue-1")).toBeUndefined()
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
+  })
+
+  it("leaves the issue not Done when another receipt closes the obligation before writing Done", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const realAccept = host.context.issues.acceptCompletion
+    host.context.issues.acceptCompletion = async (...args) => {
+      const res = await realAccept(...args)
+      host.roots.get(waiting.rootId)!.completionObligation = {
+        profile: waiting.profile,
+        openedAt: 0,
+        closed: { kind: "manual-report", ref: "another-receipt", at: 1 },
+      }
+      return res
+    }
+
+    const { delivery } = await pass(host, waiting, "c-rival-before-done")
+    expect(delivery).toMatchObject({
+      status: "stopped",
+      outcome: { reason: "obligation-closed-other" },
+    })
+    expect(host.issues.get("issue-1")?.status).not.toBe("done")
+    expect(host.holds.get("issue-1")).toBeUndefined()
+  })
+
+  it("pauses without writing Done when the root is paused before the Done write", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    const realAccept = host.context.issues.acceptCompletion
+    host.context.issues.acceptCompletion = async (...args) => {
+      const res = await realAccept(...args)
+      host.roots.get(waiting.rootId)!.status = "paused"
+      return res
+    }
+
+    const { delivery } = await pass(host, waiting, "c-pause-before-done")
+    expect(delivery).toMatchObject({
+      status: "waiting",
+      stage: "complete",
+      wait: { kind: "control", reason: "paused" },
+    })
+    expect(host.issues.get("issue-1")?.status).not.toBe("done")
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
   })
 
   it("refuses completing pr-reviewed when the remote PR was closed without merging", async () => {
@@ -786,5 +918,139 @@ describe("completion is what the Host confirmed (audit A02)", () => {
     await pass(host, running, "a3")
     const publishAsk = host.pending().find((d) => d.kind === "acceptance")
     expect(publishAsk?.subject).toEqual({ kind: "changeset-publish", id: "cs-1" })
+  })
+
+  it("restores the issue from Done when a Stop lands while waiting to retry settling", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    host.context.executionRoots.closeObligation = async () =>
+      ({ outcome: "stale", currentRevision: 9 }) as never
+    const statusBefore = host.issues.get("issue-1")!.status
+    const { delivery: settling } = await pass(host, waiting, "c-settle-1")
+    expect(settling).toMatchObject({
+      status: "waiting",
+      stage: "complete",
+      wait: { kind: "control", reason: "settling" },
+    })
+    expect(host.issues.get("issue-1")!.status).toBe("done")
+
+    // The person stops the root before the settling retry runs.
+    host.roots.get(waiting.rootId)!.status = "cancelled"
+    const { delivery: stopped } = await pass(host, waiting, "c-settle-2")
+    expect(stopped).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.issues.get("issue-1")!.status).toBe(statusBefore)
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+  })
+
+  it("does not revert Done when a person had already marked the issue Done before complete ran", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    // A person already completed the issue before the completion stage writes.
+    const issue = host.issues.get("issue-1")!
+    issue.status = "done"
+    issue.statusCategory = "completed"
+    host.context.executionRoots.closeObligation = async () => {
+      host.roots.get(waiting.rootId)!.status = "cancelled"
+      return { outcome: "settled" } as never
+    }
+    const { delivery } = await pass(host, waiting, "c-human-done")
+    expect(delivery).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.issues.get("issue-1")!.status).toBe("done")
+  })
+
+  it("refuses moving pr-reviewed to Done when the remote PR head moved after acceptCompletion", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    let verifyCalls = 0
+    const realVerify = host.context.changesets.verifyPullRequest!
+    host.context.changesets.verifyPullRequest = async (id: string) => {
+      verifyCalls += 1
+      // First call (in accept) sees head-1 valid; second call (in complete right
+      // before writing Done) observes a direct remote push.
+      if (verifyCalls === 1) return realVerify(id)
+      return { outcome: "invalid", reason: "head_moved" }
+    }
+    // Stub publish so we observe the return to publish without looping.
+    host.context.changesets.publish = async () => ({
+      outcome: "refused",
+      reason: "head_mismatch",
+    })
+
+    const { delivery } = await pass(host, waiting, "c-remote-head-moved")
+    expect(delivery).toMatchObject({
+      status: "waiting",
+      stage: "publish",
+      wait: { kind: "publish-retry", reason: "head_mismatch" },
+    })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(delivery.receipt).toBeUndefined()
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.holds.get("issue-1")?.accepted).toBeUndefined()
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
+  })
+
+  it("catches local head-2 published during remote verifyPullRequest before satisfying the hold", async () => {
+    const host = createFakeHost()
+    const waiting = await accepted(host)
+    let verifyCalls = 0
+    const realVerify = host.context.changesets.verifyPullRequest!
+    host.context.changesets.verifyPullRequest = async (id: string) => {
+      verifyCalls += 1
+      const res = await realVerify(id)
+      if (verifyCalls === 2) {
+        host.setHead("head-2")
+        await host.context.changesets.capture({
+          rootId: waiting.rootId,
+          title: "captured during verify",
+          changesetId: "cs-1",
+        })
+        await host.context.changesets.publish({ changesetId: "cs-1" })
+      }
+      return res
+    }
+
+    const { delivery } = await pass(host, waiting, "c-head-during-verify")
+    expect(delivery).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(delivery.acceptance).toBeUndefined()
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.holds.get("issue-1")?.accepted).toBeUndefined()
+    expect(host.pending()).toEqual([
+      expect.objectContaining({ kind: "acceptance", subjectRevision: "head-2" }),
+    ])
+  })
+
+  it("marks acceptance superseded when head-2 arrives while parked inside waitForEvent", async () => {
+    const host = createFakeHost()
+    const startedDelivery = await started(host)
+    const { delivery: planned } = await pass(host, startedDelivery, "w1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, planned, "w2")
+    host.settleRun(running.issueRun!.id, "succeeded")
+
+    // On the pass that enters accept and parks in waitForEvent, answer head-1
+    // AND capture/publish head-2 while waiting.
+    const { run } = host.botRun("w3")
+    const realWait = run.step.waitForEvent as jest.Mock
+    realWait.mockImplementationOnce(async () => {
+      host.answer(keyOf(host, "acceptance"), "approve")
+      host.setHead("head-2")
+      await host.context.changesets.capture({
+        rootId: running.rootId,
+        title: "arrived during waitForEvent",
+        changesetId: "cs-1",
+      })
+      await host.context.changesets.publish({ changesetId: "cs-1" })
+      return { eventId: "ans" }
+    })
+
+    await advanceDelivery(host.env(run), running.id)
+    const after = (await host.store.get(running.id))!
+    expect(after).toMatchObject({ status: "waiting", stage: "accept" })
+    expect(after.acceptance).toBeUndefined()
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.pending()).toEqual([
+      expect.objectContaining({ kind: "acceptance", subjectRevision: "head-2" }),
+    ])
+    expect((await host.store.events(running.id)).some((e) => e.kind === "superseded")).toBe(true)
   })
 })

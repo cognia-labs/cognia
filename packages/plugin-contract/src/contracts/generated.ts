@@ -727,6 +727,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.commands.deleteCustomCommand": {
     kind: "none",
   },
+  "ctx.commands.executeCommand": {
+    kind: "none",
+  },
   "ctx.companion.getDevice": {
     kind: "none",
   },
@@ -1150,6 +1153,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.events.once": {
     kind: "returned-disposer",
   },
+  "ctx.events.ipc.exposeStream": {
+    kind: "returned-disposer",
+  },
+  "ctx.events.ipc.callStream": {
+    kind: "none",
+  },
   "ctx.export.download": {
     kind: "none",
   },
@@ -1182,6 +1191,22 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
   "ctx.extensions.registerExtension": {
     kind: "returned-disposer",
+  },
+  "ctx.extensions.defineExtensionPoint": {
+    kind: "returned-handle",
+    disposeMethod: "dispose",
+  },
+  "ctx.extensions.contributeToExtensionPoint": {
+    kind: "returned-disposer",
+  },
+  "ctx.extensions.getExtensionPointContributions": {
+    kind: "none",
+  },
+  "ctx.extensions.onExtensionPointChange": {
+    kind: "returned-disposer",
+  },
+  "ctx.extensions.listExtensionPoints": {
+    kind: "none",
   },
   "ctx.externalAgents.list": {
     kind: "none",
@@ -2326,6 +2351,24 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.services.onOptionalServiceChange": {
     kind: "host-owned",
   },
+  "ctx.services.call": {
+    kind: "none",
+  },
+  "ctx.services.tryCall": {
+    kind: "none",
+  },
+  "ctx.services.callStream": {
+    kind: "none",
+  },
+  "ctx.services.importModule": {
+    kind: "host-owned",
+  },
+  "ctx.services.tryImportModule": {
+    kind: "host-owned",
+  },
+  "ctx.services.createClient": {
+    kind: "none",
+  },
   "ctx.securityScans.registerRunController": {
     kind: "returned-disposer",
   },
@@ -2759,6 +2802,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.ui.openViewContainer": {
     kind: "none",
   },
+  "ctx.ui.openExternalUrl": {
+    kind: "none",
+  },
   "ctx.userScheduler.cancelExecution": {
     kind: "none",
   },
@@ -2990,6 +3036,21 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
   "ctx.libraries.importModule": {
     kind: "host-owned",
+  },
+  "ctx.libraries.tryImportModule": {
+    kind: "host-owned",
+  },
+  "ctx.libraries.call": {
+    kind: "none",
+  },
+  "ctx.libraries.tryCall": {
+    kind: "none",
+  },
+  "ctx.libraries.callStream": {
+    kind: "none",
+  },
+  "ctx.libraries.createClient": {
+    kind: "none",
   },
   "ctx.files.open": {
     kind: "none",

@@ -129,6 +129,16 @@ export async function awaitDecision(
     timeoutMs: DECISION_WAIT_MS,
   })
   const latest = await ctx.deliveryDecisions.get(delivery.rootId, requestKey)
+  if (latest && options.revisionBound) {
+    const refreshed = await ask()
+    if (
+      latest.subject.kind !== refreshed.subject.kind ||
+      latest.subject.id !== refreshed.subject.id ||
+      latest.subjectRevision !== refreshed.subjectRevision
+    ) {
+      return { status: "answered", answer: { outcome: "superseded", decision: latest }, requestKey }
+    }
+  }
   const answer = latest ? answerOf(latest) : null
   return answer ? { status: "answered", answer, requestKey } : { status: "pending", requestKey }
 }

@@ -28,7 +28,7 @@ function host(t) {
     fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true })
     fs.writeFileSync(path.join(root, relative), typeof value === "string" ? value : JSON.stringify(value))
   }
-  write(AUTHORING_KIT_PIN, { schema: 1, sha256: KIT, authoring: {} })
+  write(AUTHORING_KIT_PIN, { schema: 1, sha256: KIT, authoring: { witSha256: "w".repeat(64), compilerContractSha256: "c".repeat(64), contractVersion: "1.7.0", dependencies: { react: "19.3.1" } } })
   write(PRODUCT_PROFILE_FILE, PROFILE)
   write("lib/plugin/distribution/browser-builtins.json", ["alpha"])
   write("lib/plugin/distribution/distribution.json", { bundled: {}, devOnly: {} })
@@ -40,7 +40,7 @@ function release(tag, edit = (value) => value) {
   const manifest = {
     schema: 2,
     source: { repository: "cognia-labs/cognia-plugins", revision: "a".repeat(40), sourceTreeSha256: "e".repeat(64) },
-    authoring: { kitSha256: KIT },
+    authoring: { kitSha256: KIT, witSha256: "w".repeat(64), compilerContractSha256: "c".repeat(64), contractVersion: "1.7.0", dependencies: { react: "19.3.1" } },
     profile: { name: "first-party", sha256: valueSha256(PROFILE) },
     files: { "builtin-plugins/alpha/index.js": sha256("module.exports = 1") },
     modes: { "builtin-plugins/alpha/index.js": 0o644 },
@@ -142,16 +142,16 @@ test("pins a published release with its digests and the exact unpacked size and 
   assert.ok(fs.readFileSync(path.join(root, PLUGIN_RELEASE_PIN), "utf8").endsWith("}\n"))
 })
 
-test("refuses drafts and releases built for another kit or profile, before writing a pin", async (t) => {
+test("refuses drafts and releases with incompatible ABI or profile, before writing a pin", async (t) => {
   const cases = {
     "v1.0.0": { ...release("v1.0.0"), api: { ...release("v1.0.0").api, draft: true } },
-    "v1.0.1": release("v1.0.1", (value) => ({ ...value, authoring: { kitSha256: "0".repeat(64) } })),
+    "v1.0.1": release("v1.0.1", (value) => ({ ...value, authoring: { ...value.authoring, witSha256: "0".repeat(64) } })),
     "v1.0.2": release("v1.0.2", (value) => ({ ...value, profile: { name: "first-party", sha256: "0".repeat(64) } })),
   }
   const { apiBase, env } = await serve(t, cases)
   for (const [tag, expected] of [
     ["v1.0.0", /v1\.0\.0 is a draft/],
-    ["v1.0.1", /v1\.0\.1 was built against authoring kit 000000000000, but this checkout pins bbbbbbbbbbbb/],
+    ["v1.0.1", /authoring ABI mismatch \(witSha256\)/],
     ["v1.0.2", /v1\.0\.2 was produced for product profile 000000000000/],
   ]) {
     const root = host(t)

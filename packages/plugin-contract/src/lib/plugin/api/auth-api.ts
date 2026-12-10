@@ -17,6 +17,8 @@ import type {
   AuthConnectionGrantRequest,
   AuthConnectionMetadata,
   AuthConnectionRef,
+  AuthMethod,
+  AuthPrincipalKind,
   AuthCredentialSet,
   AuthIdentityDescription,
   AuthLineageContext,
@@ -114,10 +116,17 @@ export interface PluginAuthConnectionsAPI {
     providerId?: string
     service?: string
     scopes?: readonly string[]
+    principalKind?: AuthPrincipalKind
+    method?: AuthMethod
     interactive?: boolean
   }): Promise<AuthConnectionMetadata | undefined>
   /** List connection metadata without exposing credentials. */
-  list(filter?: { providerId?: string; service?: string }): Promise<AuthConnectionMetadata[]>
+  list(filter?: {
+    providerId?: string
+    service?: string
+    principalKind?: AuthPrincipalKind
+    method?: AuthMethod
+  }): Promise<AuthConnectionMetadata[]>
   /** Ask the Host to authorize this consumer at the connection's current revision. */
   requestGrant(
     ref: AuthConnectionRef,

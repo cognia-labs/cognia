@@ -333,6 +333,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[0],
       definition: {
         name: DOCUMENT_TOOL_NAMES[0],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Create a structured native DOCX-ready document artifact. Pass the body as markdown " +
           "(fastest), operations, or both (markdown first). Returns a summary with block ids; " +
@@ -365,6 +366,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[1],
       definition: {
         name: DOCUMENT_TOOL_NAMES[1],
+        requiredPermissions: ["artifact:write", "filesystem:read"],
         description:
           "Import an authorized DOCX attachment, or open the file picker when no handle is given.",
         parametersSchema: {
@@ -391,6 +393,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[2],
       definition: {
         name: DOCUMENT_TOOL_NAMES[2],
+        requiredPermissions: ["artifact:read"],
         description:
           "Inspect the full document model (blocks with ids, comments, tracked changes) and " +
           "compatibility findings. For long documents prefer documents_read_markdown.",
@@ -402,6 +405,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[3],
       definition: {
         name: DOCUMENT_TOOL_NAMES[3],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Apply document edits, comments, tracked changes, and review actions atomically " +
           "against expectedVersion. Returns the new version and a summary with block ids.",
@@ -431,6 +435,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[4],
       definition: {
         name: DOCUMENT_TOOL_NAMES[4],
+        requiredPermissions: ["artifact:read"],
         description: "Generate, reopen, and validate the DOCX package.",
         parametersSchema: artifactOnly,
         timeoutMs: PACKAGE_TIMEOUT_MS,
@@ -445,6 +450,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[5],
       definition: {
         name: DOCUMENT_TOOL_NAMES[5],
+        requiredPermissions: ["artifact:read"],
         description: "Open the plugin-owned document preview.",
         parametersSchema: artifactOnly,
       },
@@ -454,6 +460,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[6],
       definition: {
         name: DOCUMENT_TOOL_NAMES[6],
+        requiredPermissions: ["artifact:read", "filesystem:write"],
         description:
           "Validate and save a native DOCX file. Desktop shows a save dialog, mobile saves to " +
           "Documents/cognia/exports, web downloads it; relay the returned message to the user.",
@@ -493,6 +500,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[7],
       definition: {
         name: DOCUMENT_TOOL_NAMES[7],
+        requiredPermissions: ["artifact:read"],
         description: "List the saved version history of a document artifact.",
         parametersSchema: artifactOnly,
       },
@@ -502,6 +510,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[8],
       definition: {
         name: DOCUMENT_TOOL_NAMES[8],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description: "Restore a document artifact to a previously saved version.",
         parametersSchema: {
           type: "object",
@@ -523,6 +532,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[9],
       definition: {
         name: DOCUMENT_TOOL_NAMES[9],
+        requiredPermissions: ["artifact:write", "export:session"],
         description:
           "Export a chat session transcript as a DOCX file (saved like documents_export_docx).",
         parametersSchema: {
@@ -561,6 +571,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
       name: DOCUMENT_TOOL_NAMES[10],
       definition: {
         name: DOCUMENT_TOOL_NAMES[10],
+        requiredPermissions: ["artifact:read"],
         description:
           "Read a document as Markdown, with its comments and tracked changes. Set blockIds to " +
           "prefix each block with a <!-- block:<id> --> marker for targeting edits.",

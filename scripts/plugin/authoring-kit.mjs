@@ -96,28 +96,6 @@ export function declarationDependencies(directory) {
   return dependencies
 }
 
-function declarationSourceFiles(root, entries) {
-  const config = ts.getParsedCommandLineOfConfigFile(
-    path.join(root, "packages/plugin-sdk/tsconfig.json"),
-    { noEmit: true },
-    {
-      ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic(error) {
-        throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"))
-      },
-    }
-  )
-  return ts
-    .createProgram({ rootNames: Object.values(entries), options: config.options })
-    .getSourceFiles()
-    .map((file) => file.fileName)
-    .filter(
-      (file) =>
-        file.startsWith(`${root}${path.sep}`) &&
-        !file.split(path.sep).some((part) => ["node_modules", "dist", "__pycache__"].includes(part))
-    )
-}
-
 async function packageDistribution({ root, stage, outDir, name, entries, sdk = false }) {
   const owner = path.join(root, "packages", name)
   const original = json(path.join(owner, "package.json"))
@@ -261,9 +239,6 @@ export async function buildAuthoringKit({
   )
     .split("\0")
     .filter(Boolean)
-  initialFiles.push(
-    ...declarationSourceFiles(root, sdkEntries).map((file) => path.relative(root, file))
-  )
   const initialSources = Object.fromEntries(
     initialFiles
       .filter(
@@ -324,10 +299,7 @@ export async function buildAuthoringKit({
         stdio: "inherit",
         env: {
           ...process.env,
-          SOURCE_DATE_EPOCH: execFileSync("git", ["show", "-s", "--format=%ct", "HEAD"], {
-            cwd: root,
-            encoding: "utf8",
-          }).trim(),
+          SOURCE_DATE_EPOCH: "1700000000",
         },
       }
     )
@@ -352,6 +324,7 @@ export async function buildAuthoringKit({
       "scripts/build/esbuild-input-cache.mjs",
       "scripts/build/source-fingerprint.mjs",
       "scripts/build/plugin-compiler-contract.mjs",
+      "scripts/build/plugin-style-contract.mjs",
     ]
     for (const relative of tooling) {
       const output = path.join(outDir, "tooling", relative)
@@ -415,7 +388,6 @@ export async function buildAuthoringKit({
         fs.existsSync(path.join(root, relative))
       )
         sourceFiles.add(path.join(root, relative))
-    for (const file of declarationSourceFiles(root, sdkEntries)) sourceFiles.add(file)
     const inputs = Object.fromEntries(
       [...sourceFiles]
         .sort()
@@ -443,19 +415,9 @@ export async function buildAuthoringKit({
     const manifest = {
       schema: 1,
       authoring,
-      source: {
-        revision: execFileSync("git", ["rev-parse", "HEAD"], {
-          cwd: root,
-          encoding: "utf8",
-        }).trim(),
-        treeSha256: valueSha256(inputs),
-        inputs,
-      },
       toolchain: {
-        node: process.version,
         esbuild: require("esbuild/package.json").version,
         tailwind: require("tailwindcss/package.json").version,
-        lockfileSha256: sha256(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))),
       },
       packages: packages.map(({ inputs: _, ...entry }) => entry),
       files,

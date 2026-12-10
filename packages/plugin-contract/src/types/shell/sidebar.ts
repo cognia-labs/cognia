@@ -321,14 +321,13 @@ export const GUILD_RAIL_WIDTH_PX = 56
  * This used to be "every `feature` item", which put eleven icons on the rail
  * before counting the workspace switcher, DM, Canvas, teams, More and Settings.
  * Most of them were places you configure once and rarely revisit; these four
- * are the ones work arrives in — issues you pick up, an inbox that fills up,
- * workflows you re-run, squads you hand tasks to. The rest are one "More"
- * click away and any of them can be pinned back from the customizer or a rail
- * right-click.
+ * are the default top-level destinations — scheduled tasks, plugins, squads
+ * (agent teams), and the IM inbox. The rest are one "More" click away and any
+ * of them can be pinned back from the customizer or a rail right-click.
  *
  * Order matters: it is the render order on the rail.
  */
-export const DEFAULT_PINNED_IDS = ["issues", "inbox", "workflows", "squads"] as const
+export const DEFAULT_PINNED_IDS = ["scheduler", "plugins", "squads", "inbox"] as const
 
 /**
  * Default: the four ids above pinned, everything else in "More", nothing

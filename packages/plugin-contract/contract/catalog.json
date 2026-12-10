@@ -4156,6 +4156,18 @@
           "resourceEffect": {
             "kind": "none"
           }
+        },
+        {
+          "id": "commands.executeCommand",
+          "name": "executeCommand",
+          "requiredPermissions": ["commands:read", "ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
         }
       ]
     },
@@ -5894,7 +5906,7 @@
           "resourceEffect": {
             "kind": "none"
           },
-          "runtimes": ["frontend", "hybrid"]
+          "runtimes": ["frontend", "hybrid", "python"]
         },
         {
           "id": "events.bus.getHistory",
@@ -6100,6 +6112,32 @@
             "kind": "returned-disposer"
           },
           "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "events.ipc.exposeStream",
+          "name": "ipc.exposeStream",
+          "requiredPermissions": ["ipc:expose"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "returned-disposer"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "events.ipc.callStream",
+          "name": "ipc.callStream",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
         }
       ]
     },
@@ -6269,6 +6307,67 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "returned-disposer"
+          }
+        },
+        {
+          "id": "extensions.defineExtensionPoint",
+          "name": "defineExtensionPoint",
+          "requiredPermissions": ["extension:ui"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "returned-handle",
+            "disposeMethod": "dispose"
+          }
+        },
+        {
+          "id": "extensions.contributeToExtensionPoint",
+          "name": "contributeToExtensionPoint",
+          "requiredPermissions": ["extension:ui"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "returned-disposer"
+          }
+        },
+        {
+          "id": "extensions.getExtensionPointContributions",
+          "name": "getExtensionPointContributions",
+          "requiredPermissions": ["extension:ui"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "extensions.onExtensionPointChange",
+          "name": "onExtensionPointChange",
+          "requiredPermissions": ["extension:ui"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "returned-disposer"
+          }
+        },
+        {
+          "id": "extensions.listExtensionPoints",
+          "name": "listExtensionPoints",
+          "requiredPermissions": ["extension:ui"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
           }
         }
       ]
@@ -11457,7 +11556,7 @@
       "type": "PluginServicesAPI",
       "stability": "experimental",
       "introducedIn": "0.4.0",
-      "runtimes": ["frontend", "hybrid"],
+      "runtimes": ["frontend", "hybrid", "python"],
       "platforms": ["desktop", "web", "mobile", "headless"],
       "transport": "direct",
       "factory": "context.services",
@@ -11502,7 +11601,86 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "host-owned"
-          }
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "services.call",
+          "name": "call",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid", "python"]
+        },
+        {
+          "id": "services.tryCall",
+          "name": "tryCall",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid", "python"]
+        },
+        {
+          "id": "services.callStream",
+          "name": "callStream",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "services.importModule",
+          "name": "importModule",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "host-owned"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "services.tryImportModule",
+          "name": "tryImportModule",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "host-owned"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "services.createClient",
+          "name": "createClient",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
         }
       ]
     },
@@ -13536,6 +13714,19 @@
           "resourceEffect": {
             "kind": "none"
           }
+        },
+        {
+          "id": "ui.openExternalUrl",
+          "name": "openExternalUrl",
+          "requiredPermissions": [],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
         }
       ]
     },
@@ -14606,7 +14797,7 @@
       "type": "PluginLibrariesAPI",
       "stability": "stable",
       "introducedIn": "0.2.0",
-      "runtimes": ["frontend", "hybrid"],
+      "runtimes": ["frontend", "hybrid", "python"],
       "platforms": ["desktop", "web", "mobile", "headless"],
       "transport": "direct",
       "factory": "context.libraries",
@@ -14627,7 +14818,73 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "host-owned"
-          }
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "libraries.tryImportModule",
+          "name": "tryImportModule",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "host-owned"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "libraries.call",
+          "name": "call",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid", "python"]
+        },
+        {
+          "id": "libraries.tryCall",
+          "name": "tryCall",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid", "python"]
+        },
+        {
+          "id": "libraries.callStream",
+          "name": "callStream",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
+        },
+        {
+          "id": "libraries.createClient",
+          "name": "createClient",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          },
+          "runtimes": ["frontend", "hybrid"]
         }
       ]
     },
@@ -15377,13 +15634,21 @@
         "type": "object",
         "required": ["providerId", "clientId", "value"],
         "properties": {
-          "providerId": { "type": "string" },
-          "clientId": { "type": "string", "minLength": 1 },
+          "providerId": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1
+          },
           "issuer": {
             "type": "string",
             "description": "Required for providers with multiple issuers or deployments."
           },
-          "value": { "type": "string", "minLength": 1 }
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "idempotent": false,
@@ -15401,9 +15666,16 @@
         "type": "object",
         "required": ["providerId", "clientId"],
         "properties": {
-          "providerId": { "type": "string" },
-          "clientId": { "type": "string", "minLength": 1 },
-          "issuer": { "type": "string" }
+          "providerId": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issuer": {
+            "type": "string"
+          }
         }
       },
       "idempotent": false,
@@ -15421,9 +15693,16 @@
         "type": "object",
         "required": ["providerId", "clientId"],
         "properties": {
-          "providerId": { "type": "string" },
-          "clientId": { "type": "string", "minLength": 1 },
-          "issuer": { "type": "string" }
+          "providerId": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issuer": {
+            "type": "string"
+          }
         }
       },
       "idempotent": true,

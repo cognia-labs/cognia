@@ -32,10 +32,20 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   AUTHORING_KIT_PIN,
+  readHostAuthoringAbi,
+  readHostAuthoringIdentity,
+  readHostRuntimeExports,
   readProductProfile,
   valueSha256,
+  verifyPluginArtifactContract,
 } from "../build/plugin-artifact-contract.mjs"
-import { PLUGIN_RELEASE_PIN, readPluginReleasePin } from "../build/fetch-plugin-artifacts.mjs"
+import {
+  PLUGIN_RELEASE_CACHE,
+  PLUGIN_RELEASE_PIN,
+  RELEASE_ARCHIVE_ROOT,
+  readPluginReleasePin,
+} from "../build/fetch-plugin-artifacts.mjs"
+import { readPluginArtifactSet } from "../build/stage-plugin-artifacts.mjs"
 import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
 import { fetchPinned } from "./check-cognia-services.mjs"
 
@@ -54,14 +64,27 @@ export function pluginPinProblems(root) {
   }
   const problems = []
   const release = `${pin.repository}@${pin.tag}`
-  const kit = JSON.parse(fs.readFileSync(path.join(root, AUTHORING_KIT_PIN), "utf8")).sha256
-  if (pin.authoring.kitSha256 !== kit)
-    problems.push(
-      `${release} was built against authoring kit ${pin.authoring.kitSha256.slice(0, 12)}, but ${AUTHORING_KIT_PIN} pins ${kit.slice(0, 12)}: release the plugins against this kit and pin that release`
-    )
+  const hasHostSources = fs.existsSync(path.join(root, "packages/plugin-sdk/package.json"))
+  if (hasHostSources) {
+    try {
+      readHostAuthoringIdentity(root)
+    } catch (error) {
+      problems.push(error.message)
+    }
+  } else {
+    try {
+      const kitPin = JSON.parse(fs.readFileSync(path.join(root, AUTHORING_KIT_PIN), "utf8"))
+      if (!/^[a-f0-9]{64}$/.test(kitPin?.sha256 ?? ""))
+        problems.push(`Invalid ${AUTHORING_KIT_PIN}: sha256`)
+    } catch (error) {
+      problems.push(error.message)
+    }
+  }
+  let productProfile
   let profile
   try {
-    profile = valueSha256(readProductProfile(root))
+    productProfile = readProductProfile(root)
+    profile = valueSha256(productProfile)
   } catch (error) {
     problems.push(error.message)
   }
@@ -69,6 +92,30 @@ export function pluginPinProblems(root) {
     problems.push(
       `${release} was produced for product profile ${pin.profile.sha256.slice(0, 12)}, but the app's is ${profile.slice(0, 12)}: release the plugins for this profile and pin that release`
     )
+  const cachedSetDir = path.join(
+    root,
+    PLUGIN_RELEASE_CACHE,
+    pin.archive.sha256,
+    RELEASE_ARCHIVE_ROOT
+  )
+  if (hasHostSources && productProfile && fs.existsSync(cachedSetDir)) {
+    try {
+      const sections = readPluginArtifactSet(cachedSetDir)
+      const contractCatalog = JSON.parse(
+        fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8")
+      )
+      verifyPluginArtifactContract({
+        manifest: sections.manifest,
+        sections,
+        profile: productProfile,
+        authoring: readHostAuthoringAbi(root),
+        contractCatalog,
+        hostExports: readHostRuntimeExports(root),
+      })
+    } catch (error) {
+      problems.push(`${release} is incompatible with this Host: ${error.message}`)
+    }
+  }
   const plugins = path.join(root, "plugins")
   if (fs.existsSync(plugins)) {
     const tree = pluginSourceTreeSha256(plugins)

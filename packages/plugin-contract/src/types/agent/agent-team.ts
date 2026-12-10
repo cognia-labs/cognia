@@ -176,8 +176,8 @@ export interface TeamRoutingAssessment {
 
 /**
  * The concrete executor an auto-orchestration proposal should run through.
- * Inferred ABOVE {@link TeamExecutionPattern} — council/ensemble are not team
- * shapes (no roster/DAG/store team) and the pattern union is woven through
+ * Inferred ABOVE {@link TeamExecutionPattern} — single-send and panel are not
+ * team shapes (no roster/DAG/store team) and the pattern union is woven through
  * exhaustive switches, so it must never be widened to carry these. The
  * mapping logic lives in `lib/squads/auto/dispatch-executor.ts`; the
  * types live here so `AgentTeam` can persist the decision without `types/`
@@ -185,8 +185,8 @@ export interface TeamRoutingAssessment {
  */
 export type TeamExecutorKind =
   | "single-send"
-  | "council"
-  | "ensemble"
+  /** A Router + Fusion Panel: two models answer, a judge writes one answer (ADR-0268 R5). */
+  | "panel"
   | "team-flat"
   | "team-ultracode"
   | "background-handoff"

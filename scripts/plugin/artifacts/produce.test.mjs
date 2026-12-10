@@ -17,9 +17,9 @@ import { readPluginArtifactSet, stagePluginArtifacts } from "../../build/stage-p
 import { listSetFiles, producePluginArtifacts as produce } from "./produce.mjs"
 import {
   createProductProfile,
-  readHostAuthoringIdentity,
+  resolveHostAuthoringIdentity,
 } from "../../build/plugin-artifact-contract.mjs"
-const AUTHORING = readHostAuthoringIdentity(process.cwd())
+const AUTHORING = resolveHostAuthoringIdentity(process.cwd())
 const SOURCE = {
   repository: "test/plugins",
   revision: "1".repeat(40),

@@ -1,3 +1,4 @@
+import { compare, minVersion, satisfies, valid, validRange } from "semver"
 import type { PluginManifest } from "../../../types/plugin"
 
 export type CompatibilitySeverity = "error" | "warning"
@@ -23,82 +24,28 @@ export interface CompatibilityEvaluation {
   diagnostics: CompatibilityDiagnostic[]
 }
 
-interface ParsedVersion {
-  major: number
-  minor: number
-  patch: number
+function normalizeVersion(version: string): string | null {
+  return valid(version.trim())
 }
 
-const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/
+function satisfiesEngineRange(version: string, range: string): boolean {
+  const normalizedVersion = normalizeVersion(version)
+  if (!normalizedVersion) return false
 
-function parseVersion(version: string): ParsedVersion | null {
-  const match = VERSION_RE.exec(version.trim())
-  if (!match) {
-    return null
-  }
+  const normalizedRange = range.trim()
+  if (!normalizedRange) return true
 
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-  }
+  const effectiveRange = normalizedRange === "latest" ? "*" : normalizedRange
+  if (validRange(effectiveRange) === null) return false
+  return satisfies(normalizedVersion, effectiveRange)
 }
 
-function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
-  if (a.major !== b.major) return a.major - b.major
-  if (a.minor !== b.minor) return a.minor - b.minor
-  return a.patch - b.patch
-}
-
-function satisfiesSimpleRange(version: string, range: string): boolean {
-  const parsedVersion = parseVersion(version)
-  if (!parsedVersion) return false
-
+function extractMinimumVersion(range: string): string | null {
   const normalized = range.trim()
-  if (!normalized) return true
-
-  const operators = [">=", "<=", ">", "<", "=", "^", "~"]
-  const operator = operators.find((candidate) => normalized.startsWith(candidate))
-  const rawTarget = operator ? normalized.slice(operator.length).trim() : normalized
-  const parsedTarget = parseVersion(rawTarget)
-  if (!parsedTarget) return false
-
-  const cmp = compareVersions(parsedVersion, parsedTarget)
-
-  switch (operator) {
-    case ">=":
-      return cmp >= 0
-    case "<=":
-      return cmp <= 0
-    case ">":
-      return cmp > 0
-    case "<":
-      return cmp < 0
-    case "=":
-      return cmp === 0
-    case "^":
-      return parsedVersion.major === parsedTarget.major && cmp >= 0
-    case "~":
-      return (
-        parsedVersion.major === parsedTarget.major &&
-        parsedVersion.minor === parsedTarget.minor &&
-        cmp >= 0
-      )
-    default:
-      return cmp === 0
-  }
-}
-
-function extractMinimumVersion(range: string): ParsedVersion | null {
-  const normalized = range.trim()
-  if (!normalized) {
-    return null
-  }
-
-  const operators = [">=", "<=", ">", "<", "=", "^", "~"]
-  const operator = operators.find((candidate) => normalized.startsWith(candidate))
-  const rawTarget = operator ? normalized.slice(operator.length).trim() : normalized
-  return parseVersion(rawTarget)
+  if (!normalized) return null
+  const effectiveRange = normalized === "latest" ? "*" : normalized
+  if (validRange(effectiveRange) === null) return null
+  return minVersion(effectiveRange)?.version ?? null
 }
 
 function isBuiltinPlugin(manifest: PluginManifest): boolean {
@@ -124,7 +71,7 @@ export function evaluatePluginCompatibility(
   const engines = manifest.engines || {}
   const minAppVersion = manifest.minAppVersion
   const builtinPlugin = isBuiltinPlugin(manifest)
-  const parsedRuntimeVersion = parseVersion(runtime.cogniaVersion)
+  const normalizedRuntimeVersion = normalizeVersion(runtime.cogniaVersion)
 
   if (!engines.cognia) {
     pushDiagnostic(diagnostics, {
@@ -136,7 +83,7 @@ export function evaluatePluginCompatibility(
         ? `Add \`engines.cognia\` to plugin.json (example: \">=${runtime.cogniaVersion}\"). ${buildBuiltinAlignmentHint(runtime)}`
         : 'Add `engines.cognia` to plugin.json (example: ">=0.1.0").',
     })
-  } else if (!satisfiesSimpleRange(runtime.cogniaVersion, engines.cognia)) {
+  } else if (!satisfiesEngineRange(runtime.cogniaVersion, engines.cognia)) {
     pushDiagnostic(diagnostics, {
       severity: "error",
       code: "compat.cognia_engine_mismatch",
@@ -151,8 +98,8 @@ export function evaluatePluginCompatibility(
   }
 
   if (minAppVersion) {
-    const parsedMinAppVersion = parseVersion(minAppVersion)
-    if (!parsedMinAppVersion) {
+    const normalizedMinAppVersion = normalizeVersion(minAppVersion)
+    if (!normalizedMinAppVersion) {
       pushDiagnostic(diagnostics, {
         severity: "error",
         code: "compat.min_app_version_invalid",
@@ -163,8 +110,8 @@ export function evaluatePluginCompatibility(
         hint: "Update plugin.json minAppVersion to a valid semver string.",
       })
     } else if (
-      parsedRuntimeVersion &&
-      compareVersions(parsedRuntimeVersion, parsedMinAppVersion) < 0
+      normalizedRuntimeVersion &&
+      compare(normalizedRuntimeVersion, normalizedMinAppVersion) < 0
     ) {
       pushDiagnostic(diagnostics, {
         severity: "error",
@@ -190,11 +137,11 @@ export function evaluatePluginCompatibility(
 
   if (builtinPlugin && engines.cognia && minAppVersion) {
     const minimumFromEngine = extractMinimumVersion(engines.cognia)
-    const parsedMinAppVersion = parseVersion(minAppVersion)
+    const normalizedMinAppVersion = normalizeVersion(minAppVersion)
     if (
       minimumFromEngine &&
-      parsedMinAppVersion &&
-      compareVersions(parsedMinAppVersion, minimumFromEngine) !== 0
+      normalizedMinAppVersion &&
+      compare(normalizedMinAppVersion, minimumFromEngine) !== 0
     ) {
       pushDiagnostic(diagnostics, {
         severity: "error",
@@ -211,7 +158,7 @@ export function evaluatePluginCompatibility(
   if (
     engines.node &&
     runtime.nodeVersion &&
-    !satisfiesSimpleRange(runtime.nodeVersion, engines.node)
+    !satisfiesEngineRange(runtime.nodeVersion, engines.node)
   ) {
     pushDiagnostic(diagnostics, {
       severity: "error",
@@ -234,7 +181,7 @@ export function evaluatePluginCompatibility(
       hint: "Enable Python runtime in host settings or run in an environment with Python support.",
     })
   } else if (requiresPythonRuntime && engines.python && runtime.pythonVersion) {
-    if (!satisfiesSimpleRange(runtime.pythonVersion, engines.python)) {
+    if (!satisfiesEngineRange(runtime.pythonVersion, engines.python)) {
       pushDiagnostic(diagnostics, {
         severity: "error",
         code: "compat.python_engine_mismatch",

@@ -407,7 +407,15 @@ export const UPDATE_STATE_TRANSITIONS: Record<UpdateState, readonly UpdateState[
     "failed",
     "cancelled",
   ],
-  "awaiting-consent": ["installing", "downloading", "deferred", "cancelled", "failed"],
+  "awaiting-consent": [
+    "checking",
+    "current",
+    "installing",
+    "downloading",
+    "deferred",
+    "cancelled",
+    "failed",
+  ],
   "awaiting-store": ["checking", "verified", "current", "available", "deferred", "failed"],
   "awaiting-reload": ["checking", "verified", "current", "available", "deferred", "failed"],
   "awaiting-restart": ["verified", "failed", "checking", "available", "current"],
@@ -426,7 +434,15 @@ export const UPDATE_STATE_TRANSITIONS: Record<UpdateState, readonly UpdateState[
     "cancelled",
   ],
   verified: ["checking", "current", "available"],
-  failed: ["checking", "available", "deferred", "cancelled", "installing", "downloading"],
+  failed: [
+    "checking",
+    "available",
+    "awaiting-consent",
+    "deferred",
+    "cancelled",
+    "installing",
+    "downloading",
+  ],
   // Cancellation keeps the candidate so the user can retry the same attempt.
   cancelled: ["checking", "available", "deferred", "current", "installing", "downloading"],
 }

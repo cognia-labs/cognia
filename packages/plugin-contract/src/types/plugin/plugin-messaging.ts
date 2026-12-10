@@ -64,6 +64,26 @@ export interface PluginEventAPI {
 /**
  * Per-call cancellation / timeout knobs for {@link PluginIPCAPI.call}.
  */
+/** Runtime call metadata available to IPC / streaming RPC handlers. */
+export interface IpcCallContext {
+  callerId: string
+  signal?: AbortSignal
+}
+
+export type IpcStreamHandler<T = unknown> = (
+  args: unknown[],
+  context: IpcCallContext
+) => AsyncIterable<T> | Promise<AsyncIterable<T>>
+
+export interface IpcExposedStreamDescriptor<T = unknown> {
+  handler: IpcStreamHandler<T>
+  schema?: IpcMethodSchema
+  description?: string
+  allowedCallers?: string[]
+}
+
+export type IpcExposedStreamMethods = Record<string, IpcStreamHandler | IpcExposedStreamDescriptor>
+
 export interface PluginIPCCallOptions {
   signal?: AbortSignal
   timeoutMs?: number
@@ -139,4 +159,13 @@ export interface PluginIPCAPI {
   getExposedMethods: (pluginId: string) => string[]
   /** Service discovery: describe another plugin's exposed methods (name + schema). */
   describeExposedMethods: (pluginId: string) => IpcExposedMethodInfo[]
+  /** Expose streaming RPC methods yielding bounded async chunks with cooperative cancellation. */
+  exposeStream: (methods: IpcExposedStreamMethods) => () => void
+  /** Consume a streaming RPC method exposed by another plugin. */
+  callStream: <T = unknown>(
+    targetPluginId: string,
+    method: string,
+    args?: unknown[],
+    options?: PluginIPCCallOptions
+  ) => AsyncIterable<T>
 }

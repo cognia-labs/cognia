@@ -659,13 +659,24 @@ export type {
 export type {
   PluginLibrarySchema,
   PluginLibraryRisk,
+  PluginLibraryModuleScope,
   PluginLibraryMethod,
   PluginLibraryModule,
   PluginLibraryContract,
+  PluginLibraryOptionalCallResult,
+  PluginLibraryClient,
   PluginLibrariesAPI,
   PluginLibraryModuleInstance,
   PluginLibraryModuleFactory,
 } from "@cognia/plugin-contract/types/plugin/plugin-library"
+export type { PluginIPCCallOptions } from "@cognia/plugin-contract/types/plugin/plugin-messaging"
+export {
+  defineLibraryModule,
+  defineLibraryRpcMethod,
+  defineLibraryModuleSpec,
+  defineLibraryContract,
+  createTypedLibraryClient,
+} from "./define/define-library"
 
 export { defineDocsProvider } from "./define/define-docs-provider"
 export { defineBackupDestination } from "./define/define-backup-destination"

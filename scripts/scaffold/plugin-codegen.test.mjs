@@ -72,3 +72,91 @@ test("runCodegen logs each written path", () => {
   assert.equal(logged.length, 1)
   assert.match(logged[0], /wrote .*config\.generated\.ts/)
 })
+
+test("runCodegen writes library.generated.ts typed client from library.rpc schemas", () => {
+  const fs = memFs({
+    "plugin.json": JSON.stringify({
+      id: "acme-format-lib",
+      type: "frontend",
+      library: {
+        rpc: {
+          formatText: {
+            description: "Format text",
+            inputSchema: {
+              type: "array",
+              items: [
+                { type: "string" },
+                { type: "object", properties: { trim: { type: "boolean" } } },
+              ],
+              minItems: 1,
+            },
+            outputSchema: { type: "string" },
+            risk: "read",
+            requiredPermissions: [],
+          },
+        },
+      },
+    }),
+  })
+  const written = runCodegen({ pluginDir: "/plug", readFile: fs.readFile, writeFile: fs.writeFile })
+  assert.ok(written.some((w) => w.endsWith("library.generated.ts")))
+  const out = fs.written[join("/plug", "library.generated.ts").replaceAll("\\", "/")]
+  assert.match(out, /export type LibraryRpcMethods = \{/)
+  assert.match(out, /formatText\(arg0: string, arg1\?: \{ trim\?: boolean \}\): Promise<string>/)
+  assert.match(out, /createLibraryClient/)
+})
+
+test("generated library.generated.ts type-checks cleanly against @cognia/plugin-sdk", async () => {
+  const ts = (await import("typescript")).default
+  const { resolve } = await import("node:path")
+  const fs = memFs({
+    "plugin.json": JSON.stringify({
+      id: "acme-format-lib",
+      type: "frontend",
+      library: {
+        rpc: {
+          formatText: {
+            description: "Format text",
+            inputSchema: { type: "array", items: [{ type: "string" }], minItems: 1 },
+            outputSchema: { type: "string" },
+            risk: "read",
+            requiredPermissions: [],
+          },
+        },
+      },
+    }),
+  })
+  runCodegen({ pluginDir: "/plug", readFile: fs.readFile, writeFile: fs.writeFile })
+  const generated = fs.written[join("/plug", "library.generated.ts").replaceAll("\\", "/")]
+  const root = resolve(".")
+  const virtualFile = resolve(root, "scripts/scaffold/__virtual_library.generated.ts")
+  const compilerOptions = {
+    strict: true,
+    noEmit: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    skipLibCheck: true,
+    ignoreDeprecations: "6.0",
+    baseUrl: root,
+    paths: {
+      "@cognia/plugin-sdk": ["packages/plugin-sdk/src/index.ts"],
+      "@cognia/plugin-contract/*": ["packages/plugin-contract/src/*"],
+      "@/*": ["*"],
+    },
+  }
+  const host = ts.createCompilerHost(compilerOptions)
+  const origGetSourceFile = host.getSourceFile.bind(host)
+  const origFileExists = host.fileExists.bind(host)
+  host.fileExists = (name) => resolve(name) === virtualFile || origFileExists(name)
+  host.getSourceFile = (name, lang) =>
+    resolve(name) === virtualFile
+      ? ts.createSourceFile(name, generated, lang)
+      : origGetSourceFile(name, lang)
+  const program = ts.createProgram([virtualFile], compilerOptions, host)
+  const diags = ts.getPreEmitDiagnostics(program, program.getSourceFile(virtualFile))
+  assert.deepEqual(
+    diags.map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`),
+    []
+  )
+})

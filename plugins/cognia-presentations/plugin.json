@@ -9,11 +9,21 @@
   "type": "frontend",
   "capabilities": ["tools", "importers"],
   "main": "src/index.ts",
-  "author": { "name": "cognia-next" },
+  "author": {
+    "name": "cognia-next"
+  },
   "license": "MIT",
   "minAppVersion": "0.1.0",
-  "engines": { "cognia": ">=0.1.0" },
-  "permissions": ["artifact:read", "artifact:write", "filesystem:read", "filesystem:write"],
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "permissions": [
+    "artifact:read",
+    "artifact:write",
+    "filesystem:read",
+    "filesystem:write",
+    "extension:ui"
+  ],
   "activationEvents": ["startup"],
   "i18n": {
     "locales": {
@@ -74,8 +84,14 @@
     }
   },
   "runtimeCompatibility": {
-    "browser": { "availability": "supported", "entrypoint": "src/index.ts" },
-    "tauri": { "availability": "supported", "entrypoint": "src/index.ts" },
+    "browser": {
+      "availability": "supported",
+      "entrypoint": "src/index.ts"
+    },
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "src/index.ts"
+    },
     "headless": {
       "availability": "degraded",
       "entrypoint": "src/index.ts",

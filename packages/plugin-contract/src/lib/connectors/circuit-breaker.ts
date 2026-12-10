@@ -132,9 +132,18 @@ export function createCircuitBreaker(opts?: Partial<CircuitBreakerOptions>): Cir
     }
   }
 
+  function advanceCooldown(now: number): void {
+    if (_state === "open" && openedAt !== null && now - openedAt >= cfg.cooldownMs) {
+      halfOpenSuccesses = 0
+      transition("half_open", now)
+    }
+  }
+
   return {
     recordSuccess(): void {
       const now = clock()
+      advanceCooldown(now)
+      if (_state === "open") return
       events.push({ at: now, success: true })
       if (_state === "half_open") {
         halfOpenSuccesses++
@@ -145,12 +154,14 @@ export function createCircuitBreaker(opts?: Partial<CircuitBreakerOptions>): Cir
           transition("closed", now)
         }
       } else {
-        evaluateThreshold(now)
+        pruneWindow(now)
       }
     },
 
     recordFailure(): void {
       const now = clock()
+      advanceCooldown(now)
+      if (_state === "open") return
       events.push({ at: now, success: false })
       if (_state === "half_open") {
         // Re-open immediately on half-open failure
@@ -163,13 +174,7 @@ export function createCircuitBreaker(opts?: Partial<CircuitBreakerOptions>): Cir
     },
 
     state(): CircuitState {
-      if (_state === "open") {
-        const now = clock()
-        if (openedAt !== null && now - openedAt >= cfg.cooldownMs) {
-          halfOpenSuccesses = 0
-          transition("half_open", now)
-        }
-      }
+      advanceCooldown(clock())
       return _state
     },
 

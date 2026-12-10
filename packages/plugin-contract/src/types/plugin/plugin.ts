@@ -779,6 +779,8 @@ export interface PluginManifest {
    * read-only plugins can be enforced by the host. Omitting `networkAccess`
    * denies network egress even when `network:fetch` is granted.
    */
+  /** Optional non-dangerous custom URL schemes (e.g. ["feishu", "lark"]) permitted by `ctx.ui.openExternalUrl`. */
+  allowedExternalSchemes?: string[]
   networkAccess?: {
     allowedDomains?: string[]
     rules?: PluginNetworkAccessRule[]
@@ -1886,6 +1888,13 @@ export interface PluginToolDef {
    */
   pathParams?: string[]
 
+  /**
+   * Optional per-tool permission subset required when another plugin invokes
+   * this tool through `ctx.agent.invokeDependencyTool`. When omitted, cross-plugin
+   * callers must hold every permission declared on the target plugin manifest.
+   */
+  requiredPermissions?: PluginPermission[]
+
   /** JSON Schema for parameters */
   parametersSchema: Record<string, unknown>
 }
@@ -2698,6 +2707,53 @@ export interface PluginServicesAPI {
    * optional provider changes.
    */
   onOptionalServiceChange(serviceId: string, listener: PluginOptionalServiceListener): () => void
+  /**
+   * Invoke a library RPC method on the active provider of a declared required or
+   * optional service without hardcoding the provider plugin ID.
+   */
+  call<T = unknown>(
+    serviceId: string,
+    method: string,
+    args?: unknown[],
+    options?: import("./plugin-messaging").PluginIPCCallOptions
+  ): Promise<T>
+  /**
+   * Invoke a library RPC method on the active provider of a declared service,
+   * returning `{ available: false }` when the service currently has no provider.
+   */
+  tryCall<T = unknown>(
+    serviceId: string,
+    method: string,
+    args?: unknown[],
+    options?: import("./plugin-messaging").PluginIPCCallOptions
+  ): Promise<import("./plugin-library").PluginLibraryOptionalCallResult<T>>
+  /** Stream results from an exposed streaming RPC method on a declared service provider. */
+  callStream<T = unknown>(
+    serviceId: string,
+    method: string,
+    args?: unknown[],
+    options?: import("./plugin-messaging").PluginIPCCallOptions
+  ): AsyncIterable<T>
+  /** Import a direct JS library module from the active provider of a declared service. */
+  importModule<T extends Record<string, unknown> = Record<string, unknown>>(
+    serviceId: string,
+    moduleName: string
+  ): Promise<T>
+  /** Import a direct JS library module from a declared service, or `undefined` if unavailable. */
+  tryImportModule<T extends Record<string, unknown> = Record<string, unknown>>(
+    serviceId: string,
+    moduleName: string
+  ): Promise<T | undefined>
+  /** Create a typed RPC proxy bound to a declared service interface. */
+  createClient<
+    TMethods extends Record<string, (...args: never[]) => unknown> = Record<
+      string,
+      (...args: unknown[]) => unknown
+    >,
+  >(
+    serviceId: string,
+    options?: import("./plugin-messaging").PluginIPCCallOptions
+  ): import("./plugin-library").PluginLibraryClient<TMethods>
 }
 
 /** Host-mounted namespaces present on every activated plugin context. */
@@ -2894,6 +2950,12 @@ export interface PluginUIAPI {
    * plugin's container. Implemented by `lib/plugin/api/view-container-api.ts`.
    */
   openViewContainer: (containerId: string) => Promise<void>
+  /**
+   * Open an external URL in the system browser (Tauri), in-app browser sheet
+   * (Capacitor), or a new tab with `noopener,noreferrer` (Web). Allows `https://`
+   * by default plus safe app schemes declared in `manifest.allowedExternalSchemes`.
+   */
+  openExternalUrl: (url: string) => Promise<boolean>
 }
 
 export interface PluginNotification {
@@ -5574,6 +5636,37 @@ export type IssueSlotContext = {
 /**
  * Extension Points API for plugins
  */
+export interface PluginExtensionPointDefinitionOptions {
+  description?: string
+  /** Optional version string for the extension point contract (semver). */
+  version?: string
+}
+
+export interface PluginExtensionPointContribution<T = unknown> {
+  id: string
+  pointId: string
+  contributorPluginId: string
+  priority: number
+  value: T
+}
+
+export interface PluginDefinedExtensionPointSummary {
+  id: string
+  ownerPluginId: string
+  description?: string
+  version?: string
+  contributionCount: number
+}
+
+export interface PluginDefinedExtensionPointHandle<T = unknown> {
+  readonly id: string
+  getContributions: () => PluginExtensionPointContribution<T>[]
+  onDidChange: (
+    listener: (contributions: PluginExtensionPointContribution<T>[]) => void
+  ) => () => void
+  dispose: () => void
+}
+
 export interface PluginExtensionAPI {
   /** Register a UI extension */
   registerExtension: (
@@ -5587,6 +5680,33 @@ export interface PluginExtensionAPI {
 
   /** Check if extensions exist for a point */
   hasExtensions: (point: ExtensionPoint) => boolean
+
+  /** Define a plugin-owned extension point namespaced as `<pluginId>.<name>`. */
+  defineExtensionPoint: <T = unknown>(
+    name: string,
+    options?: PluginExtensionPointDefinitionOptions
+  ) => PluginDefinedExtensionPointHandle<T>
+
+  /** Contribute a typed value to a plugin-defined extension point. */
+  contributeToExtensionPoint: <T = unknown>(
+    pointId: string,
+    value: T,
+    options?: { id?: string; priority?: number }
+  ) => () => void
+
+  /** List current contributions registered on a plugin-defined extension point. */
+  getExtensionPointContributions: <T = unknown>(
+    pointId: string
+  ) => PluginExtensionPointContribution<T>[]
+
+  /** Subscribe to contribution changes on a plugin-defined extension point. */
+  onExtensionPointChange: <T = unknown>(
+    pointId: string,
+    listener: (contributions: PluginExtensionPointContribution<T>[]) => void
+  ) => () => void
+
+  /** List all currently registered plugin-defined extension points. */
+  listExtensionPoints: () => PluginDefinedExtensionPointSummary[]
 }
 
 // =============================================================================

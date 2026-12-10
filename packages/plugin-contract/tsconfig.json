@@ -12,6 +12,6 @@
     // Replacing paths with only @/* makes host re-export shims resolve back
     // through dist while tsup --clean is rebuilding its declarations.
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "../../types/optional-modules.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

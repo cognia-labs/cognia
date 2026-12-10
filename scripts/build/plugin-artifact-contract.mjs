@@ -1,9 +1,10 @@
-/** Build-time identity and semantic admission shared by producer and Host. */
+/** Build-time identity and mechanical runtime compatibility admission shared by producer and Host. */
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import { createRequire, isBuiltin } from "node:module"
 import path from "node:path"
 import { createPluginCompilerContract } from "./plugin-compiler-contract.mjs"
+import { createPluginStyleContract } from "./plugin-style-contract.mjs"
 import { assertSetRelativePath, BUILTIN_CHUNK_URL_PREFIX } from "./plugin-artifact-format.mjs"
 
 export const PRODUCT_PROFILE_FILE = "lib/plugin/distribution/product-profile.json"
@@ -21,6 +22,8 @@ export function canonicalJson(value) {
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
 export const valueSha256 = (value) => sha256(canonicalJson(value))
 const read = (root, file) => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"))
+
+const moduleRequire = createRequire(import.meta.url)
 
 export function createProductProfile({ root, pluginsRoot = path.join(root, "plugins") }) {
   const browserIds = read(root, "lib/plugin/distribution/browser-builtins.json")
@@ -63,27 +66,27 @@ export function readProductProfile(root) {
 const AUTHORING_PACKAGES = ["packages/plugin-sdk", "packages/plugin-ui", "packages/github-bot-kit"]
 /** The style and compiler toolchain every plugin chunk and stylesheet is built with. */
 const AUTHORING_TOOLCHAIN = ["esbuild", "tailwindcss", "@tailwindcss/postcss"]
+/** Optional Host style packages whose animations/tokens affect plugin UI runtime. */
+const OPTIONAL_AUTHORING_TOOLCHAIN = ["tw-animate-css"]
 const RUNTIME_GROUPS = ["dependencies", "peerDependencies", "optionalDependencies"]
-const IMPORT_GROUPS = [...RUNTIME_GROUPS, "devDependencies"]
+const TOOLCHAIN_GROUPS = [...RUNTIME_GROUPS, "devDependencies"]
+const EXCLUDED_SDK_EXPORTS = new Set([".", "./package.json", "./testing"])
+const EXCLUDED_SHARED_MODULES = new Set(["@cognia/plugin-sdk/testing"])
 const packageNameOf = (specifier) =>
   specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0]
 
 /**
- * The versions the Host lock resolves for every registry package the kit and
- * the sets built against it can depend on, as name → version (several
- * versions space-separated):
- * - every runtime dependency in the workspace closure of the kit packages;
- * - every package the hashed authoring sources import, from the importing
- *   package's lock entry or else the root's, as Node would resolve it;
- * - the style and compiler toolchain, and the packages behind the runtime
- *   shared modules, from the root.
- * The rest of the lock (sidecar, mobile, docs and other dependencies) is not
- * part of the kit's ABI, so a change there no longer invalidates the pin.
+ * The versions the Host lock resolves for the packages the authoring kit and
+ * runtime shared surface actually depend on, as name -> version:
+ * - direct non-workspace runtime dependencies of the kit packages (never
+ *   recursing into unrelated workspace packages or devDependencies);
+ * - external packages directly imported by the non-testing authoring sources,
+ *   resolved from runtime dependency groups;
+ * - the style and compiler toolchain and runtime shared modules from the root.
  */
 export function readAuthoringDependencies(root, { sourceFiles, sharedModules }) {
-  const require = createRequire(import.meta.url)
-  const { parse } = require("yaml")
-  const ts = require("typescript")
+  const { parse } = moduleRequire("yaml")
+  const ts = moduleRequire("typescript")
   const lock = parse(fs.readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8")) ?? {}
   const importers = lock.importers ?? {}
   const resolved = (importer, name, groups) => {
@@ -97,40 +100,48 @@ export function readAuthoringDependencies(root, { sourceFiles, sharedModules }) 
     if (!versions.has(name)) versions.set(name, new Set())
     versions.get(name).add(version.replace(/\(.*$/, ""))
   }
-  const visited = new Set()
-  const visit = (importer) => {
-    if (visited.has(importer)) return
-    visited.add(importer)
+  for (const importer of AUTHORING_PACKAGES) {
     const entry = importers[importer]
     if (!entry) fail(`the Host lock has no importer ${importer}`)
-    for (const group of RUNTIME_GROUPS)
+    for (const group of RUNTIME_GROUPS) {
       for (const [name, { version }] of Object.entries(entry[group] ?? {})) {
         const value = String(version)
-        if (value.startsWith("link:"))
-          visit(path.posix.normalize(path.posix.join(importer, value.slice("link:".length))))
-        else add(name, value)
+        if (!value.startsWith("link:")) add(name, value)
       }
+    }
   }
-  for (const importer of AUTHORING_PACKAGES) visit(importer)
   for (const file of sourceFiles) {
     if (!/\.[cm]?tsx?$/.test(file)) continue
-    const { importedFiles } = ts.preProcessFile(fs.readFileSync(path.join(root, file), "utf8"), true, true)
+    const { importedFiles } = ts.preProcessFile(
+      fs.readFileSync(path.join(root, file), "utf8"),
+      true,
+      true
+    )
     for (const { fileName } of importedFiles) {
       if (/^(?:\.|@\/|@cognia\/)/.test(fileName) || isBuiltin(fileName)) continue
       const name = packageNameOf(fileName)
       const owner = /^packages\/[^/]+/.exec(file)?.[0]
-      const version = (owner && resolved(owner, name, IMPORT_GROUPS)) ?? resolved(".", name, IMPORT_GROUPS)
+      const version =
+        (owner && resolved(owner, name, RUNTIME_GROUPS)) ?? resolved(".", name, RUNTIME_GROUPS)
       if (version === undefined)
         fail(`authoring source ${file} imports ${name}, which the Host lock does not resolve`)
       if (!version.startsWith("link:")) add(name, version)
     }
   }
-  const rootPackages = [
-    ...AUTHORING_TOOLCHAIN,
-    ...sharedModules.filter((specifier) => !specifier.startsWith("@cognia/")).map(packageNameOf),
-  ]
-  for (const name of rootPackages) {
-    const version = resolved(".", name, IMPORT_GROUPS)
+  for (const name of AUTHORING_TOOLCHAIN) {
+    const version = resolved(".", name, TOOLCHAIN_GROUPS)
+    if (version === undefined) fail(`the Host lock does not resolve ${name}`)
+    add(name, version)
+  }
+  for (const name of OPTIONAL_AUTHORING_TOOLCHAIN) {
+    const version = resolved(".", name, TOOLCHAIN_GROUPS)
+    if (version !== undefined) add(name, version)
+  }
+  const sharedRootPackages = sharedModules
+    .filter((specifier) => !specifier.startsWith("@cognia/"))
+    .map(packageNameOf)
+  for (const name of sharedRootPackages) {
+    const version = resolved(".", name, RUNTIME_GROUPS)
     if (version === undefined) fail(`the Host lock does not resolve ${name}`)
     add(name, version)
   }
@@ -141,7 +152,7 @@ export function readAuthoringDependencies(root, { sourceFiles, sharedModules }) 
   )
 }
 
-/** What differs between two authoring identities, for an admission error. */
+/** What differs between two authoring identities, for diagnostics. */
 export function describeAuthoringDifference(actual, expected) {
   const changes = []
   for (const key of [...new Set([...Object.keys(actual ?? {}), ...Object.keys(expected ?? {})])].sort()) {
@@ -150,12 +161,52 @@ export function describeAuthoringDifference(actual, expected) {
       changes.push(key)
       continue
     }
-    for (const name of [...new Set([...Object.keys(actual[key]), ...Object.keys(expected[key])])].sort()) {
+    for (const name of [
+      ...new Set([...Object.keys(actual[key]), ...Object.keys(expected[key])]),
+    ].sort()) {
       const [was, now] = [actual[key][name], expected[key][name]]
       if (was !== now) changes.push(`${name} ${was ?? "(none)"} → ${now ?? "(none)"}`)
     }
   }
   return changes.join(", ")
+}
+
+function listAuthoringSourceFiles(root, directory, { excludeTesting = false } = {}) {
+  const fullDir = path.join(root, directory)
+  if (!fs.existsSync(fullDir)) return []
+  return fs
+    .readdirSync(fullDir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      const relative = `${directory}/${entry.name}`
+      if (entry.isSymbolicLink()) fail(`symlink in authoring source ${relative}`)
+      if (excludeTesting && (entry.name === "testing" || /^testing(?:\.|-)/.test(entry.name))) {
+        return []
+      }
+      return entry.isDirectory()
+        ? listAuthoringSourceFiles(root, relative, { excludeTesting })
+        : /\.(?:tsx?|json)$/.test(relative) && !/\.test\./.test(relative)
+          ? [relative]
+          : []
+    })
+}
+
+function listPythonSdkFiles(root, directory) {
+  const fullDir = path.join(root, directory)
+  if (!fs.existsSync(fullDir)) return []
+  return fs
+    .readdirSync(fullDir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      if (entry.name === "__pycache__" || entry.name.endsWith(".egg-info")) return []
+      const relative = `${directory}/${entry.name}`
+      if (entry.isSymbolicLink()) fail(`symlink in authoring source ${relative}`)
+      return entry.isDirectory()
+        ? listPythonSdkFiles(root, relative)
+        : /\.py$/.test(relative) && !/(?:^|\/)test_[^/]+\.py$|_test\.py$/.test(relative)
+          ? [relative]
+          : []
+    })
 }
 
 export function readHostAuthoringAbi(root) {
@@ -168,48 +219,28 @@ export function readHostAuthoringAbi(root) {
         files.map((file) => [file, sha256(fs.readFileSync(path.join(root, file)))])
       )
     )
-  const sourceFiles = (directory) =>
-    fs
-      .readdirSync(path.join(root, directory), { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .flatMap((entry) => {
-        const relative = `${directory}/${entry.name}`
-        if (entry.isSymbolicLink()) fail(`symlink in authoring source ${relative}`)
-        return entry.isDirectory()
-          ? sourceFiles(relative)
-          : /\.(?:tsx?|json)$/.test(relative) && !/\.test\./.test(relative)
-            ? [relative]
-            : []
-      })
-  const pythonSdkFiles = (directory) =>
-    fs
-      .readdirSync(path.join(root, directory), { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .flatMap((entry) => {
-        if (entry.name === "__pycache__" || entry.name.endsWith(".egg-info")) return []
-        const relative = `${directory}/${entry.name}`
-        if (entry.isSymbolicLink()) fail(`symlink in authoring source ${relative}`)
-        return entry.isDirectory()
-          ? pythonSdkFiles(relative)
-          : /\.py$/.test(relative) && !/(?:^|\/)test_[^/]+\.py$|_test\.py$/.test(relative)
-            ? [relative]
-            : []
-      })
+  const sdkRuntimeFiles = listAuthoringSourceFiles(root, "packages/plugin-sdk/src", {
+    excludeTesting: true,
+  })
+  const contractFiles = listAuthoringSourceFiles(root, "packages/plugin-contract/src")
+  const typeFiles = listAuthoringSourceFiles(root, "types/plugin")
+  const pythonFiles = listPythonSdkFiles(root, "plugin-sdk/python/src")
   const sdkFiles = [
-    ...sourceFiles("packages/plugin-sdk/src"),
-    // The packed SDK vendors contract declarations even when SDK entrypoints stay unchanged.
-    ...sourceFiles("packages/plugin-contract/src"),
-    ...sourceFiles("types/plugin"),
-    ...pythonSdkFiles("plugin-sdk/python/src"),
+    ...sdkRuntimeFiles,
+    ...contractFiles,
+    ...typeFiles,
+    ...pythonFiles,
     "packages/plugin-sdk/package.json",
     "packages/plugin-contract/package.json",
     "plugin-sdk/python/pyproject.toml",
   ]
-  const uiFiles = [...sourceFiles("packages/plugin-ui/src"), "packages/plugin-ui/package.json"]
+  const uiFiles = [
+    ...listAuthoringSourceFiles(root, "packages/plugin-ui/src", { excludeTesting: true }),
+    "packages/plugin-ui/package.json",
+  ]
   const githubKitFiles = [
-    ...sourceFiles("packages/github-bot-kit/src"),
+    ...listAuthoringSourceFiles(root, "packages/github-bot-kit/src", { excludeTesting: true }),
     "packages/github-bot-kit/package.json",
-    "packages/github-bot-kit/tsup.config.ts",
   ]
   const sharedModules = [
     "react",
@@ -218,10 +249,21 @@ export function readHostAuthoringAbi(root) {
     "@cognia/plugin-sdk",
     "@cognia/plugin-ui",
     "lucide-react",
-    ...Object.keys(sdk.exports)
-      .filter((entry) => entry !== "." && entry !== "./package.json")
+    ...Object.keys(sdk.exports ?? {})
+      .filter((entry) => !EXCLUDED_SDK_EXPORTS.has(entry))
       .map((entry) => `@cognia/plugin-sdk/${entry.slice(2)}`),
   ]
+  const styleContract = createPluginStyleContract(root)
+  const styleContractSha256 = valueSha256({
+    styleContract: {
+      schema: styleContract.schema,
+      css: styleContract.css,
+      hostVariables: styleContract.hostVariables,
+    },
+    stylesheetRuntimeSha256: sha256(
+      fs.readFileSync(path.join(root, "lib/plugin/styles/plugin-stylesheet.ts"))
+    ),
+  })
   const identity = {
     sdkVersion: sdk.version,
     uiVersion: ui.version,
@@ -231,13 +273,13 @@ export function readHostAuthoringAbi(root) {
       "lib/plugin/core/shared-modules.ts",
       "lib/plugin/core/sdk-subpath-loaders.ts",
     ]),
-    styleContractSha256: hashFiles(["app/globals.css", "lib/plugin/styles/plugin-stylesheet.ts"]),
+    styleContractSha256,
     compilerContractSha256: valueSha256({ ...createPluginCompilerContract(root), inputs: [] }),
     witSha256: sha256(fs.readFileSync(path.join(root, "src-tauri/wit/cognia-plugin.wit"))),
     sdkSourceSha256: hashFiles(sdkFiles),
     uiSourceSha256: hashFiles(uiFiles),
     dependencies: readAuthoringDependencies(root, {
-      sourceFiles: [...sdkFiles, ...uiFiles, ...githubKitFiles],
+      sourceFiles: [...sdkRuntimeFiles, ...typeFiles, ...uiFiles, ...githubKitFiles],
       sharedModules,
     }),
     githubKitSourceSha256: hashFiles(githubKitFiles),
@@ -256,6 +298,309 @@ export function readHostAuthoringIdentity(root) {
     )
   if (!/^[a-f0-9]{64}$/.test(pin.sha256 ?? "")) fail("invalid Host authoring kit pin")
   return { ...identity, kitSha256: pin.sha256 }
+}
+
+/**
+ * Authoring identity for local source-lane artifact production without an explicit kit:
+ * uses the pinned `kitSha256` only when the live ABI matches the pin, and otherwise
+ * derives a content-addressed digest of the live ABI (never forging a stale pin digest).
+ */
+export function resolveHostAuthoringIdentity(root) {
+  const identity = readHostAuthoringAbi(root)
+  const pinFile = path.join(root, AUTHORING_KIT_PIN)
+  if (fs.existsSync(pinFile)) {
+    const pin = JSON.parse(fs.readFileSync(pinFile, "utf8"))
+    if (
+      /^[a-f0-9]{64}$/.test(pin.sha256 ?? "") &&
+      canonicalJson(pin.authoring) === canonicalJson(identity)
+    ) {
+      return { ...identity, kitSha256: pin.sha256 }
+    }
+  }
+  return { ...identity, kitSha256: valueSha256(identity) }
+}
+
+/**
+ * Analyze a compiled CJS plugin chunk with lexical scoping.
+ * Returns every literal `require(...)` specifier and every statically consumed
+ * `(specifier -> Set<namedExport>)` across bindings and direct accesses.
+ */
+export function analyzePluginChunk(code) {
+  const ts = moduleRequire("typescript")
+  const sf = ts.createSourceFile("chunk.cjs", code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS)
+  const requires = new Set()
+  const consumed = new Map()
+  const addSym = (spec, sym) => {
+    if (!sym || sym === "default" || sym === "__esModule") return
+    if (!consumed.has(spec)) consumed.set(spec, new Set())
+    consumed.get(spec).add(sym)
+  }
+  const literalRequireArg = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.length === 1 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      return node.arguments[0].text
+    }
+    return null
+  }
+  const unwrapRequire = (node) => {
+    if (!node) return null
+    const direct = literalRequireArg(node)
+    if (direct) return direct
+    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      return unwrapRequire(node.arguments[0])
+    }
+    return null
+  }
+  const collectBindingNames = (name, fn) => {
+    if (ts.isIdentifier(name)) fn(name.text)
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (ts.isBindingElement(el)) collectBindingNames(el.name, fn)
+      }
+    }
+  }
+  const walk = (node, env) => {
+    const directReq = literalRequireArg(node)
+    if (directReq) requires.add(directReq)
+
+    if (ts.isFunctionLike(node)) {
+      const next = new Map(env)
+      if (node.name && ts.isIdentifier(node.name)) next.delete(node.name.text)
+      for (const p of node.parameters) collectBindingNames(p.name, (n) => next.delete(n))
+      if (node.body) walk(node.body, next)
+      return
+    }
+    if (ts.isCatchClause(node)) {
+      const next = new Map(env)
+      if (node.variableDeclaration)
+        collectBindingNames(node.variableDeclaration.name, (n) => next.delete(n))
+      walk(node.block, next)
+      return
+    }
+    if (ts.isBlock(node) || ts.isSourceFile(node)) {
+      const next = new Map(env)
+      for (const stmt of node.statements) {
+        if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name)
+          next.delete(stmt.name.text)
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            const req = unwrapRequire(decl.initializer)
+            if (req && ts.isIdentifier(decl.name)) {
+              next.set(decl.name.text, req)
+            } else if (req && ts.isObjectBindingPattern(decl.name)) {
+              for (const el of decl.name.elements) {
+                const prop = el.propertyName
+                  ? ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName)
+                    ? el.propertyName.text
+                    : null
+                  : ts.isIdentifier(el.name)
+                    ? el.name.text
+                    : null
+                addSym(req, prop)
+                collectBindingNames(el.name, (n) => next.delete(n))
+              }
+            } else {
+              collectBindingNames(decl.name, (n) => next.delete(n))
+            }
+          }
+        }
+      }
+      for (const stmt of node.statements) walk(stmt, next)
+      return
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const spec = ts.isIdentifier(node.expression)
+        ? env.get(node.expression.text)
+        : unwrapRequire(node.expression)
+      if (spec) addSym(spec, node.name.text)
+    }
+    if (
+      ts.isElementAccessExpression(node) &&
+      node.argumentExpression &&
+      ts.isStringLiteral(node.argumentExpression)
+    ) {
+      const spec = ts.isIdentifier(node.expression)
+        ? env.get(node.expression.text)
+        : unwrapRequire(node.expression)
+      if (spec) addSym(spec, node.argumentExpression.text)
+    }
+    ts.forEachChild(node, (child) => walk(child, env))
+  }
+  walk(sf, new Map())
+  return { requires: [...requires].sort(), consumed }
+}
+
+function resolveTsSourceTarget(fromFile, specifier, root) {
+  let base
+  if (specifier.startsWith(".")) base = path.resolve(path.dirname(fromFile), specifier)
+  else if (specifier.startsWith("@/")) base = path.join(root, specifier.slice(2))
+  else if (specifier.startsWith("@cognia/")) {
+    const [, pkg, ...rest] = specifier.split("/")
+    const pkgDir = path.join(root, "packages", pkg)
+    if (!fs.existsSync(pkgDir)) return null
+    if (rest.length === 0) {
+      const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"))
+      const exp = pkgJson.exports?.["."]
+      const entry =
+        typeof exp === "string" ? exp : (exp?.["cognia-source"] ?? exp?.source ?? "./src/index.ts")
+      base = path.resolve(pkgDir, entry)
+    } else {
+      base = path.join(pkgDir, "src", ...rest)
+    }
+  } else {
+    return null
+  }
+  for (const candidate of [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.mjs`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+    base.replace(/\.js$/, ".ts"),
+    base.replace(/\.js$/, ".tsx"),
+  ]) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+  }
+  return null
+}
+
+function collectModuleValueExports(filePath, root, ts, visited = new Set()) {
+  const real = path.resolve(filePath)
+  if (visited.has(real)) return new Set()
+  visited.add(real)
+  const code = fs.readFileSync(real, "utf8")
+  const sf = ts.createSourceFile(
+    real,
+    code,
+    ts.ScriptTarget.ES2022,
+    false,
+    real.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  )
+  const out = new Set()
+  const isExported = (node) => node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+  const collectBinding = (name) => {
+    if (ts.isIdentifier(name)) out.add(name.text)
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) if (ts.isBindingElement(el)) collectBinding(el.name)
+    }
+  }
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt) && isExported(stmt)) {
+      for (const decl of stmt.declarationList.declarations) collectBinding(decl.name)
+    } else if (
+      (ts.isFunctionDeclaration(stmt) ||
+        ts.isClassDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt)) &&
+      isExported(stmt) &&
+      stmt.name
+    ) {
+      out.add(stmt.name.text)
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) {
+          if (!el.isTypeOnly) out.add(el.name.text)
+        }
+      } else if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
+        out.add(stmt.exportClause.name.text)
+      } else if (
+        !stmt.exportClause &&
+        stmt.moduleSpecifier &&
+        ts.isStringLiteral(stmt.moduleSpecifier)
+      ) {
+        const target = resolveTsSourceTarget(real, stmt.moduleSpecifier.text, root)
+        if (target) {
+          for (const name of collectModuleValueExports(target, root, ts, visited)) out.add(name)
+        }
+      }
+    }
+  }
+  return out
+}
+
+function readSdkRuntimeEntries(root, ts) {
+  const configPath = path.join(root, "packages/plugin-sdk/tsup.config.ts")
+  if (!fs.existsSync(configPath)) return {}
+  const sf = ts.createSourceFile(
+    configPath,
+    fs.readFileSync(configPath, "utf8"),
+    ts.ScriptTarget.ES2022,
+    false,
+    ts.ScriptKind.TS
+  )
+  const entries = {}
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue
+    for (const decl of stmt.declarationList.declarations) {
+      if (
+        ts.isIdentifier(decl.name) &&
+        decl.name.text === "runtimeEntries" &&
+        decl.initializer &&
+        ts.isObjectLiteralExpression(decl.initializer)
+      ) {
+        for (const prop of decl.initializer.properties) {
+          if (
+            ts.isPropertyAssignment(prop) &&
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+            ts.isStringLiteral(prop.initializer)
+          ) {
+            entries[prop.name.text] = prop.initializer.text
+          }
+        }
+      }
+    }
+  }
+  return entries
+}
+
+/**
+ * Read the Host's live runtime value export table for every shared module.
+ * Returns `null` only in synthetic test roots that have no SDK package tree.
+ */
+export function readHostRuntimeExports(root) {
+  const sdkPkgPath = path.join(root, "packages/plugin-sdk/package.json")
+  if (!fs.existsSync(sdkPkgPath)) return null
+  const ts = moduleRequire("typescript")
+  const exportsMap = new Map()
+  const sdkPkg = JSON.parse(fs.readFileSync(sdkPkgPath, "utf8"))
+  const runtimeEntries = readSdkRuntimeEntries(root, ts)
+  for (const [subpath, exp] of Object.entries(sdkPkg.exports ?? {})) {
+    if (subpath === "./package.json" || subpath === "./testing") continue
+    const specifier = subpath === "." ? "@cognia/plugin-sdk" : `@cognia/plugin-sdk/${subpath.slice(2)}`
+    const targetPath =
+      typeof exp === "string"
+        ? exp
+        : (exp?.["cognia-source"] ?? exp?.source ?? exp?.import ?? exp?.default)
+    const entryKey = targetPath?.replace(/^\.\/dist\//, "").replace(/\.js$/, "")
+    const srcRel = runtimeEntries[entryKey]
+    const file = srcRel
+      ? path.join(root, "packages/plugin-sdk", srcRel)
+      : targetPath
+        ? path.resolve(root, "packages/plugin-sdk", targetPath)
+        : null
+    if (file && fs.existsSync(file)) {
+      exportsMap.set(specifier, collectModuleValueExports(file, root, ts))
+    }
+  }
+  const uiSrc = path.join(root, "packages/plugin-ui/src/index.ts")
+  if (fs.existsSync(uiSrc)) {
+    exportsMap.set("@cognia/plugin-ui", collectModuleValueExports(uiSrc, root, ts))
+  }
+  const lucideCatalog = path.join(root, "lib/icons/lucide-catalog.generated.json")
+  if (fs.existsSync(lucideCatalog)) {
+    const parsed = JSON.parse(fs.readFileSync(lucideCatalog, "utf8"))
+    exportsMap.set("lucide-react", new Set(Object.keys(parsed.exportNames ?? {})))
+  }
+  for (const reactSpec of ["react", "react/jsx-runtime", "react/jsx-dev-runtime"]) {
+    exportsMap.set(reactSpec, new Set(Object.keys(moduleRequire(reactSpec))))
+  }
+  return exportsMap
 }
 
 function fail(message) {
@@ -279,6 +624,48 @@ function jsonFile(files, name) {
 }
 function sameKeys(actual, expected, label) {
   equal(Object.keys(actual).sort(), expected.slice().sort(), label)
+}
+
+function parseSemverTuple(raw) {
+  if (typeof raw !== "string") return null
+  const first = raw.trim().split(/\s+/)[0]
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+][\w.-]+)?$/.exec(first ?? "")
+  if (!match) return null
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) }
+}
+
+/**
+ * Hard runtime ABI checks shared by all plugin artifacts regardless of Host source commit:
+ * - WASM WIT interface digest must match;
+ * - compiler contract digest must match;
+ * - contractVersion major must match;
+ * - React runtime must share major.minor.
+ */
+export function verifyAuthoringCompatibility({ manifestAuthoring, hostAuthoring }) {
+  const issues = []
+  if (manifestAuthoring.witSha256 !== hostAuthoring.witSha256) issues.push("witSha256")
+  if (manifestAuthoring.compilerContractSha256 !== hostAuthoring.compilerContractSha256)
+    issues.push("compilerContractSha256")
+
+  const actualContract = parseSemverTuple(manifestAuthoring.contractVersion)
+  const expectedContract = parseSemverTuple(hostAuthoring.contractVersion)
+  if (!actualContract || !expectedContract || actualContract.major !== expectedContract.major) {
+    issues.push(
+      `contractVersion ${manifestAuthoring.contractVersion} → ${hostAuthoring.contractVersion}`
+    )
+  }
+
+  const actualReact = manifestAuthoring.dependencies?.react
+  const expectedReact = hostAuthoring.dependencies?.react
+  if (actualReact !== undefined || expectedReact !== undefined) {
+    const a = parseSemverTuple(actualReact)
+    const e = parseSemverTuple(expectedReact)
+    if (!a || !e || a.major !== e.major || a.minor !== e.minor) {
+      issues.push(`react ${actualReact ?? "(none)"} → ${expectedReact ?? "(none)"}`)
+    }
+  }
+
+  if (issues.length > 0) fail(`authoring ABI mismatch (${issues.join(", ")})`)
 }
 
 export function assertArtifactIdentity(manifest) {
@@ -351,12 +738,52 @@ function pathValues(value, expression) {
   )
 }
 
+function verifyManifestAgainstCatalog(plugin, id, contractCatalog) {
+  if (Array.isArray(contractCatalog?.capabilities) && Array.isArray(plugin.capabilities)) {
+    const validCapabilities = new Set(
+      contractCatalog.capabilities.map((cap) => (typeof cap === "string" ? cap : cap?.id))
+    )
+    for (const capability of plugin.capabilities) {
+      if (!validCapabilities.has(capability))
+        fail(`unsupported capability ${id}/${capability}`)
+    }
+  }
+  if (Array.isArray(contractCatalog?.permissions) && Array.isArray(plugin.permissions)) {
+    const validPermissions = new Set(contractCatalog.permissions)
+    for (const permission of plugin.permissions) {
+      if (!validPermissions.has(permission))
+        fail(`unsupported permission ${id}/${permission}`)
+    }
+  }
+}
+
+function verifyChunkCode(code, { id, declaredModules, allowedModules, hostExports }) {
+  const { requires, consumed } = analyzePluginChunk(code)
+  for (const specifier of requires) {
+    if (specifier.startsWith("@/")) fail(`host-private import ${id}/${specifier}`)
+    if (specifier.startsWith(".") || isBuiltin(specifier)) continue
+    if (!declaredModules.has(specifier)) fail(`undeclared shared module ${id}/${specifier}`)
+    if (!allowedModules.has(specifier)) fail(`disallowed shared module ${id}/${specifier}`)
+  }
+  if (hostExports) {
+    for (const [specifier, symbols] of consumed) {
+      if (specifier.startsWith(".") || isBuiltin(specifier)) continue
+      const available = hostExports.get(specifier)
+      if (!available) fail(`missing host shared module ${id}/${specifier}`)
+      for (const symbol of symbols) {
+        if (!available.has(symbol)) fail(`missing host export ${id}/${specifier}#${symbol}`)
+      }
+    }
+  }
+}
+
 export function verifyPluginArtifactContract({
   manifest,
   sections,
   profile,
   authoring,
   contractCatalog,
+  hostExports,
 }) {
   assertArtifactIdentity(manifest)
   if (
@@ -366,8 +793,7 @@ export function verifyPluginArtifactContract({
   )
     fail("missing expected product profile")
   equal(manifest.profile, { name: profile.name, sha256: valueSha256(profile) }, "profile")
-  if (canonicalJson(manifest.authoring) !== canonicalJson(authoring))
-    fail(`authoring identity mismatch (${describeAuthoringDifference(manifest.authoring, authoring)})`)
+  verifyAuthoringCompatibility({ manifestAuthoring: manifest.authoring, hostAuthoring: authoring })
   const inventory = new Map(manifest.inventory.map((entry) => [entry.directory, entry]))
   const index = jsonFile(sections.builtinIndex, "")
   if (index.version !== 1) fail("unsupported browser catalog version")
@@ -389,6 +815,18 @@ export function verifyPluginArtifactContract({
     sha256(workerBytes) !== worker.sha256
   )
     fail("shared PDF worker identity or resource")
+  const allowedModules = new Set(
+    (
+      authoring.sharedModules ?? [
+        "react",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "@cognia/plugin-sdk",
+        "@cognia/plugin-ui",
+        "lucide-react",
+      ]
+    ).filter((specifier) => !EXCLUDED_SHARED_MODULES.has(specifier))
+  )
   const preboot = {}
   const browserChunks = new Set([workerPath])
   const browserResourcePrefixes = []
@@ -403,6 +841,7 @@ export function verifyPluginArtifactContract({
       entry.path !== `builtin://${id}`
     )
       fail(`browser identity ${id}`)
+    verifyManifestAgainstCatalog(plugin, id, contractCatalog)
     const resourcePrefix = `${id}/resources/`
     equal(
       jsonFile(sections.builtinChunks, `${resourcePrefix}plugin.json`),
@@ -434,19 +873,18 @@ export function verifyPluginArtifactContract({
       const css = sections.builtinChunks.get(`${resourcePrefix}${plugin.styles}`)
       if (!css || entry.bundledStyles !== css.toString()) fail(`stylesheet ${id}`)
     }
-    const allowedModules = authoring.sharedModules ?? [
-      "react",
-      "react/jsx-runtime",
-      "react/jsx-dev-runtime",
-      "@cognia/plugin-sdk",
-      "@cognia/plugin-ui",
-      "lucide-react",
-    ]
     if (
       !Array.isArray(asset.sharedModules) ||
-      asset.sharedModules.some((name) => !allowedModules.includes(name))
+      asset.sharedModules.some((name) => !allowedModules.has(name))
     )
       fail(`shared modules ${id}`)
+    const declaredModules = new Set(asset.sharedModules)
+    verifyChunkCode(sections.builtinChunks.get(chunk).toString("utf8"), {
+      id,
+      declaredModules,
+      allowedModules,
+      hostExports,
+    })
     for (const field of contractCatalog?.pathFields ?? []) {
       if (field.path.startsWith("nodeRuntime.") || field.kind === "contained-only") continue
       for (const relative of pathValues(plugin, field.path)) {
@@ -470,6 +908,14 @@ export function verifyPluginArtifactContract({
       assertSetRelativePath(relative)
       const bytes = sections.builtinChunks.get(`${resourcePrefix}${relative}`)
       if (!bytes || sha256(bytes) !== digest) fail(`entry resource ${id}/${relative}`)
+      if (relative !== plugin.main && /\.[cm]?js$/.test(relative)) {
+        verifyChunkCode(bytes.toString("utf8"), {
+          id: `${id}/${relative}`,
+          declaredModules,
+          allowedModules,
+          hostExports,
+        })
+      }
     }
     const fields = Object.fromEntries(
       ["dexie", "characterPacks"]
@@ -522,6 +968,7 @@ export function verifyPluginArtifactContract({
       inventory.get(directory)?.manifestSha256 !== valueSha256(plugin)
     )
       fail(`desktop identity ${directory}`)
+    verifyManifestAgainstCatalog(plugin, id, contractCatalog)
     if (!Array.isArray(entry.files) || !entry.files.some((file) => file.path === "plugin.json"))
       fail(`desktop file list ${directory}`)
     if (plugin.nodeRuntime) {

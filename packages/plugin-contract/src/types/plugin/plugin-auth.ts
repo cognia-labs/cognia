@@ -48,6 +48,8 @@ export interface AuthConnectionMetadata {
   providerId: string
   accountLabel: string
   principalKind: AuthPrincipalKind
+  /** Authentication method that created this connection, when known. */
+  method?: AuthMethod
   issuer: string
   tenantLabel?: string
   scopes: string[]
